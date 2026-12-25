@@ -1,13 +1,5 @@
-# Written by `timber init actions` from the policy at main's landed head:
-# a push of main or of a branch that a channel pattern names, the
-# deletion of such a branch, and the cloud's dispatch each run this one
-# job, whose one step is timber's action
-# (every-merge-and-each-deploy-runs-one-timber-workflow). The step reads
-# each credential from the secret TIMBER_CREDENTIALS that GitHub gives
-# the dispatch's installation, as `timber init actions` names them, and
-# `timber init actions --force` writes this file again.
-# Each credential of a GitHub release is the job's own token, which
-# contents: write lets make the release in this repository.
+# Written by `timber init actions`; `--force` writes it again. One line is by
+# hand, `registry`.
 name: timber
 on:
   push:
@@ -36,21 +28,10 @@ jobs:
       id-token: write
       packages: write
     steps:
-      # timber-action's v1 is stuck at its commit aeea3b8, which installs
-      # timber-9b50b2c, a timber that reads a new runner's empty copy of
-      # the store before its first pull, so every publish of main fails
-      # with the head of its chain absent. So the step names timber-action's
-      # commit 80a7b3a by its full hash, its v1.1.0, whose release file
-      # names timber's fix build timber-e6edd1c, with an archive for each
-      # system, each checked by its digest
-      # (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build@d0b19605ecdb`).
-      # Once v1 moves, the next `timber init actions --force` writes `@v1`
-      # again.
-      - uses: boomdrivedev/timber-action@80a7b3ab2dbf9746b7fea6bd0ac36c1e24b8348b
+      - uses: boomdrivedev/timber-action@v1
         with:
-          # The one line timber does not write: timber-action's current
-          # major requires the input registry, and timber learns no
-          # registry from the cloud at sign-in yet. It goes when that lands.
+          # The action requires it until timber learns the registry from the cloud at
+          # sign-in.
           registry: ${{ vars.TIMBER_REGISTRY }}
           drive: ${{ vars.TIMBER_DRIVE }}
           credentials: |

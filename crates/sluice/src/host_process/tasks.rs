@@ -46,7 +46,7 @@
 //! overview document on a `watch` channel. A panic ends only the worker's
 //! thread, and the worker starts again at its next tick.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -385,12 +385,15 @@ enum Job {
     Read(oneshot::Sender<bool>),
     /// A file event under the repository's refs or records.
     Event,
-    /// The host process's look at a repository in its index.
+    /// The host process's look at a repository it serves.
     Look,
     /// A follower came.
     Follow(FollowKind),
     /// A follower went.
     Unfollowed,
+    /// The host serves the repository no longer: the scheduler looks at
+    /// whether it is done.
+    Left,
 }
 
 struct Slot {
@@ -440,6 +443,13 @@ struct Inner {
     /// again for the same cause logs nothing more, until a worker binds
     /// the repository.
     said: Mutex<BTreeMap<PathBuf, String>>,
+    /// The repositories the host serves, as its last scan listed them.
+    listed: Mutex<BTreeSet<PathBuf>>,
+    /// The repositories a scan listed and a later one did not, until the
+    /// host serves them again: what is in play in each goes on to its end,
+    /// and then nothing reads it but for a follower. Held after
+    /// [`Inner::repos`] where both are.
+    left: Mutex<BTreeSet<PathBuf>>,
     bind: Bind,
     look: InPlay,
     state: StateRead,
@@ -491,6 +501,8 @@ impl Tasks {
             repos: Mutex::new(BTreeMap::new()),
             refused: Mutex::new(BTreeMap::new()),
             said: Mutex::new(BTreeMap::new()),
+            listed: Mutex::default(),
+            left: Mutex::default(),
             bind,
             look,
             state,
@@ -556,7 +568,8 @@ impl Tasks {
         self.repo_as(repository, false)
     }
 
-    /// [`Tasks::repo`], a task it makes marked `unserved` where it says so.
+    /// [`Tasks::repo`], a task it makes marked `unserved` where it says so,
+    /// and where the host serves the repository no longer.
     fn repo_as(&self, repository: &Path, unserved: bool) -> Option<Repo> {
         let mut repos = locked(&self.0.repos);
         if let Some(r) = repos.get(repository) {
@@ -572,6 +585,7 @@ impl Tasks {
         // another (`each-repositorys-queues-move-apart@10fb57a9adb7`).
         let scope = running.scope();
         let (tx, rx) = mpsc::unbounded_channel();
+        let unserved = unserved || self.left(repository);
         let repo = Repo {
             id: self.0.next.fetch_add(1, Ordering::SeqCst),
             jobs: tx,
@@ -625,14 +639,54 @@ impl Tasks {
         }
     }
 
+    /// Whether the host served `repository` and serves it no longer.
+    pub fn left(&self, repository: &Path) -> bool {
+        locked(&self.0.left).contains(repository)
+    }
+
+    /// The host process serves `listed`, as a scan lists them: each is
+    /// looked at, and each that the scan before listed and this one does
+    /// not is served no longer. What is in play there goes on to its end,
+    /// its scheduler then ends once nothing follows it, and its followers
+    /// are told nothing, since it is not gone.
+    pub fn serve(&self, listed: &[PathBuf]) {
+        for repository in listed {
+            self.served(repository);
+            self.look(repository);
+        }
+        let listed: BTreeSet<PathBuf> = listed.iter().cloned().collect();
+        let left = {
+            let mut was = locked(&self.0.listed);
+            let mut left = locked(&self.0.left);
+            left.extend(was.difference(&listed).cloned());
+            *was = listed;
+            left.clone()
+        };
+        // Sent with the schedulers held, so none finds a second way to its
+        // inbox as it takes the job.
+        let repos = locked(&self.0.repos);
+        for repository in &left {
+            if let Some(r) = repos.get(repository) {
+                let _ = r.send(Job::Left);
+            }
+        }
+    }
+
     /// A part of the host's bound freed that `repository` is owed: a worker
     /// binds it, where none does, and passes at once, as a `serve` has it,
     /// so the repository the part is owed to takes it within a moment
     /// (`a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test`);
-    /// under passes when asked, nothing passes by itself.
+    /// under passes when asked, nothing passes by itself, nor in a
+    /// repository the host serves no longer once nothing is in play there.
     pub fn owed(&self, repository: &Path) {
         if self.asked_only() {
             return;
+        }
+        if self.left(repository) {
+            let repo = locked(&self.0.repos).get(repository).cloned();
+            if repo.is_none_or(|r| r.marks.borrow().unserved) {
+                return;
+            }
         }
         self.send(repository, Job::Wake);
     }
@@ -650,7 +704,7 @@ impl Tasks {
         }
     }
 
-    /// The host process's look at `repository`, a repository in its index:
+    /// The host process's look at `repository`, a repository it serves:
     /// a reading where no worker holds it and its remote is due to be
     /// asked, so an idle repository costs that one ask a minute alone
     /// (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute`). A
@@ -665,8 +719,12 @@ impl Tasks {
 
     /// A file event under `repository`'s refs or records: a reading where
     /// nothing is in play, so a change another process made is read once
-    /// its events stop.
+    /// its events stop. A repository the host serves no longer has no
+    /// scheduler started for it.
     pub fn event(&self, repository: &Path) {
+        if self.left(repository) && !locked(&self.0.repos).contains_key(repository) {
+            return;
+        }
         self.send(repository, Job::Event);
     }
 
@@ -696,6 +754,9 @@ impl Tasks {
     /// worker, as any repository's the host serves.
     pub fn served(&self, repository: &Path) {
         let repo = locked(&self.0.repos).get(repository).cloned();
+        // Held over both, so its scheduler never marks it unserved after.
+        let mut left = locked(&self.0.left);
+        left.remove(repository);
         if let Some(r) = repo {
             r.marks
                 .send_if_modified(|m| std::mem::replace(&mut m.unserved, false));
@@ -882,6 +943,7 @@ impl Tasks {
     /// ends. A look after this starts a scheduler of its own,
     /// on a channel of its own, which none of them follows.
     pub fn forget(&self, repository: &Path) {
+        locked(&self.0.listed).remove(repository);
         let repo = locked(&self.0.repos).remove(repository);
         if let Some(repo) = &repo {
             send_gone(&repo.documents, &Mutex::default(), repository);
@@ -1190,6 +1252,7 @@ impl Scheduler {
     async fn run(mut self) {
         let wakes = self.tasks.0.wakes.clone();
         loop {
+            self.retire();
             if self.flight.is_none() {
                 self.start_next();
             }
@@ -1197,7 +1260,10 @@ impl Scheduler {
             self.read_state();
             self.publish();
             let idle = self.flight.is_none() && self.looking.is_none();
-            if idle && self.reading_state.is_none() && (self.stopping || self.ended) {
+            if idle
+                && self.reading_state.is_none()
+                && (self.stopping || self.ended || self.leaves())
+            {
                 break;
             }
             let ready = idle && !self.stopping && !self.ended;
@@ -1309,6 +1375,54 @@ impl Scheduler {
         self.marks.borrow().unserved
     }
 
+    /// Whether nothing is to read the repository any more: the host serves
+    /// it no longer, what was in play there ended, and nothing follows it.
+    fn let_go(&self) -> bool {
+        self.unserved() && !self.followed() && self.tasks.left(&self.repository)
+    }
+
+    /// Where the host serves the repository no longer and nothing is in
+    /// play or due there, mark it unserved: a follower's readings of it are
+    /// looks from now, and no worker binds it for new work.
+    fn retire(&mut self) {
+        let over = self.flight.is_none()
+            && self.looking.is_none()
+            && self.reading_state.is_none()
+            && !self.marks.borrow().state_due()
+            && self.jobs.is_empty()
+            && self.commands.is_empty()
+            && !self.wants_worker
+            && !self.reading_due
+            && !self.in_play
+            && !self.held;
+        if !over {
+            return;
+        }
+        let left = locked(&self.tasks.0.left);
+        if left.contains(&self.repository) {
+            self.marks
+                .send_if_modified(|m| !std::mem::replace(&mut m.unserved, true));
+        }
+    }
+
+    /// Whether the scheduler ends as its repository is let go, taken out of
+    /// the tasks where it does. It ends only where nothing else holds a way
+    /// to it, a handle or a read among them, so no ask is lost; one that
+    /// holds a way now is asked about again at the next scan.
+    fn leaves(&self) -> bool {
+        let mut repos = locked(&self.tasks.0.repos);
+        let ends = self.let_go()
+            && self.commands.is_empty()
+            && self.jobs.is_empty()
+            && self.jobs.sender_strong_count() == 1
+            && self.documents.receiver_count() == 0
+            && repos.get(&self.repository).is_some_and(|r| r.id == self.id);
+        if ends {
+            repos.remove(&self.repository);
+        }
+        ends
+    }
+
     fn watched(&self) -> bool {
         locked(&self.followers)
             .iter()
@@ -1323,7 +1437,11 @@ impl Scheduler {
     /// none has passed, else a tick after the last; for an unserved
     /// repository, the next look, a tick after the last reading's end.
     fn tick_at(&self) -> Option<Instant> {
-        if self.asked_only() || !self.in_play || (self.worker.is_none() && self.refused()) {
+        if self.asked_only()
+            || !self.in_play
+            || (self.worker.is_none() && self.refused())
+            || self.let_go()
+        {
             return None;
         }
         let every = tick(self.watched());
@@ -1343,6 +1461,7 @@ impl Scheduler {
         if self.in_play
             || (self.worker.is_none() && self.refused())
             || (self.worker.is_some() && self.asked_only())
+            || self.let_go()
         {
             return None;
         }
@@ -1442,7 +1561,7 @@ impl Scheduler {
                 // repository is read only at an ask. A worker that binds
                 // holds it so too: its binding reads it where work is in play.
                 let held = self.holds_or_binds() && (self.in_play || self.asked_only());
-                if !held && !(self.worker.is_none() && self.refused()) {
+                if !held && !(self.worker.is_none() && self.refused()) && !self.let_go() {
                     self.reading_due = true;
                 }
             }
@@ -1474,6 +1593,8 @@ impl Scheduler {
                     self.documents.send_replace(None);
                 }
             }
+            // The loop looks at whether it is done as it comes round.
+            Job::Left => {}
         }
     }
 
@@ -1596,7 +1717,7 @@ impl Scheduler {
             }
             return;
         }
-        if self.worker.is_some() && !self.in_play && !self.followed() {
+        if self.worker.is_some() && !self.in_play && (!self.followed() || self.unserved()) {
             let link = self.worker.take().expect("a worker");
             drop(link.work);
             self.flight = Some(Flight::Unbind(link.join));
@@ -2308,6 +2429,13 @@ impl RepositoryWorker {
     }
 }
 
+impl Drop for RepositoryWorker {
+    /// No round of the repository asks for room once its worker is let go.
+    fn drop(&mut self) {
+        self.room.task_ended(&self.common);
+    }
+}
+
 impl Worker for RepositoryWorker {
     fn in_play(&mut self) -> bool {
         let clock: &dyn Clock = match self.asked_only {
@@ -2326,6 +2454,7 @@ impl Worker for RepositoryWorker {
         at: Option<chrono::DateTime<chrono::Utc>>,
         tick: Duration,
     ) -> Result<Report, String> {
+        let _passing = self.room.passing(&self.common);
         self.bind_afresh();
         // The pass's time is its asker's where it names one, so two
         // waits asking passes move it no faster than one; else it moves on
@@ -2397,6 +2526,7 @@ impl Worker for RepositoryWorker {
     }
 
     fn step(&mut self, branch: &str) -> (Result<serde_json::Value, String>, bool) {
+        let _stepping = self.room.stepping(&self.common);
         self.bind_afresh();
         let clock: &dyn Clock = match self.asked_only {
             true => &self.skipped,
@@ -3389,6 +3519,72 @@ mod tests {
             );
             drop(check);
         });
+    }
+
+    /// A repository's worker marks each of its passes and steps in the
+    /// host's room, and its own end: with nothing in play, a step leaves the
+    /// wait of a branch, a pass, which asks for no room, ends it, and so
+    /// does the worker let go.
+    #[test]
+    fn a_repositorys_worker_ends_its_waits_with_its_pass_and_its_end() {
+        use super::super::room::Room;
+        use sluice_seams::{DeclaredCost, RunKind};
+        crate::in_kit(|kit, programs| {
+            let policy = "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\n";
+            let repo = crate::scratch_repo::ScratchRepo::new(kit.state(), "worker-waits");
+            let head = repo.commit(&[], &[(".config/sluice.toml", policy)]);
+            repo.set_ref("refs/heads/main", &head);
+            let process = kit.state().join("worker-waits-process");
+            std::fs::create_dir_all(&process).unwrap();
+            let stores = Arc::new(Stores::new(
+                &process,
+                kit.tasks(),
+                sluice_store::drive::SPOKEN,
+                crate::store_build(),
+            ));
+            let instance = Instance::from_file(None, 8).unwrap();
+            let named: Named = serde_json::from_value(
+                serde_json::json!({"version": "1.0.0", "pid": 1, "since": "now"}),
+            )
+            .unwrap();
+            let one = sluice_seams::Cost {
+                cores: 4,
+                memory: 0,
+            };
+            let room = Shared::new(Room::new(one, 1, 0));
+            let common = repo.git_dir();
+            let ask = |repository: &Path| {
+                room.hold(
+                    RunKind::Queue,
+                    repository,
+                    "main",
+                    &DeclaredCost::EVEN_SHARE,
+                )
+                .unwrap()
+            };
+            let _held = ask(Path::new("/host/other.git")).expect("room");
+            let mut worker = RepositoryWorker::open(
+                &common,
+                room.clone(),
+                true,
+                named,
+                Settings::new(instance),
+                Tokens::default(),
+                stores,
+                programs.clone(),
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(ask(&common).is_none());
+            let _ = worker.step("main");
+            assert!(room.lock().busy() && room.lock().waiting().queue == 1);
+            worker.pass(None, tick(false)).unwrap();
+            assert_eq!(room.lock().waiting().queue, 0, "its pass asked nothing");
+            assert!(ask(&common).is_none());
+            drop(worker);
+            assert_eq!(room.lock().waiting().queue, 0, "its worker is let go");
+        })
     }
 
     /// `a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test`:
@@ -4660,6 +4856,159 @@ mod tests {
             })
             .await;
             assert_eq!(fakes.seen.binds(&repo), 1);
+        });
+    }
+
+    /// `one-sluice-serves-every-repository-on-a-host@c122dfd48228`: a
+    /// repository that a scan lists no more goes on to the end of what is
+    /// in play there, on the worker that held it. Its scheduler then ends:
+    /// ten minutes of scans, file events and freed parts, with new work
+    /// submitted there, look at it, bind it and pass it no more. Listed
+    /// again, it is served again.
+    #[test]
+    fn a_repository_served_no_longer_ends_what_is_in_play_and_is_read_no_more() {
+        kit::run(crate::kit_setup(), |kit| async move {
+            let fakes = Fakes::default();
+            fakes.work.store(true, Ordering::SeqCst);
+            let tasks = fakes.tasks(&kit);
+            let repo = PathBuf::from("/host/taken-off.git");
+            tasks.serve(std::slice::from_ref(&repo));
+            until(&fakes.seen.moved, &[(&tasks, &repo)], || {
+                fakes.seen.passes(&repo) > 0 && !reading(&tasks, &repo)
+            })
+            .await;
+
+            tasks.serve(&[]);
+            for _ in 0..3 {
+                let passes = fakes.seen.passes(&repo);
+                tokio::time::advance(tick(false)).await;
+                settled().await;
+                assert!(fakes.seen.passes(&repo) > passes, "its work stopped");
+            }
+            assert_eq!(fakes.seen.binds(&repo), 1);
+            assert!(tasks.holds(&repo));
+
+            fakes.work.store(false, Ordering::SeqCst);
+            tokio::time::advance(tick(false)).await;
+            settled().await;
+            assert!(!tasks.holds(&repo));
+            assert!(locked(&tasks.0.repos).is_empty(), "its scheduler lives");
+            assert!(!tasks.any());
+
+            let read = |f: &Fakes| {
+                (
+                    f.seen.looks(&repo),
+                    f.seen.binds(&repo),
+                    f.seen.passes(&repo),
+                )
+            };
+            let before = read(&fakes);
+            fakes.work.store(true, Ordering::SeqCst);
+            for _ in 0..10 {
+                tasks.serve(&[]);
+                tasks.event(&repo);
+                tasks.owed(&repo);
+                tokio::time::advance(Duration::from_secs(60)).await;
+                settled().await;
+            }
+            assert_eq!(read(&fakes), before, "read once it was let go");
+
+            tasks.serve(std::slice::from_ref(&repo));
+            until(&fakes.seen.moved, &[(&tasks, &repo)], || {
+                fakes.seen.passes(&repo) > before.2
+            })
+            .await;
+        });
+    }
+
+    /// A repository that a scan lists no more while a change's state is
+    /// read there keeps its scheduler until that read ends, so a read that
+    /// waits for the change is answered from it
+    /// (`a-read-holds-each-change-before-its-ask-and-waits-for-no-pass@02f08bc0be1a`).
+    /// The scheduler then ends.
+    #[test]
+    fn a_repository_served_no_longer_ends_its_state_read_first() {
+        kit::run(crate::kit_setup(), |kit| async move {
+            let fakes = Fakes::default();
+            let tasks = fakes.tasks(&kit);
+            let repo = PathBuf::from("/host/told-then-off.git");
+            tasks.serve(std::slice::from_ref(&repo));
+            until(&fakes.seen.moved, &[(&tasks, &repo)], || {
+                fakes.seen.looks(&repo) > 0 && !reading(&tasks, &repo)
+            })
+            .await;
+            fakes.state_held.shut();
+            tasks.told(&repo);
+            until(&fakes.seen.moved, &[], || fakes.seen.states(&repo) == 1).await;
+
+            tasks.serve(&[]);
+            settle().await;
+            assert!(
+                locked(&tasks.0.repos).contains_key(&repo),
+                "its scheduler ended during the state read"
+            );
+            let waiting = asked(&tasks, &repo).await;
+            assert!(!waiting.is_finished(), "the read did not wait");
+            fakes.state_held.open();
+            assert!(waiting.await.unwrap().current);
+
+            tasks.serve(&[]);
+            settled().await;
+            assert!(locked(&tasks.0.repos).is_empty(), "its scheduler lives");
+        });
+    }
+
+    /// A watch of a repository that the host serves no longer goes on,
+    /// told nothing of a repository gone: once nothing is in play its
+    /// worker is let go, and new work there is looked at and binds none.
+    /// The scheduler ends once the watch does.
+    #[test]
+    fn a_watch_of_a_repository_served_no_longer_goes_on_by_looks() {
+        kit::run(crate::kit_setup(), |kit| async move {
+            let fakes = Fakes::default();
+            fakes.work.store(true, Ordering::SeqCst);
+            let tasks = fakes.tasks(&kit);
+            let repo = PathBuf::from("/host/watched-off.git");
+            tasks.serve(std::slice::from_ref(&repo));
+            let documents = tasks.documents(&repo).expect("its channel");
+            let watch = tasks.handle(&repo).follow(FollowKind::Watch);
+            until(&fakes.seen.moved, &[(&tasks, &repo)], || {
+                fakes.seen.passes(&repo) > 0 && !reading(&tasks, &repo)
+            })
+            .await;
+
+            tasks.serve(&[]);
+            fakes.work.store(false, Ordering::SeqCst);
+            tokio::time::advance(tick(true)).await;
+            settled().await;
+            assert!(!tasks.holds(&repo), "the watch kept its worker");
+
+            let (binds, passes) = (fakes.seen.binds(&repo), fakes.seen.passes(&repo));
+            let looks = fakes.seen.looks(&repo);
+            fakes.work.store(true, Ordering::SeqCst);
+            tasks.event(&repo);
+            for _ in 0..5 {
+                tasks.serve(&[]);
+                tokio::time::advance(tick(true)).await;
+                settled().await;
+            }
+            assert!(fakes.seen.looks(&repo) > looks, "the watch saw nothing");
+            assert_eq!(fakes.seen.binds(&repo), binds, "new work bound a worker");
+            assert_eq!(fakes.seen.passes(&repo), passes, "new work was passed");
+            assert!(
+                documents
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(|d| d["gone"] != true),
+                "told it is gone"
+            );
+            assert!(documents.has_changed().is_ok(), "its channel closed");
+
+            drop(watch);
+            drop(documents);
+            tasks.serve(&[]);
+            settled().await;
+            assert!(locked(&tasks.0.repos).is_empty(), "its scheduler lives");
         });
     }
 

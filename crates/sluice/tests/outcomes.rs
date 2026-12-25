@@ -2018,8 +2018,8 @@ fn pull_report(f: &Fakes, id: u64) -> (String, Vec<(String, Status)>) {
         scrub: &scrub,
     };
     let checks = view.rows.iter().map(|row| {
-        let (name, posting) = render::row_check(row, &cx);
-        (name, posting.status)
+        let name = sluice_forge::check_name(&row.task, row.system.as_deref());
+        (name, render::row_check(row, &cx).status)
     });
     (render::report(&view, &cx), checks.collect())
 }

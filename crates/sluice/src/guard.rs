@@ -326,8 +326,7 @@ pub fn policy_at_head(folder: &Path) -> Option<Policy> {
         .lookup_entry_by_path(sluice_core::policy::POLICY_PATH)
         .ok()??;
     let blob = entry.object().ok()?;
-    let text = std::str::from_utf8(&blob.data).ok()?;
-    Policy::parse(text).ok()
+    Policy::read(&blob.data).ok()
 }
 
 /// The reads of a host whose forge state is `forge`, the pull requests it

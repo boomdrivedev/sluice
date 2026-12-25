@@ -186,6 +186,7 @@ fn a_branch_made_again_stands_on_the_revision_it_was_made_at() {
     let sub = h.sub(two);
     assert_eq!(sub.state, State::Landed);
     assert_eq!(sub.tested.unwrap().on, made);
+    assert_eq!(h.judged_at(&sub.landed_as.unwrap()), made);
     assert!(!h.events().iter().any(|e| matches!(e, Event::Held { .. })));
 }
 

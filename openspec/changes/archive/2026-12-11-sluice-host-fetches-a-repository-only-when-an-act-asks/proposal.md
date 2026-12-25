@@ -3,7 +3,7 @@
 On 2026-12-11 on deneb, sluice host 0.125.0 started 554 of the host's
 1,228 git processes in 74 seconds: it fetched boomdrive-cloud's
 `refs/sluice/state/<branch>` about every 2.6 seconds, each fetch with a
-call to the credential helper. On the Willdan host, sluice host made
+call to the credential helper. On a client's host, sluice host made
 most of 297 git processes in 20 seconds. Both hosts' daemons are
 stopped until this lands.
 

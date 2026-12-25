@@ -1,0 +1,21 @@
+{
+  "branch": "main",
+  "checks": [
+    {
+      "check": "#check-tools",
+      "runs": [
+        {
+          "ended_at": "2026-12-22T21:10:23Z",
+          "pool": "forge",
+          "signer": "forge",
+          "state": "passed",
+          "system": "linux-x64",
+          "took_ms": 372000
+        }
+      ],
+      "state": "passed",
+      "tasks": ["cli:tools"]
+    }
+  ],
+  "revision": "4f1c9ae2b7d05c3e8a61f94d20b8e7c3a5d6f018"
+}

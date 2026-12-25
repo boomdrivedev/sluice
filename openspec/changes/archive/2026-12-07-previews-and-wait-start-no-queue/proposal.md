@@ -2,7 +2,7 @@
 
 ## Why
 
-Listing previews starts a repository's queue. On 2026-12-06 at 21:20:55Z, on the host chuck-herdr-alpha (sluice 0.116.8), `sluice previews` ran in five Willdan repositories that the host had never read: cortex-kit, willdan-marketplace, geoiq, gvc-kit and knowledgebase-spike, each with `.config/sluice.toml` since 12-04. `sluice host` took each listing as a change and noted each repository in its index. Within two seconds the host took each queue, took the open pull requests in, could not start equip, and sent cortex-kit #29 and #31 and willdan-marketplace #24 back as blamed. afterthought-ops raised it as the signal `sluice-previews-starts-a-repositorys-queue`, in afterthought/crew-state under `signals/`.
+Listing previews starts a repository's queue. On 2026-12-06 at 21:20:55Z, on the host chuck-herdr-alpha (sluice 0.116.8), `sluice previews` ran in five of a client's repositories that the host had never read: cortex-kit, client-marketplace, geoiq, gvc-kit and knowledgebase-spike, each with `.config/sluice.toml` since 12-04. `sluice host` took each listing as a change and noted each repository in its index. Within two seconds the host took each queue, took the open pull requests in, could not start equip, and sent cortex-kit #29 and #31 and client-marketplace #24 back as blamed. afterthought-ops raised it as the signal `sluice-previews-starts-a-repositorys-queue`, in afterthought/crew-state under `signals/`.
 
 `sluice host` answers `sluice previews` as a change, because a listing frees each preview whose checkout is gone. After every change, `changes::answer` notes the repository in the host's index, tells its scheduler of a change and wakes its task, so a pass begins. A wait's step notes the repository the same way in `reads::wait`. Both put back or install the branch protection's hook first.
 
@@ -23,7 +23,7 @@ Claims that this change proposes or amends: a new version of `a-read-of-sluice-c
 
 - The other changes: `sluice amend`, `sluice withdraw`, `sluice confirm`, `sluice branch`, `sluice protect` and `sluice init`. Each changes something, and keeps starting the queue as now. Whether a setup command starts a queue is a question for its own change.
 - `sluice previews` and `sluice wait` as reads that start no host process. The accepted claim names both as changes that start `sluice host` where none answers, and this change keeps that.
-- The queues that the five Willdan repositories hold now. Each one is the host's to keep or forget, by its operator.
+- The queues that those five repositories hold now. Each one is the host's to keep or forget, by its operator.
 
 ## Capabilities
 

@@ -4,7 +4,7 @@ The developer documentation at https://sluice.boomdrive.dev, an
 [Astro](https://astro.build) site with [Starlight](https://starlight.astro.build),
 built for the root of its own name. It is timber's component `site`
 (`.config/timber.toml`): `site:archive` packs the build as
-`archive/site.tar.gz`, main's gate runs it on the pool's `linux-x64`
+`archive/sluice-site.tar.gz`, main's gate runs it on the pool's `linux-x64`
 runner for each landing that changes the site, and timber's workflow
 deploys each version that beta takes to the Worker `sluice-site`, which
 `wrangler.jsonc` names with its custom domain.

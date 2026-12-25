@@ -1,6 +1,3 @@
-# What a new worktree people make takes from the main one at post-start, via
-# `wt step copy-ignored`: the build cache, and nothing else. sluice's
-# checkouts never read this file: they share only the host's [[caches]]
-# (~/.config/sluice/config.toml). .devenv/ holds absolute paths into the
-# worktree that built it; .moon/cache likewise.
+# `wt step copy-ignored` copies this into a new worktree. Not .devenv/ or
+# .moon/cache, which hold absolute paths into the worktree that built them.
 target

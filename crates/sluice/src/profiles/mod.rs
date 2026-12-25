@@ -271,6 +271,7 @@ impl Bound {
             signer: instance.signing.as_ref().map(|s| s.signer.clone()),
             systems: instance.systems.clone(),
             expire_after: instance.expire_after,
+            version: crate::version::own().map(ToString::to_string),
         };
         let pulls = Arc::new(github::pulls::Pulls::new(
             Arc::new(
@@ -778,6 +779,7 @@ impl crate::exec::Host for Bound {
             signer: i.signing.as_ref().map(|s| s.signer.clone()),
             systems: i.systems.clone(),
             expire_after: i.expire_after,
+            version: crate::version::own().map(ToString::to_string),
         }
     }
 
@@ -1093,6 +1095,7 @@ mod tests {
                 &process,
                 kit.tasks(),
                 sluice_store::drive::SPOKEN,
+                crate::store_build(),
             ));
             let bound = Bound::open_holding(
                 repo.path(),
@@ -1130,8 +1133,13 @@ mod tests {
             let process = kit.state().join("attached-host-process");
             std::fs::create_dir_all(&process).unwrap();
             let stores = Arc::new(
-                Stores::new(&process, kit.tasks(), sluice_store::drive::SPOKEN)
-                    .attached(accounts(&folder, keys.clone())),
+                Stores::new(
+                    &process,
+                    kit.tasks(),
+                    sluice_store::drive::SPOKEN,
+                    crate::store_build(),
+                )
+                .attached(accounts(&folder, keys.clone())),
             );
             let pusher = |instance: Instance| {
                 let bound = Bound::open_holding(

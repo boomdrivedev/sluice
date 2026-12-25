@@ -109,6 +109,10 @@ keeps none (136; rule core.32).
 - **WHEN** the pull request's submission goes from queued to testing
 - **THEN** its check run is posted once, saying testing, with no read of GitHub's copy first
 
+#### Scenario: A round cut off
+- **WHEN** a round ends once it made 50 of the 183 checks a pull request's failed tasks need
+- **THEN** the next round reads back what GitHub holds and makes no check of one name twice
+
 ### Requirement: One query reads a branch's open pull requests whole
 When the list of a branch's open pull requests came back changed, while
 a pull request out of draft waits on its conditions, or when a pull
@@ -126,13 +130,47 @@ core.32).
 - **WHEN** the query's reviews hold one reviewer's approval on an older head and another's on the head
 - **THEN** the pull request counts one approval toward `reviews`
 
+### Requirement: A list of a pull request is read to its end
+sluice SHALL never take a part of a pull request's reviews, or of its
+checks and statuses, for the whole. Where GitHub says that one goes on, one
+query of that pull request alone SHALL read each further part, before the
+list decides anything or replaces what the host keeps as posted. A draft's
+lists, and a fork's, SHALL be asked for no further. A pull request whose head
+moved between two parts SHALL be left for the next round.
+
+#### Scenario: More checks than the query gives
+- **WHEN** main has two open pull requests, one with 183 checks on its head and one with 5
+- **THEN** the first costs one query more, and the second none of its own
+
+#### Scenario: A condition behind many checks
+- **WHEN** another system passed `qa/approved` on a head behind 120 other checks
+- **THEN** the pull request does not lack `qa/approved`
+
+#### Scenario: A push between two parts
+- **WHEN** a pull request's head moves after the first part of its checks was read
+- **THEN** that round neither submits it nor posts on it, and the next reads it at its new head
+
+### Requirement: The newest run of a check decides
+The newest check run of each name and app on a head SHALL decide, whether
+the one query read the pull request or it was read alone.
+
+#### Scenario: A check run again
+- **WHEN** a check of a head of 120 passed first and failed when it ran again
+- **THEN** the pull request lacks that check, read by the query or alone
+
 ### Requirement: A refused query falls back to the reads per pull request
 A query GitHub refuses other than for its allowance SHALL be followed,
-for that pass, by the REST reads per pull request, said once (136).
+for that pass, by the REST reads per pull request, said once (136). Where
+GitHub refuses a further part of one pull request's lists, that pull request
+alone SHALL be read so. Those reads SHALL read each list to its end.
 
 #### Scenario: The query refused
 - **WHEN** GitHub answers the query with an error that is not `RATE_LIMITED`
 - **THEN** that pass reads each pull request by REST, and says so once
+
+#### Scenario: A further part refused
+- **WHEN** GitHub answers the query, and refuses the next part of one pull request's checks
+- **THEN** that pass reads that pull request by REST, and takes the others as the query gave them
 
 ### Requirement: One list serves every branch of a repository
 Each branch that takes pull requests SHALL read its open pull requests from the repository's one list. A pass SHALL ask for a repository's list one time at most, a move on the host among its causes. A list this process holds that is newer than a branch's last reading SHALL serve the branch with no call (`one-forge-read-per-repository-per-interval@b3b6757cea2d`).

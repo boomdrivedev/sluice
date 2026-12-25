@@ -58,9 +58,12 @@ sluice submit main --subject "Batch review cards"   # one line saying what lands
 ```
 
 `--subject` titles the pull request a submit opens, on a branch that takes
-pull requests, and names the landing commit on any branch:
-`chore(land): #12 Batch review cards`. Without it, both are named by your
-branch.
+pull requests, and names the landing commit on any branch. Give a
+Conventional Commit, such as `feat: batch review cards`, where the landing is
+to read as a feature or a fix: by default it is the commit's first line whole.
+Any other subject follows the submission's number,
+`chore(land): #12 Batch review cards`. Without `--subject`, both are named by
+your branch.
 
 `--head` without `--check` submits a branch sluice lands on, such as a
 feature branch, by name, in place of your worktree's head. `feature/x`
@@ -388,6 +391,14 @@ and `sluice exec` prints their output as it comes. Ctrl-C on `sluice
 exec`, or the command killed, ends its run, and the run ends if sluice's
 host process stops; nothing of `sluice exec` runs on without it.
 
+`waiting: the host is drained; sluice undrain opens it` means that whoever
+runs this host closed it to new checks before a restart. Nothing is wrong
+with your work. Leave the command running: your check starts by itself once
+the host opens, and where a service manager keeps sluice's host process, the
+command waits through the restart too. A submission made meanwhile is
+queued, and starts the same way. Never run `sluice undrain` unless the user
+asks for it: it starts checks that the restart would then end.
+
 `sluice release` ends what your runs left up and frees the ports; release
 before removing a worktree by hand (`sluice exec <branch> --release` runs
 and releases in one go). See [references/exec.md](references/exec.md).
@@ -400,6 +411,36 @@ memory and wall time its last results on this host used. A host that
 hides its processes' environments, as macOS does, measures no check
 under moon and says so; read it on a Linux host. What it shows decides
 nothing: a run counts at its declared cost.
+
+## A slow check at a landed revision: `sluice check`
+
+Some checks are too slow for a gate, such as an end-to-end suite. To have
+one run at a revision the branch has landed, ask for it by its task or
+tag, by a commit or a tag of git's:
+
+```sh
+sluice check v0.42.0 --check '#check-e2e'                       # ask, and see where it stands
+sluice check v0.42.0 --check '#check-e2e' --wait --timeout 9m   # follow it; 5 while it goes on
+sluice check v0.42.0 --check '#check-e2e' --status              # where it stands, asking for nothing
+```
+
+- It is for landed revisions only. For work in your worktree, use
+  `sluice exec`; sluice refuses a revision the branch does not hold, exit
+  `2`. `--branch <branch>` names the branch where it is not the default.
+- Ask only when the check is wanted: nothing takes an ask back. Asking
+  again joins a run under way and is answered from a pass; it runs a
+  failed check again, so read `why` and the log first.
+- `--wait` exits `0` when every check passed, `1` when one failed, and `5`
+  when `--timeout` ran out, the checks still going. `--json` gives one
+  document for a tool, whose keys are in
+  <https://agentplot.github.io/sluice/reference/commands/#sluice-check>.
+- To only know where a check stands, use `--status`: it starts nothing
+  and exits `0` wherever the check stands. `not asked` means no result of
+  it counts there and no ask for it stands. A tag nobody asked for there
+  reads so even where its tasks passed, so name the tasks. It asks no
+  remote: where it refuses a tag, name the commit.
+- `waiting` comes with why. One that says no machine may run it needs the
+  policy or a machine changed, so tell the user rather than ask again.
 
 ## Servers in your worktree
 

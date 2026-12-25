@@ -292,6 +292,7 @@ fn a_list_the_runner_refuses_is_blamed_and_one_it_cannot_start_is_not() {
     assert!(doc.start_failures[0].words.contains("no moon on the PATH"));
     assert_eq!(doc.candidates[0].not_run_runs, 0);
     h.w().list_fails(None);
+    h.pass_waits();
     h.settle();
     assert_eq!(h.sub(id).state, State::Landed);
     assert!(h.doc().start_failures.is_empty());
@@ -345,20 +346,28 @@ fn signer(h: &Harness) -> Sluice<'_> {
         signer: Some("box".into()),
         systems: None,
         expire_after: sluice_core::EXPIRE_AFTER,
+        version: None,
     })
 }
 
 /// The pool's job of the last launch ends its run for a refusal of
 /// `#gate`, as its record writes it.
 fn job_refuses(h: &Harness) {
+    job_refuses_for(
+        h,
+        SettingsRefusal {
+            file: POLICY_PATH.into(),
+            gate: Some("bolt/*".into()),
+            entry: Some("#gate".into()),
+            why: "as the job read it".into(),
+            ..SettingsRefusal::default()
+        },
+    );
+}
+
+/// The pool's job of the last launch ends its run for `refused`.
+fn job_refuses_for(h: &Harness, refused: SettingsRefusal) {
     let claim = h.w().launches().last().expect("a launch").claim.clone();
-    let refused = SettingsRefusal {
-        file: POLICY_PATH.into(),
-        gate: Some("bolt/*".into()),
-        entry: Some("#gate".into()),
-        why: "as the job read it".into(),
-        ..SettingsRefusal::default()
-    };
     let ended = lead(h)
         .end_claimed(
             BRANCH,
@@ -393,27 +402,83 @@ fn a_pools_refusal_blames_only_once_the_leading_host_reads_it() {
     assert_eq!(why.len(), 1, "{why:?}");
     assert_eq!(why[0].why, "no task of the tree has the tag gate");
 
-    // It reads otherwise: nobody is blamed, and the run is tried again as
-    // one that ended with no result, up to the bound.
+    // It reads otherwise, as where an older sluice in the job does not know
+    // the setup: the tree has no fault, so nobody is blamed however often it
+    // happens, and the pool is tried again at waits that grow, its fault
+    // naming the setup and the version of the sluice that refused.
     let h = Harness::new(&on_a_pool());
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     let id = h.submit("unit/a");
     lead(&h).step(BRANCH).unwrap();
-    for n in 1..sluice_core::step::NOT_RUN_BOUND {
-        job_refuses(&h);
+    for n in 1..=2 * sluice_core::step::NOT_RUN_BOUND {
+        job_refuses_for(
+            &h,
+            SettingsRefusal {
+                file: POLICY_PATH.into(),
+                entry: Some("[pools.forge] setup".into()),
+                why: "[pools.forge] setup names nix, which sluice does not know".into(),
+                sluice: Some("0.9.1".into()),
+                ..SettingsRefusal::default()
+            },
+        );
         lead(&h).step(BRANCH).unwrap();
         let sub = h.sub(id);
         assert!(!sub.state.is_out() && sub.failed.is_empty(), "{sub:?}");
-        assert_eq!(h.doc().candidates[0].not_run_runs, n);
+        assert_eq!(h.doc().candidates[0].not_run_runs, 0);
+        assert_eq!(h.w().launches().len(), n as usize, "none while it waits");
+        let status = h.sluice().status(BRANCH).unwrap();
+        let [fault] = &status.start_failures[..] else {
+            panic!("one fault: {:?}", status.start_failures);
+        };
+        assert_eq!(
+            (fault.host.as_str(), fault.step.as_str(), fault.runs),
+            ("pool/forge", "setup", n.into())
+        );
+        assert!(
+            fault.words.contains("names nix") && fault.words.contains("sluice 0.9.1"),
+            "{fault:?}"
+        );
+        let wait = h.doc().start_failures[0].wait;
+        assert_eq!(wait, Some((60 << (n - 1)).min(1800)), "it grows");
+        h.pass_waits();
+        lead(&h).step(BRANCH).unwrap();
         assert_eq!(h.w().launches().len(), 1 + n as usize, "tried again");
     }
-    job_refuses(&h);
+    assert!(h.w().delivered().is_empty(), "nobody is told");
+}
+
+/// `a-run-whose-gate-never-started-blames-no-one`, of the leading host's
+/// own reading: where it cannot start the runner to read what a pool's job
+/// refused, the run counts toward nothing and nobody is blamed, however
+/// many rounds go by. The first reading it makes decides, and ends the
+/// fault it was shown under.
+#[test]
+fn a_refusal_the_leading_host_cannot_read_blames_nobody() {
+    let h = Harness::new(&on_a_pool());
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let id = h.submit("unit/a");
     lead(&h).step(BRANCH).unwrap();
-    let sub = h.sub(id);
-    assert_eq!(sub.state, State::Failed);
-    let named: Vec<_> = sub.failed.iter().map(|f| f.task.as_str()).collect();
-    assert_eq!(named, ["#gate"], "the bound, and no settings check");
-    assert!(sub.failed[0].not_run.is_some(), "{sub:?}");
+    job_refuses(&h);
+    h.w().list_fails(Some("no moon on the PATH"));
+    for _ in 0..2 * sluice_core::step::NOT_RUN_BOUND {
+        lead(&h).step(BRANCH).unwrap();
+        let sub = h.sub(id);
+        assert!(!sub.state.is_out() && sub.failed.is_empty(), "{sub:?}");
+        assert_eq!(h.doc().candidates[0].not_run_runs, 0);
+        assert_eq!(h.w().launches().len(), 1, "nothing is tried on its word");
+    }
+    let shown = h.doc().start_failures;
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].next_at.is_none(), "each round reads it again");
+    h.w().list_fails(None);
+    lead(&h).step(BRANCH).unwrap();
+    let shown = h.doc().start_failures;
+    assert_eq!(shown.len(), 1, "its own fault is over: {shown:?}");
+    assert_eq!(shown[0].host, "pool/forge", "it read otherwise");
+    assert_eq!(h.doc().candidates[0].not_run_runs, 0);
+    h.pass_waits();
+    lead(&h).step(BRANCH).unwrap();
+    assert_eq!(h.w().launches().len(), 2, "and is tried again");
 }
 
 /// satisfies: settings-check, "Settings a pool is not needed for".

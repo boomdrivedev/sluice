@@ -167,7 +167,7 @@ pub struct Posting {
 pub struct Posted {
     pub id: u64,
     /// Its name: `sluice`, or `sluice / <check> (<system>)` for one
-    /// required check on one system.
+    /// required check that ended without a pass on one system.
     #[serde(default = "sluice_check")]
     pub name: String,
     pub posting: Posting,
@@ -195,13 +195,37 @@ pub struct Listed {
     pub changed: bool,
 }
 
-/// An open pull request read whole, as one query reads every one of a
-/// branch's: its reviews that decide anything, the checks other
-/// systems posted on its head, sluice's own check runs there and when it
-/// was marked ready for review.
+/// An open pull request as one query reads every one of a branch's: what
+/// its lists hold, and when it was marked ready for review.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub pull: Pull,
+    pub lists: Lists,
+    /// When it was marked ready for review, oldest first, the last ten.
+    pub readied: Vec<DateTime<Utc>>,
+}
+
+/// What was read of a pull request's lists: all they hold, or nothing. A
+/// part of a list is never given, since a check or a review past it would
+/// read as missing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lists {
+    /// Each list to its end.
+    Whole(Whole),
+    /// A list goes on past what the query gives, on a draft or a fork's
+    /// pull request, of which no list decides anything.
+    Unread,
+    /// Its head moved between two parts of a list.
+    Moved,
+    /// The forge refused a further part of a list, in these words.
+    Refused(String),
+}
+
+/// All that a pull request's lists hold: its reviews that decide anything,
+/// the checks other systems posted on its head and sluice's own check runs
+/// there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Whole {
     /// Each reviewer's latest review that decides anything, which
     /// [`approvals`] counts as it counts every review.
     pub reviews: Vec<Review>,
@@ -210,8 +234,6 @@ pub struct Request {
     pub checks: Vec<Check>,
     /// sluice's own check runs on its head, each by its name.
     pub posted: Vec<Posted>,
-    /// When it was marked ready for review, oldest first, the last ten.
-    pub readied: Vec<DateTime<Utc>>,
 }
 
 /// The name of sluice's check of `task` on `system`.
@@ -254,7 +276,8 @@ pub trait Forge: Send + Sync {
     }
 
     /// Every open pull request into `base` read whole, in one query where
-    /// the forge answers one.
+    /// the forge answers one, and one more for each further part of a list
+    /// that goes on past what the query gives.
     fn requests(&self, repo: &Repo, base: &str) -> Result<Vec<Request>>;
 
     /// Pull request `number`, open or closed; `None` when there is none.
@@ -279,7 +302,8 @@ pub trait Forge: Send + Sync {
             .find(|p| p.name == SLUICE_CHECK))
     }
 
-    /// Every check run sluice's app posted on `rev`, each by its name.
+    /// Every check run sluice's app posted on `rev`, the latest of each
+    /// name.
     fn posted_all(&self, repo: &Repo, rev: &str) -> Result<Vec<Posted>>;
 
     /// Post sluice's check run on `rev`: update `existing`, or add one;

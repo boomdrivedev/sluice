@@ -111,8 +111,11 @@ Every result records which executor ran it and what it held.
 ### `[landing]`
 
 `subject` is the first line of a landing commit: `{id}` the submission,
-`{from}` the agent's branch, `{agent}`, `{to}` the branch landed on. The
-default is the conventional `chore(land): #{id} {from}`.
+`{from}` the submit's subject, or the agent's branch with none, `{agent}`,
+`{to}` the branch landed on. The default is the conventional
+`chore(land): #{id} {from}`. Under it, a subject that is a Conventional
+Commit, such as `feat: a place keeps its launch`, is the first line whole, and
+the `Sluice-Submission` trailer holds the number.
 
 ### Services the tests need
 
@@ -377,6 +380,7 @@ Author: sluice <sluice@localhost>
     Sluice-From: crw-1-unit-1 (unit/touches)
     Sluice-Tested: 9ab3d07c11
     Sluice-Result: passed (2 run, 31 replayed)
+    Sluice-Judged-At: c41e8f2d907a3b5e1c6f84d2a0b9e7c3f5182d6a
 ```
 
 ## 9. Reading and changing the queue

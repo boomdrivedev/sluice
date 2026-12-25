@@ -34,6 +34,7 @@ fn signed() -> Harness {
         signer: Some("box".into()),
         systems: None,
         expire_after: sluice_core::EXPIRE_AFTER,
+        version: None,
     });
     h.w().be_host("a");
     h.w().signs_as("box");
@@ -122,6 +123,7 @@ fn forge_passed(h: &Harness) {
                 timed_out: false,
                 why: None,
                 untaken: false,
+                never_cached: Vec::new(),
                 settings: Vec::new(),
             });
             r.place = None;
@@ -211,6 +213,21 @@ fn work_the_branch_already_holds_lands_with_nothing_run() {
     );
     assert_eq!(unsigned_reads(&h), 0, "read unsigned: {:?}", h.events());
     assert_eq!(landed.state, State::Landed, "{landed:?}");
+}
+
+/// A run that named no task passes with no follow-up: no result is asked of
+/// it at its end, since the gate reads nothing of what its combination
+/// changes.
+#[test]
+fn a_run_that_named_no_task_passes_with_no_follow_up() {
+    let h = signed();
+    let (_, two, before) = second_run_after_the_first_lands(&h, |a, tip| merged(&h, a, tip));
+    assert_eq!(h.sub(two).state, State::Landed, "{:?}", h.sub(two));
+    assert_eq!(h.started().len(), before + 2, "run once each");
+    assert!(!h
+        .events()
+        .iter()
+        .any(|e| matches!(e, Event::Opened { run, .. } if *run > 0)));
 }
 
 /// satisfies: `a-landing-reads-its-verdict-again-from-the-signed-runs`,

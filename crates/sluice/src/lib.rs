@@ -13,6 +13,7 @@ pub mod branch;
 mod build_revision;
 pub mod caller;
 pub mod cgroups;
+pub mod check;
 pub mod costs;
 pub mod equip;
 pub mod exec;
@@ -59,6 +60,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use sluice_core::overview::{in_queue, BranchView, CandidateView, Held};
 use sluice_core::records::{Beside, BranchHold, CopyBehind, Event, FailedTask, State, Submission};
+use sluice_core::start_failures::StartFailureView;
 use sluice_core::{
     Accepted, AmendRefusal, Clock, Collect, CopyDiffers, Forecast, Forecasted, GroupRequest,
     Lookup, Owed, Requester, Seams, Several, Sluice, Status, SubmitHead, SubmitRefusal,
@@ -106,6 +108,15 @@ pub const REVISION: &str = env!("SLUICE_REVISION");
 
 /// The build that made these bytes: the compiler and the target.
 pub const BUILD: &str = env!("SLUICE_BUILD");
+
+/// This binary's build, which weir names each store's tables by, so a
+/// store that another build of sluice filled is filled again from its own
+/// log at its opening
+/// (`every-copy-of-a-stores-tables-names-the-build-that-filled-them`): the
+/// revision and the build that `sluice --version` prints.
+pub fn store_build() -> weir_resident::store::Build {
+    weir_resident::store::Build::new(REVISION, BUILD)
+}
 
 /// What `sluice --version` prints after the name: the revision the binary
 /// was built from and the build that made it, and no version
@@ -174,6 +185,30 @@ Several worktrees are submitted all or none; the exit is 0 when every one
 landed, and otherwise the exit of the first, in the order given, that did not.";
 
 /// `sluice wait --help`'s examples and exits.
+const CHECK_AFTER_HELP: &str = "\
+Examples:
+  $ sluice check v1.4.0 --check '#check-e2e'
+  $ sluice check 4f1c9ae --check cli:e2e --check site:e2e --wait --json
+  $ sluice check 4f1c9ae --check '#check-e2e' --status
+
+A check that is running there is joined, and one that passed there is
+answered from its record. One that failed runs again. No merge waits for
+any of them, and nothing takes an ask back.
+
+With --status it asks for none: it says where each check stands, from the
+records as this host holds them, and starts no sluice host. A tag nobody
+asked for there, and a name no task has, read as not asked.
+
+Exit codes:
+  0    asked or answered; with --wait, every check passed; with --status,
+       wherever the checks stand
+  1    with --wait, every check ended and one or more failed
+  2    refused: the revision, a check or the branch; nothing was asked for
+  3    sluice itself failed; with --status, or no sluice host answers
+  5    --timeout ran out; the checks go on
+  64   a command line sluice cannot read
+  130  the wait was stopped; the checks go on";
+
 const WAIT_AFTER_HELP: &str = "\
 Examples:
   $ sluice wait 12
@@ -337,6 +372,15 @@ impl<T> Locked<T> for std::sync::Mutex<T> {
 /// `--timeout` is read by it too.
 pub fn timeout(text: &str) -> std::result::Result<std::time::Duration, String> {
     sluice_core::policy::parse_duration(text).map_err(|e| format!("{e:#}"))
+}
+
+/// When a wait bounded by `timeout` that starts now runs out.
+pub fn deadline(
+    clock: &dyn Clock,
+    timeout: Option<std::time::Duration>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    let long = |t| chrono::Duration::from_std(t).unwrap_or(chrono::Duration::MAX);
+    clock.now().checked_add_signed(long(timeout?))
 }
 
 #[derive(Parser, Debug)]
@@ -653,6 +697,36 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Run named checks at a revision the branch holds: checks too slow for
+    /// a merge, which nothing runs unless it is asked.
+    #[command(after_help = CHECK_AFTER_HELP)]
+    Check {
+        /// The revision: a commit, whole or shortened, or a tag.
+        revision: String,
+        /// A check to run there, a task or a tag of the runner's; give it
+        /// once for each.
+        #[arg(long = "check", value_name = "NAME", required = true)]
+        checks: Vec<String>,
+        /// The branch that holds the revision; the repository's default
+        /// branch where none is given.
+        #[arg(long)]
+        branch: Option<String>,
+        /// Follow the checks until each has ended, and exit by them; each
+        /// change is said on stderr.
+        #[arg(long)]
+        wait: bool,
+        /// Stop waiting after this long, as `90s`, `9m` or `1h30m`; the
+        /// checks go on.
+        #[arg(long, requires = "wait", value_parser = timeout)]
+        timeout: Option<std::time::Duration>,
+        /// Say where each check stands there and ask for none: a read, which
+        /// starts nothing.
+        #[arg(long, conflicts_with_all = ["wait", "timeout"])]
+        status: bool,
+        /// One JSON document on stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Change a queued submission's order, until it is under test.
     #[command(
         after_help = "Examples:\n  $ sluice amend 42 --after 40\n  $ sluice amend 42 --priority 5"
@@ -844,6 +918,37 @@ pub enum Command {
     /// sluice, in place of a restart, which would end the runs.
     #[command(after_help = "Example:\n  $ sluice hand-over")]
     HandOver,
+    /// Close this host to new checks before a restart, and wait until each
+    /// check that runs has ended.
+    ///
+    /// Run it before you restart the machine or the service that keeps
+    /// `sluice daemon`; a new sluice needs none, since `sluice hand-over`
+    /// keeps the checks that run. A drain ends no check and has no time
+    /// limit: it names each check it waits for, of every repository on the
+    /// host, and exits 0 once none is left. What is submitted or asked for
+    /// meanwhile waits. Ctrl-C ends the wait alone, and the host stays
+    /// drained. The restart opens the host again; so does `sluice
+    /// undrain`.
+    #[command(after_help = "Examples:\n  $ sluice drain\n  $ sluice drain --no-wait --json")]
+    Drain {
+        /// Close the host, name the checks that run, and exit at once.
+        #[arg(long)]
+        no_wait: bool,
+        /// One JSON document on stdout, once the wait ends.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open a drained host again: the checks that wait start as room
+    /// allows.
+    ///
+    /// Run it where no restart follows a `sluice drain`; a restart opens
+    /// the host by itself.
+    #[command(after_help = "Example:\n  $ sluice undrain")]
+    Undrain {
+        /// One JSON document on stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Install the hook that refuses updates to protected branches by
     /// anything but sluice; `submit`, `step` and `run` install it too.
     #[command(
@@ -1647,13 +1752,15 @@ pub enum JobCommand {
     /// its first line, its place's name on its second; `sluice job release`
     /// releases it after those steps. Where it made no checkout it writes
     /// no file; stopped, by Ctrl-C or SIGTERM, it releases the checkout at
-    /// once and writes none. Exits 0 once the report is kept, and 3 with
-    /// why where the run reported nothing.
+    /// once and writes none. Exits 0 once the report is kept, and 3 where
+    /// the run reported nothing, with why in --out's `why` and, where the
+    /// run could not start, the step it failed at in --out's `step`: equip,
+    /// runner, executor, checkout, room, setup or start.
     #[command(
         after_help = "Examples:\n  $ sluice job run --claim pool/forge/3 --branch main --out run --checkout checkout\n  $ sluice job run --claim pool/forge/3 --branch main --out run --checkout checkout --own-machine\n  $ sluice job run --head 4f2c9e1 --branch main --system linux-x64 --out run --checkout checkout"
     )]
     Run {
-        /// The claim the pool's job runs under, `pool/<pool>/<n>`.
+        /// The claim the pool's job runs under, `pool/<pool>/<n>-<revision>`.
         #[arg(long, conflicts_with = "head")]
         claim: Option<String>,
         /// A pull request's head, run with no claim.
@@ -1675,26 +1782,37 @@ pub enum JobCommand {
         #[command(flatten)]
         machine: JobMachine,
     },
-    /// Print the setup that the claim's pool, or with no claim the
-    /// branch's one pool on GitHub, names for its machines, in the order
-    /// of their install, read from the branch's policy at its current
-    /// revision: one name to a line, none where it names none. Reads no
-    /// record and no combination, and writes nothing. Where the policy
-    /// names no such pool on GitHub it prints nothing, says why and exits
-    /// 1.
+    // The setup is the tree's under test, and the gate the branch's
+    // (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`,
+    // `a-branchs-gate-is-read-from-its-current-revision@53ce3bf5686b`).
+    /// Print the setups that the tree under test names for the claim's
+    /// pool, or with no claim for the branch's one pool on GitHub, in the
+    /// order of their install: each on its own line with the releases it
+    /// installs, or the earlier setup that gives it, and no line where the
+    /// tree names none. The tree is the combination of the run --claim
+    /// holds, --head's, or with neither the commit checked out in this
+    /// folder. Which pool it is, and the checks, are read from the branch's
+    /// current revision. Writes nothing. Where the branch's policy names no such pool on
+    /// GitHub, no run is held under the claim, or the tree's setup cannot
+    /// be read, it prints nothing, says why and exits 1.
     #[command(
-        after_help = "Examples:\n  $ sluice job setup --claim pool/github/3 --branch main --json\n  {\"pool\":\"github\",\"setup\":[\"proto\"]}\n  $ sluice job setup --branch main\n  proto"
+        after_help = "Examples:\n  $ sluice job setup --claim pool/github/3-4f2c9e1 --branch main\n  proto 0.64.2\n  $ sluice job setup --head 4f2c9e1 --branch main\n  devenv 2.4.0, with nix 2.36.0\n  proto, given by devenv\n  $ sluice job setup --branch main --json\n  {\"pool\":\"github\",\"setup\":[]}"
     )]
     Setup {
         /// The branch whose policy names the pool.
         #[arg(long)]
         branch: String,
-        /// The claim the pool's job runs under, `pool/<pool>/<n>`; with
-        /// none, the branch's one pool on GitHub, as for a pull request's
-        /// head.
-        #[arg(long)]
+        /// The claim the pool's job runs under, `pool/<pool>/<n>-<revision>`,
+        /// whose run's combination names the setup.
+        #[arg(long, conflicts_with = "head")]
         claim: Option<String>,
-        /// Print `{"pool":"<name>","setup":[...]}`.
+        /// A pull request's head, which names the setup, for the branch's
+        /// one pool on GitHub; with no --claim either, the commit checked
+        /// out in this folder.
+        #[arg(long)]
+        head: Option<String>,
+        /// Print `{"pool":"<name>","setup":[...]}`, each setup with its
+        /// releases, archives and SHA-256.
         #[arg(long)]
         json: bool,
     },
@@ -1759,7 +1877,9 @@ pub enum JobCommand {
     /// run ended with no outcome. A run whose run job handed over no
     /// report and no why, or says its run was lost, counts toward the runs
     /// in a row, naming the workflow run where GitHub keeps its log; one
-    /// whose tests never began counts toward nothing. Refused, exit 1 with
+    /// whose tests never began counts toward nothing, and is kept as the
+    /// pool's fault at the step that --from's `step` names, `setup` where
+    /// the machine's setup could not be installed. Refused, exit 1 with
     /// nothing written, where the claim no longer holds the run. With
     /// --head, a pull request's head run's bundle is added, under no claim,
     /// writing no state.
@@ -2003,6 +2123,7 @@ impl Cli {
                 Command::Status { .. } => "status",
                 Command::Overview { .. } => "overview",
                 Command::Refresh { .. } => "refresh",
+                Command::Check { .. } => "check",
                 Command::Amend { .. } => "amend",
                 Command::Withdraw { .. } => "withdraw",
                 Command::Exec { .. } => "exec",
@@ -2015,6 +2136,8 @@ impl Cli {
                 Command::Host { .. } => "host",
                 Command::Daemon => "daemon",
                 Command::HandOver => "hand-over",
+                Command::Drain { .. } => "drain",
+                Command::Undrain { .. } => "undrain",
                 Command::Protect { .. } => "protect",
                 Command::Hook { .. } => "hook",
                 Command::Guard => "guard",
@@ -2060,6 +2183,7 @@ impl Cli {
                 | Command::Status { json, .. }
                 | Command::Overview { json, .. }
                 | Command::Refresh { json, .. }
+                | Command::Check { json, .. }
                 | Command::Exec { json, .. }
                 | Command::Equip { json, .. }
                 | Command::Costs { json, .. }
@@ -2070,6 +2194,8 @@ impl Cli {
                 | Command::Withdraw { json, .. }
                 | Command::Release { json, .. }
                 | Command::Protect { json, .. }
+                | Command::Drain { json, .. }
+                | Command::Undrain { json }
                 | Command::Forge {
                     command: ForgeCommand::Check { json, .. },
                 }
@@ -2351,8 +2477,8 @@ fn dispatch(
         command => Cli { command, ..cli },
     };
     let s = Sluice::new(seams, clock).as_peer(host.peer());
-    // A one-shot read, a status in each form, a one-shot overview, the home
-    // view and a forecast, asks sluice's host process for a reading of the
+    // A one-shot read, a status in each form, one of named checks among
+    // them, a one-shot overview, the home view and a forecast, asks sluice's host process for a reading of the
     // repository current within its tick, starting it where none answers,
     // and then reads every branch as the host holds it, fetching nothing of
     // its own (`reads-go-through-the-resident`): a forecast beside a reader
@@ -2363,6 +2489,7 @@ fn dispatch(
         None | Some(Command::Status { .. })
             | Some(Command::Overview { watch: false, .. })
             | Some(Command::Submit { check: true, .. })
+            | Some(Command::Check { status: true, .. })
     );
     let (s, _reading) = match one_shot {
         true => {
@@ -2599,6 +2726,9 @@ fn dispatch(
                 if let Some(line) = overview::room_line(&room) {
                     writeln!(out, "{line}")?;
                 }
+                for line in overview::line_of_runs(&room) {
+                    writeln!(out, "{line}")?;
+                }
             }
             Ok(0)
         }
@@ -2660,7 +2790,11 @@ fn dispatch(
                     let branch = sub.branch.clone();
                     let pusher = pushers.pusher(&branch)?;
                     let room = s.room(host.reserved())?;
-                    let status = s.status(&branch)?;
+                    let mut status = s.status(&branch)?;
+                    // Of the queue's faults, those it waits for, under its
+                    // own line.
+                    let faults = faults_of(&s, &sub);
+                    status.start_failures.clear();
                     let names = status_names(&status, std::slice::from_ref(&sub));
                     let testing =
                         progress::lines(&s, &branch, Some(sub.id), clock.now(), Some(&names))?;
@@ -2692,6 +2826,9 @@ fn dispatch(
                         Some(&room),
                         out,
                     )?;
+                    for fault in &faults {
+                        writeln!(out, "{}", words::start_failed(&branch, fault))?;
+                    }
                     out.write_all(&logs)?;
                     for line in of_checks {
                         writeln!(out, "{line}")?;
@@ -3043,6 +3180,45 @@ fn dispatch(
         }
         .run(&s, out),
         Command::Previews { json } => preview::list(&s, host, json, out),
+        Command::Check {
+            revision,
+            checks,
+            branch,
+            wait,
+            timeout,
+            status,
+            json,
+        } => {
+            let ask = host_process::protocol::CheckAsk {
+                revision,
+                checks,
+                branch,
+                wait,
+                json,
+            };
+            if status {
+                return check::status(&s, host, &ask, out);
+            }
+            let deadline = deadline(clock, timeout);
+            let asked = match check::read(&s, host, &ask)? {
+                Ok(asked) => asked,
+                Err(refused) => return refused.say(json, out),
+            };
+            if !wait {
+                let code = check::write(&s, &asked, &ask, out)?;
+                serve();
+                return Ok(code);
+            }
+            let answer = s.ask_checks(&asked)?;
+            serve();
+            let waits = check::Waits {
+                deadline,
+                clock,
+                pause,
+            };
+            let mut step = || s.answer(&asked);
+            check::follow(&ask, answer, &waits, &mut step, &mut telemetry::say, out)
+        }
         Command::Release {
             name: Some(name),
             accept_failure,
@@ -3108,8 +3284,8 @@ fn dispatch(
             host_process::run(telemetry::Choices::default(), Default::default())
         }
         Command::Daemon => host_process::daemon(telemetry::Choices::default(), Default::default()),
-        // main answers it before any repository is read.
-        Command::HandOver => Ok(0),
+        // main answers each before any repository is read.
+        Command::HandOver | Command::Drain { .. } | Command::Undrain { .. } => Ok(0),
         Command::Protect { remove, json, .. } => {
             let dir = caller::folder()?;
             if remove {
@@ -3483,6 +3659,50 @@ fn tell_hold(
         *said = now;
     }
     Ok(())
+}
+
+/// Say each of `faults`, the queue's faults that the submission a wait
+/// follows waits for, once: when they begin, and again once one of them,
+/// its step, its words or its next try changes. `said` holds them as last
+/// said; more runs of a fault alone say nothing, nor does a wait that is
+/// over, whose try is under way.
+fn tell_faults(
+    out: &mut dyn Write,
+    branch: &str,
+    faults: Vec<StartFailureView>,
+    said: &mut Vec<StartFailureView>,
+) -> Result<()> {
+    let same = |now: &StartFailureView, before: &StartFailureView| {
+        let next_at = now.next_at.clone().or_else(|| before.next_at.clone());
+        let now = StartFailureView {
+            next_at,
+            runs: before.runs,
+            ..now.clone()
+        };
+        now == *before
+    };
+    if faults.len() != said.len() || !faults.iter().zip(&*said).all(|(f, s)| same(f, s)) {
+        for fault in &faults {
+            writeln!(out, "{}", words::start_failed(branch, fault))?;
+        }
+    }
+    *said = faults;
+    Ok(())
+}
+
+/// The queue's faults that `sub` waits for, as its branch's view gives
+/// them. They decide nothing, so a read that fails gives none.
+fn faults_of(s: &Sluice<'_>, sub: &Submission) -> Vec<StartFailureView> {
+    let view = s.branch_view_of(&sub.branch).ok();
+    view.map(|v| v.faults_of(sub.id)).unwrap_or_default()
+}
+
+/// `doc`, a submission's document, with the queue's faults that it waits
+/// for under `start_failures`, where there are any.
+fn with_faults(doc: &mut serde_json::Value, faults: &[StartFailureView]) {
+    if !faults.is_empty() {
+        doc["start_failures"] = serde_json::json!(faults);
+    }
 }
 
 /// Say that `sluice run` passed `branch` by, its status read or round
@@ -4090,8 +4310,17 @@ fn group_end(
     }
     if waiting.json {
         let mut submissions = Vec::new();
+        let view = s.branch_view_of(branch).ok();
         for (item, sub, by) in &ended {
             let mut record = with_carried(serde_json::to_value(sub)?, by.as_ref());
+            // One that still waits names the faults it waits for.
+            let follows = match by {
+                Some(CarriedBy::Entry(e)) => e.id,
+                _ => sub.id,
+            };
+            if let Some(v) = &view {
+                with_faults(&mut record, &v.faults_of(follows));
+            }
             record["worktree"] = serde_json::json!(item.worktree);
             submissions.push(with_copy(record, item.copy.as_ref())?);
         }
@@ -4271,12 +4500,18 @@ fn with_copy(mut doc: serde_json::Value, copy: Option<&CopyDiffers>) -> Result<s
 }
 
 /// A submission's record as a `--json` document, with `copy` as
-/// [`with_copy`] adds it.
-fn record_json(sub: &Submission, copy: Option<&CopyDiffers>) -> Result<String> {
-    Ok(match copy {
-        Some(_) => crate::json::pretty(&with_copy(serde_json::to_value(sub)?, copy)?)?,
-        None => serde_json::to_string_pretty(sub)?,
-    })
+/// [`with_copy`] adds it, and `faults`, those it waits for.
+fn record_json(
+    sub: &Submission,
+    copy: Option<&CopyDiffers>,
+    faults: &[StartFailureView],
+) -> Result<String> {
+    if copy.is_none() && faults.is_empty() {
+        return Ok(serde_json::to_string_pretty(sub)?);
+    }
+    let mut doc = with_copy(serde_json::to_value(sub)?, copy)?;
+    with_faults(&mut doc, faults);
+    Ok(crate::json::pretty(&doc)?)
 }
 
 /// How a command waits on a submission.
@@ -4696,6 +4931,8 @@ pub fn follow_waiting<'a>(
         tell_released(&waiter.came(), &own.branch, ask.json, out)?;
     }
     let mut said_before = said_before;
+    // The queue's faults as last said, whatever the wait follows.
+    let mut said_faults = Vec::new();
     let mut stepped = wait_ask(
         process,
         here,
@@ -4717,6 +4954,7 @@ pub fn follow_waiting<'a>(
                     &folder,
                     &mut ask,
                     &mut waiter,
+                    &mut said_faults,
                     deadline,
                     clock,
                     pause,
@@ -4732,6 +4970,7 @@ pub fn follow_waiting<'a>(
                     &folder,
                     &mut ask,
                     &mut waiter,
+                    &mut said_faults,
                     None,
                     clock,
                     pause,
@@ -4749,6 +4988,7 @@ pub fn follow_waiting<'a>(
                     &mut waiter,
                     (own, follows),
                     said_before.take(),
+                    &mut said_faults,
                     deadline,
                     clock,
                     pause,
@@ -4834,6 +5074,7 @@ fn follow_pull(
     folder: &std::path::Path,
     ask: &mut host_process::protocol::WaitAsk,
     waiter: &mut subscriber::Waiter<'_>,
+    said_faults: &mut Vec<StartFailureView>,
     deadline: Option<chrono::DateTime<chrono::Utc>>,
     clock: &dyn Clock,
     pause: &dyn Pause,
@@ -4863,12 +5104,19 @@ fn follow_pull(
     let reports = waiter.tick(clock);
     tell_released(&reports, &branch, json, out)?;
     if !json {
-        tell_hold(
-            out,
-            &branch,
-            hold_in(waiter.document(), &branch).as_ref(),
-            &mut said_hold,
-        )?;
+        let view = waiter.document().and_then(|doc| branch_in(doc, &branch));
+        let hold = view.as_ref().and_then(|v| v.held.as_ref());
+        tell_hold(out, &branch, hold, &mut said_hold)?;
+        // The faults of what the requests were taken in as.
+        if let Some(view) = &view {
+            let mut faults: Vec<StartFailureView> = Vec::new();
+            for fault in taken_in(ask).into_iter().flat_map(|id| view.faults_of(id)) {
+                if !faults.contains(&fault) {
+                    faults.push(fault);
+                }
+            }
+            tell_faults(out, &branch, faults, said_faults)?;
+        }
     }
     if INTERRUPTED.load(Ordering::SeqCst) || !pause.pause() {
         return stop(STOPPED, ask, out);
@@ -4888,6 +5136,7 @@ fn follow_submission(
     waiter: &mut subscriber::Waiter<'_>,
     followed: (Submission, Submission),
     said_before: Option<State>,
+    said_faults: &mut Vec<StartFailureView>,
     deadline: Option<chrono::DateTime<chrono::Utc>>,
     clock: &dyn Clock,
     pause: &dyn Pause,
@@ -5009,6 +5258,7 @@ fn follow_submission(
             }
             if let Some(v) = &view {
                 tell_hold(out, &branch, v.held.as_ref(), &mut said_hold)?;
+                tell_faults(out, &branch, v.faults_of(id), said_faults)?;
             }
         }
         // As it stands when its time ran out or it was stopped: its own
@@ -5027,6 +5277,9 @@ fn follow_submission(
                 let mut doc = with_carried(doc, by.as_ref());
                 if let Some(c) = view.as_ref().and_then(|v| progress::own(v, id)) {
                     under_test(&mut doc, c);
+                }
+                if let Some(v) = &view {
+                    with_faults(&mut doc, &v.faults_of(id));
                 }
                 writeln!(out, "{}", crate::json::pretty(&doc)?)?;
             } else {
@@ -5200,13 +5453,17 @@ fn not_asked_lines(s: &Sluice<'_>, sub: &Submission) -> Vec<String> {
 }
 
 /// `doc`, `sub`'s record, with what its combination under test waits for
-/// and why its last run had no outcome, as [`under_test`] gives them. It
-/// decides nothing, so a read that fails adds nothing.
+/// and why its last run had no outcome, as [`under_test`] gives them, and
+/// the queue's faults that it waits for. It decides nothing, so a read that
+/// fails adds nothing.
 fn with_waiting(s: &Sluice<'_>, sub: &Submission, mut doc: serde_json::Value) -> serde_json::Value {
-    let view = s.branch_view_of(&sub.branch).ok();
-    if let Some(c) = view.as_ref().and_then(|v| progress::own(v, sub.id)) {
+    let Ok(view) = s.branch_view_of(&sub.branch) else {
+        return doc;
+    };
+    if let Some(c) = progress::own(&view, sub.id) {
         under_test(&mut doc, c);
     }
+    with_faults(&mut doc, &view.faults_of(sub.id));
     doc
 }
 
@@ -5577,10 +5834,13 @@ fn tell_released(
     Ok(())
 }
 
-/// `branch`'s hold, as the last document `sluice host` sent the
-/// wait has it; `None` where it has none or none came.
-fn hold_in(doc: Option<&serde_json::Value>, branch: &str) -> Option<BranchHold> {
-    branch_in(doc?, branch)?.held
+/// The submissions that the pull request `ask` follows, or the act's, were
+/// last read taken in as and still wait.
+fn taken_in(ask: &host_process::protocol::WaitAsk) -> Vec<u64> {
+    let one = ask.pull.iter().filter_map(|p| p.taken);
+    let act = ask.pulls.iter().flat_map(|g| &g.items);
+    one.chain(act.filter(|i| i.decided.is_none()).filter_map(|i| i.id))
+        .collect()
 }
 
 /// Submission `id`'s record, from the records of `branch` alone, whatever
@@ -6561,7 +6821,7 @@ fn takes_pulls(s: &Sluice<'_>, branch: &str) -> Result<bool> {
     let Some(tip) = s.branch_read(branch)? else {
         return Ok(false);
     };
-    Ok(s.rules_at(branch, &tip)?
+    Ok(s.rules_in_force(branch, &tip)?
         .is_some_and(|r| r.pull_requests.is_some()))
 }
 
@@ -7364,7 +7624,7 @@ fn pull_still(
     }
     if let Some(sub) = sub {
         if json {
-            writeln!(out, "{}", record_json(&sub, copy)?)?;
+            writeln!(out, "{}", record_json(&sub, copy, &faults_of(s, &sub))?)?;
         } else {
             writeln!(out, "still waiting: sluice wait {}", sub.id)?;
         }
@@ -8189,7 +8449,8 @@ fn write_status(
     if let Some(hold) = &status.gate_held {
         writeln!(out, "{}", words::gate_held(&status.branch, hold))?;
     }
-    // The queue's own fault: runs that could not start, each host's.
+    // The queue's own fault: runs that could not start, each host's or
+    // pool's, with its next try.
     for failure in &status.start_failures {
         writeln!(out, "{}", words::start_failed(&status.branch, failure))?;
     }

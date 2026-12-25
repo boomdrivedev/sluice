@@ -100,9 +100,9 @@ impl Why {
         SettingsRefusal {
             file: path.into(),
             line: self.line,
-            gate: None,
             entry: self.entry,
             why: self.why,
+            ..SettingsRefusal::default()
         }
     }
 }

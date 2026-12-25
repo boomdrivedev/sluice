@@ -524,6 +524,30 @@ mod tests {
             assert_eq!(aws.state().builds.len(), 4);
         })
     }
+
+    /// An earlier branch's build of the same number is no build of a claim
+    /// that names its own combination: neither the listing nor the token,
+    /// which AWS allows 64 characters, answers with it, and a new build
+    /// starts (`a-run-is-taken-only-by-a-written-claim@678ec5ad62ac`).
+    #[test]
+    fn an_earlier_branchs_build_of_the_same_number_is_not_the_claims() {
+        crate::in_kit(|kit, _| {
+            let scratch = Scratch::new(&kit, "same-number");
+            let aws = Arc::new(Fake::new().at(crate::kit_clock(&kit)));
+            let p = pool(&aws, &scratch);
+            for older in ["pool/codebuild/4", "pool/codebuild/4-54675ae00000"] {
+                p.launch(&launch(older)).unwrap();
+            }
+            let claim = "pool/codebuild/4-c0ffee000000";
+            assert!(claim.len() <= 64);
+            let job = || p.job(&kind(), &runners(), claim, None).unwrap();
+            assert_eq!(job(), Job::None);
+            p.launch(&launch(claim)).unwrap();
+            assert_eq!(aws.state().builds.len(), 3, "a build of its own");
+            assert_eq!(job(), Job::Queued);
+        })
+    }
+
     /// The time `secs` seconds into the day the tests are set on.
     fn at(secs: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(1_794_000_000 + secs, 0).unwrap()

@@ -28,7 +28,7 @@ What sluice's code holds at e56a904b is what the records replace:
 - **A place git left locked cannot be released.** A `git worktree add`
   that never finished leaves the worktree locked `initializing`, and
   every release after it fails on `cannot remove a locked working tree`
-  (wldn's gate box, switchboard-kit's
+  (a client's gate box, switchboard-kit's
   `sluice/try/bolt/productions-first-install-stands-as-you-decided/6`,
   2026-11-13, signal `2026-11-13-agentplot-operator-4dd5f9aa/01`).
 - **A change of lead changes runs.** A lead does not show its sign of

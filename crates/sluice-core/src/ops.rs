@@ -17,7 +17,7 @@ use crate::overview::{after_landed, BranchView};
 use crate::records::{
     CandidateState, Event, InStep, QueueStep, State, Submission, Withdrawal, SUBMISSION_SCHEMA,
 };
-use crate::settings::{branch_lacks, SettingsRead};
+use crate::settings::{branch_lacks, mended_by, unread_keys, GateEntry, SettingsRead};
 use crate::step::passes_through;
 use crate::takes::OpenTake;
 use crate::{Found, Sluice};
@@ -483,10 +483,11 @@ pub struct Status {
     /// tree gives, and the submissions that wait on them
     /// (`a-branch-already-naming-a-check-nothing-gives-blames-no-one`).
     pub gate_held: Option<crate::records::GateHold>,
-    /// Each host whose runs of the branch could not start, the queue's own
-    /// fault, with the step that failed and its words
+    /// Each host or pool whose runs of the branch could not start, the
+    /// queue's own fault, for each system, with the step that failed, its
+    /// words and when it tries again
     /// (`a-run-whose-gate-never-started-blames-no-one`).
-    pub start_failures: Vec<crate::records::StartFailure>,
+    pub start_failures: Vec<crate::start_failures::StartFailureView>,
     /// This host's copy of the branch, while a round could not level it to
     /// the landing (`a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`).
     pub copy: Option<crate::records::CopyBehind>,
@@ -634,7 +635,7 @@ impl Sluice<'_> {
         let Some(at) = self.seams.branch.fetch(branch)? else {
             return Ok(own);
         };
-        let Some(rules) = self.rules_at(branch, &at)? else {
+        let Some(rules) = self.rules_in_force(branch, &at)? else {
             return Ok(own);
         };
         if self.seams.branch.copy(branch)? == HostCopy::Itself {
@@ -806,7 +807,7 @@ impl Sluice<'_> {
         let tip = self.seams.branch.fetch(&req.branch)?;
         match &tip {
             None => whole(SubmitRefusal::NoBranch),
-            Some(tip) if self.rules_at(&req.branch, tip)?.is_none() => {
+            Some(tip) if self.rules_in_force(&req.branch, tip)?.is_none() => {
                 whole(SubmitRefusal::NotManaged)
             }
             Some(_) => {
@@ -941,12 +942,13 @@ impl Sluice<'_> {
             .map(|(a, warnings)| Accepted { warnings, ..a })
             .collect();
         // Work on a branch whose records are on its remote may be taken by
-        // no instance now running: the first pool is asked to advance the
+        // no instance now running: the first pool that starts jobs is asked to advance the
         // branch, once for the act. A wake that is lost delays it and loses
         // nothing (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
         if let Some(policy) = self.policy_at(&tip)? {
             let rules = policy.rules_for(&req.branch)?.cloned();
-            if let (Some(rules), Some(pool)) = (rules, policy.pools.first()) {
+            let pool = policy.pools.iter().find(|p| p.starts_jobs());
+            if let (Some(rules), Some(pool)) = (rules, pool) {
                 if rules.signed {
                     if let Err(e) =
                         self.seams
@@ -1011,7 +1013,7 @@ impl Sluice<'_> {
         let Some(at) = self.seams.branch.fetch(branch)? else {
             return Ok(Err(SubmitRefusal::NoHead(branch.into())));
         };
-        if self.rules_at(branch, &at)?.is_none() {
+        if self.rules_in_force(branch, &at)?.is_none() {
             return Ok(Err(SubmitRefusal::NotLandedOn));
         }
         let session = Session {
@@ -1049,6 +1051,17 @@ impl Sluice<'_> {
             let behind = !self.seams.branch.contains(head, tip)?;
             Ok(Err(SubmitRefusal::Settings { refusals, behind }))
         };
+        let waits = |held: Vec<GateEntry>| -> Vec<String> {
+            held.iter()
+                .map(|e| {
+                    format!(
+                        "{}: the submission waits until work lands that {}",
+                        branch_lacks(branch, e),
+                        mended_by(e)
+                    )
+                })
+                .collect()
+        };
         let unread = |e: &anyhow::Error| {
             vec![format!(
                 "the task runner could not be started, so whether each check that {branch} \
@@ -1056,7 +1069,14 @@ impl Sluice<'_> {
             )]
         };
         let settings = match self.settings_at(branch, head)? {
-            SettingsRead::Refused(why) => return refused(why),
+            SettingsRead::Refused(why) => {
+                return match self.part_refusals(tip, &why) {
+                    Ok((own, held)) if own.is_empty() => Ok(Ok(waits(held))),
+                    Ok((own, _)) => refused(own),
+                    Err(e) if passes_through(&e) => Err(e),
+                    Err(_) => refused(why),
+                }
+            }
             SettingsRead::Read(settings) => settings,
         };
         let worktree = session.from.path.as_ref().filter(|_| session.head == *head);
@@ -1079,16 +1099,7 @@ impl Sluice<'_> {
         if !own.is_empty() {
             return refused(own);
         }
-        Ok(Ok(held
-            .iter()
-            .map(|e| {
-                format!(
-                    "{}: the submission waits until work lands that adds the task or stops \
-                     requiring it",
-                    branch_lacks(branch, e)
-                )
-            })
-            .collect()))
+        Ok(Ok(waits(held)))
     }
 
     /// Refuse `session`'s submission to `branch`, whose revision is `tip`,
@@ -1219,7 +1230,7 @@ impl Sluice<'_> {
             }
             return Ok(Err(SubmitRefusal::NoBranch));
         };
-        if self.rules_at(branch, &tip)?.is_none() {
+        if self.rules_in_force(branch, &tip)?.is_none() {
             return Ok(Err(SubmitRefusal::NotManaged));
         }
         Ok(Ok(self.forecast_onto(
@@ -1250,7 +1261,7 @@ impl Sluice<'_> {
         if !branch.holds(&queue.tip)? || !branch.holds(head)? || self.lacks(&queue)? {
             return Ok(None);
         }
-        if self.rules_at(&view.branch, &queue.tip)?.is_none() {
+        if self.rules_in_force(&view.branch, &queue.tip)?.is_none() {
             return Ok(Some(Err(SubmitRefusal::NotManaged)));
         }
         Ok(Some(Ok(self.forecast_on(
@@ -1348,7 +1359,7 @@ impl Sluice<'_> {
         // counts names wait out of the chain, ahead of nothing; where the
         // approvals cannot be read, each one waits, as the round holds them
         // (design.md D3, D4).
-        let awaiting = match self.rules_at(branch, &tip)? {
+        let awaiting = match self.rules_in_force(branch, &tip)? {
             None => BTreeSet::new(),
             Some(rules) => {
                 let queued = || {
@@ -1847,7 +1858,7 @@ impl Sluice<'_> {
     /// from that revision names it. An update to it by anything but sluice
     /// is refused (`the-protection-refuses-a-change-of-a-guarded-refs-value`).
     pub fn protects(&self, branch: &str, at: &Rev) -> Result<bool> {
-        Ok(self.rules_at(branch, at)?.is_some())
+        Ok(self.rules_in_force(branch, at)?.is_some())
     }
 
     /// The submissions that still need `branch`: in a chain, or landing.
@@ -1884,8 +1895,9 @@ impl Sluice<'_> {
     }
 
     /// Whether `branch`'s records hold a submission not out, a combination
-    /// under test, a checkout to release, one a round left untried among
-    /// them, or a take owed to a branch that follows it, the question `sluice run` asks
+    /// under test, a check asked for that a machine may take, a checkout to
+    /// release, one a round left untried among them, or a take owed to a
+    /// branch that follows it, the question `sluice run` asks
     /// of each branch on every pass, read from the records alone: no
     /// revision of the branch and no policy, so a branch with nothing in
     /// play costs its pass the records' read. A run goes on after its queue
@@ -1909,9 +1921,11 @@ impl Sluice<'_> {
             .as_ref()
             .is_some_and(|l| l.refused.is_some())
         {
-            return Ok(!line.doc.release.is_empty() || self.left_in_play(&line)?);
+            let asked = line.doc.asked.iter().any(|a| a.at_work());
+            return Ok(asked || !line.doc.release.is_empty() || self.left_in_play(&line)?);
         }
         Ok(line.subs.values().any(|s| !s.state.is_out())
+            || line.doc.asked.iter().any(|a| a.at_work())
             || line.doc.candidates.iter().any(|c| c.state.under_test())
             || !line.doc.release.is_empty()
             || self.left_in_play(&line)?)
@@ -1976,7 +1990,18 @@ impl Sluice<'_> {
             None => None,
         };
         let parallel = rules.as_ref().map(|r| r.parallel);
-        let mut warnings = policy.map(|p| p.warnings).unwrap_or_default();
+        // The branch's own faults first: nobody is blamed for one, and work
+        // that mends it lands.
+        let faults = policy.iter().flat_map(unread_keys);
+        let says = |e: GateEntry| {
+            format!(
+                "{}; work that {} lands",
+                branch_lacks(branch, &e),
+                mended_by(&e)
+            )
+        };
+        let mut warnings: Vec<String> = faults.map(says).collect();
+        warnings.extend(policy.map(|p| p.warnings).unwrap_or_default());
         warnings.extend(kept_out.iter().map(|t| kept_out_warning(branch, t)));
         let refused = self
             .refusal(branch)?
@@ -2076,7 +2101,7 @@ impl Sluice<'_> {
             held: line.doc.held.clone(),
             key_held: line.doc.key_held.clone(),
             gate_held: line.doc.gate_held.clone(),
-            start_failures: line.doc.start_failures.clone(),
+            start_failures: crate::start_failures::views(&line.doc, &self.now()),
             landing_refused: line
                 .doc
                 .landing
@@ -2550,6 +2575,14 @@ mod tests {
             Ok((branch == BRANCH).then(|| Rev::new("tip")))
         }
 
+        fn named(&self, _: &str, _: &str) -> Result<sluice_seams::Named> {
+            unreachable!("a submit names no revision")
+        }
+
+        fn named_here(&self, _: &str, _: &str) -> Result<sluice_seams::Named> {
+            unreachable!("a submit names no revision")
+        }
+
         fn copy(&self, _: &str) -> Result<HostCopy> {
             Ok(HostCopy::Itself)
         }
@@ -2585,6 +2618,10 @@ mod tests {
         }
 
         fn contains(&self, _: &Rev, _: &Rev) -> Result<bool> {
+            unreachable!("a submit reads no history")
+        }
+
+        fn lacked(&self, _: &Rev, _: &Rev) -> Result<Vec<Rev>> {
             unreachable!("a submit reads no history")
         }
 
@@ -2867,6 +2904,9 @@ mod tests {
             unreachable!("a submit runs nothing")
         }
 
+        fn one_command(&self, _: &sluice_seams::Settings) -> Result<bool> {
+            unimplemented!()
+        }
         fn session_runs(&self) -> Result<Vec<HostRun>> {
             unreachable!("a submit runs nothing")
         }

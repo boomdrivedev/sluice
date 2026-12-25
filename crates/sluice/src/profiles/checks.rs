@@ -75,7 +75,8 @@ use sluice_seams::{
     log_tail, AtBound, Enforced, Equip, EquipStep, Equipped, Found, HostRun, KeptOutTask, Limits,
     Listed, Listing, Network, NotRun, Outcome, Part, Place, Progress, Proof, Reading, Reads,
     Refusals, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Setting, Settings,
-    Source, StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, TasksOf, Tests, Through,
+    Source, StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, TasksHeld, TasksOf, Tests,
+    Through,
 };
 
 use super::moon::{self, Moon};
@@ -193,6 +194,9 @@ pub struct Plan {
     /// Targets the runner keeps out of its CI mode, so never runs (moon's
     /// `runInCI: false`); each reads missing.
     pub kept_out: Vec<String>,
+    /// The targets, and the tasks they depend on, that the runner never
+    /// caches: moon's with `cache: false`, and the command runner's one.
+    pub never_cached: Vec<String>,
     /// Whether the run holds a test `[tests] cold` names, so is given none
     /// of the host's caches.
     pub cold: bool,
@@ -225,6 +229,9 @@ struct Meta {
     /// `Plan::kept_out`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     kept_out: Vec<String>,
+    /// `Plan::never_cached`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    never_cached: Vec<String>,
     /// `Plan::deps`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     deps: BTreeMap<String, Vec<String>>,
@@ -302,8 +309,9 @@ pub struct Checks {
     /// The pools this host can start runs on, by their kind, as the binding
     /// gave them.
     pools: BTreeMap<String, Box<dyn Launcher>>,
-    /// The host's session runs, when not the host's own directory.
-    sessions: Option<Sessions>,
+    /// Where the host's session runs are kept, when not the host's own
+    /// directory.
+    sessions: Option<PathBuf>,
     /// The host's running checks, when not the host's own directory.
     running: Option<HostCount>,
     /// How its runs hold their parts of the host's bound, once reached.
@@ -366,7 +374,7 @@ impl Checks {
     /// The same profile, keeping the host's session runs under `dir`.
     #[cfg(test)]
     pub fn with_sessions(mut self, dir: PathBuf) -> Self {
-        self.sessions = Some(Sessions::new(dir));
+        self.sessions = Some(dir);
         self
     }
 
@@ -460,9 +468,10 @@ impl Checks {
     /// The host's session runs, with what each `sluice exec` keeps of
     /// its run.
     pub fn host_sessions(&self) -> Result<Sessions> {
+        let supervisors = self.runs.programs().supervisors().clone();
         match &self.sessions {
-            Some(s) => Ok(s.clone()),
-            None => Sessions::host(),
+            Some(dir) => Ok(Sessions::new(dir.clone(), supervisors)),
+            None => Sessions::host(supervisors),
         }
     }
 
@@ -519,11 +528,6 @@ impl Begun {
     /// The run begins in `run_dir`, in the place `place`.
     fn begin(&mut self, place: &str, run_dir: &Path) -> Result<()> {
         self.0.begin(place, run_dir)
-    }
-
-    /// The run's supervisor holds its run directory.
-    fn started(self) {
-        self.0.started()
     }
 }
 
@@ -2401,6 +2405,8 @@ impl Tests for Checks {
                     targets: vec![command.to_string()],
                     holds_processors: false,
                     kept_out: Vec::new(),
+                    // Its key is the commit, and it is never replayed.
+                    never_cached: vec![command.to_string()],
                     deps: BTreeMap::new(),
                     reports: BTreeMap::new(),
                     // The command is the runner's one test.
@@ -2571,6 +2577,7 @@ impl Tests for Checks {
             started_ms,
             not_run,
             kept_out: plan.kept_out,
+            never_cached: plan.never_cached,
             deps: plan.deps,
             reports: plan.reports,
             store,
@@ -2578,7 +2585,10 @@ impl Tests for Checks {
             mark,
         };
         let meta = serde_json::to_value(&meta)?;
-        // The executor's supervisor, which holds the run, could not start.
+        // The room goes with the start, which lets it go once the run's
+        // supervisor holds the run directory, and gives it back where it
+        // ends without one. In `sluice host` that is later than this call.
+        // An error is the executor's: its supervisor could not start.
         self.runs
             .start(
                 name,
@@ -2595,10 +2605,9 @@ impl Tests for Checks {
                     check_variable,
                     cgroup: crate::cgroups::Held::here(request.limits.memory),
                 },
+                begun.0,
             )
             .map_err(|e| StartFailed::at(StartFailed::EXECUTOR, e))?;
-        // Its supervisor holds the run directory, which keeps it counted.
-        begun.started();
         Ok(RunHandle(name.clone()))
     }
 
@@ -2754,6 +2763,7 @@ impl Tests for Checks {
         let report = RunReport {
             detail,
             kept_out: meta.kept_out,
+            never_cached: meta.never_cached,
             tasks,
             executor: meta.executor,
             missing,
@@ -2853,12 +2863,18 @@ impl Tests for Checks {
         let allocation = self.instance.allocation();
         let share = sluice_core::costs::even_share(allocation.cores, self.instance.bound);
         let holds = self.host_count()?.holds(share)?;
+        // The host process's own room says so; no other reader starts runs.
+        let drained = match self.room.get() {
+            Some(RoomHandle::Here(room)) => room.lock().drained().is_some(),
+            _ => false,
+        };
         Ok(sluice_seams::HostRoom {
             allocation,
             holds: holds.total(),
             share,
             queue: holds.queue,
             sessions: holds.sessions,
+            drained,
         })
     }
 
@@ -2878,7 +2894,9 @@ impl Tests for Checks {
     /// names the missing manifest's key, and its reason whose manifest is
     /// missing, the record's store and what that store says of itself, read
     /// from the store with nothing run, never from what moon printed. A
-    /// fail, a task a check was failed by and a replay are never unkept.
+    /// replay whose manifest is missing is said so apart, among
+    /// `unkept_replays`. A fail and a task a check was failed by are in
+    /// neither.
     ///
     /// Every other key the check refuses is one the tree does not bear out,
     /// in neither list and warned of; one refused for a cause other than a
@@ -2921,9 +2939,8 @@ impl Tests for Checks {
                 }
                 Err(e) => e,
             };
-            let ran_pass =
-                check && matches!(t.source, Source::Ran { .. }) && t.outcome == Outcome::Pass;
-            let missing = e.downcast_ref::<moon::NoManifest>().filter(|_| ran_pass);
+            let passed = check && t.outcome == Outcome::Pass;
+            let missing = e.downcast_ref::<moon::NoManifest>().filter(|_| passed);
             if let Some(missing) = missing {
                 let whose = if missing.task == t.task {
                     "it".to_string()
@@ -2939,11 +2956,20 @@ impl Tests for Checks {
                         .count()
                 });
                 let fact = super::moon::store_fact(&store, &missing.key, kept);
-                proof.unkept.push(NotRun {
+                let (among, said) = match t.source {
+                    Source::Ran { .. } => (
+                        &mut proof.unkept,
+                        "it passed, but nothing the run kept proves it ran",
+                    ),
+                    Source::Replayed { .. } => (
+                        &mut proof.unkept_replays,
+                        "it was replayed, but nothing the run kept proves its key",
+                    ),
+                };
+                among.push(NotRun {
                     task: t.task.clone(),
                     reason: format!(
-                        "it passed, but nothing the run kept proves it ran: \
-                         moon's manifest of {whose} is not in {}, {fact}",
+                        "{said}: moon's manifest of {whose} is not in {}, {fact}",
                         store.display()
                     ),
                     key: Some(missing.key.clone()),
@@ -3184,15 +3210,19 @@ impl Tests for Checks {
         })
     }
 
+    fn one_command(&self, tests: &Settings) -> Result<bool> {
+        Ok(text(tests, "runner")? == Some("command"))
+    }
+
     /// moon's tasks of each required check, read in a tree of `of.at`
     /// equipped through `Reading`, as the affected reading reads them; each
     /// check its own one task under another runner.
-    fn tasks_of(&self, of: &TasksOf) -> Result<BTreeMap<String, Vec<String>>> {
+    fn tasks_of(&self, of: &TasksOf) -> Result<BTreeMap<String, TasksHeld>> {
         if text(&of.tests, "runner")? != Some("moon") {
             return Ok(of
                 .required
                 .iter()
-                .map(|c| (c.clone(), vec![c.clone()]))
+                .map(|c| (c.clone(), TasksHeld::itself(c)))
                 .collect());
         }
         let scratch = Scratch::make(&self.runs, "reading")?;
@@ -3203,7 +3233,7 @@ impl Tests for Checks {
             &of.at,
             &of.tests,
             &of.required,
-            |cx| Moon.tasks_of(cx, &of.required),
+            |cx| Moon.tasks_of(cx, &of.required, of.run_alone),
         )
     }
 
@@ -3709,6 +3739,7 @@ mod tests {
             timed_out: false,
             detail: None,
             kept_out: vec!["d:e2e".into()],
+            never_cached: Vec::new(),
             refusals_unread: None,
             refused: None,
         };
@@ -5642,6 +5673,34 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         })
+    }
+
+    /// The command runner's report names its one check as never cached; a
+    /// run started before its request held the names reads with none.
+    #[test]
+    fn a_command_runners_check_is_never_cached() {
+        crate::in_kit(|kit, _| {
+            use crate::runs::fake::{Script, Supervises};
+            let host = Host::new(kit.state(), "command-never-cached");
+            let fake = crate::runs::fake::Host::new();
+            fake.supervising(Supervises::Runs(vec![Script::exits(
+                std::time::Duration::ZERO,
+                0,
+            )]));
+            let checks = faked(&host, Vec::new(), fake);
+            let run = started(&checks, &placed(&host, "p1", command_tests("make test")));
+            match checks.progress(&run).unwrap() {
+                Progress::Finished(report) => {
+                    assert_eq!(report.tasks[0].task, "make test", "{report:?}");
+                    assert_eq!(report.never_cached, ["make test"]);
+                }
+                other => panic!("{other:?}"),
+            }
+        });
+        let before = meta(&["make test"], &[]);
+        assert!(before.never_cached.is_empty());
+        let written = serde_json::to_value(&before).unwrap();
+        assert!(written.get("never_cached").is_none(), "{written}");
     }
 
     /// What `moon query tasks` answers: one task, `app:test`, run in CI.

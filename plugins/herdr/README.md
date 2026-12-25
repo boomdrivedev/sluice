@@ -127,7 +127,10 @@ so nothing stale stays if the plugin stops.
   its reader, `bin/document.sh`, and between changes nothing but the
   `sleep` that times its tick of 15 seconds. A document, a worktree's
   line, a herdr event or the popup's asking has it run `jq` and herdr's
-  CLI for what changed. While a server shows a token of the plugin's, it
+  CLI for what changed. Changes that come close together are taken up in
+  one run each two seconds, so what you see is at most two seconds late.
+  A run reads every document and check once, with one `jq`, for all of
+  your herdr servers, however many there are. While a server shows a token of the plugin's, it
   lists that server's panes and sets the tokens again once a minute; while
   the tab bar's line shows a combination's time under test, each tick
   writes the line again with one `jq`. It runs no git and tests no head:

@@ -7,6 +7,7 @@
 //! nothing between steps outside the records.
 
 pub mod approvals;
+pub mod asked;
 pub mod branches;
 pub mod costs;
 pub mod deliveries;
@@ -51,6 +52,7 @@ use crate::policy::{Policy, Rules, POLICY_PATH};
 use crate::records::{parse_lines, ResultLine, Submission};
 use crate::refused::Refusal;
 
+pub use asked::{Answer, AskRefusal, Asked, Cause, CheckAnswer, NoTasks, RunAnswer, Stands};
 pub use notice::notice;
 pub use ops::{
     Accepted, AmendRefusal, AwaitingApproval, CopyDiffers, CopyHow, Forecast, Forecasted,
@@ -61,7 +63,7 @@ pub use owed::{
     Collect, ConfirmAs, Confirmation, Confirmations, DeliveryView, OutcomesRead, Owed, OwedOutcome,
     OwedView, ReadOutcome, ReaderView, UnreadStore,
 };
-pub use step::{Round, SignedResult, Started, Step, Unsigned};
+pub use step::{JobRead, JobStart, Round, SignedResult, Started, Step, Unsigned};
 
 /// The `tracing` target of a failure's output, one event per failed task
 /// with the output as its message: telemetry sends it as its level says,
@@ -329,6 +331,10 @@ pub struct Peer {
     /// The span an outcome this host's rounds record is owed before it
     /// expires, the host's `[deliveries] expire_after`.
     pub expire_after: std::time::Duration,
+    /// The version of this sluice, as its package names it, by which each
+    /// refusal of the settings check says who judged; `None` where its
+    /// package names none.
+    pub version: Option<String>,
 }
 
 /// An outcome's span where the host sets no `[deliveries] expire_after`:
@@ -345,6 +351,7 @@ impl Default for Peer {
             signer: None,
             systems: None,
             expire_after: EXPIRE_AFTER,
+            version: None,
         }
     }
 }
@@ -961,7 +968,8 @@ impl<'a> Sluice<'a> {
             return Ok(read);
         }
         let file = |path: &str| self.seams.branch.read_file(rev, path);
-        let read = settings::read(branch, &file, self.seams.tests)?;
+        let version = self.peer.version.as_deref();
+        let read = settings::read(branch, &file, self.seams.tests)?.by(version);
         self.policies.settings.keep(key, read.clone());
         Ok(read)
     }
@@ -981,10 +989,35 @@ impl<'a> Sluice<'a> {
         Ok(listed)
     }
 
+    /// The setups that the tree at `rev` names for the pool `pool`, or why
+    /// they cannot be read, with the revision: a tree with no policy file,
+    /// one that names no such pool, or a setup sluice does not know. A
+    /// machine's setup comes from the tree under test, and every other part
+    /// of the pool, and the gate, from the branch's current revision
+    /// (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`,
+    /// `a-branchs-gate-is-read-from-its-current-revision@53ce3bf5686b`). A
+    /// read that failed is an error, and says nothing of the tree.
+    pub fn setup_at(
+        &self,
+        rev: &Rev,
+        pool: &str,
+    ) -> Result<std::result::Result<Vec<&'static sluice_setup::Setup>, String>> {
+        let Some(bytes) = self.seams.branch.read_file(rev, POLICY_PATH)? else {
+            return Ok(Err(format!("the tree at {rev} holds no {POLICY_PATH}")));
+        };
+        let read = std::str::from_utf8(&bytes)
+            .context("is no UTF-8")
+            .and_then(|text| policy::setup_in(text, pool));
+        Ok(read.map_err(|e| format!("the policy at {rev} {e:#}")))
+    }
+
     /// The gate of `branch`, read from its revision `rev`
     /// (`a-branchs-gate-is-read-from-its-current-revision`); a policy
-    /// refused there names the branch and the revision.
-    pub fn rules_at(&self, branch: &str, rev: &Rev) -> Result<Option<Rules>> {
+    /// refused there names the branch and the revision. A fault the gate
+    /// holds without ([`policy::Fault`]) refuses nothing: the settings check
+    /// keeps it out of the branch, and one already there is mended by work
+    /// that lands.
+    pub fn rules_in_force(&self, branch: &str, rev: &Rev) -> Result<Option<Rules>> {
         let rules = || -> Result<Option<Rules>> {
             Ok(match self.policy_at(rev)? {
                 None => None,
@@ -994,8 +1027,24 @@ impl<'a> Sluice<'a> {
         rules().with_context(|| format!("{branch}'s policy"))
     }
 
+    /// [`Sluice::rules_in_force`], refused for any fault of the policy: what
+    /// a branch is cut by.
+    pub fn rules_at(&self, branch: &str, rev: &Rev) -> Result<Option<Rules>> {
+        let policy = self.policy_at(rev);
+        if let Some(fault) = policy
+            .ok()
+            .flatten()
+            .and_then(|p| p.faults.into_iter().next())
+        {
+            return Err(anyhow!(fault.why)
+                .context(format!("{POLICY_PATH} at {rev}"))
+                .context(format!("{branch}'s policy")));
+        }
+        self.rules_in_force(branch, rev)
+    }
+
     fn gate(&self, branch: &str, rev: &Rev) -> Result<Rules> {
-        self.rules_at(branch, rev)?.ok_or_else(|| {
+        self.rules_in_force(branch, rev)?.ok_or_else(|| {
             anyhow!(
                 "no [branches] table in {POLICY_PATH} at {branch}'s revision {rev} names {branch}"
             )
@@ -1235,6 +1284,52 @@ mod tests {
         assert!(s.policy_at(&missing).is_err());
         assert!(s.policy_at(&missing).is_err());
         assert_eq!(f.world.file_reads(), reads + 2);
+    }
+
+    /// satisfies: `a-pool-names-the-setup-of-its-machines@6ba3a963658c`,
+    /// point 12: a tree's setup is the one its own revision names, whatever
+    /// the branch's current revision names, or why it cannot be read, with
+    /// the revision; a read that failed is an error.
+    #[test]
+    fn a_trees_setup_is_read_at_its_own_revision() {
+        let f = Fakes::new();
+        let naming = |setup: &str| format!("[pools.github]\n{setup}");
+        let base = f.world.init(
+            "main",
+            &[(POLICY_PATH, naming("setup = \"proto\"\n").as_str())],
+        );
+        let tree = |text: Option<&str>| f.world.work(&base, &[(POLICY_PATH, text)]);
+        let s = Sluice::new(seams(&f), &Noon);
+        let read = |rev: &Rev| -> std::result::Result<Vec<&str>, String> {
+            s.setup_at(rev, "github")
+                .unwrap()
+                .map(|setup| setup.iter().map(|s| s.name).collect())
+        };
+        assert_eq!(read(&base), Ok(vec!["proto"]));
+        let brings = tree(Some(&naming("setup = [\"nix\", \"proto\"]\n")));
+        assert_eq!(read(&brings), Ok(vec!["nix", "proto"]));
+        assert_eq!(read(&tree(Some(&naming("")))), Ok(vec![]));
+
+        let bun = tree(Some(&naming("setup = \"bun\"\n")));
+        let why = read(&bun).unwrap_err();
+        assert!(
+            why.starts_with(&format!(
+                "the policy at {bun} is refused: [pools.github] setup names bun, "
+            )),
+            "{why}"
+        );
+        let renamed = tree(Some("[pools.actions]\nsetup = \"proto\"\n"));
+        assert_eq!(
+            read(&renamed).unwrap_err(),
+            format!("the policy at {renamed} names no pool github")
+        );
+        let bare = tree(None);
+        assert_eq!(
+            read(&bare).unwrap_err(),
+            format!("the tree at {bare} holds no {POLICY_PATH}")
+        );
+
+        assert!(s.setup_at(&Rev::new("missing"), "github").is_err());
     }
 
     /// A sluice made per pass keeps the policies it reads in a store that

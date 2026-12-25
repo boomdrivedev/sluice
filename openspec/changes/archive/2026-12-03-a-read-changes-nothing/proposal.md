@@ -2,7 +2,7 @@
 
 ## Why
 
-Asking sluice how things stand can change things. On 2026-12-02, on Willdan's live repositories, a status read started a background `sluice host`, and that host rewrote a repository's git hooks. The punch list of afterthought-design named it a hand-off to fix first. boomdrive-design ruled: a read never starts a host or rewrites hooks.
+Asking sluice how things stand can change things. On 2026-12-02, on a client's live repositories, a status read started a background `sluice host`, and that host rewrote a repository's git hooks. The punch list of afterthought-design named it a hand-off to fix first. boomdrive-design ruled: a read never starts a host or rewrites hooks.
 
 Today each read reaches `sluice host` with `Client::reach`, which starts one where none answers. `sluice host` then puts back the branch protection's hook of each folder a read names, notes the repository in its index, and makes a reading due, which can ask the repository's remote and take a pass. A forecast's second ask has the remote asked at once, and a watch's opening does too.
 

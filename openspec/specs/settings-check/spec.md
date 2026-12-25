@@ -108,6 +108,30 @@ sign job by its name.
   two `# sluice:` lines, and names sluice's action by a full hash
 - **THEN** the settings check does not fail it for either
 
+### Requirement: A tree's pools are ones the judging sluice can start
+
+The settings check SHALL fail a tree whose policy names, for a pool, a
+setup that the sluice that judges it does not know. A combination whose
+run goes to a pool that its own tree does not name SHALL fail the
+settings check with no job started. A fault outside the tree, as of a
+pool's machine or its forge, SHALL fail no tree: the run is one that
+could not start, blames no one and is tried again.
+
+#### Scenario: A setup the judging sluice does not know
+
+- **WHEN** a worktree's head names `setup = "bun"` for the pool
+  `github`, which the sluice there does not know, and is submitted
+- **THEN** the submit is refused, naming `.config/sluice.toml`,
+  `[pools.github] setup`, `bun`, the setups that sluice knows and that
+  sluice's version, and nothing is queued
+
+#### Scenario: A pool the tree no longer names
+
+- **WHEN** a combination's run goes to the pool `github`, and its tree
+  renames `[pools.github]` to `[pools.actions]`
+- **THEN** no job starts, its newest submission is blamed for the entry
+  `[pools.github]`, and the queue goes on without it
+
 ### Requirement: Each workflow sluice writes can be read
 
 Where the tree holds `.github/workflows/sluice.yml` or
@@ -291,7 +315,7 @@ A combination that fails the settings check SHALL be a failed
 combination: the newest submission of the first failed one is blamed,
 its sender is told, and later combinations are formed without it. The
 failure SHALL be recorded as the settings check's, with each file, gate,
-entry and why.
+entry and why, and the version of the sluice that judged it.
 
 #### Scenario: The second of three
 
@@ -316,8 +340,10 @@ entry and why.
 A pool's job that finds a required check no task gives SHALL hand over
 what it read. The host that leads the branch SHALL make the reading
 itself, in that combination, and SHALL blame a submission only where it
-reads the same. Where it does not, the run SHALL count as one that ended
-with no result, up to the bound on such runs.
+reads the same. Where it does not, the tree has no fault: the run SHALL
+be one that could not start, which blames no one, counts toward no bound
+and is tried again once the pool's wait is over. The fault of the pool
+SHALL hold what the job refused and the version of the sluice that did.
 
 #### Scenario: The host reads the same
 
@@ -329,8 +355,15 @@ with no result, up to the bound on such runs.
 
 - **WHEN** a pool's job hands over such a refusal and the leading host's
   reading finds a task for each required check
-- **THEN** nobody is blamed for a settings check, and the run is tried
-  again as one with no result
+- **THEN** nobody is blamed, however often it happens, and the pool gets
+  the run again after waits of 1, 2, 4, 8, 16 and 30 minutes
+
+#### Scenario: An older sluice in the pool's job
+
+- **WHEN** a combination names `setup = "nix"` for the pool `forge`,
+  which the leading host's sluice knows and the job's, 0.9.1, does not
+- **THEN** nobody is blamed, and `sluice status main` names `pool/forge`,
+  the step `setup`, `nix` and sluice 0.9.1
 
 ### Requirement: A check dropped with its task asks for no result
 
@@ -365,7 +398,10 @@ branch SHALL make this reading itself.
 Where a combination fails only for entries that a gate of the branch's
 own policy names already, and that no task of the branch's own tree
 gives, sluice SHALL blame no submission. The combination's submissions
-SHALL wait, and none SHALL be tested again while the branch stays so.
+SHALL wait, and none SHALL be tested again while the branch stays so. The
+same holds for a setup of a pool that sluice does not know, where the
+branch's own policy names it already: sluice SHALL read the branch's
+gate without it, and refuse no work for it.
 
 #### Scenario: A push past the queue
 
@@ -387,12 +423,20 @@ SHALL wait, and none SHALL be tested again while the branch stays so.
 - **THEN** the submission is taken, with a warning that names the gate
   and the entry
 
+#### Scenario: A setup of the branch's own that sluice does not know
+
+- **WHEN** `main` itself names `setup = "bun"` for the pool `github`,
+  which sluice does not know, and #7, which does not change it, is queued
+- **THEN** #7 waits, no job starts for it, and nobody is blamed or told
+
 ### Requirement: The status names the gate and the entry a branch waits on
 
 While a branch waits so, `sluice status` SHALL name the gate, the entry,
 the submissions that wait and what lets them land, and its JSON SHALL
 carry the same. The branch's log SHALL have one line as the wait begins
-and one as it ends.
+and one as it ends. It SHALL name a setup of the branch's own policy that
+sluice does not know until a revision of the branch mends it, whether a
+submission waits on it or not.
 
 #### Scenario: Status
 
@@ -405,7 +449,8 @@ and one as it ends.
 
 While a branch waits on a check nothing gives, a submission whose tree
 gives a task for it, or whose policy drops it, SHALL be tested and land
-as any other. The wait SHALL end at the first revision of the branch
+as any other. So SHALL one that names a setup sluice knows, while a
+branch waits on one that it does not. The wait SHALL end at the first revision of the branch
 whose tree gives or drops the entry, and the submissions that waited
 SHALL be tested on it.
 
@@ -422,6 +467,28 @@ SHALL be tested on it.
   `main`'s `require`
 - **THEN** #9 lands with no result asked for `#gone`, and #7 is tested
   after it
+
+#### Scenario: The setup is mended
+
+- **WHEN** `main` waits on `setup = "bun"` with #7, and #9 names `proto`
+  in its place
+- **THEN** #9 is tested and lands without #7, the wait ends, and #7 is
+  tested on the new revision
+
+### Requirement: A mend that drops the pool waits for a host
+
+Where the branch's own policy names, for a pool, a setup that sluice does
+not know, a combination whose tree gives that pool no setup either SHALL
+send no run to that pool. Its run SHALL blame no one and SHALL stay open
+for a host that the branch's policy lets take it. `sluice status` SHALL
+say that work which names a setup sluice knows lands.
+
+#### Scenario: The pool is removed or renamed
+
+- **WHEN** `main` names `setup = "bun"` for the pool `github`, and #9
+  removes `[pools.github]` or renames it to `[pools.actions]`
+- **THEN** no job starts for #9, it is not blamed, and its run waits for
+  a host, from which it lands
 
 ### Requirement: Work beside the queue is checked in the tree it makes
 

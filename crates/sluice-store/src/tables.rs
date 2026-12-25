@@ -36,7 +36,7 @@
 //! Only the events are shared, and each side keeps its own tables
 //! (`each-stores-events-have-one-schema-and-one-generator`).
 
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 use livestore_schema::query_builder::{Filter, OnConflict, QueryBuilderError, SqlQuery};
 use livestore_schema::{
@@ -180,57 +180,56 @@ pub static QUARANTINE: LazyLock<Table> = LazyLock::new(|| {
 
 /// The store's LiveStore schema: its nine tables, the materializer of
 /// each event of versions 1 to 3, 5 and 6, and the four events of version 4,
-/// which write no row.
-pub fn schema() -> Arc<Schema> {
+/// which write no row. It is not yet built: weir adds its table of the
+/// build to it, and builds it, at the opening
+/// (`a-copy-names-its-build-by-the-default-of-an-empty-build-table`).
+pub fn schema() -> SchemaBuilder {
     quarantine(claims(deliveries(asks(previews(
         records(Schema::builder()),
         Some(&PREVIEW_ASKS),
     )))))
-    .build()
 }
 
 /// The schema of a store that sluice made before version 7: that of
 /// [`schema`] but the quarantine's table and its materializers.
 #[cfg(test)]
-pub(crate) fn schema_of_version_5() -> Arc<Schema> {
+pub(crate) fn schema_of_version_5() -> SchemaBuilder {
     claims(deliveries(asks(previews(
         records(Schema::builder()),
         Some(&PREVIEW_ASKS),
     ))))
-    .build()
 }
 
 /// The schema of a store that sluice made before version 5: the tables of
 /// a branch's records, of previews and of asks, their materializers, and
 /// the four events of version 4.
 #[cfg(test)]
-pub(crate) fn schema_of_version_4() -> Arc<Schema> {
+pub(crate) fn schema_of_version_4() -> SchemaBuilder {
     deliveries(asks(previews(
         records(Schema::builder()),
         Some(&PREVIEW_ASKS),
     )))
-    .build()
 }
 
 /// The schema of a store that sluice made before version 4: the tables of
 /// a branch's records, of previews and of asks, and their materializers.
 #[cfg(test)]
-pub(crate) fn schema_of_version_3() -> Arc<Schema> {
-    asks(previews(records(Schema::builder()), Some(&PREVIEW_ASKS))).build()
+pub(crate) fn schema_of_version_3() -> SchemaBuilder {
+    asks(previews(records(Schema::builder()), Some(&PREVIEW_ASKS)))
 }
 
 /// The schema of a store that sluice made before version 3: the tables of
 /// a branch's records and of previews, and their materializers.
 #[cfg(test)]
-pub(crate) fn schema_of_version_2() -> Arc<Schema> {
-    previews(records(Schema::builder()), None).build()
+pub(crate) fn schema_of_version_2() -> SchemaBuilder {
+    previews(records(Schema::builder()), None)
 }
 
 /// The schema of a store that sluice made before version 2: the five
 /// tables of a branch's records, and their materializers.
 #[cfg(test)]
-pub(crate) fn schema_of_version_1() -> Arc<Schema> {
-    records(Schema::builder()).build()
+pub(crate) fn schema_of_version_1() -> SchemaBuilder {
+    records(Schema::builder())
 }
 
 /// The five tables of a branch's records, and the materializer of each
@@ -648,9 +647,7 @@ mod tests {
     }
 
     fn example_of<T: serde::de::DeserializeOwned>(version: u32, event: &str, n: usize) -> T {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("../../schema/v{version}/{event}.schema.json"));
-        let file: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let file = crate::published::file(version, event);
         serde_json::from_value(file["examples"][n].clone()).unwrap()
     }
 
