@@ -40,8 +40,7 @@ use sluice_seams::{
 };
 
 use crate::drive::{Drive, Stores};
-use crate::written::Event;
-use sluice_events::v2;
+use sluice_events::{v2, Event};
 
 /// A checkout seam, `checkout`, whose previews' acts are committed to the
 /// store of each preview's drive; or, with no store, the seam alone.

@@ -12,8 +12,7 @@ use serde_json::Value;
 use sluice_seams::{Quarantine, QuarantineEvent, QuarantineRow, QuarantineState, TestResult};
 
 use crate::drive::{Drive, Stores};
-use crate::written::Event;
-use sluice_events::v7;
+use sluice_events::{v7, Event};
 
 /// The list of one repository in the stores `stores` keeps.
 pub struct StoreQuarantine {
@@ -37,18 +36,10 @@ impl StoreQuarantine {
         }
     }
 
-    /// The drive whose store keeps the list: the one whose `host.toml`
-    /// registers the repository, by [`crate::drive::Accounts::holding`],
-    /// else `local`, as for a host that is not attached.
+    /// The drive whose store keeps the list, and the repository's name there
+    /// ([`Stores::drive_of`]).
     fn store_drive(&self) -> Result<Drive> {
-        let Some(accounts) = self.stores.accounts() else {
-            return Ok(Drive::local());
-        };
-        let (holding, _) = accounts.holding(&self.repository)?;
-        Ok(match holding {
-            Some(h) if h.registers => Drive::named(&h.drive),
-            _ => Drive::local(),
-        })
+        Ok(self.stores.drive_of(&self.repository)?.0)
     }
 
     /// `event` as the store's event of version 7, of this repository.

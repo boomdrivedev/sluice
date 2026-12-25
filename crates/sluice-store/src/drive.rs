@@ -62,14 +62,18 @@ use weir_attach::{
     read_attachment, Attachment, CallLabels, HostKey, KeyError, KeyName, KeyStore, Runs,
 };
 use weir_bounded::Halt;
-use weir_resident::check::Spoken;
+use weir_resident::check::{Fields, Spoken};
 use weir_resident::store::{Build, Folders, OpenStore, Opening};
 use weir_resident::sync::{Attached, AttachedTokens, Backend};
 use weir_resident::tasks::Tasks;
 use weir_resident::wait::{Ended, Watch};
 
 use crate::tables;
-use crate::written::Event;
+use weir_resident::queues::Tables;
+
+use crate::decided::HostFiles;
+use crate::state::Memory;
+use sluice_events::Event;
 use sluice_events::{v2, v3};
 
 /// The name of sluice's store, which each drive's store is named by.
@@ -101,6 +105,150 @@ pub const SPOKEN: Spoken = Spoken {
     check: sluice_events::check,
     makers: &[],
 };
+
+/// The fields of sluice's events that hold an identifier, in which a long
+/// mixed word is no secret: a digest, a key, a signature or a test's name.
+const IDENTIFIERS: &[(&str, &str)] = &[
+    ("v1.Blamed", "/branch"),
+    ("v1.Combined", "/branch"),
+    ("v1.Judged", "/branch"),
+    ("v1.Landed", "/branch"),
+    ("v1.Submitted", "/branch"),
+    ("v2.PreviewStarted", "/branch"),
+    ("v3.PreviewAsked", "/branch"),
+    ("v4.Confirmation", "/key"),
+    ("v4.Confirmation", "/reader"),
+    ("v4.Delivery", "/key"),
+    ("v4.Delivery", "/readers/*"),
+    ("v4.Handover", "/key"),
+    ("v4.Handover", "/reader"),
+    ("v4.Known", "/reader"),
+    ("v5.WorktreeClaimed", "/branch"),
+    ("v7.QuarantinedTestRan", "/branch"),
+    ("v7.QuarantinedTestRan", "/task"),
+    ("v7.QuarantinedTestRan", "/test"),
+    ("v7.TestFlaky", "/branch"),
+    ("v7.TestFlaky", "/task"),
+    ("v7.TestFlaky", "/test"),
+    ("v7.TestQuarantined", "/approvals/*/signature"),
+    ("v7.TestQuarantined", "/task"),
+    ("v7.TestQuarantined", "/test"),
+    ("v7.TestReleased", "/task"),
+    ("v7.TestReleased", "/test"),
+    ("v8.Decided", "/branch"),
+    ("v8.Decided", "/changes/*/act"),
+    ("v8.Decided", "/changes/*/agent"),
+    ("v8.Decided", "/changes/*/ask"),
+    ("v8.Decided", "/changes/*/bundle/host"),
+    ("v8.Decided", "/changes/*/by"),
+    ("v8.Decided", "/changes/*/check"),
+    ("v8.Decided", "/changes/*/checks/*"),
+    ("v8.Decided", "/changes/*/checks/*/by"),
+    ("v8.Decided", "/changes/*/checks/*/check"),
+    ("v8.Decided", "/changes/*/checks/*/tasks/*"),
+    ("v8.Decided", "/changes/*/client"),
+    ("v8.Decided", "/changes/*/combination"),
+    ("v8.Decided", "/changes/*/commits/*/tested"),
+    ("v8.Decided", "/changes/*/detail/changed/*"),
+    ("v8.Decided", "/changes/*/drive"),
+    ("v8.Decided", "/changes/*/executor/grant"),
+    ("v8.Decided", "/changes/*/failed/*/failed_by/*"),
+    ("v8.Decided", "/changes/*/failed/*/flaky/host"),
+    ("v8.Decided", "/changes/*/failed/*/flaky/other/branch"),
+    ("v8.Decided", "/changes/*/failed/*/flaky/other/host"),
+    ("v8.Decided", "/changes/*/failed/*/hash"),
+    ("v8.Decided", "/changes/*/failed/*/system"),
+    ("v8.Decided", "/changes/*/failed/*/task"),
+    ("v8.Decided", "/changes/*/file"),
+    ("v8.Decided", "/changes/*/follows"),
+    ("v8.Decided", "/changes/*/forge_id"),
+    ("v8.Decided", "/changes/*/from"),
+    ("v8.Decided", "/changes/*/from_head"),
+    ("v8.Decided", "/changes/*/group"),
+    ("v8.Decided", "/changes/*/handed_over_to"),
+    ("v8.Decided", "/changes/*/handle"),
+    ("v8.Decided", "/changes/*/host"),
+    ("v8.Decided", "/changes/*/kept_out/*"),
+    ("v8.Decided", "/changes/*/key"),
+    ("v8.Decided", "/changes/*/made_from"),
+    ("v8.Decided", "/changes/*/never_cached/*"),
+    ("v8.Decided", "/changes/*/not_run/*/key"),
+    ("v8.Decided", "/changes/*/not_run/*/task"),
+    ("v8.Decided", "/changes/*/outcomes/*/check"),
+    ("v8.Decided", "/changes/*/outcomes/*/failed_by"),
+    ("v8.Decided", "/changes/*/output/host"),
+    ("v8.Decided", "/changes/*/paths/*"),
+    ("v8.Decided", "/changes/*/payload"),
+    ("v8.Decided", "/changes/*/payload_type"),
+    ("v8.Decided", "/changes/*/place"),
+    ("v8.Decided", "/changes/*/places/*"),
+    ("v8.Decided", "/changes/*/pool"),
+    ("v8.Decided", "/changes/*/quarantined/*/check"),
+    ("v8.Decided", "/changes/*/quarantined/*/tests/host"),
+    ("v8.Decided", "/changes/*/ref"),
+    ("v8.Decided", "/changes/*/remote"),
+    ("v8.Decided", "/changes/*/results/*/check"),
+    ("v8.Decided", "/changes/*/results/*/key"),
+    ("v8.Decided", "/changes/*/results/*/tests/host"),
+    ("v8.Decided", "/changes/*/run"),
+    ("v8.Decided", "/changes/*/runs/*/checks/*"),
+    ("v8.Decided", "/changes/*/runs/*/follows"),
+    ("v8.Decided", "/changes/*/runs/*/run"),
+    ("v8.Decided", "/changes/*/runs/*/system"),
+    ("v8.Decided", "/changes/*/signatures/*/keyid"),
+    ("v8.Decided", "/changes/*/signatures/*/sig"),
+    ("v8.Decided", "/changes/*/signer"),
+    ("v8.Decided", "/changes/*/step"),
+    ("v8.Decided", "/changes/*/system"),
+    ("v8.Decided", "/changes/*/systems/*"),
+    ("v8.Decided", "/changes/*/takes/branch"),
+    ("v8.Decided", "/changes/*/target"),
+    ("v8.Decided", "/changes/*/tests/host"),
+    ("v8.Decided", "/changes/*/uncounted/*/check"),
+    ("v8.Decided", "/changes/*/uncounted/*/host"),
+    ("v8.Decided", "/changes/*/unproven/*/check"),
+    ("v8.Decided", "/changes/*/unproven/*/key"),
+    ("v8.Decided", "/changes/*/unsigned/*"),
+    ("v8.Decided", "/changes/*/work"),
+    ("v8.Decided", "/changes/*/worktree"),
+    ("v8.Decided", "/computer"),
+    ("v8.Decided", "/owner"),
+    ("v8.Decided", "/read/*/act"),
+    ("v8.Decided", "/read/*/combination"),
+    ("v8.Decided", "/read/*/run"),
+    ("v8.Decided", "/read/*/work"),
+    ("v8.Decided", "/repository"),
+    ("v8.SubmitterKept", "/branch"),
+    ("v8.SubmitterKept", "/session"),
+    ("v8.SubmitterKept", "/span"),
+    ("v8.SubmitterKept", "/trace"),
+];
+
+/// What sluice says of the fields of a drive's events: none holds a path of
+/// this computer, since every copy of the store gets them.
+fn fields() -> Fields {
+    Fields {
+        identifiers: IDENTIFIERS,
+        ..Fields::default()
+    }
+}
+
+/// What it says of those of the store of the host, which never leaves this
+/// computer: a submitter's clone and worktree, and a claimed worktree, are
+/// paths.
+fn host_fields() -> Fields {
+    Fields {
+        paths: &[
+            ("v5.WorktreeClaimed", "/socket"),
+            ("v5.WorktreeClaimed", "/worktree"),
+            ("v5.WorktreeReleased", "/socket"),
+            ("v5.WorktreeReleased", "/worktree"),
+            ("v8.SubmitterKept", "/repository"),
+            ("v8.SubmitterKept", "/worktree"),
+        ],
+        ..fields()
+    }
+}
 
 /// The first word of host calls version 1, as flume's attach names it.
 pub const HOST_CALLS_WORD: &str = "boomdrive";
@@ -198,6 +346,9 @@ pub struct Holding {
     pub attachment: Attachment,
     /// The drive of the file that holds the repository.
     pub drive: String,
+    /// The repository's name now, as the drive registers it, or as it was
+    /// asked for where the file holds no word of it.
+    pub name: String,
     /// Whether the file says the drive registers the repository; `false`
     /// where the file holds no word of the drive's repositories, which the
     /// cloud has not sent, so the cloud judges the ask.
@@ -301,29 +452,32 @@ impl Accounts {
         let mut unsent = None;
         for (host_toml, attachment) in read {
             for drive in &attachment.drives {
-                match registered(&attachment, &drive.id) {
-                    Some(given)
-                        if given.iter().any(|(name, was)| {
-                            std::iter::once(name)
-                                .chain(was)
-                                .any(|n| n.eq_ignore_ascii_case(repository))
-                        }) =>
-                    {
+                let given = registered(&attachment, &drive.id);
+                let known = given.is_some();
+                let named = given.into_iter().flatten().find(|(name, was)| {
+                    std::iter::once(name)
+                        .chain(was)
+                        .any(|n| n.eq_ignore_ascii_case(repository))
+                });
+                match named {
+                    Some((name, _)) => {
                         let drive = drive.id.clone();
                         let holding = Holding {
                             host_toml,
                             attachment,
                             drive,
+                            name,
                             registers: true,
                         };
                         return Ok((Some(holding), unread));
                     }
-                    Some(_) => {}
+                    None if known => {}
                     None => {
                         unsent.get_or_insert_with(|| Holding {
                             host_toml: host_toml.clone(),
                             attachment: attachment.clone(),
                             drive: drive.id.clone(),
+                            name: repository.into(),
                             registers: false,
                         });
                     }
@@ -464,6 +618,17 @@ impl HostStore<'_> {
     }
 }
 
+/// An event of a store's log.
+pub(crate) struct Logged {
+    pub number: u64,
+    /// The copy of the store that wrote it, by its client id.
+    pub client: String,
+    /// The store's order up to it is settled.
+    pub settled: bool,
+    pub name: String,
+    pub args: serde_json::Value,
+}
+
 /// A drive that sluice host serves from its start: one that an account's
 /// `host.toml` names, with the host's id that the file gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -564,6 +729,9 @@ pub struct Stores {
         Mutex<std::collections::BTreeSet<String>>,
         std::sync::Condvar,
     )>,
+    /// What the host process keeps of the branches while it runs
+    /// ([`crate::state::StoreState`]).
+    pub(crate) memory: Memory,
 }
 
 impl Stores {
@@ -586,6 +754,7 @@ impl Stores {
             say: Box::new(|line| tracing::warn!("{line}")),
             clock: Box::new(chrono::Utc::now),
             holds: Arc::default(),
+            memory: Memory::default(),
         }
     }
 
@@ -815,6 +984,44 @@ impl Stores {
         }
     }
 
+    /// The drive whose store holds the branches of `repository`, and the
+    /// repository's name there: the one whose `host.toml` registers it, by
+    /// [`Accounts::holding`], under the name that it registers, else
+    /// `local`, as for a host that is not attached, under the name asked for.
+    pub fn drive_of(&self, repository: &str) -> Result<(Drive, String)> {
+        let holding = match &self.accounts {
+            Some(accounts) => accounts.holding(repository)?.0,
+            None => None,
+        };
+        Ok(match holding {
+            Some(h) if h.registers => (Drive::named(&h.drive), h.name),
+            _ => (Drive::local(), repository.into()),
+        })
+    }
+
+    /// The store of `drive`, opened where it is not.
+    pub(crate) fn open(&self, drive: &Drive) -> Result<Arc<OpenStore>> {
+        self.store(&Of::Drive(drive.clone()))
+    }
+
+    /// The files that the stores' events name by their digest.
+    pub fn files(&self) -> HostFiles {
+        HostFiles::new(self.host.join("files"))
+    }
+
+    /// What `read` reads of the tables of the store of the host.
+    pub(crate) fn host_tables<T>(&self, read: impl FnOnce(&Tables) -> Result<T>) -> Result<T> {
+        let store = self.store(&Of::Host)?;
+        let tables = store.tables();
+        read(&tables.ok_or_else(|| anyhow!("the store {} is shut", Of::Host.store()))?)
+    }
+
+    /// `work`, on the resident's runtime, from a thread that is not one of
+    /// its own.
+    pub(crate) fn block_on<T>(&self, work: impl std::future::Future<Output = T>) -> T {
+        self.runtime.block_on(work)
+    }
+
     /// The stores' clock now, as a store's time: what each event committed
     /// to them names as its time.
     pub fn now(&self) -> String {
@@ -863,7 +1070,9 @@ impl Stores {
             return Ok(());
         }
         let store = self.store(of)?;
-        let inputs: Vec<EventInput> = events.into_iter().map(EventInput::from).collect();
+        let inputs = events.iter().map(Event::input);
+        let inputs = inputs.collect::<Result<Vec<EventInput>, _>>();
+        let inputs = inputs.map_err(|refused| anyhow!("{refused}"))?;
         Ok(self.runtime.block_on(store.commit(inputs))?)
     }
 
@@ -929,11 +1138,15 @@ impl Stores {
             &store_folders(&self.host),
             STORE,
             of.id(),
-            tables::schema(),
+            crate::decided::decided(tables::schema(), self.files()),
             self.spoken,
             self.build.clone(),
         );
         opening.attached = attaching.map(|(attached, _)| attached);
+        opening.fields = match of {
+            Of::Host => host_fields(),
+            Of::Drive(_) => fields(),
+        };
         let scope = self
             .scope
             .lock()
@@ -965,8 +1178,10 @@ impl Stores {
         of: &Of,
         sql: &str,
     ) -> Result<Vec<serde_json::Map<String, serde_json::Value>>> {
-        let leader = self.leader(of)?;
-        Ok(leader.query(sql)?)
+        let store = self.store(of)?;
+        let tables = store.tables();
+        let tables = tables.ok_or_else(|| anyhow!("the store {} is shut", of.store()))?;
+        tables.rows(sql, &[]).map_err(|why| anyhow!("{why}"))
     }
 
     /// The events of `drive`'s store, in its event log's order, each by its
@@ -980,49 +1195,52 @@ impl Stores {
         Ok(self
             .log_of(of, None)?
             .into_iter()
-            .map(|(_, name, args)| (name, args))
+            .map(|event| (event.name, event.args))
             .collect())
     }
 
     /// Every event of `drive`'s store, or each named in `names`, in its
-    /// leader's event log's order, each with its sequence number there, its
-    /// name and its arguments, the store opened where it is not. The log is
+    /// log's order, each with its number there and its writer, the store opened where it is not. The log is
     /// read whole, not in LiveStore's batch of a stream.
-    pub(crate) fn log(
-        &self,
-        drive: &Drive,
-        names: Option<&[&str]>,
-    ) -> Result<Vec<(u64, String, serde_json::Value)>> {
+    pub(crate) fn log(&self, drive: &Drive, names: Option<&[&str]>) -> Result<Vec<Logged>> {
         self.log_of(&Of::Drive(drive.clone()), names)
     }
 
     /// [`Stores::log`] of the store of `of`.
-    fn log_of(
-        &self,
-        of: &Of,
-        names: Option<&[&str]>,
-    ) -> Result<Vec<(u64, String, serde_json::Value)>> {
-        let leader = self.leader(of)?;
-        let db = leader.db().lock().expect("no thread panics holding it");
+    fn log_of(&self, of: &Of, names: Option<&[&str]>) -> Result<Vec<Logged>> {
+        let store = self.store(of)?;
+        let log = store.log();
+        let log = log.ok_or_else(|| anyhow!("the store {} is shut", of.store()))?;
+        // Read before the events, so that no event it does not know of reads
+        // as settled.
+        let ordered = match store.backend() {
+            Backend::None => i64::MAX,
+            _ => log.sync_state().borrow().upstream_head.global,
+        };
         let query = livestore_sqlite::EventQuery {
             filter: names.map(|names| names.iter().map(|name| name.to_string()).collect()),
             batch_size: Some(usize::MAX),
             ..Default::default()
         };
-        db.query_events(&query)?
-            .into_iter()
-            .map(|event| {
-                let number = u64::try_from(event.seq_num.global).map_err(|_| {
+        let events = log.events(&query);
+        let events = events.map_err(|why| anyhow!("{} does not read: {why}", of.store()))?;
+        let events = events.into_iter().map(|event| {
+            let number = event.seq_num.global;
+            Ok(Logged {
+                number: u64::try_from(number).map_err(|_| {
                     anyhow!(
-                        "{}'s event {} has the number {}, below 0",
+                        "{}'s event {} has the number {number}, below 0",
                         of.store(),
                         event.name,
-                        event.seq_num.global
                     )
-                })?;
-                Ok((number, event.name, event.args))
+                })?,
+                client: event.client_id,
+                settled: number <= ordered,
+                name: event.name,
+                args: event.args,
             })
-            .collect()
+        });
+        events.collect()
     }
 
     /// The backend of `drive`'s store, opened where it is not.
@@ -1033,13 +1251,6 @@ impl Stores {
     /// [`Stores::backend`] of the store of `of`.
     fn backend_of(&self, of: &Of) -> Result<Backend> {
         Ok(self.store(of)?.backend().clone())
-    }
-
-    /// The leader of the store of `of`, opened where it is not.
-    fn leader(&self, of: &Of) -> Result<livestore_sync::Leader> {
-        self.store(of)?
-            .leader()
-            .ok_or_else(|| anyhow!("the store {} is shut", of.store()))
     }
 
     /// Shuts each store opened, the store of the host among them, once its
@@ -1641,7 +1852,10 @@ pub(crate) mod tests {
             .await
             .unwrap();
             earlier
-                .commit(vec![submitted.into(), landed("o/r").into()])
+                .commit(vec![
+                    submitted.input().unwrap(),
+                    landed("o/r").input().unwrap(),
+                ])
                 .await
                 .unwrap();
             earlier.shut().await.unwrap();
@@ -1703,7 +1917,10 @@ pub(crate) mod tests {
             .await
             .unwrap();
             earlier
-                .commit(vec![landed("o/r").into(), started.into()])
+                .commit(vec![
+                    landed("o/r").input().unwrap(),
+                    started.input().unwrap(),
+                ])
                 .await
                 .unwrap();
             earlier.shut().await.unwrap();
@@ -1755,7 +1972,10 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-            earlier.commit(vec![landed("o/r").into()]).await.unwrap();
+            earlier
+                .commit(vec![landed("o/r").input().unwrap()])
+                .await
+                .unwrap();
             earlier.shut().await.unwrap();
             drop(earlier);
             scope.stop(STOPS_WITHIN).await.unwrap();
@@ -1820,10 +2040,10 @@ pub(crate) mod tests {
             let delivery: v4::Delivery = serde_json::from_value(example(4, "Delivery")).unwrap();
             earlier
                 .commit(vec![
-                    landed("o/r").into(),
-                    Event::PreviewStarted(started).into(),
-                    Event::PreviewAsked(asked).into(),
-                    Event::Delivery(delivery).into(),
+                    landed("o/r").input().unwrap(),
+                    Event::PreviewStarted(started).input().unwrap(),
+                    Event::PreviewAsked(asked).input().unwrap(),
+                    Event::Delivery(delivery).input().unwrap(),
                 ])
                 .await
                 .unwrap();
@@ -1902,11 +2122,11 @@ pub(crate) mod tests {
                 serde_json::from_value(example(5, "WorktreeClaimed")).unwrap();
             earlier
                 .commit(vec![
-                    landed("o/r").into(),
-                    Event::PreviewStarted(started).into(),
-                    Event::PreviewAsked(asked).into(),
-                    Event::Delivery(delivery).into(),
-                    Event::WorktreeClaimed(claimed).into(),
+                    landed("o/r").input().unwrap(),
+                    Event::PreviewStarted(started).input().unwrap(),
+                    Event::PreviewAsked(asked).input().unwrap(),
+                    Event::Delivery(delivery).input().unwrap(),
+                    Event::WorktreeClaimed(claimed).input().unwrap(),
                 ])
                 .await
                 .unwrap();

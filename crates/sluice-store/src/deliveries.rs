@@ -21,8 +21,7 @@ use livestore_schema::Event as _;
 use sluice_seams::{Deliveries, Guard, NumberedEvent, StoreEvent};
 
 use crate::drive::{Drive, Stores, HOST, STORE};
-use crate::written::Event;
-use sluice_events::v4;
+use sluice_events::{v4, Event};
 
 /// The four events of a delivery, by their name in the seam and in the
 /// store.
@@ -130,13 +129,15 @@ impl Deliveries for StoreDeliveries {
             .with_context(|| format!("{} could not be read", d.store()))?;
         Ok(log
             .into_iter()
-            .filter_map(|(number, name, args)| {
-                let (seam, _) = NAMES.iter().find(|(_, stored)| *stored == name)?;
+            .filter_map(|logged| {
+                let (seam, _) = NAMES.iter().find(|(_, stored)| *stored == logged.name)?;
                 Some(NumberedEvent {
-                    number,
+                    number: logged.number,
+                    client: logged.client,
+                    settled: logged.settled,
                     event: StoreEvent {
                         name: (*seam).to_owned(),
-                        args,
+                        args: logged.args,
                     },
                 })
             })

@@ -633,12 +633,12 @@ mod tests {
     use weir_resident::kit::{self, Setup};
     use weir_resident::store::OpenStore;
 
-    use crate::written::Event;
+    use sluice_events::Event;
     use sluice_events::{v1, v2, v3, v5};
 
     /// `events` committed to `store`, once its leader holds them.
     async fn commit(store: &OpenStore, events: Vec<Event>) {
-        let inputs: Vec<EventInput> = events.into_iter().map(EventInput::from).collect();
+        let inputs: Vec<EventInput> = events.iter().map(|e| e.input().unwrap()).collect();
         store.commit(inputs).await.unwrap();
     }
 
@@ -663,9 +663,9 @@ mod tests {
 
     fn rows(store: &OpenStore, table: &str) -> Vec<Value> {
         store
-            .leader()
+            .tables()
             .expect("the store is open")
-            .query(&format!("select * from \"{table}\""))
+            .rows(&format!("select * from \"{table}\""), &[])
             .unwrap()
             .into_iter()
             .map(Value::Object)
