@@ -198,6 +198,30 @@ fn a_preview_waits_on_a_start_refused_at_the_bound() {
     assert_eq!(f.world.started().len(), 1);
 }
 
+/// A preview whose start is refused waits where it stood in the host's
+/// line: it starts before the run of a worktree that came to wait at the
+/// refusal, which waits still.
+#[test]
+fn a_preview_whose_start_is_refused_keeps_its_place() {
+    let f = setup();
+    let rev = f.world.tip(BRANCH);
+    f.world.refuse_next_start();
+    let room = support::fake_room(sluice_seams::Tests::bound(&f.tests).unwrap(), 0);
+    let pause = Then(Cell::new(0), |n| {
+        if n == 1 {
+            assert!(f.world.started().is_empty(), "its start was refused");
+            assert_eq!(room.lock().waiting().sessions, 1, "it waits still");
+            let repository = std::path::Path::new("/fake/repo.git");
+            room.lock().wait(repository, "/w/b", Some(BRANCH));
+        }
+        true
+    });
+    let (code, out) = sluice_with(&f, 0, &pause, &["preview", BRANCH, rev.as_str()]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(f.world.started().len(), 1);
+    assert_eq!(room.lock().waiting().sessions, 1, "the worktree's alone");
+}
+
 /// Stopped while it waits, nothing ran; asked again, the same preview
 /// is taken up.
 #[test]

@@ -257,11 +257,15 @@ mod tests {
     /// The stores of `host`, attached through `accounts`, speaking what the
     /// host speaks.
     fn attached(kit: &Kit, host: &std::path::Path, accounts: &std::path::Path) -> Arc<Stores> {
-        Arc::new(Stores::new(host, kit.tasks(), SPOKEN).attached(Accounts {
-            folder: accounts.to_path_buf(),
-            keys: Arc::new(MemoryKeys::default()),
-            words: host_calls(),
-        }))
+        Arc::new(
+            Stores::new(host, kit.tasks(), SPOKEN, crate::drive::tests::build()).attached(
+                Accounts {
+                    folder: accounts.to_path_buf(),
+                    keys: Arc::new(MemoryKeys::default()),
+                    words: host_calls(),
+                },
+            ),
+        )
     }
 
     /// A repository that no `host.toml` registers keeps its list in the
@@ -337,7 +341,12 @@ mod tests {
     fn the_list_is_the_repositorys_rows_alone() {
         kit::run(Setup::default(), |kit| async move {
             let (host, _) = folders(&kit);
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
+            let stores = Arc::new(Stores::new(
+                &host,
+                kit.tasks(),
+                SPOKEN,
+                crate::drive::tests::build(),
+            ));
             let shop = StoreQuarantine::new(stores.clone(), "acme/shop", None);
             let other = StoreQuarantine::new(stores.clone(), "acme/other", None);
             let s = stores.clone();
@@ -396,7 +405,12 @@ mod tests {
     fn a_list_in_a_store_that_is_not_open_says_why() {
         kit::run(Setup::default(), |kit| async move {
             let (host, _) = folders(&kit);
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN));
+            let stores = Arc::new(Stores::new(
+                &host,
+                kit.tasks(),
+                SPOKEN,
+                crate::drive::tests::build(),
+            ));
             // The store's folder is a file, so no store opens there.
             let folder = stores.folder(&Drive::local());
             std::fs::create_dir_all(folder.parent().unwrap()).unwrap();

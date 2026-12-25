@@ -141,6 +141,7 @@ impl Run for AsStd {
                 grace,
                 kept,
                 &weir_bounded::Halt::default(),
+                &weir_bounded::Count::default(),
                 |_| {},
             );
         }

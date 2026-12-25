@@ -1,7 +1,7 @@
 ## Why
 
 On chuck-herdr-alpha under sluice 0.133.0, submission 468 of
-WilldanGroup/switchboard-kit's
+client/switchboard-kit's
 `bolt/a-release-asks-aws-only-what-needs-nothing-made` failed with every
 tag of its gate read unsigned: `no result of it on this combination is
 signed by a signer bolt/…'s policy at efec30f trusts (sessions)`. No check

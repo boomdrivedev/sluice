@@ -111,6 +111,8 @@ struct TaskDef {
     /// The paths the task reads, by prefix; also its project.
     prefix: String,
     tags: BTreeSet<String>,
+    /// Its pass is neither kept nor answered from the cache.
+    never_cached: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -179,6 +181,16 @@ struct Inner {
     // the repository
     commits: BTreeMap<Rev, Commit>,
     refs: BTreeMap<String, Rev>,
+    /// The repository's tags, on its remote where it has one.
+    tags: BTreeMap<String, Rev>,
+    /// The tags every host's own refs hold.
+    host_tags: BTreeMap<String, Rev>,
+    /// How many times the runner was asked which tasks a check has.
+    tasks_asked: usize,
+    /// The hosts where a combination's run was last refused room.
+    queue_waits: BTreeSet<String>,
+    /// Why no revision that checks are asked for at can be published.
+    asked_unpublished: Option<String>,
     /// The repository's HEAD: the first branch made, as `git init` names it.
     head: Option<String>,
     moves: Vec<MoveRecord>,
@@ -256,6 +268,8 @@ struct Inner {
     refusals_of_moves: Vec<String>,
     // the check
     tasks: Vec<TaskDef>,
+    /// Tasks every run reports, whatever checks it was given.
+    reported_too: BTreeSet<String>,
     fail_rules: Vec<(String, Predicate)>,
     flaky: BTreeMap<String, VecDeque<Outcome>>,
     hang: BTreeSet<String>,
@@ -293,6 +307,9 @@ struct Inner {
     /// The runner reads every check as affected, as the command
     /// runner does.
     reads_every: bool,
+    /// The suite's one command, as the command runner's: every run is of
+    /// this task alone, whatever checks it was given.
+    one_command: Option<String>,
     /// Asking the runner's affected reading fails, with why.
     reads_fail: Option<String>,
     /// Every change the runner's affected reading was asked of.
@@ -389,6 +406,8 @@ struct Inner {
     allocation: Option<(Cost, usize)>,
     /// The hosts with no room for a run of their own, whatever the limit.
     full: BTreeSet<String>,
+    /// The hosts that are drained: each starts no run.
+    drained: BTreeSet<String>,
     /// Other repositories' runs going on each host, by host.
     other_runs: BTreeMap<String, usize>,
     /// Parts of each host's bound held and not yet started, by host and kind.
@@ -406,6 +425,11 @@ struct Inner {
     /// Where the run's record of a pass is looked for and not found:
     /// while set, every ran pass is unkept.
     no_proof: Option<String>,
+    /// Replayed tasks whose proof lacks a record, by task: the task whose
+    /// record is gone, itself or one it depends on.
+    records_gone: BTreeMap<String, String>,
+    /// Tasks whose ran results the records take and never answer.
+    results_unread: BTreeSet<String>,
     /// What each host last saw of each branch, by host and branch.
     seen: BTreeMap<(String, String), (u64, String)>,
     /// The host that made each candidate's place.
@@ -438,6 +462,7 @@ struct Inner {
     jobs: BTreeMap<String, sluice_seams::Job>,
     /// Every branch a pool was woken for, in order.
     wakes: Vec<String>,
+    woken_kinds: Vec<String>,
     /// The signer the host's results are recorded as signed by.
     signer: Option<String>,
     /// The hosts whose signing key no branch's policy lists for the signer
@@ -930,29 +955,70 @@ impl World {
             .max_by_key(|r| (inner.commits[r].generation, r.clone()))
     }
 
+    /// Every best common ancestor of `a` and `b`: each commit both hold
+    /// that no other commit both hold descends from.
+    fn merge_bases(inner: &Inner, a: &Rev, b: &Rev) -> Vec<Rev> {
+        let ours = Self::ancestors(inner, a);
+        let common: Vec<Rev> = Self::ancestors(inner, b)
+            .into_iter()
+            .filter(|r| ours.contains(r))
+            .collect();
+        let under: BTreeSet<Rev> = common
+            .iter()
+            .flat_map(|r| inner.commits[r].parents.iter())
+            .flat_map(|p| Self::ancestors(inner, p))
+            .collect();
+        common.into_iter().filter(|r| !under.contains(r)).collect()
+    }
+
+    /// The tree `a` and `b` are merged on: their merge base's, or, where
+    /// they have several, those merged with each other, as git's own
+    /// recursive merge does, a path they contest there left as neither has
+    /// it.
+    fn base_tree(inner: &Inner, a: &Rev, b: &Rev) -> Tree {
+        let bases = Self::merge_bases(inner, a, b);
+        let Some((first, rest)) = bases.split_first() else {
+            return Tree::default();
+        };
+        rest.iter()
+            .fold(inner.commits[first].tree.clone(), |tree, next| {
+                let on = Self::base_tree(inner, first, next);
+                let (mut merged, contested) = Self::merge_on(&on, &tree, &inner.commits[next].tree);
+                for path in contested {
+                    merged.insert(path.clone(), format!("<<<<<<< {path}"));
+                }
+                merged
+            })
+    }
+
     /// `head`'s tree merged onto `onto`'s, a three-way merge per path on
-    /// the merge base of the two; the paths in conflict where they do not
+    /// their [`World::base_tree`]; the paths in conflict where they do not
     /// merge.
     fn merge_trees(
         inner: &Inner,
         onto: &Rev,
         head: &Rev,
     ) -> std::result::Result<Tree, Vec<String>> {
-        let base = World::merge_base(inner, onto, head);
-        let b = base
-            .as_ref()
-            .map(|r| inner.commits[r].tree.clone())
-            .unwrap_or_default();
-        let ours = inner.commits[onto].tree.clone();
-        let theirs = inner.commits[head].tree.clone();
+        let base = World::base_tree(inner, onto, head);
+        let (tree, conflicts) =
+            World::merge_on(&base, &inner.commits[onto].tree, &inner.commits[head].tree);
+        match conflicts.is_empty() {
+            true => Ok(tree),
+            false => Err(conflicts),
+        }
+    }
+
+    /// `theirs` merged onto `ours` path by path, from `base`: the tree, and
+    /// the paths in conflict, which it holds as `ours` does.
+    fn merge_on(base: &Tree, ours: &Tree, theirs: &Tree) -> (Tree, Vec<String>) {
         let mut tree = ours.clone();
         let mut conflicts = Vec::new();
-        let paths: BTreeSet<&String> = b.keys().chain(theirs.keys()).collect();
+        let paths: BTreeSet<&String> = base.keys().chain(theirs.keys()).collect();
         for p in paths {
-            if b.get(p) == theirs.get(p) {
+            if base.get(p) == theirs.get(p) {
                 continue;
             }
-            if ours.get(p) == b.get(p) || ours.get(p) == theirs.get(p) {
+            if ours.get(p) == base.get(p) || ours.get(p) == theirs.get(p) {
                 match theirs.get(p) {
                     Some(c) => tree.insert(p.clone(), c.clone()),
                     None => tree.remove(p),
@@ -961,10 +1027,7 @@ impl World {
                 conflicts.push(p.clone());
             }
         }
-        match conflicts.is_empty() {
-            true => Ok(tree),
-            false => Err(conflicts),
-        }
+        (tree, conflicts)
     }
 
     pub fn moves(&self) -> Vec<MoveRecord> {
@@ -1147,7 +1210,26 @@ impl World {
             name: name.into(),
             prefix: prefix.into(),
             tags: BTreeSet::from(["gate".to_string()]),
+            never_cached: false,
         });
+    }
+
+    /// The tag `name` made, or moved, at `at`, on the remote and in every
+    /// host's own refs.
+    pub fn tag(&self, name: &str, at: &Rev) {
+        self.tag_on_remote(name, at);
+        self.0.locked().host_tags.insert(name.into(), at.clone());
+    }
+
+    /// The tag `name` made, or moved, at `at` on the remote alone, the
+    /// hosts' own refs left as they are.
+    pub fn tag_on_remote(&self, name: &str, at: &Rev) {
+        self.0.locked().tags.insert(name.into(), at.clone());
+    }
+
+    /// How many times the runner was asked which tasks a check has.
+    pub fn tasks_asked(&self) -> usize {
+        self.0.locked().tasks_asked
     }
 
     /// A check reading the paths under `prefix`, tagged `tag` alone, so
@@ -1157,6 +1239,7 @@ impl World {
             name: name.into(),
             prefix: prefix.into(),
             tags: BTreeSet::from([tag.to_string()]),
+            never_cached: false,
         });
     }
 
@@ -1167,7 +1250,24 @@ impl World {
             name: name.into(),
             prefix: prefix.into(),
             tags: BTreeSet::new(),
+            never_cached: false,
         });
+    }
+
+    /// The runner never caches `task`, one the world defines, as moon never
+    /// does a task with `cache: false`: each run runs it, keeps no pass of
+    /// it, and names it so in its report.
+    pub fn never_caches(&self, task: &str) {
+        let mut inner = self.0.locked();
+        let t = inner.tasks.iter_mut().find(|t| t.name == task);
+        t.unwrap_or_else(|| panic!("{task} is no task the world defines"))
+            .never_cached = true;
+    }
+
+    /// From now, every run reports `task` too, whatever checks it was
+    /// given, as an older run's report read as this one's does.
+    pub fn reports_too(&self, task: &str) {
+        self.0.locked().reported_too.insert(task.into());
     }
 
     /// `task` fails on any revision whose tree satisfies `when`.
@@ -1334,6 +1434,18 @@ impl World {
     /// command runner does; `false` lets it narrow again.
     pub fn reads_every(&self, every: bool) {
         self.0.locked().reads_every = every;
+    }
+
+    /// The suite is one command from now, as `[tests] runner = "command"`
+    /// has it: each run, whatever checks it was given, runs the one check
+    /// `command` names and reports it, narrowed by nothing and never
+    /// cached.
+    pub fn runs_one_command(&self, command: &str) {
+        self.untagged_task(command, "");
+        self.never_caches(command);
+        let mut inner = self.0.locked();
+        inner.reads_every = true;
+        inner.one_command = Some(command.into());
     }
 
     /// Asking the runner's affected reading fails from now, for
@@ -1685,6 +1797,13 @@ impl World {
         inner.full.remove(&host);
     }
 
+    /// From now, this world's host is drained, and starts no run.
+    pub fn drain(&self) {
+        let mut inner = self.0.locked();
+        let host = inner.host.clone();
+        inner.drained.insert(host);
+    }
+
     /// From now, `n` runs of other repositories go on this world's host,
     /// counted with its own against its bound.
     pub fn other_runs(&self, n: usize) {
@@ -1716,6 +1835,12 @@ impl World {
     /// From now, this world's host is `host`: what it observes is its own.
     pub fn be_host(&self, host: &str) {
         self.0.locked().host = host.into();
+    }
+
+    /// From now, a push of a revision that checks are asked for at fails
+    /// with `why`; with `None`, it is taken again.
+    pub fn asked_unpublished(&self, why: Option<&str>) {
+        self.0.locked().asked_unpublished = why.map(str::to_string);
     }
 
     /// From now, the host lacks `rev`'s objects, or, with `false`, holds
@@ -1866,6 +1991,34 @@ impl World {
         Some(String::from_utf8(doc.clone()).expect("a refusal is JSON"))
     }
 
+    /// What `revision` names, a tag being one of `tags`.
+    fn named_by(
+        inner: &Inner,
+        tags: &BTreeMap<String, Rev>,
+        revision: &str,
+    ) -> sluice_seams::Named {
+        use sluice_seams::Named;
+        let whole = Rev::new(revision);
+        if inner.commits.contains_key(&whole) {
+            return Named::Commit(whole);
+        }
+        if let Some(at) = tags.get(revision) {
+            return Named::Commit(at.clone());
+        }
+        if inner.refs.contains_key(revision) {
+            return Named::Branch;
+        }
+        let mut held = inner
+            .commits
+            .keys()
+            .filter(|c| revision.len() >= 4 && c.as_str().starts_with(revision));
+        match (held.next(), held.next()) {
+            (Some(one), None) => Named::Commit(one.clone()),
+            (Some(_), Some(_)) => Named::NotUnique,
+            _ => Named::Nothing,
+        }
+    }
+
     /// A fetch of the remote by this world's host: counted, and a call
     /// where its host's last call began [`FLOOR`] or more ago.
     fn fetch(inner: &mut Inner) {
@@ -1956,6 +2109,11 @@ impl World {
         self.0.locked().wakes.clone()
     }
 
+    /// The kind of the pool each of [`World::wakes`] asked, in order.
+    pub fn woken_kinds(&self) -> Vec<String> {
+        self.0.locked().woken_kinds.clone()
+    }
+
     /// From now, `task`'s reported key is one the candidate's tree does
     /// not bear out, as a check that lies about its key reports it: the
     /// profile answers it refused, saying `<task>: the manifest under its
@@ -2010,6 +2168,26 @@ impl World {
     /// neither. `None` keeps proof again.
     pub fn keeps_no_proof(&self, store: Option<&str>) {
         self.0.locked().no_proof = store.map(str::to_string);
+    }
+
+    /// From now, each replay of a task of `tasks` is unkept, the record of
+    /// `whose`, itself or a task it depends on, gone from the store; a run
+    /// of the task writes it again, so its ran pass is proven as before.
+    pub fn record_gone(&self, tasks: &[&str], whose: &str) {
+        let mut inner = self.0.locked();
+        for t in tasks {
+            inner.records_gone.insert(t.to_string(), whose.into());
+        }
+    }
+
+    /// From now, the records take each ran result of `task` and answer
+    /// none of them, or, with `false`, answer the later ones again.
+    pub fn results_unread(&self, task: &str, unread: bool) {
+        let mut inner = self.0.locked();
+        match unread {
+            true => inner.results_unread.insert(task.into()),
+            false => inner.results_unread.remove(task),
+        };
     }
 
     /// The system the host's executor is, as `(os, arch)`: `linux` on
@@ -2070,6 +2248,7 @@ impl World {
             return RunReport {
                 detail: None,
                 kept_out: Vec::new(),
+                never_cached: Vec::new(),
                 tasks: vec![TaskResult {
                     took_ms: None,
                     attempts: None,
@@ -2119,6 +2298,7 @@ impl World {
             return RunReport {
                 detail: None,
                 kept_out: Vec::new(),
+                never_cached: vec![command.clone()],
                 tasks: vec![TaskResult {
                     took_ms: None,
                     attempts: None,
@@ -2149,17 +2329,26 @@ impl World {
                 refused: None,
             };
         }
+        let one_command = inner.one_command.clone();
         let since = request
             .since
             .as_ref()
+            .filter(|_| one_command.is_none())
             .map(|r| inner.commits[r].tree.clone());
         let wanted: Vec<TaskDef> = Self::given(inner, Some(&tree))
-            .filter(|t| request.required.iter().any(|q| Self::names(q, t)))
+            .filter(|t| match &one_command {
+                Some(command) => t.name == *command,
+                None => {
+                    inner.reported_too.contains(&t.name)
+                        || request.required.iter().any(|q| Self::names(q, t))
+                }
+            })
             .cloned()
             .collect();
         let mut report = RunReport {
             detail: None,
             kept_out: Vec::new(),
+            never_cached: Vec::new(),
             tasks: Vec::new(),
             // What the run was held to: the request's container engine, as
             // an executor that holds it reports it.
@@ -2197,6 +2386,14 @@ impl World {
                     .any(|p| tree.get(p) != old.get(p));
                 if !changed {
                     continue;
+                }
+            }
+            for name in std::iter::once(t.name.clone()).chain(Self::depends_closure(inner, &t.name))
+            {
+                if inner.tasks.iter().any(|d| d.name == name && d.never_cached)
+                    && !report.never_cached.contains(&name)
+                {
+                    report.never_cached.push(name);
                 }
             }
             if inner.skip.contains(&t.name) {
@@ -2431,7 +2628,7 @@ impl World {
                 figures: Default::default(),
             };
         }
-        if scripted.is_none() && request.replay {
+        if scripted.is_none() && request.replay && !t.never_cached {
             if let Some(at) = inner.cache.get(&key) {
                 return TaskResult {
                     took_ms: None,
@@ -2458,9 +2655,10 @@ impl World {
             }
             None => Outcome::Pass,
         };
-        // Like a content-keyed cache: only a pass is kept, and nothing by
-        // a run that keeps no proof, whose store holds neither.
-        if outcome == Outcome::Pass && inner.no_proof.is_none() {
+        // Like a content-keyed cache: only a pass is kept, none of a task
+        // never cached, and nothing by a run that keeps no proof, whose
+        // store holds neither.
+        if outcome == Outcome::Pass && inner.no_proof.is_none() && !t.never_cached {
             let at = inner.now.to_rfc3339();
             inner.cache.insert(key, at);
         }
@@ -3065,7 +3263,7 @@ impl World {
     fn named_at_head(inner: &Inner, branch: &str) -> Option<String> {
         let tip = inner.refs.get(branch)?;
         let text = inner.commits.get(tip)?.tree.get(POLICY_PATH)?;
-        let policy = sluice_core::policy::Policy::parse(text).ok()?;
+        let policy = sluice_core::policy::Policy::read(text.as_bytes()).ok()?;
         if policy.signers.is_empty() {
             return None;
         }
@@ -3585,6 +3783,27 @@ impl Branch for FakeBranch {
         Ok(inner.commits.contains_key(rev) && !inner.lacking.contains(rev))
     }
 
+    /// A whole commit, a tag, a branch's name or a shortened commit. A tag
+    /// is the remote's where the branch is kept on one, and the ask of it
+    /// counts as a fetch.
+    fn named(&self, branch: &str, revision: &str) -> Result<sluice_seams::Named> {
+        let mut inner = self.0 .0.locked();
+        if !inner.remote.contains_key(branch) {
+            return Ok(World::named_by(&inner, &inner.host_tags, revision));
+        }
+        if !inner.commits.contains_key(&Rev::new(revision)) {
+            inner.fetches += 1;
+        }
+        Ok(World::named_by(&inner, &inner.tags, revision))
+    }
+
+    /// [`FakeBranch::named`], a tag read from the hosts' own refs and
+    /// nothing fetched.
+    fn named_here(&self, _: &str, revision: &str) -> Result<sluice_seams::Named> {
+        let inner = self.0 .0.locked();
+        Ok(World::named_by(&inner, &inner.host_tags, revision))
+    }
+
     fn copy(&self, branch: &str) -> Result<HostCopy> {
         Ok(match World::copy_here(&self.0 .0.locked(), branch) {
             Some(at) => HostCopy::At(at),
@@ -3664,7 +3883,9 @@ impl Branch for FakeBranch {
             bail!("no revision {onto} or {head}");
         }
         Ok(match World::merge_trees(&inner, onto, head) {
-            Ok(_) => Merges::Clean,
+            Ok(tree) => Merges::Clean {
+                changes: tree != inner.commits[onto].tree,
+            },
             Err(paths) => Merges::Conflict { paths },
         })
     }
@@ -3732,6 +3953,15 @@ impl Branch for FakeBranch {
 
     fn contains(&self, tip: &Rev, rev: &Rev) -> Result<bool> {
         Ok(World::ancestors(&self.0 .0.locked(), tip).contains(rev))
+    }
+
+    fn lacked(&self, onto: &Rev, head: &Rev) -> Result<Vec<Rev>> {
+        let inner = self.0 .0.locked();
+        let held = World::ancestors(&inner, onto);
+        Ok(World::ancestors(&inner, head)
+            .into_iter()
+            .filter(|r| !held.contains(r))
+            .collect())
     }
 
     fn merge_base(&self, a: &Rev, b: &Rev) -> Result<Option<Rev>> {
@@ -4178,15 +4408,27 @@ impl Tests for FakeTests {
     /// sessions' among them, with it, fit the allocation.
     fn hold(&self, kind: RunKind, _branch: &str, cost: &DeclaredCost) -> Result<Option<Part>> {
         let mut inner = self.0 .0.locked();
-        if std::mem::take(&mut inner.refuse_hold) {
+        if std::mem::take(&mut inner.refuse_hold) || inner.drained.contains(&inner.host) {
             return Ok(None);
         }
         let (allocation, share) = FakeTests::allocation(&inner);
         let cost = sluice_core::costs::resolve(cost, &allocation, share);
-        if !FakeTests::holds(&inner).plus(&cost).fits(&allocation) {
+        let host = inner.host.clone();
+        // A combination's run refused is owed the next room, which an asked
+        // run never takes.
+        if kind == RunKind::Asked && inner.queue_waits.contains(&host) {
             return Ok(None);
         }
-        let host = inner.host.clone();
+        let fits = FakeTests::holds(&inner).plus(&cost).fits(&allocation);
+        if kind == RunKind::Queue {
+            match fits {
+                true => inner.queue_waits.remove(&host),
+                false => inner.queue_waits.insert(host.clone()),
+            };
+        }
+        if !fits {
+            return Ok(None);
+        }
         *inner.parts.entry((host.clone(), kind)).or_default() += 1;
         let held = inner.part_costs.entry(host.clone()).or_default();
         *held = held.plus(&cost);
@@ -4260,11 +4502,13 @@ impl Tests for FakeTests {
 
     fn wake(
         &self,
-        _kind: &(String, sluice_seams::Setting),
+        kind: &(String, sluice_seams::Setting),
         branch: &str,
         _remote: Option<&str>,
     ) -> Result<()> {
-        self.0 .0.locked().wakes.push(branch.into());
+        let mut inner = self.0 .0.locked();
+        inner.wakes.push(branch.into());
+        inner.woken_kinds.push(kind.0.clone());
         Ok(())
     }
 
@@ -4290,6 +4534,7 @@ impl Tests for FakeTests {
             share,
             queue,
             sessions,
+            drained: inner.drained.contains(&inner.host),
         })
     }
 
@@ -4326,6 +4571,21 @@ impl Tests for FakeTests {
         for t in &report.tasks {
             if let Some(r) = refuse(t) {
                 proof.refused.push(r);
+                continue;
+            }
+            let gone = inner
+                .records_gone
+                .get(&t.task)
+                .filter(|_| matches!(t.source, Source::Replayed { .. }));
+            if let Some(whose) = gone {
+                proof.unkept_replays.push(NotRun {
+                    task: t.task.clone(),
+                    reason: format!(
+                        "it was replayed, but nothing the run kept proves its key: \
+                         the record of {whose} is gone"
+                    ),
+                    key: Some(t.hash.clone()),
+                });
                 continue;
             }
             match unkept(t) {
@@ -4520,23 +4780,40 @@ impl Tests for FakeTests {
         })
     }
 
+    fn one_command(&self, _tests: &Settings) -> Result<bool> {
+        Ok(self.0 .0.locked().one_command.is_some())
+    }
+
     /// The world's tasks: a task its own one, a tag each task the world
-    /// tags with it, as it defines them now.
-    fn tasks_of(&self, of: &sluice_seams::TasksOf) -> Result<BTreeMap<String, Vec<String>>> {
-        let inner = self.0 .0.locked();
+    /// tags with it, as it defines them now; of what a run runs alone, a
+    /// name no task of the world has holds none, and one kept out of CI is
+    /// told apart.
+    fn tasks_of(
+        &self,
+        of: &sluice_seams::TasksOf,
+    ) -> Result<BTreeMap<String, sluice_seams::TasksHeld>> {
+        let mut inner = self.0 .0.locked();
+        inner.tasks_asked += 1;
         let tree = inner.commits.get(&of.at).map(|c| &c.tree);
         Ok(of
             .required
             .iter()
             .map(|check| {
-                let held = match check.strip_prefix('#') {
+                let named: Vec<String> = match check.strip_prefix('#') {
                     Some(_) => World::given(&inner, tree)
                         .filter(|t| World::names(check, t))
                         .map(|t| t.name.clone())
                         .collect(),
+                    None if of.run_alone => World::given(&inner, tree)
+                        .filter(|t| t.name == *check)
+                        .map(|t| t.name.clone())
+                        .collect(),
                     None => vec![check.clone()],
                 };
-                (check.clone(), held)
+                let (kept_out, tasks) = named
+                    .into_iter()
+                    .partition(|t| of.run_alone && inner.kept_out.contains(t));
+                (check.clone(), sluice_seams::TasksHeld { tasks, kept_out })
             })
             .collect())
     }
@@ -5608,9 +5885,15 @@ impl State for FakeState {
     }
 
     fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<()> {
-        self.0
-             .0
-            .locked()
+        let mut inner = self.0 .0.locked();
+        if let Some(why) = inner
+            .asked_unpublished
+            .as_ref()
+            .filter(|_| id.starts_with('a'))
+        {
+            bail!("pushing refs/sluice/combinations/{branch}/{id}: {why}");
+        }
+        inner
             .candidates
             .insert((branch.into(), id.into()), rev.clone());
         Ok(())
@@ -5858,6 +6141,11 @@ impl State for FakeState {
         // As the remote refs profile reads a run back: signed by the host's
         // signer, a replay as a replay.
         for mut l in sluice_core::records::parse_lines::<sluice_core::records::ResultLine>(lines)? {
+            if l.kind == sluice_core::records::ResultKind::Ran
+                && inner.results_unread.contains(&l.task)
+            {
+                continue;
+            }
             l.signer = Some(signer.clone());
             inner.results.extend(sluice_core::records::to_line(&l));
         }
@@ -6946,6 +7234,65 @@ mod tests {
             )
             .unwrap()
             .expect("room on the host")
+    }
+
+    /// A task never cached runs in each run that asks for it, though the
+    /// run may replay and its key passed, and the report names it, a check
+    /// or a task a check depends on; the task beside it is replayed and not
+    /// named. A world of one command names its command so.
+    #[test]
+    fn a_task_never_cached_runs_each_time_and_is_named() {
+        let f = Fakes::new();
+        let rev = f.world.init("main", &[("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        f.world.untagged_task("a:live", "a/");
+        f.world.never_caches("a:live");
+        let ran = |name: &str, required: &[&str]| {
+            let request = RunRequest {
+                required: required.iter().map(|r| r.to_string()).collect(),
+                ..a_request(&f, name, &rev)
+            };
+            let run = f.tests.start(&request, queue_part(&f)).unwrap();
+            match f.tests.progress(&run).unwrap() {
+                Progress::Finished(report) => report,
+                other => panic!("{other:?}"),
+            }
+        };
+        let replayed = |report: &RunReport| -> Vec<(String, bool)> {
+            report
+                .tasks
+                .iter()
+                .map(|t| (t.task.clone(), matches!(t.source, Source::Replayed { .. })))
+                .collect()
+        };
+        let task = |name: &str, replayed| (name.to_string(), replayed);
+
+        let first = ran("sluice/try/main/1", &["a:test", "a:live"]);
+        assert_eq!(
+            replayed(&first),
+            [task("a:test", false), task("a:live", false)]
+        );
+        assert_eq!(first.never_cached, ["a:live"]);
+        let second = ran("sluice/try/main/2", &["a:test", "a:live"]);
+        assert_eq!(
+            replayed(&second),
+            [task("a:test", true), task("a:live", false)]
+        );
+        assert_eq!(second.tasks[1].hash, first.tasks[1].hash, "one key");
+        assert!(ran("sluice/try/main/3", &["a:test"])
+            .never_cached
+            .is_empty());
+
+        f.tests.depends_on("a:test", "a:live");
+        let below = ran("sluice/try/main/4", &["a:test"]);
+        assert_eq!(below.never_cached, ["a:live"]);
+
+        f.world.runs_one_command("make test");
+        for name in ["sluice/try/main/5", "sluice/try/main/6"] {
+            let one = ran(name, &[]);
+            assert_eq!(replayed(&one), [task("make test", false)]);
+            assert_eq!(one.never_cached, ["make test"]);
+        }
     }
 
     fn a_request(f: &Fakes, name: &str, rev: &Rev) -> RunRequest {

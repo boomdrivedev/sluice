@@ -1,20 +1,16 @@
-//! The store's schema and the Rust weir writes from it, checked through
-//! weir's library, so the gate needs no weir binary.
+//! The published schema of sluice's store, at the commit the devenv shell
+//! pins, and the Rust weir writes from it, checked through weir's library,
+//! so the gate needs no weir binary.
+
+mod published;
 
 use std::path::{Path, PathBuf};
 
 use livestore_schema::Event;
 use serde_json::Value;
-use sluice_store::events::{v1, v2, v3, v4, v5, v7};
+use sluice_store::drive::SPOKEN;
+use sluice_store::events::{v1, v2, v3, v4, v5, v6, v7};
 use weir_schema::{check, Difference, Form, How, Outputs};
-
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn schema() -> PathBuf {
-    root().join("schema")
-}
 
 fn events() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src/events")
@@ -33,13 +29,29 @@ fn checked(schema: &Path) -> Vec<Difference> {
     .unwrap_or_else(|failure| panic!("weir could not check the schema: {failure}"))
 }
 
-/// The committed Rust is what weir writes from the schema.
+/// Outside the devenv shell, where the variable is unset or empty, the
+/// read names the variable and the shell.
+#[test]
+fn outside_the_shell_the_read_names_the_variable() {
+    for value in [None, Some("".into())] {
+        let lacks = published::store_in(value.clone()).unwrap_err();
+        for named in ["SLUICE_PUBLISHED_SCHEMAS", "devenv shell"] {
+            assert!(lacks.contains(named), "{value:?}: {lacks}");
+        }
+    }
+    assert_eq!(
+        published::store_in(Some("/nix/store/schemas".into())),
+        Ok(PathBuf::from("/nix/store/schemas/stores/sluice"))
+    );
+}
+
+/// The committed Rust is what weir writes from the pinned set.
 #[test]
 fn the_generated_rust_is_what_weir_writes() {
-    let differences = checked(&schema());
+    let differences = checked(&published::store());
     assert!(
         differences.is_empty(),
-        "the committed Rust is not what `weir schema gen schema --rust crates/sluice-store/src/events` writes:\n{}",
+        "the committed Rust is not what `weir schema gen \"$SLUICE_PUBLISHED_SCHEMAS/stores/sluice\" --rust crates/sluice-store/src/events` writes:\n{}",
         differences
             .iter()
             .map(Difference::to_string)
@@ -48,19 +60,47 @@ fn the_generated_rust_is_what_weir_writes() {
     );
 }
 
-/// An event added to the schema alone, with no Rust written for it,
+/// `sluice host` speaks each version that the pinned set holds, and no
+/// other.
+#[test]
+fn sluice_speaks_each_version_of_the_pinned_set() {
+    let mut versions: Vec<u32> = std::fs::read_dir(published::store())
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_type().unwrap().is_dir())
+        .map(|entry| {
+            let name = entry.file_name().into_string().unwrap();
+            name.strip_prefix('v')
+                .and_then(|number| number.parse().ok())
+                .unwrap_or_else(|| panic!("{name} is no version's folder"))
+        })
+        .collect();
+    versions.sort_unstable();
+    assert!(versions.contains(&6), "{versions:?}");
+    assert_eq!(SPOKEN.versions, versions);
+}
+
+/// An event added to a copy of the pinned set alone, with no Rust written for it,
 /// fails the check: its version's file lacks its type, and `mod.rs`,
 /// which names each version's events, lacks its name.
 #[test]
 fn an_event_added_to_the_schema_alone_fails_the_check() {
     let copy = tempfile::tempdir().unwrap();
-    for version in std::fs::read_dir(schema()).unwrap() {
+    for version in std::fs::read_dir(published::store()).unwrap() {
         let version = version.unwrap();
         let to = copy.path().join(version.file_name());
+        if version.file_type().unwrap().is_file() {
+            std::fs::write(&to, std::fs::read(version.path()).unwrap()).unwrap();
+            continue;
+        }
         std::fs::create_dir(&to).unwrap();
         for entry in std::fs::read_dir(version.path()).unwrap() {
             let entry = entry.unwrap();
-            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+            std::fs::write(
+                to.join(entry.file_name()),
+                std::fs::read(entry.path()).unwrap(),
+            )
+            .unwrap();
         }
     }
     let v1 = copy.path().join("v1");
@@ -93,19 +133,12 @@ fn an_event_added_to_the_schema_alone_fails_the_check() {
 
 /// An event's file of version 1, read as JSON.
 fn file(event: &str) -> Value {
-    file_of(1, event)
-}
-
-/// An event's file of version `version`, read as JSON.
-fn file_of(version: u32, event: &str) -> Value {
-    let path = schema().join(format!("v{version}/{event}.schema.json"));
-    serde_json::from_slice(&std::fs::read(&path).unwrap())
-        .unwrap_or_else(|error| panic!("{} is no JSON: {error}", path.display()))
+    published::file(1, event)
 }
 
 /// The events of version 1, by the names of their files.
 fn files() -> Vec<String> {
-    let mut events: Vec<String> = std::fs::read_dir(schema().join("v1"))
+    let mut events: Vec<String> = std::fs::read_dir(published::store().join("v1"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .filter_map(|name| name.strip_suffix(".schema.json").map(str::to_owned))
@@ -123,7 +156,7 @@ fn reads_and_writes_back<T: Event>(event: &str) {
 /// Reads each of an event's examples of version `version` through `T`
 /// and writes it back.
 fn reads_and_writes_back_of<T: Event>(version: u32, event: &str) {
-    let examples = file_of(version, event)["examples"]
+    let examples = published::file(version, event)["examples"]
         .as_array()
         .cloned()
         .unwrap_or_default();
@@ -208,7 +241,7 @@ fn each_ask_events_examples_read_back() {
 #[test]
 fn an_asks_fields() {
     let fields = |event: &str| -> (Vec<String>, String) {
-        let file = file_of(3, event);
+        let file = published::file(3, event);
         let required = file["required"]
             .as_array()
             .unwrap()
@@ -265,7 +298,7 @@ fn each_delivery_events_examples_read_back() {
     reads_and_writes_back_of::<v4::Confirmation>(4, "Confirmation");
     reads_and_writes_back_of::<v4::Known>(4, "Known");
     for event in ["Delivery", "Handover", "Confirmation", "Known"] {
-        let examples = file_of(4, event)["examples"]
+        let examples = published::file(4, event)["examples"]
             .as_array()
             .cloned()
             .unwrap_or_default();
@@ -285,7 +318,7 @@ fn each_delivery_events_examples_read_back() {
 #[test]
 fn a_delivery_events_fields() {
     let fields = |event: &str| -> (Vec<String>, String) {
-        let file = file_of(4, event);
+        let file = published::file(4, event);
         assert!(
             file["properties"].get("number").is_none(),
             "{event} names `number`"
@@ -353,7 +386,7 @@ fn each_claim_events_examples_read_back() {
 #[test]
 fn a_claims_fields() {
     let fields = |event: &str| -> (Vec<String>, String) {
-        let file = file_of(5, event);
+        let file = published::file(5, event);
         let required = file["required"]
             .as_array()
             .unwrap()
@@ -382,9 +415,54 @@ fn a_claims_fields() {
         )
     );
     assert_eq!(
-        file_of(5, "WorktreeReleased")["properties"]["why"]["enum"],
+        published::file(5, "WorktreeReleased")["properties"]["why"]["enum"],
         serde_json::json!(["released", "removed"])
     );
+}
+
+/// Each event of version 6's examples read as its schema gives them, and
+/// write back the same.
+#[test]
+fn version_6s_examples_read_back() {
+    reads_and_writes_back_of::<v6::RecordsWritten>(6, "RecordsWritten");
+    reads_and_writes_back_of::<v6::HostAlive>(6, "HostAlive");
+    reads_and_writes_back_of::<v6::RunsSigned>(6, "RunsSigned");
+}
+
+/// The fields each event of version 6 requires, and the permission it
+/// names. Each is closed.
+#[test]
+fn version_6s_fields() {
+    for (event, required, permission) in [
+        (
+            "RecordsWritten",
+            &[
+                "repository",
+                "branch",
+                "write",
+                "put",
+                "append",
+                "remove",
+                "written_at",
+            ][..],
+            "sluice.record",
+        ),
+        (
+            "HostAlive",
+            &["repository", "host", "held", "bound", "at"],
+            "sluice.alive",
+        ),
+        (
+            "RunsSigned",
+            &["repository", "signer", "signed_at", "records"],
+            "sluice.sign",
+        ),
+    ] {
+        let file = published::file(6, event);
+        assert_eq!(file["required"], serde_json::json!(required), "{event}");
+        assert_eq!(file["x-permission"], permission, "{event}");
+        assert_eq!(file["additionalProperties"], false, "{event} is closed");
+    }
 }
 
 /// Each quarantine event's examples, in version 7, read as its schema
@@ -403,7 +481,7 @@ fn each_quarantine_events_examples_read_back() {
 #[test]
 fn the_quarantines_fields() {
     let fields = |event: &str| -> (Vec<String>, String) {
-        let file = file_of(7, event);
+        let file = published::file(7, event);
         let required = file["required"]
             .as_array()
             .unwrap()
@@ -434,11 +512,11 @@ fn the_quarantines_fields() {
         of(&["repository", "task", "test", "approvals", "quarantined_at"])
     );
     assert_eq!(
-        file_of(7, "TestQuarantined")["properties"]["approvals"]["items"]["$ref"],
+        published::file(7, "TestQuarantined")["properties"]["approvals"]["items"]["$ref"],
         "shared.schema.json#/$defs/approval"
     );
     assert_eq!(
-        file_of(7, "shared")["$defs"]["approval"]["required"],
+        published::file(7, "shared")["$defs"]["approval"]["required"],
         serde_json::json!(["artifact", "approver", "at", "signature"])
     );
     assert_eq!(
@@ -458,7 +536,7 @@ fn the_quarantines_fields() {
         fields("TestReleased"),
         of(&["repository", "task", "test", "passes", "released_at"])
     );
-    let ran = file_of(7, "QuarantinedTestRan");
+    let ran = published::file(7, "QuarantinedTestRan");
     assert_eq!(
         ran["properties"]["result"]["enum"],
         serde_json::json!(["passed", "failed", "flaky", "absent"])
@@ -470,7 +548,7 @@ fn the_quarantines_fields() {
         "QuarantinedTestRan",
         "TestReleased",
     ] {
-        let file = file_of(7, event);
+        let file = published::file(7, event);
         assert_eq!(file["additionalProperties"], false, "{event} is closed");
         assert!(file["title"].is_string(), "{event} has a title");
         assert!(

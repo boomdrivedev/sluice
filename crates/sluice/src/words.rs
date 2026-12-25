@@ -379,7 +379,8 @@ pub fn key_held(branch: &str, hold: &sluice_core::records::KeyHold) -> String {
 }
 
 /// A branch whose own policy requires checks that no task of its own tree
-/// gives: each with the gate that requires it, the submissions that wait,
+/// gives, or has a key sluice cannot read: each with the gate that
+/// requires it or why it cannot be read, the submissions that wait,
 /// and what lets them land
 /// (`a-branch-already-naming-a-check-nothing-gives-blames-no-one`).
 pub fn gate_held(branch: &str, hold: &sluice_core::records::GateHold) -> String {
@@ -390,13 +391,15 @@ pub fn gate_held(branch: &str, hold: &sluice_core::records::GateHold) -> String 
         .collect();
     let ids: Vec<String> = hold.ids.iter().map(|id| format!("#{id}")).collect();
     let wait = if ids.len() == 1 { "waits" } else { "wait" };
-    let (task, check) = match entries.len() {
-        1 => ("the task", "it"),
-        _ => ("the tasks", "them"),
+    let checks = hold.entries.iter().filter(|e| e.why.is_none()).count();
+    let mends = match (checks, entries.len() - checks) {
+        (1, 0) => "adds the task or stops requiring it",
+        (_, 0) => "adds the tasks or stops requiring them",
+        (0, _) => "names a setup that sluice knows",
+        (_, _) => "mends each",
     };
     format!(
-        "held: {}; nobody is blamed and {} {wait}, and work that adds {task} or stops \
-         requiring {check} lands",
+        "held: {}; nobody is blamed and {} {wait}, and work that {mends} lands",
         entries.join(", and "),
         and_list(&ids),
     )
@@ -488,13 +491,26 @@ pub fn approvals_unread(why: &str) -> String {
     format!("the approvals could not be read: {why}")
 }
 
-/// A host whose runs of `branch` could not start, the queue's own fault
-/// (`a-run-whose-gate-never-started-blames-no-one`): the step that failed
-/// last and its words, since when and over how many runs, and the way on.
-pub fn start_failed(branch: &str, failure: &sluice_core::records::StartFailure) -> String {
+/// A host or pool whose runs of `branch` could not start, the queue's own
+/// fault (`a-run-whose-gate-never-started-blames-no-one`): its system, the
+/// step that failed last and its words, since when and over how many runs,
+/// and when it tries again, while it waits. No submission waits for a
+/// check that was asked for.
+pub fn start_failed(
+    branch: &str,
+    failure: &sluice_core::start_failures::StartFailureView,
+) -> String {
+    let on = failure.system.as_ref();
+    let next = failure.next_at.as_ref();
     format!(
-        "could not start: {runs} {of} {branch} on {host} since {since}, its {step} failing, \
-         so nobody is blamed and its submissions wait to be tried again: {words}",
+        "could not start: {runs} {of} {branch} on {host}{on} since {since}, its {step} failing, \
+         so nobody is blamed and its {who} wait to be tried again{next}: {words}",
+        on = on.map(|s| format!(" ({s})")).unwrap_or_default(),
+        next = next.map(|at| format!(" at {at}")).unwrap_or_default(),
+        who = match failure.asked {
+            true => "asked checks",
+            false => "submissions",
+        },
         runs = failure.runs,
         of = if failure.runs == 1 {
             "run of"
@@ -912,6 +928,7 @@ mod tests {
             at: sluice_seams::Rev::new("10e4791"),
             ids: vec![5, 6],
             since: "2026-11-24T12:00:00Z".into(),
+            told: Vec::new(),
         };
         assert_eq!(
             key_held("main", &hold),
@@ -923,22 +940,43 @@ mod tests {
     }
 
     /// A host whose runs could not start is said with the step that failed,
-    /// its words and how many runs, the queue's fault blaming nobody
+    /// its words and how many runs, the queue's fault blaming nobody, and a
+    /// pool that waits with its system and its next try
     /// (`a-run-whose-gate-never-started-blames-no-one`).
     #[test]
     fn runs_that_could_not_start_are_said_with_the_step_and_its_words() {
-        let failure = sluice_core::records::StartFailure {
+        let failure = sluice_core::start_failures::StartFailureView {
             host: "deneb".into(),
+            system: None,
+            asked: false,
             step: "equip".into(),
             words: "toolchain: devenv print-dev-env exited 1".into(),
             since: "2026-12-05T10:00:00Z".into(),
             runs: 3,
+            next_at: None,
         };
         assert_eq!(
             start_failed("main", &failure),
             "could not start: 3 runs of main on deneb since 2026-12-05T10:00:00Z, its equip \
              failing, so nobody is blamed and its submissions wait to be tried again: \
              toolchain: devenv print-dev-env exited 1"
+        );
+        // A pool's, which waits, with its system and its next try.
+        let failure = sluice_core::start_failures::StartFailureView {
+            host: "pool/forge".into(),
+            system: Some("linux-x64".into()),
+            words: "proto install: could not be run: No such file or directory".into(),
+            since: "2026-12-23T12:37:10Z".into(),
+            runs: 5,
+            next_at: Some("2026-12-23T13:20:00Z".into()),
+            ..failure
+        };
+        assert_eq!(
+            start_failed("main", &failure),
+            "could not start: 5 runs of main on pool/forge (linux-x64) since \
+             2026-12-23T12:37:10Z, its equip failing, so nobody is blamed and its \
+             submissions wait to be tried again at 2026-12-23T13:20:00Z: proto install: \
+             could not be run: No such file or directory"
         );
     }
 

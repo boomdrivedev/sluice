@@ -1290,6 +1290,34 @@ impl Branch for PushedRefs {
         self.local.holds(rev)
     }
 
+    /// The remote's tag, fetched into a ref of sluice's own that goes once
+    /// it is read, so the person's tags stay as they are.
+    fn named(&self, _: &str, revision: &str) -> Result<sluice_seams::Named> {
+        self.local.named_by(
+            revision,
+            &|tag| {
+                let into = format!("refs/sluice-fetched/{}/tag/{tag}", self.remote);
+                let at = self.fetch_ref(&format!("refs/tags/{tag}"), &into)?;
+                self.local.delete_ref(&into)?;
+                Ok(at)
+            },
+            &|branch| {
+                Ok(Branch::held(self, branch)?.is_some() || self.local.held(branch)?.is_some())
+            },
+        )
+    }
+
+    /// The host's own tag, in place of the remote's.
+    fn named_here(&self, _: &str, revision: &str) -> Result<sluice_seams::Named> {
+        self.local.named_by(
+            revision,
+            &|tag| self.local.read_ref(&format!("refs/tags/{tag}")),
+            &|branch| {
+                Ok(Branch::held(self, branch)?.is_some() || self.local.held(branch)?.is_some())
+            },
+        )
+    }
+
     /// The host's `refs/heads/<branch>`, sluice's copy of the remote's
     /// branch, read with no fetch.
     fn copy(&self, branch: &str) -> Result<HostCopy> {
@@ -1336,6 +1364,10 @@ impl Branch for PushedRefs {
 
     fn contains(&self, tip: &Rev, rev: &Rev) -> Result<bool> {
         self.local.contains(tip, rev)
+    }
+
+    fn lacked(&self, onto: &Rev, head: &Rev) -> Result<Vec<Rev>> {
+        self.local.lacked(onto, head)
     }
 
     fn merge_base(&self, a: &Rev, b: &Rev) -> Result<Option<Rev>> {
@@ -1447,7 +1479,7 @@ mod tests {
     use crate::identity::{Author, Credentials, Identity, Withheld};
     use crate::retry::{Judged, Kind, Policy};
     use crate::scratch_repo::ScratchRepo;
-    use sluice_seams::{Branch as _, HostCopy, ReadRefused};
+    use sluice_seams::{Branch as _, HostCopy, Named as Is, ReadRefused};
 
     /// The git a call to the remote starts, a reading's fetch among them,
     /// names `sluice host` to the hook where its programs run in `sluice
@@ -3115,6 +3147,121 @@ mod tests {
             assert_eq!(held.locked().len(), 3, "one of the four ended first");
             assert!(paused.load(Ordering::SeqCst) >= 1, "the fetch waited");
             assert_eq!(way.made_to(&at, "fetch"), fetches + 1, "and was made");
+        })
+    }
+
+    /// A tag the copy lacks, or holds at another commit, is read from the
+    /// branch's remote by its own ref, an annotated one as its commit, and
+    /// the copy's own tags stay as they were. A commit is read whole or
+    /// shortened; a branch's name, a shortened commit two commits begin
+    /// with, and a name of nothing are each told apart.
+    #[test]
+    fn a_tag_the_copy_lacks_is_read_from_the_remote() {
+        crate::in_kit(|kit, _| {
+            let remote = ScratchRepo::new(kit.state(), "remote");
+            let one = remote.commit(&[], &[("README", "one\n")]);
+            // Two commits that begin with the same four characters.
+            let mut seen: std::collections::BTreeMap<String, Rev> = Default::default();
+            let mut last = one.clone();
+            let twin = loop {
+                let next = remote.commit(&[&last], &[("README", &format!("{}\n", seen.len()))]);
+                last = next.clone();
+                if let Some(_twin) = seen.insert(next.as_str()[..4].into(), next.clone()) {
+                    break next.as_str()[..4].to_string();
+                }
+            };
+            remote.set_ref("refs/heads/main", &last);
+            remote.set_ref("refs/tags/v0.42.0", &one);
+            remote.set_ref("refs/tags/moved", &last);
+
+            let copy = ScratchRepo::new(kit.state(), "copy");
+            copy.config(&format!(
+                "[remote \"origin\"]\n\turl = {}\n",
+                remote.path().display()
+            ));
+            let way = super::fake::Remotes::new();
+            let p = super::PushedRefs::open_through(
+                copy.path(),
+                "origin",
+                None,
+                std::sync::Arc::new(crate::retry::Policy::round()),
+                way.clone(),
+                crate::kit_programs(&kit),
+            )
+            .unwrap();
+            p.fetch("main").unwrap();
+            copy.set_ref("refs/tags/moved", &one);
+
+            let named = |revision: &str| p.named("main", revision).unwrap();
+            assert_eq!(named("v0.42.0"), Is::Commit(one.clone()));
+            assert_eq!(named("refs/tags/v0.42.0"), Is::Commit(one.clone()));
+            assert_eq!(named("moved"), Is::Commit(last.clone()));
+            assert!(way
+                .calls()
+                .iter()
+                .any(|l| l.iter().any(|a| a.starts_with("+refs/tags/v0.42.0:"))));
+            assert_eq!(p.read_ref("refs/tags/v0.42.0").unwrap(), None);
+            assert_eq!(p.read_ref("refs/tags/moved").unwrap(), Some(one.clone()));
+            assert!(p
+                .local
+                .refs_under("refs/sluice-fetched/")
+                .unwrap()
+                .iter()
+                .all(|(name, _)| !name.contains("/tag/")));
+
+            assert_eq!(named(one.as_str()), Is::Commit(one.clone()));
+            assert_eq!(named(&one.as_str()[..12]), Is::Commit(one.clone()));
+            assert_eq!(named("main"), Is::Branch);
+            assert_eq!(named("refs/heads/main"), Is::Branch);
+            assert_eq!(named(&twin), Is::NotUnique);
+            assert_eq!(named(&"0".repeat(40)), Is::Nothing);
+            assert_eq!(named("v9"), Is::Nothing);
+            assert_eq!(named("no:such *"), Is::Nothing);
+        })
+    }
+
+    /// satisfies: `a-read-of-sluice-changes-nothing`: a revision read on the
+    /// host alone names a commit, a tag of the host's own and a branch, and
+    /// nothing for a tag that only the remote holds. It calls no remote, and
+    /// leaves the host's refs as they were.
+    #[test]
+    fn a_tag_only_the_remote_holds_is_not_named_here() {
+        crate::in_kit(|kit, _| {
+            let remote = ScratchRepo::new(kit.state(), "remote");
+            let one = remote.commit(&[], &[("README", "one\n")]);
+            let last = remote.commit(&[&one], &[("README", "two\n")]);
+            remote.set_ref("refs/heads/main", &last);
+            remote.set_ref("refs/tags/v0.42.0", &one);
+            remote.set_ref("refs/tags/moved", &last);
+
+            let copy = ScratchRepo::new(kit.state(), "copy");
+            copy.config(&format!(
+                "[remote \"origin\"]\n\turl = {}\n",
+                remote.path().display()
+            ));
+            let way = super::fake::Remotes::new();
+            let p = super::PushedRefs::open_through(
+                copy.path(),
+                "origin",
+                None,
+                std::sync::Arc::new(crate::retry::Policy::round()),
+                way.clone(),
+                crate::kit_programs(&kit),
+            )
+            .unwrap();
+            p.fetch("main").unwrap();
+            copy.set_ref("refs/tags/moved", &one);
+
+            let (calls, refs) = (way.calls().len(), p.local.refs_under("refs/").unwrap());
+            let named = |revision: &str| p.named_here("main", revision).unwrap();
+            assert_eq!(named("v0.42.0"), Is::Nothing);
+            assert_eq!(named("refs/tags/v0.42.0"), Is::Nothing);
+            assert_eq!(named("moved"), Is::Commit(one.clone()), "the host's own");
+            assert_eq!(named(one.as_str()), Is::Commit(one.clone()));
+            assert_eq!(named(&last.as_str()[..12]), Is::Commit(last.clone()));
+            assert_eq!(named("main"), Is::Branch);
+            assert_eq!(way.calls().len(), calls, "the remote was asked");
+            assert_eq!(p.local.refs_under("refs/").unwrap(), refs);
         })
     }
 }

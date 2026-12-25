@@ -211,11 +211,11 @@ changes", and their JSON SHALL carry `beside: true`. A pull request's
 
 ### Requirement: A landing beside's result reads as passed with nothing run
 
-A landing beside's commit SHALL carry `Sluice-Submission` and
-`Sluice-From` as any landing's does and no `Sluice-Tested`, and its
-`Sluice-Result` SHALL open with `passed (0 run, 0 replayed) beside the
-queue: no required check reads its changes`. A landing through the
-queue SHALL write its trailers as before (23, 140; record 0083).
+A landing beside's commit SHALL carry `Sluice-Submission`,
+`Sluice-From` and `Sluice-Judged-At` as any landing's does and no
+`Sluice-Tested`, and its `Sluice-Result` SHALL open with `passed (0 run,
+0 replayed) beside the queue: no required check reads its changes`. A
+landing through the queue SHALL carry `Sluice-Tested` too (23, 140; record 0083).
 
 #### Scenario: A reader of the head reads it as passed
 
@@ -256,7 +256,8 @@ result (23, 70, 140; record 0083).
 - **WHEN** two docs submissions land beside the queue one after the
   other on a branch whose last landing through the queue is `L`
 - **THEN** both landing commits are covered by the result at `L`, and
-  the second names no revision of the first
+  the second's `Sluice-Result` names no revision of the first, which its
+  `Sluice-Judged-At` names where they landed in two pushes
 
 #### Scenario: Covered by a combination that landed after a landing beside
 

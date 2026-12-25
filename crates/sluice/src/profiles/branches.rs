@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
 use sluice_core::policy::{Policy, POLICY_PATH};
-use sluice_seams::{Branch, Formed, HostCopy, LandingCommit, Merges, Moved, Rev};
+use sluice_seams::{Branch, Formed, HostCopy, LandingCommit, Merges, Moved, Named, Rev};
 
 use super::fetches::UserDir;
 use super::local_refs::LocalRefs;
@@ -443,6 +443,23 @@ impl Branch for Branches {
         self.local.holds(rev)
     }
 
+    /// A tag is the branch's remote's, or the host's own where the branch
+    /// is in the host's refs.
+    fn named(&self, branch: &str, revision: &str) -> Result<Named> {
+        match self.route(branch)? {
+            Some(p) => p.named(branch, revision),
+            None => self.local.named(branch, revision),
+        }
+    }
+
+    /// The host's own tag, wherever the branch is.
+    fn named_here(&self, branch: &str, revision: &str) -> Result<Named> {
+        match self.route(branch)? {
+            Some(p) => p.named_here(branch, revision),
+            None => self.local.named_here(branch, revision),
+        }
+    }
+
     fn copy(&self, branch: &str) -> Result<HostCopy> {
         match self.route(branch)? {
             Some(p) => p.copy(branch),
@@ -494,6 +511,10 @@ impl Branch for Branches {
 
     fn contains(&self, tip: &Rev, rev: &Rev) -> Result<bool> {
         self.local.contains(tip, rev)
+    }
+
+    fn lacked(&self, onto: &Rev, head: &Rev) -> Result<Vec<Rev>> {
+        self.local.lacked(onto, head)
     }
 
     fn merge_base(&self, a: &Rev, b: &Rev) -> Result<Option<Rev>> {

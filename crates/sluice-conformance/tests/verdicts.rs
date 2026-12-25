@@ -454,11 +454,14 @@ fn result_on(h: &Harness, combination: &sluice_seams::Rev, task: &str) -> bool {
 /// `a-branchs-gate-is-read-from-its-current-revision@a4c8620bb4da`: a
 /// combination formed and tested before a landing ahead of it adds a
 /// required check gets a run of that check before it lands, and the branch
-/// reads covered only by a result whose runs hold it.
+/// reads covered only by a result whose runs hold it. The landing that adds
+/// the check names the revision before it as the one whose gate judged it,
+/// and the combination behind it names that landing.
 #[test]
 fn a_combination_behind_a_landing_that_adds_a_check_runs_it_before_it_lands() {
     let h = Harness::new(&requiring_a(2));
     let wide = requiring_a(2).replace("[\"a:test\"]", "[\"a:test\", \"b:test\"]");
+    let before = h.tip();
     h.w().hold_runs(true);
     h.work(
         "unit/gate",
@@ -504,6 +507,9 @@ fn a_combination_behind_a_landing_that_adds_a_check_runs_it_before_it_lands() {
     h.settle();
     let s = h.sub(two);
     assert_eq!(s.state, State::Landed);
+    let gate = h.sub(one).landed_as.unwrap();
+    assert_eq!(h.judged_at(&gate), before);
+    assert_eq!(h.judged_at(s.landed_as.as_ref().unwrap()), gate);
     // The result that covers the revision it landed as holds b:test.
     assert!(result_on(&h, &c2, "b:test"));
     let doc = h.doc();
@@ -516,6 +522,33 @@ fn a_combination_behind_a_landing_that_adds_a_check_runs_it_before_it_lands() {
     let sd = h.sub(d);
     assert_eq!(sd.beside, Some(Beside::Landed));
     assert_eq!(sd.covered_by.map(|c| c.at), s.landed_as);
+}
+
+/// satisfies: `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict@c52b8da997cc`,
+/// `every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`:
+/// on a branch that tests deepest first, a submission that adds a required
+/// check and one after it land in one push, and both name the revision
+/// before the push, whose gate judged both.
+#[test]
+fn submissions_landed_with_a_gate_change_name_the_revision_before_the_push() {
+    let gate = policy(true, "fail", 4).replace("[\"#gate\"]", "[\"a:test\"]");
+    let wide = gate.replace("[\"a:test\"]", "[\"a:test\", \"b:test\"]");
+    let h = Harness::new(&gate);
+    let before = h.tip();
+    h.work(
+        "unit/gate",
+        "agent-g",
+        &[(".config/sluice.toml", Some(&h.policy_text(&wide)))],
+    );
+    h.work("unit/c", "agent-c", &[("c/lib", Some("c2"))]);
+    let (one, two) = (h.submit("unit/gate"), h.submit("unit/c"));
+    h.settle();
+    assert_eq!(h.tested(), [[one, two]]);
+    assert_eq!(h.moves(), 1, "landed in one push");
+    let (l1, l2) = (h.sub(one).landed_as.unwrap(), h.sub(two).landed_as.unwrap());
+    assert_eq!(h.parents(&l2)[0], l1);
+    assert_eq!(h.judged_at(&l1), before);
+    assert_eq!(h.judged_at(&l2), before);
 }
 
 /// satisfies: `every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`:
@@ -760,6 +793,7 @@ fn a_session_run_records_what_it_ran_and_never_a_replay() {
     let report = RunReport {
         detail: None,
         kept_out: Vec::new(),
+        never_cached: Vec::new(),
         tasks: vec![
             task(
                 "a:test",
@@ -1204,14 +1238,14 @@ fn a_run_no_executor_takes_reads_as_not_passed_at_the_time_limit() {
         .all(|l| l.system.as_deref() == Some("linux-x64")));
 }
 
-/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@1ae7e9f4251b`,
-/// `a-policy-lists-where-a-check-may-run@45e88444965b`, run-claims' "No
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`,
+/// `a-policy-lists-where-a-check-may-run@840893b4924b`, run-claims' "No
 /// pool where the checks may run has a runner": a run needs `macos-arm64`,
-/// `[place]` keeps its checks to `github`, which has no runner for
+/// `[runs_on]` keeps its checks to `github`, which has no runner for
 /// `macos-arm64`, and this host, on macOS and signing as a signer the gate
 /// trusts, may not run them. The run stays open, and at the branch's
 /// `timeout` ends with no outcome, the combination not passed and nobody
-/// blamed. With no `[place]`, the host runs it. The settings check refuses
+/// blamed. With no `[runs_on]`, the host runs it. The settings check refuses
 /// a tree with such a gate, so the branch holds one from before the check
 /// asked for a signer, and the submission is what takes it away.
 #[test]
@@ -1236,7 +1270,7 @@ fn a_run_no_pool_of_its_places_runs_reads_as_not_passed_at_the_time_limit() {
         h.w().platform("macos", "aarch64");
         h
     };
-    let h = signed("\n[place]\n\"a:test\" = [\"github\"]\n\"b:test\" = [\"github\"]\n");
+    let h = signed("\n[runs_on]\n\"a:test\" = [\"github\"]\n\"b:test\" = [\"github\"]\n");
     let mended = policy("");
     let changes = [
         ("a/lib", Some("a2")),
@@ -1271,7 +1305,7 @@ fn a_run_no_pool_of_its_places_runs_reads_as_not_passed_at_the_time_limit() {
     assert!(h.w().requests().is_empty(), "{:?}", h.w().requests());
     assert!(h.w().launches().is_empty(), "{:?}", h.w().launches());
 
-    // With no [place], this host runs it.
+    // With no [runs_on], this host runs it.
     let h = signed("");
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     h.submit("unit/a");
@@ -1328,6 +1362,164 @@ fn a_fail_under_another_grant_is_never_weighed_against_a_pass() {
         (a[0].0, a[0].1.as_deref(), a[1].0, a[1].1.as_deref()),
         (Outcome::Fail, Some("g1"), Outcome::Pass, Some("g2"))
     );
+}
+
+/// A bolt that reads a key with a pass and a fail as `flaky` says, whose
+/// gate holds `a:live` too, which reads `a/`, is never cached, and ends its
+/// next runs in `outcomes`.
+fn with_a_live_check(flaky: &str, outcomes: &[Outcome]) -> Harness {
+    let h = Harness::new(&policy(false, flaky, 4));
+    h.w().task("a:live", "a/");
+    h.w().never_caches("a:live");
+    h.w().flaky("a:live", outcomes);
+    h
+}
+
+/// Each result of `a:live`: its outcome, its commit and its key.
+fn live_results(h: &Harness) -> Vec<(Outcome, sluice_seams::Rev, String)> {
+    results(h)
+        .into_iter()
+        .filter(|l| l.task == "a:live")
+        .map(|l| (l.outcome, l.combination, l.hash))
+        .collect()
+}
+
+/// satisfies: `a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@5ef2c0fd8f59`,
+/// `a-flaky-key-reads-as-the-policy-says-whatever-came-first@7671dffad8d1`: a
+/// never cached check that failed on one combination and passes on another
+/// under the same key lands, with no flake named; the same commit submitted
+/// again, where it passes, reads flaky.
+#[test]
+fn a_never_cached_check_that_failed_on_another_commit_is_not_flaky() {
+    let h = with_a_live_check("fail", &[Outcome::Fail, Outcome::Pass]);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let first = h.submit("unit/a");
+    h.settle();
+    assert_eq!(h.sub(first).state, State::Failed);
+    h.work(
+        "unit/b",
+        "agent-b",
+        &[("a/lib", Some("a2")), ("b/lib", Some("b2"))],
+    );
+    let second = h.submit("unit/b");
+    h.settle();
+    let sub = h.sub(second);
+    assert_eq!(sub.state, State::Landed, "{sub:?}");
+    for id in [first, second] {
+        assert!(h.sub(id).failed.iter().all(|f| f.flaky.is_none()));
+    }
+    let live = live_results(&h);
+    assert_eq!(live.len(), 2, "{live:?}");
+    assert_eq!((live[0].0, live[1].0), (Outcome::Fail, Outcome::Pass));
+    assert_ne!(live[0].1, live[1].1, "two commits");
+    assert_eq!(live[0].2, live[1].2, "one key");
+
+    let h = with_a_live_check("fail", &[Outcome::Fail, Outcome::Pass]);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    h.settle();
+    let again = h.submit("unit/a");
+    h.settle();
+    let live = live_results(&h);
+    assert_eq!((live[0].0, live[1].0), (Outcome::Fail, Outcome::Pass));
+    assert_eq!(live[0].1, live[1].1, "one commit");
+    let sub = h.sub(again);
+    assert_eq!(sub.state, State::Failed, "{sub:?}");
+    let f = sub.failed.iter().find(|f| f.task == "a:live");
+    let k = f.and_then(|f| f.flaky.as_ref()).expect("read as flaky");
+    assert_eq!((k.here, k.other.outcome), (Outcome::Pass, Outcome::Fail));
+}
+
+/// satisfies: `a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@5ef2c0fd8f59`:
+/// under `flaky = "pass"`, a never cached check's fail is blamed though it
+/// passed on another combination under the same key.
+#[test]
+fn a_never_cached_checks_pass_on_another_commit_saves_no_fail() {
+    let h = with_a_live_check("pass", &[Outcome::Pass, Outcome::Fail]);
+    h.fails_with("b:test", "b/lib", "bad");
+    h.work(
+        "unit/a",
+        "agent-a",
+        &[("a/lib", Some("a2")), ("b/lib", Some("bad"))],
+    );
+    let first = h.submit("unit/a");
+    h.settle();
+    let failed: Vec<String> = h.sub(first).failed.into_iter().map(|f| f.task).collect();
+    assert_eq!(failed, ["b:test"], "its a:live passed");
+
+    h.work("unit/b", "agent-b", &[("a/lib", Some("a2"))]);
+    let second = h.submit("unit/b");
+    h.settle();
+    let sub = h.sub(second);
+    assert_eq!(sub.state, State::Failed, "{sub:?}");
+    let failed: Vec<&str> = sub.failed.iter().map(|f| f.task.as_str()).collect();
+    assert_eq!(failed, ["a:live"]);
+    let live = live_results(&h);
+    assert_eq!((live[0].0, live[1].0), (Outcome::Pass, Outcome::Fail));
+    assert_eq!(live[0].2, live[1].2, "one key");
+}
+
+/// satisfies: `a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@5ef2c0fd8f59`,
+/// `a-flaky-key-reads-as-the-policy-says-whatever-came-first@7671dffad8d1`:
+/// under `flaky = "pass"`, `main`'s candidate that fails a never cached
+/// check fails, though the bolt's run passed it under the same key; the same
+/// commit that then passes it holds both, and reads as `main`'s policy says.
+#[test]
+fn a_never_cached_checks_pass_on_another_branch_saves_no_fail() {
+    for (flaky, lands) in [("pass", true), ("fail", false)] {
+        let main_policy = format!(
+            "{}\n[branches.main]\nrequire = [\"#gate\"]\nparallel = 4\nbatch = false\n\
+             flaky = \"{flaky}\"\ntimeout = \"20m\"\ntrust = [\"open\", \"sandbox\", \"container\"]\n",
+            policy(false, "fail", 4)
+        );
+        let h = with_a_live_check("fail", &[Outcome::Pass, Outcome::Fail, Outcome::Pass]);
+        h.w().init(
+            "main",
+            &[
+                (".config/sluice.toml", &main_policy),
+                ("a/lib", "a1"),
+                ("b/lib", "b1"),
+                ("c/lib", "c1"),
+            ],
+        );
+        h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        let one = h.submit("unit/a");
+        h.settle();
+        assert_eq!(h.sub(one).state, State::Landed, "it passed on the bolt");
+
+        let before = h.w().tip("main");
+        let head = h.w().work(&before, &[("a/lib", Some("a2"))]);
+        h.w().session("unit/m", "agent-m", &head);
+        let s = h.sluice();
+        let submit = || {
+            s.submit(&sluice_core::SubmitRequest {
+                head: sluice_core::SubmitHead::Worktree("unit/m".into()),
+                branch: "main".into(),
+                after: vec![],
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            })
+            .unwrap()
+            .unwrap();
+            for _ in 0..6 {
+                s.step("main").unwrap();
+            }
+        };
+        submit();
+        assert_eq!(h.w().tip("main"), before, "its fail stands");
+        let live = live_results(&h);
+        assert_eq!((live[0].0, live[1].0), (Outcome::Pass, Outcome::Fail));
+        assert_ne!(live[0].1, live[1].1, "two commits");
+        assert_eq!(live[0].2, live[1].2, "one key");
+
+        submit();
+        let live = live_results(&h);
+        assert_eq!(live.len(), 3, "{live:?}");
+        assert_eq!((live[2].0, &live[2].1), (Outcome::Pass, &live[1].1));
+        assert_eq!(h.w().tip("main") != before, lands, "flaky = {flaky}");
+    }
 }
 
 /// satisfies: `a-result-belongs-to-its-key-and-its-system`,

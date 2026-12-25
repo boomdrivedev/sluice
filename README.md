@@ -149,7 +149,7 @@ nix profile install github:boomdrivedev/sluice
 <details>
 <summary>Other ways: a release binary, cargo, a flake input</summary>
 
-**A release binary**, for Linux on x86-64 and ARM:
+**A release binary**, for Linux on x86-64 and ARM, and for a Mac with Apple silicon:
 
 ```sh
 tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/boomdrivedev/sluice/releases/latest | sed 's|.*/tag/||')
@@ -158,8 +158,8 @@ curl -fsSL "https://github.com/boomdrivedev/sluice/releases/download/$tag/sluice
 echo "${tag#v}" > ~/.local/bin/sluice.version
 ```
 
-ARM: `sluice-aarch64-linux.tar.gz`. sluice publishes no macOS archive:
-on a Mac, install with nix or cargo. A sluice reads its version from `sluice.version` beside it, which the
+On ARM Linux take `sluice-aarch64-linux.tar.gz`, and on a Mac
+`sluice-aarch64-darwin.tar.gz`. A sluice reads its version from `sluice.version` beside it, which the
 install writes: the pools' setup needs it.
 
 **With cargo** (Rust 1.99 or later), a sluice of no version:
@@ -396,7 +396,7 @@ moon run ':#check-fast' ':#check-tools' ':#check-e2e'
 ```
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org),
-checked by a commit hook and by the gate's `root:commits`. No file of the tree carries sluice's version.
+checked by the gate's `root:commits`. No file of the tree carries sluice's version.
 `main`'s gate builds the release's archives, one for each system, on
 sluice's own pool on GitHub's runners, and the pool pushes each build to
 timber's store. timber's publish then releases each landing of `main`:

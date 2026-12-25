@@ -1,7 +1,7 @@
 ## Why
 
 On deneb on 2026-12-03, `sluice host` logged 2,073 lines naming
-WilldanGroup/switchboard-kit's `main`, `reading main's branch.json:
+client/switchboard-kit's `main`, `reading main's branch.json:
 unknown variant `testing``, and as many for its bolts. Hosts of sluice
 0.93.2 wrote those branches' state, whose runs this release does not
 read. Each pass passed the branch by and said so once, `main could not

@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use nix::fcntl::{openat, renameat, OFlag};
 use nix::sys::stat::Mode;
+use nix::unistd::{unlinkat, UnlinkatFlags};
 
 /// A folder held open, and named by the path it was opened at.
 #[derive(Debug)]
@@ -145,6 +146,12 @@ impl Folder {
     pub fn rename(&self, from: &str, to: &str) -> Result<()> {
         renameat(&self.file, from, &self.file, to)
             .with_context(|| format!("writing {}", self.path.join(to).display()))
+    }
+
+    /// Remove the file `name` in it.
+    pub fn remove(&self, name: &str) -> std::io::Result<()> {
+        unlinkat(&self.file, name, UnlinkatFlags::NoRemoveDir)?;
+        Ok(())
     }
 
     /// The lock on `name` taken now, or `None` where another process holds

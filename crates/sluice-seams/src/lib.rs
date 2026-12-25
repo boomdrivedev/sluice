@@ -115,10 +115,10 @@ pub fn read_refused(e: &anyhow::Error) -> Option<&ReadRefused> {
     e.chain().find_map(|c| c.downcast_ref::<ReadRefused>())
 }
 
-/// A start of a run that failed before any check ran, at the step named:
-/// [`StartFailed::EQUIP`], [`StartFailed::RUNNER`] or
-/// [`StartFailed::EXECUTOR`]. Its words are the step's, as a start that
-/// failed says them.
+/// A start of a run that failed before any check ran, at the step named: in
+/// the check seam [`StartFailed::EQUIP`], [`StartFailed::RUNNER`] or
+/// [`StartFailed::EXECUTOR`], and on a pool another of the steps below. Its
+/// words are the step's, as a start that failed says them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartFailed {
     pub step: String,
@@ -133,6 +133,26 @@ impl StartFailed {
     pub const RUNNER: &'static str = "runner";
     /// The executor, refusing the run or failing to start it.
     pub const EXECUTOR: &'static str = "executor";
+    /// The run's checkout, which a pool's machine could not make.
+    pub const CHECKOUT: &'static str = "checkout";
+    /// A pool's machine, with no room for the run.
+    pub const ROOM: &'static str = "room";
+    /// The setup of a pool's machine, which could not be installed.
+    pub const SETUP: &'static str = "setup";
+    /// The start as a whole, where nothing names the step.
+    pub const START: &'static str = "start";
+    /// The dispatch of a pool's job, which its forge refused.
+    pub const DISPATCH: &'static str = "dispatch";
+    /// The steps a pool's run job may hand over.
+    pub const OF_A_JOB: [&'static str; 7] = [
+        StartFailed::EQUIP,
+        StartFailed::RUNNER,
+        StartFailed::EXECUTOR,
+        StartFailed::CHECKOUT,
+        StartFailed::ROOM,
+        StartFailed::SETUP,
+        StartFailed::START,
+    ];
 
     /// A start that failed at `step` with `e`, its words `e`'s whole chain;
     /// `e` itself where the core reads it by its type, a start refused at
@@ -192,11 +212,16 @@ pub struct SettingsRefusal {
     /// since a version changes with no change of the rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<String>,
+    /// The version of the sluice that judged it, where its package names
+    /// one: an older sluice refuses what a newer one knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sluice: Option<String>,
 }
 
 /// Where it is, then why, then its rule where it breaks one:
 /// `.config/sluice.toml line 12, the gate of main, #nope: no task of the
-/// tree has the tag nope`.
+/// tree has the tag nope`, with the version of the sluice that judged it,
+/// where one is known.
 impl fmt::Display for SettingsRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut at: Vec<String> = Vec::new();
@@ -206,11 +231,15 @@ impl fmt::Display for SettingsRefusal {
             (false, None) => at.push(self.file.clone()),
         }
         at.extend(self.gate.iter().map(|gate| format!("the gate of {gate}")));
-        at.extend(self.entry.clone());
+        // A key of the policy, whose words begin with it, is said once.
+        at.extend(self.entry.clone().filter(|e| !self.why.starts_with(e)));
         match at.is_empty() {
-            true => f.write_str(&self.why),
-            false => write!(f, "{}: {}", at.join(", "), self.why),
-        }?;
+            true => f.write_str(&self.why)?,
+            false => write!(f, "{}: {}", at.join(", "), self.why)?,
+        }
+        if let Some(version) = &self.sluice {
+            write!(f, " (judged by sluice {version})")?;
+        }
         match &self.rule {
             Some(rule) => write!(f, " ({rule})"),
             None => Ok(()),
@@ -1114,7 +1143,10 @@ pub struct NotRun {
 /// whose keys the candidate's tree bears out, its checks and the tasks a
 /// check was failed by alike. `unkept` holds each ran check that passed
 /// whose proof the run kept none of, with why: it has no outcome, never a
-/// fail. A task in neither list is no pass. `refused` holds, with why,
+/// fail. `unkept_replays` holds each replayed check whose proof the run
+/// kept none of, with why: it is a replay as any other, and what stands for
+/// it is read from the signed results. A task in no list is no pass.
+/// `refused` holds, with why,
 /// each ran task the check profile read a record of and found its key not
 /// borne out by the tree for any cause but a missing record: it is in
 /// neither other list, and the submission blamed for it says why.
@@ -1122,6 +1154,7 @@ pub struct NotRun {
 pub struct Proof {
     pub proven: Vec<String>,
     pub unkept: Vec<NotRun>,
+    pub unkept_replays: Vec<NotRun>,
     pub refused: Vec<Refused>,
 }
 
@@ -1176,6 +1209,12 @@ pub struct RunReport {
     /// Required checks the runner keeps out of its CI mode, so never runs
     /// (moon's `runInCI: false`); each is also in `missing`.
     pub kept_out: Vec<String>,
+    /// The run's checks, and the tasks they depend on, that the runner never
+    /// caches (moon's `cache: false`, the command runner's one check): a
+    /// result of one counts for the commit it ran on alone
+    /// (`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub never_cached: Vec<String>,
     /// Why the executor could not read its own report of what it refused
     /// the run, in the words of what failed; the run is read as one refused
     /// nothing. `None` where it read it, and wherever it was not asked.
@@ -1436,8 +1475,9 @@ pub trait Tests {
     /// only these, so no check signs a pass under a key it does not hold.
     /// `unkept` names each ran check that passed whose proof the run kept
     /// none of, with why read from that fact, in the profile's words: it
-    /// has no outcome. A fail, a task a check was failed by and a replay
-    /// are never unkept, and a task in neither list is no pass.
+    /// has no outcome. `unkept_replays` names each replayed check it kept
+    /// none of alike. A fail and a task a check was failed by are in neither,
+    /// and a task in no list is no pass.
     fn proven(&self, run: &RunHandle, report: &RunReport) -> Result<Proof>;
 
     /// Keep in `dir` what proves the keys of `report`, run `run`'s, in the
@@ -1515,17 +1555,25 @@ pub trait Tests {
         Ok(vec![Reads::Every; reading.pairs.len()])
     }
 
+    /// Whether the suite `tests`, the policy's `[tests]` table, names is one
+    /// command, its one check whatever a gate requires, so a run of it that
+    /// passed names that check. A runner with tasks answers `false`: a run
+    /// of it may plan none. Read from the table alone, asking nothing of a
+    /// tree or the host.
+    fn one_command(&self, tests: &Settings) -> Result<bool>;
+
     /// The tasks each of `of.required` holds at `of.at`, by the runner's
     /// names, asked outside any run: a task is its own one task, and a tag
     /// holds each task the runner tags with it. A query, as
     /// [`Tests::reads`] is: it takes no place, runs no check and counts
     /// nothing against the host's bound. A runner that cannot say gives
-    /// each check as its own one task.
-    fn tasks_of(&self, of: &TasksOf) -> Result<BTreeMap<String, Vec<String>>> {
+    /// each check as its own one task. An ask for what a run runs
+    /// ([`TasksOf::run_alone`]) reads a name no task has as none.
+    fn tasks_of(&self, of: &TasksOf) -> Result<BTreeMap<String, TasksHeld>> {
         Ok(of
             .required
             .iter()
-            .map(|c| (c.clone(), vec![c.clone()]))
+            .map(|c| (c.clone(), TasksHeld::itself(c)))
             .collect())
     }
 
@@ -1701,14 +1749,38 @@ pub trait Tree {
     fn names(&self, dir: &str) -> Result<Vec<String>>;
 }
 
-/// What [`Tests::tasks_of`] is asked: the checks a branch's gate requires,
-/// as the policy names them, and the policy's `[tests]` table, both read at
-/// the branch's revision `at`, where the runner reads its tasks.
+/// What [`Tests::tasks_of`] is asked: checks, as a policy names them, and
+/// the policy's `[tests]` table, at the revision `at`, where the runner
+/// reads its tasks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TasksOf {
     pub required: Vec<String>,
     pub tests: Settings,
     pub at: Rev,
+    /// Only what a run of the checks would run is wanted: a name that no
+    /// task has holds none, and a task the runner keeps out of its CI mode
+    /// is told apart. Where it is not set, a plain name is its own one task
+    /// and a tag holds every task tagged with it.
+    pub run_alone: bool,
+}
+
+/// The tasks a check holds at a revision ([`Tests::tasks_of`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TasksHeld {
+    pub tasks: Vec<String>,
+    /// The tasks it names that the runner keeps out of its CI mode, which
+    /// no run runs; empty unless the ask was for what a run runs alone.
+    pub kept_out: Vec<String>,
+}
+
+impl TasksHeld {
+    /// `check` as its own one task.
+    pub fn itself(check: &str) -> TasksHeld {
+        TasksHeld {
+            tasks: vec![check.to_string()],
+            kept_out: Vec::new(),
+        }
+    }
 }
 
 /// Which required checks one change reads.
@@ -1732,7 +1804,8 @@ impl Reads {
 pub struct Running {
     /// Submissions' runs: combinations under test.
     pub queue: usize,
-    /// Session runs (`sluice exec`) and previews' commands.
+    /// Session runs (`sluice exec`), previews' commands and checks asked
+    /// for at a landed revision: every run but a combination's.
     pub sessions: usize,
 }
 
@@ -1788,14 +1861,22 @@ pub struct HostRoom {
     /// Of `holds`, what the submissions' runs hold, every repository's.
     #[serde(default)]
     pub queue: Cost,
-    /// Of `holds`, what the session runs and previews' commands hold.
+    /// Of `holds`, what the session runs, previews' commands and checks
+    /// asked for at a landed revision hold.
     #[serde(default)]
     pub sessions: Cost,
+    /// Whether the host is drained: it starts no run
+    /// (`a-drained-host-starts-no-run-and-cuts-none@f8d464d8bf22`).
+    #[serde(default)]
+    pub drained: bool,
 }
 
 impl HostRoom {
-    /// What the allocation leaves free.
+    /// What the allocation leaves free: nothing while the host is drained.
     pub fn free(&self) -> Cost {
+        if self.drained {
+            return Cost::default();
+        }
         self.allocation.less(&self.holds)
     }
 }
@@ -1841,6 +1922,10 @@ pub enum RunKind {
     Queue,
     /// A session's run (`sluice exec`) or a preview's command.
     Session,
+    /// A check asked for at a landed revision, which takes only the room
+    /// that the queue and the sessions leave
+    /// (`sluice-runs-named-checks-at-a-landed-revision-when-asked@b46bad36b85c`).
+    Asked,
 }
 
 /// A run's room in the host's bound, held from the count that chose it to
@@ -1972,6 +2057,14 @@ pub struct RunLogs {
 /// How many failed candidates of a branch keep their logs.
 pub const KEPT_LOGS: usize = 20;
 
+/// What kind of run the name `under`, by which its output is kept, is of:
+/// the letter before its number, `c` for a combination and `a` for a check
+/// asked for at a landed revision. Each kind keeps its own [`KEPT_LOGS`],
+/// so no ask drops a combination's.
+pub fn log_kind(under: &str) -> Option<char> {
+    under.chars().next().filter(char::is_ascii_alphabetic)
+}
+
 /// The file a failed run's own output is kept as, beside each task's
 /// `<task>.log`, a name no task's can take.
 pub const RUN_LOG: &str = "run.out";
@@ -2002,11 +2095,12 @@ pub enum Formed {
 /// them, with no commit made: [`Branch::merges`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Merges {
-    Clean,
-    /// The content contested.
-    Conflict {
-        paths: Vec<String>,
+    Clean {
+        /// Whether the merge changes a file of the revision merged onto.
+        changes: bool,
     },
+    /// The content contested.
+    Conflict { paths: Vec<String> },
 }
 
 /// A commit of a branch that changed a file a worktree's head contests
@@ -2027,8 +2121,8 @@ pub struct LandingCommit {
     pub tree_of: Rev,
     pub parent: Rev,
     pub head: Rev,
-    /// The subject and the `Sluice-*` trailers naming the entry's work
-    /// and its verdict.
+    /// The subject and the `Sluice-*` trailers naming the entry's work,
+    /// its verdict and the revision whose gate judged it.
     pub message: String,
 }
 
@@ -2041,6 +2135,19 @@ pub enum Moved {
     /// in the forge's words, whole: a refusal of the move itself, never
     /// pushed again by itself.
     Refused(String),
+}
+
+/// What a revision that a person named is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Named {
+    /// A commit, whole or shortened, or the commit of a tag.
+    Commit(Rev),
+    /// A branch, which names another commit tomorrow.
+    Branch,
+    /// A shortened commit that more than one commit begins with.
+    NotUnique,
+    /// No commit this host holds and no tag.
+    Nothing,
 }
 
 /// What this host holds of a branch apart from the branch itself.
@@ -2106,6 +2213,19 @@ pub trait Branch {
         Ok(true)
     }
 
+    /// The commit that `revision` names, for an act on `branch`: a whole
+    /// commit; else a tag, asked of the branch's remote by its own ref,
+    /// since a fetch brings none and a host's own may be old, or read from
+    /// the host's refs for a branch kept there; else a shortened commit.
+    /// Commits are read as this host holds them.
+    fn named(&self, branch: &str, revision: &str) -> Result<Named>;
+
+    /// The commit that `revision` names, as [`Branch::named`] reads it, with
+    /// no fetch: a tag is read from the host's own tags, and one that only
+    /// the branch's remote holds is [`Named::Nothing`]. A read's, which asks
+    /// no remote (`a-read-of-sluice-changes-nothing`).
+    fn named_here(&self, branch: &str, revision: &str) -> Result<Named>;
+
     /// What this host holds of the branch apart from it, read on the host
     /// alone, with no fetch.
     fn copy(&self, branch: &str) -> Result<HostCopy>;
@@ -2156,6 +2276,10 @@ pub trait Branch {
     /// Whether `rev` is `tip` or in its history: a landing found under a
     /// branch moved again since.
     fn contains(&self, tip: &Rev, rev: &Rev) -> Result<bool>;
+
+    /// The commits of `head`'s history that `onto`'s lacks, as `git rev-list
+    /// <head> ^<onto>` lists them, read on the host alone.
+    fn lacked(&self, onto: &Rev, head: &Rev) -> Result<Vec<Rev>>;
 
     /// Where `a` and `b` part: their best common ancestor, `None` where
     /// they share no commit. A worktree's own changes are read from where
@@ -2288,6 +2412,11 @@ pub enum Decided {
     /// expected it, in the forge's words: no outcome, a hold its
     /// submitter is owed word of.
     Refused { words: String },
+    /// The branch holds on `check`, whose key names `file`, which its
+    /// combination does not have as the check read it, and the submission
+    /// waits on the hold: no outcome, and nobody is blamed
+    /// (`a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`).
+    Held { check: String, file: String },
 }
 
 impl Decided {
@@ -2297,6 +2426,7 @@ impl Decided {
             Decided::Failed { .. } => "failed",
             Decided::Conflict { .. } => "conflict",
             Decided::Refused { .. } => "refused",
+            Decided::Held { .. } => "held",
         }
     }
 }
@@ -2332,8 +2462,7 @@ pub struct VerdictView {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<TaskProgress>,
     /// While its combination is under test, the checks of its runs not
-    /// yet finished, each on its system: what a check per check shows in
-    /// progress.
+    /// yet finished, each on its system.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<(String, Option<String>)>,
     /// Why the gate could not read the list of quarantined tests when it
@@ -3259,7 +3388,8 @@ pub trait State {
     /// task's, readable with no sluice running; the answer says where each
     /// is, in the same shape, and keeps no `run` where `logs` had none. A
     /// failed task with nothing of its own is named by the run's output.
-    /// Only the last `KEPT_LOGS` candidates of a branch keep theirs
+    /// Only the last `KEPT_LOGS` candidates of a branch, and as many
+    /// asked runs of it ([`log_kind`]), keep theirs
     /// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`).
     fn keep_logs(&self, branch: &str, candidate: &str, logs: &RunLogs) -> Result<RunLogs>;
 
@@ -3382,6 +3512,7 @@ mod tests {
             timed_out: false,
             detail: None,
             kept_out: vec![],
+            never_cached: Vec::new(),
             refusals_unread: None,
             refused: None,
         }
@@ -3502,6 +3633,9 @@ mod tests {
     struct Silent;
 
     impl Tests for Silent {
+        fn one_command(&self, _: &Settings) -> Result<bool> {
+            unreachable!()
+        }
         fn start(&self, _: &RunRequest, _: Part) -> Result<RunHandle> {
             unreachable!()
         }

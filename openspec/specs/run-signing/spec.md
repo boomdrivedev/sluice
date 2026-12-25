@@ -108,12 +108,12 @@ never infer confinement (79, 29).
 
 ### Requirement: Run records are signed statements
 Every result recorded on a branch whose state is on the remote SHALL be
-an in-toto statement in a DSSE envelope: one subject per check, its key and
-system, its contents the outcome, the claims, the combination, the
-claim it ran under and the time. An `ssh` signer SHALL sign with its
-SSH key, a `github` signer keylessly, as a sigstore bundle holding the
-envelope, and a `kms` signer with its key in KMS. A record whose
-signature sluice cannot verify SHALL count for nothing.
+an in-toto statement in a DSSE envelope: a subject per check, its key and
+system, and per file it names, its contents the outcome, the claims, the
+combination, the claim it ran under and the time. An `ssh` signer SHALL
+sign with its SSH key, a `github` signer keylessly, as a sigstore bundle
+holding the envelope, and a `kms` signer with its key in KMS. A record
+whose signature sluice cannot verify SHALL count for nothing.
 
 #### Scenario: A box's result
 - **WHEN** the `box` host records a pass of `cli:build` on `linux-x64`
@@ -182,6 +182,50 @@ be run again for it.
 - **WHEN** a host writes a passing verdict for a combination into `main`'s state with no signed results behind it
 - **THEN** the lead reads the combination's checks as missing, does not land it, and blames its newest submission once, running nothing again (`a_verdict_the_state_alone_holds_lands_nothing` in `crates/sluice-conformance/tests/peers.rs`)
 
+### Requirement: A run's end asks what its landing asks
+On a branch whose records are on its remote, a run's end SHALL read each
+check that reads passed as the landing does: by what the signed records
+hold for it on the run's combination. A check with a counted result there
+SHALL pass. One with results there only by signers the gate does not count
+SHALL pass on to the landing, which blames the entry with why. A
+worktree's run SHALL be read as before, and a tag whose run named no task
+SHALL be asked for no result.
+
+#### Scenario: Each answer
+- **WHEN** a check passes at a run's end by a counted result, by a replay with no result on the combination, and by a pass that ran and was not read back
+- **THEN** the first passes, the others run again, and the landing that follows finds nothing missing (`what_passes_at_a_runs_end_has_what_its_landing_asks_for` in `crates/sluice-conformance/tests/runs_end.rs`)
+
+#### Scenario: A signer the gate does not count
+- **WHEN** the run's replays are signed by a signer that the policy does not trust, or that `[runs_on]` does not admit, and their keys have counted passes
+- **THEN** nothing runs again, and the landing blames the entry with why (`a_result_by_a_signer_the_gate_does_not_count_is_blamed_at_the_landing_with_why` in `crates/sluice-conformance/tests/runs_end.rs`)
+
+#### Scenario: A run asked for
+- **WHEN** an asked run replays `a:tools`, whose key passed at another revision, and its manifest is gone
+- **THEN** it runs again with no replay, and the answer is its signed result at the revision asked for (`an_asked_replay_whose_manifest_is_gone_runs_again_with_no_replay` in `crates/sluice-conformance/tests/asked.rs`)
+
+#### Scenario: A worktree's run
+- **WHEN** a worktree's run replays a check whose key has a counted pass, and its manifest is gone
+- **THEN** the check is not run again (`a_worktrees_replay_with_a_counted_pass_of_its_key_is_not_run_again` in `crates/sluice-conformance/tests/runs_end.rs`)
+
+### Requirement: A pass that nothing stands for runs again
+A check that passes at a run's end, and that no result on the combination
+stands for, SHALL run again with nobody blamed. A replay SHALL be
+unproven, its follow-up run with no replay. A check that ran, or that was
+replayed in a run asked for no replay, SHALL be not run with why, and
+count toward the runs in a row with no outcome.
+
+#### Scenario: A manifest gone under a replay
+- **WHEN** the gate's run replays `a:test`, a counted pass of its key is recorded, and `a:test`'s manifest, or that of a task it depends on, is gone
+- **THEN** the run ends with `a:test` unproven, one follow-up runs it with no replay, and the change lands (`a_replay_whose_manifest_is_gone_runs_again_with_no_replay_and_lands` and `one_missing_manifest_of_a_shared_dependency_runs_each_replay_of_it_again` in `crates/sluice-conformance/tests/runs_end.rs`)
+
+#### Scenario: Proof that never comes
+- **WHEN** the follow-ups of such a replay keep no proof either, or its key is refused each time with no file named
+- **THEN** the combination ends after four runs, one unproven and three counted, as not passed, naming the check and why (`a_replay_whose_manifest_stays_missing_ends_after_four_runs` and `a_replay_whose_key_stays_refused_ends_at_the_bound_with_why` in `crates/sluice-conformance/tests/runs_end.rs`)
+
+#### Scenario: A pass never read back
+- **WHEN** `a:test` runs and passes, a counted pass of its key is recorded on another commit, and the run's own result is never read back
+- **THEN** it is not run at each run's end, and the third run in a row ends the combination as not passed (`a_pass_never_read_back_is_noticed_at_the_runs_end_and_ends_at_the_bound` in `crates/sluice-conformance/tests/runs_end.rs`)
+
 ### Requirement: A run's end is judged on its signer's runs as new as the end
 A round that reads a run's end SHALL read the runs of the signer that
 signs it as one fetch of the remote gave them at the moment it fetched
@@ -219,7 +263,8 @@ the key.
 Where a run replays checks that no counted pass proves, the branch's
 log SHALL record, beside the combination and its tasks, each replay's
 task, key and why no counted pass proves it, as `keys` on the
-`unproven` line. A line written before `keys` SHALL read with none
+`unproven` line. A replay with no result on the combination SHALL be
+named there alike, with why the run kept no proof of it. A line written before `keys` SHALL read with none
 (108, 19, 78, 79, 83; rule core.41).
 
 #### Scenario: Each why
@@ -375,12 +420,12 @@ the reading process's warning that leaves it out SHALL say why (78, 79).
   `crates/sluice/tests/remote_refs.rs`)
 
 ### Requirement: A landing reads a tag through the tasks its own runs named
-A check by name SHALL pass a landing's reading through a result for the
-combination that a signer the gate trusts signed and the gate counts. A
-tag SHALL pass it through such a result for each task that the
-combination's own runs named under it. A result of a task those runs
-never named, from another test of the same combination, SHALL weigh
-nothing.
+A check by name that the combination affects SHALL pass a landing's
+reading through a result for the combination that a signer the gate
+trusts signed and the gate counts. A tag SHALL pass it through such a
+result for each task that the combination's own runs named under it. A
+result of a task those runs never named, from another test of the same
+combination, SHALL weigh nothing.
 
 #### Scenario: A dependency that failed an earlier test of the same combination
 - **WHEN** `bolt/x` requires `#gate`, `a:test` depends on `a:install`, which no tag carries, `#1`'s test of a combination fails `a:install` and its fail is signed, and `#2` submits the same head, whose test of the same combination passes `a:install` unnamed and `a:test`
@@ -452,12 +497,11 @@ SHALL agree on it.
   in `crates/sluice-core/src/step.rs`)
 
 ### Requirement: A landing passes a tag whose runs named no task where the gate reads nothing of the change
-Where a combination's runs named no task, a landing SHALL pass its tag
-only where the check's affected reading of the change, from the
-branch's revision to the combination, reads no required check. A
-verdict SHALL cover that revision, and the candidate SHALL have been
-tested on it; otherwise, or where the reading fails, the tag SHALL read
-unsigned
+Where a combination's runs named no task of a tag, a landing SHALL pass
+the tag only where the check's affected reading of the change, from the
+branch's revision to the combination, reads no task of it. A verdict
+SHALL cover that revision, and the candidate SHALL have been tested on
+it; otherwise, or where the reading fails, the tag SHALL read unsigned
 (`a-landing-reads-its-verdict-again-from-the-signed-runs@0abb63a3b98c`).
 
 #### Scenario: Work the branch already holds
@@ -477,5 +521,201 @@ unsigned
 - **THEN** `#2` is blamed once with `#gate` unsigned, and the same head submitted again once the reading answers lands beside the chain (`a_reading_that_fails_holds_the_pass_unsigned_until_the_entry_is_submitted_again` in `crates/sluice-conformance/tests/unsigned_pass.rs`)
 
 #### Scenario: The reading is asked only of runs that named no task
-- **WHEN** the landing reads a candidate whose runs named tasks, and one whose runs named none
-- **THEN** it asks the reading of the second alone, once, and passes its tag where the reading reads nothing (`a_landing_says_why_each_pass_is_not_signed` in `crates/sluice-core/src/step.rs`)
+- **WHEN** the landing reads a candidate whose runs named tasks, each with a signed pass, and one whose runs named none
+- **THEN** it asks the reading of the second alone, once, however many tags and checks of it have no signed result (`a_landing_says_why_each_pass_is_not_signed` in `crates/sluice-core/src/step.rs`)
+
+### Requirement: A replay says its key passed only where its check may not run
+
+Where a replay's key ran on the run's system only under signers that the
+branch counts and the check's `[runs_on]` does not admit, the replay
+SHALL be unproven, and its why SHALL be `no result of its key is signed
+by a signer its [runs_on] admits`.
+
+#### Scenario: A pass from outside the pool
+
+- **WHEN** `[runs_on]` keeps `a:test` to the pool `studio`, and a run on
+  `studio` replays `a:test`, whose key only `sessions`, which the branch
+  trusts, passed on that system
+- **THEN** the log's `unproven` line names `a:test` with its key and
+  `no result of its key is signed by a signer its [runs_on] admits`
+
+#### Scenario: A signer the branch does not trust
+
+- **WHEN** the same key was passed only under a signer the branch does
+  not trust
+- **THEN** its why stays `no result of its key is signed by a signer the
+  branch counts`
+
+### Requirement: A landing takes no result of a test never cached from another commit
+
+A landing SHALL read a test that its runner never caches from signed
+results on the combination's own commit alone. The run's end SHALL keep
+the names of those tests, so a landing reads them after the run's files
+are gone. An end that an older sluice wrote SHALL read with none
+(`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@5ef2c0fd8f59`).
+
+#### Scenario: Only another commit's pass is left
+
+- **WHEN** a run's end reads `a:live` passed under `flaky = "pass"`, and
+  at the landing the signed results that the gate counts are a fail on the
+  combination and a pass on another commit
+- **THEN** the landing reads `a:live` failed, saying `its signed result on
+  this combination failed`, and the same results of a test that is cached
+  bear its pass out
+  (`a_landing_takes_no_never_cached_pass_of_another_commit` in
+  `crates/sluice-core/src/step.rs`)
+
+#### Scenario: The end keeps the names
+
+- **WHEN** a run whose report names `a:live` as never cached ends, and
+  `branch.json` is read again
+- **THEN** the run's `ended` has `never_cached` `["a:live"]`, and one
+  written with no `never_cached` reads with none and is written again
+  without it
+  (`an_end_keeps_its_tests_never_cached_and_an_older_one_has_none` in
+  `crates/sluice-core/src/records.rs`)
+
+#### Scenario: A pool's run
+
+- **WHEN** a pool's run job hands over a report that names `a:e2e` as
+  never cached, and the run is written ended
+- **THEN** the run's `ended` has `never_cached` `["a:e2e"]`
+  (`a_pools_report_tells_how_its_asked_run_ended` in
+  `crates/sluice-conformance/tests/asked.rs`)
+
+### Requirement: A replay that only another commit's pass would prove says so
+
+A replay of a test that its runner never caches SHALL be unproven where no
+run of its key on the replay's own commit is recorded. Where a run of its
+key on another commit is, its why SHALL be `its runner never caches it,
+and no run of it on this commit is recorded`, read after `no run of its
+key is recorded` and before every other why.
+
+#### Scenario: A pass on another commit
+
+- **WHEN** a run replays `a:live`, which is never cached, and the only
+  pass of its key is on another commit
+- **THEN** the replay is unproven with that why, and a pass on the run's
+  own commit proves it
+  (`a_replay_of_a_never_cached_check_is_proven_on_its_commit_alone` in
+  `crates/sluice-core/src/verdict.rs`)
+
+### Requirement: A signed run names each file of a check by the check's key
+A result in a signed run SHALL name its files in `files`, each by its
+name with the SHA-256 of its bytes. The name SHALL be the result's key,
+alone or followed by `.` and an ending, in ASCII letters, digits, `.`,
+`_` and `-`. A run that names a file in another form SHALL count for
+nothing (`a-pass-names-the-digest-of-each-file-its-check-made@57ec1c98b5a8`).
+
+#### Scenario: A pass that names one file
+- **WHEN** a signed run's `cli:build` passed under the key `8819…3a0d` on `linux-x64` and names `8819…3a0d.tar.gz` with the digest `e815…407e`, and its subjects are `cli:build@linux-x64` with the key and then `8819…3a0d.tar.gz` with that digest
+- **THEN** sluice reads the run, with that file and digest on `cli:build`
+
+#### Scenario: A file named for another check's key
+- **WHEN** `cli:build`'s result names a file whose name starts with the key of `cli:dist`, and the file's subject says the same
+- **THEN** the run counts for nothing, and the warning names `cli:build` and the file
+
+#### Scenario: A name or a digest in another form
+- **WHEN** a result names `<its key>/web.js`, `<its key>.` or `<its key>.tar gz`, or gives a digest that is not 64 lowercase hex digits
+- **THEN** the run counts for nothing, and the warning names the check and the file
+
+### Requirement: A signed run's subjects are its checks and their files
+A signed run's subjects SHALL be, for each result in order, its check's
+and then one per file it names, in the byte order of the names, named as
+the file is, with the file's digest. A run with any other subjects SHALL
+count for nothing.
+
+#### Scenario: A name that is neither a check nor a file of one
+- **WHEN** a signed run has one more subject, `notes.txt`, which none of its results names
+- **THEN** the run counts for nothing, each of its checks reads as missing, and the reading process's warning says that its subjects are not its results
+
+#### Scenario: A subject whose digest is not the result's
+- **WHEN** a result names a file with one digest, and the file's subject holds another
+- **THEN** the run counts for nothing
+
+#### Scenario: A file with no subject
+- **WHEN** a result names a file, and the statement has no subject for it, or has it before its check's
+- **THEN** the run counts for nothing
+
+### Requirement: Only a check that ran and passed names files
+A result that failed, or that the task runner replayed, SHALL name no
+file, and a signed run SHALL name one file once. A run that breaks either
+SHALL count for nothing
+(`a-run-ends-with-the-push-of-its-cache-entries@ee8b1cb91132`, point 3).
+
+#### Scenario: A failed check that names a file
+- **WHEN** a signed run's `cli:test` failed and names a file under its key
+- **THEN** the run counts for nothing, and the warning names `cli:test`
+
+#### Scenario: A replayed check that names a file
+- **WHEN** a signed run's `site:archive` was replayed and names a file under its key
+- **THEN** the run counts for nothing, and the warning names `site:archive`
+
+#### Scenario: One file named by two results
+- **WHEN** two results of a signed run hold one key and both name `<key>.tar.gz`
+- **THEN** the run counts for nothing, and the warning names the file
+
+### Requirement: A signed run says whether it pushed its files
+A signed run in which a result names a file SHALL say in `pushed` whether
+the run pushed the files its results name, `true` or `false`. A run whose
+results name no file SHALL have no `pushed`. A run that breaks either
+SHALL count for nothing
+(`a-run-ends-with-the-push-of-its-cache-entries@ee8b1cb91132`, point 4).
+
+#### Scenario: A run that pushed, and one that did not
+- **WHEN** two signed runs name the same file, one with `pushed` true and one with `pushed` false
+- **THEN** sluice reads both, each with what it says
+
+#### Scenario: Files with no word of the push
+- **WHEN** a signed run names a file and has no `pushed`
+- **THEN** the run counts for nothing, and the warning says that it names files and does not say whether it pushed them
+
+#### Scenario: A push of no file
+- **WHEN** a signed run names no file and has `pushed`
+- **THEN** the run counts for nothing, and the warning says so
+
+### Requirement: A run that names its files counts as the same run without them
+sluice SHALL count each result of a signed run that names files as it
+counts the same result in the same run with no `files` and no `pushed`,
+whether the run pushed them or not and whether the policy names a push or
+not. A signed run with neither SHALL read as before.
+
+#### Scenario: A run in the new form
+- **WHEN** a signer `main` trusts signed a run whose `cli:build` passed and names its file with `pushed` true, whose `cli:lint` passed, whose `cli:test` failed and whose `site:archive` was replayed
+- **THEN** a host reads the four results, each with the check, key, outcome, system, executor, limits and signer it reads from the same run signed with no files
+
+#### Scenario: Files that were not pushed
+- **WHEN** the same run says `pushed` false
+- **THEN** a host reads the same four results
+
+#### Scenario: A pool's run in the new form
+- **WHEN** `sluice job record` is given a pool's signed run that names its files, under the claim that holds the run
+- **THEN** the run ends with the outcomes the signed run holds, and the signed run is added to the signer's runs byte for byte
+
+#### Scenario: A run signed before the new form
+- **WHEN** a host reads a signed run with no `files` and no `pushed`
+- **THEN** it reads the same results as before, and signs its own runs with neither
+
+### Requirement: A landing passes a check that its combination cannot change with no signed result
+A landing SHALL pass a check by name that no trusted signer signed a
+result of for the combination only where the landing host's own affected
+reading says that the combination cannot change it. The landing SHALL
+make that reading itself, whatever the records say of the check, on a
+revision that a verdict covers. A signed fail, and a replay that no
+counted pass proves, SHALL still read unsigned.
+
+#### Scenario: A check whose run started no job
+- **WHEN** `#2` changes only `a/lib`, the lead ended the run that holds `b:test` with no job, and `a:test` passed signed
+- **THEN** the landing asks what `#2`'s combination changes, `b:test` passes with no signed result, `#2` lands, and the log holds no `unsigned` line (`an_unaffected_check_lands_with_no_job` in `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
+
+#### Scenario: A pass that the records alone hold
+- **WHEN** a host that can write the state writes the run of `b:test` ended passed with nothing run, and `#2` changes `b/lib`
+- **THEN** the landing's reading names `b:test`, `#2` is blamed once with `b:test` unsigned, and nothing lands (`a_pass_written_for_a_check_the_combination_affects_lands_nothing` in `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
+
+#### Scenario: The landing's reading fails
+- **WHEN** the lead ended the run that holds `b:test` with no job, and the affected reading fails at the landing
+- **THEN** nothing lands, and `#2` is blamed once with `b:test` unsigned (`a_landing_whose_reading_fails_passes_no_unsigned_check` in `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
+
+#### Scenario: A tag beside an unaffected check
+- **WHEN** a run holds `#lint` and `b:test`, both written passed with nothing signed, and the combination affects a task of `#lint` and not `b:test`
+- **THEN** `b:test` passes and `#lint` reads unsigned: a check with no signed result bears out no tag (`a_landing_says_why_each_pass_is_not_signed` in `crates/sluice-core/src/step.rs`)

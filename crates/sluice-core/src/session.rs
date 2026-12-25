@@ -29,13 +29,15 @@ pub struct SessionPlan {
     /// worktree's run here names ([`Sluice::record_session`]); `None` where
     /// the policy names none for it.
     pub home: Option<String>,
+    /// The signer this host signs as, by which `[runs_on]` says which
+    /// checks may run here; `None` for a host that signs nothing.
+    pub signer: Option<String>,
 }
 
 /// Where a required check a worktree's run leaves out runs instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Elsewhere {
-    /// The places `[place]` lets it run in, none of them the branch's
-    /// hosts.
+    /// The places `[runs_on]` lets it run in, none of them this host.
     Places(Vec<CheckPlace>),
     /// The systems the gate requires it on, none of them this host's.
     Systems(Vec<String>),
@@ -64,10 +66,10 @@ pub enum SessionWork {
 
 impl SessionPlan {
     /// The gate's required checks a worktree's run on this host holds: those
-    /// that may run on hosts, the gate's checks that a worktree passes
-    /// (`a-branchs-gate-is-its-policys@644db2454dbc`). A worktree is on a
-    /// host, so each is one `[place]` lets run on the branch's hosts
-    /// (`a-policy-lists-where-a-check-may-run@45e88444965b`). Its run is of
+    /// `[runs_on]` lets run on it by the signer it signs as, the gate's
+    /// checks that a worktree here passes
+    /// (`a-branchs-gate-is-its-policys@c9ed6f99ab85`,
+    /// `a-policy-lists-where-a-check-may-run@840893b4924b`). Its run is of
     /// the host's system, which the host's signer claims where the branch
     /// trusts it, or the run is refused ([`Sluice::session_uncounted`]), so
     /// each is one the gate requires on any system or on the host's own: a
@@ -93,16 +95,18 @@ impl SessionPlan {
     }
 
     /// Where `check` runs instead of in a worktree's run on this host, by
-    /// `[place]` first; `None` where the run holds it.
+    /// `[runs_on]` first; `None` where the run holds it.
     fn elsewhere(&self, check: &str) -> Option<Elsewhere> {
-        if let Some(places) = self.rules.places_of(check) {
-            if !places.contains(&CheckPlace::Hosts) {
-                return Some(Elsewhere::Places(places.into_iter().collect()));
-            }
+        let here = |c: &str| {
+            self.rules
+                .may_run_on(&[c.to_string()], self.signer.as_deref())
+        };
+        if !here(check) {
+            let places = self.rules.places_of(check).unwrap_or_default();
+            return Some(Elsewhere::Places(places.into_iter().collect()));
         }
-        let systems = self.rules.systems_of(check);
-        let here = self.home.as_ref().is_some_and(|h| systems.contains(h));
-        (!systems.is_empty() && !here).then(|| Elsewhere::Systems(systems.to_vec()))
+        (!self.rules.asks_of(check, self.home.as_deref()))
+            .then(|| Elsewhere::Systems(self.rules.systems_of(check).to_vec()))
     }
 
     /// What a session run of `work` declares of its cost, as its checks are
@@ -295,6 +299,7 @@ impl Sluice<'_> {
             policy,
             rules,
             home,
+            signer: self.peer.signer.clone(),
         }))
     }
 
@@ -525,7 +530,7 @@ impl Sluice<'_> {
         let recorded = self.record_finished(plan, session, started, command, report)?;
         let (report, unproven) = &match command {
             true => (report.clone(), Vec::new()),
-            false => self.read_replays(plan, report.clone())?,
+            false => self.read_replays(plan, &session.head, report.clone())?,
         };
         // The list, read as the round reads it, so `sluice exec` and the
         // gate agree; a command's exit is its own.
@@ -560,14 +565,20 @@ impl Sluice<'_> {
         let written = matches!(recorded, Recorded::Written(_));
         // What the run is worth when its head is submitted: its passes,
         // recorded, under an executor the gate trusts, read as a ran result
-        // is read, with the gate read from the branch's current revision.
+        // is read, with the gate read from the branch's current revision. A
+        // submission runs a test never cached again, so a run whose passes
+        // are all of such tests is reused in nothing.
         let worth = (!command).then(|| Worth {
             tasks: ended_tasks(report),
             reused: written
                 && passed(report)
                 && plan
                     .rules
-                    .trusts_run(&report.executor.kind, report.executor.confined),
+                    .trusts_run(&report.executor.kind, report.executor.confined)
+                && report
+                    .tasks
+                    .iter()
+                    .any(|t| t.outcome == Outcome::Pass && !report.never_cached.contains(&t.task)),
         });
         let unkept = self
             .leave_result(
@@ -635,7 +646,8 @@ impl Sluice<'_> {
 
     /// A worktree's replays read as a combination's, through
     /// [`crate::verdict::read`] against the branch's results for the keys
-    /// the run replayed, under its rules, on the host's own system, with
+    /// the run replayed, under its rules, on its `head`, the one commit a
+    /// test never cached is read on, and on the host's own system, with
     /// nothing given to prove. A replay no counted pass proves is returned
     /// with why (`a-replay-counts-only-through-a-trusted-pass-for-its-key`);
     /// a proven one whose key holds a counted fail too reads as `flaky`
@@ -645,6 +657,7 @@ impl Sluice<'_> {
     fn read_replays(
         &self,
         plan: &SessionPlan,
+        head: &Rev,
         mut report: RunReport,
     ) -> Result<(RunReport, Vec<UnprovenKey>)> {
         let replayed = |t: &sluice_seams::TaskResult| matches!(t.source, Source::Replayed { .. });
@@ -663,12 +676,14 @@ impl Sluice<'_> {
         let home = self.home_system(&plan.base)?;
         let v = crate::verdict::read(
             &report,
+            head,
             &results,
             &plan.rules,
             home.as_deref(),
             home.as_deref(),
             None,
             &[],
+            &plan.held(),
             &crate::verdict::List::Off,
         );
         for t in report
@@ -846,6 +861,11 @@ fn joined(first: &RunReport, again: &RunReport) -> RunReport {
     report.missing.extend(again.missing.iter().cloned());
     report.not_run.extend(again.not_run.iter().cloned());
     report.kept_out.extend(again.kept_out.iter().cloned());
+    for task in &again.never_cached {
+        if !report.never_cached.contains(task) {
+            report.never_cached.push(task.clone());
+        }
+    }
     report.timed_out |= again.timed_out;
     if report.refusals_unread.is_none() {
         report.refusals_unread = again.refusals_unread.clone();
@@ -1177,6 +1197,120 @@ mod tests {
         assert!(f.checkout.session_places().unwrap().is_empty());
     }
 
+    /// A world whose `main` requires `#gate` and trusts open runs, holding
+    /// `a:live`, which is never cached, and a worktree `/w/a` that changes
+    /// what it reads; and the worktree's head.
+    fn with_a_live_check() -> (Fakes, sluice_seams::Rev) {
+        let f = Fakes::new();
+        let policy = "[tests]\nrunner = \"fake\"\n\n[branches.main]\n\
+                      require = [\"#gate\"]\ntrust = [\"open\"]\n";
+        let base = f
+            .world
+            .init("main", &[(POLICY_PATH, policy), ("a/lib", "1")]);
+        f.world.task("a:live", "a/");
+        f.world.never_caches("a:live");
+        let head = f.world.work(&base, &[("a/lib", Some("2"))]);
+        f.world.session("/w/a", "agent-a", &head);
+        (f, head)
+    }
+
+    /// The checks of `/w/a` run against `main` to their end, as
+    /// `sluice exec` runs them, and what the run left on its place.
+    fn exec(f: &Fakes) -> (super::Finished, sluice_seams::LastResult) {
+        let s = Sluice::new(
+            Seams {
+                checkout: &f.checkout,
+                tests: &f.tests,
+                branch: &f.branch,
+                driver: &f.driver,
+                state: &f.state,
+                deliveries: &f.deliveries,
+                approvals: &f.approvals,
+                quarantine: &sluice_seams::NoQuarantine,
+            },
+            &Noon,
+        );
+        let plan = s.session_plan("main").unwrap().unwrap();
+        let session = s.seams.driver.session("/w/a").unwrap();
+        let work = s.session_work(&plan, &session, None).unwrap();
+        let part = s
+            .seams
+            .tests
+            .hold(sluice_seams::RunKind::Session, "main", &plan.cost_of(&work))
+            .unwrap()
+            .expect("room");
+        let started = s
+            .start_session(&plan, "/w/a", &session.head, &work, part)
+            .unwrap();
+        let sluice_seams::Progress::Finished(report) =
+            s.seams.tests.progress(&started.run).unwrap()
+        else {
+            panic!("the run finished");
+        };
+        let finished = s
+            .finish_session(&plan, &session, &started, false, &report)
+            .unwrap();
+        let last = s.session_places().unwrap().remove(0).last_result;
+        (finished, last.expect("a result on its place"))
+    }
+
+    /// run-outcome's "A worktree's run": a replay of a test never cached
+    /// is proven by a pass on the worktree's head, and by none on its
+    /// earlier commit (`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on`).
+    #[test]
+    fn a_worktrees_replay_of_a_never_cached_check_counts_on_its_head_alone() {
+        let (f, head) = with_a_live_check();
+        let (ran, _) = exec(&f);
+        assert!(matches!(ran.report.tasks[0].source, Source::Ran { .. }));
+
+        // The runner breaks its word, and answers it from its cache.
+        f.world.replays("a:live");
+        let (on_its_head, _) = exec(&f);
+        assert!(matches!(
+            on_its_head.report.tasks[0].source,
+            Source::Replayed { .. }
+        ));
+        assert!(on_its_head.unproven.is_empty());
+
+        let next = f.world.work(&head, &[("b/lib", Some("1"))]);
+        f.world.session("/w/a", "agent-a", &next);
+        let (moved, _) = exec(&f);
+        assert_eq!(
+            moved.report.tasks[0].hash, ran.report.tasks[0].hash,
+            "one key"
+        );
+        let whys: Vec<(&str, &str)> = moved
+            .unproven
+            .iter()
+            .map(|u| (u.task.as_str(), u.why.as_str()))
+            .collect();
+        assert_eq!(
+            whys,
+            [(
+                "a:live",
+                "its runner never caches it, and no run of it on this commit is recorded"
+            )]
+        );
+    }
+
+    /// worktree-last-result's "A run whose passes are all of tests never
+    /// cached is not reused": a submission runs each of them again; one
+    /// cached test beside them is reused.
+    #[test]
+    fn a_run_of_never_cached_checks_alone_is_not_reused() {
+        let (f, _) = with_a_live_check();
+        let (_, last) = exec(&f);
+        assert!(last.recorded);
+        assert_eq!(last.reused, Some(false));
+
+        let (f, _) = with_a_live_check();
+        f.world.task("a:test", "a/");
+        let (finished, last) = exec(&f);
+        assert_eq!(finished.report.tasks.len(), 2);
+        assert!(last.recorded);
+        assert_eq!(last.reused, Some(true));
+    }
+
     /// `each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`: an agent's
     /// `sluice exec main` of its worktree's checks costs what the policy at
     /// the branch's revision gives the checks its run holds, one core of
@@ -1241,10 +1375,131 @@ mod tests {
         assert_eq!(plan.cost_of(&again).cores, 8);
     }
 
-    /// `a-policy-lists-where-a-check-may-run@45e88444965b`: a worktree's
+    /// check-places' "A check kept to a pool of hosts"
+    /// (`a-policy-lists-where-a-check-may-run@840893b4924b`): the run of a
+    /// worktree on a host that signs as the pool's signer holds a check kept
+    /// to it, and any other host's leaves it out, named with the pool; its
+    /// replays are read with the checks it holds, so a pass from outside the
+    /// pool proves none of them.
+    #[test]
+    fn a_sessions_run_holds_the_checks_its_own_host_may_run() {
+        let f = Fakes::new();
+        let policy = "[tests]\nrunner = \"fake\"\n\n\
+                      [systems]\nmacos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n\n\
+                      [signers.sessions]\nssh = \"deneb ssh-ed25519 AAAA\"\n\n\
+                      [signers.studio]\nssh = \"studio ssh-ed25519 BBBB\"\n\n\
+                      [pools.studio]\nhosts = {}\nsigner = \"studio\"\n\n\
+                      [branches.main]\nrequire = [\"#check-static\", \"a:test\"]\n\
+                      systems = [\"macos-arm64\"]\nremote = \"origin\"\n\
+                      trust = [\"sessions\", \"studio\"]\n\n\
+                      [runs_on]\n\"a:test\" = [\"studio\"]\n";
+        f.world
+            .init("main", &[(POLICY_PATH, policy), ("a/lib", "1")]);
+        f.world.platform("macos", "aarch64");
+        let on = |signer: Option<&str>| {
+            Sluice::new(
+                Seams {
+                    checkout: &f.checkout,
+                    tests: &f.tests,
+                    branch: &f.branch,
+                    driver: &f.driver,
+                    state: &f.state,
+                    deliveries: &f.deliveries,
+                    approvals: &f.approvals,
+                    quarantine: &sluice_seams::NoQuarantine,
+                },
+                &Noon,
+            )
+            .as_peer(crate::Peer {
+                signer: signer.map(str::to_string),
+                ..crate::Peer::default()
+            })
+        };
+        let studio = on(Some("studio"));
+        let plan = studio.session_plan("main").unwrap().unwrap();
+        assert_eq!(plan.held(), ["#check-static", "a:test"]);
+        assert!(plan.left_out().is_empty());
+        for signer in [Some("sessions"), Some("stranger"), None] {
+            let plan = on(signer).session_plan("main").unwrap().unwrap();
+            assert_eq!(plan.held(), ["#check-static"], "{signer:?}");
+            assert_eq!(
+                plan.left_out(),
+                [(
+                    "a:test".to_string(),
+                    super::Elsewhere::Places(vec![crate::policy::CheckPlace::Pool(
+                        "studio".into()
+                    )])
+                )],
+                "{signer:?}"
+            );
+        }
+
+        // a:test's key passed under sessions, then under studio.
+        let executor = sluice_seams::Enforced {
+            kind: "sandbox".into(),
+            confined: false,
+            processors: None,
+            memory: None,
+            network: None,
+            docker: false,
+            grant: None,
+        };
+        let task = |source| sluice_seams::TaskResult {
+            took_ms: None,
+            attempts: None,
+            tests: None,
+            task: "a:test".into(),
+            hash: "a-k".into(),
+            outcome: super::Outcome::Pass,
+            source,
+            figures: Default::default(),
+        };
+        let replay = super::RunReport {
+            detail: None,
+            kept_out: Vec::new(),
+            never_cached: Vec::new(),
+            tasks: vec![task(super::Source::Replayed { from_run_at: None })],
+            executor: executor.clone(),
+            missing: Vec::new(),
+            not_run: Vec::new(),
+            dependencies: Vec::new(),
+            failed_by: Vec::new(),
+            timed_out: false,
+            refusals_unread: None,
+            refused: None,
+        };
+        let passed_as = |signer: &str| {
+            let line = super::ResultLine::of(
+                "2026-10-27T09:00:00Z",
+                &task(super::Source::Ran { host: "h".into() }),
+                &executor,
+                "main",
+                &plan.base,
+                None,
+                Some("macos-arm64"),
+            );
+            f.world.signs_as(signer);
+            studio
+                .seams
+                .state
+                .record_results(&crate::records::to_line(&line))
+                .unwrap();
+            let (_, unproven) = studio
+                .read_replays(&plan, &plan.base, replay.clone())
+                .unwrap();
+            unproven.into_iter().map(|u| u.why).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            passed_as("sessions"),
+            ["no result of its key is signed by a signer its [runs_on] admits"]
+        );
+        assert!(passed_as("studio").is_empty());
+    }
+
+    /// `a-policy-lists-where-a-check-may-run@840893b4924b`: a worktree's
     /// run holds the gate's checks that may run on the branch's hosts, and
     /// costs theirs; the plan gives each check it leaves out with the pools
-    /// it may run in. A policy with no `[place]` leaves out none.
+    /// it may run in. A policy with no `[runs_on]` leaves out none.
     #[test]
     fn a_sessions_run_holds_only_the_checks_that_may_run_on_hosts() {
         let f = Fakes::new();
@@ -1257,7 +1512,7 @@ mod tests {
                       [costs]\n\"#check-static\" = { cores = 1 }\n\
                       \"cli:dist-*\" = { cores = 8, memory = \"12G\" }\n\
                       \"cli:build\" = { cores = 2 }\n\n\
-                      [place]\n\"cli:dist-*\" = [\"github\"]\n\"cli:build\" = [\"hosts\", \"github\"]\n";
+                      [runs_on]\n\"cli:dist-*\" = [\"github\"]\n\"cli:build\" = [\"hosts\", \"github\"]\n";
         let base = f
             .world
             .init("main", &[(POLICY_PATH, policy), ("a/lib", "1")]);
@@ -1304,7 +1559,7 @@ mod tests {
         let request = Sluice::session_request(&plan, place, &head, &work);
         assert_eq!(request.required, ["#check-static", "cli:build"]);
 
-        // No [place]: every required check, nothing left out.
+        // No [runs_on]: every required check, nothing left out.
         let f = Fakes::new();
         let policy = "[tests]\nrunner = \"fake\"\n\n[branches.main]\n\
                       require = [\"#check-static\", \"cli:build\"]\n";

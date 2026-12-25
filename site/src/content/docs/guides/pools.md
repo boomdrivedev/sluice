@@ -55,21 +55,50 @@ A run that no host of its system could take, or bound for a pool with
 no usual start yet, goes to the pool at once.
 
 A pool takes only a run whose checks may run in it. A policy's
-[`[place]`](/reference/configuration/#place-where-a-check-may-run)
+[`[runs_on]`](/reference/configuration/#runs_on-where-a-check-may-run)
 lists where a check may run: the branch's hosts, some of its pools, or
 both. A check it doesn't name runs on a host first, then in the first
 pool the policy writes with a runner for its system. A run whose
-checks may run only in pools goes at once to the first of them with a
+checks may run only in pools that start jobs goes at once to the first of them with a
 runner for its system, and no host takes it, whatever room it has. That
 keeps a release build off the machines your agents work on:
 
 ```toml
-[place]
+[runs_on]
 "cli:dist-*" = ["github"]
 ```
 
 A run whose checks may run only in pools that have no runner for its
 system waits, as any run nothing can take waits.
+
+Before a pool's job starts, sluice reads which of the run's tests the
+combination can change, from the files it changed and the files each test
+reads. The job holds those tests alone. The rest pass with nothing run,
+and where there are no others, no job starts. As the combination lands,
+sluice makes the same reading again for each test with no signed result.
+
+A test stays in the job wherever sluice can't rule it out:
+
+- That reading fails. The job then runs every test of the run.
+- The branch's revision has no result yet, so every test runs.
+- No task in the combination's files gives the test.
+
+A pool takes a check you ask for with
+[`sluice check`](/reference/commands/#sluice-check) in the same way: at
+a revision the branch already holds, in a job of its own, signed by the
+pool's signer. It suits a heavy check, such as an end-to-end suite,
+that no branch requires and that you want on a revision before you
+release it. Say where that check runs in the policy, though no
+`require` lists it: the pool in `[runs_on]`, and its systems in
+[`systems_for`](/reference/configuration/#branchespatternsystems_for).
+
+```toml
+[runs_on]
+"#check-e2e" = ["github"]
+
+[branches.main.systems_for]
+"#check-e2e" = ["linux-x64"]
+```
 
 A pool's usual start is the median time from dispatch to start of its
 last twenty runs on the branch. The branch's state keeps those twenty
@@ -89,12 +118,96 @@ to take it, the combination is not passed: no one is blamed, and the
 combination is formed again.
 
 sluice claims the run, writes the claim in the branch's state, and then
-starts the pool's job, under the claim, `pool/github/12`. The next round
+starts the pool's job, under the claim, `pool/github/12-4f2c9e1b7a30`. The next round
 starts a claim written and not started, and never starts one twice.
 The host that runs the queue reads the run as running from the job's
 own start, and its time limit counts from there.
 A job that ends with nothing recorded is a claim that lapsed: its checks
 run again in a run of their own.
+
+### A run the pool couldn't start
+
+A run whose tests never began on the pool's machine is the queue's own
+fault. Its checkout couldn't be equipped, for one, or the forge refused
+the job. No submission is blamed, and the run counts toward no runs in
+a row. `sluice status <branch>` names the pool, the system, the step
+that failed and its words:
+
+```
+could not start: 5 runs of main on pool/forge (linux-x64) since 2026-12-23T12:37:10Z, its equip failing, so nobody is blamed and its submissions wait to be tried again at 2026-12-23T13:20:00Z: proto install: could not be run: No such file or directory
+```
+
+The pool then waits before it gets a run of that branch on that system
+again: one minute after the first failure, and twice as long after each
+further one in a row, up to thirty minutes. While it waits:
+
+- The next pool in the policy's order that may take the run gets it, and
+  so does a host that may take it.
+- Runs on another system and runs of another branch go on.
+- The run stays open, however long the wait, past the branch's `timeout`
+  too.
+
+A change of the branch's first combination ends the wait at once: its
+first submission withdrawn, or a landing. The fault itself stands until
+a job of the pool on that system starts its run, whatever the run comes
+to. A host that couldn't start a run waits in the same way.
+
+The run job hands over two files that say this, in the directory
+`sluice job run --out` names:
+
+- `why` says why the run has no report, as `could not start: proto
+  install: could not be run`.
+- `step` names the step that failed, on one line: `equip`, `runner`,
+  `executor`, `checkout`, `room`, `setup` or `start`. With no `step`, or
+  another word in it, sluice reads `start`.
+
+`setup` is a setup of the machine that couldn't be installed, or one the
+tree under test names that sluice can't read. That can be an older sluice
+in the job, which refuses a setup that the host running the queue knows:
+the fault then gives the version that refused it. The step that installs a
+setup writes both files itself, since `sluice job run` never ran. A job that leaves no report and no `why` is a claim that lapsed,
+and counts toward the runs in a row.
+
+## A pool of your own hosts
+
+A pool can also be some of your own hosts, such as a Mac set aside for
+checks beside the Mac your agents work on. Both run the same system, so
+any run of it could go to either. Name the one as a pool, by the signer it
+signs as, and keep the checks you choose to it:
+
+```toml
+[signers.studio]
+ssh = "studio ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..."
+systems = ["macos-arm64"]
+
+[pools.studio]
+hosts = {}
+signer = "studio"
+
+[runs_on]
+"control-plane:test-*" = ["studio"]
+```
+
+Name `studio` in the branch's `trust` too, or no result of the pool
+counts. Give the pool a signer of its own: every host that signs as it is
+one of the pool's machines.
+
+sluice starts no job for a pool of hosts. The Mac runs `sluice host` as
+any host does and takes the runs itself. A check kept to the pool waits
+for a machine of it with room, even while another host is idle, the one
+that runs the branch's queue among them. When the branch's `timeout`
+passes with no machine of the pool there, the combination is not passed:
+no one is blamed, and the combination is formed again.
+
+A check may also list a pool that starts jobs, as
+`["studio", "github"]` does. It goes to `github` once `studio` has been
+full for `github`'s usual start, or at once where no machine of `studio`
+is there.
+
+Checks you keep nowhere still run on either Mac. `sluice exec` on the
+agents' Mac leaves out what is kept to the other, and says so.
+[`hosts`](/reference/configuration/#hosts-a-pool-of-your-own-hosts) gives
+every key.
 
 ## GitHub Actions
 
@@ -196,16 +309,17 @@ jobs:
 ```
 
 - **checks**, on the system's runner. The action installs sluice, then
-  the setup the pool names, which
+  the setup that the tree under test names for the pool, which
   [`sluice job setup`](/reference/commands/#sluice-job) reads
-  from the branch's policy. Before any check starts, the job asks the
+  from the combination. Before any check starts, the job asks the
   task runner for the combination's own list of tasks, and starts none
   where a gate of its policy requires a check no task gives. It hands
   over what it read, and the host that runs the queue reads that
   combination too before it blames a submission. Otherwise it starts the
-  claimed run as a host would, with the pool's setup in place of
-  `[tests] toolchain`, so the job installs no Nix unless the pool names
-  `nix` or `devenv`, and keeps the run's report. It keeps the checkout the checks ran in for
+  claimed run as a host would, with that setup in place of
+  `[tests] toolchain`, so the job installs no Nix unless the tree names
+  `nix` or `devenv`, and keeps the run's report. It keeps the checkout
+  the checks ran in for
   [your own steps](#your-own-steps-after-the-checks); the action's last
   step releases it after them, whatever they came to, and hands the
   report over. The job reads the repository and nothing else: it holds
@@ -217,7 +331,17 @@ jobs:
   identity through GitHub's attestations, and leaves them on the
   workflow run. It holds no key of the app's and names no environment.
 
-The host that leads the branch records the run. Once the workflow run
+The host that runs the branch's queue reads the tree's setup before it
+starts the workflow. Where the tree names a
+[setup sluice does not know](/reference/configuration/#setup-the-tools-on-a-pools-machine),
+or no pool of that name, no job starts: the combination fails the
+settings check, and the submission that made it so is blamed. For a check
+asked for at a landed revision it's a
+[run the pool couldn't start](#a-run-the-pool-couldnt-start) instead, at
+the step `setup`, and the host reads the tree again only once the pool's
+wait is over.
+
+That host records the run. Once the workflow run
 has completed and its sign job is done, the host downloads what the two
 jobs left on it, checks the signed result against the pool's signer,
 and writes the run's end, before the branch's next round reads it. A
@@ -400,6 +524,10 @@ system:
         with:
           system: ${{ matrix.system }}
 ```
+
+Each run holds only the required checks that may run in the pool and
+that the gate asks of its system: one that `systems_for` keeps to
+`linux-arm64` is not in the run on `linux-x64`.
 
 When the `sluice-pr` run ends, `sluice.yml`'s sign job signs what each
 system's run bears out, as it signs a claimed run. A combination that

@@ -153,6 +153,10 @@ pub struct Reading {
     /// stands for the pass, whatever it is; never kept.
     #[serde(skip)]
     pub whole: bool,
+    /// Whether its head moved while this pass read it, so that it is left
+    /// for the next; never kept.
+    #[serde(skip)]
+    pub moved: bool,
 }
 
 /// The pull requests into a branch a host that does not take them in

@@ -6,8 +6,10 @@
 //! timeout longer than the branch's; the sign project's buildspec; and the
 //! key's spec, usage and public half against the policy's. It exits 1
 //! naming each that fails, and says, failing nothing, where the branch
-//! does not test side by side at the fleets' size. A GitHub pool is
-//! `sluice forge check`'s.
+//! does not test side by side at the fleets' size. A pool of hosts it names
+//! by its signer, asking no service: it exits 1 naming each required check
+//! that may run only in pools of hosts the branch does not trust. A GitHub
+//! pool is `sluice forge check`'s.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -15,7 +17,7 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
 use base64::Engine as _;
-use sluice_core::policy::{Policy, Rules};
+use sluice_core::policy::{CheckPlace, Policy, Pool, Rules, HOSTS};
 use sluice_core::Sluice;
 use sluice_seams::Setting;
 
@@ -130,12 +132,14 @@ pub fn check(
     for pool in &policy.pools {
         match pool.kind.0.as_str() {
             "codebuild" => lines.extend(fleet(&policy, &rules, pool, chain, version)?),
+            HOSTS => lines.push(of_hosts(branch, &rules, pool)),
             kind => lines.push(Line::Note(format!(
                 "[pools.{}] is a {kind} pool: `sluice forge check {branch}` reads it",
                 pool.name
             ))),
         }
     }
+    lines.extend(kept_untrusted(branch, &policy, &rules));
     let mut failed = false;
     for line in &lines {
         let (tag, what) = match line {
@@ -151,12 +155,56 @@ pub fn check(
     Ok(if failed { FAILED } else { 0 })
 }
 
+/// The line of one pool of hosts: who its machines are, and whether the
+/// branch trusts them.
+fn of_hosts(branch: &str, rules: &Rules, pool: &Pool) -> Line {
+    let (name, signer) = (&pool.name, &pool.signer);
+    let is =
+        format!("[pools.{name}] is the hosts that sign as {signer}, which claim runs themselves");
+    match rules.trusts(signer) {
+        true => Line::Ok(format!("{is}; {branch}'s trust lists {signer}")),
+        false => Line::Note(format!(
+            "{is}; {branch}'s trust does not list {signer}, so they claim no run of it"
+        )),
+    }
+}
+
+/// Each check `branch` requires that may run only in pools of hosts whose
+/// signers its trust does not list, since no pass of it then counts
+/// (`a-run-counts-only-through-a-signer-the-gate-trusts@0c24660ec0e1`).
+fn kept_untrusted(branch: &str, policy: &Policy, rules: &Rules) -> Vec<Line> {
+    let untrusted = |place: &CheckPlace| match place {
+        CheckPlace::Hosts => None,
+        CheckPlace::Pool(name) => policy
+            .pools
+            .iter()
+            .find(|p| p.name == *name && !p.starts_jobs() && !rules.trusts(&p.signer)),
+    };
+    rules
+        .require
+        .iter()
+        .filter_map(|check| {
+            let places = rules.places_of(check)?;
+            let pools: Vec<&Pool> = places.iter().map(untrusted).collect::<Option<_>>()?;
+            let list = |of: &dyn Fn(&Pool) -> String| {
+                pools.iter().map(|p| of(p)).collect::<Vec<_>>().join(", ")
+            };
+            Some(Line::Failed(format!(
+                "{check} runs only in {}, and {branch}'s trust does not list {}, so no pass of \
+                 it counts",
+                list(&|p| format!("[pools.{}]", p.name)),
+                list(&|p| p.signer.clone())
+            )))
+        })
+        .collect()
+}
+
 /// The lines of one CodeBuild pool, its buildspecs read against what sluice
 /// `version` writes.
 fn fleet(
     policy: &Policy,
     rules: &Rules,
-    pool: &sluice_core::policy::Pool,
+    pool: &Pool,
     chain: &Chain,
     version: &str,
 ) -> Result<Vec<Line>> {

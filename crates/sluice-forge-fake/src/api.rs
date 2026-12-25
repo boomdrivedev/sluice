@@ -10,7 +10,11 @@
 //! the app's bot user as its author. It marks a pull request a draft or
 //! ready for review through GraphQL, as GitHub alone does, unless told to
 //! refuse, and answers GraphQL's query of a branch's open pull requests
-//! whole, fifty to a page, unless told to refuse it. It answers an error
+//! whole, fifty to a page, unless told to refuse it, and its query of what
+//! one pull request's lists hold after a cursor. It cuts each list as GitHub
+//! does, at the number asked for, a hundred at most, and says whether it goes
+//! on: a list of a GraphQL answer by its `pageInfo`, and one of REST's by its
+//! pages. It answers an error
 //! for a pull request's reviews, the query that reads them among them, or
 //! for the list of pull requests, while told to fail them, and answers a
 //! read of a pull request 503 as often as told to. It refuses a pull
@@ -29,9 +33,9 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
-use sluice_forge::{Forge, Posting, Pull, Repo, Request as Whole, Standing, Status};
+use sluice_forge::{Forge, Posting, Pull, Repo, Standing, Status};
 
-use super::{FileForge, LOGIN};
+use super::{latest_opinionated, FileForge, Held, LOGIN};
 
 /// A call as the fake took it: its method, its path with its query, its
 /// headers and its body.
@@ -149,6 +153,9 @@ pub enum Trouble {
     Cut { taken: bool },
     /// Makes no connection, so the call is never sent.
     Unconnected,
+    /// Answers it as it would, once a commit was pushed to pull request
+    /// `number`, whose head it now is.
+    Pushed { number: u64, head: String },
 }
 
 /// The next `left` calls of `method` to a path starting `path`, troubled
@@ -305,6 +312,18 @@ impl GitHub {
             .count()
     }
 
+    /// The pull requests, by node id, whose lists the fake was asked to go
+    /// on with after a cursor, one for each query, in order.
+    pub fn went_on(&self) -> Vec<String> {
+        self.requests()
+            .iter()
+            .filter(|r| r.method == "POST" && r.path == "/graphql")
+            .filter_map(|r| serde_json::from_str::<Value>(&r.body).ok())
+            .filter(|b| b["query"].as_str().is_some_and(|q| q.contains(ONE_PULL)))
+            .map(|b| b["variables"]["id"].as_str().unwrap_or_default().into())
+            .collect()
+    }
+
     /// Answer an error for pull request `n`'s reviews, or give them again:
     /// the query of every pull request's reviews fails while one fails.
     pub fn fail_reviews(&self, n: u64, fail: bool) {
@@ -372,6 +391,7 @@ fn respond(forge: &FileForge, sync: Option<&Syncing>, state: &State, r: &Request
             return (CUT, vec![], String::new());
         }
         Some(Trouble::Unconnected) => return (UNCONNECTED, vec![], String::new()),
+        Some(Trouble::Pushed { number, head }) => forge.push(number, &head).unwrap(),
         None => {}
     }
     let a_pull = r.method == "GET"
@@ -399,9 +419,10 @@ fn respond(forge: &FileForge, sync: Option<&Syncing>, state: &State, r: &Request
 
 /// GitHub's GraphQL API, for the two mutations sluice makes, a pull
 /// request, by its node id, marked a draft or ready for review, refused
-/// while `refuse`; and for its one query, a branch's open pull requests
-/// whole, refused while `refuse_query`. GraphQL answers a request it
-/// refuses with 200 and `errors`.
+/// while `refuse`; for its query of a branch's open pull requests whole,
+/// refused while `refuse_query`; and for its query of what one pull
+/// request's lists hold after a cursor. GraphQL answers a request it refuses
+/// with 200 and `errors`.
 fn graphql(forge: &FileForge, refuse: bool, refuse_query: bool, r: &Request) -> Answer {
     let body: Value = serde_json::from_str(&r.body).unwrap_or(Value::Null);
     let query = body["query"].as_str().unwrap_or_default();
@@ -415,7 +436,16 @@ fn graphql(forge: &FileForge, refuse: bool, refuse_query: bool, r: &Request) -> 
         if refuse_query {
             return error("FORBIDDEN", "Resource not accessible by integration");
         }
-        return pull_requests(forge, &body["variables"]);
+        return pull_requests(forge, query, &body["variables"]);
+    }
+    if query.contains(ONE_PULL) {
+        return match one_pull(forge, query, &body["variables"]) {
+            Some(node) => json(200, json!({ "data": { "node": node } })),
+            None => error(
+                "NOT_FOUND",
+                "Could not resolve to a node with the global id",
+            ),
+        };
     }
     let (mutation, draft) = if query.contains("convertPullRequestToDraft") {
         ("convertPullRequestToDraft", true)
@@ -448,18 +478,78 @@ fn graphql(forge: &FileForge, refuse: bool, refuse_query: bool, r: &Request) -> 
     )
 }
 
+/// What a query of one pull request by its node id holds.
+const ONE_PULL: &str = "... on PullRequest {";
+
+/// The most items GitHub gives of a list at a time.
+const MOST: usize = 100;
+
+/// The items of `all` that `query` asks for by `<field>(first: n`, from the
+/// cursor `after`, with whether the list goes on, as GraphQL gives a list.
+fn listed(query: &str, field: &str, all: &[Value], after: &Value) -> Value {
+    let first: usize = query
+        .split_once(&format!("{field}(first: "))
+        .map(|(_, rest)| rest.chars().take_while(char::is_ascii_digit).collect())
+        .and_then(|n: String| n.parse().ok())
+        .unwrap_or_else(|| panic!("a query that asks for no number of {field}: {query}"));
+    assert!(first <= MOST, "GitHub gives no {first} of {field}");
+    let from: usize = after.as_str().and_then(|c| c.parse().ok()).unwrap_or(0);
+    let nodes: Vec<&Value> = all.iter().skip(from).take(first).collect();
+    let next = from + nodes.len();
+    json!({
+        "pageInfo": { "hasNextPage": next < all.len(), "endCursor": next.to_string() },
+        "nodes": nodes,
+    })
+}
+
+/// What `query` asks of the pull request with the node id `variables` name:
+/// its head, and each list it includes, after that list's cursor.
+fn one_pull(forge: &FileForge, query: &str, variables: &Value) -> Option<Value> {
+    let held = forge.held().unwrap();
+    let p = held.pulls.iter().find(|p| variables["id"] == p.node_id)?;
+    let mut node = json!({ "headRefOid": p.head });
+    if variables["moreReviews"] == true {
+        let after = &variables["reviews"];
+        node[REVIEWS] = listed(query, REVIEWS, &reviews_json(&held, p), after);
+    }
+    if variables["moreChecks"] == true {
+        let on = listed(
+            query,
+            "contexts",
+            &contexts_json(&held, p),
+            &variables["checks"],
+        );
+        node["commits"] = rollup(on);
+    }
+    Some(node)
+}
+
+/// The list of each reviewer's latest review that decides anything.
+const REVIEWS: &str = "latestOpinionatedReviews";
+
+/// The last commit of a pull request, its checks and statuses `contexts`.
+fn rollup(contexts: Value) -> Value {
+    json!({ "nodes": [ { "commit": { "statusCheckRollup": { "contexts": contexts } } } ] })
+}
+
 /// The page of the query's answer `variables` ask for: the open pull
 /// requests into `base`, fifty from the one after the cursor `after`, each
-/// whole as GitHub's GraphQL spells it.
-fn pull_requests(forge: &FileForge, variables: &Value) -> Answer {
+/// as GitHub's GraphQL spells it, its lists cut as `query` asks.
+fn pull_requests(forge: &FileForge, query: &str, variables: &Value) -> Answer {
     const FIRST: usize = 50;
     let base = variables["base"].as_str().unwrap_or_default();
     let from: usize = variables["after"]
         .as_str()
         .and_then(|c| c.parse().ok())
         .unwrap_or(0);
-    let all = forge.requests(&repo(), base).unwrap();
-    let page: Vec<Value> = all.iter().skip(from).take(FIRST).map(whole_json).collect();
+    let all = forge.pulls(&repo(), base).unwrap();
+    let held = forge.held().unwrap();
+    let page: Vec<Value> = all
+        .iter()
+        .skip(from)
+        .take(FIRST)
+        .map(|p| whole_json(&held, query, p))
+        .collect();
     let next = from + page.len();
     json(
         200,
@@ -470,18 +560,49 @@ fn pull_requests(forge: &FileForge, variables: &Value) -> Answer {
     )
 }
 
-/// A pull request read whole, as a node of GraphQL's answer.
-fn whole_json(q: &Whole) -> Value {
-    let p = &q.pull;
-    let author = if p.author == LOGIN {
-        json!({ "__typename": "Bot", "login": SLUG })
-    } else {
-        json!({ "__typename": "User", "login": p.author })
-    };
-    let upper = |s: &str| json!(s.to_ascii_uppercase());
-    let mut contexts: Vec<Value> = q
-        .posted
+/// The status and conclusion REST gives a check run that stands at `s`.
+fn run_words(s: Standing) -> (&'static str, Value) {
+    match s {
+        Standing::Pending => ("in_progress", Value::Null),
+        Standing::Passed => ("completed", json!("success")),
+        Standing::Failed => ("completed", json!("failure")),
+    }
+}
+
+/// The state REST gives a commit status that stands at `s`.
+fn status_word(s: Standing) -> &'static str {
+    match s {
+        Standing::Pending => "pending",
+        Standing::Passed => "success",
+        Standing::Failed => "failure",
+    }
+}
+
+/// Each reviewer's latest review of `p` that decides anything, as GraphQL
+/// gives them.
+fn reviews_json(held: &Held, p: &Pull) -> Vec<Value> {
+    let all = held.reviews.get(&p.number).map_or(&[][..], Vec::as_slice);
+    latest_opinionated(all)
         .iter()
+        .map(|r| {
+            json!({
+                "author": { "login": r.user }, "state": r.state, "commit": { "oid": r.commit },
+            })
+        })
+        .collect()
+}
+
+/// Every check run and commit status on the head of `p`, as GraphQL gives
+/// them, each run another system made of a name among them, as `held` holds
+/// them: the later a run, the greater its id.
+fn contexts_json(held: &Held, p: &Pull) -> Vec<Value> {
+    let upper = |s: &str| json!(s.to_ascii_uppercase());
+    let on = &p.head;
+    let mut contexts: Vec<Value> = held
+        .posted
+        .get(on)
+        .into_iter()
+        .flatten()
         .map(|r| {
             let run = run_json(r.id, &r.name, &r.posting);
             json!({
@@ -493,29 +614,46 @@ fn whole_json(q: &Whole) -> Value {
             })
         })
         .collect();
-    for c in &q.checks {
-        let (status, conclusion) = match c.standing {
-            Standing::Pending => ("IN_PROGRESS", Value::Null),
-            Standing::Passed => ("COMPLETED", json!("SUCCESS")),
-            Standing::Failed => ("COMPLETED", json!("FAILURE")),
-        };
+    for (i, c) in held.checks.get(on).into_iter().flatten().enumerate() {
+        let (status, conclusion) = run_words(c.standing);
         contexts.push(json!({
-            "__typename": "CheckRun", "databaseId": 1, "name": c.name, "status": status,
-            "conclusion": conclusion, "title": null, "summary": null, "text": null,
+            "__typename": "CheckRun", "databaseId": i + 1, "name": c.name,
+            "status": upper(status), "conclusion": conclusion.as_str().map(upper),
+            "title": null, "summary": null, "text": null,
             "checkSuite": { "app": { "databaseId": 1 } },
         }));
     }
+    for s in held.statuses.get(on).into_iter().flatten() {
+        contexts.push(json!({
+            "__typename": "StatusContext", "context": s.name,
+            "state": upper(status_word(s.standing)),
+        }));
+    }
+    contexts
+}
+
+/// A pull request as a node of GraphQL's answer to `query`, which cuts its
+/// lists.
+fn whole_json(held: &Held, query: &str, p: &Pull) -> Value {
+    let author = if p.author == LOGIN {
+        json!({ "__typename": "Bot", "login": SLUG })
+    } else {
+        json!({ "__typename": "User", "login": p.author })
+    };
+    let reviews = listed(query, REVIEWS, &reviews_json(held, p), &Value::Null);
+    let contexts = listed(query, "contexts", &contexts_json(held, p), &Value::Null);
+    let marks = held.readied.get(&p.number).map_or(&[][..], Vec::as_slice);
+    // The last ten ready marks.
+    let marks = &marks[marks.len().saturating_sub(10)..];
     json!({
         "number": p.number, "id": p.node_id, "title": p.title, "body": p.body,
         "isDraft": p.draft, "updatedAt": p.updated_at.map(|t| t.to_rfc3339()),
         "headRefOid": p.head, "headRefName": p.head_ref, "author": author,
         "headRepository": (!p.head_repo.is_empty()).then(|| json!({ "nameWithOwner": p.head_repo })),
         "baseRefName": p.base,
-        "latestOpinionatedReviews": { "nodes": q.reviews.iter().map(|r| json!({
-            "author": { "login": r.user }, "state": r.state, "commit": { "oid": r.commit },
-        })).collect::<Vec<_>>() },
-        "timelineItems": { "nodes": q.readied.iter().map(|t| json!({ "createdAt": t.to_rfc3339() })).collect::<Vec<_>>() },
-        "commits": { "nodes": [ { "commit": { "statusCheckRollup": { "contexts": { "nodes": contexts } } } } ] },
+        "latestOpinionatedReviews": reviews,
+        "timelineItems": { "nodes": marks.iter().map(|t| json!({ "createdAt": t.to_rfc3339() })).collect::<Vec<_>>() },
+        "commits": rollup(contexts),
     })
 }
 
@@ -647,22 +785,50 @@ fn too_long() -> Answer {
     )
 }
 
+/// What the query of `path` gives the parameter `k`.
+fn param(path: &str, k: &str) -> Option<String> {
+    let (_, query) = path.split_once('?')?;
+    query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix(&format!("{k}=")))
+        .map(str::to_string)
+}
+
+/// GitHub's answer to `r`, a list in it cut to the page asked for: `per_page`
+/// items, thirty where the call names no number and a hundred at most.
 fn answer(forge: &FileForge, sync: Option<&Syncing>, failing: &Failing, r: &Request) -> Answer {
-    let (path, query) = r.path.split_once('?').unwrap_or((&r.path, ""));
-    let param = |k: &str| {
-        query
-            .split('&')
-            .find_map(|kv| kv.strip_prefix(&format!("{k}=")))
-            .map(str::to_string)
-    };
-    // Every list fits on its first page.
-    if param("page").is_some_and(|p| p != "1") {
-        return if path.ends_with("/check-runs") {
-            json(200, json!({ "check_runs": [] }))
-        } else {
-            json(200, json!([]))
-        };
+    let (status, headers, body) = uncut(forge, sync, failing, r);
+    if r.method != "GET" || status != 200 {
+        return (status, headers, body);
     }
+    let number = |k: &str| param(&r.path, k).and_then(|n| n.parse::<usize>().ok());
+    let per = number("per_page").unwrap_or(30).clamp(1, MOST);
+    let from = (number("page").unwrap_or(1).max(1) - 1) * per;
+    let cut = |items: &mut Vec<Value>| {
+        *items = std::mem::take(items)
+            .into_iter()
+            .skip(from)
+            .take(per)
+            .collect();
+    };
+    let mut v: Value = serde_json::from_str(&body).expect("an answer in JSON");
+    match &mut v {
+        Value::Array(items) => cut(items),
+        v => {
+            for k in ["check_runs", "statuses", "repositories"] {
+                if let Some(items) = v.get_mut(k).and_then(Value::as_array_mut) {
+                    cut(items);
+                }
+            }
+        }
+    }
+    (status, headers, v.to_string())
+}
+
+/// GitHub's answer to `r`, each list in it whole.
+fn uncut(forge: &FileForge, sync: Option<&Syncing>, failing: &Failing, r: &Request) -> Answer {
+    let path = r.path.split_once('?').map_or(r.path.as_str(), |(p, _)| p);
+    let param = |k: &str| param(&r.path, k);
     let body: Value = serde_json::from_str(&r.body).unwrap_or(Value::Null);
     let m = r.method.as_str();
     if path == "/app" {
@@ -774,13 +940,10 @@ fn answer(forge: &FileForge, sync: Option<&Syncing>, failing: &Failing, r: &Requ
                 runs.push(run_json(p.id, &p.name, &p.posting));
             }
             if param("check_name").is_none() {
-                for c in forge.checks(&repo, sha).unwrap() {
-                    let (status, conclusion) = match c.standing {
-                        Standing::Pending => ("in_progress", Value::Null),
-                        Standing::Passed => ("completed", json!("success")),
-                        Standing::Failed => ("completed", json!("failure")),
-                    };
-                    runs.push(json!({ "id": 1, "name": c.name, "status": status,
+                let held = forge.held().unwrap();
+                for (i, c) in held.checks.get(*sha).into_iter().flatten().enumerate() {
+                    let (status, conclusion) = run_words(c.standing);
+                    runs.push(json!({ "id": i + 1, "name": c.name, "status": status,
                                       "conclusion": conclusion, "app": { "id": 1 } }));
                 }
             }
@@ -789,8 +952,16 @@ fn answer(forge: &FileForge, sync: Option<&Syncing>, failing: &Failing, r: &Requ
                 json!({ "total_count": runs.len(), "check_runs": runs }),
             )
         }
-        ("GET", ["commits", _, "status"]) => {
-            json(200, json!({ "state": "pending", "statuses": [] }))
+        ("GET", ["commits", sha, "status"]) => {
+            let held = forge.held().unwrap();
+            let on = held.statuses.get(*sha).into_iter().flatten();
+            let statuses: Vec<Value> = on
+                .map(|s| json!({ "context": s.name, "state": status_word(s.standing) }))
+                .collect();
+            json(
+                200,
+                json!({ "state": "pending", "total_count": statuses.len(), "statuses": statuses }),
+            )
         }
         ("POST", ["check-runs"]) => {
             let id = forge

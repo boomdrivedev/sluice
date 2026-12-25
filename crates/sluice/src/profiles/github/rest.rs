@@ -3,7 +3,8 @@
 //! timelines read; sluice's check run and comments posted. A list is read a
 //! hundred at a time until a page comes back short. A branch's open pull
 //! requests are read whole by one GraphQL query, fifty at a time, from
-//! GraphQL's own allowance. A pull request is marked a draft or ready for
+//! GraphQL's own allowance; one whose checks or reviews go on past what that
+//! query gives is read to their end by queries of its own. A pull request is marked a draft or ready for
 //! review through GraphQL, the one API that can. A check run, a comment or a
 //! pull request whose making's answer was not read is read back on GitHub
 //! before it is made again
@@ -15,36 +16,86 @@ use serde_json::{json, Value};
 
 use super::app::{App, Bearer, Call, Repo};
 use super::forge::{
-    Check, Comment, Forge, Listed, Posted, Posting, Pull, Request, Review, Standing, Status,
-    SLUICE_CHECK,
+    Check, Comment, Forge, Listed, Lists, Posted, Posting, Pull, Request, Review, Standing, Status,
+    Whole, SLUICE_CHECK,
 };
 
 /// The most a page of a list holds.
 const PAGE: usize = 100;
 
-/// The query that reads a branch's open pull requests whole, fifty to a
-/// page: about three points of GraphQL's allowance a page.
-const REQUESTS: &str = "query($owner: String!, $name: String!, $base: String!, $after: String) {
+/// What each query asks of a pull request's reviews that decide anything:
+/// whether they go on, and each of them.
+macro_rules! reviews {
+    () => {
+        "pageInfo { hasNextPage endCursor }
+         nodes { author { login } state commit { oid } }"
+    };
+}
+
+/// What each query asks of the checks and statuses on a pull request's head:
+/// whether they go on, and each of them.
+macro_rules! contexts {
+    () => {
+        "pageInfo { hasNextPage endCursor }
+         nodes {
+           __typename
+           ... on CheckRun { databaseId name status conclusion title summary text
+                             checkSuite { app { databaseId } } }
+           ... on StatusContext { context state }
+         }"
+    };
+}
+
+/// The query that reads a branch's open pull requests, fifty to a page:
+/// about three points of GraphQL's allowance a page.
+const REQUESTS: &str = concat!(
+    "query($owner: String!, $name: String!, $base: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequests(states: OPEN, baseRefName: $base, first: 50, after: $after) {
       pageInfo { hasNextPage endCursor }
       nodes {
         number id title body isDraft updatedAt headRefOid headRefName
         author { __typename login } headRepository { nameWithOwner } baseRefName
-        latestOpinionatedReviews(first: 30) { nodes { author { login } state commit { oid } } }
+        latestOpinionatedReviews(first: 30) { ",
+    reviews!(),
+    " }
         timelineItems(itemTypes: [READY_FOR_REVIEW_EVENT], last: 10) {
           nodes { ... on ReadyForReviewEvent { createdAt } }
         }
-        commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
-          __typename
-          ... on CheckRun { databaseId name status conclusion title summary text
-                            checkSuite { app { databaseId } } }
-          ... on StatusContext { context state }
-        } } } } } }
+        commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { ",
+    contexts!(),
+    " } } } } }
       }
     }
   }
-}";
+}"
+);
+
+/// The query that reads what one pull request's lists hold after a cursor,
+/// each list only where it goes on: a point of GraphQL's allowance.
+const FURTHER: &str = concat!(
+    "query($id: ID!, $moreChecks: Boolean!, $checks: String,
+      $moreReviews: Boolean!, $reviews: String) {
+  node(id: $id) {
+    ... on PullRequest {
+      headRefOid
+      latestOpinionatedReviews(first: 100, after: $reviews) @include(if: $moreReviews) { ",
+    reviews!(),
+    " }
+      commits(last: 1) @include(if: $moreChecks) {
+        nodes { commit { statusCheckRollup { contexts(first: 100, after: $checks) { ",
+    contexts!(),
+    " } } } }
+      }
+    }
+  }
+}"
+);
+
+/// Where a pull request of either query holds its reviews, and the checks
+/// and statuses on its head.
+const REVIEWS: &str = "/latestOpinionatedReviews";
+const CONTEXTS: &str = "/commits/nodes/0/commit/statusCheckRollup/contexts";
 
 impl App {
     fn repo_path(repo: &Repo, rest: &str) -> String {
@@ -87,6 +138,60 @@ impl App {
             }
         }
         Ok((out, changed))
+    }
+
+    /// The pull request `n` of the query's answer, the app's check runs
+    /// told apart by its id `app`, with each of its lists read to its end.
+    /// A list that goes on is asked for no more on a draft or a fork's pull
+    /// request, which no list decides anything of. A spent allowance is an
+    /// error; a further part refused otherwise is that pull request's alone.
+    fn to_its_end(&self, repo: &Repo, mut n: Value, app: u64) -> Result<Request> {
+        let mut q = request(&n, app)?;
+        if next_part(n.pointer(CONTEXTS)).is_ok_and(|c| c.is_none())
+            && next_part(n.pointer(REVIEWS)).is_ok_and(|c| c.is_none())
+        {
+            return Ok(q);
+        }
+        if q.pull.draft || !q.pull.from_repo(repo) {
+            q.lists = Lists::Unread;
+            return Ok(q);
+        }
+        match self.read_on(repo, &mut n) {
+            Ok(true) => return request(&n, app),
+            Ok(false) => q.lists = Lists::Moved,
+            Err(e) if crate::retry::limited(&e).is_some() => return Err(e),
+            Err(e) => q.lists = Lists::Refused(format!("{e:#}")),
+        }
+        Ok(q)
+    }
+
+    /// Add to the lists of the pull request `n` what GitHub holds of each
+    /// after the part `n` has, until none goes on; `false` where its head
+    /// moved meanwhile, so the parts are of two heads.
+    fn read_on(&self, repo: &Repo, n: &mut Value) -> Result<bool> {
+        loop {
+            let checks = next_part(n.pointer(CONTEXTS))?;
+            let reviews = next_part(n.pointer(REVIEWS))?;
+            if checks.is_none() && reviews.is_none() {
+                return Ok(true);
+            }
+            let asked = further_request(&n["id"], checks.as_deref(), reviews.as_deref());
+            let body = asked.to_string();
+            let v = self.post_api(Call::Read, "/graphql", Bearer::Repo(repo), &body)?;
+            graphql_reply(&v)?;
+            let more = &v["data"]["node"];
+            if !more.is_object() {
+                bail!("POST /graphql: GitHub answered no pull request");
+            }
+            if more["headRefOid"] != n["headRefOid"] {
+                return Ok(false);
+            }
+            for (list, after) in [(CONTEXTS, checks), (REVIEWS, reviews)] {
+                if let Some(after) = after {
+                    join(n, more, list, &after)?;
+                }
+            }
+        }
     }
 
     /// Make something on `repo` with a `POST` of `body` to `path`, read from
@@ -257,6 +362,97 @@ fn requests_request(repo: &Repo, base: &str, after: Option<&str>) -> Value {
     })
 }
 
+/// The body of the GraphQL request for what the pull request with the node
+/// id `id` holds of its checks after the cursor `checks`, and of its reviews
+/// after `reviews`, each where there is one.
+fn further_request(id: &Value, checks: Option<&str>, reviews: Option<&str>) -> Value {
+    json!({
+        "query": FURTHER,
+        "variables": {
+            "id": id,
+            "moreChecks": checks.is_some(), "checks": checks,
+            "moreReviews": reviews.is_some(), "reviews": reviews,
+        },
+    })
+}
+
+/// The cursor after which GitHub holds more of the GraphQL `list`; `None`
+/// where it ends, or there is none.
+fn next_part(list: Option<&Value>) -> Result<Option<String>> {
+    let Some(page) = list.map(|l| &l["pageInfo"]) else {
+        return Ok(None);
+    };
+    match page["hasNextPage"].as_bool() {
+        Some(true) => match page["endCursor"].as_str() {
+            Some(cursor) => Ok(Some(cursor.to_string())),
+            None => bail!("POST /graphql: a next page with no cursor"),
+        },
+        _ => Ok(None),
+    }
+}
+
+/// Add to the pull request `n`'s list at `list` the part of it that `more`
+/// holds, which GitHub gave after the cursor `after`.
+fn join(n: &mut Value, more: &Value, list: &str, after: &str) -> Result<()> {
+    let part = more.pointer(list);
+    let (Some(items), Some(to)) = (
+        part.and_then(|p| p["nodes"].as_array()),
+        n.pointer_mut(list),
+    ) else {
+        bail!("POST /graphql: GitHub said that a list goes on, and gave no more of it");
+    };
+    if next_part(part)?.as_deref() == Some(after) {
+        bail!("POST /graphql: GitHub gave a list's next page the cursor of the last");
+    }
+    if let Some(held) = to["nodes"].as_array_mut() {
+        held.extend(items.iter().cloned());
+    }
+    to["pageInfo"] = part.map_or(Value::Null, |p| p["pageInfo"].clone());
+    Ok(())
+}
+
+/// The newest of `runs`, check runs as REST gives them, for each name and
+/// app: the one GitHub made last, which has the greatest id.
+fn newest(runs: impl IntoIterator<Item = Value>) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for run in runs {
+        match out
+            .iter_mut()
+            .find(|r| r["name"] == run["name"] && r["app"]["id"] == run["app"]["id"])
+        {
+            Some(r) if r["id"].as_u64() < run["id"].as_u64() => *r = run,
+            Some(_) => {}
+            None => out.push(run),
+        }
+    }
+    out
+}
+
+/// What `runs`, every check run on a head as REST gives them, say of it by
+/// the newest of each name and app: other systems' checks, and sluice's own
+/// check runs, those of the app `app`.
+fn read_runs(runs: impl IntoIterator<Item = Value>, app: u64) -> (Vec<Check>, Vec<Posted>) {
+    let (ours, others): (Vec<Value>, Vec<Value>) = newest(runs)
+        .into_iter()
+        .partition(|r| r["app"]["id"].as_u64() == Some(app));
+    let checks = others
+        .iter()
+        .map(|r| Check {
+            name: text(&r["name"]),
+            standing: run_standing(r),
+        })
+        .collect();
+    let posted = ours
+        .iter()
+        .filter(|r| {
+            let n = r["name"].as_str().unwrap_or_default();
+            n == SLUICE_CHECK || n.starts_with(&format!("{SLUICE_CHECK} / "))
+        })
+        .filter_map(posted)
+        .collect();
+    (checks, posted)
+}
+
 /// A GraphQL enum's value as REST spells it: `IN_PROGRESS` as
 /// `in_progress`.
 fn lower(v: &Value) -> Value {
@@ -272,8 +468,8 @@ fn time(v: &Value) -> Option<DateTime<Utc>> {
         .map(|t| t.with_timezone(&Utc))
 }
 
-/// One pull request of the query's answer read whole, the check runs of
-/// the app `app` told apart as sluice's own.
+/// One pull request of the query's answer, its lists taken as whole, the
+/// check runs of the app `app` told apart as sluice's own.
 fn request(n: &Value, app: u64) -> Result<Request> {
     let number = n["number"]
         .as_u64()
@@ -318,30 +514,19 @@ fn request(n: &Value, app: u64) -> Result<Request> {
         .first()
         .map(|c| nodes(&c["commit"]["statusCheckRollup"]["contexts"]))
         .unwrap_or_default();
-    // Each check run as REST gives it, the latest of each name: the one
-    // GitHub made last, which has the greatest id.
+    // Each check run as REST gives it.
     let mut runs: Vec<Value> = Vec::new();
     let mut statuses: Vec<Check> = Vec::new();
     for c in &contexts {
         match c["__typename"].as_str() {
-            Some("CheckRun") => {
-                let run = json!({
-                    "id": c["databaseId"],
-                    "name": c["name"],
-                    "status": lower(&c["status"]),
-                    "conclusion": lower(&c["conclusion"]),
-                    "output": { "title": c["title"], "summary": c["summary"], "text": c["text"] },
-                    "app": { "id": c["checkSuite"]["app"]["databaseId"] },
-                });
-                match runs
-                    .iter_mut()
-                    .find(|r| r["name"] == run["name"] && r["app"]["id"] == run["app"]["id"])
-                {
-                    Some(r) if r["id"].as_u64() < run["id"].as_u64() => *r = run,
-                    Some(_) => {}
-                    None => runs.push(run),
-                }
-            }
+            Some("CheckRun") => runs.push(json!({
+                "id": c["databaseId"],
+                "name": c["name"],
+                "status": lower(&c["status"]),
+                "conclusion": lower(&c["conclusion"]),
+                "output": { "title": c["title"], "summary": c["summary"], "text": c["text"] },
+                "app": { "id": c["checkSuite"]["app"]["databaseId"] },
+            })),
             Some("StatusContext") => statuses.push(Check {
                 name: text(&c["context"]),
                 standing: status_standing(&c["state"].as_str().unwrap_or_default().to_lowercase()),
@@ -349,59 +534,30 @@ fn request(n: &Value, app: u64) -> Result<Request> {
             _ => {}
         }
     }
-    let ours = |r: &&Value| r["app"]["id"].as_u64() == Some(app);
-    let posted = runs
-        .iter()
-        .filter(ours)
-        .filter(|r| {
-            let n = r["name"].as_str().unwrap_or_default();
-            n == SLUICE_CHECK || n.starts_with(&format!("{SLUICE_CHECK} / "))
-        })
-        .filter_map(posted)
-        .collect();
-    let mut checks: Vec<Check> = runs
-        .iter()
-        .filter(|r| !ours(r))
-        .map(|r| Check {
-            name: text(&r["name"]),
-            standing: run_standing(r),
-        })
-        .collect();
+    let (mut checks, posted) = read_runs(runs, app);
     checks.extend(statuses);
     Ok(Request {
         pull,
-        reviews,
-        checks,
-        posted,
+        lists: Lists::Whole(Whole {
+            reviews,
+            checks,
+            posted,
+        }),
         readied,
     })
 }
 
-/// A page of the query's answer: its pull requests read whole, and the
-/// cursor of the next page when there is one. An answer with errors is
-/// an error, though GraphQL answers it 200.
-fn requests_page(v: &Value, app: u64) -> Result<(Vec<Request>, Option<String>)> {
+/// A page of the query's answer: its pull requests as GitHub gave them,
+/// and the cursor of the next page when there is one. An answer with errors
+/// is an error, though GraphQL answers it 200.
+fn requests_page(v: &Value) -> Result<(Vec<Value>, Option<String>)> {
     graphql_reply(v)?;
     let prs = &v["data"]["repository"]["pullRequests"];
     if !prs.is_object() {
         bail!("POST /graphql: GitHub answered no repository's pull requests");
     }
-    let got = prs["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|n| request(n, app))
-        .collect::<Result<Vec<_>>>()?;
-    let next = match prs["pageInfo"]["hasNextPage"].as_bool() {
-        Some(true) => Some(
-            prs["pageInfo"]["endCursor"]
-                .as_str()
-                .ok_or_else(|| anyhow!("POST /graphql: a next page with no cursor"))?
-                .to_string(),
-        ),
-        _ => None,
-    };
-    Ok((got, next))
+    let got = prs["nodes"].as_array().cloned().unwrap_or_default();
+    Ok((got, next_part(Some(prs))?))
 }
 
 fn posted(v: &Value) -> Option<Posted> {
@@ -462,8 +618,11 @@ impl Forge for App {
                 Bearer::Repo(repo),
                 &requests_request(repo, base, after.as_deref()).to_string(),
             )?;
-            let (got, next) = requests_page(&v, self.github_id(repo)?)?;
-            out.extend(got);
+            let (got, next) = requests_page(&v)?;
+            let app = self.github_id(repo)?;
+            for n in got {
+                out.push(self.to_its_end(repo, n, app)?);
+            }
             match next {
                 Some(cursor) => after = Some(cursor),
                 None => return Ok(out),
@@ -500,25 +659,16 @@ impl Forge for App {
             &Self::repo_path(repo, &format!("/commits/{rev}/check-runs")),
             |v| v["check_runs"].as_array(),
         )?;
-        let app = self.github_id(repo)?;
-        let mut out: Vec<Check> = runs
-            .iter()
-            .filter(|r| r["app"]["id"].as_u64() != Some(app))
-            .map(|r| Check {
-                name: text(&r["name"]),
-                standing: run_standing(r),
-            })
-            .collect();
-        let combined = self.get(
-            &Self::repo_path(repo, &format!("/commits/{rev}/status?per_page={PAGE}")),
-            Bearer::Repo(repo),
+        let (mut out, _) = read_runs(runs, self.github_id(repo)?);
+        let statuses = self.all(
+            repo,
+            &Self::repo_path(repo, &format!("/commits/{rev}/status")),
+            |v| v["statuses"].as_array(),
         )?;
-        for s in combined["statuses"].as_array().into_iter().flatten() {
-            out.push(Check {
-                name: text(&s["context"]),
-                standing: status_standing(s["state"].as_str().unwrap_or_default()),
-            });
-        }
+        out.extend(statuses.iter().map(|s| Check {
+            name: text(&s["context"]),
+            standing: status_standing(s["state"].as_str().unwrap_or_default()),
+        }));
         Ok(out)
     }
 
@@ -537,15 +687,7 @@ impl Forge for App {
         let app = self.github_id(repo)?;
         let path = Self::repo_path(repo, &format!("/commits/{rev}/check-runs?app_id={app}"));
         let runs = self.all(repo, &path, |v| v["check_runs"].as_array())?;
-        Ok(runs
-            .iter()
-            .filter(|r| r["app"]["id"].as_u64() == Some(app))
-            .filter(|r| {
-                let n = r["name"].as_str().unwrap_or_default();
-                n == SLUICE_CHECK || n.starts_with(&format!("{SLUICE_CHECK} / "))
-            })
-            .filter_map(posted)
-            .collect())
+        Ok(read_runs(runs, app).1)
     }
 
     fn post_named(
@@ -859,10 +1001,16 @@ mod tests {
     /// `approvals` as REST's would be.
     #[test]
     fn a_recorded_answer_reads_as_requests() {
-        let (rs, next) = requests_page(&recorded(), 4242).unwrap();
+        let (nodes, next) = requests_page(&recorded()).unwrap();
         assert_eq!(next.as_deref(), Some("Y3Vyc29yOjI="));
+        let rs: Vec<Request> = nodes.iter().map(|n| request(n, 4242).unwrap()).collect();
+        let whole = |r: &Request| match &r.lists {
+            Lists::Whole(w) => w.clone(),
+            other => panic!("{other:?}"),
+        };
         assert_eq!(rs.len(), 2);
         let a = &rs[0];
+        let read = whole(a);
         assert_eq!(
             (
                 a.pull.number,
@@ -900,13 +1048,13 @@ mod tests {
                 commit: "aaa".into(),
             },
         ];
-        assert_eq!(super::super::forge::approvals(&a.reviews, "aaa"), 1);
+        assert_eq!(super::super::forge::approvals(&read.reviews, "aaa"), 1);
         assert_eq!(
-            super::super::forge::approvals(&a.reviews, "aaa"),
+            super::super::forge::approvals(&read.reviews, "aaa"),
             super::super::forge::approvals(&rest, "aaa")
         );
         assert_eq!(
-            a.checks,
+            read.checks,
             [
                 Check {
                     name: "qa/approved".into(),
@@ -922,13 +1070,13 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(a.posted.len(), 2);
+        assert_eq!(read.posted.len(), 2);
         assert_eq!(
-            (a.posted[0].id, a.posted[0].name.as_str()),
+            (read.posted[0].id, read.posted[0].name.as_str()),
             (21, SLUICE_CHECK)
         );
         assert_eq!(
-            a.posted[0].posting,
+            read.posted[0].posting,
             Posting {
                 status: Status::Queued,
                 title: "waiting".into(),
@@ -936,8 +1084,8 @@ mod tests {
                 text: None,
             }
         );
-        assert_eq!(a.posted[1].posting.status, Status::Failure);
-        assert_eq!(a.posted[1].posting.text.as_deref(), Some("| a | b |"));
+        assert_eq!(read.posted[1].posting.status, Status::Failure);
+        assert_eq!(read.posted[1].posting.text.as_deref(), Some("| a | b |"));
         assert_eq!(a.readied, [time(&json!("2026-10-29T09:00:00Z")).unwrap()]);
         let b = &rs[1];
         assert_eq!(
@@ -945,12 +1093,12 @@ mod tests {
             ("cat", "")
         );
         assert!(b.pull.draft);
-        assert!(b.reviews.is_empty() && b.checks.is_empty() && b.posted.is_empty());
+        assert_eq!(whole(b), Whole::default());
 
         let mut last = recorded();
         last["data"]["repository"]["pullRequests"]["pageInfo"] =
             json!({ "hasNextPage": false, "endCursor": null });
-        assert_eq!(requests_page(&last, 4242).unwrap().1, None);
+        assert_eq!(requests_page(&last).unwrap().1, None);
         // Asked again for the next page by its cursor.
         let asked = requests_request(
             &Repo::from_url("https://github.com/o/r").unwrap(),
@@ -974,9 +1122,9 @@ mod tests {
         let refused = json!({ "data": null, "errors": [
             { "type": "FORBIDDEN", "message": "Resource not accessible by integration" },
         ] });
-        let e = requests_page(&refused, 4242).unwrap_err().to_string();
+        let e = requests_page(&refused).unwrap_err().to_string();
         assert!(e.contains("Resource not accessible by integration"), "{e}");
-        let e = requests_page(&json!({ "data": { "repository": null } }), 4242)
+        let e = requests_page(&json!({ "data": { "repository": null } }))
             .unwrap_err()
             .to_string();
         assert!(e.contains("no repository's pull requests"), "{e}");
@@ -1014,6 +1162,30 @@ mod tests {
             assert!(l.words.contains("API rate limit exceeded"), "{}", l.words);
             assert_eq!(g.gh.queries(), 1);
         })
+    }
+
+    /// The run of the greatest id decides a name, in whatever order GitHub
+    /// gives them, each app's apart.
+    #[test]
+    fn the_newest_run_of_a_name_and_app_is_taken_in_any_order() {
+        let run =
+            |id: u64, name: &str, app: u64| json!({ "id": id, "name": name, "app": { "id": app } });
+        let runs = [
+            run(3, "sign", 1),
+            run(9, "sign", 1),
+            run(4, "sign", 2),
+            run(5, "sign", 1),
+        ];
+        let ids = |runs: Vec<Value>| {
+            let mut ids: Vec<u64> = newest(runs)
+                .iter()
+                .filter_map(|r| r["id"].as_u64())
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids(runs.to_vec()), [4, 9]);
+        assert_eq!(ids(runs.iter().rev().cloned().collect()), [4, 9]);
     }
 
     #[test]

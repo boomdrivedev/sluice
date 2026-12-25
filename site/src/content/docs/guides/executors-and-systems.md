@@ -113,6 +113,24 @@ max = 4
 systems = ["linux-x64"]
 ```
 
+A box attached to a drive takes the checks of every repository that the
+drive registers, with no command run in any of them. No setting lists
+those repositories: the box keeps the daemon running, and its config says
+where its clones are and how often to fetch them:
+
+```toml
+[clones]
+root = "~/.local/share/boomdrive/repositories"
+refresh = true
+refresh_interval = "1m"
+```
+
+sluice finds each repository's clone under `root`, and makes none
+itself. No command on the box fetches, so `refresh = true` is how it
+learns what other machines submit to a branch whose state is on its
+remote, within one `refresh_interval`, a minute at least
+([`[clones]`](/reference/configuration/#clones)).
+
 sluice's process on the box serves every branch with records in the
 repositories it holds, those on the remote included. On a branch another
 host keeps, it claims open runs it may take, runs them, signs what they
@@ -154,10 +172,12 @@ what each costs.
 Each name in `[systems]` is one operating system and one architecture.
 To keep a check off your hosts, such as a release build that should
 run only on a pool, list where it may run in
-[`[place]`](/reference/configuration/#place-where-a-check-may-run),
+[`[runs_on]`](/reference/configuration/#runs_on-where-a-check-may-run),
 never under a second name for one system. A combination then opens one
 run for each system and each list of where its checks may run, so the
-host's checks and the pool's never share a run.
+host's checks and the pool's never share a run. The same table keeps a
+check to some of your hosts, as [a pool of your own
+hosts](/guides/pools/#a-pool-of-your-own-hosts).
 
 ## When no box has room
 

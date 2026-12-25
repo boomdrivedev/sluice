@@ -225,6 +225,95 @@ replays were unproven (record 0122; S42).
   `main + #1` passes (`an_unproven_replay_runs_again_alone` in
   `crates/sluice-conformance/tests/run_life.rs`)
 
+### Requirement: A run that ended with no outcome is never read as a pass
+
+A run whose end holds no outcome SHALL be read as undecided, whoever
+wrote the end, and a follow-up run SHALL hold its checks, but where
+nothing names a check for the run: not the run, not the gate in force,
+and the suite is no one command. A run that ended before it reported
+SHALL name each check it was given with no outcome and why, or, where it
+was given none by name, every check of the run
+(`a-run-whose-executor-stopped-has-no-outcome@3f5937285e61`).
+
+#### Scenario: Another host's claim lapses where the gate names no check
+
+- **WHEN** `main` requires no check by name, under the command runner or
+  under one with tasks, and host A's claim on the run of `main + #1`
+  lapses
+- **THEN** the run ends with no outcome for every check of it, nothing
+  lands, and a follow-up run is given every check; #1 lands once that run
+  passes
+  (`a_lapsed_run_of_a_gate_that_names_no_check_is_run_again` in
+  `crates/sluice-conformance/tests/run_life.rs`)
+
+#### Scenario: An end written with no outcome
+
+- **WHEN** the records hold an ended run with no `outcomes`, and the run,
+  the gate or a suite of one command names a check for it
+- **THEN** it reads undecided, and its follow-up holds the checks it was
+  given
+  (`an_end_with_no_outcome_is_a_pass_only_where_nothing_names_a_check` in
+  `crates/sluice-core/src/step.rs`)
+
+#### Scenario: A command suite that could not start
+
+- **WHEN** the suite is one command, and the start of its run fails
+- **THEN** the follow-up run runs the whole command, and its pass lands
+  the work (`a_command_suite_that_could_not_start_is_run_again_whole` in
+  `crates/sluice-conformance/tests/run_life.rs`)
+
+### Requirement: A run that passed on a gate that names no check lands
+
+Where a branch requires no check by name, a run that passed SHALL land
+its work after that one run. The end of a command suite's run SHALL name
+its command. Only a run whose report passed and whose runner planned no
+task SHALL end with no outcome and name none
+(`a-verdict-is-the-gate-read-over-the-checks-the-candidate-affects@aff5c2b77526`).
+
+#### Scenario: One host
+
+- **WHEN** `main` requires no check, and the run of `main + #1` passes on
+  one host
+- **THEN** #1 lands after that one run, whose end holds `true` passed
+  where the suite is the command `true`, and no outcome where the runner
+  planned no task
+  (`a_pass_on_a_gate_that_names_no_check_lands_after_one_run` in
+  `crates/sluice-conformance/tests/run_life.rs`)
+
+#### Scenario: A pool's run that plans no task
+
+- **WHEN** `main` requires no check, and a pool's job hands over a report
+  that passed and names no task
+- **THEN** there is nothing to sign, and #1 lands after that one job
+  (`a_pools_run_that_plans_no_task_lands_after_one_run` in
+  `crates/sluice/tests/cli.rs`)
+
+### Requirement: A run's outcomes are of the checks it was given
+
+A run's outcomes SHALL be of the checks it was given, of the tasks that a
+tag it was given holds in the combination's own tree, and of the tasks
+that failed one of those. sluice SHALL leave out any other task that the
+run's report names, so no follow-up run holds it.
+
+#### Scenario: A report that names a task the run was not given
+
+- **WHEN** a run of `linux-arm64` given one check reports two tasks, the
+  second a check of another system, and neither has a result that counts
+- **THEN** the run ends with no outcome named for the second, and its
+  follow-up run holds the one check
+  (`a_pools_follow_up_holds_only_the_checks_its_run_was_given` in
+  `crates/sluice/tests/cli.rs`,
+  `a_task_reported_beyond_the_runs_checks_has_no_outcome` in
+  `crates/sluice-conformance/tests/run_life.rs`)
+
+#### Scenario: A task that failed a check of the run
+
+- **WHEN** a check the run was given is skipped for a task it depends on
+  that ran and failed
+- **THEN** that task's fail stays in the run's outcomes
+  (`a_pools_run_keeps_the_fail_of_a_task_its_check_depends_on` in
+  `crates/sluice/tests/cli.rs`)
+
 ### Requirement: A combination's verdict is read over a run and its follow-ups
 
 A combination's verdict SHALL be read over each run and its follow-ups,
@@ -336,6 +425,16 @@ record 0031 as amended 2026-11-18).
   (`a_pools_jobs_lost_in_a_row_read_the_combination_not_passed` in
   `crates/sluice-conformance/tests/run_life.rs`)
 
+#### Scenario: A suite of one command lost in runs in a row
+
+- **WHEN** the suite is one command, and the claim of `main + #1`'s run,
+  a pool's or another host's, and of each follow-up, lapses, three runs
+  in a row
+- **THEN** no fourth run starts, nothing lands, and #1 fails, told why
+  (`a_command_suites_lost_pool_jobs_are_sent_again_up_to_the_bound` and
+  `a_command_suites_runs_lapsed_in_a_row_read_the_combination_not_passed`
+  in `crates/sluice-conformance/tests/run_life.rs`)
+
 #### Scenario: A standing executor that stops in runs in a row
 
 - **WHEN** the executor of `main + #1`'s run, and of each follow-up,
@@ -345,13 +444,29 @@ record 0031 as amended 2026-11-18).
   (`a_run_whose_executor_stops_three_runs_in_a_row_is_blamed_with_why`
   in `crates/sluice-conformance/tests/verdicts.rs`)
 
+### Requirement: An end that holds no outcome counts toward the runs in a row
+
+An end that holds no outcome and is read as undecided SHALL count once
+toward the runs in a row, whoever wrote it. One counted as it was written
+SHALL NOT be counted again
+(`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed@639a26718cf8`).
+
+#### Scenario: A command suite's ends that name no command
+
+- **WHEN** the suite is one command, and the end of `main + #1`'s run, and
+  of each follow-up, holds no outcome, three runs in a row
+- **THEN** no fourth run starts and #1 fails
+  (`a_pools_job_that_signed_nothing_for_an_empty_gate_is_sent_again_up_to_the_bound`
+  in `crates/sluice/tests/cli.rs`)
+
 ### Requirement: A follow-up run runs every check it holds
 
-A follow-up run SHALL run each check that it holds. It SHALL NOT narrow
-those checks again to what its combination changed since the branch's
-revision. The run that it follows chose them, and the branch can move
-under the combination after that choice (17, 36, 70, record 0122). A run of the gate's checks SHALL still run only the checks that
-its combination affects.
+A follow-up run that starts SHALL run each check that it holds. It SHALL
+NOT narrow those checks to what its combination changed since the
+branch's revision. The run that it follows chose them, and the branch can
+move under the combination after that choice (17, 36, 70, record 0122). A
+run of the gate's checks SHALL still run only the checks that its
+combination affects.
 
 #### Scenario: The work ahead lands before the follow-up starts
 
@@ -362,3 +477,29 @@ its combination affects.
   passes, #2 lands
   (`a_follow_up_run_runs_its_checks_after_the_work_ahead_lands` in
   `crates/sluice-conformance/tests/run_life.rs`)
+
+### Requirement: A follow-up bound for a pool starts no job where its combination can change none of its checks
+
+The lead SHALL read a follow-up run bound for a pool that starts jobs as
+it reads any run bound for one. Where the combination affects none of its
+checks, it SHALL start no job. Where it affects one, the job SHALL hold
+every check of the follow-up. A follow-up that holds a check for a replay
+that no counted pass proved SHALL keep its job.
+
+#### Scenario: The work ahead that changed the check has landed
+
+- **WHEN** `main + #1 + #2`'s job signs nothing for `b:test`, which #1
+  changed and #2 did not, and #1 lands before the follow-up run that
+  holds `b:test` goes to the pool
+- **THEN** no job starts for the follow-up, it ends with `b:test` passed
+  and nothing run, and #2 lands
+  (`a_follow_up_its_combination_cannot_change_starts_no_job` in
+  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
+
+#### Scenario: A replay that nothing proved
+
+- **WHEN** the same, and the follow-up holds `b:test` because its replay
+  was unproven
+- **THEN** a job starts for it and runs `b:test` with no replay
+  (`a_follow_up_of_an_unproven_replay_keeps_its_job` in
+  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)

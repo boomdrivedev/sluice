@@ -40,8 +40,8 @@ enum Put {
 /// The folders `request` names and what it has done with their hooks: a
 /// submit, a wait, a step and `sluice run` install it; every other change
 /// that names a folder puts it back. A read, a status, an overview, the
-/// home view, a forecast, an inbox, `sluice submit --status` and a watch's
-/// folder, has nothing done (`a-read-of-sluice-changes-nothing`). `sluice
+/// home view, a forecast, an inbox, `sluice submit --status`, `sluice check
+/// --status` and a watch's folder, has nothing done (`a-read-of-sluice-changes-nothing`). `sluice
 /// protect` does its own, the hook's own request puts back nothing, nor
 /// does a submitter's claim or its release or a refresh, which binds the
 /// repository's branches alone, a
@@ -58,7 +58,9 @@ fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
         | Request::Home { .. }
         | Request::Forecast { .. }
         | Request::Inbox { .. }
-        | Request::Outcomes { .. } => Vec::new(),
+        | Request::Outcomes { .. }
+        | Request::Checks { .. }
+        | Request::CheckStatus { .. } => Vec::new(),
         Request::Exec { folder, .. }
         | Request::Preview { folder, .. }
         | Request::Equip { folder, .. }
@@ -67,6 +69,7 @@ fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
         | Request::Withdraw { folder, .. }
         | Request::Confirm { folder, .. }
         | Request::Release { folder, .. }
+        | Request::Check { folder, .. }
         | Request::Branch { folder, .. } => vec![(folder.clone(), Put::Back)],
         Request::Subscribe { folders } => folders
             .iter()
@@ -88,7 +91,9 @@ fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
         | Request::Claim { .. }
         | Request::ReleaseClaim { .. }
         | Request::Refresh { .. }
-        | Request::HandOver { .. } => Vec::new(),
+        | Request::HandOver { .. }
+        | Request::Drain { .. }
+        | Request::Undrain { .. } => Vec::new(),
     }
 }
 
@@ -334,6 +339,15 @@ mod tests {
             json: false,
             confirm: false,
             new: false,
+        })
+        .is_empty());
+        assert!(read(Request::CheckStatus {
+            folder: folder.clone(),
+            caller: Default::default(),
+            branch: None,
+            revision: "v0.42.0".into(),
+            checks: vec!["#check-e2e".into()],
+            json: false,
         })
         .is_empty());
         let submit = |status: bool| Request::Submit {

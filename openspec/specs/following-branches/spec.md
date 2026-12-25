@@ -147,15 +147,46 @@ take under test as it is.
 - **WHEN** take 5 lands on `bolt/x` while the take of `R3` waits
 - **THEN** the next round of `bolt/x` forms the take of `R3` on take 5's landing
 
-### Requirement: No take is made into a branch its base already holds
+### Requirement: A branch whose work its base holds is over
+
+A branch SHALL be over for its base where the base's revision contains
+the branch's last landing of its own, or the revision its operator
+accepted since, each commit of the branch that the base lacks is the
+landing of a take of that base made after it, and merging the branch
+into the base changes no file. sluice SHALL read it from its records and
+from git, asking no remote. A branch that has landed nothing of its own
+since sluice made it SHALL NOT be over.
+
+#### Scenario: Two merge bases
+
+- **WHEN** `main` took `bolt/x`'s landing in while `bolt/x`'s take of `main` was under test, and that take then landed on `bolt/x`
+- **THEN** `bolt/x` is over for `main`, though it differs from each of their two merge bases
+
+#### Scenario: Made again
+
+- **WHEN** `bolt/x` was removed once over, was made again from `main`, and holds a take of `main` and no landing of its own
+- **THEN** `bolt/x` is not over, and it follows `main`
+
+### Requirement: No take is made into a branch whose work its base holds
 
 No take SHALL be made into a branch whose revision the base's new
-revision contains, since the branch holds no work the base lacks.
+revision contains, nor into a branch that is over for the base, since
+neither holds work the base lacks.
 
 #### Scenario: A bolt that landed into main
 
 - **WHEN** `bolt/x` landed into `main`, and another submission then lands on `main`
 - **THEN** `bolt/x` gains no take, and `sluice branch delete bolt/x --into main` deletes it
+
+#### Scenario: A take landed on the bolt after the bolt landed
+
+- **WHEN** `main` holds `bolt/x`'s last landing of its own, a take of `main` then landed on `bolt/x`, and another submission lands on `main`
+- **THEN** `bolt/x` gains no take, and `sluice branch delete bolt/x --into main` deletes it
+
+#### Scenario: A commit of the bolt's own beside its takes
+
+- **WHEN** the same holds, a person then pushed to `bolt/x` a commit `main` lacks, and another submission lands on `main`
+- **THEN** `bolt/x` holds a take of that landing, and `sluice branch delete bolt/x --into main` exits 2 saying `bolt/x` has not landed into `main`
 
 #### Scenario: A bolt with no landing of its own
 
@@ -164,9 +195,11 @@ revision contains, since the branch holds no work the base lacks.
 
 ### Requirement: A take waits while its branch is submitted to its base
 
-A take SHALL wait, formed into no combination, while a submission of
-its own branch's work to the base, by name or from a worktree on the
-branch, is in the base's queue. When that submission lands, the take
+A take SHALL wait, formed into no combination and landed neither in the
+chain nor beside it, while a submission of its own branch to the base,
+by name, from a worktree on the branch or by a pull request opened from
+it, is in the base's queue. A take under test when that submission is
+made SHALL go back to waiting. When that submission lands, the take
 SHALL be withdrawn `by` `landing`. When it leaves the queue any other
 way, the take SHALL be formed.
 
@@ -180,14 +213,32 @@ way, the take SHALL be formed.
 - **WHEN** submission 9, `bolt/x` by name, is blamed on `main` while `bolt/x`'s take of `main` waits
 - **THEN** the next round of `bolt/x` forms the take
 
-### Requirement: A round withdraws the takes its base holds a landing of
+#### Scenario: The bolt is submitted by its pull request
+
+- **WHEN** `main` takes pull requests, the one from `bolt/x` is under test on `main` as submission 9, and submission 8 lands on `main`
+- **THEN** `bolt/x`'s take of 8's landing waits, whether or not a check of `bolt/x` reads it, `bolt/x` is not moved, 9 stays in the queue, and its pull request stays ready
+
+#### Scenario: A pull request submitted while a take is open
+
+- **WHEN** a take of `main` is queued or under test on `bolt/x`, and the pull request from `bolt/x` into `main` meets its conditions
+- **THEN** the pull request is taken into `main`'s queue, and the next round of `bolt/x` leaves the take `waiting`, formed into no combination
+
+### Requirement: A take that waits holds no other entry back
+
+A take that waits while its branch is submitted to its base SHALL hold
+no other entry of the branch back.
+
+#### Scenario: Other work lands beside a take that waits
+
+- **WHEN** `bolt/x`'s take of `main` waits behind the pull request from `bolt/x`, and work that no check of `bolt/x` reads and that conflicts with the take is submitted to `bolt/x`
+- **THEN** the next round of `bolt/x` lands that work beside, and the take goes on waiting
+
+### Requirement: A round withdraws the takes of a branch that is over
 
 A round of a branch that follows a base SHALL withdraw each take of the
-base still queued or waiting `by` `landing` where the base's revision
-holds a landing of the branch: its last landing, or the revision its
-operator last accepted, where that is the revision every read of the
-branch must contain. The revision sluice made the branch at is no
-landing of it, and SHALL withdraw no take, though the base holds it.
+base still queued or waiting `by` `landing` where the branch is over for
+the base. The revision sluice made the branch at is no landing of it,
+and SHALL withdraw no take, though the base holds it.
 
 #### Scenario: The bolt's landing reached main while another step held the bolt
 
