@@ -10,7 +10,7 @@ The bolt's settings check refuses a tree for a rule of a release whether or not 
 - The settings check compares a tree with what has landed: the branch's current revision, and that of the branch it follows.
   - `sluice.yml` or `sluice-pr.yml` is refused only where the submission edits it, or the settings it is written from, and it is then not what sluice writes.
   - A check that no trusted signer can give is refused only where the submission brings that gap.
-  - A pool's workflow that cannot take a run, and has landed so, blames no submission that leaves it as it was.
+  - A pool's workflow that cannot take a run, and that the branch's own revision holds so, blames no submission that leaves it as it was.
 - A `[runs_on]` list may name a pool that only some branches trust. The refusal of a gate for that alone goes, since a gate means what its policy says (Boom `a-branchs-gate-is-its-policys@c9ed6f99ab85`).
 - The refusal of a workflow names the version of the sluice that judged it and the command that writes the file again.
 

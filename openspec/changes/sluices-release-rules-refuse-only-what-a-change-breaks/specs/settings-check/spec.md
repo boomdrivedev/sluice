@@ -143,11 +143,11 @@ differs, and one whose own steps leave their job.
   that file, which names the line the YAML breaks at and
   `sluice init actions --force`
 
-### Requirement: A pool's workflow that has landed blames no one
+### Requirement: A pool's workflow the branch holds broken blames no one
 
 The settings check SHALL not fail a tree for a pool's workflow that
-cannot take a run where, at a landed revision, a GitHub pool of the
-policy names the same workflow and the file is the same, the
+cannot take a run where, at the branch's own current revision, a GitHub
+pool of the policy names the same workflow and the file is the same, the
 repository's own steps aside. A submission that makes such a file
 unable to take a run, or changes one and leaves it so, SHALL fail.
 
@@ -177,6 +177,14 @@ unable to take a run, or changes one and leaves it so, SHALL fail.
 - **WHEN** `main`'s pool names a workflow that is not YAML, and a
   submission brings one that can take a run
 - **THEN** the settings check does not fail its tree, and it lands
+
+#### Scenario: Only the followed branch holds it so
+
+- **WHEN** `bolt/x` follows `main`, `main`'s pool names a workflow that
+  is not YAML, `bolt/x`'s own is one that can take a run, and a take of
+  `main` brings `main`'s
+- **THEN** the take's combination fails the settings check, naming the
+  file
 
 #### Scenario: A pool turned to such a file
 
@@ -242,7 +250,8 @@ GitHub pool of its policy names. It SHALL fail a tree where that file is
 missing, is not YAML, or lacks what sluice needs to start a run in it
 and find the run's result: the inputs sluice sends and no other required
 one, the claim in the run's title, a step of sluice's action, and the
-sign job by its name. One that has landed so SHALL blame no one.
+sign job by its name. One that the branch holds so already
+SHALL blame no submission that leaves it.
 
 #### Scenario: An input is removed
 

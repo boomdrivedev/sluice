@@ -32,7 +32,10 @@ See proposal.md for why. The ruling this builds is boomdrive-design's of 2026-12
 ```rust
 pub struct WorkflowsOf<'a> {
     pub tree: TreeRead<'a>,
-    pub landed: &'a [TreeRead<'a>],
+    /// The branch's own current revision, where it has one.
+    pub own: Option<TreeRead<'a>>,
+    /// That of the branch it follows, where the host can read it.
+    pub followed: Option<TreeRead<'a>>,
 }
 pub struct TreeRead<'a> {
     pub pools: Vec<PoolRead>,
@@ -71,9 +74,9 @@ A file that is not YAML and is not passed is refused once, by the form, with the
 
 ### D4. A pool's workflow
 
-The refusals of `of_a_pool`, a missing file and one that is not YAML are passed for a pool where a landed revision has a GitHub pool that names the same path, and the file is the same (D2). A pool whose table names no workflow that sluice can read is passed where a landed revision has the same table under the same name.
+The refusals of `of_a_pool`, a missing file and one that is not YAML are passed for a pool where the branch's own revision has a GitHub pool that names the same path, and the file is the same (D2). A pool whose table names no workflow that sluice can read is passed where that revision has the same table under the same name. `WorkflowsOf` so tells the branch's own tree from the followed one's.
 
-The addition to the ruling speaks of the branch's own revision. The followed branch's counts here too. A bolt cut before `main` took in a pool with an older `sluice.yml` would otherwise refuse each take of `main` once its host runs a newer sluice, and a newer sluice must stop no repository that merges today. A submission that breaks the file, or changes it and leaves it broken, still fails, since neither revision holds that text.
+The followed branch counts for nothing here, as the ruling has it: a take that brings a broken workflow into a branch that holds a working one makes it unreadable there, and is refused.
 
 A submission so passed lands by its hosts. Where only that pool may run its checks, the run could not start, which blames no one, as today.
 
@@ -89,7 +92,7 @@ The search over `policy.pools` for a pool that the gate does not trust goes, wit
 
 ### D7. A pool's job
 
-`past_rules` stays: a job passes over each refusal that has a rule. What else it reads, it compares with `StartFrom::base`, the branch's own revision, and with the followed branch's where its clone holds it.
+`past_rules` stays: a job passes over each refusal that has a rule. A pool's workflow it compares with `StartFrom::base`, the branch's own revision, as the hosts do.
 
 ### D8. The words
 
@@ -109,7 +112,7 @@ Each refusal of the form ends by naming the command, and `SettingsRefusal`'s `Di
 - [A submission puts back the text that the branch's current revision holds, behind one that rewrites it, and passes] → It is what the branch runs already. The ruling accepts it.
 - [Two hosts hold different revisions of the followed branch, and one refuses a take that the other passes] → The next take brings the newer file. The branch's own revision is the same for both.
 - [A take of `main` at an older revision than the host holds brings a file that neither landed revision has] → It is judged by what sluice writes, and the take of `main`'s newer revision passes.
-- [A pool's job whose clone lacks the followed branch refuses another pool's broken workflow] → The leading host reads otherwise, so the run is one that could not start and nobody is blamed.
+- [`main` holds a pool's workflow that cannot take a run, and each take of it is refused by a branch that does not hold it so] → The refusal names the file. The branch takes `main` once work that mends the file lands on `main`.
 - [A stale workflow stays for good, since nothing asks for it] → `sluice forge check` reports it.
 
 ## Migration Plan
