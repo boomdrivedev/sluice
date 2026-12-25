@@ -3,7 +3,9 @@
 //!
 //! [`Machine`] takes a branch's state and one message, and answers the one
 //! event that changes the branch with the acts that the event begins, or a
-//! refusal with its reason. It calls no seam, no clock and no process: what
+//! refusal with its reason. What a decision changes is said once, as the
+//! named changes of the store's event ([`wire`]), and the branch's state is
+//! read from those alone ([`record`]). It calls no seam, no clock and no process: what
 //! it needs of Git, a runner or a forge is read before the turn, and comes
 //! with the message and the revision it was read at. The fence `root:fence`
 //! holds the module to that (.config/ast-grep/rules/machine-calls.yml).
@@ -35,16 +37,20 @@ pub(crate) mod signed;
 pub mod takes;
 #[cfg(test)]
 mod tests;
+mod wire;
 
 use std::fmt;
 
+use sluice_events::v8;
 use sluice_seams::ReleaseFailure;
 use weir_decide::{Act, Decide, Decision, End, Message};
 
 pub use act::{Job, Merge, Outcome};
 pub use change::{
-    Change, Detail, Judged, Landed, NewSubmission, RunRead, RunRef, Taken, WhyDropped,
+    Change, Detail, Judged, Landed, NewSubmission, Output, RunRead, RunRef, Taken, WhyDropped,
 };
+pub use record::{Brought, Files, Printed};
+pub(crate) use wire::digest;
 
 use crate::line::Line;
 use crate::ops::{AmendRefusal, SubmitRefusal, WithdrawRefusal};
@@ -73,6 +79,8 @@ pub struct Turn {
     pub id: String,
     /// The host that decides.
     pub host: String,
+    /// The id of that host's copy of the store.
+    pub client: String,
 }
 
 /// A branch as its events give it, read for one turn.
@@ -228,7 +236,7 @@ impl fmt::Display for Refusal {
 
 /// One decision: when, by which host, and each change that it makes, in
 /// order. It is written whole or not at all.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Decided {
     /// The event's own id.
     pub id: String,
@@ -236,9 +244,32 @@ pub struct Decided {
     pub at: String,
     /// The host that decided it.
     pub host: String,
-    /// What it changes.
+    /// The id of that host's copy of the store.
+    pub client: String,
+    /// What it changes, in the words of the branch's facts.
     pub changes: Vec<Change>,
+    /// What it changes, as the store's event holds it.
+    pub said: Vec<v8::Change>,
+    /// The files that those changes name.
+    pub brought: Brought,
 }
+
+/// Two events are the same where the store would hold the same of them. The
+/// generated forms compare by what they are written as.
+impl PartialEq for Decided {
+    fn eq(&self, other: &Decided) -> bool {
+        let written = |d: &Decided| serde_json::to_value(&d.said).ok();
+        self.id == other.id
+            && self.at == other.at
+            && self.host == other.host
+            && self.client == other.client
+            && self.changes == other.changes
+            && self.brought == other.brought
+            && written(self) == written(other)
+    }
+}
+
+impl Eq for Decided {}
 
 /// The one function that decides each change of a branch.
 #[derive(Clone, Copy, Debug, Default)]
@@ -338,6 +369,10 @@ struct Draft {
     line: Line,
     turn: Turn,
     changes: Vec<Change>,
+    /// The same changes as the store's event holds them, read into the
+    /// line one by one.
+    said: wire::Said,
+    reading: record::Reading,
     /// The acts that change nothing outside, and that no event begins.
     reads: Vec<Act<Job>>,
 }
@@ -348,6 +383,8 @@ impl Draft {
             line: branch.line.clone(),
             turn: branch.turn.clone(),
             changes: Vec::new(),
+            said: wire::Said::default(),
+            reading: record::Reading::default(),
             reads: Vec::new(),
         }
     }
@@ -357,8 +394,15 @@ impl Draft {
         let by = record::Writer {
             at: &self.turn.at,
             host: &self.turn.host,
+            client: &self.turn.client,
         };
-        record::apply(&mut self.line, by, &change);
+        let from = self.said.changes.len();
+        self.said.say(&self.line, by, &change);
+        for said in &self.said.changes[from..] {
+            self.reading
+                .apply(&mut self.line, by, &self.said.files, said);
+        }
+        record::note(&mut self.line, &change);
         self.changes.push(change);
     }
 
@@ -392,7 +436,10 @@ impl Draft {
                 id: self.turn.id,
                 at: self.turn.at,
                 host: self.turn.host,
+                client: self.turn.client,
                 changes: self.changes,
+                said: self.said.changes,
+                brought: self.said.files,
             });
         }
         self.reads.into_iter().fold(decision, Decision::read)
@@ -400,14 +447,20 @@ impl Draft {
 }
 
 impl Decided {
-    /// Write the event into today's records, `line`.
+    /// Read the event into `line`, with what this host alone keeps of it.
     pub fn apply(&self, line: &mut Line) {
         let by = record::Writer {
             at: &self.at,
             host: &self.host,
+            client: &self.client,
         };
+        let mut reading = record::Reading::default();
+        for said in &self.said {
+            reading.apply(line, by, &self.brought, said);
+        }
+        reading.finish(line, by.at);
         for change in &self.changes {
-            record::apply(line, by, change);
+            record::note(line, change);
         }
     }
 }

@@ -33,22 +33,16 @@ fn order(kept: &Kept) -> Vec<u64> {
 
 /// Put `submissions` under test as one combination.
 fn test(kept: &mut Kept, submissions: &[u64]) {
-    let by = record::Writer {
-        at: "2026-12-25T12:30:00Z",
-        host: "one",
-    };
     let id = "c1".to_string();
-    record::apply(
-        &mut kept.line,
-        by,
-        &Change::Combined {
-            combination: id.clone(),
-            on: Rev::new("b0"),
-            revision: Rev::new("r1"),
-            submissions: submissions.to_vec(),
-            every_check: false,
-        },
-    );
+    let mut draft = Draft::of(&kept.read());
+    draft.change(Change::Combined {
+        combination: id.clone(),
+        on: Rev::new("b0"),
+        revision: Rev::new("r1"),
+        submissions: submissions.to_vec(),
+        every_check: false,
+    });
+    kept.line = draft.line;
     kept.line.candidate_mut(&id).unwrap().state = CandidateState::Testing;
 }
 

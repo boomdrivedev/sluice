@@ -8478,7 +8478,7 @@ fn write_status(
         writeln!(out, "{}", words::key_held(&status.branch, hold))?;
     }
     if let Some(hold) = &status.gate_held {
-        writeln!(out, "{}", words::gate_held(&status.branch, hold))?;
+        writeln!(out, "{}", words::gate_held(hold))?;
     }
     // The queue's own fault: runs that could not start, each host's or
     // pool's, with its next try.

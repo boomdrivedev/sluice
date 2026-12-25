@@ -278,6 +278,8 @@ pub enum Change {
         pool: Name,
         ///The run, by its id.
         run: Id,
+        ///What the pool said where its answer to the dispatch was not read, or null.
+        unanswered: WordsOrNone,
     },
     ///The checks of a run started. Reads: the run. Becomes the last event of: the run.
     RunStarted {
@@ -285,6 +287,8 @@ pub enum Change {
         handle: Ref,
         ///The run, by its id.
         run: Id,
+        ///When the checks started, by the run's own record.
+        started_at: Time,
     },
     ///A run ended. The event holds the results of the run and its signed result too, and reads the run's claim alone, so only a lapse or another claim passes it over. Reads: the run's claim. Becomes the last event of: the run.
     RunEnded {
@@ -535,6 +539,8 @@ pub enum Change {
         failed: WordsOrNone,
         ///What failed last, where a person had the place freed in spite of it, or null.
         forced: WordsOrNone,
+        ///Its working copy was gone.
+        gone: Bool,
         ///The place that sluice made, by its name.
         place: Ref,
         ///A release command was run.
@@ -2209,11 +2215,13 @@ impl ::livestore_schema::SchemaType for Change {
                 ("dispatched_at", <Time as ::livestore_schema::SchemaType>::schema()),
                 ("pool", <Name as ::livestore_schema::SchemaType>::schema()),
                 ("run", <Id as ::livestore_schema::SchemaType>::schema()),
+                ("unanswered", <WordsOrNone as ::livestore_schema::SchemaType>::schema()),
             ]),
             ::livestore_schema::value_schema::struct_([
                 ("change", ::livestore_schema::value_schema::literal("RunStarted")),
                 ("handle", <Ref as ::livestore_schema::SchemaType>::schema()),
                 ("run", <Id as ::livestore_schema::SchemaType>::schema()),
+                ("started_at", <Time as ::livestore_schema::SchemaType>::schema()),
             ]),
             ::livestore_schema::value_schema::struct_([
                 ("change", ::livestore_schema::value_schema::literal("RunEnded")),
@@ -2444,6 +2452,7 @@ impl ::livestore_schema::SchemaType for Change {
                 ("change", ::livestore_schema::value_schema::literal("PlaceReleased")),
                 ("failed", <WordsOrNone as ::livestore_schema::SchemaType>::schema()),
                 ("forced", <WordsOrNone as ::livestore_schema::SchemaType>::schema()),
+                ("gone", <Bool as ::livestore_schema::SchemaType>::schema()),
                 ("place", <Ref as ::livestore_schema::SchemaType>::schema()),
                 ("ran", <Bool as ::livestore_schema::SchemaType>::schema()),
                 ("worktree", <WorkOrNone as ::livestore_schema::SchemaType>::schema()),

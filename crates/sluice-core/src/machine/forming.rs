@@ -189,11 +189,9 @@ pub(super) fn arrange(draft: &mut Draft, read: &Arrange) -> Result<(), Refusal> 
         .find(|c| c.state != CandidateState::Passed);
     if let Some(c) = first.filter(|c| c.state.failed()) {
         let (submission, combination) = (c.newest(), c.id.clone());
-        let window = (draft.line.doc.window / 2).clamp(1, read.gate.rules.parallel.max(1));
         draft.change(Change::Blamed {
             submission,
             combination,
-            window,
         });
     }
     Ok(())

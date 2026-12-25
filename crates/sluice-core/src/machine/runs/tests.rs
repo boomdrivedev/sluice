@@ -137,7 +137,7 @@ fn run(kept: &mut Kept, owner: &str, n: usize) {
             run: at(owner, n),
             hold: Hold::Place(place),
             handle: Some(RunHandle("h".into())),
-            since: "2026-12-25T12:00:00Z".into(),
+            since: "2026-12-25T10:00:00Z".into(),
         }))
         .unwrap();
     assert!(!started.is_empty());
@@ -191,7 +191,7 @@ fn report(kept: &Kept, owner: &str, n: usize, tasks: Vec<TaskResult>) -> End {
     };
     End {
         run: at(owner, n),
-        hold: Hold::Running(None),
+        hold: Hold::Running("one".into()),
         rules: rules(),
         left: true,
         how: How::Reported(Box::new(Report {
@@ -296,7 +296,7 @@ fn a_combination_opens_with_the_run_that_its_host_takes() {
     let place = kept.line.doc.next_place;
     let taken = Taken {
         run: 0,
-        by: None,
+        by: "one".into(),
         place: "p".into(),
     };
     kept.make(Request::Open(Open {
@@ -357,12 +357,9 @@ fn a_failure_sends_back_the_newest_submission_of_the_first_failed_combination() 
     let changes = kept.make(Request::Arrange(arrange())).unwrap();
     assert!(matches!(
         &changes[..],
-        [Change::Blamed {
-            submission: 2,
-            window: 2,
-            ..
-        }]
+        [Change::Blamed { submission: 2, .. }]
     ));
+    assert_eq!(kept.line.doc.window, 2);
     assert_eq!(kept.line.subs[&2].state, State::Failed);
     assert_ne!(kept.line.subs[&1].state, State::Failed);
 }
@@ -388,7 +385,7 @@ fn a_run_that_stops_has_no_outcome_until_the_bound_reads_it_failed() {
         run(&mut kept, &chain[0], n);
         kept.make(Request::End(Box::new(End {
             run: at(&chain[0], n),
-            hold: Hold::Running(None),
+            hold: Hold::Running("one".into()),
             rules: rules(),
             left: true,
             how: How::Stopped {

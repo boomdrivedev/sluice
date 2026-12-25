@@ -18,9 +18,8 @@ use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::line::Line;
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{
-    Event, GateHold, RunState, StartFailure, State, SystemRun, SETTINGS_CHECK,
+    Event, GateHold, HeldEntry, RunState, StartFailure, State, SystemRun, SETTINGS_CHECK,
 };
-use sluice_core::settings::GateEntry;
 use sluice_core::{JobRead, JobStart, Peer, Requester, Sluice, Started, SubmitRefusal, Unsigned};
 use sluice_seams::{Job, StartFailed, State as _, Written};
 
@@ -1039,7 +1038,7 @@ fn a_setup_the_branch_itself_names_unknown_blames_no_one_and_is_mended() {
     assert!(faults(&h).is_empty());
     let held = h.doc().gate_held.expect("the branch waits");
     assert_eq!(held.ids, [one]);
-    assert!(held.entries[0].why.as_ref().unwrap().contains(says));
+    assert!(held.entries[0].why.contains(says));
     let status = h.sluice().status(BRANCH).unwrap();
     assert!(
         status.warnings.iter().any(|w| w.contains(says)),
@@ -1194,11 +1193,9 @@ fn a_wait_on_a_setup_ends_once_a_sluice_that_knows_it_leads() {
         let state = s.seams().state;
         let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
         line.doc.gate_held = Some(GateHold {
-            entries: vec![GateEntry {
-                gate: String::new(),
-                entry: "[pools.github] setup".into(),
-                line: None,
-                why: Some("[pools.github] setup names proto, which sluice does not know".into()),
+            entries: vec![HeldEntry {
+                check: "[pools.github] setup".into(),
+                why: "[pools.github] setup names proto, which sluice does not know".into(),
             }],
             at: tip.clone(),
             ids: vec![one],

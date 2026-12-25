@@ -56,6 +56,7 @@ impl Sluice<'_> {
                 // two events have one id.
                 id: format!("{}@{}.{}", line.branch, line.version + 1, line.turns),
                 host: self.peer.name.clone(),
+                client: self.peer.name.clone(),
             },
             line: line.clone(),
         };

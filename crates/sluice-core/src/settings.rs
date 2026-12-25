@@ -11,11 +11,19 @@ use sluice_seams::{
     Listing, PoolRead, SettingsRefusal, SettingsRefused, Tests, Tree, TreeRead, WorkflowsOf,
 };
 
-use crate::policy::{CheckPlace, Policy, Pool, Rules, Signer, POLICY_PATH};
+use crate::policy::{CheckPlace, Fault, Policy, Pool, Rules, Signer, POLICY_PATH};
 
 /// The rule a gate breaks that does not trust who gives its checks, by its
 /// claim's name.
 pub const TRUST_RULE: &str = "a-run-counts-only-through-a-signer-the-gate-trusts";
+
+/// The rule a workflow breaks whose run job asks to write, by its claim's
+/// name.
+pub const RUN_JOB_RULE: &str = "a-pools-run-hands-over-through-the-drives-registry";
+
+/// The permissions that a run job may not ask to write: the registry's, and
+/// that of the identity it could sign with.
+const RUN_JOB_NEVER_WRITES: [&str; 2] = ["packages", "id-token"];
 
 /// What reading a tree's settings came to.
 #[derive(Clone, Debug)]
@@ -162,12 +170,104 @@ pub fn unread_keys(policy: &Policy) -> Vec<GateEntry> {
 
 /// What work does to `entry` of the branch's own policy to land: a setup
 /// comes from the tree under test, so work that names a known one always
-/// can.
+/// can. A list that names a pool that is not there stops only the checks
+/// that it leaves no place ([`left_no_place`]).
 pub fn mended_by(entry: &GateEntry) -> &'static str {
     match entry.why {
         None => "adds the task or stops requiring it",
-        Some(_) => "names a setup that sluice knows",
+        Some(_) if entry.entry.starts_with("[pools.") => "names a setup that sluice knows",
+        Some(_) => "mends that list",
     }
+}
+
+/// Where a branch is kept, which decides who may push past its queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept<'a> {
+    /// On this remote.
+    On(&'a str),
+    /// In this host's own files.
+    Here,
+    /// Its policy cannot say which.
+    Unknown,
+}
+
+/// The way out where no queue can land the mend of `branch`: that none can,
+/// who may push the mend past it, and the command for that.
+pub fn past_the_queue(branch: &str, kept: Kept<'_>) -> String {
+    let on = |remote: &str| {
+        format!(
+            "whoever the rules of {remote} let push to {branch} pushes the mend past the queue: \
+             git push {remote} <commit>:{branch}"
+        )
+    };
+    let here = format!(
+        "whoever keeps this repository moves {branch} to the mend past the queue: \
+         sluice protect --remove && git update-ref refs/heads/{branch} <commit> && sluice protect"
+    );
+    let who = match kept {
+        Kept::On(remote) => on(remote),
+        Kept::Here => here,
+        Kept::Unknown => format!(
+            "where {branch} is on a remote, {}; where it is not, {here}",
+            on("<remote>")
+        ),
+    };
+    format!("no queue can land the mend; {who}")
+}
+
+/// The way out of `branch`'s own policy, `bytes`, where it does not parse
+/// ([`past_the_queue`]); `None` where it does. The remote is read past
+/// every other fault, as the branch is routed ([`Policy::guarding`]).
+pub fn way_out(branch: &str, bytes: &[u8]) -> Option<String> {
+    Policy::read(bytes).err()?;
+    let remote = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| Policy::guarding(text).ok())
+        .and_then(|policy| policy.remote_of(branch).ok());
+    let kept = match &remote {
+        Some(Some(remote)) => Kept::On(remote),
+        Some(None) => Kept::Here,
+        None => Kept::Unknown,
+    };
+    Some(past_the_queue(branch, kept))
+}
+
+/// What is said of each of `checks`, of which `branch` needs a result, that
+/// its own `policy` leaves nowhere to run, since a list there names a pool
+/// that is not there: the check, each such list, and the way out
+/// ([`past_the_queue`]). A gate is read from the branch's current revision
+/// alone, so no work that mends the list can have the check run
+/// (`a-branchs-gate-is-read-from-its-current-revision`).
+pub fn left_no_place(branch: &str, policy: &Policy, checks: &[String]) -> Vec<String> {
+    let Ok(Some(rules)) = policy.rules_for(branch) else {
+        return Vec::new();
+    };
+    let kept = match &rules.remote {
+        Some(remote) => Kept::On(remote),
+        None => Kept::Here,
+    };
+    let mut said: Vec<String> = Vec::new();
+    for check in checks {
+        let absent = policy.absent_pools(check);
+        if absent.is_empty() || !nowhere(rules, check) {
+            continue;
+        }
+        let lists: Vec<&str> = absent.iter().map(|f| f.why.as_str()).collect();
+        let words = format!(
+            "{check} needs a result and runs nowhere: {branch}'s own {POLICY_PATH}: {}; {}",
+            lists.join("; "),
+            past_the_queue(branch, kept)
+        );
+        if !said.contains(&words) {
+            said.push(words);
+        }
+    }
+    said
+}
+
+/// Whether the `[runs_on]` lists of `rules` leave `check` no place at all.
+fn nowhere(rules: &Rules, check: &str) -> bool {
+    rules.places_of(check).is_some_and(|p| p.is_empty())
 }
 
 /// That no task of `branch` itself gives `entry`, a check one of its own
@@ -245,7 +345,9 @@ fn pools_of(policy: &Policy) -> Vec<PoolRead> {
 /// The settings of `tree`, for work that lands on `branch`:
 /// its policy, the gate it gives `branch`, a gate for each branch any other
 /// of its tables could match, the signers each gate trusts, and the
-/// workflows as `tests` reads them, beside what has `landed`. A policy that
+/// workflows as `tests` reads them, beside what has `landed`. A pool that a
+/// `[runs_on]` list names and that is not there is refused where the
+/// branch's own revision does not hold the same fault. A policy that
 /// does not parse is told alone, since nothing after it can be read;
 /// every other refusal is told at once. An error is a file that could not
 /// be read, which says nothing of the tree.
@@ -269,9 +371,19 @@ pub fn read(
         Ok(p) => p,
         Err(e) => return Ok(SettingsRead::Refused(vec![unparsed(&bytes, &e)])),
     };
+    let own_landed = LandedTree::of(landed.own)?;
+    // A list of the branch's own revision that names a pool that is not
+    // there is read without it, so work that leaves it so is blamed for
+    // nothing and waits for nothing.
+    let held = |fault: &Fault| {
+        let own = own_landed.as_ref().and_then(|own| own.policy.as_ref());
+        fault.absent.is_some()
+            && own.is_some_and(|own| own.faults.iter().any(|f| f.absent == fault.absent))
+    };
     let mut refused: Vec<SettingsRefusal> = policy
         .faults
         .iter()
+        .filter(|f| !held(f))
         .map(|f| SettingsRefusal {
             entry: Some(f.key.clone()),
             ..of_policy(None, f.why.clone())
@@ -311,7 +423,6 @@ pub fn read(
             }
         }
     }
-    let own_landed = LandedTree::of(landed.own)?;
     let cut_from_landed = LandedTree::of(landed.cut_from)?;
     let followed_landed = LandedTree::of(landed.followed)?;
     let policies = own_landed
@@ -365,7 +476,8 @@ impl Gap {
 /// reads it for a run that holds it. A pool that `[runs_on]` names and the
 /// gate does not trust is no gap where a signer it trusts can give the
 /// check: `[runs_on]` speaks for every branch, and a round starts no run of
-/// this one there.
+/// this one there. A check that runs nowhere is no gap: its list names a
+/// pool that is not there, which is that list's fault and no signer's.
 fn gaps(policy: &Policy) -> Vec<Gap> {
     let mut gaps = Vec::new();
     for (gate, rules) in policy.branches.iter().filter(|(_, r)| r.signed) {
@@ -374,6 +486,9 @@ fn gaps(policy: &Policy) -> Vec<Gap> {
                 [] => vec![None],
                 named => named.iter().map(|s| Some(s.as_str())).collect(),
             };
+            if nowhere(rules, check) {
+                continue;
+            }
             for system in systems {
                 let could = could_give(policy, rules, check, system);
                 if !could.iter().any(|s| rules.trusts_signed(s, true, system)) {
@@ -428,6 +543,35 @@ fn untrusted<'p>(
         }
     }
     refused
+}
+
+/// Why the workflow at `file` is refused for `job`, its run job, the one that
+/// runs the checks and the repository's own steps, by the `permissions` that
+/// it asks for, each with its access: one refusal for each that it asks to
+/// write and may not, since it runs the branch's code and holds no
+/// credential that writes
+/// (`a-pools-run-hands-over-through-the-drives-registry@002bfd75f72e`). A
+/// workflow that asks to write everything is given as asking for each.
+pub fn run_job_refusals(
+    file: &str,
+    job: &str,
+    permissions: &[(&str, &str)],
+) -> Vec<SettingsRefusal> {
+    permissions
+        .iter()
+        .filter(|(name, access)| RUN_JOB_NEVER_WRITES.contains(name) && *access == "write")
+        .map(|(name, _)| SettingsRefusal {
+            file: file.into(),
+            entry: Some(format!("{name}: write")),
+            why: format!(
+                "its run job {job} asks for {name}: write, and a job that runs the branch's \
+                 code holds nothing that writes; take the line out, since the sign job pushes \
+                 the run's files and signs"
+            ),
+            rule: Some(RUN_JOB_RULE.into()),
+            ..SettingsRefusal::default()
+        })
+        .collect()
 }
 
 /// The signers of `policy` that could give `check` on `system`, or on any
@@ -992,5 +1136,140 @@ mod tests {
                 format!("main's policy: {POLICY_PATH} at {at}: {}", refused[0].why),
             );
         }
+    }
+
+    /// pool-hand-over's "A permission that writes": a run job that asks to
+    /// write the registry or an identity is refused for each, naming the
+    /// file, the job and the permission; one that reads them, or asks for
+    /// another, is not.
+    #[test]
+    fn a_run_job_that_asks_to_write_is_refused() {
+        const FILE: &str = ".github/workflows/sluice.yml";
+        let of = |permissions: &[(&str, &str)]| run_job_refusals(FILE, "checks", permissions);
+        let reads = [
+            ("contents", "read"),
+            ("packages", "read"),
+            ("id-token", "none"),
+        ];
+        assert_eq!(of(&reads), []);
+        assert_eq!(of(&[]), []);
+        for permission in ["packages", "id-token"] {
+            let refused = of(&[("contents", "read"), (permission, "write")]);
+            let [refusal] = &refused[..] else {
+                panic!("one refusal: {refused:?}");
+            };
+            assert_eq!(refusal.file, FILE);
+            assert_eq!(refusal.rule.as_deref(), Some(RUN_JOB_RULE));
+            let asks = format!("run job checks asks for {permission}: write");
+            assert!(refusal.to_string().contains(&asks), "{refusal}");
+        }
+        let both = of(&[("packages", "write"), ("id-token", "write")]);
+        assert_eq!(both.len(), 2, "{both:?}");
+    }
+
+    /// gate-mend's "No place is left", "One of two places is there" and "The
+    /// check needs a result": a check whose list names one pool, which is
+    /// not there, runs in no place at all, and the branch's other checks run
+    /// as before. Work that leaves the list so is blamed for nothing; work
+    /// that brings it, or another such pool, is refused for that alone. What
+    /// is said of the check names it, its list and the way out.
+    #[test]
+    fn a_check_with_no_place_left_runs_nowhere_and_blames_nobody() {
+        let main = "[branches.main]\nrequire = [\"cli:dist\", \"a:test\"]\n\n";
+        let sound = format!("{main}[runs_on]\n\"cli:dist\" = [\"hosts\"]\n");
+        let gone = sound.replace("[\"hosts\"]", "[\"forge\"]");
+        let policy = Policy::read(gone.as_bytes()).unwrap();
+        let rules = policy.rules_for("main").unwrap().unwrap();
+        let of = |check: &str| [check.to_string()];
+        let (dist, test) = (of("cli:dist"), of("a:test"));
+        for signer in [None, Some("box")] {
+            assert!(!rules.may_run_on(&dist, signer));
+            assert!(rules.may_run_on(&test, signer));
+        }
+        assert!(!rules.may_run_in_pool(&dist, "forge"));
+
+        // The branch's own revision holds it, whatever else the work does.
+        let landed = [Some(gone.as_str()), None, None];
+        let costs = format!("{gone}\n[costs]\n\"a:test\" = {{ cores = 2 }}\n");
+        for tree in [&gone, &costs, &sound] {
+            let refused = refused_beside("main", Some(tree), landed);
+            assert!(refused.is_empty(), "{tree}\n{refused:?}");
+        }
+        // The work brings it: to a branch without it, or a second one.
+        let second = gone.replace("[\"forge\"]", "[\"forge\", \"mill\"]");
+        for (tree, landed, pool) in [(&gone, &sound, "forge"), (&second, &gone, "mill")] {
+            let refused = refused_beside("main", Some(tree), [Some(landed), None, None]);
+            let [refusal] = &refused[..] else {
+                panic!("one refusal: {refused:?}");
+            };
+            assert_eq!(refusal.entry.as_deref(), Some("[runs_on] \"cli:dist\""));
+            assert!(refusal.why.contains(pool), "{refusal}");
+        }
+        // Held only where the work was cut, it is to take the branch in.
+        let cut = [Some(sound.as_str()), Some(gone.as_str()), None];
+        assert_eq!(refused_beside("main", Some(&gone), cut).len(), 1);
+
+        // The branch says it, as a fault that work mends.
+        let keys = unread_keys(&policy);
+        let [key] = &keys[..] else {
+            panic!("one key");
+        };
+        let says = branch_lacks("main", key);
+        assert!(
+            says.contains("\"cli:dist\"") && says.contains("\"forge\""),
+            "{says}"
+        );
+        assert_eq!(mended_by(key), "mends that list");
+
+        // And of a check that needs a result, the way out.
+        let both = [dist.clone(), test.clone(), dist.clone()].concat();
+        let said = left_no_place("main", &policy, &both);
+        let [said] = &said[..] else {
+            panic!("the check once: {said:?}");
+        };
+        for word in [
+            "cli:dist needs a result and runs nowhere",
+            "[runs_on] \"cli:dist\"",
+            "no queue can land the mend",
+            "refs/heads/main <commit>",
+        ] {
+            assert!(said.contains(word), "{word}: {said}");
+        }
+        // Nothing of one that has another place, or that may run.
+        let other = Policy::read(
+            gone.replace("[\"forge\"]", "[\"forge\", \"hosts\"]")
+                .as_bytes(),
+        );
+        assert!(left_no_place("main", &other.unwrap(), &both).is_empty());
+        assert!(left_no_place("main", &policy, &test).is_empty());
+    }
+
+    /// gate-mend's "A push past the queue broke it": the way out names who
+    /// may push and the command, by the remote that the policy still names
+    /// past its fault, by this host's own files where it names none, and by
+    /// both where nothing of it can be read. A policy that reads needs none.
+    #[test]
+    fn the_way_out_names_who_may_push_and_the_command() {
+        let on_origin = "[branches.main]\nremote = \"origin\"\nrequires = []\n";
+        let here = "[branches.main]\nrequires = []\n";
+        let push = "past the queue: git push origin <commit>:main";
+        let moved = "git update-ref refs/heads/main <commit>";
+        for (policy, says, not) in [
+            (on_origin, vec![push], "update-ref"),
+            (here, vec![moved, "sluice protect --remove"], "git push"),
+            (
+                "[branches",
+                vec!["git push <remote> <commit>:main", moved],
+                "origin",
+            ),
+        ] {
+            let way = way_out("main", policy.as_bytes()).expect("a way out");
+            assert!(way.starts_with("no queue can land the mend; "), "{way}");
+            for word in says {
+                assert!(way.contains(word), "{word}: {way}");
+            }
+            assert!(!way.contains(not), "{way}");
+        }
+        assert_eq!(way_out("main", b"[branches.main]\n"), None);
     }
 }

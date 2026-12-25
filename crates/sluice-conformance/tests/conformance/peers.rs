@@ -160,19 +160,68 @@ fn a_quiet_branch_with_nothing_to_do_is_not_taken() {
 #[test]
 fn s17_a_landing_left_by_a_quiet_lead_lands_once_by_the_next() {
     let h = peers();
-    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
-    let one = h.submit("unit/a");
+    h.w().hosts_apart(true);
+    assert!(on(&h, "a").keeps(BRANCH).unwrap());
+    let one = from_b(&h);
     on(&h, "a").step(BRANCH).unwrap();
     h.w().crash(Crash::BeforeMove);
     assert!(on(&h, "a").step(BRANCH).is_err());
     assert_eq!(h.sub(one).state, State::Landing);
-    on(&h, "b").step(BRANCH).unwrap();
-    h.w().advance(chrono::Duration::minutes(6));
-    on(&h, "b").step(BRANCH).unwrap();
+    let left = h.doc().landing.expect("a landing decided").to;
+    assert!(h.w().remote_combinations().is_empty(), "a alone holds it");
+    take_after_the_lease(&h, "b");
+    for _ in 0..5 {
+        on(&h, "b").step(BRANCH).unwrap();
+    }
     assert_eq!(h.sub(one).state, State::Landed);
+    assert_ne!(h.tip(), left, "b made the landing itself");
+    let refused = |e: &Event| matches!(e, Event::Refused { .. });
+    assert!(!h.events().iter().any(refused), "the forge refused nothing");
     assert_eq!(on(&h, "a").step(BRANCH).unwrap(), Step::Led);
     assert_eq!(h.w().moves().len(), 1);
     assert_eq!(h.w().delivered_to("agent-a").len(), 1);
+}
+
+/// satisfies: `a-stopped-lead-loses-no-entry`,
+/// `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// `a` formed `#1`'s combination, took its run and stopped, with the
+/// combination in its own clone alone. `b` takes the branch, forms the same
+/// combination again, and `#1` lands, as does the work that waits behind it.
+#[test]
+fn a_combination_only_a_lost_lead_holds_is_formed_again() {
+    let h = peers();
+    h.w().hosts_apart(true);
+    assert!(on(&h, "a").keeps(BRANCH).unwrap());
+    let one = from_b(&h);
+    h.w().hold_runs(true);
+    on(&h, "a").step(BRANCH).unwrap();
+    let formed = h.doc().candidates[0].clone();
+    assert_eq!(formed.submissions, [one]);
+    assert!(h.w().remote_combinations().is_empty(), "a alone holds it");
+    h.w().be_host("b");
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    let two = submit_on(&h, "b", "unit/b");
+    h.w().hold_runs(false);
+    take_after_the_lease(&h, "b");
+    let again = h
+        .doc()
+        .candidates
+        .iter()
+        .any(|c| c.submissions == [one] && c.revision == formed.revision && c.id != formed.id);
+    assert!(again || h.sub(one).state == State::Landed);
+    for _ in 0..6 {
+        on(&h, "b").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.sub(one).state, State::Landed);
+    assert_eq!(h.sub(two).state, State::Landed);
+}
+
+/// `b`'s submission of its own work while `a` leads, so its head is on the
+/// remote.
+fn from_b(h: &Harness) -> u64 {
+    h.w().be_host("b");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    submit_on(h, "b", "unit/a")
 }
 
 /// Instance `name`, signing as `signer` or as no one.

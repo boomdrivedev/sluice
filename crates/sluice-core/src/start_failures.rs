@@ -223,7 +223,22 @@ pub fn unread(standing: &[StartFailure], host: &str) -> bool {
     standing.iter().any(|f| is_unread(f, host))
 }
 
-fn is_unread(f: &StartFailure, host: &str) -> bool {
+/// The failure of `host` that began `since` at `step`, over so many runs, ends
+/// at `now`.
+pub fn end_one(
+    standing: &mut Vec<StartFailure>,
+    (host, step, since, runs): (&str, &str, &str, u64),
+    now: &str,
+) -> Vec<Event> {
+    let same =
+        |f: &StartFailure| f.host == host && f.step == step && f.since == since && f.runs == runs;
+    let Some(at) = standing.iter().position(same) else {
+        return Vec::new();
+    };
+    vec![started_again(&standing.remove(at), now)]
+}
+
+pub(crate) fn is_unread(f: &StartFailure, host: &str) -> bool {
     f.host == host && f.system.is_none() && !f.asked && f.wait.is_none()
 }
 

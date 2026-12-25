@@ -1060,6 +1060,18 @@ impl<'a> Sluice<'a> {
         Ok(read.map_err(|e| format!("the policy at {rev} {e:#}")))
     }
 
+    /// The policy of `branch` at its own revision `rev`: one that does not
+    /// parse is refused with the way that its mend lands.
+    pub(crate) fn policy_of(&self, branch: &str, rev: &Rev) -> Result<Option<Policy>> {
+        self.policy_at(rev).map_err(|e| {
+            let bytes = self.seams.branch.read_file(rev, POLICY_PATH).ok().flatten();
+            match bytes.and_then(|b| settings::way_out(branch, &b)) {
+                Some(way) => anyhow::anyhow!("{}\n{way}", format!("{e:#}").trim_end()),
+                None => e,
+            }
+        })
+    }
+
     /// The gate of `branch`, read from its revision `rev`
     /// (`a-branchs-gate-is-read-from-its-current-revision`); a policy
     /// refused there names the branch and the revision. A fault the gate
@@ -1068,7 +1080,7 @@ impl<'a> Sluice<'a> {
     /// that lands.
     pub fn rules_in_force(&self, branch: &str, rev: &Rev) -> Result<Option<Rules>> {
         let rules = || -> Result<Option<Rules>> {
-            Ok(match self.policy_at(rev)? {
+            Ok(match self.policy_of(branch, rev)? {
                 None => None,
                 Some(p) => p.rules_for(branch)?.cloned(),
             })

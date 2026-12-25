@@ -16,6 +16,7 @@ use crate::machine::holds::{self, Tree};
 use crate::machine::runs::{End, Hold, How};
 use crate::machine::Request;
 use crate::policy::{Policy, Rules};
+use crate::records::HeldEntry;
 use crate::records::{Candidate, CandidateState};
 use crate::settings::{gate_entries, unread_keys, GateEntry, SettingsRead};
 use crate::{start_failures, Sluice};
@@ -486,7 +487,10 @@ impl Sluice<'_> {
             return Ok(Some(Tree::Refused(refused)));
         };
         let (own, mut entries) = match self.part_refusals(&tip, &refused) {
-            Ok(parted) => parted,
+            Ok((own, held)) => {
+                let of = |e: &GateEntry| HeldEntry::of(&line.branch, e);
+                (own, held.iter().map(of).collect::<Vec<HeldEntry>>())
+            }
             Err(e) if passes_through(&e) => return Err(e),
             Err(e) => {
                 self.note_unread(line, &e, now)?;
@@ -508,7 +512,7 @@ impl Sluice<'_> {
             // One that cannot be read here is tested as any other.
             let held = self.held_at(&line.branch, &tip, &p.revision);
             if let Some(more) = held.unwrap_or_default() {
-                entries.extend(more);
+                entries.extend(more.iter().map(|e| HeldEntry::of(&line.branch, e)));
                 ahead.push(p.newest());
             }
         }
@@ -544,7 +548,10 @@ impl Sluice<'_> {
         };
         let named = |e: &GateEntry| hold.entries.iter().any(|h| holds::same(h, e));
         let left = match self.standing(tip, named) {
-            Ok(left) => left,
+            Ok(left) => {
+                let of = |e: &GateEntry| HeldEntry::of(&line.branch, e);
+                left.iter().map(of).collect::<Vec<HeldEntry>>()
+            }
             Err(e) if passes_through(&e) => return Err(e),
             Err(e) => {
                 self.note_unread(line, &e, now)?;

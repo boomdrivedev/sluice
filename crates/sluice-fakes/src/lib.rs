@@ -4098,6 +4098,11 @@ impl Branch for FakeBranch {
         if found.as_ref() != Some(expected) {
             return Ok(Moved::Elsewhere(found));
         }
+        // A host pushes no commit that its own clone lacks.
+        if World::lacks_here(&inner, to) {
+            let host = &inner.host;
+            bail!("pushing {to} to {branch}: {to} is not on {host}");
+        }
         // The forge refuses the move, the branch where it was expected.
         if let Some(words) = inner.forge_refuses.get(branch).cloned() {
             inner.refusals_of_moves.push(branch.to_string());

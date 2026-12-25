@@ -163,7 +163,7 @@ pub(super) fn protected(draft: &mut Draft, write: &Protected) {
     if own.len() > STANDING {
         let oldest = own.into_iter().min_by_key(|c| c.last_at()).cloned();
         if let Some(cause) = oldest {
-            draft.change(Change::WriteRefusalEnded { cause, at: now });
+            draft.change(Change::WriteRefusalEnded { cause });
         }
     }
 }
@@ -177,11 +177,7 @@ impl Draft {
         let mut ended: Vec<RefusedWrite> = causes.filter(|c| !stands(c, &now)).cloned().collect();
         ended.sort_by_key(ends);
         for cause in ended {
-            let at = ends(&cause).map_or_else(
-                || now.clone(),
-                |t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-            );
-            self.change(Change::WriteRefusalEnded { cause, at });
+            self.change(Change::WriteRefusalEnded { cause });
         }
     }
 }
@@ -201,18 +197,18 @@ pub(super) fn released(draft: &mut Draft, released: &Released) {
                     failed: failed.clone(),
                     tries,
                     stopped: tries > released.retries,
-                    preview: false,
                 });
                 continue;
             }
         };
-        let (gone, ran, failed, forced) = match how {
-            Releasing::Gone { ran, failed } => (true, *ran, failed.clone(), None),
+        let gone = matches!(how, Releasing::Gone { .. });
+        let (ran, failed, forced) = match how {
+            Releasing::Gone { ran, failed } => (*ran, failed.clone(), None),
             Releasing::Accepted(failed) => {
                 let words = failed.as_deref().unwrap_or(crate::release::NEVER_FAILED);
-                (false, false, None, Some(words.to_string()))
+                (false, None, Some(words.to_string()))
             }
-            _ => (false, true, None, None),
+            _ => (true, None, None),
         };
         draft.change(Change::PlaceReleased {
             place,
@@ -233,7 +229,6 @@ pub(super) fn release_kept(draft: &mut Draft, place: &str, kept: &ReleaseFailure
         failed: kept.failed.clone(),
         tries: kept.tries,
         stopped: kept.stopped,
-        preview: true,
     });
 }
 

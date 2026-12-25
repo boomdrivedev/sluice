@@ -1,20 +1,30 @@
-//! What each change does to today's records of a branch: the one place that
-//! writes a decision into them. The function decides over the records as
-//! this reads them back, so it reads its own changes as anyone reads them.
+//! What each named change of a decision does to the state of a branch: the
+//! one place that reads an event of the store into it. The function decides
+//! over the state as this reads it back, so what it changes is what any copy
+//! of the store reads from its event, and nothing is lost between the two.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use sluice_events::v8;
+use sluice_seams::{
+    CoveringVerdict, NotRun, Rev, RunDetail, RunHandle, StartFailed, Submitter, TaskLog,
+};
 
 use super::checks::seconds_between;
-use super::{Change, NewSubmission, RunRead, RunRef, Taken, WhyDropped};
+use super::wire;
+use super::RunRef;
 use crate::line::Line;
+use crate::policy::POLICY_PATH;
 use crate::records::{
-    AskedChecks, Beside, BranchHold, Candidate, CandidateState, Claim, ConflictRecord, CopyBehind,
-    DecidedRecord, Event, FailedRelease, GateHold, InStep, KeyHold, LandingIntent, LandingRefused,
-    OutboxItem, OwedTake, QueueStep, RefusedWrite, RunState, SentBack, State, Submission,
-    SystemRun, Tested, WayBack, Withdrawal, SUBMISSION_SCHEMA,
+    AskedCheck, AskedChecks, Beside, BranchHold, Candidate, CandidateState, CheckOutcome, Claim,
+    ConflictRecord, CopyBehind, DecidedRecord, Ended, Event, FailedRelease, FailedTask, FlakyKey,
+    GateHold, HeldEntry, InStep, KeyHold, LandingCommitRecord, LandingIntent, LandingRefused,
+    LostRun, OutboxItem, ProofMissing, QueueStep, Recorded, RecordedTests, RefusedWrite, RunLog,
+    RunState, SentBack, State, Submission, SystemRun, Tested, UnprovenKey, WayBack, Withdrawal,
+    SETTINGS_CHECK, SUBMISSION_SCHEMA,
 };
+use crate::refused_writes::{command_of, ends};
 use crate::{proof, start_failures};
-use sluice_seams::{Source, TaskLog};
 
 /// Who writes a change, and when.
 #[derive(Clone, Copy, Debug)]
@@ -23,1002 +33,1287 @@ pub(super) struct Writer<'a> {
     pub at: &'a str,
     /// The host that made it.
     pub host: &'a str,
+    /// The id of that host's copy of the store.
+    pub client: &'a str,
 }
 
-/// Write `change`, which `by` made, into `line`.
-pub(super) fn apply(line: &mut Line, by: Writer<'_>, change: &Change) {
-    let now = by.at;
-    let by_host = by.host;
-    match change {
-        Change::Submitted(new) => submitted(line, now, new),
-        Change::Withdrawn {
-            submission,
-            by,
-            handed_over_to,
-        } => {
-            let s = line.sub_mut(*submission);
-            s.state = State::Withdrawn;
-            s.withdrawn = Some(Withdrawal {
-                by: by.clone(),
-                at: now.into(),
-                handed_over_to: handed_over_to.clone(),
-            });
-            line.log(
-                now,
-                Event::Withdrawn {
-                    id: *submission,
-                    by: by.clone(),
-                    handed_over_to: handed_over_to.clone(),
-                },
-            );
-        }
-        Change::Amended {
-            submission,
-            after,
-            priority,
-        } => {
-            let s = line.sub_mut(*submission);
-            s.after = after.clone();
-            s.priority = *priority;
-            line.log(
-                now,
-                Event::Amended {
-                    id: *submission,
-                    after: after.clone(),
-                    priority: *priority,
-                },
-            );
-        }
-        Change::Conflicted {
-            submission: id,
-            paths,
-            with,
-        } => {
-            let s = line.sub_mut(*id);
-            s.state = State::Conflict;
-            s.sent_back = Some(SentBack {
-                name: WayBack::Conflicting,
-                at: now.into(),
-            });
-            s.conflict = Some(ConflictRecord {
-                paths: paths.clone(),
-                with: with.clone(),
-            });
-            line.log(
-                now,
-                Event::Conflict {
-                    id: *id,
-                    paths: paths.clone(),
-                    with: with.iter().map(|c| c.id).collect(),
-                },
-            );
-            owe(
-                line,
-                *id,
-                DecidedRecord::Conflict {
-                    paths: paths.clone(),
-                    with: with.clone(),
-                },
-            );
-        }
-        Change::Combined {
-            combination,
-            on,
-            revision,
-            submissions,
-            every_check,
-        } => {
-            line.doc.next_candidate += 1;
-            line.doc.candidates.push(Candidate {
-                id: combination.clone(),
-                on: on.clone(),
-                submissions: submissions.clone(),
-                revision: revision.clone(),
-                state: CandidateState::Formed,
-                runs: Vec::new(),
-                opened: None,
-                failed: Vec::new(),
-                run_logs: Vec::new(),
-                every_check: *every_check,
-                ran: 0,
-                replayed: 0,
-                not_run_runs: 0,
-                passed_at: None,
-                carries: Vec::new(),
-                not_asked: Vec::new(),
-            });
-        }
-        Change::CombinationDropped { combination } => {
-            let places = line
-                .candidate(combination)
-                .map(|c| places_left(c, by.host))
-                .unwrap_or_default();
-            line.doc.candidates.retain(|c| c.id != *combination);
-            line.doc.release.extend(places);
-        }
-        Change::TestBegan {
-            combination,
-            every_check,
-            runs,
-            taken,
-        } => test_began(line, by, combination, *every_check, runs, taken.as_ref()),
-        Change::TestedAgain { combination } => {
-            if let Some(c) = line.candidate_mut(combination) {
-                c.state = CandidateState::Testing;
-                c.passed_at = None;
-            }
-        }
-        Change::NotAsked {
-            combination,
-            checks,
-        } => {
-            let Some(c) = line.candidate_mut(combination) else {
-                return;
-            };
-            c.not_asked = checks.clone();
-            let combination = c.revision.clone();
-            line.log(
-                now,
-                Event::NotAsked {
-                    combination,
-                    checks: checks.clone(),
-                },
-            );
-        }
-        Change::EveryCheck { combination } => {
-            if let Some(c) = line.candidate_mut(combination) {
-                c.every_check = true;
-            }
-        }
-        Change::RunNarrowed { run, checks } => {
-            if let Some((_, r)) = run_of(line, run) {
-                r.checks = checks.clone();
-            }
-        }
-        Change::RunOpened { owner, opened } => {
-            let Some(x) = line.owner_mut(owner) else {
-                return;
-            };
-            // Why the run before it had no outcome goes with the run that
-            // follows it.
-            if let Some(before) = opened.follows.and_then(|i| x.runs.get_mut(i)) {
-                before.lost = None;
-            }
-            x.runs.push(SystemRun::clone(opened));
-            let run = x.runs.len() - 1;
-            let combination = x.revision.clone();
-            let system = opened.system.clone();
-            line.log(
-                now,
-                Event::Opened {
-                    combination,
-                    system,
-                    run,
-                },
-            );
-        }
-        Change::RunClaimed {
-            run,
-            by: holder,
-            place,
-        } => {
-            let Some((combination, r)) = run_of(line, run) else {
-                return;
-            };
-            r.state = RunState::Claimed;
-            r.place = place.clone();
-            r.claim = holder.as_deref().map(|h| Claim::new(h, now));
-            let host = holder.as_deref().unwrap_or(by_host);
-            r.declined.remove(host);
-            let system = r.system.clone();
-            if place.is_some() {
-                line.doc.next_place += 1;
-            }
-            // A pool's claim is said once its job is started.
-            if host.starts_with("pool/") {
-                return;
-            }
-            line.log(
-                now,
-                Event::Claimed {
-                    combination: combination.clone(),
-                    system,
-                    host: host.into(),
-                    unanswered: None,
-                },
-            );
-            // The branch's lead says what it tests; another host's claim is
-            // said by itself.
-            let leads = line.doc.lead.as_deref().is_none_or(|l| l == by_host);
-            let tested = line.candidate(&run.owner).filter(|_| leads);
-            if let (Some(c), Some(place)) = (tested, place) {
-                let submissions = c.submissions.clone();
+/// The files that the changes of a decision name by their digest.
+pub trait Files {
+    /// The bytes of a small file that a change names, where this computer
+    /// holds them.
+    fn read(&self, digest: &str) -> Option<Vec<u8>>;
+
+    /// Where what a run printed is read, on `host` or, for none, in the
+    /// drive's registry.
+    fn output(&self, digest: &str, host: Option<&str>) -> Option<Printed>;
+}
+
+/// Where what a run printed is read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Printed {
+    /// What the run printed itself; none where nothing of it was kept.
+    pub run: Option<String>,
+    /// What each check printed of its own, by the check.
+    pub checks: BTreeMap<String, String>,
+}
+
+impl Printed {
+    /// Where what `check` printed is read: its own, or else the run's, which
+    /// names it.
+    fn of(&self, check: &str) -> Option<String> {
+        self.checks.get(check).or(self.run.as_ref()).cloned()
+    }
+}
+
+/// The files that one decision brings with it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Brought {
+    /// The bytes of each small file, by its digest.
+    pub small: BTreeMap<String, Vec<u8>>,
+    /// Where each output is kept, by its digest.
+    pub outputs: BTreeMap<String, Printed>,
+}
+
+impl Files for Brought {
+    fn read(&self, digest: &str) -> Option<Vec<u8>> {
+        self.small.get(digest).cloned()
+    }
+
+    fn output(&self, digest: &str, _: Option<&str>) -> Option<Printed> {
+        self.outputs.get(digest).cloned()
+    }
+}
+
+/// A result that a decision records before the end of its run, which reads
+/// it.
+#[derive(Clone, Debug)]
+struct Heard {
+    check: String,
+    key: String,
+    failed: bool,
+    replayed: bool,
+    host: Option<String>,
+    system: Option<String>,
+    tests: Option<String>,
+}
+
+/// One decision as it is read, with what an earlier change of it says of a
+/// later one.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Reading {
+    results: Vec<Heard>,
+    /// The runs that the decision says are lost.
+    lost: BTreeSet<RunRef>,
+    /// The runs whose claim lapsed in it, with who held each.
+    lapsed: BTreeMap<RunRef, String>,
+    /// The runs that it ends.
+    ended: BTreeSet<RunRef>,
+    /// The start that failed on a host, whose run's end comes later.
+    unstarted: Option<(String, StartFailed)>,
+    /// The combination whose test begins, and which is not said yet.
+    began: Option<String>,
+    /// Sluice made the branch.
+    created: bool,
+    /// What the settings check refused of a combination that no run was
+    /// opened for.
+    refused: Option<(String, Vec<sluice_seams::SettingsRefusal>)>,
+    /// The decision says anew what the branch waits on of its own settings.
+    gate_said: bool,
+    /// It ended that wait.
+    gate_ended: bool,
+}
+
+fn rev(r: &v8::Revision) -> Rev {
+    Rev(r.0.clone())
+}
+
+fn rev_or_none(r: &v8::RevisionOrNone) -> Option<Rev> {
+    r.0.clone().map(Rev)
+}
+
+fn number(n: &v8::Submission) -> u64 {
+    n.0.try_into().unwrap_or_default()
+}
+
+fn numbers(all: &[v8::Submission]) -> Vec<u64> {
+    all.iter().map(number).collect()
+}
+
+fn counted<T: TryFrom<i64> + Default>(n: &v8::Count) -> T {
+    T::try_from(n.0).unwrap_or_default()
+}
+
+fn counted_or_none(n: &v8::CountOrNone) -> Option<u64> {
+    n.0.and_then(|n| n.try_into().ok())
+}
+
+fn names(checks: &[v8::Check]) -> Vec<String> {
+    checks.iter().map(|c| c.0.clone()).collect()
+}
+
+impl Reading {
+    /// Reads `change`, which `by` made, into `line`.
+    pub(super) fn apply(
+        &mut self,
+        line: &mut Line,
+        by: Writer<'_>,
+        files: &dyn Files,
+        change: &v8::Change,
+    ) {
+        use v8::Change as C;
+        let now = by.at;
+        match change {
+            C::Submitted { .. } => submitted(line, now, change),
+            C::Withdrawn {
+                submission,
+                by,
+                handed_over_to,
+            } => {
+                let id = number(submission);
+                let Some(s) = line.subs.get_mut(&id) else {
+                    return;
+                };
+                s.state = State::Withdrawn;
+                s.withdrawn = Some(Withdrawal {
+                    by: by.0.clone(),
+                    at: now.into(),
+                    handed_over_to: handed_over_to.0.clone(),
+                });
                 line.log(
                     now,
-                    Event::Testing {
-                        combination,
-                        submissions,
-                        place: place.clone(),
+                    Event::Withdrawn {
+                        id,
+                        by: by.0.clone(),
+                        handed_over_to: handed_over_to.0.clone(),
                     },
                 );
             }
-        }
-        Change::RunDispatched { run, unanswered } => {
-            let Some((combination, r)) = run_of(line, run) else {
-                return;
-            };
-            let Some(claim) = r.claim.as_mut() else {
-                return;
-            };
-            claim.dispatched = Some(now.into());
-            let (host, system) = (claim.by.clone(), r.system.clone());
-            line.log(
-                now,
-                Event::Claimed {
-                    combination,
-                    system,
-                    host,
-                    unanswered: unanswered.clone(),
-                },
-            );
-        }
-        Change::RunStarted { run, handle, since } => {
-            let Some((combination, r)) = run_of(line, run) else {
-                return;
-            };
-            r.state = RunState::Running;
-            r.run = handle.clone();
-            r.running = Some(since.clone());
-            let system = r.system.clone();
-            // How long a pool took from its dispatch to the start is kept
-            // for its usual start.
-            let waited = r.claim.as_ref().and_then(|k| {
-                let pool = start_failures::pool_of(&k.by)?;
-                let at = k.dispatched.as_deref()?;
-                Some((pool, seconds_between(at, since)?))
-            });
-            if let Some((pool, waited)) = waited {
-                let pool = pool.trim_start_matches("pool/");
-                line.doc
-                    .note_pool_start(pool, waited.max(0.0).round() as u64);
+            C::Amended {
+                submission,
+                after,
+                priority,
+            } => {
+                let (id, after) = (number(submission), numbers(after));
+                let Some(s) = line.subs.get_mut(&id) else {
+                    return;
+                };
+                s.after.clone_from(&after);
+                s.priority = priority.0;
+                line.log(
+                    now,
+                    Event::Amended {
+                        id,
+                        after,
+                        priority: priority.0,
+                    },
+                );
             }
-            line.log(
-                now,
-                Event::Running {
-                    combination,
-                    system,
-                    run: run.run,
-                },
-            );
-        }
-        Change::RunEnded {
-            run,
-            ended,
-            failed,
-            log,
-            left,
-            lost,
-            read,
-        } => {
-            if let Some(read) = read {
-                read_said(line, by, run, read);
+            C::Conflicted {
+                submission,
+                paths,
+                with,
+                ..
+            } => conflicted(line, now, number(submission), paths, &numbers(with)),
+            C::Combined {
+                combination,
+                every_check,
+                on,
+                revision,
+                submissions,
+                ..
+            } => {
+                // Said again, it keeps its runs, and is under test.
+                if let Some(c) = line.candidate_mut(&combination.0) {
+                    c.every_check = every_check.0;
+                    c.state = CandidateState::Testing;
+                    c.passed_at = None;
+                    return;
+                }
+                line.doc.next_candidate += 1;
+                line.doc.candidates.push(Candidate {
+                    id: combination.0.clone(),
+                    on: rev(on),
+                    submissions: numbers(submissions),
+                    revision: rev(revision),
+                    state: CandidateState::Formed,
+                    runs: Vec::new(),
+                    opened: None,
+                    failed: Vec::new(),
+                    run_logs: Vec::new(),
+                    every_check: every_check.0,
+                    ran: 0,
+                    replayed: 0,
+                    not_run_runs: 0,
+                    passed_at: None,
+                    carries: Vec::new(),
+                    not_asked: Vec::new(),
+                    quarantined: Vec::new(),
+                });
             }
-            line.add_failed(&run.owner, run.run, failed.clone());
-            if let Some(log) = log {
-                line.add_run_log(&run.owner, run.run, log.clone());
+            C::CombinationDropped { combination, .. } => {
+                let places = line
+                    .candidate(&combination.0)
+                    .map(|c| places_left(c, by.host))
+                    .unwrap_or_default();
+                line.doc.candidates.retain(|c| c.id != combination.0);
+                line.doc.release.extend(places);
             }
-            // A run that decided nothing counts on each submission it held.
-            line.count_no_outcome(&run.owner, ended);
-            let Some((combination, r)) = run_of(line, run) else {
-                return;
-            };
-            r.state = RunState::Ended;
-            r.ended = Some(ended.as_ref().clone());
-            r.lost = lost.clone();
-            if !left {
+            C::RunOpened {
+                checks,
+                follows,
+                no_replay,
+                run,
+                system,
+                ..
+            } => {
+                let Some(run) = wire::run_ref(&run.0) else {
+                    return;
+                };
+                let follows = follows.0.as_deref().and_then(wire::run_ref);
+                self.opened(
+                    line,
+                    now,
+                    &run,
+                    SystemRun {
+                        system: system.0.clone(),
+                        checks: names(checks),
+                        state: RunState::Open,
+                        place: None,
+                        run: None,
+                        no_replay: no_replay.0,
+                        declined: BTreeMap::new(),
+                        lost: None,
+                        opened: Some(now.into()),
+                        claim: None,
+                        running: None,
+                        ended: None,
+                        closed: None,
+                        follows: follows.map(|f| f.run),
+                        no_executor: false,
+                    },
+                );
+            }
+            C::RunClaimed {
+                by: holder,
+                place,
+                run,
+            } => {
+                if let Some(run) = wire::run_ref(&run.0) {
+                    self.claimed(line, by, &run, &holder.0, place.0.as_deref());
+                }
+            }
+            C::RunDispatched {
+                dispatched_at,
+                run,
+                unanswered,
+                ..
+            } => {
+                let run = wire::run_ref(&run.0);
+                let Some((combination, r)) = run.and_then(|run| run_of(line, &run)) else {
+                    return;
+                };
+                let Some(claim) = r.claim.as_mut() else {
+                    return;
+                };
+                claim.dispatched = Some(dispatched_at.0.clone());
+                let (host, system) = (claim.by.clone(), r.system.clone());
+                line.log(
+                    now,
+                    Event::Claimed {
+                        combination,
+                        system,
+                        host,
+                        unanswered: unanswered.0.clone(),
+                    },
+                );
+            }
+            C::RunStarted {
+                handle,
+                run,
+                started_at,
+            } => {
+                if let Some(run) = wire::run_ref(&run.0) {
+                    started(line, now, &run, &handle.0, &started_at.0);
+                }
+            }
+            C::ResultRecorded {
+                check,
+                host,
+                key,
+                kind,
+                outcome,
+                system,
+                tests,
+                ..
+            } => {
+                self.results.push(Heard {
+                    check: check.0.clone(),
+                    key: key.0.clone(),
+                    failed: matches!(outcome, v8::Outcome::Fail),
+                    replayed: matches!(kind, v8::ResultKind::Replayed),
+                    host: host.0.clone(),
+                    system: system.0.clone(),
+                    tests: tests.0.as_ref().map(|f| f.digest.0.clone()),
+                });
+            }
+            // The records of a signer's runs are read by themselves.
+            C::ResultSigned { .. } => {}
+            C::RunEnded {
+                run,
+                outcomes,
+                output,
+                ..
+            } => {
+                if let Some(combination) = wire::dropped_of(&run.0) {
+                    not_asked(line, now, combination, outcomes);
+                } else if let Some(combination) = wire::settings_of(&run.0) {
+                    let refused = refused_of(output.0.as_ref(), files);
+                    self.refused = Some((combination.into(), refused));
+                } else if let Some(run) = wire::run_ref(&run.0) {
+                    self.ended(line, by, files, &run, change);
+                }
+            }
+            C::RunLost {
+                host,
+                not_run,
+                run,
+                system,
+            } => {
+                let Some(run) = wire::run_ref(&run.0) else {
+                    return;
+                };
+                let lost = LostRun {
+                    host: host.0.clone(),
+                    system: system.0.clone(),
+                    not_run: not_run.iter().map(not_run_of).collect(),
+                };
+                self.lost(line, now, run, lost);
+            }
+            C::ClaimLapsed { host, run } => {
+                let run = wire::run_ref(&run.0);
+                let Some((combination, r)) = run.as_ref().and_then(|run| run_of(line, run)) else {
+                    return;
+                };
+                // The holder lets its own checkout go.
                 r.place = None;
+                line.log(
+                    now,
+                    Event::Lapsed {
+                        combination,
+                        host: host.0.clone(),
+                    },
+                );
+                if let Some(run) = run {
+                    if let Some(x) = line.owner_mut(&run.owner) {
+                        *x.not_run_runs += 1;
+                    }
+                    self.lapsed.insert(run, host.0.clone());
+                }
             }
-            let system = r.system.clone();
-            line.log(
-                now,
-                Event::Ended {
-                    combination,
-                    system,
-                    run: run.run,
-                    why: ended.why.clone(),
-                },
-            );
-            // With no checkout to let go, nothing of it is left to do.
-            if !left {
-                closed(line, now, run);
+            C::RunClosed { run } => {
+                let Some(run) = wire::run_ref(&run.0) else {
+                    return;
+                };
+                // One that closes as it ends left no checkout.
+                if self.ended.contains(&run) {
+                    if let Some((_, r)) = run_of(line, &run) {
+                        r.place = None;
+                    }
+                }
+                closed(line, now, &run);
+            }
+            C::RunUnplaceable { run, .. } => {
+                let run = wire::run_ref(&run.0);
+                if let Some((_, r)) = run.and_then(|run| run_of(line, &run)) {
+                    r.no_executor = true;
+                }
+            }
+            C::RunDeclined { host, run, why } => {
+                let run = wire::run_ref(&run.0);
+                let Some((combination, r)) = run.and_then(|run| run_of(line, &run)) else {
+                    return;
+                };
+                r.declined.insert(host.0.clone(), why.0.clone());
+                let system = r.system.clone();
+                line.log(
+                    now,
+                    Event::Declined {
+                        combination,
+                        system,
+                        host: host.0.clone(),
+                        why: why.0.clone(),
+                    },
+                );
+            }
+            C::Judged {
+                combination,
+                failed,
+                result,
+                window,
+                ..
+            } => {
+                let of = |(c, _): &(String, Vec<_>)| *c == combination.0;
+                let refused = self.refused.take().filter(of).map(|(_, all)| all);
+                let window = counted(window);
+                judged(line, now, &combination.0, failed, result, window, refused);
+            }
+            C::Blamed {
+                combination,
+                submission,
+            } => {
+                blamed(line, now, number(submission), &combination.0);
+                line.doc.window = (line.doc.window / 2).max(1);
+            }
+            C::LandingStarted {
+                beside,
+                commits,
+                covering,
+                from,
+                to,
+            } => {
+                let tested = |c: &v8::Commit| {
+                    let id = c.tested.0.as_deref();
+                    let found = id.and_then(|id| line.candidate(id));
+                    found.map_or_else(|| rev(&c.commit), |x| x.revision.clone())
+                };
+                let intent = LandingIntent {
+                    ids: commits.iter().map(|c| number(&c.submission)).collect(),
+                    from: rev(from),
+                    to: rev(to),
+                    commits: commits
+                        .iter()
+                        .map(|c| LandingCommitRecord {
+                            id: number(&c.submission),
+                            commit: rev(&c.commit),
+                            tested: tested(c),
+                        })
+                        .collect(),
+                    beside: beside.0,
+                    covering: covering.0.as_ref().map(|v| CoveringVerdict {
+                        at: rev(&v.revision),
+                        result: "passed".into(),
+                        ran: counted(&v.ran),
+                        replayed: counted(&v.replayed),
+                    }),
+                    refused: None,
+                };
+                landing_started(line, &intent);
+                line.log(
+                    now,
+                    Event::Landing {
+                        ids: intent.ids.clone(),
+                        from: intent.from.clone(),
+                        to: intent.to.clone(),
+                    },
+                );
+                line.doc.landing = Some(intent);
+            }
+            C::LandingRefused { words, .. } => landing_refused(line, now, &words.0),
+            C::LandingDropped { found, .. } => landing_dropped(line, now, rev_or_none(found)),
+            C::Landed { commits, how } => match how {
+                v8::LandedHow::Elsewhere => found_landed(line, now, commits),
+                v8::LandedHow::Tested | v8::LandedHow::Beside => landed(line, by),
+            },
+            C::BranchMoved { from, to } => self.moved(line, now, rev(from), rev(to)),
+            C::BranchCreated { made_from } => {
+                self.created = true;
+                line.doc.made_from = Some(made_from.0.clone());
+                line.doc.held = None;
+            }
+            C::BranchSetAside { .. } => set_aside(line),
+            C::BranchHeld { lacks, read } => {
+                let (read, lacks) = (rev(read), rev(lacks));
+                line.log(
+                    now,
+                    Event::Held {
+                        read: read.clone(),
+                        lacks: lacks.clone(),
+                    },
+                );
+                line.doc.held = Some(BranchHold {
+                    read,
+                    lacks,
+                    since: now.into(),
+                });
+            }
+            C::BranchAccepted { lacked, revision } => {
+                line.doc.held = None;
+                line.doc.landed = Some(rev(revision));
+                line.log(
+                    now,
+                    Event::Accepted {
+                        revision: rev(revision),
+                        lacked: rev(lacked),
+                    },
+                );
+            }
+            C::KeyHeld { file, .. } if file.0 == POLICY_PATH => self.gate_held(line, now, change),
+            C::KeyHeld { .. } => key_held(line, now, change),
+            C::KeyHoldEnded { check, revision } => {
+                self.hold_ended(line, now, &check.0, rev(revision));
+            }
+            C::LeadTaken { host, take, .. } => {
+                line.log(
+                    now,
+                    Event::Took {
+                        by: host.0.clone(),
+                        from: line.doc.lead.clone(),
+                    },
+                );
+                line.doc.lead = Some(host.0.clone());
+                line.doc.take = counted(take);
+                line.doc.kept = Some(now.into());
+            }
+            C::LeadKept { .. } => line.doc.kept = Some(now.into()),
+            C::ReleaseDecided { places } => {
+                line.doc.release.extend(places.iter().map(|p| p.0.clone()));
+            }
+            C::ChecksAsked {
+                ask,
+                checks,
+                revision,
+                ..
+            } => asked(line, now, &ask.0, checks, rev(revision)),
+            C::AskFailed { ask, error } => {
+                if let Some(a) = line.doc.asked.iter_mut().find(|a| a.id == ask.0) {
+                    a.error = Some(error.0.clone());
+                }
+            }
+            C::StartFailed {
+                host, step, words, ..
+            } => {
+                self.say_unstarted(line, now, None);
+                self.unstarted = Some((
+                    host.0.clone(),
+                    StartFailed {
+                        step: step.0.clone(),
+                        words: words.0.clone(),
+                    },
+                ));
+            }
+            C::StartedAgain {
+                host,
+                runs,
+                since_at,
+                step,
+                ..
+            } => {
+                let standing = &mut line.doc.start_failures;
+                let events = start_failures::end_one(
+                    standing,
+                    (&host.0, &step.0, &since_at.0, counted(runs)),
+                    now,
+                );
+                for event in events {
+                    line.log(now, event);
+                }
+            }
+            _ => told(line, now, change),
+        }
+    }
+
+    /// The end of the decision: what no later change of it said more of.
+    pub(super) fn finish(&mut self, line: &mut Line, now: &str) {
+        self.say_unstarted(line, now, None);
+        self.say_began(line, now, None);
+        *self = Reading::default();
+    }
+
+    /// The test of a combination began, in `place` where this decision takes
+    /// a run of it.
+    fn say_began(&mut self, line: &mut Line, now: &str, place: Option<&str>) {
+        let Some(c) = self
+            .began
+            .take()
+            .and_then(|id| line.candidate(&id).cloned())
+        else {
+            return;
+        };
+        line.log(
+            now,
+            Event::Testing {
+                combination: c.revision,
+                submissions: c.submissions,
+                place: place.unwrap_or_default().into(),
+            },
+        );
+    }
+
+    /// The start that failed was that of `run`, or, for none, of the runner
+    /// that lists a tree's tasks.
+    fn say_unstarted(&mut self, line: &mut Line, now: &str, run: Option<&RunRef>) {
+        let Some((host, failed)) = self.unstarted.take() else {
+            return;
+        };
+        let first = line.doc.first_combination().cloned();
+        let owner = run.and_then(|run| line.owner(&run.owner));
+        let r = run.and_then(|run| owner.as_ref()?.runs.get(run.run).cloned());
+        let unstarted = start_failures::Unstarted {
+            host: &host,
+            system: r.as_ref().and_then(|r| r.system.as_deref()),
+            asked: owner.as_ref().is_some_and(|o| o.asked()),
+            step: &failed.step,
+            words: &failed.words,
+            claimed: r
+                .as_ref()
+                .and_then(|r| r.claim.as_ref())
+                .map(|c| c.at.as_str()),
+            first: first.as_ref(),
+        };
+        let standing = &mut line.doc.start_failures;
+        let events = match run {
+            Some(_) => start_failures::note(standing, &unstarted, now),
+            None => start_failures::note_unread(standing, &unstarted, now),
+        };
+        for event in events {
+            line.log(now, event);
+        }
+    }
+
+    /// A run is opened. A run that stands is opened again with other checks,
+    /// or since a computer that lives may take it.
+    fn opened(&mut self, line: &mut Line, now: &str, run: &RunRef, mut opened: SystemRun) {
+        let every_check = !line.doc.verified;
+        if let Some((_, r)) = run_of(line, run) {
+            r.checks = opened.checks;
+            r.no_executor = false;
+            return;
+        }
+        // Runs in a row are counted from an ask that found none going.
+        if let Some(a) = line.doc.asked.iter_mut().find(|a| a.id == run.owner) {
+            let ours = |r: &SystemRun| r.state.done() || r.opened.as_deref() == Some(now);
+            if opened.follows.is_none() && a.runs.iter().all(ours) {
+                a.not_run_runs = 0;
             }
         }
-        Change::EndCounted { owner } => {
-            if let Some(x) = line.owner_mut(owner) {
+        let mut tested = None;
+        if let Some(c) = line.candidate_mut(&run.owner) {
+            if c.state == CandidateState::Formed {
+                c.every_check = every_check;
+                c.opened = Some(now.into());
+                self.began = Some(c.id.clone());
+                tested = Some((
+                    c.newest(),
+                    Tested {
+                        combination: c.revision.clone(),
+                        on: c.on.clone(),
+                        submissions: c.submissions.clone(),
+                    },
+                ));
+            }
+            c.state = CandidateState::Testing;
+            c.passed_at = None;
+        }
+        if let Some((id, tested)) = tested {
+            if let Some(s) = line.subs.get_mut(&id) {
+                s.tested = Some(tested);
+            }
+        }
+        let Some(x) = line.owner_mut(&run.owner) else {
+            return;
+        };
+        // Why the run before it had no outcome goes with the run that
+        // follows it.
+        if let Some(before) = opened.follows.and_then(|i| x.runs.get_mut(i)) {
+            opened.lost = before.lost.take();
+        }
+        let system = opened.system.clone();
+        x.runs.push(opened);
+        let (run, combination) = (x.runs.len() - 1, x.revision.clone());
+        line.log(
+            now,
+            Event::Opened {
+                combination,
+                system,
+                run,
+            },
+        );
+    }
+
+    fn claimed(
+        &mut self,
+        line: &mut Line,
+        by: Writer<'_>,
+        run: &RunRef,
+        holder: &str,
+        place: Option<&str>,
+    ) {
+        let now = by.at;
+        // A branch that one computer decides keeps no claim of its own runs.
+        let claims = line.doc.lead.is_some() || holder.starts_with("pool/");
+        let Some((combination, r)) = run_of(line, run) else {
+            return;
+        };
+        r.state = RunState::Claimed;
+        r.place = place.map(str::to_string);
+        r.claim = claims.then(|| Claim::new(holder, now));
+        r.declined.remove(holder);
+        r.no_executor = false;
+        let system = r.system.clone();
+        if place.is_some() {
+            line.doc.next_place += 1;
+        }
+        // A pool's claim is said once its job is started.
+        if holder.starts_with("pool/") {
+            return;
+        }
+        line.log(
+            now,
+            Event::Claimed {
+                combination: combination.clone(),
+                system,
+                host: holder.into(),
+                unanswered: None,
+            },
+        );
+        if self.began.as_ref() == Some(&run.owner) {
+            self.say_began(line, now, place);
+            return;
+        }
+        // The branch's lead says what it tests; another host's claim is
+        // said by itself.
+        let leads = line.doc.lead.as_deref().is_none_or(|l| l == by.host);
+        let tested = line.candidate(&run.owner).filter(|_| leads);
+        if let (Some(c), Some(place)) = (tested, place) {
+            let submissions = c.submissions.clone();
+            line.log(
+                now,
+                Event::Testing {
+                    combination,
+                    submissions,
+                    place: place.into(),
+                },
+            );
+        }
+    }
+
+    /// `run` left checks not run. One that had started, or that had ended
+    /// with nothing said, counts toward the runs in a row that did so, and
+    /// so does a pool's, whose job is told of at its end alone. One that a
+    /// host never began counts toward nothing.
+    fn lost(&mut self, line: &mut Line, now: &str, run: RunRef, lost: LostRun) {
+        let Some((combination, r)) = run_of(line, &run) else {
+            return;
+        };
+        let of_pool = r.holder().is_some_and(|h| h.starts_with("pool/"));
+        let counts = r.state == RunState::Running || r.state.done() || of_pool;
+        let not_run = lost.not_run.clone();
+        r.lost = Some(lost);
+        line.log(
+            now,
+            Event::Lost {
+                combination,
+                not_run,
+            },
+        );
+        if counts {
+            if let Some(x) = line.owner_mut(&run.owner) {
                 *x.not_run_runs += 1;
             }
         }
-        Change::ResultRecorded { owner, result } => {
-            let Some(combination) = line.owner(owner).map(|x| x.revision) else {
-                return;
-            };
-            let (task, hash) = (result.task.clone(), result.hash.clone());
-            let event = match &result.source {
-                Source::Ran { host } => Event::Ran {
-                    combination,
-                    task,
-                    hash,
-                    outcome: result.outcome,
-                    host: host.clone(),
-                },
-                Source::Replayed { from_run_at } => Event::Replayed {
-                    combination,
-                    task,
-                    hash,
-                    outcome: result.outcome,
-                    from_run_at: from_run_at.clone(),
-                },
-            };
-            line.log(now, event);
+        self.lost.insert(run);
+    }
+
+    /// The branch was found at another revision, or again at its own.
+    fn moved(&mut self, line: &mut Line, now: &str, from: Rev, to: Rev) {
+        let held = line.doc.held.take().is_some();
+        let base = line.doc.base.as_ref() == Some(&to);
+        if self.created {
+            line.doc.landed = Some(to);
+            return;
         }
-        Change::ProofMissing { host, unkept } => {
-            for event in proof::note(&mut line.doc.proof_missing, host, unkept, false, now) {
-                line.log(now, event);
-            }
+        // Found again where it was before it was held, its verdict covers it
+        // as before.
+        if held && base {
+            return;
         }
-        Change::ProofKept { host } => {
-            for event in proof::note(&mut line.doc.proof_missing, host, &[], true, now) {
-                line.log(now, event);
-            }
-        }
-        Change::StartFailed { run, host, failed } => {
-            let Some(owner) = line.owner(&run.owner) else {
-                return;
-            };
-            let Some(r) = owner.runs.get(run.run) else {
-                return;
-            };
-            let first = line.doc.first_combination().cloned();
-            let unstarted = start_failures::Unstarted {
-                host,
-                system: r.system.as_deref(),
-                asked: owner.asked(),
-                step: &failed.step,
-                words: &failed.words,
-                claimed: r.claim.as_ref().map(|c| c.at.as_str()),
-                first: first.as_ref(),
-            };
-            for event in start_failures::note(&mut line.doc.start_failures, &unstarted, now) {
-                line.log(now, event);
-            }
-        }
-        Change::StartedAgain { host, system } => {
-            let standing = &mut line.doc.start_failures;
-            for event in start_failures::end(standing, host, system.as_deref(), now) {
-                line.log(now, event);
-            }
-        }
-        Change::RunLost { run, lost } => {
-            let Some((combination, r)) = run_of(line, run) else {
-                return;
-            };
-            r.lost = Some(lost.clone());
+        if line.doc.base.is_some() && from != to {
             line.log(
                 now,
-                Event::Lost {
-                    combination,
-                    not_run: lost.not_run.clone(),
-                },
-            );
-        }
-        Change::ClaimLapsed { run, host } => {
-            let Some((combination, r)) = run_of(line, run) else {
-                return;
-            };
-            // The holder lets its own checkout go.
-            r.place = None;
-            line.log(
-                now,
-                Event::Lapsed {
-                    combination,
-                    host: host.clone(),
-                },
-            );
-        }
-        Change::RunClosed { run } => closed(line, now, run),
-        Change::RunUnplaceable { run, none } => {
-            if let Some((_, r)) = run_of(line, run) {
-                r.no_executor = *none;
-            }
-        }
-        Change::RunDeclined { run, host, why } => {
-            let Some((combination, r)) = run_of(line, run) else {
-                return;
-            };
-            r.declined.insert(host.clone(), why.clone());
-            let system = r.system.clone();
-            line.log(
-                now,
-                Event::Declined {
-                    combination,
-                    system,
-                    host: host.clone(),
-                    why: why.clone(),
-                },
-            );
-        }
-        Change::Judged(judged) => {
-            let Some(c) = line.candidate_mut(&judged.combination) else {
-                return;
-            };
-            c.failed.extend(judged.failed.iter().cloned());
-            c.state = judged.result;
-            c.passed_at = (judged.result == CandidateState::Passed).then(|| now.into());
-            let event = Event::Result {
-                combination: c.revision.clone(),
-                result: c.result_word().into(),
-                failed: c.failed.iter().map(|f| f.task.clone()).collect(),
-            };
-            line.doc.window = judged.window;
-            line.log(now, event);
-        }
-        Change::PassUnsigned {
-            combination,
-            failed,
-        } => {
-            let Some(c) = line.candidate_mut(combination) else {
-                return;
-            };
-            c.state = CandidateState::Failed;
-            c.passed_at = None;
-            c.failed.extend(failed.iter().cloned());
-            let event = Event::Unsigned {
-                combination: c.revision.clone(),
-                checks: failed.iter().map(|f| f.task.clone()).collect(),
-            };
-            line.log(now, event);
-        }
-        Change::EndReadAgain { run, ended } => {
-            if let Some((_, r)) = run_of(line, run) {
-                r.ended = Some(ended.as_ref().clone());
-            }
-        }
-        Change::WaitsBehind {
-            submission,
-            behind,
-            why,
-        } => {
-            line.sub_mut(*submission).beside = Some(Beside::Behind {
-                behind: *behind,
-                why: *why,
-            });
-        }
-        Change::TasksUnread { host, failed } => {
-            let first = line.doc.first_combination().cloned();
-            let unread = start_failures::Unstarted {
-                host,
-                system: None,
-                asked: false,
-                step: &failed.step,
-                words: &failed.words,
-                claimed: None,
-                first: first.as_ref(),
-            };
-            for event in start_failures::note_unread(&mut line.doc.start_failures, &unread, now) {
-                line.log(now, event);
-            }
-        }
-        Change::TasksRead { host } => {
-            for event in start_failures::end_unread(&mut line.doc.start_failures, host, now) {
-                line.log(now, event);
-            }
-        }
-        Change::Blamed {
-            submission,
-            combination,
-            window,
-        } => {
-            blamed(line, now, *submission, combination);
-            line.doc.window = *window;
-        }
-        Change::LandingStarted(intent) => {
-            landing_started(line, intent);
-            line.log(
-                now,
-                Event::Landing {
-                    ids: intent.ids.clone(),
-                    from: intent.from.clone(),
-                    to: intent.to.clone(),
-                },
-            );
-            line.doc.landing = Some(intent.as_ref().clone());
-        }
-        Change::LandingRefused { words } => landing_refused(line, now, words),
-        Change::LandingDropped(WhyDropped::Left) => {
-            line.drop_left_landing();
-        }
-        Change::LandingDropped(WhyDropped::Moved { found }) => {
-            let Some(landing) = line.doc.landing.take() else {
-                return;
-            };
-            for id in &landing.ids {
-                let s = line.sub_mut(*id);
-                if matches!(s.state, State::Landing | State::Refused) {
-                    s.state = State::Queued;
-                    s.tested = None;
-                    s.result = None;
-                    s.covered_by = None;
-                }
-            }
-            line.log(
-                now,
-                Event::Refused {
-                    ids: landing.ids,
-                    expected: landing.from,
-                    found: found.clone(),
-                },
-            );
-        }
-        Change::Landed(landed) => self::landed(line, by, landed),
-        Change::FoundLanded { submissions, to } => {
-            for id in submissions {
-                let s = line.sub_mut(*id);
-                s.state = State::Landed;
-                s.landed_as = Some(to.clone());
-                s.landed_elsewhere = true;
-                s.held = None;
-                owe(
-                    line,
-                    *id,
-                    DecidedRecord::Landed {
-                        landed_as: to.clone(),
-                        beside: false,
-                        covered_by: None,
-                    },
-                );
-            }
-            line.log(
-                now,
-                Event::FoundLanded {
-                    ids: submissions.clone(),
+                Event::Moved {
+                    from,
                     to: to.clone(),
                 },
             );
         }
-        Change::BranchMoved { from, to } => {
-            if let Some(from) = from {
-                line.log(
-                    now,
-                    Event::Moved {
-                        from: from.clone(),
-                        to: to.clone(),
-                    },
-                );
-            }
-            line.doc.base = Some(to.clone());
-            line.doc.verified = false;
-            // Nor is a verdict that covers it named.
-            line.doc.covered_by = None;
-        }
-        Change::BranchHeld { read, lacks } => {
-            line.log(
-                now,
-                Event::Held {
-                    read: read.clone(),
-                    lacks: lacks.clone(),
-                },
-            );
-            line.doc.held = Some(BranchHold {
-                read: read.clone(),
-                lacks: lacks.clone(),
-                since: now.into(),
-            });
-        }
-        Change::BranchReleased => line.doc.held = None,
-        Change::BranchAccepted { revision, lacked } => {
-            line.doc.held = None;
-            line.doc.landed = Some(revision.clone());
-            line.log(
-                now,
-                Event::Accepted {
-                    revision: revision.clone(),
-                    lacked: lacked.clone(),
-                },
-            );
-        }
-        Change::KeyHeld {
-            check,
-            file,
+        line.doc.base = Some(to);
+        line.doc.verified = false;
+        // Nor is a verdict that covers it named.
+        line.doc.covered_by = None;
+    }
+}
+
+impl Reading {
+    /// A run ended, with the results that this decision records of it. Said
+    /// again of a run that ended, its end is read as this one.
+    fn ended(
+        &mut self,
+        line: &mut Line,
+        by: Writer<'_>,
+        files: &dyn Files,
+        run: &RunRef,
+        change: &v8::Change,
+    ) {
+        let v8::Change::RunEnded {
+            detail,
+            kept_out,
+            never_cached,
+            outcomes: ends,
+            output,
+            timed_out,
+            untaken,
             why,
+            ..
+        } = change
+        else {
+            return;
+        };
+        let now = by.at;
+        self.say_unstarted(line, now, Some(run));
+        let results = std::mem::take(&mut self.results);
+        let Some((combination, r)) = run_of(line, run) else {
+            return;
+        };
+        let (system, before) = (r.system.clone(), r.lost.clone());
+        let again = r.state.done();
+        let r_of_host = r.holder().is_none_or(|h| !h.starts_with("pool/"));
+        let mut outcomes: BTreeMap<String, CheckOutcome> = ends
+            .iter()
+            .map(|e| (e.check.0.clone(), outcome_of(e)))
+            .collect();
+        let file = output.0.as_ref();
+        // What the settings check refused is what such a run printed. A
+        // pool's job that refused the tree decides nothing by it.
+        let mut settings = Vec::new();
+        if let Some(read) = outcomes.get(SETTINGS_CHECK) {
+            settings = refused_of(file, files);
+            if *read != CheckOutcome::Failed {
+                outcomes.remove(SETTINGS_CHECK);
+            }
+        }
+        let any_failed = outcomes.values().any(|o| *o == CheckOutcome::Failed);
+        let undecided = outcomes
+            .values()
+            .any(|o| matches!(o, CheckOutcome::None { .. } | CheckOutcome::Unproven));
+        // Beside what failed, why says what the run's reader is told of it.
+        let beside = why.0.clone().filter(|_| any_failed && !undecided);
+        let ended = Ended {
+            at: now.into(),
+            outcomes,
+            timed_out: timed_out.0,
+            why: why.0.clone().filter(|_| beside.is_none()),
+            untaken: untaken.0,
+            never_cached: names(never_cached),
+            settings,
+        };
+        if again {
+            if let Some((_, r)) = run_of(line, run) {
+                let at = r.ended.take().map_or_else(|| now.into(), |e| e.at);
+                r.ended = Some(Ended { at, ..ended });
+            }
+            return;
+        }
+        let log = file
+            .filter(|_| ended.settings.is_empty())
+            .and_then(|f| files.output(&f.digest.0, f.host.0.as_deref()));
+        let failed = failed_of(ends, &ended, &results, system.as_deref(), log.as_ref());
+        let said = Said {
+            detail: detail.0.as_ref().map(|d| RunDetail {
+                took_ms: counted_or_none(&d.took_ms),
+                estimate_ms: counted_or_none(&d.estimate_ms),
+                changed: d.changed.iter().map(|p| p.0.clone()).collect(),
+            }),
+            kept_out: names(kept_out),
+            beside: beside.as_deref().map(wire::Told::read).unwrap_or_default(),
+        };
+        said_of(
+            line,
+            by,
+            &combination,
+            &ended,
+            ends,
+            &results,
+            said,
+            files,
+            &run.owner,
+        );
+        line.add_failed(&run.owner, run.run, failed);
+        // What a run read failed printed is kept, or was gone before it was
+        // read; a pool's own log alone says what its job printed.
+        let of_host = r_of_host && !self.lapsed.contains_key(run);
+        let printed = log.is_some() || (of_host && (any_failed || ended.timed_out));
+        if printed && ended.settings.is_empty() {
+            let of = RunLog {
+                system: system.clone(),
+                log: log.and_then(|l| l.run),
+            };
+            line.add_run_log(&run.owner, run.run, of);
+        }
+        // A run that decided nothing counts on each submission it held.
+        line.count_no_outcome(&run.owner, &ended);
+        let decided = ended.outcomes.values();
+        let decided = decided
+            .into_iter()
+            .any(|o| !matches!(o, CheckOutcome::None { .. }));
+        let words = ended.why.clone();
+        let Some((_, r)) = run_of(line, run) else {
+            return;
+        };
+        r.state = RunState::Ended;
+        // Why its last run had no outcome goes once a report is read.
+        r.lost = match self.lapsed.get(run) {
+            Some(host) if !decided => Some(LostRun {
+                host: host.clone(),
+                system: system.clone(),
+                not_run: left_not_run(&ended),
+            }),
+            _ => before.filter(|_| self.lost.contains(run) || !decided),
+        };
+        r.ended = Some(ended);
+        line.log(
+            now,
+            Event::Ended {
+                combination,
+                system,
+                run: run.run,
+                why: words,
+            },
+        );
+        self.ended.insert(run.clone());
+    }
+
+    /// The branch waits on what its own settings lack. Said anew in one
+    /// decision, each such check takes the place of those before it.
+    fn gate_held(&mut self, line: &mut Line, now: &str, change: &v8::Change) {
+        let v8::Change::KeyHeld {
+            check,
             combination,
+            revision,
             submissions,
-        } => {
-            let Some(at) = line.doc.base.clone() else {
+            why,
+            ..
+        } = change
+        else {
+            return;
+        };
+        let entry = HeldEntry {
+            check: check.0.clone(),
+            why: why.0.clone(),
+        };
+        let ids = numbers(submissions);
+        let first = !std::mem::replace(&mut self.gate_said, true);
+        if let Some(hold) = &mut line.doc.gate_held {
+            if first {
+                hold.entries.clear();
+                hold.at = rev(revision);
+                hold.ids = ids;
+            }
+            hold.entries.push(entry);
+            return;
+        }
+        let found = combination.0.as_deref().and_then(|id| line.candidate(id));
+        let found = found.map_or_else(|| rev(revision), |c| c.revision.clone());
+        line.log(
+            now,
+            Event::GateHeld {
+                entries: vec![entry.clone()],
+                combination: found,
+                ids: ids.clone(),
+            },
+        );
+        line.doc.gate_held = Some(GateHold {
+            entries: vec![entry],
+            at: rev(revision),
+            ids,
+            since: now.into(),
+        });
+    }
+
+    /// A wait on a check ended: at a revision that mends it, or with nobody
+    /// left to wait.
+    fn hold_ended(&mut self, line: &mut Line, now: &str, check: &str, at: Rev) {
+        let waits = |line: &Line, ids: &[u64]| {
+            let queued = |id: &u64| line.subs.get(id).is_some_and(|s| !s.state.is_out());
+            ids.iter().any(queued)
+        };
+        if line.doc.key_held.as_ref().is_some_and(|h| h.check == check) {
+            let Some(hold) = line.doc.key_held.take() else {
                 return;
             };
-            line.log(
-                now,
-                Event::KeyHeld {
-                    check: check.clone(),
-                    file: file.clone(),
-                    combination: combination.clone(),
-                    ids: submissions.clone(),
-                },
-            );
-            line.doc.key_held = Some(KeyHold {
-                check: check.clone(),
-                file: file.clone(),
-                why: why.clone(),
-                at,
-                ids: submissions.clone(),
-                since: now.into(),
-                told: Vec::new(),
-            });
-        }
-        Change::KeyHoldJoined { submissions } => {
-            if let Some(hold) = &mut line.doc.key_held {
-                hold.ids.extend(submissions);
-            }
-        }
-        Change::HoldTold { submissions } => {
-            let Some(hold) = &mut line.doc.key_held else {
-                return;
-            };
-            hold.told.extend(submissions);
-            let hold = hold.clone();
-            for id in submissions {
-                line.push_outcome(OutboxItem {
-                    id: hold.notice_key(*id),
-                    submission: *id,
-                    outcome: hold.told_as(),
-                });
-            }
-        }
-        Change::KeyHoldEnded { check, revision } => {
-            line.doc.key_held = None;
+            let revision = waits(line, &hold.ids).then_some(at);
             line.log(
                 now,
                 Event::KeyHoldEnded {
-                    check: check.clone(),
-                    revision: revision.clone(),
+                    check: hold.check,
+                    revision,
                 },
             );
+            return;
         }
-        Change::GateHeld {
-            entries,
-            combination,
-            submissions,
-        } => {
-            let Some(at) = line.doc.base.clone() else {
-                return;
-            };
-            line.log(
-                now,
-                Event::GateHeld {
-                    entries: entries.clone(),
-                    combination: combination.clone(),
-                    ids: submissions.clone(),
-                },
-            );
-            line.doc.gate_held = Some(GateHold {
-                entries: entries.clone(),
-                at,
-                ids: submissions.clone(),
-                since: now.into(),
-            });
+        if std::mem::replace(&mut self.gate_ended, true) {
+            return;
         }
-        Change::GateHoldChanged {
-            at,
-            entries,
-            submissions,
-        } => {
-            if let Some(hold) = &mut line.doc.gate_held {
-                hold.at = at.clone();
-                hold.entries.clone_from(entries);
-                hold.ids.clone_from(submissions);
-            }
-        }
-        Change::GateHoldEnded { entries, revision } => {
-            line.doc.gate_held = None;
-            line.log(
-                now,
-                Event::GateHoldEnded {
-                    entries: entries.clone(),
-                    revision: revision.clone(),
-                },
-            );
-        }
-        Change::LeadTaken { host } => {
-            line.log(
-                now,
-                Event::Took {
-                    by: host.clone(),
-                    from: line.doc.lead.clone(),
-                },
-            );
-            line.doc.lead = Some(host.clone());
-            line.doc.kept = Some(now.into());
-        }
-        Change::LeadKept => line.doc.kept = Some(now.into()),
-        Change::BranchCreated { from, at } => {
-            line.doc.landed = Some(at.clone());
-            line.doc.made_from = Some(from.clone());
-            line.doc.held = None;
-        }
-        Change::CopyBehind {
-            host,
-            holds,
-            lacks,
-            why,
-        } => {
-            let since = line.doc.copies.get(host).map(|e| e.since.clone());
-            line.log(
-                now,
-                Event::CopyBehind {
-                    host: host.clone(),
-                    at: holds.clone(),
-                    lacks: lacks.clone(),
-                    why: why.clone(),
-                },
-            );
-            let copy = CopyBehind {
-                at: holds.clone(),
-                lacks: lacks.clone(),
-                why: why.clone(),
-                since: since.unwrap_or_else(|| now.into()),
-            };
-            line.doc.copies.insert(host.clone(), copy);
-        }
-        Change::CopyLevelled { host, holds } => {
-            line.doc.copies.remove(host);
-            line.log(
-                now,
-                Event::CopyLevelled {
-                    host: host.clone(),
-                    at: holds.clone(),
-                },
-            );
-        }
-        Change::WriteRefused { cause, by } => write_refused(line, now, cause, by),
-        Change::WriteRefusalEnded { cause, at } => {
-            let ended = cause.key();
-            line.doc.refused_writes.retain(|c| c.key() != ended);
-            line.log(
-                at,
-                Event::ProtectedEnded {
-                    host: cause.host.clone(),
-                    reference: cause.reference.clone(),
-                    command: cause.command.clone(),
-                    times: cause.times,
-                    first: cause.first.clone(),
-                    last: cause.last.clone(),
-                },
-            );
-        }
-        Change::PlaceReleased {
-            place,
-            worktree,
-            gone,
-            ran,
-            failed,
-            forced,
-        } => {
-            line.doc.release.retain(|p| p != place);
-            line.doc.failed_releases.retain(|f| f.place != *place);
-            let (place, worktree) = (place.clone(), worktree.clone());
-            line.log(
-                now,
-                match gone {
-                    true => Event::Gone {
-                        place,
-                        worktree,
-                        ran: *ran,
-                        failed: failed.clone(),
-                    },
-                    false => Event::Released {
-                        place,
-                        worktree,
-                        accepted: forced.clone(),
-                    },
-                },
-            );
-        }
-        Change::ReleaseFailed {
-            host,
-            place,
-            failed,
-            tries,
-            stopped,
-            preview,
-        } => {
-            if !preview {
-                line.doc.failed_releases.retain(|f| f.place != *place);
-                line.doc.failed_releases.push(FailedRelease {
-                    place: place.clone(),
-                    failed: failed.clone(),
-                    tries: *tries,
-                    at: now.into(),
-                    stopped: *stopped,
-                    host: Some(host.clone()),
-                });
-                if *stopped {
-                    line.doc.release.retain(|p| p != place);
-                }
-            }
-            line.log(
-                now,
-                Event::ReleaseFailed {
-                    place: place.clone(),
-                    failed: failed.clone(),
-                    tries: *tries,
-                    held: *stopped,
-                },
-            );
-        }
-        Change::TakesGiven { given } => line.doc.owed_takes.retain(|o| !given.contains(o)),
-        Change::ReleaseDecided { places } => line.doc.release.extend(places.iter().cloned()),
-        Change::ChecksAsked {
-            ask,
-            revision,
-            checks,
-        } => match line.doc.asked.iter().position(|a| a.id == *ask) {
-            // One asked for again is the last asked.
-            Some(at) => {
-                let mut a = line.doc.asked.remove(at);
-                a.checks.clone_from(checks);
-                line.doc.asked.push(a);
-            }
-            None => {
-                line.doc.next_place += 1;
-                line.doc.asked.push(AskedChecks {
-                    id: ask.clone(),
-                    revision: revision.clone(),
-                    checks: checks.clone(),
-                    runs: Vec::new(),
-                    failed: BTreeMap::new(),
-                    run_logs: BTreeMap::new(),
-                    not_run_runs: 0,
-                    published: false,
-                    error: None,
-                });
-            }
-        },
-        Change::AskOpened { ask, afresh } => {
-            if let Some(a) = line.doc.asked.iter_mut().find(|a| a.id == *ask) {
-                for c in &mut a.checks {
-                    c.wanted = false;
-                }
-                if *afresh {
-                    a.not_run_runs = 0;
-                }
-            }
-        }
-        Change::AskFailed { ask, error } => {
-            if let Some(a) = line.doc.asked.iter_mut().find(|a| a.id == *ask) {
-                a.error.clone_from(error);
-            }
-        }
-    }
-}
-
-/// The runs of `combination` are opened, and it is under test: each run, the
-/// one that the deciding host takes with it, then the test.
-fn test_began(
-    line: &mut Line,
-    by: Writer<'_>,
-    combination: &str,
-    every_check: bool,
-    runs: &[SystemRun],
-    taken: Option<&Taken>,
-) {
-    let now = by.at;
-    let Some(c) = line.candidate_mut(combination) else {
-        return;
-    };
-    c.state = CandidateState::Testing;
-    c.every_check = every_check;
-    c.opened = Some(now.into());
-    c.runs = runs.to_vec();
-    if let Some((taken, r)) = taken.and_then(|t| Some((t, c.runs.get_mut(t.run)?))) {
-        r.state = RunState::Claimed;
-        r.place = Some(taken.place.clone());
-        r.claim = taken.by.as_deref().map(|h| Claim::new(h, now));
-    }
-    let c = c.clone();
-    if taken.is_some() {
-        line.doc.next_place += 1;
-    }
-    for (run, r) in c.runs.iter().enumerate() {
+        let Some(hold) = line.doc.gate_held.take() else {
+            return;
+        };
+        let revision = waits(line, &hold.ids).then_some(at);
         line.log(
             now,
-            Event::Opened {
-                combination: c.revision.clone(),
-                system: r.system.clone(),
-                run,
+            Event::GateHoldEnded {
+                entries: hold.entries,
+                revision,
             },
         );
-        if r.state == RunState::Claimed {
-            line.log(
-                now,
-                Event::Claimed {
-                    combination: c.revision.clone(),
-                    system: r.system.clone(),
-                    host: by.host.into(),
-                    unanswered: None,
-                },
-            );
-        }
     }
-    line.sub_mut(c.newest()).tested = Some(Tested {
-        combination: c.revision.clone(),
-        on: c.on.clone(),
-        submissions: c.submissions.clone(),
-    });
-    line.log(
-        now,
-        Event::Testing {
-            combination: c.revision.clone(),
-            submissions: c.submissions.clone(),
-            place: taken.map(|t| t.place.clone()).unwrap_or_default(),
-        },
-    );
 }
 
-/// What the reading of run `run`'s report said beside its outcomes, each a
-/// line of the branch's log.
-fn read_said(line: &mut Line, by: Writer<'_>, run: &RunRef, read: &RunRead) {
-    let Some(combination) = line.owner(&run.owner).map(|x| x.revision) else {
-        return;
-    };
-    let mut said = Vec::new();
-    if let Some(d) = &read.detail {
-        said.push(Event::Detail {
-            combination: combination.clone(),
-            system: d.system.clone(),
-            detail: d.said.clone(),
-            kept_out: d.kept_out.clone(),
-            refusals_unread: d.refusals_unread.clone(),
-            refused: d.refused.clone(),
-        });
-    }
-    for (task, tests) in &read.quarantined {
-        said.push(Event::Quarantined {
-            combination: combination.clone(),
+/// Each check that a run ended with no outcome for, with why.
+fn left_not_run(ended: &Ended) -> Vec<NotRun> {
+    let none = ended.outcomes.iter().filter_map(|(task, o)| match o {
+        CheckOutcome::None { why } => Some(NotRun {
             task: task.clone(),
-            tests: tests.clone(),
+            reason: why.clone(),
+            key: None,
+        }),
+        _ => None,
+    });
+    none.collect()
+}
+
+/// What the settings check refused, as `file` holds it.
+fn refused_of(
+    file: Option<&v8::FileOrNoneInner>,
+    files: &dyn Files,
+) -> Vec<sluice_seams::SettingsRefusal> {
+    let bytes = file.and_then(|f| files.read(&f.digest.0));
+    bytes
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_else(|| vec![unread_refusal()])
+}
+
+fn unread_refusal() -> sluice_seams::SettingsRefusal {
+    sluice_seams::SettingsRefusal {
+        file: POLICY_PATH.into(),
+        line: None,
+        gate: None,
+        entry: None,
+        why: "what the check refused is kept on the computer that ran it".into(),
+        rule: None,
+        sluice: None,
+    }
+}
+
+fn outcome_of(e: &v8::CheckEnd) -> CheckOutcome {
+    match e.outcome {
+        v8::EndOutcome::Passed => CheckOutcome::Passed,
+        v8::EndOutcome::Failed => CheckOutcome::Failed,
+        v8::EndOutcome::Unproven => CheckOutcome::Unproven,
+        v8::EndOutcome::None => CheckOutcome::None {
+            why: e.why.0.clone().unwrap_or_default(),
+        },
+    }
+}
+
+/// Each check that failed in a run, from its own end: with the key of its
+/// result where it has one, or else with why it was not run or with the
+/// tasks that failed it. The verdict says each of them whole.
+fn failed_of(
+    ends: &[v8::CheckEnd],
+    ended: &Ended,
+    results: &[Heard],
+    system: Option<&str>,
+    log: Option<&Printed>,
+) -> Vec<FailedTask> {
+    let failed = |check: &str| ended.outcomes.get(check) == Some(&CheckOutcome::Failed);
+    let of = |check: &str| results.iter().rev().find(|r| r.check == check && r.failed);
+    let failing: Vec<String> = results
+        .iter()
+        .filter(|r| r.failed && failed(&r.check))
+        .map(|r| r.check.clone())
+        .collect();
+    let mut all = Vec::new();
+    for e in ends {
+        if !failed(&e.check.0) || e.check.0 == SETTINGS_CHECK {
+            continue;
+        }
+        let result = of(&e.check.0);
+        let why = e.why.0.clone();
+        // A check that has a result under no failed key is failed by the
+        // tasks that it depends on.
+        let failed_by = match (result, &why) {
+            (None, None) if !ended.timed_out => failing.clone(),
+            _ => Vec::new(),
+        };
+        let own = |r: &Heard| r.system.clone();
+        all.push(FailedTask {
+            task: e.check.0.clone(),
+            hash: result.map(|r| r.key.clone()).unwrap_or_default(),
+            log: log
+                .filter(|_| failed_by.is_empty())
+                .and_then(|l| l.of(&e.check.0)),
+            flaky: None,
+            system: result.and_then(own).or(system.map(str::to_string)),
+            not_run: why.clone().filter(|_| result.is_none()),
+            failed_by,
+            unsigned: why.filter(|_| result.is_some()),
+            unsigned_pass: None,
+            settings: Vec::new(),
         });
     }
-    if let Some(why) = &read.quarantine_unread {
-        said.push(Event::QuarantineUnread {
-            combination: combination.clone(),
-            why: why.clone(),
-        });
+    all
+}
+
+/// What a run's end says beside its outcomes.
+struct Said {
+    detail: Option<RunDetail>,
+    kept_out: Vec<String>,
+    beside: wire::Told,
+}
+
+/// The lines of a run's end that no outcome gives, and the counts of what it
+/// ran and replayed.
+#[allow(clippy::too_many_arguments)]
+fn said_of(
+    line: &mut Line,
+    by: Writer<'_>,
+    combination: &Rev,
+    ended: &Ended,
+    ends: &[v8::CheckEnd],
+    results: &[Heard],
+    said: Said,
+    files: &dyn Files,
+    owner: &str,
+) {
+    let now = by.at;
+    for r in results {
+        let (task, hash) = (r.check.clone(), r.key.clone());
+        let outcome = match r.failed {
+            true => sluice_seams::Outcome::Fail,
+            false => sluice_seams::Outcome::Pass,
+        };
+        let combination = combination.clone();
+        line.log(
+            now,
+            match r.replayed {
+                false => Event::Ran {
+                    combination,
+                    task,
+                    hash,
+                    outcome,
+                    host: r.host.clone().unwrap_or_default(),
+                },
+                true => Event::Replayed {
+                    combination,
+                    task,
+                    hash,
+                    outcome,
+                    from_run_at: None,
+                },
+            },
+        );
     }
-    if !read.unproven.is_empty() {
-        said.push(Event::Unproven {
-            combination: combination.clone(),
-            tasks: read.unproven.iter().map(|u| u.task.clone()).collect(),
-            keys: read.unproven.clone(),
-        });
+    let beside = said.beside;
+    if let Some(why) = beside.quarantine_unread {
+        line.log(
+            now,
+            Event::QuarantineUnread {
+                combination: combination.clone(),
+                why,
+            },
+        );
     }
-    if !read.uncounted.is_empty() {
-        said.push(Event::Uncounted {
-            combination,
-            tasks: read.uncounted.clone(),
-            host: by.host.into(),
-        });
+    let of_executor = beside.refused.is_some() || beside.refusals_unread.is_some();
+    if said.detail.is_some() || !said.kept_out.is_empty() || of_executor {
+        line.log(
+            now,
+            Event::Detail {
+                combination: combination.clone(),
+                system: results.iter().find_map(|r| r.system.clone()),
+                detail: said.detail.unwrap_or_default(),
+                kept_out: said.kept_out,
+                refusals_unread: beside.refusals_unread,
+                refused: beside.refused,
+            },
+        );
     }
-    for event in said {
-        line.log(by.at, event);
+    // A check that passed with failed tests passed since each of them is in
+    // quarantine.
+    let mut quarantined = Vec::new();
+    for r in results.iter().filter(|r| r.failed) {
+        if ended.outcomes.get(&r.check) != Some(&CheckOutcome::Passed) {
+            continue;
+        }
+        let tests = r.tests.as_deref().and_then(|d| files.read(d));
+        let tests = tests.and_then(|b| serde_json::from_slice::<RecordedTests>(&b).ok());
+        let tests = tests.map(|t| t.failed().to_vec()).unwrap_or_default();
+        line.log(
+            now,
+            Event::Quarantined {
+                combination: combination.clone(),
+                task: r.check.clone(),
+                tests: tests.clone(),
+            },
+        );
+        quarantined.push((r.check.clone(), tests));
     }
-    if let Some(c) = line.candidate_mut(&run.owner) {
-        c.ran += read.ran;
-        c.replayed += read.replayed;
+    let unproven: Vec<UnprovenKey> = ends
+        .iter()
+        .filter(|e| matches!(e.outcome, v8::EndOutcome::Unproven))
+        .map(|e| UnprovenKey {
+            task: e.check.0.clone(),
+            key: results
+                .iter()
+                .find(|r| r.check == e.check.0)
+                .map(|r| r.key.clone())
+                .unwrap_or_default(),
+            why: e.why.0.clone().unwrap_or_default(),
+        })
+        .collect();
+    if !unproven.is_empty() {
+        line.log(
+            now,
+            Event::Unproven {
+                combination: combination.clone(),
+                tasks: unproven.iter().map(|u| u.task.clone()).collect(),
+                keys: unproven,
+            },
+        );
+    }
+    let uncounted = |o: &CheckOutcome| matches!(o, CheckOutcome::None { why } if why == super::checks::UNCOUNTED);
+    let tasks: Vec<String> = ended
+        .outcomes
+        .iter()
+        .filter(|(_, o)| uncounted(o))
+        .map(|(task, _)| task.clone())
+        .collect();
+    if !tasks.is_empty() {
+        line.log(
+            now,
+            Event::Uncounted {
+                combination: combination.clone(),
+                tasks,
+                host: by.host.into(),
+            },
+        );
+    }
+    if let Some(c) = line.candidate_mut(owner) {
+        let replayed = results.iter().filter(|r| r.replayed).count();
+        c.ran += results.len() - replayed;
+        c.replayed += replayed;
+        c.quarantined.extend(quarantined);
+    }
+}
+
+fn not_run_of(n: &v8::NotRun) -> NotRun {
+    NotRun {
+        task: n.task.0.clone(),
+        reason: n.reason.0.clone(),
+        key: n.key.0.clone(),
     }
 }
 
 /// The run that `run` names, to change it, with what it runs at.
-fn run_of<'l>(line: &'l mut Line, run: &RunRef) -> Option<(sluice_seams::Rev, &'l mut SystemRun)> {
+fn run_of<'l>(line: &'l mut Line, run: &RunRef) -> Option<(Rev, &'l mut SystemRun)> {
     let x = line.owner_mut(&run.owner)?;
     let revision = x.revision;
     Some((revision, x.runs.get_mut(run.run)?))
@@ -1042,8 +1337,45 @@ fn places_left(c: &Candidate, host: &str) -> Vec<String> {
         .collect()
 }
 
-fn submitted(line: &mut Line, now: &str, new: &NewSubmission) {
-    let id = new.submission;
+/// The checks that a combination drops with their tasks: no result of them
+/// is asked for.
+fn not_asked(line: &mut Line, now: &str, combination: &str, outcomes: &[v8::CheckEnd]) {
+    let Some(c) = line.candidate_mut(combination) else {
+        return;
+    };
+    c.not_asked = outcomes.iter().map(|e| e.check.0.clone()).collect();
+    let (combination, checks) = (c.revision.clone(), c.not_asked.clone());
+    line.log(
+        now,
+        Event::NotAsked {
+            combination,
+            checks,
+        },
+    );
+}
+
+fn submitted(line: &mut Line, now: &str, change: &v8::Change) {
+    let v8::Change::Submitted {
+        after,
+        agent,
+        attempt,
+        drive,
+        from_head,
+        group,
+        head,
+        host,
+        priority,
+        subject,
+        submission,
+        submitted_at,
+        takes,
+        work,
+        ..
+    } = change
+    else {
+        return;
+    };
+    let id = number(submission);
     let landing = line.doc.landing.as_ref();
     let waits = landing.is_some_and(|l| l.refused.is_some());
     line.subs.insert(
@@ -1052,12 +1384,19 @@ fn submitted(line: &mut Line, now: &str, new: &NewSubmission) {
             schema: SUBMISSION_SCHEMA.into(),
             id,
             branch: line.branch.clone(),
-            head: new.head.clone(),
-            from: new.from.clone(),
-            submitted: now.into(),
-            after: new.after.clone(),
-            priority: new.priority,
-            attempt: new.attempt,
+            head: rev(head),
+            from: Submitter {
+                agent: agent.0.clone(),
+                worktree: work.0.clone(),
+                path: None,
+                head: from_head.0.clone(),
+                host: host.0.clone(),
+                session: None,
+            },
+            submitted: submitted_at.0.clone(),
+            after: numbers(after),
+            priority: priority.0,
+            attempt: counted(attempt),
             state: match waits {
                 true => State::Waiting,
                 false => State::Queued,
@@ -1073,16 +1412,17 @@ fn submitted(line: &mut Line, now: &str, new: &NewSubmission) {
             was: None,
             carried_from: None,
             held: None,
-            subject: new.subject.clone(),
+            subject: subject.0.clone(),
             beside: None,
             covered_by: None,
-            act: new.group,
-            trace: new.trace.clone(),
-            drive: new.drive.clone(),
+            act: group.0.as_deref().and_then(|g| g.parse().ok()),
+            trace: None,
+            drive: drive.0.clone(),
+            takes: takes.0.as_ref().map(|t| t.branch.0.clone()),
             under_test_ms: 0,
             under_test_since: None,
             runs_with_no_outcome: 0,
-            span: new.span.clone(),
+            span: None,
             step: Some(InStep::new(QueueStep::Intake, now)),
             sent_back: None,
         },
@@ -1091,7 +1431,77 @@ fn submitted(line: &mut Line, now: &str, new: &NewSubmission) {
         now,
         Event::Submitted {
             id,
-            head: new.head.clone(),
+            head: rev(head),
+        },
+    );
+}
+
+fn conflicted(line: &mut Line, now: &str, id: u64, paths: &[v8::Path], with: &[u64]) {
+    let paths: Vec<String> = paths.iter().map(|p| p.0.clone()).collect();
+    let met = with.iter().filter_map(|id| line.subs.get(id));
+    let contested: Vec<sluice_seams::Contested> = met
+        .map(|s| sluice_seams::Contested {
+            id: s.id,
+            from: s.from.clone(),
+        })
+        .collect();
+    let Some(s) = line.subs.get_mut(&id) else {
+        return;
+    };
+    s.state = State::Conflict;
+    s.sent_back = Some(SentBack {
+        name: WayBack::Conflicting,
+        at: now.into(),
+    });
+    s.conflict = Some(ConflictRecord {
+        paths: paths.clone(),
+        with: contested.clone(),
+    });
+    line.log(
+        now,
+        Event::Conflict {
+            id,
+            paths: paths.clone(),
+            with: with.to_vec(),
+        },
+    );
+    owe(
+        line,
+        id,
+        DecidedRecord::Conflict {
+            paths,
+            with: contested,
+        },
+    );
+}
+
+fn started(line: &mut Line, now: &str, run: &RunRef, handle: &str, since: &str) {
+    let Some((combination, r)) = run_of(line, run) else {
+        return;
+    };
+    r.state = RunState::Running;
+    let of_pool = r.holder().is_some_and(|h| h.starts_with("pool/"));
+    r.run = (!of_pool).then(|| RunHandle(handle.into()));
+    r.running = Some(since.into());
+    let system = r.system.clone();
+    // How long a pool took from its dispatch to the start is kept for its
+    // usual start.
+    let waited = r.claim.as_ref().and_then(|k| {
+        let pool = start_failures::pool_of(&k.by)?;
+        let at = k.dispatched.as_deref()?;
+        Some((pool, seconds_between(at, since)?))
+    });
+    if let Some((pool, waited)) = waited {
+        let pool = pool.trim_start_matches("pool/");
+        line.doc
+            .note_pool_start(pool, waited.max(0.0).round() as u64);
+    }
+    line.log(
+        now,
+        Event::Running {
+            combination,
+            system,
+            run: run.run,
         },
     );
 }
@@ -1116,11 +1526,574 @@ fn closed(line: &mut Line, now: &str, run: &RunRef) {
     );
 }
 
+/// A combination's verdict, with each check that failed. One that passed
+/// and is read again as failed is so for the passes that no signed result
+/// bears out.
+fn judged(
+    line: &mut Line,
+    now: &str,
+    combination: &str,
+    failed: &[v8::FailedCheck],
+    result: &v8::CombinationResult,
+    window: usize,
+    refused: Option<Vec<sluice_seams::SettingsRefusal>>,
+) {
+    let branch = line.branch.clone();
+    let Some(c) = line.candidate(combination) else {
+        return;
+    };
+    let mut all: Vec<FailedTask> = Vec::new();
+    for f in failed {
+        let mut f = failed_task(f);
+        // What the run said of it that a verdict does not: where its output
+        // is, and what the settings check refused.
+        let of_run = c
+            .failed
+            .iter()
+            .find(|own| own.task == f.task && own.hash == f.hash && own.system == f.system);
+        f.log = of_run.and_then(|own| own.log.clone());
+        if f.task == SETTINGS_CHECK {
+            let ends = c.runs.iter().filter_map(|r| r.ended.as_ref());
+            f.settings = match &refused {
+                Some(refused) => refused.clone(),
+                None => ends.flat_map(|e| e.settings.clone()).collect(),
+            };
+        }
+        if let Some(k) = f.flaky.as_mut().filter(|k| k.other.branch == branch) {
+            k.other.log = kept_log(line, &f.task, &k.other.combination);
+        }
+        all.push(f);
+    }
+    let unsigned: Vec<String> = all
+        .iter()
+        .filter(|f| f.unsigned_pass.is_some())
+        .map(|f| f.task.clone())
+        .collect();
+    let Some(c) = line.candidate_mut(combination) else {
+        return;
+    };
+    c.failed = all;
+    c.state = match result {
+        v8::CombinationResult::Passed => CandidateState::Passed,
+        v8::CombinationResult::Failed => CandidateState::Failed,
+        v8::CombinationResult::TimedOut => CandidateState::TimedOut,
+        v8::CombinationResult::NotPassed => CandidateState::NotPassed,
+    };
+    c.passed_at = (c.state == CandidateState::Passed).then(|| now.into());
+    let event = match unsigned.is_empty() {
+        true => Event::Result {
+            combination: c.revision.clone(),
+            result: c.result_word().into(),
+            failed: c.failed.iter().map(|f| f.task.clone()).collect(),
+        },
+        false => Event::Unsigned {
+            combination: c.revision.clone(),
+            checks: unsigned,
+        },
+    };
+    line.doc.window = window;
+    line.log(now, event);
+}
+
+/// Where the output of `task` in a combination of this branch is kept.
+fn kept_log(line: &Line, task: &str, combination: &Rev) -> Option<String> {
+    let of = |failed: &[FailedTask]| {
+        let f = failed.iter().find(|f| f.task == task)?;
+        f.log.clone()
+    };
+    let formed = line.doc.candidates.iter();
+    let blamed = line.subs.values().filter(|s| {
+        let tested = s.tested.as_ref();
+        tested.is_some_and(|t| t.combination == *combination)
+    });
+    formed
+        .filter(|c| c.revision == *combination)
+        .find_map(|c| of(&c.failed))
+        .or_else(|| blamed.into_iter().find_map(|s| of(&s.failed)))
+}
+
+fn failed_task(f: &v8::FailedCheck) -> FailedTask {
+    FailedTask {
+        task: f.task.0.clone(),
+        hash: f.hash.0.clone().unwrap_or_default(),
+        log: None,
+        flaky: f.flaky.0.as_ref().map(|k| FlakyKey {
+            here: outcome(&k.here),
+            at: k.at.0.clone(),
+            host: k.host.0.clone(),
+            other: Recorded {
+                outcome: outcome(&k.other.outcome),
+                at: k.other.at.0.clone(),
+                branch: k.other.branch.0.clone(),
+                combination: rev(&k.other.revision),
+                host: k.other.host.0.clone(),
+                worktree: None,
+                log: None,
+            },
+        }),
+        system: f.system.0.clone(),
+        not_run: f.not_run.0.clone(),
+        failed_by: names(&f.failed_by),
+        unsigned: f.unsigned.0.clone(),
+        unsigned_pass: f.unsigned_pass.0.clone(),
+        settings: Vec::new(),
+    }
+}
+
+fn outcome(o: &v8::Outcome) -> sluice_seams::Outcome {
+    match o {
+        v8::Outcome::Pass => sluice_seams::Outcome::Pass,
+        v8::Outcome::Fail => sluice_seams::Outcome::Fail,
+    }
+}
+
+/// A landing that was decided does not go on. One that the remote refused
+/// with the branch where it was expected goes for a submission that left.
+fn landing_dropped(line: &mut Line, now: &str, found: Option<Rev>) {
+    let Some(landing) = line.doc.landing.clone() else {
+        return;
+    };
+    line.doc.landing = None;
+    for id in &landing.ids {
+        let held = |s: &&mut Submission| matches!(s.state, State::Landing | State::Refused);
+        if let Some(s) = line.subs.get_mut(id).filter(held) {
+            s.state = State::Queued;
+            s.tested = None;
+            s.result = None;
+            s.covered_by = None;
+        }
+    }
+    // The branch refused nothing where it stands as it was expected.
+    if found.as_ref() == Some(&landing.from) {
+        return;
+    }
+    line.log(
+        now,
+        Event::Refused {
+            ids: landing.ids,
+            expected: landing.from,
+            found,
+        },
+    );
+}
+
+/// The branch held the work of `commits` already.
+fn found_landed(line: &mut Line, now: &str, commits: &[v8::Commit]) {
+    let ids = commits.iter().map(|c| number(&c.submission)).collect();
+    let Some(to) = commits.last().map(|c| rev(&c.commit)) else {
+        return;
+    };
+    for c in commits {
+        let id = number(&c.submission);
+        let Some(s) = line.subs.get_mut(&id) else {
+            continue;
+        };
+        s.state = State::Landed;
+        s.landed_as = Some(rev(&c.commit));
+        s.landed_elsewhere = true;
+        s.held = None;
+        owe(
+            line,
+            id,
+            DecidedRecord::Landed {
+                landed_as: rev(&c.commit),
+                beside: false,
+                covered_by: None,
+            },
+        );
+    }
+    line.log(now, Event::FoundLanded { ids, to });
+}
+
+/// The branch was moved aside with every commit on it: the name's queue
+/// begins anew, and counts on.
+fn set_aside(line: &mut Line) {
+    let doc = &mut line.doc;
+    doc.base = None;
+    doc.landed = None;
+    doc.verified = false;
+    doc.covered_by = None;
+    doc.candidates.clear();
+    doc.landing = None;
+    doc.held = None;
+    doc.key_held = None;
+    doc.gate_held = None;
+    doc.made_from = None;
+    doc.asked.clear();
+}
+
+fn key_held(line: &mut Line, now: &str, change: &v8::Change) {
+    let v8::Change::KeyHeld {
+        check,
+        combination,
+        file,
+        revision,
+        submissions,
+        why,
+    } = change
+    else {
+        return;
+    };
+    let ids = numbers(submissions);
+    // More submissions wait for the hold that stands.
+    if let Some(hold) = &mut line.doc.key_held {
+        if hold.check == check.0 && hold.file == file.0 {
+            hold.ids = ids;
+            return;
+        }
+    }
+    let found = combination.0.as_deref().and_then(|id| line.candidate(id));
+    let found = found.map_or_else(|| rev(revision), |c| c.revision.clone());
+    line.log(
+        now,
+        Event::KeyHeld {
+            check: check.0.clone(),
+            file: file.0.clone(),
+            combination: found,
+            ids: ids.clone(),
+        },
+    );
+    line.doc.key_held = Some(KeyHold {
+        check: check.0.clone(),
+        file: file.0.clone(),
+        why: why.0.clone(),
+        at: rev(revision),
+        ids,
+        since: now.into(),
+        told: Vec::new(),
+    });
+}
+
+/// Checks were asked for. Said with none, the ask has the runs that it
+/// wanted, and its last step went on.
+fn asked(line: &mut Line, now: &str, id: &str, checks: &[v8::AskedCheck], revision: Rev) {
+    let at = line.doc.asked.iter().position(|a| a.id == id);
+    if checks.is_empty() {
+        if let Some(a) = at.map(|at| &mut line.doc.asked[at]) {
+            a.error = None;
+            for c in &mut a.checks {
+                c.wanted = false;
+            }
+        }
+        return;
+    }
+    let mut a = match at {
+        // One asked for again is the last asked.
+        Some(at) => line.doc.asked.remove(at),
+        None => {
+            line.doc.next_place += 1;
+            AskedChecks {
+                id: id.into(),
+                revision,
+                checks: Vec::new(),
+                runs: Vec::new(),
+                failed: BTreeMap::new(),
+                run_logs: BTreeMap::new(),
+                not_run_runs: 0,
+                published: false,
+                error: None,
+            }
+        }
+    };
+    for c in checks {
+        let check = AskedCheck {
+            check: c.check.0.clone(),
+            tasks: names(&c.tasks),
+            at: now.into(),
+            by: c.by.0.clone(),
+            wanted: true,
+        };
+        match a.checks.iter_mut().find(|x| x.check == check.check) {
+            Some(x) => *x = check,
+            None => a.checks.push(check),
+        }
+    }
+    line.doc.asked.push(a);
+}
+
+/// What a computer says of itself or of its own copy of the branch: no
+/// verdict reads it.
+fn told(line: &mut Line, now: &str, change: &v8::Change) {
+    use v8::Change as C;
+    match change {
+        C::PlaceReleased {
+            failed,
+            forced,
+            gone,
+            place,
+            ran,
+            worktree,
+        } => {
+            line.doc.release.retain(|p| *p != place.0);
+            line.doc.failed_releases.retain(|f| f.place != place.0);
+            let (place, worktree) = (place.0.clone(), worktree.0.clone());
+            line.log(
+                now,
+                match gone.0 {
+                    true => Event::Gone {
+                        place,
+                        worktree,
+                        ran: ran.0,
+                        failed: failed.0.clone(),
+                    },
+                    false => Event::Released {
+                        place,
+                        worktree,
+                        accepted: forced.0.clone(),
+                    },
+                },
+            );
+        }
+        C::ReleaseFailed {
+            failed,
+            host,
+            place,
+            stopped,
+            tries,
+        } => {
+            // A preview's place is none of the branch's to let go.
+            let owed = line.doc.release.contains(&place.0)
+                || line.doc.failed_releases.iter().any(|f| f.place == place.0);
+            if owed {
+                line.doc.failed_releases.retain(|f| f.place != place.0);
+                line.doc.failed_releases.push(FailedRelease {
+                    place: place.0.clone(),
+                    failed: failed.0.clone(),
+                    tries: counted(tries),
+                    at: now.into(),
+                    stopped: stopped.0,
+                    // Named where other hosts hold checkouts of the branch.
+                    host: line.doc.lead.as_ref().map(|_| host.0.clone()),
+                });
+                if stopped.0 {
+                    line.doc.release.retain(|p| *p != place.0);
+                }
+            }
+            line.log(
+                now,
+                Event::ReleaseFailed {
+                    place: place.0.clone(),
+                    failed: failed.0.clone(),
+                    tries: counted(tries),
+                    held: stopped.0,
+                },
+            );
+        }
+        C::CopyBehind {
+            holds,
+            host,
+            lacks,
+            why,
+        } => {
+            let since = line.doc.copies.get(&host.0).map(|e| e.since.clone());
+            line.log(
+                now,
+                Event::CopyBehind {
+                    host: host.0.clone(),
+                    at: rev_or_none(holds),
+                    lacks: rev(lacks),
+                    why: why.0.clone(),
+                },
+            );
+            let copy = CopyBehind {
+                at: rev_or_none(holds),
+                lacks: rev(lacks),
+                why: why.0.clone(),
+                since: since.unwrap_or_else(|| now.into()),
+            };
+            line.doc.copies.insert(host.0.clone(), copy);
+        }
+        C::CopyLevelled { holds, host, .. } => {
+            line.doc.copies.remove(&host.0);
+            if let Some(at) = rev_or_none(holds) {
+                line.log(
+                    now,
+                    Event::CopyLevelled {
+                        host: host.0.clone(),
+                        at,
+                    },
+                );
+            }
+        }
+        C::WriteRefused {
+            command,
+            first_at,
+            from,
+            host,
+            last_at,
+            ref_,
+            times,
+            to,
+        } => {
+            let cause = RefusedWrite {
+                host: host.0.clone(),
+                reference: ref_.0.clone(),
+                command: command_of(&command.0),
+                times: counted(times),
+                first: first_at.0.clone(),
+                last: last_at.0.clone(),
+                from: rev(from),
+                to: rev_or_none(to),
+            };
+            // A cause that stands counts one more write, and a new one is
+            // logged.
+            let causes = &mut line.doc.refused_writes;
+            if let Some(standing) = causes.iter_mut().find(|c| c.key() == cause.key()) {
+                *standing = cause;
+                return;
+            }
+            causes.push(cause.clone());
+            line.log(
+                now,
+                Event::Protected {
+                    reference: cause.reference,
+                    from: cause.from,
+                    to: cause.to,
+                    by: command.0.clone(),
+                    host: Some(cause.host),
+                },
+            );
+        }
+        C::WriteRefusalEnded {
+            command,
+            host,
+            ref_,
+            ..
+        } => {
+            let causes = &mut line.doc.refused_writes;
+            let key = (host.0.as_str(), ref_.0.as_str(), command.0.as_str());
+            let Some(at) = causes.iter().position(|c| c.key() == key) else {
+                return;
+            };
+            let cause = causes.remove(at);
+            // It ended a day after its last write, or now, where the host
+            // had more than are kept.
+            let ended = ends(&cause)
+                .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+                .filter(|t| t.as_str() <= now)
+                .unwrap_or_else(|| now.into());
+            line.log(
+                &ended,
+                Event::ProtectedEnded {
+                    host: cause.host,
+                    reference: cause.reference,
+                    command: cause.command,
+                    times: cause.times,
+                    first: cause.first,
+                    last: cause.last,
+                },
+            );
+        }
+        C::ProofMissing {
+            host,
+            runs,
+            since_at,
+            why,
+        } => {
+            let standing = &mut line.doc.proof_missing;
+            let same = |p: &&mut ProofMissing| p.host == host.0 && p.why == why.0;
+            if let Some(p) = standing.iter_mut().find(same) {
+                p.runs = counted(runs);
+                return;
+            }
+            standing.push(ProofMissing {
+                host: host.0.clone(),
+                why: why.0.clone(),
+                since: since_at.0.clone(),
+                runs: counted(runs),
+            });
+            line.log(
+                now,
+                Event::ProofMissing {
+                    host: host.0.clone(),
+                    why: why.0.clone(),
+                },
+            );
+        }
+        C::ProofKept {
+            host,
+            runs,
+            since_at,
+            why,
+        } => {
+            let standing = &mut line.doc.proof_missing;
+            standing.retain(|p| p.host != host.0 || p.why != why.0);
+            line.log(
+                now,
+                Event::ProofKept {
+                    host: host.0.clone(),
+                    why: why.0.clone(),
+                    since: since_at.0.clone(),
+                    stood: proof::stood(&since_at.0, now),
+                    runs: counted(runs),
+                },
+            );
+        }
+        _ => {}
+    }
+}
+
+/// What this computer alone keeps of the branch, since no other reads it:
+/// no event says it, and it is lost with nothing decided anew.
+pub(super) fn note(line: &mut Line, change: &super::Change) {
+    match change {
+        // Where it was submitted from, and what telemetry follows it by.
+        super::Change::Submitted(new) => {
+            if let Some(s) = line.subs.get_mut(&new.submission) {
+                s.from.clone_from(&new.from);
+                s.trace.clone_from(&new.trace);
+                s.span.clone_from(&new.span);
+            }
+        }
+        super::Change::WaitsBehind {
+            submission,
+            behind,
+            why,
+        } => {
+            if let Some(s) = line.subs.get_mut(submission) {
+                s.beside = Some(Beside::Behind {
+                    behind: *behind,
+                    why: *why,
+                });
+            }
+        }
+        super::Change::HoldTold { submissions } => {
+            let Some(hold) = &mut line.doc.key_held else {
+                return;
+            };
+            hold.told.extend(submissions);
+            let hold = hold.clone();
+            for id in submissions {
+                line.push_outcome(OutboxItem {
+                    id: hold.notice_key(*id),
+                    submission: *id,
+                    outcome: hold.told_as(),
+                });
+            }
+        }
+        super::Change::Landed(landed) => {
+            for taker in &landed.followed_by {
+                line.doc.owed_takes.retain(|o| o.branch != *taker);
+                line.doc.owed_takes.push(crate::records::OwedTake {
+                    branch: taker.clone(),
+                    head: landed.to.clone(),
+                });
+            }
+        }
+        super::Change::TakesGiven { given } => {
+            line.doc.owed_takes.retain(|o| !given.contains(o));
+        }
+        _ => {}
+    }
+}
+
 fn blamed(line: &mut Line, now: &str, id: u64, combination: &str) {
     let Some(c) = line.candidate(combination).cloned() else {
         return;
     };
-    let s = line.sub_mut(id);
+    let Some(s) = line.subs.get_mut(&id) else {
+        return;
+    };
     s.state = State::Failed;
     s.sent_back = Some(SentBack {
         name: WayBack::Blamed,
@@ -1175,7 +2148,9 @@ fn landing_started(line: &mut Line, intent: &LandingIntent) {
             on: x.on.clone(),
             submissions: x.submissions.clone(),
         });
-        let s = line.sub_mut(c.id);
+        let Some(s) = line.subs.get_mut(&c.id) else {
+            continue;
+        };
         s.state = State::Landing;
         s.result = tested.as_ref().map(|_| "passed".into());
         s.tested = tested;
@@ -1214,7 +2189,9 @@ fn landing_refused(line: &mut Line, now: &str, words: &str) {
         }
     }
     for id in &ids {
-        let s = line.sub_mut(*id);
+        let Some(s) = line.subs.get_mut(id) else {
+            continue;
+        };
         if s.state == State::Landing {
             s.state = State::Refused;
         }
@@ -1240,19 +2217,17 @@ fn landing_refused(line: &mut Line, now: &str, words: &str) {
     }
 }
 
-fn landed(line: &mut Line, by: Writer<'_>, landed: &super::Landed) {
+/// The landing that was decided is on the branch.
+fn landed(line: &mut Line, by: Writer<'_>) {
+    let Some(landed) = line.doc.landing.take() else {
+        return;
+    };
     let ids: Vec<u64> = landed.commits.iter().map(|c| c.id).collect();
-    line.doc.landing = None;
-    for taker in &landed.followed_by {
-        line.doc.owed_takes.retain(|o| o.branch != *taker);
-        line.doc.owed_takes.push(OwedTake {
-            branch: taker.clone(),
-            head: landed.to.clone(),
-        });
-    }
     let mut heads = Vec::new();
     for c in &landed.commits {
-        let s = line.sub_mut(c.id);
+        let Some(s) = line.subs.get_mut(&c.id) else {
+            continue;
+        };
         s.state = State::Landed;
         s.landed_as = Some(c.commit.clone());
         // Work landed beside carries the verdict that covered it, as its
@@ -1309,28 +2284,8 @@ fn landed(line: &mut Line, by: Writer<'_>, landed: &super::Landed) {
     });
     line.doc.release.extend(release);
     line.doc.base = Some(landed.to.clone());
-    line.doc.verified = landed.covered;
-    line.doc.covered_by = landed.covering.clone().filter(|_| landed.covered);
+    line.doc.verified = true;
+    line.doc.covered_by = landed.covering;
     // Every later read of the branch must contain it.
     line.doc.landed = Some(landed.to.clone());
-}
-
-/// A cause that stands counts one more write, and a new one is logged.
-fn write_refused(line: &mut Line, now: &str, cause: &RefusedWrite, by: &str) {
-    let causes = &mut line.doc.refused_writes;
-    if let Some(standing) = causes.iter_mut().find(|c| c.key() == cause.key()) {
-        *standing = cause.clone();
-        return;
-    }
-    causes.push(cause.clone());
-    line.log(
-        now,
-        Event::Protected {
-            reference: cause.reference.clone(),
-            from: cause.from.clone(),
-            to: cause.to.clone(),
-            by: by.into(),
-            host: Some(cause.host.clone()),
-        },
-    );
 }

@@ -11,8 +11,7 @@ use super::super::tests::{submit, Kept};
 use super::super::{Job, Outcome, Request};
 use super::*;
 use crate::policy::Policy;
-use crate::records::{Beside, DecidedRecord};
-use crate::settings::GateEntry;
+use crate::records::{Beside, DecidedRecord, HeldEntry};
 
 const POLICY: &str = r#"
 [tests]
@@ -232,6 +231,7 @@ fn beside(kept: &Kept, read: Vec<(u64, BesideFound)>) -> BesideRead {
     BesideRead {
         gate: gate(kept),
         passed_over: BTreeSet::new(),
+        waiting_takes: BTreeSet::new(),
         read,
     }
 }
@@ -286,12 +286,10 @@ fn refusal(entry: &str) -> SettingsRefusal {
     }
 }
 
-fn entry(name: &str) -> GateEntry {
-    GateEntry {
-        gate: "main".into(),
-        entry: name.into(),
-        line: None,
-        why: None,
+fn entry(name: &str) -> HeldEntry {
+    HeldEntry {
+        check: name.into(),
+        why: format!("main has no task {name}"),
     }
 }
 
@@ -385,6 +383,49 @@ fn a_key_that_names_a_file_the_tree_lacks_holds_the_branch_and_tells_once() {
     assert_eq!(kept.make(weigh(false)), Ok(Vec::new()));
     kept.make(weigh(true)).unwrap();
     assert!(kept.line.doc.key_held.is_none());
+}
+
+/// The branch moved past the combination before its run's end is read: the
+/// hold keeps the revision that the combination was formed on, so the push
+/// that brought the file ends it.
+#[test]
+fn a_key_hold_read_after_its_mend_ends_with_it() {
+    let (mut kept, chain) = passed(&["a"], 0);
+    kept.line.doc.base = Some(Rev::new("b1"));
+    let refused = Refused {
+        task: "a:test".into(),
+        key: "k".into(),
+        why: "its key names a file".into(),
+        file: Some("file".into()),
+    };
+    kept.make(Request::Lacks(Lacks {
+        combination: chain[0].clone(),
+        lacking: vec![(0, vec![refused])],
+    }))
+    .unwrap();
+    let hold = kept.line.doc.key_held.clone().unwrap();
+    assert_eq!(hold.at, Rev::new("b0"));
+    kept.make(Request::Weigh(Weigh {
+        at: Rev::new("b1"),
+        key_changed: true,
+        gate: None,
+    }))
+    .unwrap();
+    assert!(kept.line.doc.key_held.is_none());
+}
+
+/// A landing whose commit is on a lost lead's computer alone is formed
+/// again, and is not told of as refused.
+#[test]
+fn a_landing_whose_commit_is_elsewhere_goes_back_to_the_queue() {
+    let (mut kept, chain) = passed(&["a"], 1);
+    land(&mut kept, &chain, &[(1, "l1")]).unwrap();
+    assert_eq!(state(&kept, 1), State::Landing);
+    let changes = pushed(&mut kept, "l1", Came::Lost);
+    assert_eq!(changes, [Change::LandingDropped(WhyDropped::Lost)]);
+    assert_eq!(state(&kept, 1), State::Queued);
+    assert!(kept.line.doc.landing.is_none());
+    assert!(kept.line.doc.outbox.is_empty(), "nobody is told");
 }
 
 #[test]

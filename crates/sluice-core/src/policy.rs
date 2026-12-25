@@ -68,7 +68,8 @@ pub struct Policy {
     pub costs: BTreeMap<String, Cost>,
     /// `[runs_on]`: where each check may run, the branch's hosts or a pool
     /// of the policy, by a key read as a `[costs]` key is, by [`names`],
-    /// each list as written
+    /// each list as written, less each pool that is not there, which is a
+    /// fault ([`Fault::absent`])
     /// (`a-policy-lists-where-a-check-may-run@840893b4924b`). The table's
     /// old name `[place]` is read as it, with a warning.
     pub runs_on: BTreeMap<String, Vec<CheckPlace>>,
@@ -279,6 +280,18 @@ pub struct Fault {
     /// The table and the key: `[pools.github] setup`.
     pub key: String,
     pub why: String,
+    /// The pool that is not there, where the key is a `[runs_on]` list that
+    /// names one.
+    pub absent: Option<AbsentPool>,
+}
+
+/// A pool that a `[runs_on]` list names and the policy does not have. The
+/// list is read without it, never with a place that it does not name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AbsentPool {
+    /// The list's key: a check, a task, a pattern of tasks or a `#tag`.
+    pub check: String,
+    pub pool: String,
 }
 
 /// `[pools.<name>] setup`: one setup's name, or a list of names in the
@@ -827,6 +840,13 @@ struct PullRequestsForm {
 }
 
 impl Policy {
+    /// Each pool that is not there of a `[runs_on]` list that names `check`,
+    /// with why.
+    pub fn absent_pools(&self, check: &str) -> Vec<&Fault> {
+        let of = |f: &&Fault| f.absent.as_ref().is_some_and(|a| names(&a.check, check));
+        self.faults.iter().filter(of).collect()
+    }
+
     /// Whether sluice cannot read the setup this policy names for the pool
     /// `pool`.
     pub fn setup_unread(&self, pool: &str) -> bool {
@@ -978,6 +998,7 @@ impl Policy {
                     faults.push(Fault {
                         key: format!("{at} setup"),
                         why: format!("{e:#}"),
+                        absent: None,
                     });
                     Vec::new()
                 }),
@@ -1305,7 +1326,7 @@ impl Policy {
             }
             (t, None) => ("[runs_on]", t.unwrap_or_default()),
         };
-        let runs_on = runs_on(table, written, &pools)?;
+        let (runs_on, absent) = runs_on(table, written, &pools)?;
         let stands: BTreeMap<String, BTreeSet<CheckPlace>> = signers
             .iter()
             .map(|(name, s)| {
@@ -1320,8 +1341,9 @@ impl Policy {
         for (pattern, rules) in &mut branches {
             rules.runs_on = runs_on.clone();
             rules.stands = stands.clone();
-            no_check_left_no_place(table, pattern, rules)?;
+            no_check_left_no_place(table, pattern, rules, &absent)?;
         }
+        faults.extend(absent);
         Ok(Policy {
             tests,
             checkout,
@@ -2035,13 +2057,17 @@ fn costs(table: BTreeMap<String, toml::Value>) -> Result<BTreeMap<String, Cost>>
 /// list of names, an empty list, a name that is neither, a name twice, an
 /// empty key, and `"hosts"` where a pool is named `hosts` are refused,
 /// naming the table and the check
-/// (`a-policy-lists-where-a-check-may-run@840893b4924b`).
+/// (`a-policy-lists-where-a-check-may-run@840893b4924b`). A pool that is not
+/// there is a [`Fault`] beside the lists: its list is read without it, and
+/// one that names no other place is empty, so its check runs nowhere.
+#[allow(clippy::type_complexity)]
 fn runs_on(
     name: &str,
     table: BTreeMap<String, toml::Value>,
     pools: &[Pool],
-) -> Result<BTreeMap<String, Vec<CheckPlace>>> {
+) -> Result<(BTreeMap<String, Vec<CheckPlace>>, Vec<Fault>)> {
     let mut runs_on = BTreeMap::new();
+    let mut absent: Vec<Fault> = Vec::new();
     for (check, value) in table {
         let at = format!("{name} {check:?}");
         if check.trim().is_empty() {
@@ -2060,6 +2086,7 @@ fn runs_on(
             );
         }
         let mut list: Vec<CheckPlace> = Vec::new();
+        let mut lacks: Vec<String> = Vec::new();
         for name in names {
             let toml::Value::String(name) = name else {
                 bail!("{at} must list the names of places, not {name}");
@@ -2075,16 +2102,28 @@ fn runs_on(
             } else if pools.iter().any(|p| p.name == name) {
                 CheckPlace::Pool(name)
             } else {
+                if lacks.contains(&name) {
+                    bail!("{at} names {name} twice");
+                }
                 let pool_names: Vec<String> = pools.iter().map(|p| p.name.clone()).collect();
-                bail!(
-                    "{at} names {name:?}, which is neither \"{HOSTS}\" nor a pool of the policy; \
-                     {}",
-                    if pool_names.is_empty() {
-                        "the policy names no pool".to_owned()
-                    } else {
-                        format!("its pools are{}", listed(pool_names.iter()))
-                    }
-                );
+                absent.push(Fault {
+                    key: at.clone(),
+                    why: format!(
+                        "{at} names {name:?}, which is neither \"{HOSTS}\" nor a pool of the \
+                         policy; {}",
+                        if pool_names.is_empty() {
+                            "the policy names no pool".to_owned()
+                        } else {
+                            format!("its pools are{}", listed(pool_names.iter()))
+                        }
+                    ),
+                    absent: Some(AbsentPool {
+                        check: check.clone(),
+                        pool: name.clone(),
+                    }),
+                });
+                lacks.push(name);
+                continue;
             };
             if list.contains(&p) {
                 bail!("{at} names {p} twice");
@@ -2093,16 +2132,26 @@ fn runs_on(
         }
         runs_on.insert(check, list);
     }
-    Ok(runs_on)
+    Ok((runs_on, absent))
 }
 
 /// Refuses `rules`, the gate of the branches `pattern` names, where it
 /// requires a check that the keys naming it, of the table the file names
 /// `table`, leave no place in common: the check could never run, and every combination of the branch
 /// would end with no outcome. The refusal names the branch, the check and
-/// each of those keys.
-fn no_check_left_no_place(table: &str, pattern: &str, rules: &Rules) -> Result<()> {
-    for check in &rules.require {
+/// each of those keys. A check that a list of `absent` names is passed by:
+/// it lacks a pool that is not there, which is its list's own fault.
+fn no_check_left_no_place(
+    table: &str,
+    pattern: &str,
+    rules: &Rules,
+    absent: &[Fault],
+) -> Result<()> {
+    let lacks = |check: &str| {
+        let mut lists = absent.iter().filter_map(|f| f.absent.as_ref());
+        lists.any(|a| names(&a.check, check))
+    };
+    for check in rules.require.iter().filter(|c| !lacks(c)) {
         if rules.places_of(check).is_some_and(|p| p.is_empty()) {
             let keys: Vec<String> = rules
                 .place_keys_of(check)
@@ -2558,6 +2607,9 @@ hold = "5m"
         }
         let no_pool = refused(&[], "\"cli:dist-*\" = [\"forge\"]");
         assert!(no_pool.contains("names no pool"), "{no_pool}");
+        // ...one that it names twice.
+        let twice = refused(&["github"], "\"cli:build\" = [\"forge\", \"forge\"]");
+        assert!(twice.contains("forge twice"), "{twice}");
         // An empty list.
         let empty = refused(&["github"], "\"cli:build\" = []");
         for w in ["[runs_on]", "cli:build", "no place"] {
@@ -2592,6 +2644,68 @@ hold = "5m"
             key.contains("[runs_on]") && key.contains("names no check"),
             "{key}"
         );
+    }
+
+    /// gate-mend's "One of two places is there": a list is read without a
+    /// pool that is not there, never with a place that it does not name, and
+    /// the fault names the list, the pool and those there are.
+    #[test]
+    fn a_list_reads_without_a_pool_that_is_not_there() {
+        let read = |place: &str| {
+            let text = placed(&["studio"], &["cli:dist", "cli:build"], place);
+            Policy::read(text.as_bytes()).unwrap()
+        };
+        let p = read("\"cli:dist\" = [\"forge\", \"studio\"]");
+        let main = p.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.places_of("cli:dist"), places(&["studio"]));
+        let dist = ["cli:dist".to_string()];
+        assert!(main.may_run_in_pool(&dist, "studio"));
+        assert!(!main.may_run_in_pool(&dist, "forge") && !main.may_run_on(&dist, None));
+        // A check that no list names may run anywhere, as before.
+        assert_eq!(main.places_of("cli:build"), None);
+        let [fault] = &p.faults[..] else {
+            panic!("one fault: {:?}", p.faults);
+        };
+        assert_eq!(fault.key, "[runs_on] \"cli:dist\"");
+        let absent = AbsentPool {
+            check: "cli:dist".into(),
+            pool: "forge".into(),
+        };
+        assert_eq!(fault.absent, Some(absent));
+        assert!(
+            fault.why.contains("\"forge\"") && fault.why.contains("studio"),
+            "{}",
+            fault.why
+        );
+        assert_eq!(p.absent_pools("cli:dist"), [fault]);
+        assert!(p.absent_pools("cli:build").is_empty());
+
+        // Two pools that are not there are two faults.
+        let p = read("\"cli:dist\" = [\"forge\", \"hosts\", \"mill\"]");
+        let main = p.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.places_of("cli:dist"), places(&[HOSTS]));
+        let pools: Vec<&str> = p
+            .faults
+            .iter()
+            .filter_map(|f| f.absent.as_ref())
+            .map(|a| a.pool.as_str())
+            .collect();
+        assert_eq!(pools, ["forge", "mill"]);
+
+        // A list under the table's old name is told by that name.
+        let text = placed(&["studio"], &["cli:dist"], "\"cli:dist\" = [\"forge\"]");
+        let old = Policy::read(text.replace("[runs_on]", "[place]").as_bytes()).unwrap();
+        assert_eq!(old.faults[0].key, "[place] \"cli:dist\"");
+
+        // Lists that leave a check no place with every pool there are still
+        // refused.
+        let apart = placed(
+            &["studio"],
+            &["cli:dist"],
+            "\"cli:*\" = [\"hosts\"]\n\"cli:dist\" = [\"studio\"]\n\"cli:x\" = [\"forge\"]",
+        );
+        let e = Policy::read(apart.as_bytes()).expect_err("no place in common");
+        assert!(format!("{e:#}").contains("no place in common"), "{e:#}");
     }
 
     /// check-places' "Two keys" and "A task under a tag": a check may run

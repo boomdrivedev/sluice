@@ -13,36 +13,23 @@ use super::checks::{
 };
 use super::runs::{Counted, Ending};
 use super::signed::SignedResults;
-use super::{Change, Detail, Draft, RunRead, RunRef};
+use super::{Change, Detail, Draft, Output, RunRead, RunRef};
 use crate::line::RunOwner;
 use crate::policy::Rules;
 use crate::records::{
-    AskedChecks, CheckOutcome, Ended, FailedTask, ResultKind, ResultLine, RunLog, UnprovenKey,
+    AskedChecks, CheckOutcome, Ended, FailedTask, ResultKind, ResultLine, UnprovenKey,
 };
 use crate::verdict;
 
 /// What a run printed, kept.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kept {
-    /// Where the output of the whole run is kept.
-    pub log: RunLog,
-    /// Where each task's own output is kept.
-    pub tasks: BTreeMap<String, String>,
+    /// What the run printed, what each failed task printed of its own first;
+    /// none where that was gone before it was read.
+    pub output: Option<Output>,
     /// Where the output of the other run of a flaky task is kept, by the
     /// task.
     pub other: BTreeMap<String, String>,
-}
-
-impl Kept {
-    /// Point each of `failed` at what it printed, its own or else the run's.
-    /// A check that another task failed never ran, and printed nothing.
-    pub(super) fn point(&self, failed: &mut [FailedTask]) -> RunLog {
-        for f in failed.iter_mut().filter(|f| f.failed_by.is_empty()) {
-            let own = self.tasks.get(&f.task).or(self.log.log.as_ref());
-            f.log = own.cloned();
-        }
-        self.log.clone()
-    }
 }
 
 /// The report of a run, of the checks that it was given alone, with what was
@@ -101,6 +88,8 @@ pub(super) fn reported(
             draft.change(Change::ResultRecorded {
                 owner: c.id.clone(),
                 result: Box::new(t.clone()),
+                executor: Box::new(report.executor.clone()),
+                system: read.system.clone(),
             });
         }
     }
@@ -201,8 +190,6 @@ pub(super) fn reported(
         true => none.append(&mut v.none),
         false => not_run.append(&mut v.none),
     }
-    // Why its last run had no outcome goes once its next report is read.
-    let mut lost = None;
     if !not_run.is_empty() {
         match draft.count(run, &not_run, judged, system, &host) {
             Counted::Failed(named) => {
@@ -212,20 +199,16 @@ pub(super) fn reported(
             Counted::Lost(left) => {
                 draft.change(Change::RunLost {
                     run: run.clone(),
-                    lost: left.clone(),
+                    lost: left,
                 });
-                lost = Some(left);
                 why.get_or_insert_with(|| not_run[0].reason.clone());
                 none.extend(not_run);
             }
         }
     }
     let failed_or_cut = !v.passed && (v.timed_out || !v.failed.is_empty());
-    let log = read
-        .kept
-        .as_ref()
-        .filter(|_| failed_or_cut)
-        .map(|kept| kept.point(&mut v.failed));
+    let kept = read.kept.as_ref().filter(|_| failed_or_cut);
+    let output = kept.and_then(|kept| kept.output.clone());
     point_at_flakes(draft, c, read, &report, &mut v.failed);
     said.passed = v.passed;
     Ending {
@@ -237,8 +220,7 @@ pub(super) fn reported(
             ..with_none(&[], &now)
         },
         failed: v.failed,
-        log,
-        lost,
+        output,
         read: Some(said),
     }
 }
@@ -538,7 +520,6 @@ pub(super) fn job_ended(
     }
     let began = reported || (nothing && job.report.is_some());
     let mut failed = Vec::new();
-    let mut left = r.lost.clone();
     if (job.unsigned == Unsigned::Lost || began) && !none.is_empty() {
         // An asked run's checks are each read alone.
         let judged = !c.asked() && outcomes.values().any(|o| *o == CheckOutcome::Failed);
@@ -546,9 +527,8 @@ pub(super) fn job_ended(
             Counted::Lost(lost) => {
                 draft.change(Change::RunLost {
                     run: run.clone(),
-                    lost: lost.clone(),
+                    lost,
                 });
-                left = Some(lost);
             }
             Counted::Failed(named) => {
                 for n in &named {
@@ -577,11 +557,13 @@ pub(super) fn job_ended(
             ..with_none(&[], &now)
         },
         failed,
-        log: at.map(|at| RunLog {
-            system: r.system.clone(),
-            log: Some(at.clone()),
+        output: at.map(|at| Output {
+            digest: super::wire::digest(at.as_bytes()),
+            kept: super::Printed {
+                run: Some(at.clone()),
+                ..Default::default()
+            },
         }),
-        lost: left,
         read: None,
     }
 }

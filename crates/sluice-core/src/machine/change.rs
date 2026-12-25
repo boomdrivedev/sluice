@@ -3,15 +3,14 @@
 //! and [`super::record::apply`] is the one place that says what each does.
 
 use sluice_seams::{
-    Contested, CoveringVerdict, NotRun, Rev, RunDetail, RunHandle, StartFailed, Submitter,
-    TaskResult,
+    Contested, CoveringVerdict, Enforced, NotRun, Rev, RunDetail, RunHandle, StartFailed,
+    Submitter, TaskResult,
 };
 
 use crate::records::{
-    AskedCheck, BesideWhy, CandidateState, Ended, FailedTask, LandingCommitRecord, LandingIntent,
-    LostRun, OwedTake, RefusedWrite, RunLog, SystemRun, UnprovenKey,
+    AskedCheck, BesideWhy, CandidateState, Ended, FailedTask, HeldEntry, LandingCommitRecord,
+    LandingIntent, LostRun, OwedTake, RefusedWrite, SystemRun, UnprovenKey,
 };
-use crate::settings::GateEntry;
 
 /// A run of a combination, or of the checks asked for at a landed revision:
 /// what owns it, by its id, and the run's place in the owner's list.
@@ -48,6 +47,8 @@ pub struct NewSubmission {
     pub span: Option<String>,
     /// The drive that its work belongs to, where its submit named one.
     pub drive: Option<String>,
+    /// The branch whose landing it takes in; none where it brings work.
+    pub takes: Option<String>,
 }
 
 /// The hold of a run that is taken: by whom, and in which place.
@@ -55,9 +56,8 @@ pub struct NewSubmission {
 pub struct Taken {
     /// The run's place among its owner's runs.
     pub run: usize,
-    /// The host; none on a branch that one host's own files hold, whose lead
-    /// holds every claim.
-    pub by: Option<String>,
+    /// The host.
+    pub by: String,
     /// The place that the run is made in.
     pub place: String,
 }
@@ -83,6 +83,15 @@ pub struct RunRead {
     pub unproven: Vec<UnprovenKey>,
     /// Each check whose result the gate does not count.
     pub uncounted: Vec<String>,
+}
+
+/// What a run printed, kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Output {
+    /// The digest of its bytes.
+    pub digest: String,
+    /// Where they are read.
+    pub kept: super::Printed,
 }
 
 /// What a runner said of a run, and what its executor refused it.
@@ -111,6 +120,10 @@ pub enum WhyDropped {
         /// What the branch held.
         found: Option<Rev>,
     },
+    /// The branch stands where the landing was formed, and its commit is on
+    /// a computer that does not lead any more, which stopped before it pushed
+    /// it.
+    Lost,
 }
 
 /// One thing that an event changes.
@@ -212,9 +225,8 @@ pub enum Change {
     RunClaimed {
         /// The run.
         run: RunRef,
-        /// The host, or `pool/<pool>/<n>-<revision>`; none on a branch that
-        /// one host's own files hold, whose lead holds every claim.
-        by: Option<String>,
+        /// The host, or `pool/<pool>/<n>-<revision>`.
+        by: String,
         /// The place that the run is made in; none for a pool's.
         place: Option<String>,
     },
@@ -242,21 +254,13 @@ pub enum Change {
         ended: Box<Ended>,
         /// Its checks that failed, with why.
         failed: Vec<FailedTask>,
-        /// Where its output is kept, where it failed.
-        log: Option<RunLog>,
+        /// What it printed, where it failed.
+        output: Option<Output>,
         /// Its place is still to be let go. A run with none left closes as
         /// it ends.
         left: bool,
-        /// What the run, or one before it, left not run, which its record
-        /// says until a later one is read.
-        lost: Option<LostRun>,
         /// What the reading of its report said, where it gave one.
         read: Option<Box<RunRead>>,
-    },
-    /// One more run in a row left a check not run and failed none.
-    EndCounted {
-        /// What owns the run.
-        owner: String,
     },
     /// The result of a task in a run was recorded.
     ResultRecorded {
@@ -264,6 +268,10 @@ pub enum Change {
         owner: String,
         /// The result.
         result: Box<TaskResult>,
+        /// What the run's executor held it to.
+        executor: Box<Enforced>,
+        /// The system that it ran on.
+        system: Option<String>,
     },
     /// Passes of a run have no outcome, since the host that ran it kept no
     /// proof of them.
@@ -377,8 +385,6 @@ pub enum Change {
         submission: u64,
         /// The combination's id.
         combination: String,
-        /// How many combinations are tested at once from here on.
-        window: usize,
     },
     /// A landing was decided, before the branch moves.
     LandingStarted(Box<LandingIntent>),
@@ -433,6 +439,9 @@ pub enum Change {
         why: String,
         /// The combination that found it.
         combination: Rev,
+        /// The branch's revision that the combination was formed on, which a
+        /// mend is compared with. The branch may have moved since.
+        on: Rev,
         /// The submissions that wait.
         submissions: Vec<u64>,
     },
@@ -457,7 +466,7 @@ pub enum Change {
     /// The branch requires checks that no task of its own tree gives.
     GateHeld {
         /// The checks and the keys.
-        entries: Vec<GateEntry>,
+        entries: Vec<HeldEntry>,
         /// The combination that found them.
         combination: Rev,
         /// The submissions that wait.
@@ -468,14 +477,14 @@ pub enum Change {
         /// The branch's revision that they were read at.
         at: Rev,
         /// The checks and the keys.
-        entries: Vec<GateEntry>,
+        entries: Vec<HeldEntry>,
         /// The submissions that wait.
         submissions: Vec<u64>,
     },
     /// That wait ended.
     GateHoldEnded {
         /// The checks and the keys.
-        entries: Vec<GateEntry>,
+        entries: Vec<HeldEntry>,
         /// The revision that mends them, where one does.
         revision: Option<Rev>,
     },
@@ -522,17 +531,15 @@ pub enum Change {
     WriteRefusalEnded {
         /// The cause.
         cause: RefusedWrite,
-        /// When it ended.
-        at: String,
     },
     /// A place was let go.
     PlaceReleased {
+        /// Its working copy was gone.
+        gone: bool,
         /// The place.
         place: String,
         /// The worktree that it was of, for a session's.
         worktree: Option<String>,
-        /// Its working copy was gone.
-        gone: bool,
         /// Its release ran.
         ran: bool,
         /// What failed of the release of one whose working copy was gone.
@@ -552,8 +559,6 @@ pub enum Change {
         tries: u32,
         /// It is tried no more, and held.
         stopped: bool,
-        /// It is a preview's, whose tries its own profile keeps.
-        preview: bool,
     },
     /// Takes of a landing here that are owed no more.
     TakesGiven {
@@ -578,9 +583,6 @@ pub enum Change {
     AskOpened {
         /// The ask's id.
         ask: String,
-        /// No run of it was going, so its runs that decide nothing are
-        /// counted from here on.
-        afresh: bool,
     },
     /// The last step for an ask failed, or no longer does.
     AskFailed {
@@ -618,7 +620,8 @@ pub struct Judged {
     pub combination: String,
     /// The verdict.
     pub result: CandidateState,
-    /// What failed beyond its runs' own checks: the settings check.
+    /// What failed, whole: each check of the run that this verdict is of, or
+    /// the settings check.
     pub failed: Vec<FailedTask>,
     /// How many combinations are tested at once from here on.
     pub window: usize,

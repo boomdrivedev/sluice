@@ -32,6 +32,7 @@ impl Kept {
                 at: format!("2026-12-25T12:{:02}:00Z", self.turns),
                 id: format!("e{}", self.turns),
                 host: "one".into(),
+                client: "copy-one".into(),
             },
         }
     }

@@ -8,22 +8,18 @@
 //! the characters left out. A name, a target and a list that a verdict
 //! rests on are never cut.
 
-use std::collections::BTreeMap;
-
 use sha2::{Digest as _, Sha256};
 use sluice_events::v8;
-use sluice_seams::{
-    Enforced, Network, NotRun, Outcome, Rev, Source, StartFailed, TaskTests,
-};
+use sluice_seams::{Enforced, Network, NotRun, Outcome, Rev, Source, StartFailed, TaskTests};
 
-use super::record::Writer;
-use super::{Change, RunRead, RunRef, WhyDropped};
+use super::record::{Brought, Writer};
+use super::{Change, Judged, RunRead, RunRef, WhyDropped};
 use crate::line::Line;
+use crate::policy::POLICY_PATH;
 use crate::records::{
     CandidateState, CheckOutcome, FailedTask, FlakyKey, HeldEntry, RecordedTests, RefusedWrite,
     SystemRun, SETTINGS_CHECK,
 };
-use crate::policy::POLICY_PATH;
 
 /// How many paths a change names before it says how many more there are.
 const PATHS: usize = 50;
@@ -35,12 +31,17 @@ const FAILED_BY: usize = 8;
 const WORDS: usize = 2000;
 
 /// The longest words of one check.
-const SHORT_WORDS: usize = 100;
+const SHORT_WORDS: usize = 400;
 
 /// The run of a combination that stands for the checks of the gate that it
 /// drops with their tasks: it is never opened, and it ends with no result of
 /// each of them.
 const DROPPED: &str = "dropped";
+
+/// The run of a combination that stands for the reading of its settings
+/// where no run of it was opened: what the settings check refused of its tree
+/// is what it printed.
+const SETTINGS: &str = "settings";
 
 /// Why a check that a combination drops has no result.
 pub(super) const NOT_ASKED: &str = "the combination drops it with its tasks";
@@ -51,8 +52,8 @@ pub(super) const NOT_ASKED: &str = "the combination drops it with its tasks";
 pub(super) struct Said {
     /// The named changes, in order.
     pub changes: Vec<v8::Change>,
-    /// The bytes of each file, by its digest.
-    pub files: BTreeMap<String, Vec<u8>>,
+    /// The files.
+    pub files: Brought,
 }
 
 /// The id of a run: what owns it, and its place among the owner's runs.
@@ -72,6 +73,12 @@ pub(super) fn run_ref(id: &str) -> Option<RunRef> {
 /// The combination whose dropped checks the run `id` stands for.
 pub(super) fn dropped_of(id: &str) -> Option<&str> {
     id.strip_suffix(DROPPED)?.strip_suffix('/')
+}
+
+/// The combination that no run was opened for, since the settings check
+/// refused its tree, which the run `id` stands for.
+pub(super) fn settings_of(id: &str) -> Option<&str> {
+    id.strip_suffix(SETTINGS)?.strip_suffix('/')
 }
 
 /// `text` within `most` characters: longer text ends with the count of the
@@ -263,25 +270,76 @@ fn check_end(check: &str, end: &CheckOutcome, why: Option<&str>) -> v8::CheckEnd
     }
 }
 
-/// What the reading of a failed run said that no field of its own holds:
-/// words that a person reads beside what failed.
-fn beside_the_fails(read: &RunRead) -> Option<String> {
-    let mut all = Vec::new();
-    if let Some(d) = &read.detail {
-        all.extend(d.refused.clone());
-        let unread = d.refusals_unread.as_ref();
-        all.extend(unread.map(|w| format!("what the executor refused could not be read: {w}")));
+/// Words that a person reads beside what failed in a run, each on a line of
+/// the why of its end.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Told {
+    /// What the executor refused the run.
+    pub refused: Option<String>,
+    /// Why what it refused could not be read.
+    pub refusals_unread: Option<String>,
+    /// Why the list of quarantined tests could not be read.
+    pub quarantine_unread: Option<String>,
+}
+
+const REFUSALS_UNREAD: &str = "what the executor refused could not be read: ";
+const QUARANTINE_UNREAD: &str = "the list of quarantined tests could not be read: ";
+
+impl Told {
+    fn of(read: &RunRead) -> Self {
+        let detail = read.detail.as_ref();
+        Self {
+            refused: detail.and_then(|d| d.refused.clone()),
+            refusals_unread: detail.and_then(|d| d.refusals_unread.clone()),
+            quarantine_unread: read.quarantine_unread.clone(),
+        }
     }
-    let unread = read.quarantine_unread.as_ref();
-    all.extend(unread.map(|w| format!("the list of quarantined tests could not be read: {w}")));
-    (!all.is_empty()).then(|| all.join("; "))
+
+    fn say(&self) -> Option<String> {
+        let refusals = self.refusals_unread.as_ref();
+        let quarantine = self.quarantine_unread.as_ref();
+        let all: Vec<String> = [
+            refusals.map(|w| format!("{REFUSALS_UNREAD}{}", one_line(w))),
+            quarantine.map(|w| format!("{QUARANTINE_UNREAD}{}", one_line(w))),
+            self.refused.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!all.is_empty()).then(|| all.join("\n"))
+    }
+
+    /// The words that `why` holds.
+    pub(super) fn read(why: &str) -> Self {
+        let mut beside = Self::default();
+        let mut refused = Vec::new();
+        for line in why.lines() {
+            if let Some(w) = line.strip_prefix(REFUSALS_UNREAD) {
+                beside.refusals_unread = Some(w.into());
+            } else if let Some(w) = line.strip_prefix(QUARANTINE_UNREAD) {
+                beside.quarantine_unread = Some(w.into());
+            } else {
+                refused.push(line);
+            }
+        }
+        beside.refused = (!refused.is_empty()).then(|| refused.join("\n"));
+        beside
+    }
+}
+
+fn one_line(words: &str) -> String {
+    words
+        .split('\n')
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 impl Said {
     /// Keeps `bytes` under their digest, which this gives, on `host`'s disk.
     fn file(&mut self, bytes: Vec<u8>, host: &str) -> v8::File {
         let digest = digest(&bytes);
-        self.files.insert(digest.clone(), bytes);
+        self.files.small.insert(digest.clone(), bytes);
         v8::File {
             digest: v8::Digest(digest),
             host: name_or_none(Some(host)),
@@ -343,7 +401,7 @@ impl Said {
             } => {
                 let (paths, paths_left_out) = paths(files);
                 self.changes.push(v8::Change::Conflicted {
-                    on: revision(line.doc.base.as_ref().unwrap_or(&line.sub_ref(*n).head)),
+                    on: revision(&line.doc.base.clone().unwrap_or_else(|| Rev::new(""))),
                     paths,
                     paths_left_out,
                     submission: submission(*n),
@@ -359,7 +417,7 @@ impl Said {
                 submission: submission(*n),
             }),
             _ => {
-                self.combinations(line, change);
+                self.combinations(line, by, change);
                 self.runs(line, by, change);
                 self.landings(line, by, change);
                 self.facts(line, by, change);
@@ -368,7 +426,7 @@ impl Said {
     }
 
     /// What is said of a combination.
-    fn combinations(&mut self, line: &Line, change: &Change) {
+    fn combinations(&mut self, line: &Line, by: Writer<'_>, change: &Change) {
         match change {
             Change::Combined {
                 combination,
@@ -384,15 +442,15 @@ impl Said {
                 runs: Vec::new(),
                 submissions: submissions(ids),
             }),
-            // Said again, a combination keeps its runs, runs every check that
-            // they hold, and is under test.
+            // Said again, a combination keeps its runs and is under test.
             Change::EveryCheck { combination } | Change::TestedAgain { combination } => {
+                let every = matches!(change, Change::EveryCheck { .. });
                 let Some(c) = line.candidate(combination) else {
                     return;
                 };
                 self.changes.push(v8::Change::Combined {
                     combination: id(combination),
-                    every_check: v8::Bool(true),
+                    every_check: v8::Bool(every || c.every_check),
                     on: revision(&c.on),
                     revision: revision(&c.revision),
                     runs: Vec::new(),
@@ -428,7 +486,18 @@ impl Said {
                 let Some(c) = line.candidate(&judged.combination) else {
                     return;
                 };
-                let failed = c.failed.iter().chain(&judged.failed);
+                // What this verdict says of a check stands in place of what
+                // its run's end said.
+                let said = |f: &&FailedTask| {
+                    let same = |j: &FailedTask| {
+                        j.task == f.task
+                            && j.system == f.system
+                            && (j.hash == f.hash || f.hash.is_empty())
+                    };
+                    !judged.failed.iter().any(same)
+                };
+                self.refused(c, judged, by.host);
+                let failed = c.failed.iter().filter(said).chain(&judged.failed);
                 self.judged(line, c, judged.result, failed, judged.window);
             }
             Change::PassUnsigned {
@@ -443,6 +512,30 @@ impl Said {
             }
             _ => {}
         }
+    }
+
+    /// What the settings check refused of the tree of `c`, where no run of it
+    /// says so.
+    fn refused(&mut self, c: &crate::records::Candidate, judged: &Judged, host: &str) {
+        let of_runs = c.runs.iter().filter_map(|r| r.ended.as_ref());
+        let of_runs: Vec<_> = of_runs.flat_map(|e| &e.settings).collect();
+        let refused = judged.failed.iter().flat_map(|f| &f.settings);
+        let refused: Vec<_> = refused.collect();
+        if refused.is_empty() || refused == of_runs {
+            return;
+        }
+        let output = self.file_or_none(crate::records::to_document(&refused), host);
+        self.changes.push(v8::Change::RunEnded {
+            detail: v8::DetailOrNone(None),
+            kept_out: Vec::new(),
+            never_cached: Vec::new(),
+            outcomes: vec![check_end(SETTINGS_CHECK, &CheckOutcome::Failed, None)],
+            output,
+            run: v8::Id(format!("{}/{SETTINGS}", c.id)),
+            timed_out: v8::Bool(false),
+            untaken: v8::Bool(false),
+            why: v8::WordsOrNone(None),
+        });
     }
 
     /// The verdict `result` of `c`, with each check that failed.
@@ -539,7 +632,7 @@ impl Said {
                     run: run_id(run),
                 });
             }
-            Change::RunDispatched { run, .. } => {
+            Change::RunDispatched { run, unanswered } => {
                 let holder = run_in(line, run).and_then(|r| r.claim).map(|c| c.by);
                 let pool = holder.as_deref().and_then(crate::start_failures::pool_of);
                 let Some(pool) = pool else {
@@ -549,15 +642,17 @@ impl Said {
                     dispatched_at: time(by.at),
                     pool: name(pool.trim_start_matches("pool/")),
                     run: run_id(run),
+                    unanswered: words_or_none(unanswered.as_deref()),
                 });
             }
-            Change::RunStarted { run, handle, .. } => {
+            Change::RunStarted { run, handle, since } => {
                 // A pool's job is known by its claim.
                 let holder = || run_in(line, run).and_then(|r| r.claim).map(|c| c.by);
                 let handle = handle.as_ref().map(|h| h.0.clone()).or_else(holder);
                 self.changes.push(v8::Change::RunStarted {
                     handle: v8::Ref(handle.unwrap_or_else(|| run_id(run).0)),
                     run: run_id(run),
+                    started_at: time(since),
                 });
             }
             Change::RunEnded {
@@ -569,13 +664,20 @@ impl Said {
                 read,
                 ..
             } => {
-                let output = output.as_ref().map(|digest| v8::FileOrNoneInner {
-                    digest: v8::Digest(digest.clone()),
-                    host: name_or_none(Some(by.host)),
+                let output = output.as_ref().map(|output| {
+                    let digest = output.digest.clone();
+                    self.files
+                        .outputs
+                        .insert(digest.clone(), output.kept.clone());
+                    v8::FileOrNoneInner {
+                        digest: v8::Digest(digest),
+                        host: name_or_none(Some(by.host)),
+                    }
                 });
                 self.ended(run, ended, failed, output, read.as_deref(), by.host);
                 if !left {
-                    self.changes.push(v8::Change::RunClosed { run: run_id(run) });
+                    self.changes
+                        .push(v8::Change::RunClosed { run: run_id(run) });
                 }
             }
             Change::EndReadAgain { run, ended } => {
@@ -610,9 +712,7 @@ impl Said {
                     attempts: count_or_none(r.attempts),
                     check: v8::Check(r.task.clone()),
                     combination: v8::IdOrNone((!asked).then(|| owner.clone())),
-                    executor: v8::ExecutorOrNone(
-                        ran.then(|| held_to(executor)).flatten(),
-                    ),
+                    executor: v8::ExecutorOrNone(ran.then(|| held_to(executor)).flatten()),
                     figures: v8::FiguresOrNone(ran.then_some(figures)),
                     host: name_or_none(host),
                     key: v8::Key(r.hash.clone()),
@@ -635,7 +735,8 @@ impl Said {
                 run: run_id(run),
             }),
             Change::RunClosed { run } => {
-                self.changes.push(v8::Change::RunClosed { run: run_id(run) });
+                self.changes
+                    .push(v8::Change::RunClosed { run: run_id(run) });
             }
             Change::RunUnplaceable { run, none: true } => {
                 self.changes.push(v8::Change::RunUnplaceable {
@@ -675,9 +776,14 @@ impl Said {
             let f = failed.iter().find(|f| f.task == check)?;
             f.unsigned.as_deref().or(f.not_run.as_deref())
         };
+        let unproven = |check: &str| {
+            let u = read?.unproven.iter().find(|u| u.task == check)?;
+            Some(u.why.as_str())
+        };
         let outcomes = ended.outcomes.iter();
-        let mut outcomes: Vec<v8::CheckEnd> =
-            outcomes.map(|(c, o)| check_end(c, o, why_of(c))).collect();
+        let mut outcomes: Vec<v8::CheckEnd> = outcomes
+            .map(|(c, o)| check_end(c, o, unproven(c).or(why_of(c))))
+            .collect();
         // A tag that failed names the tasks that failed it.
         for f in failed {
             if !ended.outcomes.contains_key(&f.task) {
@@ -707,7 +813,9 @@ impl Said {
                 took_ms: count_or_none(d.said.took_ms),
             }
         });
-        let beside = read.filter(|_| !failed.is_empty()).and_then(beside_the_fails);
+        let beside = read
+            .filter(|_| !failed.is_empty())
+            .and_then(|r| Told::of(r).say());
         self.changes.push(v8::Change::RunEnded {
             detail: v8::DetailOrNone(of_runner),
             kept_out: detail.map_or(Vec::new(), |d| checks(&d.kept_out)),
@@ -760,6 +868,7 @@ impl Said {
                 let expected = line.doc.landing.as_ref().map(|l| &l.from);
                 let (found, why) = match why {
                     WhyDropped::Left => (expected, "a submission of it left the queue"),
+                    WhyDropped::Lost => (expected, "its commit is on another computer"),
                     WhyDropped::Moved { found } => {
                         (found.as_ref(), "the branch is not where it was expected")
                     }
@@ -889,12 +998,13 @@ impl Said {
                 file,
                 why,
                 combination,
+                on,
                 submissions: ids,
             } => self.changes.push(v8::Change::KeyHeld {
                 check: v8::Check(check.clone()),
                 combination: formed(combination),
                 file: v8::Path(file.clone()),
-                revision: revision(&base()),
+                revision: revision(on),
                 submissions: submissions(ids),
                 why: words(why),
             }),
@@ -955,11 +1065,11 @@ impl Said {
                     why: v8::WordsOrNone(None),
                 });
             }
-            Change::WriteRefused { cause, .. } => {
+            Change::WriteRefused { cause, by: raw } => {
                 let RefusedWrite {
                     host,
                     reference,
-                    command,
+                    command: _,
                     times,
                     first,
                     last,
@@ -967,7 +1077,7 @@ impl Said {
                     to,
                 } = cause;
                 self.changes.push(v8::Change::WriteRefused {
-                    command: words(command),
+                    command: words(raw),
                     first_at: time(first),
                     from: revision(from),
                     host: name(host),
@@ -995,8 +1105,9 @@ impl Said {
                 ran,
                 failed,
                 forced,
-                ..
+                gone,
             } => self.changes.push(v8::Change::PlaceReleased {
+                gone: v8::Bool(*gone),
                 failed: words_or_none(failed.as_deref()),
                 forced: words_or_none(forced.as_deref()),
                 place: v8::Ref(place.clone()),
@@ -1061,9 +1172,9 @@ impl Said {
             Change::StartedAgain { host, system } => {
                 let every = !host.starts_with("pool/");
                 let ended = line.doc.start_failures.iter();
-                self.started_again(ended.filter(|f| {
-                    f.host == *host && (every || f.system == *system)
-                }));
+                self.started_again(
+                    ended.filter(|f| f.host == *host && (every || f.system == *system)),
+                );
             }
             Change::TasksRead { host } => {
                 let ended = line.doc.start_failures.iter();
@@ -1121,8 +1232,8 @@ impl Said {
         failed: &StartFailed,
     ) {
         let mut standing = line.doc.start_failures.iter();
-        let stands = standing
-            .find(|f| f.host == host && f.system.as_deref() == system && f.asked == asked);
+        let stands =
+            standing.find(|f| f.host == host && f.system.as_deref() == system && f.asked == asked);
         self.changes.push(v8::Change::StartFailed {
             host: name(host),
             runs: count(stands.map_or(1, |f| f.runs + 1)),
@@ -1132,10 +1243,7 @@ impl Said {
         });
     }
 
-    fn started_again<'f>(
-        &mut self,
-        ended: impl Iterator<Item = &'f crate::records::StartFailure>,
-    ) {
+    fn started_again<'f>(&mut self, ended: impl Iterator<Item = &'f crate::records::StartFailure>) {
         for f in ended {
             self.changes.push(v8::Change::StartedAgain {
                 host: name(&f.host),

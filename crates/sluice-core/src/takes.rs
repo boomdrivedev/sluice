@@ -30,11 +30,11 @@ pub enum Taken {
     Busy,
 }
 
-/// Whether `s` is a take of `base`: a submission by name of `base`, made by
-/// sluice after a landing there or by a caller who named it
+/// Whether `s` takes a landing of `base` in, as its own record says: made by
+/// sluice after a landing there, or by a caller who named the base
 /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
 pub(crate) fn is_take_of(s: &Submission, base: &str) -> bool {
-    s.from.by_name() && s.from.head.as_deref() == Some(base)
+    s.takes.as_deref() == Some(base)
 }
 
 /// A take of a base that its branch holds open: neither landed, withdrawn,

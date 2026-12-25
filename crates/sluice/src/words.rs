@@ -9,6 +9,7 @@ use sluice_core::takes::OpenTake;
 use sluice_core::KeptOut;
 use sluice_seams::{Outcome, Rev, SettingsRefusal, Submitter};
 
+use crate::profiles::fetches::CopyAge;
 use crate::profiles::github::readable::FORM;
 
 /// `passed` or `failed`.
@@ -398,15 +399,11 @@ pub fn key_held(branch: &str, hold: &sluice_core::records::KeyHold) -> String {
 /// requires it or why it cannot be read, the submissions that wait,
 /// and what lets them land
 /// (`a-branch-already-naming-a-check-nothing-gives-blames-no-one`).
-pub fn gate_held(branch: &str, hold: &sluice_core::records::GateHold) -> String {
-    let entries: Vec<String> = hold
-        .entries
-        .iter()
-        .map(|e| sluice_core::settings::branch_lacks(branch, e))
-        .collect();
+pub fn gate_held(hold: &sluice_core::records::GateHold) -> String {
+    let entries: Vec<String> = hold.entries.iter().map(|e| e.why.clone()).collect();
     let ids: Vec<String> = hold.ids.iter().map(|id| format!("#{id}")).collect();
     let wait = if ids.len() == 1 { "waits" } else { "wait" };
-    let checks = hold.entries.iter().filter(|e| e.why.is_none()).count();
+    let checks = hold.entries.iter().filter(|e| !e.is_key()).count();
     let mends = match (checks, entries.len() - checks) {
         (1, 0) => "adds the task or stops requiring it",
         (_, 0) => "adds the tasks or stops requiring them",
@@ -628,6 +625,23 @@ pub fn settings_refusal(
     s
 }
 
+/// What a read, a wait or the overview says where it finds no submission,
+/// `said`, and the commands that move its reader on: how old each of the
+/// `copies` that it read is, in the overview's words, and `sluice refresh`
+/// before `next`, since another host may have queued what this one has not
+/// fetched. With no copy, the branch is kept on this host alone, whose
+/// records are read as they stand, and no refresh finds more.
+pub fn found_none(said: &str, copies: &[CopyAge], next: Vec<String>) -> (String, Vec<String>) {
+    if copies.is_empty() {
+        let text = format!("{said}, read now from this host's own records");
+        return (text, next);
+    }
+    let ages: Vec<String> = copies.iter().map(CopyAge::words).collect();
+    let text = format!("{said} in this host's copy: {}", ages.join("; "));
+    let refresh = std::iter::once("sluice refresh".to_string());
+    (text, refresh.chain(next).collect())
+}
+
 /// The takes of a base its branch holds open, each by its number and its
 /// state as `sluice status` says it: `#5, queued`, or
 /// `#5, testing, and #6, waiting`
@@ -696,6 +710,47 @@ pub fn held_of(holds: &sluice_seams::Cost, allocation: &sluice_seams::Cost) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// branch-reads' "Another host queued it": what finds no submission
+    /// gives the age of each copy that it read, says where one was never
+    /// fetched or its last fetch was refused, and names `sluice refresh`
+    /// before the commands it named already. On a branch kept on this host
+    /// alone the read is of now, and no refresh is named.
+    #[test]
+    fn a_read_that_finds_no_submission_gives_the_age_and_the_refresh() {
+        let copy = |remote: &str, began: Option<&str>, refused: Option<&str>| CopyAge {
+            remote: remote.into(),
+            began: began.map(str::to_string),
+            ended: began.map(str::to_string),
+            refused: refused.map(str::to_string),
+        };
+        let next = || vec!["sluice status main".to_string()];
+        let at = "2026-12-22T10:00:00Z";
+        let origin = copy("origin", Some(at), None);
+        let (text, then) = found_none("no submission 7 on main", &[origin.clone()], next());
+        assert_eq!(
+            text,
+            format!("no submission 7 on main in this host's copy: origin as fetched at {at}")
+        );
+        assert_eq!(then, ["sluice refresh", "sluice status main"]);
+
+        let copies = [
+            copy("fork", None, None),
+            copy("origin", Some(at), Some("denied\nmore")),
+        ];
+        let (text, _) = found_none("no submission 7", &copies, next());
+        for word in ["fork never fetched on this host", at, "refused: denied"] {
+            assert!(text.contains(word), "{word}: {text}");
+        }
+        assert!(!text.contains('\n'), "{text}");
+
+        let (text, then) = found_none("no submission 7 on main", &[], next());
+        assert!(
+            text.ends_with("read now from this host's own records"),
+            "{text}"
+        );
+        assert_eq!(then, next());
+    }
 
     /// exec-checks' "A room that holds no memory says memory is not
     /// declared": a room whose runs hold no memory says so, never that the

@@ -30,7 +30,7 @@ use sluice_seams::{
     SettingsRefusal, Submitter, TaskLog,
 };
 
-use crate::settings::GateEntry;
+use crate::settings::{branch_lacks, mended_by, GateEntry};
 
 pub const SUBMISSION_SCHEMA: &str = "sluice/submission@1";
 pub const BRANCH_SCHEMA: &str = "sluice/branch@1";
@@ -424,6 +424,10 @@ pub struct Submission {
     /// `local`. A carry keeps it, as it copies the record whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive: Option<String>,
+    /// The branch whose landing it takes in; none where it brings work
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@8412dd3852ce`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takes: Option<String>,
     /// The milliseconds a combination on the branch's revision holding it
     /// was under test, through the last write, combinations that overlap
     /// counted once, stopping once it is sent back or ends. Kept by every
@@ -1025,6 +1029,10 @@ pub struct Candidate {
     /// it: no result of them is asked for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_asked: Vec<String>,
+    /// Each check of it that passed by passing over quarantined tests, with
+    /// them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quarantined: Vec<(String, Vec<String>)>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -1066,6 +1074,8 @@ struct CandidateForm {
     carries: Vec<Rev>,
     #[serde(default)]
     not_asked: Vec<String>,
+    #[serde(default)]
+    quarantined: Vec<(String, Vec<String>)>,
 }
 
 impl From<CandidateForm> for Candidate {
@@ -1111,6 +1121,7 @@ impl From<CandidateForm> for Candidate {
             passed_at: f.passed_at,
             carries: f.carries,
             not_asked: f.not_asked,
+            quarantined: f.quarantined,
         }
     }
 }
@@ -1418,6 +1429,9 @@ pub struct BranchDoc {
     /// on its remote; `None` until one takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead: Option<String>,
+    /// How many times the lead of the branch was taken.
+    #[serde(default, skip_serializing_if = "is_zero_ms")]
+    pub take: u64,
     /// The revision every read of the branch must contain: its last
     /// landing, the revision the operator accepted, or the one sluice made
     /// it at. `None` in records written before it, until a round takes it.
@@ -1637,6 +1651,43 @@ impl KeyHold {
     }
 }
 
+/// A check that a gate of the branch requires and no task of its own tree
+/// gives, or a key of its policy that sluice cannot read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldEntry {
+    /// The check, or the key.
+    pub check: String,
+    /// What the branch lacks, whole: the gate that requires the check and
+    /// its line, or why the key cannot be read.
+    pub why: String,
+}
+
+impl HeldEntry {
+    /// `entry`, which `branch` itself lacks.
+    pub fn of(branch: &str, entry: &GateEntry) -> HeldEntry {
+        HeldEntry {
+            check: entry.entry.clone(),
+            why: branch_lacks(branch, entry),
+        }
+    }
+
+    /// It is a key of the branch's policy, written with its table, and no
+    /// check.
+    pub fn is_key(&self) -> bool {
+        self.check.starts_with('[')
+    }
+
+    /// What work does to it to land.
+    pub fn mended_by(&self) -> &'static str {
+        mended_by(&GateEntry {
+            gate: String::new(),
+            entry: self.check.clone(),
+            line: None,
+            why: self.is_key().then(|| self.why.clone()),
+        })
+    }
+}
+
 /// Checks a branch's own policy requires that no task of its own tree
 /// gives, and keys of it that sluice cannot read, with the submissions that
 /// wait on them: each failed the settings check for these alone, so none is
@@ -1646,7 +1697,7 @@ impl KeyHold {
 pub struct GateHold {
     /// Each check nothing gives, in each gate that requires it, and each
     /// key with why it cannot be read.
-    pub entries: Vec<GateEntry>,
+    pub entries: Vec<HeldEntry>,
     /// The branch's revision they were last read at.
     pub at: Rev,
     /// The submissions that wait.
@@ -1716,6 +1767,7 @@ impl BranchDoc {
             lead: None,
             landed: None,
             made_from: None,
+            take: 0,
             owed_takes: Vec::new(),
             held: None,
             key_held: None,
@@ -2191,7 +2243,7 @@ pub enum Event {
     /// read, found in `combination`; one line
     /// as the wait begins, naming the submissions that wait.
     GateHeld {
-        entries: Vec<GateEntry>,
+        entries: Vec<HeldEntry>,
         combination: Rev,
         ids: Vec<u64>,
     },
@@ -2199,7 +2251,7 @@ pub enum Event {
     /// fails for any of `entries`, or with no revision where no submission is
     /// left to wait.
     GateHoldEnded {
-        entries: Vec<GateEntry>,
+        entries: Vec<HeldEntry>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<Rev>,
     },

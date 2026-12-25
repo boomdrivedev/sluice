@@ -10,7 +10,7 @@ use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::line::Line;
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{Beside, Event, State, SETTINGS_CHECK};
-use sluice_core::settings::{branch_lacks, mended_by, TRUST_RULE};
+use sluice_core::settings::TRUST_RULE;
 use sluice_core::{Peer, Requester, Sluice, SubmitRefusal, Unsigned};
 use sluice_seams::{SettingsRefusal, Written};
 
@@ -755,8 +755,8 @@ fn faulty(entries: &str) -> Harness {
 /// it names, and the submissions as it begins, or whether it names the
 /// revision that ended it.
 fn waits(h: &Harness) -> Vec<(Vec<String>, Result<Vec<u64>, bool>)> {
-    let names = |entries: Vec<sluice_core::settings::GateEntry>| {
-        entries.into_iter().map(|e| e.entry).collect::<Vec<_>>()
+    let names = |entries: Vec<sluice_core::records::HeldEntry>| {
+        entries.into_iter().map(|e| e.check).collect::<Vec<_>>()
     };
     h.events()
         .into_iter()
@@ -808,11 +808,9 @@ fn a_branch_that_names_a_check_nothing_gives_blames_no_one() {
         assert_eq!(held.at, tip);
         let entry = &held.entries[..];
         assert_eq!(entry.len(), 1);
-        assert_eq!(
-            (entry[0].gate.as_str(), entry[0].entry.as_str()),
-            ("bolt/*", "#gone")
-        );
-        assert!(entry[0].line.is_some());
+        assert_eq!(entry[0].check, "#gone");
+        let named = "which the gate of bolt/* requires (.config/sluice.toml line ";
+        assert!(entry[0].why.contains(named), "{entry:?}");
         assert!(h.started().is_empty());
         assert!(h.w().delivered().is_empty(), "nobody is told of a failure");
         let begins = waits(&h);
@@ -891,7 +889,7 @@ fn a_hold_keeps_only_what_nothing_gives() {
     h.elsewhere(&[("lost/task", Some("0"))]);
     h.settle();
     let held = h.doc().gate_held.expect("it waits on the other");
-    let left: Vec<_> = held.entries.iter().map(|e| e.entry.as_str()).collect();
+    let left: Vec<_> = held.entries.iter().map(|e| e.check.as_str()).collect();
     assert_eq!(left, ["#gone"]);
     assert_eq!(held.at, h.tip());
     assert!(waiting(&h).contains(&one));
@@ -1432,8 +1430,8 @@ fn only_a_fault_the_branch_holds_now_makes_work_wait() {
         let [entry] = &held.entries[..] else {
             panic!("one fault: {held:?}");
         };
-        assert!(branch_lacks(BRANCH, entry).contains(says), "{entry:?}");
-        assert_eq!(mended_by(entry), *ends);
+        assert!(entry.why.contains(says), "{entry:?}");
+        assert_eq!(entry.mended_by(), *ends);
 
         // The work brings it.
         brought(sound, fault, says);

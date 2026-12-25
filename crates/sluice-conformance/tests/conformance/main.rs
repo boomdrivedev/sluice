@@ -41,6 +41,7 @@ mod run_life;
 mod runs_end;
 mod scenarios;
 mod settings_check;
+mod settings_faults;
 mod unkept_proof;
 mod unsigned_pass;
 mod verdicts;

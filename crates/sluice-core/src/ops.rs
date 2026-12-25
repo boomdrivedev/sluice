@@ -15,13 +15,14 @@ use tracing::debug;
 
 use crate::deliveries::{confirmed_line, store_name, DriveStore, StoreReader};
 use crate::line::Line;
+use crate::machine::checks::placed_checks;
 use crate::machine::facts::Protected;
 use crate::machine::reading::{ReadAt, READINGS};
 use crate::machine::{queue, Change, Refusal, Request};
 use crate::order::{self, Entry};
 use crate::overview::{after_landed, BranchView};
 use crate::records::WayBack;
-use crate::records::{CandidateState, Event, State, Submission};
+use crate::records::{CandidateState, Event, RunState, State, Submission};
 use crate::settings::{branch_lacks, mended_by, unread_keys, GateEntry, SettingsRead};
 use crate::step::passes_through;
 use crate::takes::OpenTake;
@@ -1952,7 +1953,7 @@ impl Sluice<'_> {
         };
         let recorded = found || (gone && self.seams.state.branches()?.iter().any(|b| b == branch));
         let policy = match held.or_else(|| at.clone()) {
-            Some(rev) => self.policy_at(&rev)?,
+            Some(rev) => self.policy_of(branch, &rev)?,
             None => None,
         };
         let rules = match &policy {
@@ -1971,6 +1972,16 @@ impl Sluice<'_> {
             )
         };
         let mut warnings: Vec<String> = faults.map(says).collect();
+        // A check that the branch's own lists leave nowhere to run.
+        if let (Some(policy), Some(rules)) = (&policy, &rules) {
+            let under_test = line.doc.candidates.iter().filter(|c| c.state.under_test());
+            let mut checks: Vec<String> = Vec::new();
+            for c in under_test {
+                let open = c.runs.iter().filter(|r| r.state == RunState::Open);
+                checks.extend(open.flat_map(|r| placed_checks(c, r, rules)));
+            }
+            warnings.extend(crate::settings::left_no_place(branch, policy, &checks));
+        }
         warnings.extend(policy.map(|p| p.warnings).unwrap_or_default());
         warnings.extend(kept_out.iter().map(|t| kept_out_warning(branch, t)));
         let refused = self
@@ -2071,7 +2082,11 @@ impl Sluice<'_> {
             window: line.doc.window,
             parallel,
             held: line.doc.held.clone(),
-            key_held: line.doc.key_held.clone(),
+            key_held: line.doc.key_held.clone().map(|mut hold| {
+                let queued = |id: &u64| line.subs.get(id).is_some_and(|s| !s.state.is_out());
+                hold.ids.retain(queued);
+                hold
+            }),
             gate_held: line.doc.gate_held.clone(),
             start_failures: crate::start_failures::views(&line.doc, &self.now()),
             landing_refused: line

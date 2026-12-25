@@ -16,7 +16,9 @@ use super::runs::refused_end;
 use super::{Change, Draft, Judged, Refusal, RunRef};
 use crate::line::RunOwner;
 use crate::policy::Rules;
-use crate::records::{CandidateState, CheckOutcome, Ended, FailedTask, RunState, SETTINGS_CHECK};
+use crate::records::{
+    CandidateState, CheckOutcome, Ended, FailedTask, HeldEntry, RunState, SETTINGS_CHECK,
+};
 use crate::settings::GateEntry;
 
 /// What the settings check of a combination's tree came to.
@@ -28,7 +30,7 @@ pub enum Tree {
     /// is blamed for.
     Held {
         /// The checks and the keys that it fails for.
-        entries: Vec<GateEntry>,
+        entries: Vec<HeldEntry>,
         /// The submissions ahead of its newest whose own combinations,
         /// formed and not under test, fail the same way.
         ahead: Vec<u64>,
@@ -45,10 +47,10 @@ impl Tree {
     }
 }
 
-/// Whether both are one check of one gate, or one key, wherever each is
-/// written and in whatever words a sluice refuses it.
-pub fn same(a: &GateEntry, b: &GateEntry) -> bool {
-    a.gate == b.gate && a.entry == b.entry && a.why.is_some() == b.why.is_some()
+/// Whether the branch holds on `entry`: on its check or its key, wherever it
+/// is written and in whatever words a sluice refuses it.
+pub fn same(held: &HeldEntry, entry: &GateEntry) -> bool {
+    held.check == entry.entry
 }
 
 /// The settings check read a combination's tree before any run of it opened.
@@ -117,9 +119,9 @@ impl Draft {
         let revision = c.revision.clone();
         let waits = ahead.iter().copied().chain([c.newest()]);
         let Some(hold) = self.line.doc.gate_held.clone() else {
-            let mut named: Vec<GateEntry> = Vec::new();
+            let mut named: Vec<HeldEntry> = Vec::new();
             for e in entries {
-                if !named.iter().any(|h| same(h, e)) {
+                if !named.contains(e) {
                     named.push(e.clone());
                 }
             }
@@ -138,7 +140,7 @@ impl Draft {
         };
         let mut named = hold.entries.clone();
         for e in entries {
-            if !named.iter().any(|h| same(h, e)) {
+            if !named.contains(e) {
                 named.push(e.clone());
             }
         }
@@ -298,6 +300,7 @@ pub(super) fn lacks(draft: &mut Draft, lacks: &Lacks) {
             file,
             why: on.why.clone(),
             combination: c.revision,
+            on: c.on,
             submissions: c.submissions,
         }),
     }
@@ -320,7 +323,7 @@ pub struct Weigh {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GateRead {
     /// Those of the hold's checks and keys.
-    pub left: Vec<GateEntry>,
+    pub left: Vec<HeldEntry>,
     /// The submissions of the hold whose own work no longer fails for them.
     pub clear: BTreeSet<u64>,
 }
@@ -331,7 +334,7 @@ pub struct GateRead {
 pub fn gate_to_read(line: &crate::line::Line, at: &Rev) -> bool {
     line.doc.gate_held.as_ref().is_some_and(|h| {
         let waits = h.ids.iter().any(|id| queued(line, *id));
-        waits && (h.at != *at || h.entries.iter().any(|e| e.why.is_some()))
+        waits && (h.at != *at || h.entries.iter().any(HeldEntry::is_key))
     })
 }
 

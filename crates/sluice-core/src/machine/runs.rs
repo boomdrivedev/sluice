@@ -13,13 +13,12 @@ use super::checks::{
 use super::forming::Gate;
 use super::holds::Tree;
 use super::report::{JobEnd, Kept, Report};
-use super::{Change, Draft, Judged, Refusal, RunRead, RunRef};
+use super::{Change, Draft, Judged, Output, Refusal, RunRead, RunRef};
 use crate::asked::chains;
 use crate::line::{HoldsRuns, RunOwner};
 use crate::policy::Rules;
 use crate::records::{
-    CandidateState, CheckOutcome, Ended, FailedTask, LostRun, RunLog, RunState, SystemRun,
-    SETTINGS_CHECK,
+    CandidateState, CheckOutcome, Ended, FailedTask, LostRun, RunState, SystemRun, SETTINGS_CHECK,
 };
 
 #[cfg(test)]
@@ -130,11 +129,7 @@ pub(super) fn claim(draft: &mut Draft, claim: &Claim) -> Result<(), Refusal> {
     if !may || waits {
         return Err(closed());
     }
-    // A branch in one host's own files keeps no claims.
-    let by = match &claim.by {
-        By::Host(_) if !rules.signed => None,
-        _ => Some(host.to_string()),
-    };
+    let by = host.to_string();
     draft.change(Change::RunClaimed {
         run: claim.run.clone(),
         by,
@@ -210,9 +205,8 @@ pub(super) fn spare(draft: &mut Draft, spare: &Spare) {
         run: at,
         ended: Box::new(ended),
         failed: Vec::new(),
-        log: None,
+        output: None,
         left: false,
-        lost: None,
         read: None,
     });
 }
@@ -258,7 +252,11 @@ pub(super) fn look(draft: &mut Draft, look: &Look) -> Result<(), Refusal> {
             .timeout
             .zip(waited)
             .is_some_and(|(limit, waited)| waited >= limit.as_secs_f64());
-        if takeable || !over || owner.asked() {
+        // One that the branch's own lists leave nowhere to run waits for the
+        // mend of them.
+        let places = rules.run_places(&placed_checks(&owner, r, rules));
+        let nowhere = places.is_some_and(|p| p.is_empty());
+        if takeable || nowhere || !over || owner.asked() {
             continue;
         }
         let why = match r.declined.is_empty() {
@@ -273,9 +271,8 @@ pub(super) fn look(draft: &mut Draft, look: &Look) -> Result<(), Refusal> {
                 ..with_none(&none, &draft.turn.at)
             }),
             failed: Vec::new(),
-            log: None,
+            output: None,
             left: false,
-            lost: r.lost.clone(),
             read: None,
         });
     }
@@ -355,22 +352,23 @@ pub enum Hold {
     Place(String),
     /// Taken under this claim, and not started.
     Claimed(String),
-    /// Running under this claim; `None` on a branch that keeps no claims.
-    Running(Option<String>),
+    /// Running under this claim.
+    Running(String),
     /// Taken or running under this claim.
     Held(String),
 }
 
 impl Hold {
     fn holds(&self, r: &SystemRun) -> bool {
-        let by = |claim: &str| r.holder() == Some(claim);
+        // A run that names no holder is of the one computer that decides.
+        let by = |claim: &str| r.holder().unwrap_or_default() == claim;
         match self {
             Hold::Open => r.state == RunState::Open && r.claim.is_none(),
             Hold::Place(place) => {
                 r.state == RunState::Claimed && r.place.as_deref() == Some(place.as_str())
             }
             Hold::Claimed(claim) => r.state == RunState::Claimed && by(claim),
-            Hold::Running(claim) => r.state == RunState::Running && r.holder() == claim.as_deref(),
+            Hold::Running(claim) => r.state == RunState::Running && by(claim),
             Hold::Held(claim) => r.state.held() && by(claim),
         }
     }
@@ -481,18 +479,14 @@ pub(super) fn end(draft: &mut Draft, end: &End) {
     let plain = |ended: Ended| Ending {
         ended,
         failed: Vec::new(),
-        log: None,
-        lost: r.lost.clone(),
+        output: None,
         read: None,
     };
     let ending = match &end.how {
         How::NoRoom => plain(with_none(&lost(&given, AT_BOUND), &now)),
         How::Unmade(not_run) => {
-            let lost = draft.say_lost(run, not_run);
-            Ending {
-                lost: Some(lost),
-                ..plain(with_none(not_run, &now))
-            }
+            draft.say_lost(run, not_run);
+            plain(with_none(not_run, &now))
         }
         How::NotStarted {
             host,
@@ -500,66 +494,67 @@ pub(super) fn end(draft: &mut Draft, end: &End) {
             not_run,
         } => {
             // A pool's run is said lost by the pool's fault alone.
-            let lost = match host.starts_with("pool/") {
-                true => r.lost.clone(),
-                false => Some(draft.say_lost(run, not_run)),
-            };
+            if !host.starts_with("pool/") {
+                draft.say_lost(run, not_run);
+            }
             draft.change(Change::StartFailed {
                 run: run.clone(),
                 host: host.clone(),
                 failed: failed.clone(),
             });
-            Ending {
-                lost,
-                ..plain(with_none(not_run, &now))
-            }
+            plain(with_none(not_run, &now))
         }
         How::Unusable(why) => plain(with_none(&lost(&given, why), &now)),
         How::Refused(why) => plain(refused_end(why.clone(), &now)),
         How::Stopped { system, kept } => {
-            draft.change(Change::RunLost {
-                run: run.clone(),
-                lost: LostRun {
-                    host: draft.turn.host.clone(),
-                    system: r.system.clone(),
-                    not_run: Vec::new(),
-                },
-            });
-            let host = draft.turn.host.clone();
             let none = lost(&given, LOST);
-            let on = (system.as_deref(), host.as_str());
-            draft.unreported(run, &none, on, r.lost.clone(), kept.as_ref())
+            draft.say_lost(run, &none);
+            draft.unreported(run, &none, system.as_deref(), kept.as_ref())
         }
         How::Lapsed { system, why } => {
             let host = r.holder().unwrap_or(&draft.turn.host).to_string();
             draft.change(Change::ClaimLapsed {
                 run: run.clone(),
-                host: host.clone(),
+                host,
             });
             let none = lost(&given, why);
-            let on = (system.as_deref(), host.as_str());
-            draft.unreported(run, &none, on, r.lost.clone(), None)
+            draft.unreported(run, &none, system.as_deref(), None)
         }
         How::Reported(report) => super::report::reported(draft, &owner, run, &end.rules, report),
         How::Job(job) => super::report::job_ended(draft, &owner, run, &given, job),
     };
+    let failed = ending.failed.clone();
+    let verdict = failure_of(&ending.ended);
     draft.change(Change::RunEnded {
         run: run.clone(),
         ended: Box::new(ending.ended),
         failed: ending.failed,
-        log: ending.log,
+        output: ending.output,
         left: end.left,
-        lost: ending.lost,
         read: ending.read.map(Box::new),
     });
+    if let Some(result) = verdict {
+        draft.judge_failed(&run.owner, result, failed);
+    }
+}
+
+/// The verdict that a run's end `ended` gives its combination alone,
+/// whatever its other runs come to; none where they decide it, or where its
+/// tree is still to be read.
+fn failure_of(ended: &Ended) -> Option<CandidateState> {
+    let failed = ended.outcomes.values().any(|o| *o == CheckOutcome::Failed);
+    match (ended.settings.is_empty(), ended.timed_out) {
+        (true, true) => Some(CandidateState::TimedOut),
+        (true, false) if failed => Some(CandidateState::Failed),
+        _ => None,
+    }
 }
 
 /// What a run's end writes.
 pub(super) struct Ending {
     pub ended: Ended,
     pub failed: Vec<FailedTask>,
-    pub log: Option<RunLog>,
-    pub lost: Option<LostRun>,
+    pub output: Option<Output>,
     pub read: Option<RunRead>,
 }
 
@@ -578,6 +573,27 @@ impl Draft {
         self.line.owner(&run.owner)?.runs.get(run.run).cloned()
     }
 
+    /// A combination whose run failed has its verdict in the same decision,
+    /// with all that the run's end read of each failed check, where the host
+    /// that decides leads the branch. Another host's run is judged by the
+    /// lead.
+    fn judge_failed(&mut self, id: &str, result: CandidateState, failed: Vec<FailedTask>) {
+        let lead = self.line.doc.lead.as_ref();
+        if lead.is_some_and(|lead| *lead != self.turn.host) {
+            return;
+        }
+        let under_test = |c: &&crate::records::Candidate| c.state.under_test();
+        if self.line.candidate(id).filter(under_test).is_none() {
+            return;
+        }
+        self.change(Change::Judged(Box::new(Judged {
+            combination: id.into(),
+            result,
+            failed,
+            window: self.line.doc.window,
+        })));
+    }
+
     /// `host` started a run again: its failures to start one end.
     pub(super) fn started_again(&mut self, host: String, system: Option<String>) {
         let every = !host.starts_with("pool/");
@@ -589,7 +605,7 @@ impl Draft {
     }
 
     /// Say that `run`, held by this host, left `not_run` not run.
-    fn say_lost(&mut self, run: &RunRef, not_run: &[NotRun]) -> LostRun {
+    fn say_lost(&mut self, run: &RunRef, not_run: &[NotRun]) {
         let lost = LostRun {
             host: self.turn.host.clone(),
             system: self.run(run).and_then(|r| r.system),
@@ -597,44 +613,38 @@ impl Draft {
         };
         self.change(Change::RunLost {
             run: run.clone(),
-            lost: lost.clone(),
+            lost,
         });
-        lost
     }
 
     /// The end of `run`, which gave no report, so that each check in `none`
-    /// was not run: counted toward its runs in a row, with no outcome for
-    /// them under the bound, and past it each read failed with why. Nothing
-    /// of it is recorded under a key. The run was `on` that system and host,
-    /// and `before` is what its record said was left not run.
+    /// was not run: it counts toward its runs in a row as this decision says
+    /// already, with no outcome for them under the bound, and past it each
+    /// read failed with why. Nothing of it is recorded under a key. The run
+    /// was on `system`.
     fn unreported(
         &mut self,
         run: &RunRef,
         none: &[NotRun],
-        on: (Option<&str>, &str),
-        before: Option<LostRun>,
+        system: Option<&str>,
         kept: Option<&Kept>,
     ) -> Ending {
         let now = self.turn.at.clone();
-        match self.count(run, none, false, on.0, on.1) {
-            Counted::Lost(lost) => Ending {
+        let counted = self.line.owner_mut(&run.owner).map(|x| *x.not_run_runs);
+        if counted.is_some_and(|n| n < NOT_RUN_BOUND) {
+            return Ending {
                 ended: with_none(none, &now),
                 failed: Vec::new(),
-                log: None,
-                lost: Some(lost),
+                output: None,
                 read: None,
-            },
-            Counted::Failed(mut failed) => {
-                let ended = failing(&failed, &now);
-                let log = kept.map(|k| k.point(&mut failed));
-                Ending {
-                    ended,
-                    failed,
-                    log,
-                    lost: before,
-                    read: None,
-                }
-            }
+            };
+        }
+        let failed = read_failed(none, system);
+        Ending {
+            ended: failing(&failed, &now),
+            failed,
+            output: kept.and_then(|k| k.output.clone()),
+            read: None,
         }
     }
 
@@ -644,7 +654,8 @@ impl Draft {
     /// its follow-up runs them again
     /// (`a-check-the-run-did-not-judge-has-no-outcome`). At the bound, or
     /// `judged`, each is read failed, with why
-    /// (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`).
+    /// (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`). The
+    /// run counts once the decision says that it is lost.
     pub(super) fn count(
         &mut self,
         run: &RunRef,
@@ -654,10 +665,7 @@ impl Draft {
         host: &str,
     ) -> Counted {
         if !judged {
-            self.change(Change::EndCounted {
-                owner: run.owner.clone(),
-            });
-            let counted = self.line.owner_mut(&run.owner).map(|x| *x.not_run_runs);
+            let counted = self.line.owner_mut(&run.owner).map(|x| *x.not_run_runs + 1);
             if counted.is_some_and(|n| n < NOT_RUN_BOUND) {
                 return Counted::Lost(LostRun {
                     host: host.into(),
@@ -666,19 +674,7 @@ impl Draft {
                 });
             }
         }
-        let failed = |n: &NotRun| FailedTask {
-            task: n.task.clone(),
-            hash: String::new(),
-            log: None,
-            flaky: None,
-            system: system.map(str::to_string),
-            not_run: Some(n.reason.clone()),
-            failed_by: Vec::new(),
-            unsigned: None,
-            unsigned_pass: None,
-            settings: Vec::new(),
-        };
-        Counted::Failed(not_run.iter().map(failed).collect())
+        Counted::Failed(read_failed(not_run, system))
     }
 
     /// A run that follows `last`, one of the runs of `owner`, of its system
@@ -713,6 +709,23 @@ impl Draft {
             }),
         });
     }
+}
+
+/// Each check of `not_run`, on `system`, read failed with why it was not run.
+fn read_failed(not_run: &[NotRun], system: Option<&str>) -> Vec<FailedTask> {
+    let failed = |n: &NotRun| FailedTask {
+        task: n.task.clone(),
+        hash: String::new(),
+        log: None,
+        flaky: None,
+        system: system.map(str::to_string),
+        not_run: Some(n.reason.clone()),
+        failed_by: Vec::new(),
+        unsigned: None,
+        unsigned_pass: None,
+        settings: Vec::new(),
+    };
+    not_run.iter().map(failed).collect()
 }
 
 /// What the checks that a run did not run come to.

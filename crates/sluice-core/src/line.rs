@@ -883,6 +883,7 @@ mod tests {
                 passed_at: None,
                 carries: Vec::new(),
                 not_asked: Vec::new(),
+                quarantined: Vec::new(),
             })
             .collect();
         let files = std::iter::once((BRANCH_FILE.to_string(), to_document(&doc)))

@@ -29,7 +29,10 @@ pub struct Ask {
 /// Each check that no run of the revision holds and that no result there
 /// answers is wanted; nothing changes where none is.
 pub(super) fn ask(draft: &mut Draft, ask: &Ask) -> Result<(), Refusal> {
-    ask.gate.check(&draft.line)?;
+    // A branch that no round has read yet takes an ask, which has one read it.
+    if draft.line.doc.base.is_some() {
+        ask.gate.check(&draft.line)?;
+    }
     let entry = draft
         .line
         .doc
@@ -148,11 +151,8 @@ pub(super) fn open_asked(draft: &mut Draft, open: &OpenAsked) -> Result<(), Refu
         .flat_map(|(by, any)| system_runs(home, by, any))
         .collect();
     let runs = draft.opened(runs);
-    // Runs in a row are counted from an ask that found none going.
-    let afresh = !runs.is_empty() && entry.runs.iter().all(|r| r.state.done());
     draft.change(Change::AskOpened {
         ask: entry.id.clone(),
-        afresh,
     });
     for run in runs {
         draft.change(Change::RunOpened {
@@ -177,7 +177,11 @@ pub(super) fn asks_stepped(draft: &mut Draft, stepped: &AsksStepped) {
         .asked
         .iter()
         .filter(|a| a.error != stepped.failed)
-        .filter(|a| stepped.failed.is_none() || !a.ended())
+        .filter(|a| match stepped.failed {
+            // One whose runs are not opened yet still waits for them.
+            None => !a.checks.iter().any(|c| c.wanted),
+            Some(_) => !a.ended(),
+        })
         .map(|a| a.id.clone())
         .collect();
     for ask in told {

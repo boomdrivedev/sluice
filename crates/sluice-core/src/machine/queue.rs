@@ -215,10 +215,18 @@ pub(super) fn submit(draft: &mut Draft, submit: &Submit) -> Result<(), Refusal> 
             trace: submit.trace.clone(),
             span: head.span.clone(),
             drive: submit.drive.clone(),
+            takes: takes_in(&draft.line, &head.session.from),
         })));
     }
     drop_left_landing(draft);
     Ok(())
+}
+
+/// The branch whose landing a submission `from` there takes in: the one that
+/// the branch of `line` was made from, where a caller names it.
+fn takes_in(line: &Line, from: &sluice_seams::Submitter) -> Option<String> {
+    let base = line.doc.made_from.as_ref()?;
+    (from.by_name() && from.worktree == *base).then(|| base.clone())
 }
 
 /// Change what a submission waits for or its priority, until it is under

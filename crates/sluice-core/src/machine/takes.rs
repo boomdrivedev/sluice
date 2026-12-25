@@ -52,6 +52,7 @@ pub(super) fn take(draft: &mut Draft, take: &Take) {
         trace: None,
         span: take.span.clone(),
         drive: None,
+        takes: Some(take.base.clone()),
     })));
 }
 

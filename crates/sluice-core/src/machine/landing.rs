@@ -152,6 +152,10 @@ pub struct BesideRead {
     /// The submissions that are not read so: those that wait for an approval
     /// of their head, and the takes that wait.
     pub passed_over: BTreeSet<u64>,
+    /// Those of them that wait while the branch's own work is in its base's
+    /// queue, takes of that base: a combination of one holds no other work
+    /// back.
+    pub waiting_takes: BTreeSet<u64>,
     /// Each submission read so far, in order.
     pub read: Vec<(u64, BesideFound)>,
 }
@@ -492,6 +496,9 @@ pub enum Came {
     Refused(String),
     /// The branch was found elsewhere, or gone.
     Elsewhere(Option<Rev>),
+    /// The branch is where it was expected, and this host does not hold the
+    /// landing's commit.
+    Lost,
 }
 
 pub(super) fn pushed(draft: &mut Draft, pushed: &Pushed) {
@@ -533,5 +540,6 @@ pub(super) fn pushed(draft: &mut Draft, pushed: &Pushed) {
                 found: found.clone(),
             }));
         }
+        Came::Lost => draft.change(Change::LandingDropped(WhyDropped::Lost)),
     }
 }

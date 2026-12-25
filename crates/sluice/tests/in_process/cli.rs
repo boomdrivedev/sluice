@@ -8937,7 +8937,13 @@ fn status_names_the_gate_and_the_entry_a_branch_waits_on() {
     let held = &v["gate_held"];
     assert_eq!(
         held["entries"],
-        serde_json::json!([{"gate": "bolt/*", "entry": "#gone", "line": 2}])
+        serde_json::json!([{
+            "check": "#gone",
+            "why": format!(
+                "no task of {BRANCH} has the tag gone, which the gate of bolt/* requires \
+                 (.config/sluice.toml line 2)"
+            ),
+        }])
     );
     assert_eq!(held["ids"], serde_json::json!([1, 2]));
     assert_eq!(held["at"], serde_json::json!(f.world.tip(BRANCH)));
