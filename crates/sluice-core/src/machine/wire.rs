@@ -286,16 +286,16 @@ pub(super) struct Told {
 /// checkout does.
 pub(super) const PREVIEW: &str = "preview/";
 
-const FAILED_BY: &str = "failed by ";
+const FAILED_OF: &str = "failed by ";
 
 /// The why of a check that the tasks `by` failed.
 fn say_failed_by(by: &[String]) -> Option<String> {
-    (!by.is_empty()).then(|| format!("{FAILED_BY}{}", by.join(", ")))
+    (!by.is_empty()).then(|| format!("{FAILED_OF}{}", by.join(", ")))
 }
 
 /// The tasks that failed a check, where its why names them.
 pub(super) fn failed_by(why: &str) -> Option<Vec<String>> {
-    let by = why.strip_prefix(FAILED_BY)?;
+    let by = why.strip_prefix(FAILED_OF)?;
     Some(by.split(", ").map(str::to_string).collect())
 }
 
