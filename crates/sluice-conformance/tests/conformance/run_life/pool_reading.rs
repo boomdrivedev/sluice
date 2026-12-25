@@ -608,6 +608,7 @@ fn a_run_that_ends_with_no_job_leaves_the_pools_fault() {
         .expect("a job holds b:test");
     let read = JobRead {
         start: JobStart::Failed(&failed),
+        signature: None,
         ..JobRead::default()
     };
     let uncounted = Unsigned::Uncounted;
@@ -729,6 +730,7 @@ fn a_run_jobs_report_never_passes_an_unsigned_check() {
         report: Some(&report),
         at: None,
         start: JobStart::Started,
+        signature: None,
     };
     assert!(lead(&h)
         .end_read(BRANCH, &job, &[], &[], why, Unsigned::PlannedNone, read)

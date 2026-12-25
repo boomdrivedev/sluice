@@ -26,7 +26,7 @@ use sluice_seams::{
     read_refused, AtBound, Contested, Delivery, FailedBy, Formed, Holder, HostCopy, Job, Landed,
     LandingCommit, Limits, Moved, NotRun, Notification, Outcome, Over, Part, Progress, ReadRefused,
     Reading, Reads, Refusals, Rev, RunHandle, RunKind, RunReport, RunRequest, SettingsRefusal,
-    Source, StartFailed, Submitter, Taken, TasksHeld, TasksOf, Written,
+    SignedRun, Source, StartFailed, Submitter, Taken, TasksHeld, TasksOf, Written,
 };
 use tracing::{info, info_span, warn};
 use weir_decide::Message;
@@ -231,6 +231,9 @@ pub struct JobRead<'a> {
     pub at: Option<&'a str>,
     /// What it says of its run's start.
     pub start: JobStart<'a>,
+    /// Its results as its sign job signed them, which the run's end records
+    /// for each later read to verify again.
+    pub signature: Option<&'a SignedRun>,
 }
 
 /// What a pool's run job says of its run's start, by which the pool's fault
@@ -397,6 +400,31 @@ struct Asks {
 /// The checkout a pull request's head is run in by a pool's job.
 pub fn head_place(head: &Rev) -> String {
     format!("sluice/head/{head}")
+}
+
+/// The checkout that a claimed run is run in by a pool's job, which reads no
+/// record that names a place.
+pub fn given_place(claim: &str) -> String {
+    format!("sluice/{claim}")
+}
+
+/// A claimed run as the inputs of its pool's job state it.
+#[derive(Clone, Copy, Debug)]
+pub struct GivenRun<'a> {
+    pub claim: &'a str,
+    pub branch: &'a str,
+    /// The branch's revision whose policy and gate decide the run.
+    pub base: &'a Rev,
+    /// The combination, by its id; `None` for a revision that the branch
+    /// holds already.
+    pub combination: Option<&'a str>,
+    /// The commit the checks run on.
+    pub revision: &'a Rev,
+    pub checks: &'a [String],
+    /// The revision that the affected checks are taken against.
+    pub since: Option<&'a Rev>,
+    pub system: Option<&'a str>,
+    pub no_replay: bool,
 }
 
 impl Sluice<'_> {
@@ -2113,6 +2141,7 @@ impl Sluice<'_> {
             report: read.report.cloned(),
             failed_by: of_asked.into_iter().cloned().collect(),
             at: read.at.map(str::to_string),
+            signature: read.signature.cloned(),
         };
         let (ended, begun) = self.update(branch, |l| {
             let held = l
@@ -2222,6 +2251,124 @@ impl Sluice<'_> {
                 why: could_not_start(&e),
                 failed: failed_step(&e),
             }),
+        }
+    }
+
+    /// Start `given`, a claimed run, as its pool's job was given it: its
+    /// checks, its revision and its base are the inputs', and no record is
+    /// read or written
+    /// (`a-pools-run-hands-over-through-the-drives-registry@002bfd75f72e`).
+    /// The policy, the gate's limits and the tests are read at its base. The
+    /// tree of a combination is held to the settings check first, but for
+    /// the release rules, which the hosts judge; a revision that the branch
+    /// holds already has landed, so nothing of it is checked. What it made of
+    /// a run that did not start is released.
+    pub fn start_given(&self, given: &GivenRun<'_>) -> Result<Started> {
+        let GivenRun {
+            branch,
+            base,
+            revision,
+            ..
+        } = *given;
+        let policy = self
+            .policy_at(base)?
+            .ok_or_else(|| anyhow!("{branch}'s revision {base} has no {POLICY_PATH}"))?;
+        let rules = self.gate(branch, base)?;
+        let kind = policy.limits.executor.as_deref().unwrap_or("open");
+        if !rules.satisfiable_by(kind) {
+            bail!(
+                "{branch}'s gate trusts {:?}, which no run of [executor] kind = {kind:?} satisfies",
+                rules.trust
+            );
+        }
+        let unmet = match self.seams.tests.unmet(&policy.limits) {
+            Ok(why) => why,
+            Err(e) => Some(format!("looking at the host failed: {e:#}")),
+        };
+        if let Some(why) = unmet {
+            let failed = StartFailed {
+                step: StartFailed::EXECUTOR.into(),
+                words: why.clone(),
+            };
+            return Ok(Started::NotRun { why, failed });
+        }
+        let cost = rules.cost_of(given.checks);
+        let Some(part) = self.seams.tests.hold(RunKind::Queue, branch, &cost)? else {
+            return Ok(Started::AtBound);
+        };
+        let name = given_place(given.claim);
+        let made = (|| -> Result<std::result::Result<_, Vec<SettingsRefusal>>> {
+            if let (Some(id), false) = (given.combination, self.seams.branch.holds(revision)?) {
+                self.seams.state.fetch_candidate(branch, id)?;
+            }
+            let settings = match given.combination {
+                None => None,
+                Some(_) => {
+                    let read = self.settings_at(branch, revision, Some(base), None)?;
+                    match read.past_rules(self.policy_at(revision)?) {
+                        SettingsRead::Refused(why) => return Ok(Err(why)),
+                        SettingsRead::Read(settings) => Some(settings),
+                    }
+                }
+            };
+            let place = self
+                .seams
+                .checkout
+                .materialize(&name, revision, &policy.checkout)?;
+            Ok(Ok((place, settings)))
+        })();
+        let (place, settings) = match made {
+            Ok(Ok(made)) => made,
+            Ok(Err(why)) => return Ok(Started::Refused(why)),
+            Err(e) if passes_through(&e) => return Err(e),
+            Err(e) => {
+                self.release_given(&name);
+                return Ok(Started::Unmade(could_not_start(&e)));
+            }
+        };
+        let request = RunRequest {
+            place,
+            revision: revision.clone(),
+            required: given.checks.to_vec(),
+            since: given.since.cloned(),
+            beyond: Vec::new(),
+            limit: rules.timeout,
+            limits: policy.limits.clone(),
+            tests: policy.tests.clone(),
+            command: None,
+            // The cache supplies outputs; a replay counts only through a
+            // trusted pass recorded for its key
+            // (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
+            replay: !given.no_replay,
+            listing: settings.as_ref().and_then(|s| s.listing()),
+            system: given.system.map(str::to_string),
+        };
+        let e = match self.seams.tests.start(&request, part) {
+            Ok(run) => return Ok(Started::Running(run)),
+            Err(e) => e,
+        };
+        self.release_given(&name);
+        if e.downcast_ref::<AtBound>().is_some() {
+            return Ok(Started::AtBound);
+        }
+        if passes_through(&e) {
+            return Err(e);
+        }
+        if let (Some(settings), Some(refused)) = (&settings, sluice_seams::settings_refused(&e)) {
+            return Ok(Started::Refused(settings.refusals(refused)));
+        }
+        Ok(Started::NotRun {
+            why: could_not_start(&e),
+            failed: failed_step(&e),
+        })
+    }
+
+    /// Release the place `name` of a pool's job whose run did not start. A
+    /// release that fails is said, and decides nothing: the job's machine
+    /// goes with it.
+    fn release_given(&self, name: &str) {
+        if let Err(e) = self.seams.checkout.release(name) {
+            warn!("the checkout {name} was not released: {e:#}");
         }
     }
 
@@ -5204,6 +5351,12 @@ impl Sluice<'_> {
                         .get(&pool.signer)
                         .map(|s| s.identity.clone())
                         .expect("a pool's signer is one the policy names");
+                    // As `start_run` reads it for a host's own run.
+                    let gate = run.follows.is_none() || run.checks.is_empty();
+                    let since = (gate && line.doc.verified && !c.every_check)
+                        .then(|| c.on.clone())
+                        .flatten()
+                        .filter(|on| *on == base);
                     let launched = self.seams.tests.launch(&sluice_seams::Launch {
                         pool: pool.name.clone(),
                         kind: pool.kind.clone(),
@@ -5211,8 +5364,12 @@ impl Sluice<'_> {
                         runner,
                         remote: rules.remote.clone(),
                         branch: branch.to_string(),
-                        candidate: c.id.clone(),
+                        base: base.clone(),
+                        candidate: (!c.asked()).then(|| c.id.clone()),
                         combination: c.revision.clone(),
+                        checks: given_checks(&c, run, &rules),
+                        since,
+                        no_replay: run.no_replay,
                         system: run.system.clone(),
                         claim: claim.clone(),
                     });

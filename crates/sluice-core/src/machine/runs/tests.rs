@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sluice_seams::{
-    Enforced, FailedBy, Outcome as Outcomes, Refused, Rev, RunReport, Source, TaskResult,
+    Enforced, FailedBy, Outcome as Outcomes, Refused, Rev, RunReport, SignedRun, Source, TaskResult,
 };
 use weir_decide::{Act, End as Ends, Message};
 
@@ -548,6 +548,21 @@ fn a_pools_job_ends_its_run_by_what_it_signed() {
         place: "p".into(),
     }))
     .unwrap();
+    let End {
+        how: How::Reported(read),
+        ..
+    } = report(&kept, &chain[0], 0, vec![result("a:test", Outcomes::Fail)])
+    else {
+        unreachable!("a reported end");
+    };
+    let signature = SignedRun {
+        signer: "forge".into(),
+        payload_type: "application/vnd.in-toto+json".into(),
+        payload: "e30=".into(),
+        signatures: vec![(None, "c2ln".into())],
+        system: Some("linux-x64".into()),
+        bundle: Some("0".repeat(64)),
+    };
     let job = JobEnd {
         claim: claim.into(),
         signed: vec![SignedResult {
@@ -560,18 +575,31 @@ fn a_pools_job_ends_its_run_by_what_it_signed() {
         unsigned: Unsigned::Uncounted,
         unstarted: None,
         started: true,
-        report: None,
+        report: Some(read.report),
         failed_by: Vec::<FailedBy>::new(),
         at: None,
+        signature: Some(signature.clone()),
     };
-    kept.make(Request::End(Box::new(End {
-        run: at(&chain[0], 0),
-        hold: Hold::Held(claim.into()),
-        rules: rules(),
-        left: false,
-        how: How::Job(Box::new(job)),
-    })))
-    .unwrap();
+    let changes = kept
+        .make(Request::End(Box::new(End {
+            run: at(&chain[0], 0),
+            hold: Hold::Held(claim.into()),
+            rules: rules(),
+            left: false,
+            how: How::Job(Box::new(job)),
+        })))
+        .unwrap();
+    // The end records what was signed, with the signature beside it.
+    let recorded = changes.iter().filter_map(|change| match change {
+        Change::ResultRecorded { result, signer, .. } => {
+            Some((result.task.as_str(), signer.as_deref()))
+        }
+        _ => None,
+    });
+    assert_eq!(recorded.collect::<Vec<_>>(), [("a:test", Some("forge"))]);
+    assert!(changes.iter().any(|change| {
+        matches!(change, Change::ResultSigned { signed, .. } if **signed == signature)
+    }));
     let run = &kept.line.candidate(&chain[0]).unwrap().runs[0];
     let ended = run.ended.as_ref().unwrap();
     assert_eq!(ended.outcomes["a:test"], CheckOutcome::Failed);

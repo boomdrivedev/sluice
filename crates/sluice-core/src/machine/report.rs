@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use sluice_seams::{
     FailedBy, NotRun, Outcome, Refused, RunReport, SettingsRefusal, SignedRun, Source, StartFailed,
+    TaskResult,
 };
 
 use super::checks::{
@@ -466,6 +467,8 @@ pub struct JobEnd {
     pub failed_by: Vec<FailedBy>,
     /// Where the pool keeps the job's log.
     pub at: Option<String>,
+    /// Its results as its sign job signed them.
+    pub signature: Option<SignedRun>,
 }
 
 /// The end that `job` gives `run`, one of the runs of `c`, which was `given`
@@ -491,6 +494,7 @@ pub(super) fn job_ended(
         (Some(host), None) if job.started => draft.started_again(host, r.system.clone()),
         _ => {}
     }
+    record_signed(draft, c, run, job);
     let mut outcomes = signed_outcomes(job);
     let ask = draft.line.doc.asked.iter().find(|a| a.id == c.id);
     let timed_out = match (ask, &job.report) {
@@ -573,6 +577,33 @@ pub(super) fn job_ended(
         read: None,
         page: job.at.clone(),
     }
+}
+
+/// Records each result that the sign job of `job` signed, and its
+/// signature beside them, by which a later read verifies them again.
+fn record_signed(draft: &mut Draft, c: &RunOwner, run: &RunRef, job: &JobEnd) {
+    let (Some(signature), Some(report)) = (&job.signature, &job.report) else {
+        return;
+    };
+    let signed = |t: &&TaskResult| job.signed.iter().any(|s| s.check == t.task);
+    for t in report
+        .tasks
+        .iter()
+        .chain(&report.dependencies)
+        .filter(signed)
+    {
+        draft.change(Change::ResultRecorded {
+            owner: c.id.clone(),
+            result: Box::new(t.clone()),
+            executor: Box::new(report.executor.clone()),
+            system: signature.system.clone(),
+            signer: Some(signature.signer.clone()),
+        });
+    }
+    draft.change(Change::ResultSigned {
+        run: run.clone(),
+        signed: Box::new(signature.clone()),
+    });
 }
 
 /// What a job signed of each check, and each check that it left out with

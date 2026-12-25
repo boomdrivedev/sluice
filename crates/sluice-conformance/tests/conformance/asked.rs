@@ -845,6 +845,7 @@ fn a_pools_report_tells_how_its_asked_run_ended() {
             report: Some(report),
             at: Some("https://example.com/runs/7"),
             start: JobStart::Started,
+            signature: None,
         };
         let why = "the sign job signed no outcome for it";
         let uncounted = Unsigned::Uncounted;
@@ -1677,6 +1678,7 @@ mod walks {
         let could_not = |h: &Harness, claim: &str| {
             let read = JobRead {
                 start: JobStart::Failed(&failed),
+                signature: None,
                 ..JobRead::default()
             };
             let uncounted = Unsigned::Uncounted;

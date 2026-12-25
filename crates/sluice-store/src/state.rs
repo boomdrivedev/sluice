@@ -142,7 +142,7 @@ impl Drop for Hold {
 /// The branches of one clone in its drive's store.
 pub struct StoreState {
     stores: Arc<Stores>,
-    git: Box<dyn Git>,
+    git: Arc<dyn Git>,
     /// The repository, as its origin or its folder names it.
     repository: String,
     /// The folder of the clone's repository.
@@ -164,7 +164,7 @@ impl StoreState {
     /// its origin or its folder names it, on the computer `host`.
     pub fn new(
         stores: Arc<Stores>,
-        git: Box<dyn Git>,
+        git: Arc<dyn Git>,
         repository: &str,
         clone: &Path,
         host: &str,
@@ -176,11 +176,6 @@ impl StoreState {
             clone: clone.to_path_buf(),
             host: host.into(),
         }
-    }
-
-    /// The Git side of it.
-    pub fn git(&self) -> &dyn Git {
-        &*self.git
     }
 
     /// The store of the drive that registers the repository, else that of
@@ -374,6 +369,20 @@ fn unread(why: String) -> anyhow::Error {
     anyhow!("the store's tables could not be read: {why}")
 }
 
+/// Those of `found` that `client` recorded, as lines; nothing here reads a
+/// signature, so none is claimed.
+fn own_lines(found: Vec<read::CheckResult>, client: &str) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    for result in found.into_iter().filter(|r| r.client == client) {
+        let line: ResultLine = serde_json::from_str(&result.line)?;
+        bytes.extend(to_line(&ResultLine {
+            signer: None,
+            ..line
+        }));
+    }
+    Ok(bytes)
+}
+
 /// The event by which the store of the host keeps `submitter` of `branch`,
 /// submitted in the clone at `clone`.
 fn submitter_kept(clone: &str, branch: &str, submitter: KeptSubmitter) -> Event {
@@ -557,7 +566,7 @@ impl State for StoreState {
     /// recorded, which nobody else wrote.
     fn results_for(&self, branch: &str, ask: &ResultAsk) -> Result<Vec<u8>> {
         let held = self.held()?;
-        let mut found = read::results(&held.tables, &held.repository, ask).map_err(unread)?;
+        let found = read::results(&held.tables, &held.repository, ask).map_err(unread)?;
         let mut bytes = Vec::new();
         if self.git.counts_signed(branch)? {
             let runs = read::signed(&held.tables, &found).map_err(unread)?;
@@ -565,17 +574,15 @@ impl State for StoreState {
                 bytes.extend(to_line(&line));
             }
         } else {
-            found.retain(|result| result.client == held.store.client_id());
-            for result in found {
-                let line: ResultLine = serde_json::from_str(&result.line)?;
-                // Nothing here reads a signature, so none is claimed.
-                bytes.extend(to_line(&ResultLine {
-                    signer: None,
-                    ..line
-                }));
-            }
+            bytes = own_lines(found, held.store.client_id())?;
         }
         Ok(ask.answer(&bytes))
+    }
+
+    fn own_results(&self, _branch: &str, ask: &ResultAsk) -> Result<Vec<u8>> {
+        let held = self.held()?;
+        let found = read::results(&held.tables, &held.repository, ask).map_err(unread)?;
+        Ok(ask.answer(&own_lines(found, held.store.client_id())?))
     }
 
     fn verifies_own(&self, branch: &str, at: &Rev) -> Result<bool> {

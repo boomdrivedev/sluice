@@ -980,9 +980,21 @@ pub struct Launch {
     /// The git remote the branch lives on, which the pool's jobs fetch from.
     pub remote: Option<String>,
     pub branch: String,
-    pub candidate: String,
+    /// The branch's revision whose policy and gate decide the run.
+    pub base: Rev,
+    /// The combination, by its id, whose ref the pool's jobs fetch; `None`
+    /// for a revision that the branch holds already.
+    pub candidate: Option<String>,
+    /// The commit the checks run on.
     pub combination: Rev,
+    /// The run's checks, as the gate names them.
+    pub checks: Vec<String>,
+    /// The revision that the affected checks are taken against; `None` runs
+    /// every one.
+    pub since: Option<Rev>,
     pub system: Option<String>,
+    /// Whether every check runs, with no result replayed.
+    pub no_replay: bool,
     /// The claim the job runs under: the host its results are reported as.
     pub claim: String,
 }
@@ -1283,11 +1295,10 @@ pub enum Job {
     Queued,
     /// Its run job runs, since its own start.
     Running { since: String },
-    /// Its run is over: `recorded` where its run's end is recorded, by its
-    /// sign job or, on GitHub, by the host that leads the branch from what
-    /// the sign job left, and otherwise not, a lapsed claim, with why
-    /// where the pool says, which the lapse writes in place of its own
-    /// words.
+    /// Its run is over: `recorded` where the host that leads the branch
+    /// records its end from the signed result that the sign job left in the
+    /// registry, and otherwise not, a lapsed claim, with why where the pool
+    /// says, which the lapse writes in place of its own words.
     Ended { recorded: bool, why: Option<String> },
 }
 
@@ -1486,6 +1497,16 @@ pub trait Tests {
     /// which holds the run's place nowhere; nothing is recorded. A profile
     /// whose keys need no proof keeps nothing.
     fn keep_proof(&self, _run: &RunHandle, _report: &RunReport, _dir: &Path) -> Result<()> {
+        Ok(())
+    }
+
+    /// Keep in `dir` the files that the checks of `report`, run `run`'s,
+    /// made, each check that ran and passed, each file named by its check's
+    /// key, alone or followed by `.` and an ending, as a pool's run job hands
+    /// them to its sign job, which pushes them
+    /// (`a-run-ends-with-the-push-of-its-cache-entries@62a8b66bb680`). A
+    /// profile whose runner makes no such file keeps nothing.
+    fn keep_files(&self, _run: &RunHandle, _report: &RunReport, _dir: &Path) -> Result<()> {
         Ok(())
     }
 
@@ -3681,6 +3702,12 @@ pub trait State {
     /// line matching any of what `ask` names is answered; nothing else
     /// is (`a-run-counts-only-through-a-signer-the-gate-trusts`).
     fn results_for(&self, branch: &str, ask: &ResultAsk) -> Result<Vec<u8>>;
+
+    /// Of the results that `ask` names, those that this computer recorded,
+    /// signed or not: what its own tasks measured is read from them.
+    fn own_results(&self, branch: &str, ask: &ResultAsk) -> Result<Vec<u8>> {
+        self.results_for(branch, ask)
+    }
 
     /// Whether `branch`'s gate at `at`, the revision a round read it at,
     /// would count a run this host signs: the host signs as a signer the
