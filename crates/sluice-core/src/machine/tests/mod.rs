@@ -1,6 +1,7 @@
 //! The function alone, over records made in memory: no seam, no clock and no
 //! process. Each file holds the cases of one family of messages.
 
+mod readings;
 mod submissions;
 
 use sluice_seams::{Rev, Session, Submitter};
@@ -74,7 +75,11 @@ pub(super) fn submit(work: &str, number: u64) -> queue::Submit {
     };
     let head = Rev::new(format!("{work}-{number}"));
     queue::Submit {
-        at: Some(Rev::new("b0")),
+        read: reading::ReadAt {
+            tip: Some(Rev::new("b0")),
+            recorded: Some(Rev::new("b0")),
+            reading: 1,
+        },
         managed: true,
         heads: vec![queue::Head {
             name: work.into(),

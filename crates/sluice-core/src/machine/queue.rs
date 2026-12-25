@@ -1,8 +1,9 @@
 //! Submissions: taking them into the queue, changing them and taking them
 //! out of it.
 
-use sluice_seams::{Rev, Session};
+use sluice_seams::Session;
 
+use super::reading::ReadAt;
 use super::{Change, Draft, NewSubmission, Refusal, WhyDropped};
 use crate::line::Line;
 use crate::ops::{AmendRefusal, Requester, SubmitRefusal, SubmittedHead, WithdrawRefusal};
@@ -14,8 +15,8 @@ use crate::takes::OpenTake;
 /// (`several-heads-submitted-as-one-act-are-taken-all-or-none`).
 #[derive(Clone, Debug)]
 pub struct Submit {
-    /// The branch's revision as it was read, and none for no branch.
-    pub at: Option<Rev>,
+    /// Where the branch's policy and the settings of each head were read.
+    pub read: ReadAt,
     /// Whether the policy at that revision names the branch.
     pub managed: bool,
     /// The heads, in the order they land.
@@ -104,7 +105,7 @@ pub fn refused(line: &Line, submit: &Submit) -> Vec<(String, SubmitRefusal)> {
         .copied()
         .filter(|a| !line.has(*a))
         .collect();
-    let whole = if submit.at.is_none() {
+    let whole = if submit.read.tip.is_none() {
         Some(SubmitRefusal::NoBranch)
     } else if !submit.managed {
         Some(SubmitRefusal::NotManaged)
@@ -175,6 +176,7 @@ pub fn given_back(line: &Line, submit: &Submit) -> Option<Vec<u64>> {
 /// each in place of the earlier submissions of its work
 /// (`a-new-submission-from-a-place-withdraws-its-earlier-entry`).
 pub(super) fn submit(draft: &mut Draft, submit: &Submit) -> Result<(), Refusal> {
+    submit.read.check(&draft.line)?;
     let refused = refused(&draft.line, submit);
     if !refused.is_empty() {
         return Err(Refusal::Submit(refused));

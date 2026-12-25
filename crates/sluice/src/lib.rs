@@ -3851,6 +3851,9 @@ fn refusal(
         SubmitRefusal::NotManaged => {
             format!("refused: no [branches] table in .config/sluice.toml on {branch} names it")
         }
+        SubmitRefusal::KeptMoving => {
+            format!("refused: {branch} moved each time that it was read for this submit")
+        }
         SubmitRefusal::UnknownAfter(ids) => {
             format!(
                 "refused: --after names no submission to {branch}: {}",
@@ -3913,6 +3916,7 @@ fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
             "sluice overview".into(),
         ],
         SubmitRefusal::NotManaged => vec!["sluice overview".into()],
+        SubmitRefusal::KeptMoving => vec![format!("sluice status {branch}")],
         SubmitRefusal::UnknownAfter(_) => vec![format!("sluice status {branch}")],
         SubmitRefusal::NoHead(_) => vec!["sluice overview".into()],
         SubmitRefusal::ToItself => vec![],

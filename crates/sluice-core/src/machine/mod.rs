@@ -8,13 +8,15 @@
 //! with the message and the revision it was read at. The fence `root:fence`
 //! holds the module to that (.config/ast-grep/rules/machine-calls.yml).
 //!
-//! One module holds each family of messages: [`queue`] the submissions. The
+//! One module holds each family of messages: [`queue`] the submissions.
+//! [`reading`] says when what a message brings is too old to decide on. The
 //! changes that an event can hold are the closed list [`Change`], and the
 //! acts are the closed list [`Job`].
 
 mod act;
 mod change;
 pub mod queue;
+pub mod reading;
 mod record;
 #[cfg(test)]
 mod tests;
@@ -77,6 +79,12 @@ pub enum Request {
 /// Why the function refuses a message. A refusal changes nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
+    /// The branch moved from the revision that the message's readings were
+    /// made at: they are made again, and the message comes with new ones.
+    ReadAgain,
+    /// The branch, named here, moved during each of the readings that a
+    /// message may have.
+    KeptMoving(String),
     /// Each head that a submit named and that is refused, with why, as the
     /// submit named it.
     Submit(Vec<(String, SubmitRefusal)>),
@@ -89,6 +97,12 @@ pub enum Refusal {
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Refusal::ReadAgain => f.write_str("the branch moved since it was read: read it again"),
+            Refusal::KeptMoving(branch) => write!(
+                f,
+                "{branch} moved during each of {} readings",
+                reading::READINGS
+            ),
             Refusal::Submit(refused) => {
                 f.write_str("the submit was refused")?;
                 for (name, why) in refused {

@@ -2231,6 +2231,7 @@ fn refusal_word(r: &SubmitRefusal) -> String {
         SubmitRefusal::Detached => "its head is on no branch".into(),
         SubmitRefusal::NoBranch => "its branch is gone".into(),
         SubmitRefusal::NotManaged => "no [branches] table names its branch".into(),
+        SubmitRefusal::KeptMoving => "its branch moved each time that it was read".into(),
         SubmitRefusal::UnknownAfter(_) => "it names an unknown submission".into(),
         SubmitRefusal::NoHead(_) => "its head's branch is gone".into(),
         SubmitRefusal::ToItself => "its head is the branch it lands on".into(),

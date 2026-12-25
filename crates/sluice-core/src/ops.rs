@@ -15,6 +15,7 @@ use tracing::debug;
 
 use crate::deliveries::{confirmed_line, store_name, DriveStore, StoreReader};
 use crate::line::Line;
+use crate::machine::reading::{ReadAt, READINGS};
 use crate::machine::{queue, Change, Refusal, Request};
 use crate::order::{self, Entry};
 use crate::overview::{after_landed, BranchView};
@@ -175,6 +176,10 @@ pub enum SubmitRefusal {
     NoBranch,
     /// No `[branches]` table at the branch's revision names it.
     NotManaged,
+    /// The branch moved during each of the readings that the submit was made
+    /// from, so its settings were read at no revision that it held for long
+    /// enough.
+    KeptMoving,
     /// `after` names submissions the branch does not hold.
     UnknownAfter(Vec<u64>),
     /// The branch named as the head to forecast or to submit has no
@@ -727,10 +732,31 @@ impl Sluice<'_> {
                 req.heads.len()
             );
         }
+        // Where the branch moves while the act is read, it is read again.
+        for reading in 1..=READINGS {
+            if let Some(answer) = self.submit_read(req, reading)? {
+                return Ok(answer);
+            }
+        }
+        Ok(Err(kept_moving(req)))
+    }
+
+    /// [`Sluice::submit_group`] of one reading of its heads and of the
+    /// branch, the `reading`th; `None` where the branch moved from it.
+    #[allow(clippy::type_complexity)]
+    fn submit_read(
+        &self,
+        req: &GroupRequest,
+        reading: usize,
+    ) -> Result<Option<Result<Vec<Accepted>, Vec<(String, SubmitRefusal)>>>> {
         // Each head read, by the name it was given, with the head a branch
         // named submits, read with it.
         let mut submit = queue::Submit {
-            at: None,
+            read: ReadAt {
+                tip: None,
+                recorded: None,
+                reading,
+            },
             managed: false,
             heads: Vec::new(),
             unread: Vec::new(),
@@ -768,8 +794,8 @@ impl Sluice<'_> {
                 takes: Vec::new(),
             });
         }
-        submit.at = self.seams.branch.fetch(&req.branch)?;
-        submit.managed = match &submit.at {
+        submit.read.tip = self.seams.branch.fetch(&req.branch)?;
+        submit.managed = match &submit.read.tip {
             Some(tip) => self.rules_in_force(&req.branch, tip)?.is_some(),
             None => false,
         };
@@ -780,16 +806,24 @@ impl Sluice<'_> {
             true => self.read_line(&req.branch)?,
             false => Line::load(&req.branch, Snapshot::default())?,
         };
+        submit.read.recorded = line.doc.base.clone();
+        // Moved between the two reads, so neither says how the other stood.
+        if submit.managed && self.seams.branch.held(&req.branch)? != submit.read.tip {
+            return match submit.read.moved(&req.branch) {
+                Refusal::ReadAgain => Ok(None),
+                _ => Ok(Some(Err(kept_moving(req)))),
+            };
+        }
         let refused = queue::refused(&line, &submit);
         if !refused.is_empty() {
-            return Ok(Err(refused));
+            return Ok(Some(Err(refused)));
         }
         self.read_takes(&req.branch, &mut submit.heads)?;
         let refused = queue::refused(&line, &submit);
         if !refused.is_empty() {
-            return Ok(Err(refused));
+            return Ok(Some(Err(refused)));
         }
-        let Some(tip) = submit.at.clone() else {
+        let Some(tip) = submit.read.tip.clone() else {
             bail!("{} has no revision", req.branch);
         };
         // From a worktree on a branch sluice lands on, the remote's revision
@@ -811,7 +845,7 @@ impl Sluice<'_> {
             }
         }
         if !refused.is_empty() {
-            return Ok(Err(refused));
+            return Ok(Some(Err(refused)));
         }
         // Each place's runner is asked which of the gate's required checks
         // it keeps out of CI; a place that keeps one out is refused, and
@@ -824,7 +858,7 @@ impl Sluice<'_> {
             }
         }
         if !refused.is_empty() {
-            return Ok(Err(refused));
+            return Ok(Some(Err(refused)));
         }
         // A submit asked again at the heads its places' live entries hold
         // is the first submit delivered twice: those entries are given
@@ -832,7 +866,7 @@ impl Sluice<'_> {
         // (`a-submit-at-its-live-entrys-head-gives-that-entry-back`).
         let line = self.read_line(&req.branch)?;
         if let Some(ids) = queue::given_back(&line, &submit) {
-            return Ok(Ok(given(&line, &submit, &ids)));
+            return Ok(Some(Ok(given(&line, &submit, &ids))));
         }
         // Each head stays in this host's clone, and is pushed before any is
         // submitted only where another machine forms their combinations
@@ -863,12 +897,14 @@ impl Sluice<'_> {
         let Turned { changes, line } = match turned {
             Ok(turned) => turned,
             Err(Refusal::Submit(refused)) => return Ok(Err(refused)),
+            Err(Refusal::ReadAgain) => return Ok(None),
+            Err(Refusal::KeptMoving(_)) => return Ok(Some(Err(kept_moving(req)))),
             Err(other) => return not_its_own(&req.branch, &other),
         };
         // Taken by another submit of the same heads, since the read above.
         if changes.is_empty() {
             return match queue::given_back(&line, &submit) {
-                Some(ids) => Ok(Ok(given(&line, &submit, &ids))),
+                Some(ids) => Ok(Some(Ok(given(&line, &submit, &ids)))),
                 None => bail!("{}'s submit was decided with no change", req.branch),
             };
         }
@@ -922,7 +958,7 @@ impl Sluice<'_> {
                 }
             }
         }
-        Ok(Ok(accepted))
+        Ok(Some(Ok(accepted)))
     }
 
     /// Read which takes of `base` the work of each of `heads` holds open
@@ -2194,6 +2230,14 @@ impl Sluice<'_> {
             )),
         }
     }
+}
+
+/// Each head of `req` refused, since the branch kept moving.
+fn kept_moving(req: &GroupRequest) -> Vec<(String, SubmitRefusal)> {
+    req.heads
+        .iter()
+        .map(|h| (h.name().to_string(), SubmitRefusal::KeptMoving))
+        .collect()
 }
 
 /// Each head of `submit` as the queue answers it, taken or given back, by
