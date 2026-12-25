@@ -946,8 +946,11 @@ that its runner caches SHALL be weighed across commits, as before
 ### Requirement: A pass of a test never cached is taken for no other commit
 
 A combination SHALL run a required test that its runner never caches
-itself. sluice SHALL NOT count for it a pass recorded on another commit, a
-worktree's head among them.
+itself, where the combination affects it
+(`a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`). sluice SHALL
+NOT count for it a pass recorded on another commit, a worktree's head
+among them
+(`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on@5ef2c0fd8f59`).
 
 #### Scenario: A run whose own result does not count
 
