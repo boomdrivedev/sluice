@@ -1,0 +1,47 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 333,
+  "branch": "bolt/sluice-reads-its-own-settings-in-each-tree",
+  "head": "77af8fe461026fffda886ecc30b5c196f52e1e1e",
+  "from": {
+    "agent": "change/sluices-reading-of-its-settings-refuses-each-release-rule-it-owns",
+    "worktree": "change/sluices-reading-of-its-settings-refuses-each-release-rule-it-owns",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluices-reading-of-its-settings-refuses-each-release-rule-it-owns",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-25T06:11:37Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 2,
+  "state": "withdrawn",
+  "conflict": {
+    "paths": [
+      ".config/sluice.toml",
+      ".github/workflows/sluice.yml",
+      "crates/sluice-conformance/tests/verdicts.rs",
+      "crates/sluice-core/src/lib.rs",
+      "crates/sluice-core/src/records.rs",
+      "crates/sluice-core/src/settings.rs",
+      "crates/sluice-seams/src/lib.rs",
+      "crates/sluice/moon.yml",
+      "crates/sluice/src/job.rs",
+      "crates/sluice/src/profiles/github/readable.rs",
+      "crates/sluice/tests/cli.rs",
+      "openspec/specs/settings-check/spec.md",
+      "plugins/sluice/skills/using-sluice/references/submit.md",
+      "site/src/content/docs/reference/commands.md",
+      "site/src/content/docs/reference/state.md"
+    ],
+    "with": []
+  },
+  "withdrawn": {
+    "by": "resubmission",
+    "at": "2026-12-25T08:03:51Z"
+  },
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "span": "00-6f5bd1f9d36348592d94433511b58113-d7134887dccdb929-01",
+  "sent_back": {
+    "name": "conflicting",
+    "at": "2026-12-25T06:11:41Z"
+  }
+}

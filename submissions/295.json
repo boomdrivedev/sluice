@@ -1,0 +1,35 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 295,
+  "branch": "bolt/sluice-reads-its-own-settings-in-each-tree",
+  "head": "0d78b76e3c2a52a9872bf372ec8ba8ad7f696ab1",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-23T19:21:03Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 4,
+  "state": "conflict",
+  "conflict": {
+    "paths": [
+      "crates/sluice-core/src/step.rs",
+      "crates/sluice-fakes/src/lib.rs",
+      "crates/sluice/moon.yml",
+      "crates/sluice/src/job.rs",
+      "crates/sluice/src/profiles/checks.rs",
+      "crates/sluice/src/profiles/github/render.rs",
+      "crates/sluice/src/profiles/moon.rs",
+      "site/src/content/docs/reference/state.md"
+    ],
+    "with": []
+  },
+  "span": "00-44d56d7281af9f7ffd806b4d9176caef-4ba018270f601640-01",
+  "sent_back": {
+    "name": "conflicting",
+    "at": "2026-12-23T19:21:41Z"
+  }
+}

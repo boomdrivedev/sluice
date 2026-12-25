@@ -1,0 +1,31 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 281,
+  "branch": "bolt/sluice-reads-its-own-settings-in-each-tree",
+  "head": "77af8fe461026fffda886ecc30b5c196f52e1e1e",
+  "from": {
+    "agent": "change/sluices-reading-of-its-settings-refuses-each-release-rule-it-owns",
+    "worktree": "change/sluices-reading-of-its-settings-refuses-each-release-rule-it-owns",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluices-reading-of-its-settings-refuses-each-release-rule-it-owns",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-23T07:30:14Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "withdrawn",
+  "tested": {
+    "combination": "5a527cbb6fa09e706901e15686804a7e66d09f14",
+    "on": "5856ccfdb57f5f3a38c1e8a53aeda55969205ec2",
+    "submissions": [
+      281
+    ]
+  },
+  "withdrawn": {
+    "by": "planner",
+    "at": "2026-12-23T07:39:00Z"
+  },
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 520000,
+  "span": "00-97961576fdac2eb3584fc481a3b079b1-0f39ac677b20a484-01"
+}

@@ -1,0 +1,7 @@
+{"id":275,"state":"landed","worktree":"change/sluice-reads-its-own-settings-in-each-tree-before-it-lands-it"}
+{"id":281,"state":"withdrawn","worktree":"change/sluices-reading-of-its-settings-refuses-each-release-rule-it-owns"}
+{"id":332,"state":"landed","worktree":"fix/sluice-reads-its-own-settings-in-each-tree--take-main-c293f8a"}
+{"id":333,"state":"withdrawn","worktree":"change/sluices-reading-of-its-settings-refuses-each-release-rule-it-owns"}
+{"id":334,"state":"landed","worktree":"change/sluices-reading-of-its-settings-refuses-each-release-rule-it-owns"}
+{"id":335,"state":"landed","worktree":"change/sluices-release-rules-refuse-only-what-a-change-breaks"}
+{"id":336,"state":"landed","worktree":"fix/sluice-reads-its-own-settings-in-each-tree--three-old-tests-pass-and-a-commands-trace-is-kept"}

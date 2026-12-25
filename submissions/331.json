@@ -1,0 +1,44 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 331,
+  "branch": "bolt/sluice-reads-its-own-settings-in-each-tree",
+  "head": "c293f8a68dc99c83753ff4998747093efbdc9427",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-25T03:28:59Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 12,
+  "state": "conflict",
+  "conflict": {
+    "paths": [
+      "crates/sluice-conformance/tests/peers.rs",
+      "crates/sluice-conformance/tests/unsigned_pass.rs",
+      "crates/sluice-core/src/lib.rs",
+      "crates/sluice-core/src/line.rs",
+      "crates/sluice-core/src/ops.rs",
+      "crates/sluice-core/src/records.rs",
+      "crates/sluice-core/src/step.rs",
+      "crates/sluice-fakes/src/lib.rs",
+      "crates/sluice/moon.yml",
+      "crates/sluice/src/job.rs",
+      "crates/sluice/src/lib.rs",
+      "crates/sluice/src/profiles/checks.rs",
+      "crates/sluice/src/profiles/github/render.rs",
+      "crates/sluice/src/profiles/moon.rs",
+      "crates/sluice/tests/cli.rs",
+      "site/src/content/docs/guides/pools.md",
+      "site/src/content/docs/reference/state.md"
+    ],
+    "with": []
+  },
+  "span": "00-e3d0921f520108a78a336c8bb26fc8b5-cd401c39568b493b-01",
+  "sent_back": {
+    "name": "conflicting",
+    "at": "2026-12-25T03:29:11Z"
+  }
+}
