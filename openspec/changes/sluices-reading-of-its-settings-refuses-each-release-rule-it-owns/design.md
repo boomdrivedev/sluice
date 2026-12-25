@@ -8,7 +8,7 @@ See proposal.md for why. What shapes the approach:
 - `readable.rs` in the GitHub profile reads the workflow that each pool names, and `sluice.yml` and `sluice-pr.yml` for a step of the action. It is given a file by its path and can list no folder.
 - `workflows::read(had, wants)` already reads a file against what sluice writes, the room's steps and `packages: write` aside. `sluice init actions` and `sluice forge check` use it.
 - `init.rs` reads the pool from the policy's text, in `pool_of`, and makes the text of both workflows from it.
-- A round gives a run to a pool only where the gate trusts the pool's signer and `[place]` lets each check of the run go there (`step.rs`, the search over `policy.pools`).
+- A round gives a run to a pool only where the gate trusts the pool's signer and `[runs_on]` lets each check of the run go there (`step.rs`, the search over `policy.pools`).
 - `timber check` holds its half of the same claim on timber's bolt `timber-checks-a-repositorys-policy-before-it-lands`. It knows what publishes or deploys by a list of commands and actions, which it calls a net and no proof.
 - Read at their `main`s on 2026-12-23, each repository of the family with a pool holds both workflows as `sluice init actions` writes them, each signed policy meets the two trust rules, and a search of the family's workflows for the commands listed below found none.
 
@@ -28,13 +28,13 @@ See proposal.md for why. What shapes the approach:
 
 ### D1. A refusal carries its rule
 
-`SettingsRefusal` gains `rule: Option<String>`, the name of the claim with no version, since a version changes with no change of the rule. Its `Display` ends with ` (<rule>)`. The three names are constants beside the code that refuses by them. The field is optional in the records, as the others are.
+`SettingsRefusal` gains `rule: Option<String>`, the name of the claim with no version, since a version changes with no change of the rule. Its `Display` ends with ` (<rule>)`, after the version of the sluice that judged it. The three names are constants beside the code that refuses by them. The field is optional in the records, as the others are.
 
 ```console
 $ sluice submit main
 refused: export fails the settings check:
-  .github/workflows/ci.yml, jobs.test.steps[2]: it runs moon run, a check by a step of its own; a check runs in the gate, on the hosts or in a pool (a-workflow-runs-the-repositorys-tasks-with-the-tools-the-tree-pins)
-  .config/sluice.toml, the gate of bolt/*, trust: it lists no forge, the signer of the pool forge, where [place] sends cli:dist-x86_64-linux (a-run-counts-only-through-a-signer-the-gate-trusts)
+  .github/workflows/ci.yml, jobs.test.steps[2]: it runs moon run, a check by a step of its own; a check runs in the gate, on the hosts or in a pool (judged by sluice 0.138.0) (a-workflow-runs-the-repositorys-tasks-with-the-tools-the-tree-pins)
+  .config/sluice.toml, the gate of bolt/*, trust: it lists no forge, the signer of the pool forge, where [runs_on] sends cli:dist-x86_64-linux (judged by sluice 0.138.0) (a-run-counts-only-through-a-signer-the-gate-trusts)
 ```
 
 `settings_mend` in `words.rs` says "adds the task or stops requiring it" for any refusal with an entry. It says so only where every refusal is of a check nothing gives, names `sluice init actions --force` where every refusal is of the two workflows' form, and else says "mends the settings".
@@ -107,20 +107,18 @@ A file that is no YAML may run a check as far as sluice can tell, and a check ne
 
 `settings.rs` reads each table of `[branches]` whose records are on its remote (`Rules::signed`), and for each check of `require`:
 
-1. **The pools it is sent to.** Each pool that `places_of(check)` names must have its signer in `trust`. A check with no `[place]` entry is sent to no pool by name. A round starts no run of a branch in a pool whose signer it does not trust, so such a pool runs none of its checks.
-2. **Someone who can give it.** For each system of `systems_of(check)`, or for no system where it names none, one signer must have `trusts_signed(signer, true, system)` and stand where the check may run: the signer of a pool that `may_run_in_pool` admits and that has a runner for the system; or a signer that is no pool's, where `may_run_on_hosts` admits the check. The refusal names the signers that would do but for `trust`, or says that the policy names none.
+1. **The pools it is sent to.** Each pool that a `[runs_on]` list of the check names, and that `may_run_in_pool` admits, must have its signer in `trust`. A check with no `[runs_on]` entry is sent to no pool by name, and a list of `"hosts"` admits each pool of hosts without naming one. A round starts no run of a branch in a pool whose signer it does not trust, so such a pool runs none of its checks.
+2. **Someone who can give it.** For each system of `systems_of(check)`, or for no system where it names none, one signer must have `trusts_signed(signer, true, system)` and stand where the check may run: the signer of a pool that sluice starts jobs in, that `may_run_in_pool` admits and that has a runner for the system; or any other signer that `Rules::admits` for the check's places, which reads a pool of hosts, whose machines claim runs and which names no runner, by the systems its signer may claim. The refusal names the signers that would do but for `trust`, or says that the policy names none.
 
 A refusal has the gate, the entry `trust` and no line. Checks refused for the same pool, or for the same system, share one refusal that lists them. A tag is read by its own name, as a round reads it for a run that holds it.
 
-`main` has a kind of pool that this branch lacks, a pool of hosts, whose machines claim runs and which names no runner. Whoever takes `main` in reads such a pool in rule 2 by the systems its signer may claim, through `Rules::admits`, and keeps rule 1 as it is.
+The refusals call the table `[runs_on]`, its name, where a policy writes its old one, `[place]`, as this repository's does; `sluice status` warns of the old name.
 
 Alternative: ask each gate to trust every pool of the policy. A repository may keep a pool for `main` alone, and the claim speaks of the pools that run the gate's checks.
 
 ### D7. This repository's own files
 
-`sluice.yml` and `sluice-pr.yml` become `main`'s, byte for byte, and `[pools.forge] action` names the commit they name, 75d2ebbfb17e05ddce3367d74c13dc93c9114bbe. The hand-written run job stood until deneb ran a sluice whose leading host records a run, and `main` has dropped it. A pool runs `main`'s workflow, so nothing runs otherwise for this. `check-release.sh` reads the pool's job by its name, `run` here and `checks` on `main`, so it and its cases take `main`'s lines for that job.
-
-They land no later than the refusal that reads them, so that no commit of the change refuses itself. When the bolt takes `main` in, `main`'s `.config/sluice.toml` wins whole.
+`sluice.yml`, `sluice-pr.yml` and `[pools.forge] action` agree already with what `sluice init actions` writes, so the refusals refuse nothing of this repository's own tree. A unit test reads them.
 
 ## Risks / Trade-offs
 

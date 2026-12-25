@@ -199,14 +199,15 @@ guide SHALL list the commands and the actions that it knows.
 ### Requirement: A gate trusts the signer of each pool its checks are sent to
 
 On a branch whose state is on its remote, the settings check SHALL fail
-a tree where `[place]` lets a check that the gate requires run in a pool
-whose signer the gate's `trust` does not list. The refusal SHALL name
-the gate, `trust`, the pool, its signer, the check and the rule
+a tree where `[runs_on]` names a pool for a check that the gate requires
+and the gate's `trust` does not list the pool's signer. A list of
+`"hosts"` names no pool of hosts. The refusal SHALL name the gate,
+`trust`, the pool, its signer, the check and the rule
 `a-run-counts-only-through-a-signer-the-gate-trusts`.
 
 #### Scenario: A pool's signer left out
 
-- **WHEN** `[place]` gives `"cli:dist-*" = ["forge"]`, `bolt/*` requires
+- **WHEN** `[runs_on]` gives `"cli:dist-*" = ["forge"]`, `bolt/*` requires
   `cli:dist-x86_64-linux`, and its `trust` lists `sessions` alone
 - **THEN** the combination fails the settings check, naming the gate
   `bolt/*`, `trust`, the pool `forge` and `cli:dist-x86_64-linux`
@@ -214,17 +215,25 @@ the gate, `trust`, the pool, its signer, the check and the rule
 #### Scenario: A pool that the gate sends nothing to
 
 - **WHEN** a gate trusts its hosts alone, its checks run on their
-  system, and no `[place]` entry of its checks names the policy's pool
+  system, and no `[runs_on]` entry of its checks names the policy's pool
 - **THEN** the settings check does not fail the tree, since sluice
   starts no run of that branch in a pool it does not trust
+
+#### Scenario: A pool of hosts beside the branch's own
+
+- **WHEN** a policy names the pool of hosts `farm`, `[runs_on]` gives
+  `"#check-fast" = ["hosts"]`, and `main` requires `#check-fast` and
+  trusts its own hosts' signer alone
+- **THEN** the settings check does not fail the tree for `farm`
 
 ### Requirement: A signer the gate trusts can give each required check
 
 On a branch whose state is on its remote, the settings check SHALL fail
 a tree where a check that the gate requires could pass, on a system it
 must pass on, only by a signer that the gate does not trust, or by none.
-Such a signer is one of hosts, or of a pool with a runner of the system,
-that may claim the system, where `[place]` lets the check run.
+Such a signer is one of hosts, those of a pool of hosts among them, or of
+a pool with a runner of the system, that may claim the system, where
+`[runs_on]` lets the check run.
 
 #### Scenario: A signed branch that trusts no one
 

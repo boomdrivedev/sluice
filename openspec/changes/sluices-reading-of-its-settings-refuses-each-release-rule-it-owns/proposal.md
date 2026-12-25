@@ -11,11 +11,10 @@ sluice reads its own settings in each tree before the tree lands (Boom `a-candid
 - The settings check refuses a tree that breaks a rule of a release that sluice owns:
   - A workflow runs a check by steps of its own, such as `moon run` or `cargo test`.
   - `sluice.yml` or `sluice-pr.yml` is not what `sluice init actions` writes from the tree's own policy. The repository's own steps stay free between the two `# sluice:` lines, as does the `checks` job's `packages: write`.
-  - A gate does not trust the signer of a pool that `[place]` sends its checks to, or requires a check that no signer it trusts can give.
+  - A gate does not trust the signer of a pool that `[runs_on]` sends its checks to, or requires a check that no signer it trusts can give.
 - Each such refusal names the file, the entry and the rule, by the name of the rule's claim in Boom. `--json` and the records carry it as `rule`.
 - **BREAKING**: the check reads every workflow in `.github/workflows`, and fails a tree where one is not YAML. It read two, and those a pool names, before.
 - **BREAKING**: a repository whose workflows run its checks by their own steps lands nothing until those steps go. No setting turns the check off.
-- This repository's `sluice.yml`, which this branch still holds written by hand, becomes the one that `sluice init actions` writes, as on `main`.
 
 The check opens no file of timber's policy, and refuses no gate for the layers it requires, since Boom judges those.
 
@@ -41,7 +40,6 @@ None.
 - `crates/sluice-core`: `settings.rs` reads each gate's trust.
 - `crates/sluice`: the GitHub profile's reading of the workflows; `init.rs` gives what it writes to that reading; the profiles that implement the branch seam; the words of a refusal.
 - `crates/sluice-fakes`, and the worlds of the tests whose policies name a pool or a signer.
-- `.github/workflows/sluice.yml`, `sluice-pr.yml`, `[pools.forge] action`, and `check-release.sh` with its cases.
 - The site's configuration, commands, state and pools pages, and the plugin's two skills.
 - One dependency of `crates/sluice`, `shlex`, which `Cargo.lock` holds already.
 - The records gain one optional field, which an older sluice ignores.
