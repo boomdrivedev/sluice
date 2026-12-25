@@ -862,7 +862,7 @@ impl Sluice<'_> {
         if line.home.as_ref().is_some_and(|h| h.at == HERE) {
             return Ok(false);
         }
-        let rules = self.rules_at(&line.branch, tip)?;
+        let rules = self.rules_in_force(&line.branch, tip)?;
         let signed = rules.as_ref().is_some_and(|r| r.signed);
         if line.home.is_none() && !signed {
             return Ok(false);

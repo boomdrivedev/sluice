@@ -169,12 +169,15 @@ fn s17_a_landing_left_by_a_quiet_lead_lands_once_by_the_next() {
     assert_eq!(h.sub(one).state, State::Landing);
     let left = h.doc().landing.expect("a landing decided").to;
     assert!(h.w().remote_combinations().is_empty(), "a alone holds it");
+    assert!(!h.w().held_on("b", &left), "b lacks the landing's commit");
     take_after_the_lease(&h, "b");
     for _ in 0..5 {
         on(&h, "b").step(BRANCH).unwrap();
     }
     assert_eq!(h.sub(one).state, State::Landed);
-    assert_ne!(h.tip(), left, "b made the landing itself");
+    // The landing that b makes itself has the same content, so the same name.
+    assert_eq!(h.tip(), left);
+    assert!(h.w().held_on("b", &left), "b made the landing itself");
     let refused = |e: &Event| matches!(e, Event::Refused { .. });
     assert!(!h.events().iter().any(refused), "the forge refused nothing");
     assert_eq!(on(&h, "a").step(BRANCH).unwrap(), Step::Led);

@@ -282,6 +282,23 @@ pub(super) struct Told {
     pub quarantine_unread: Option<String>,
 }
 
+/// How a place of a preview begins in the store, where no branch's own
+/// checkout does.
+pub(super) const PREVIEW: &str = "preview/";
+
+const FAILED_BY: &str = "failed by ";
+
+/// The why of a check that the tasks `by` failed.
+fn say_failed_by(by: &[String]) -> Option<String> {
+    (!by.is_empty()).then(|| format!("{FAILED_BY}{}", by.join(", ")))
+}
+
+/// The tasks that failed a check, where its why names them.
+pub(super) fn failed_by(why: &str) -> Option<Vec<String>> {
+    let by = why.strip_prefix(FAILED_BY)?;
+    Some(by.split(", ").map(str::to_string).collect())
+}
+
 const REFUSALS_UNREAD: &str = "what the executor refused could not be read: ";
 const QUARANTINE_UNREAD: &str = "the list of quarantined tests could not be read: ";
 
@@ -774,20 +791,25 @@ impl Said {
     ) {
         let why_of = |check: &str| {
             let f = failed.iter().find(|f| f.task == check)?;
-            f.unsigned.as_deref().or(f.not_run.as_deref())
+            let own = f.unsigned.clone().or(f.not_run.clone());
+            own.or_else(|| say_failed_by(&f.failed_by))
         };
         let unproven = |check: &str| {
             let u = read?.unproven.iter().find(|u| u.task == check)?;
-            Some(u.why.as_str())
+            Some(u.why.clone())
         };
         let outcomes = ended.outcomes.iter();
         let mut outcomes: Vec<v8::CheckEnd> = outcomes
-            .map(|(c, o)| check_end(c, o, unproven(c).or(why_of(c))))
+            .map(|(c, o)| check_end(c, o, unproven(c).or(why_of(c)).as_deref()))
             .collect();
         // A tag that failed names the tasks that failed it.
         for f in failed {
             if !ended.outcomes.contains_key(&f.task) {
-                outcomes.push(check_end(&f.task, &CheckOutcome::Failed, why_of(&f.task)));
+                outcomes.push(check_end(
+                    &f.task,
+                    &CheckOutcome::Failed,
+                    why_of(&f.task).as_deref(),
+                ));
             }
         }
         let output = match ended.settings.is_empty() {

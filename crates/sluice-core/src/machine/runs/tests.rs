@@ -71,6 +71,7 @@ fn queue(works: &[&str]) -> Kept {
     let mut kept = Kept::new();
     kept.line.doc.window = 4;
     kept.line.doc.verified = true;
+    kept.line.doc.lead = Some("one".into());
     for (n, work) in works.iter().enumerate() {
         kept.make(Request::Submit(submit(work, n as u64 + 1)))
             .unwrap();

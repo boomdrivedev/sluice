@@ -387,7 +387,7 @@ impl Reading {
                     system: system.0.clone(),
                     not_run: not_run.iter().map(not_run_of).collect(),
                 };
-                self.lost(line, now, run, lost);
+                self.lost(line, by, run, lost);
             }
             C::ClaimLapsed { host, run } => {
                 let run = wire::run_ref(&run.0);
@@ -790,17 +790,18 @@ impl Reading {
     /// `run` left checks not run. One that had started, or that had ended
     /// with nothing said, counts toward the runs in a row that did so, and
     /// so does a pool's, whose job is told of at its end alone. One that a
-    /// host never began counts toward nothing.
-    fn lost(&mut self, line: &mut Line, now: &str, run: RunRef, lost: LostRun) {
+    /// host or a pool's own job never began counts toward nothing.
+    fn lost(&mut self, line: &mut Line, by: Writer<'_>, run: RunRef, lost: LostRun) {
         let Some((combination, r)) = run_of(line, &run) else {
             return;
         };
-        let of_pool = r.holder().is_some_and(|h| h.starts_with("pool/"));
+        let told_of = |h: &str| h.starts_with("pool/") && h != by.host;
+        let of_pool = r.holder().is_some_and(told_of);
         let counts = r.state == RunState::Running || r.state.done() || of_pool;
         let not_run = lost.not_run.clone();
         r.lost = Some(lost);
         line.log(
-            now,
+            by.at,
             Event::Lost {
                 combination,
                 not_run,
@@ -1131,17 +1132,22 @@ fn failed_of(
         .filter(|r| r.failed && failed(&r.check))
         .map(|r| r.check.clone())
         .collect();
+    let ended_failed = |check: &str| failed(check) || failing.iter().any(|f| f == check);
     let mut all = Vec::new();
     for e in ends {
         if !failed(&e.check.0) || e.check.0 == SETTINGS_CHECK {
             continue;
         }
         let result = of(&e.check.0);
-        let why = e.why.0.clone();
+        let named = e.why.0.as_deref().and_then(wire::failed_by);
+        let why = e.why.0.clone().filter(|_| named.is_none());
         // A check that has a result under no failed key is failed by the
         // tasks that it depends on.
         let failed_by = match (result, &why) {
-            (None, None) if !ended.timed_out => failing.clone(),
+            (None, None) if !ended.timed_out => match named {
+                Some(by) => by.into_iter().filter(|t| ended_failed(t)).collect(),
+                None => failing.clone(),
+            },
             _ => Vec::new(),
         };
         let own = |r: &Heard| r.system.clone();
@@ -1480,8 +1486,9 @@ fn started(line: &mut Line, now: &str, run: &RunRef, handle: &str, since: &str) 
         return;
     };
     r.state = RunState::Running;
-    let of_pool = r.holder().is_some_and(|h| h.starts_with("pool/"));
-    r.run = (!of_pool).then(|| RunHandle(handle.into()));
+    // A pool's job that names no handle of its own is known by its claim.
+    let by_claim = r.holder().is_some_and(|h| h == handle);
+    r.run = (!by_claim).then(|| RunHandle(handle.into()));
     r.running = Some(since.into());
     let system = r.system.clone();
     // How long a pool took from its dispatch to the start is kept for its
@@ -1852,9 +1859,8 @@ fn told(line: &mut Line, now: &str, change: &v8::Change) {
             tries,
         } => {
             // A preview's place is none of the branch's to let go.
-            let owed = line.doc.release.contains(&place.0)
-                || line.doc.failed_releases.iter().any(|f| f.place == place.0);
-            if owed {
+            let preview = place.0.strip_prefix(wire::PREVIEW);
+            if preview.is_none() {
                 line.doc.failed_releases.retain(|f| f.place != place.0);
                 line.doc.failed_releases.push(FailedRelease {
                     place: place.0.clone(),
@@ -1872,7 +1878,7 @@ fn told(line: &mut Line, now: &str, change: &v8::Change) {
             line.log(
                 now,
                 Event::ReleaseFailed {
-                    place: place.0.clone(),
+                    place: preview.unwrap_or(&place.0).into(),
                     failed: failed.0.clone(),
                     tries: counted(tries),
                     held: stopped.0,

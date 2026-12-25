@@ -225,7 +225,7 @@ pub(super) fn released(draft: &mut Draft, released: &Released) {
 pub(super) fn release_kept(draft: &mut Draft, place: &str, kept: &ReleaseFailure) {
     draft.change(Change::ReleaseFailed {
         host: draft.turn.host.clone(),
-        place: place.into(),
+        place: format!("{}{place}", super::wire::PREVIEW),
         failed: kept.failed.clone(),
         tries: kept.tries,
         stopped: kept.stopped,

@@ -284,8 +284,8 @@ impl<K: Ord + Clone, V: Clone> Used<K, V> {
 #[derive(Clone)]
 enum Decided {
     Read(Option<Policy>),
-    /// The words it was refused with, beneath the revision's.
-    Refused(String),
+    /// The words it was refused with, beneath the revision's, and its bytes.
+    Refused(String, Vec<u8>),
 }
 
 impl Policies {
@@ -938,7 +938,7 @@ impl<'a> Sluice<'a> {
                         };
                         match read {
                             Ok(p) => Decided::Read(Some(p)),
-                            Err(e) => Decided::Refused(format!("{e:#}")),
+                            Err(e) => Decided::Refused(format!("{e:#}"), bytes),
                         }
                     }
                 };
@@ -948,7 +948,7 @@ impl<'a> Sluice<'a> {
         };
         match decided {
             Decided::Read(p) => Ok(p),
-            Decided::Refused(words) => {
+            Decided::Refused(words, _) => {
                 Err(anyhow!(words).context(format!("{POLICY_PATH} at {rev}")))
             }
         }
@@ -1064,8 +1064,12 @@ impl<'a> Sluice<'a> {
     /// parse is refused with the way that its mend lands.
     pub(crate) fn policy_of(&self, branch: &str, rev: &Rev) -> Result<Option<Policy>> {
         self.policy_at(rev).map_err(|e| {
-            let bytes = self.seams.branch.read_file(rev, POLICY_PATH).ok().flatten();
-            match bytes.and_then(|b| settings::way_out(branch, &b)) {
+            let kept = self.policies.policies.get(&(rev.clone(), self.guarding));
+            let way = match &kept {
+                Some(Decided::Refused(_, bytes)) => settings::way_out(branch, bytes),
+                _ => None,
+            };
+            match way {
                 Some(way) => anyhow::anyhow!("{}\n{way}", format!("{e:#}").trim_end()),
                 None => e,
             }

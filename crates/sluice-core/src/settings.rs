@@ -1133,7 +1133,13 @@ mod tests {
             assert_eq!(refused.len(), 1, "{text}\n{refused:?}");
             assert_eq!(
                 format!("{round:#}"),
-                format!("main's policy: {POLICY_PATH} at {at}: {}", refused[0].why),
+                match way_out("main", text.as_bytes()) {
+                    Some(way) => format!(
+                        "main's policy: {POLICY_PATH} at {at}: {}\n{way}",
+                        refused[0].why.trim_end()
+                    ),
+                    None => format!("main's policy: {POLICY_PATH} at {at}: {}", refused[0].why),
+                },
             );
         }
     }

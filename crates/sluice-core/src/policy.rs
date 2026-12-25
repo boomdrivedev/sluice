@@ -261,9 +261,35 @@ pub struct Pool {
     /// which [`setup_in`] reads
     /// (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`).
     pub setup: Vec<&'static sluice_setup::Setup>,
+    /// `registry`: the host of the OCI registry that a GitHub pool's signed
+    /// results lie in, for a drive with no account. The registry of a drive
+    /// with an account is its account's
+    /// (`a-pools-run-hands-over-through-the-drives-registry@002bfd75f72e`).
+    pub registry: Option<String>,
 }
 
 impl Pool {
+    /// The registry that the pool's signed results lie in: the drive's
+    /// account's, `of_account`, where the drive has one, and otherwise the
+    /// one that the pool names. A pool with neither is refused, since the
+    /// result of no run of it could come back.
+    pub fn registry(&self, of_account: Option<&str>) -> Result<String> {
+        let name = &self.name;
+        match (of_account, &self.registry) {
+            (Some(host), None) => Ok(host.into()),
+            (None, Some(host)) => Ok(host.clone()),
+            (Some(host), Some(named)) => bail!(
+                "[pools.{name}] registry names {named}, and the drive's account has its own, \
+                 {host}: drop the key"
+            ),
+            (None, None) => bail!(
+                "the pool {name} has no registry for its signed results: name an OCI registry's \
+                 host at [pools.{name}] registry, such as \"ghcr.io\", or give the drive an \
+                 account"
+            ),
+        }
+    }
+
     /// Whether sluice starts a job for a run on this pool: for every kind
     /// but a pool of hosts, whose machines claim runs themselves.
     pub fn starts_jobs(&self) -> bool {
@@ -983,7 +1009,21 @@ impl Policy {
                 ),
             };
             let setup = table.remove("setup");
+            let registry = table.remove("registry");
             let kind = one(table, &at, "kind")?;
+            let registry = match registry {
+                None => None,
+                Some(_) if kind.0 != "github" => bail!(
+                    "{at} registry: only a pool on GitHub leaves its signed results in a \
+                     registry, and this is a {} pool",
+                    kind.0
+                ),
+                Some(toml::Value::String(host)) if registry_host(&host) => Some(host),
+                Some(v) => bail!(
+                    "{at} registry must name an OCI registry by its host alone, such as \
+                     \"ghcr.io\", not {v}"
+                ),
+            };
             let setup = match setup {
                 None => Vec::new(),
                 Some(_) if kind.0 != "github" => bail!(
@@ -1039,6 +1079,7 @@ impl Policy {
                     signer,
                     runners,
                     setup,
+                    registry,
                 },
             ));
         }
@@ -1964,12 +2005,29 @@ fn pool_of_hosts(table: &BTreeMap<String, toml::Value>, at: &str) -> Result<()> 
             "a machine's systems are those the pool's signer may claim",
         ),
         ("setup", "a machine's tools are its own"),
+        (
+            "registry",
+            "a machine signs its runs and records them itself",
+        ),
     ] {
         if table.contains_key(key) {
             bail!("{at} is a pool of hosts, which takes no {key}: {why}");
         }
     }
     Ok(())
+}
+
+/// Whether `text` is a registry's host alone, with its port where it names
+/// one: no scheme, no path and no user.
+fn registry_host(text: &str) -> bool {
+    let (host, port) = match text.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (text, None),
+    };
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-');
+    !host.is_empty()
+        && host.bytes().all(plain)
+        && port.is_none_or(|p| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok())
 }
 
 /// The one key left in a signer's or a pool's table, for its profile: a
@@ -2848,7 +2906,7 @@ hold = "5m"
 
     /// run-claims' "A pool of hosts is the hosts that sign as its signer"
     /// (`pool@421ba7729b30`): `hosts = {}` names a pool sluice starts no
-    /// job for; `runners`, `setup` and any key in `hosts` are refused,
+    /// job for; `runners`, `setup`, `registry` and any key in `hosts` are refused,
     /// naming the pool and the key.
     #[test]
     fn a_pool_of_hosts_is_named_by_its_signer() {
@@ -2878,6 +2936,11 @@ hold = "5m"
         assert!(
             setup.contains("[pools.studio]") && setup.contains("takes no setup"),
             "{setup}"
+        );
+        let registry = with("hosts = {}", "hosts = {}\nregistry = \"ghcr.io\"");
+        assert!(
+            registry.contains("[pools.studio]") && registry.contains("takes no registry"),
+            "{registry}"
         );
         let key = with("hosts = {}", "hosts = { max = 4 }");
         for w in ["[pools.studio]", "hosts", "max"] {
@@ -4368,6 +4431,58 @@ checks = ["codeql"]
         }
         let e = read("[pools.github\n").unwrap_err();
         assert!(e.starts_with("is no TOML: "), "{e}");
+    }
+
+    /// satisfies: `a-pools-run-hands-over-through-the-drives-registry@002bfd75f72e`:
+    /// a pool's signed results lie in the account's registry of its drive,
+    /// or in the one its table names; a pool with neither is refused, naming
+    /// the key that is missing, and so is one with both.
+    #[test]
+    fn a_pool_with_no_account_and_no_registry_is_refused() {
+        let with = |registry: &str| {
+            PEERS.replace(
+                "signer = \"forge\"\n",
+                &format!("signer = \"forge\"\n{registry}"),
+            )
+        };
+        let pool = |registry: &str| Policy::parse(&with(registry)).unwrap().pools.remove(0);
+        let said = |r: Result<String>| format!("{:#}", r.unwrap_err());
+
+        let none = pool("");
+        assert_eq!(none.registry(Some("oci.example")).unwrap(), "oci.example");
+        let e = said(none.registry(None));
+        assert!(e.contains("[pools.forge] registry"), "{e}");
+
+        let named = pool("registry = \"ghcr.io\"\n");
+        assert_eq!(named.registry(None).unwrap(), "ghcr.io");
+        let e = said(named.registry(Some("oci.example")));
+        assert!(e.contains("[pools.forge] registry names ghcr.io"), "{e}");
+        assert!(pool("registry = \"localhost:5000\"\n").registry.is_some());
+
+        for other in [
+            "\"https://ghcr.io\"",
+            "\"ghcr.io/o\"",
+            "\"a@ghcr.io\"",
+            "\"ghcr.io:x\"",
+            "\"\"",
+            "3",
+        ] {
+            let e = refused(&with(&format!("registry = {other}\n")));
+            assert!(e.contains("[pools.forge] registry"), "{other}: {e}");
+        }
+        // A CodeBuild pool has a store of its own.
+        let e = refused(&format!(
+            "{}{}",
+            with_kms(&kms(KEY_ARN, P256)),
+            CODEBUILD.replace(
+                "signer = \"codebuild\"\n",
+                "signer = \"codebuild\"\nregistry = \"ghcr.io\"\n"
+            )
+        ));
+        assert!(
+            e.contains("[pools.codebuild] registry") && e.contains("only a pool on GitHub"),
+            "{e}"
+        );
     }
 
     #[test]

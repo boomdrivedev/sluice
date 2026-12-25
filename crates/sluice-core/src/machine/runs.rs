@@ -859,7 +859,15 @@ fn count_empty_ends(
         let host = r.holder().unwrap_or(&draft.turn.host).to_string();
         match draft.count(&run, &none, false, r.system.as_deref(), &host) {
             Counted::Lost(lost) => draft.change(Change::RunLost { run, lost }),
-            Counted::Failed(named) => failed.extend(named),
+            Counted::Failed(named) => {
+                let lost = LostRun {
+                    host,
+                    system: r.system.clone(),
+                    not_run: none,
+                };
+                draft.change(Change::RunLost { run, lost });
+                failed.extend(named);
+            }
         }
     }
     failed
