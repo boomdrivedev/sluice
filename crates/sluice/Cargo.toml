@@ -94,6 +94,8 @@ sigstore-trust-root.workspace = true
 # writes, parsed as YAML, are equal once the repository's own steps are
 # taken out.
 yaml-rust2.workspace = true
+# The words of a command in a workflow's step, as the shell splits them.
+shlex.workspace = true
 
 # Each test that starts a process, and no other
 # (`logic-is-tested-as-units-and-few-tests-run-the-binary@aaa03cb1719c`).

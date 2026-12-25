@@ -2410,7 +2410,14 @@ impl Sluice<'_> {
             .fetch_lacking(branch, c)
             .and_then(|()| match c.asked() {
                 true => Ok(None),
-                false => self.settings_at(branch, &c.revision).map(Some),
+                false => {
+                    let read = self.settings_at(branch, &c.revision)?;
+                    // A pool's job: the hosts judge the release rules.
+                    Ok(Some(match from.claim {
+                        Some(_) => read.past_rules(self.policy_at(&c.revision)?),
+                        None => read,
+                    }))
+                }
             })
             .and_then(|settings| {
                 let settings = match settings {

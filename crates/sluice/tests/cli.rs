@@ -1283,6 +1283,83 @@ fn a_submit_refused_by_the_settings_check_names_the_entry() {
     assert_eq!(error["settings"], serde_json::json!(each));
 }
 
+/// satisfies: settings-check, "At the submit", "As JSON" and "What mends
+/// it": a submit whose workflow runs a check by a step of its own exits 2,
+/// its line ending with the rule, which `--json` gives as `rule`; one whose
+/// workflow is not as sluice writes it is told the command that writes it;
+/// and neither is told of a task to add.
+#[test]
+fn a_submit_refused_by_a_release_rule_names_the_rule() {
+    const CI: &str = ".github/workflows/ci.yml";
+    const PR: &str = ".github/workflows/sluice-pr.yml";
+    let ci = "on: push\njobs:\n  test:\n    steps:\n      - run: moon run app:test\n";
+    let runners = [("linux-x64".to_string(), "ubuntu-24.04".to_string())];
+    let pr = sluice::profiles::github::workflows::sluice_pr(&runners.into())
+        .replace("fail-fast: false", "fail-fast: true");
+    // What sluice says of a submission that adds `text` at `path`, in words
+    // and as JSON.
+    let refused = |path: &str, text: &str| {
+        let f = setup();
+        refuse_workflow(&f, path, text);
+        work(&f, "unit/a", "agent", &[(path, Some(text))]);
+        let submit = ["submit", BRANCH, "--worktree", "unit/a", "--json"];
+        let (code, out) = sluice(&f, &submit[..4]);
+        assert_eq!(code, CONFLICT, "{out}");
+        let (code, doc) = sluice(&f, &submit);
+        assert_eq!(code, CONFLICT, "{doc}");
+        (out, json(&doc)["error"]["settings"].clone())
+    };
+
+    let rule = "a-workflow-runs-the-repositorys-tasks-with-the-tools-the-tree-pins";
+    let why = "it runs moon run, a check by a step of its own; a check runs in the gate, on the \
+               hosts or in a pool";
+    let (out, settings) = refused(CI, ci);
+    assert_eq!(
+        out,
+        format!(
+            "refused: unit/a fails the settings check:\n  {CI}, jobs.test.steps[0]: {why} \
+             ({rule})\nthe agent working in unit/a mends the settings and submits again\n"
+        )
+    );
+    assert_eq!(
+        settings,
+        serde_json::json!([{
+            "file": CI,
+            "entry": "jobs.test.steps[0]",
+            "why": why,
+            "rule": rule,
+        }])
+    );
+
+    let (out, settings) = refused(PR, &pr);
+    assert!(
+        out.ends_with(
+            " (sluice-runs-in-a-workflow-by-its-own-action)\nthe agent working in unit/a writes \
+             the workflows with sluice init actions --force and submits again\n"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("task"), "{out}");
+    assert_eq!(settings[0]["file"], PR);
+}
+
+/// From now the check seam refuses a tree that holds `text` at `path` for
+/// what sluice's own reading of that workflow refuses, under moon.
+fn refuse_workflow(f: &Fakes, path: &str, text: &str) {
+    use sluice::profiles::github::{readable, steps::Start};
+    let tree = sluice_fakes::Files::from([(path, text)]);
+    let of = sluice_seams::WorkflowsOf {
+        pools: &[],
+        tests: &Default::default(),
+        tree: &tree,
+    };
+    let refused = readable::refusals(&of, &[Start::of(&["moon", "run"])]).unwrap();
+    assert!(!refused.is_empty());
+    for refusal in refused {
+        f.world.refuses_workflow(refusal, text);
+    }
+}
+
 /// When the task runner cannot be asked, the submission is taken, with a
 /// warning saying why it was not checked; under `--json --no-wait`, the
 /// warning is the document's.
@@ -5330,6 +5407,25 @@ fn exec_json_is_one_document() {
     assert_eq!(doc["tasks"][0]["recorded"], false);
 }
 
+/// Starts `branch` with `files` under `policy`, and beside a pool of its on
+/// GitHub the two workflows as sluice writes them for it.
+fn init_pooled(f: &Fakes, branch: &str, policy: &str, files: &[(&str, &str)]) {
+    use sluice::profiles::github::workflows::{pool_of, Pool, DIR};
+    let pool = pool_of(policy).unwrap();
+    let written: Vec<(String, String)> = match pool {
+        Pool::Named { .. } => pool
+            .files()
+            .into_iter()
+            .map(|(name, text)| (format!("{DIR}/{name}"), text))
+            .collect(),
+        Pool::Unnamed { .. } => Vec::new(),
+    };
+    let mut all = vec![(POLICY_PATH, policy)];
+    all.extend_from_slice(files);
+    all.extend(written.iter().map(|(p, t)| (p.as_str(), t.as_str())));
+    f.world.init(branch, &all);
+}
+
 /// The fakes with a pool `github` and `bolt/*` requiring `require`, its
 /// `[runs_on]` keeping `cli:dist-*` to the pool; `cli:lint`, tagged
 /// `check-static`, and `cli:dist-x86_64-linux` each read `cli/`.
@@ -5342,13 +5438,7 @@ fn placed(require: &str) -> Fakes {
          signer = \"forge\"\nrunners = {{ linux-x64 = \"ubuntu-24.04\" }}\n\n\
          [branches.\"bolt/*\"]\nrequire = {require}\n\n[runs_on]\n\"cli:dist-*\" = [\"github\"]\n"
     );
-    f.world.init(
-        BRANCH,
-        &[
-            (".config/sluice.toml", policy.as_str()),
-            ("cli/main.rs", "1"),
-        ],
-    );
+    init_pooled(&f, BRANCH, &policy, &[("cli/main.rs", "1")]);
     f.world.tagged_task("cli:lint", "cli/", "check-static");
     f.world.untagged_task("cli:dist-x86_64-linux", "cli/");
     f
@@ -5531,13 +5621,7 @@ fn kept(keep: &str) -> Fakes {
          [branches.\"bolt/*\"]\nrequire = [\"#check-static\", \"cli:dist-x86_64-linux\"]\n\
          systems = [\"macos-arm64\"]\n\n{keep}"
     );
-    f.world.init(
-        BRANCH,
-        &[
-            (".config/sluice.toml", policy.as_str()),
-            ("cli/main.rs", "1"),
-        ],
-    );
+    init_pooled(&f, BRANCH, &policy, &[("cli/main.rs", "1")]);
     f.world.platform("macos", "aarch64");
     f.world.tagged_task("cli:lint", "cli/", "check-static");
     f.world.untagged_task("cli:dist-x86_64-linux", "cli/");
@@ -11935,9 +12019,8 @@ fn pooled_as(f: &Fakes, policy: &str, projects: &[&str]) -> String {
         .iter()
         .map(|p| (format!("{p}/lib"), format!("{p}1")))
         .collect();
-    let mut files = vec![(POLICY_PATH, policy)];
-    files.extend(libs.iter().map(|(p, c)| (p.as_str(), c.as_str())));
-    f.world.init("main", &files);
+    let files: Vec<(&str, &str)> = libs.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
+    init_pooled(f, "main", policy, &files);
     for p in projects {
         f.world.task(&format!("{p}:test"), &format!("{p}/"));
     }

@@ -16,7 +16,8 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use anyhow::Result;
+use anyhow::{bail, Context, Result};
+use sluice_core::policy::POLICY_PATH;
 
 use crate::own_steps::{self, Carry, Layout, OwnLine, Reading};
 
@@ -195,6 +196,143 @@ pub fn sluice_pr_at(runners: &BTreeMap<String, String>, action: Option<&str>) ->
         entries.join(", ")
     );
     at_action(&SLUICE_PR_TEMPLATE.replace(RUNNERS_LINE, &line), action)
+}
+
+/// The runner GitHub hosts for a system, by its `os` and `arch` as
+/// `[systems]` names them.
+fn hosted_runner(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("linux", "x86_64") => Some("ubuntu-24.04"),
+        ("linux", "aarch64") => Some("ubuntu-24.04-arm"),
+        ("macos", "aarch64") => Some("macos-15"),
+        ("macos", "x86_64") => Some("macos-15-intel"),
+        ("windows", "x86_64") => Some("windows-2025"),
+        _ => None,
+    }
+}
+
+/// What a policy's text says of its pool on GitHub: the first it names, or
+/// what `sluice init actions` names in the one it appends.
+#[derive(Clone, Debug)]
+pub enum Pool {
+    Named {
+        name: String,
+        runners: BTreeMap<String, String>,
+        /// Whether the pool names a setup.
+        setup: bool,
+        /// The commit of sluice's action its workflows name, by its full
+        /// hash, where its `github` table names one while sluice's release
+        /// is stuck.
+        action: Option<String>,
+    },
+    Unnamed {
+        /// The runner for each system `[systems]` names that GitHub hosts,
+        /// else `linux-x64`'s.
+        runners: BTreeMap<String, String>,
+        /// Whether the policy names `[systems]`.
+        systems: bool,
+        /// Each system `[systems]` names that GitHub hosts no runner for,
+        /// as `<name> (<os> <arch>)`.
+        unhosted: Vec<String>,
+    },
+}
+
+impl Pool {
+    /// The two workflows as this sluice writes them for the pool, each by
+    /// its name in [`DIR`]: what `sluice init actions` writes, and what the
+    /// settings check holds a tree's to.
+    pub fn files(&self) -> [(&'static str, String); 2] {
+        let (runners, action) = match self {
+            Pool::Named {
+                runners, action, ..
+            } => (runners, action.as_deref()),
+            Pool::Unnamed { runners, .. } => (runners, None),
+        };
+        [
+            (SLUICE, sluice_at(action)),
+            (SLUICE_PR, sluice_pr_at(runners, action)),
+        ]
+    }
+}
+
+/// The pool on GitHub of the policy whose text is `policy`, or the words
+/// that refuse the policy one.
+pub fn pool_of(policy: &str) -> Result<Pool> {
+    let table: toml::Table = policy
+        .parse()
+        .with_context(|| format!("reading {POLICY_PATH}"))?;
+    let pools = table.get("pools").and_then(|p| p.as_table());
+    let github = pools.and_then(|p| {
+        p.iter()
+            .filter_map(|(name, v)| Some((name, v.as_table()?)))
+            .find(|(_, t)| t.contains_key("github"))
+    });
+    if let Some((name, pool)) = github {
+        let runners = pool
+            .get("runners")
+            .and_then(|r| r.as_table())
+            .map(|r| {
+                r.iter()
+                    .filter_map(|(s, v)| Some((s.clone(), v.as_str()?.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let setup = match pool.get("setup") {
+            Some(toml::Value::String(s)) => !s.is_empty(),
+            Some(toml::Value::Array(a)) => !a.is_empty(),
+            _ => false,
+        };
+        // While sluice's release is stuck, the pool names the commit of
+        // sluice's action that names its fix build, and both workflows name
+        // the action at it by its full hash
+        // (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build`).
+        let action = match pool.get("github").and_then(|g| g.get("action")) {
+            None => None,
+            Some(toml::Value::String(c)) if is_full_hash(c) => Some(c.clone()),
+            Some(v) => bail!(
+                "{POLICY_PATH}'s [pools.{name}] github.action is {v}, where it names a commit of \
+                 sluice's action by its full hash, forty lowercase hexadecimal digits"
+            ),
+        };
+        return Ok(Pool::Named {
+            name: name.clone(),
+            runners,
+            setup,
+            action,
+        });
+    }
+    let signers = table.get("signers").and_then(|s| s.as_table());
+    if signers.is_some_and(|s| s.contains_key("github")) {
+        bail!(
+            "{POLICY_PATH} names [signers.github] and no pool on GitHub; name the pool, or rename the signer"
+        );
+    }
+    if pools.is_some_and(|p| p.contains_key("github")) {
+        bail!("{POLICY_PATH} names [pools.github], which is no pool on GitHub");
+    }
+    let mut runners = BTreeMap::new();
+    let mut unhosted = Vec::new();
+    let systems = table.get("systems").and_then(|s| s.as_table());
+    for (name, s) in systems.into_iter().flatten() {
+        let field = |k: &str| s.get(k).and_then(|v| v.as_str()).unwrap_or_default();
+        match hosted_runner(field("os"), field("arch")) {
+            Some(runner) => {
+                runners.insert(name.clone(), runner.to_string());
+            }
+            None => unhosted.push(format!("{name} ({} {})", field("os"), field("arch"))),
+        }
+    }
+    if systems.is_none() {
+        runners.insert("linux-x64".into(), "ubuntu-24.04".into());
+    }
+    if runners.is_empty() {
+        bail!("{POLICY_PATH}'s [systems] names no system GitHub hosts a runner for");
+    }
+    Ok(Pool::Unnamed {
+        runners,
+        systems: systems.is_some(),
+        unhosted,
+    })
 }
 
 /// `template` with each of its steps of sluice's action, the run's and the

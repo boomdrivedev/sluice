@@ -207,15 +207,21 @@ pub struct SettingsRefusal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
     pub why: String,
+    /// The rule of a release it breaks, by the name of the rule's claim,
+    /// where it breaks one that sluice owns. The name carries no version,
+    /// since a version changes with no change of the rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
     /// The version of the sluice that judged it, where its package names
     /// one: an older sluice refuses what a newer one knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sluice: Option<String>,
 }
 
-/// Where it is, then why: `.config/sluice.toml line 12, the gate of main,
-/// #nope: no task of the tree has the tag nope`, with the version of the
-/// sluice that judged it, where one is known.
+/// Where it is, then why, then its rule where it breaks one:
+/// `.config/sluice.toml line 12, the gate of main, #nope: no task of the
+/// tree has the tag nope`, with the version of the sluice that judged it,
+/// where one is known.
 impl fmt::Display for SettingsRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut at: Vec<String> = Vec::new();
@@ -231,8 +237,11 @@ impl fmt::Display for SettingsRefusal {
             true => f.write_str(&self.why)?,
             false => write!(f, "{}: {}", at.join(", "), self.why)?,
         }
-        match &self.sluice {
-            Some(version) => write!(f, " (judged by sluice {version})"),
+        if let Some(version) = &self.sluice {
+            write!(f, " (judged by sluice {version})")?;
+        }
+        match &self.rule {
+            Some(rule) => write!(f, " ({rule})"),
             None => Ok(()),
         }
     }
@@ -1568,16 +1577,11 @@ pub trait Tests {
             .collect())
     }
 
-    /// What sluice cannot read of the workflows a round relies on, in the
-    /// tree `file` reads: those `pools`, the pools of its policy, launch
-    /// into, and those sluice writes itself. It needs no checkout, runner,
-    /// key or network. A profile that relies on no file of the tree refuses
-    /// nothing.
-    fn workflows(
-        &self,
-        _pools: &[PoolRead],
-        _file: &dyn Fn(&str) -> Result<Option<Vec<u8>>>,
-    ) -> Result<Vec<SettingsRefusal>> {
+    /// What sluice refuses of the workflows of the tree `of.tree`: what a
+    /// round relies on and cannot read, and each rule of a release they
+    /// break. It needs no checkout, runner, key or network. A profile that
+    /// relies on no file of the tree refuses nothing.
+    fn workflows(&self, _of: &WorkflowsOf) -> Result<Vec<SettingsRefusal>> {
         Ok(Vec::new())
     }
 
@@ -1721,6 +1725,28 @@ pub struct PoolRead {
     pub name: String,
     /// Its kind and settings, as [`Launch::kind`] gives them.
     pub kind: (String, Setting),
+    /// The runner it names for each system, by the system's name.
+    pub runners: BTreeMap<String, String>,
+}
+
+/// What [`Tests::workflows`] is asked: the pools of a tree's policy, the
+/// policy's `[tests]` table, and the tree.
+#[derive(Clone, Copy)]
+pub struct WorkflowsOf<'a> {
+    pub pools: &'a [PoolRead],
+    pub tests: &'a Settings,
+    pub tree: &'a dyn Tree,
+}
+
+/// A tree whose settings are read, by its files alone. An error is a tree
+/// that could not be read, which says nothing of what it holds.
+pub trait Tree {
+    /// The file at `path`, or `None` where the tree lacks it.
+    fn file(&self, path: &str) -> Result<Option<Vec<u8>>>;
+
+    /// The names of the files directly in `dir`, sorted; none where the
+    /// tree has no such folder.
+    fn names(&self, dir: &str) -> Result<Vec<String>>;
 }
 
 /// What [`Tests::tasks_of`] is asked: checks, as a policy names them, and
@@ -2214,6 +2240,11 @@ pub trait Branch {
     /// A file of a revision's tree, for the policy read from the
     /// branch's revision.
     fn read_file(&self, rev: &Rev, path: &str) -> Result<Option<Vec<u8>>>;
+
+    /// The names of the files directly in the folder `dir` at `rev`,
+    /// sorted: no folder below it is named, and none where `rev` holds no
+    /// such folder.
+    fn names_in(&self, rev: &Rev, dir: &str) -> Result<Vec<String>>;
 
     /// `head` merged onto `onto`, or the conflict
     /// (`a-candidate-is-its-head-merged-onto-its-revision`).
@@ -3663,9 +3694,23 @@ mod tests {
         let pools = [PoolRead {
             name: "forge".into(),
             kind: ("github".into(), Setting::Tables(vec![Settings::new()])),
+            runners: BTreeMap::new(),
         }];
-        let read = |_: &str| -> Result<Option<Vec<u8>>> { panic!("a file was read") };
-        assert_eq!(Silent.workflows(&pools, &read).unwrap(), []);
+        struct Unread;
+        impl Tree for Unread {
+            fn file(&self, _: &str) -> Result<Option<Vec<u8>>> {
+                panic!("a file was read")
+            }
+            fn names(&self, _: &str) -> Result<Vec<String>> {
+                panic!("a folder was listed")
+            }
+        }
+        let of = WorkflowsOf {
+            pools: &pools,
+            tests: &Settings::new(),
+            tree: &Unread,
+        };
+        assert_eq!(Silent.workflows(&of).unwrap(), []);
         let listing = Listing {
             entries: vec!["#nope".into()],
             tests: Settings::new(),
@@ -3687,5 +3732,41 @@ mod tests {
         let e = StartFailed::at(StartFailed::RUNNER, refused.clone().into()).context("starting");
         assert_eq!(settings_refused(&e), Some(&refused));
         assert_eq!(start_failed(&e), None);
+    }
+
+    /// A refusal of a rule of a release ends with the rule's name, in its
+    /// words and in its record; any other names none; and a record an older
+    /// sluice wrote, with no rule, reads as it did.
+    #[test]
+    fn a_refusal_ends_with_its_rule() {
+        let older = r#"{"file":"ci.yml","line":3,"why":"it is not YAML"}"#;
+        let mut refusal: SettingsRefusal = serde_json::from_str(older).unwrap();
+        assert_eq!(refusal.rule, None);
+        assert_eq!(refusal.to_string(), "ci.yml line 3: it is not YAML");
+        assert_eq!(serde_json::to_string(&refusal).unwrap(), older);
+
+        refusal.rule = Some("a-rule".into());
+        assert_eq!(
+            refusal.to_string(),
+            "ci.yml line 3: it is not YAML (a-rule)"
+        );
+        let written = serde_json::to_string(&refusal).unwrap();
+        assert!(written.ends_with(r#","rule":"a-rule"}"#), "{written}");
+        assert_eq!(
+            serde_json::from_str::<SettingsRefusal>(&written).unwrap(),
+            refusal
+        );
+        // The version that judged it stands before the rule.
+        refusal.sluice = Some("0.9.1".into());
+        assert_eq!(
+            refusal.to_string(),
+            "ci.yml line 3: it is not YAML (judged by sluice 0.9.1) (a-rule)"
+        );
+        let nowhere = SettingsRefusal {
+            why: "refused".into(),
+            rule: Some("a-rule".into()),
+            ..SettingsRefusal::default()
+        };
+        assert_eq!(nowhere.to_string(), "refused (a-rule)");
     }
 }

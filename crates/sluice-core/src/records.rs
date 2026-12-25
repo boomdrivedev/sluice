@@ -4376,6 +4376,7 @@ mod tests {
             gate: Some("main".into()),
             entry: Some("#nope".into()),
             why: "no task of the tree has the tag nope".into(),
+            rule: None,
             sluice: Some("0.9.1".into()),
         };
         let new = Candidate {

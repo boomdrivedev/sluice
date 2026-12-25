@@ -1333,6 +1333,10 @@ impl Branch for PushedRefs {
         self.local.read_file(rev, path)
     }
 
+    fn names_in(&self, rev: &Rev, dir: &str) -> Result<Vec<String>> {
+        self.local.names_in(rev, dir)
+    }
+
     fn form(&self, onto: &Rev, head: &Rev) -> Result<Formed> {
         self.local.form(onto, head)
     }

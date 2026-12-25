@@ -212,6 +212,20 @@ Find out what the repository already uses before writing anything:
 | reviews or other systems' checks must pass before landing | pull requests ([profiles/pull-requests.md](references/profiles/pull-requests.md)) |
 | a stack a person should try after each landing | previews ([profiles/previews.md](references/profiles/previews.md)) |
 
+Then look for workflows that run checks, such as a `ci.yml` with
+`moon run`, `cargo test` or `npm test` in a step:
+
+```sh
+cat .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null
+```
+
+sluice refuses every submission while a workflow runs a check by a step of
+its own, since each check runs in the gate. The site's guide to pools, under
+"No workflow runs a check of its own", lists the commands and actions it
+knows. Tell the user which steps those are, and that they go in the commit
+that brings the policy. Check that the policy requires a task for each, so
+that nothing goes unchecked.
+
 Before proposing any branch or pattern, read how the project already
 names its branches, and follow it:
 

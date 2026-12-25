@@ -463,9 +463,9 @@ mod entering {
     use anyhow::Result;
     use sluice_seams::{
         DeclaredCost, Equip, Equipped, Found, HostRoom, HostRun, Job, KeptOutTask, Launch, Limits,
-        Listed, Listing, Part, Platform, PoolRead, Progress, Proof, Reading, Reads, Refusals, Rev,
-        RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Setting, Settings,
-        SettingsRefusal, TaskProgress, TasksHeld, TasksOf, Tests,
+        Listed, Listing, Part, Platform, Progress, Proof, Reading, Reads, Refusals, Rev, RunHandle,
+        RunKind, RunLogs, RunReport, RunRequest, Running, Setting, Settings, SettingsRefusal,
+        TaskProgress, TasksHeld, TasksOf, Tests, WorkflowsOf,
     };
 
     pub(super) struct Entering<'a> {
@@ -633,12 +633,8 @@ mod entering {
             })
         }
 
-        fn workflows(
-            &self,
-            pools: &[PoolRead],
-            file: &dyn Fn(&str) -> Result<Option<Vec<u8>>>,
-        ) -> Result<Vec<SettingsRefusal>> {
-            self.inner.workflows(pools, file)
+        fn workflows(&self, of: &WorkflowsOf) -> Result<Vec<SettingsRefusal>> {
+            self.inner.workflows(of)
         }
 
         fn listed(&self, at: &Rev, listing: &Listing) -> Result<Listed> {
@@ -1966,12 +1962,13 @@ mod tests {
         }
         fn workflows(
             &self,
-            pools: &[sluice_seams::PoolRead],
-            file: &dyn Fn(&str) -> Result<Option<Vec<u8>>>,
+            of: &sluice_seams::WorkflowsOf,
         ) -> Result<Vec<sluice_seams::SettingsRefusal>> {
-            assert!(file("ci.yml")?.is_none());
+            assert!(of.tree.file("ci.yml")?.is_none());
+            assert!(of.tree.names("ci")?.is_empty());
+            assert!(of.tests.contains_key("toolchain"));
             Ok(vec![sluice_seams::SettingsRefusal {
-                file: pools[0].name.clone(),
+                file: of.pools[0].name.clone(),
                 ..Default::default()
             }])
         }
@@ -2079,8 +2076,14 @@ mod tests {
         let pools = [sluice_seams::PoolRead {
             name: "forge".into(),
             kind: ("github".into(), Setting::Text(String::new())),
+            runners: Default::default(),
         }];
-        let refused = pool.workflows(&pools, &|_| Ok(None)).unwrap();
+        let of = sluice_seams::WorkflowsOf {
+            pools: &pools,
+            tests: &tests,
+            tree: &sluice_fakes::Files::default(),
+        };
+        let refused = pool.workflows(&of).unwrap();
         assert_eq!(refused[0].file, "forge");
         let at = Rev::new("abc");
         let listed = pool.listed(&at, &listing).unwrap();

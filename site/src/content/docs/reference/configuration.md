@@ -589,8 +589,8 @@ a task, fails the settings check, and the submission that made it so is
 blamed. sluice makes the check on every combination before its tests run,
 and `sluice submit` makes it on the worktree
 ([refused at submit](/reference/commands/#refused-at-submit)). It reads
-the policy, moon's own list of the tasks and the inputs of each workflow
-that sluice starts, all from the tree about to land. It fails a tree when:
+the policy, moon's own list of the tasks and each workflow in
+`.github/workflows`, all from the tree about to land. It fails a tree when:
 
 - the policy is missing, doesn't parse, or has no `[branches]` table that
   names the branch;
@@ -598,7 +598,15 @@ that sluice starts, all from the tree about to land. It fails a tree when:
   requires, the tables of other branches among them;
 - moon refuses to list the tasks;
 - a workflow that sluice starts is missing, or doesn't take the inputs
-  sluice sends it.
+  sluice sends it;
+- a workflow in `.github/workflows` isn't YAML;
+- `sluice.yml` or `sluice-pr.yml` isn't what `sluice init actions`
+  [writes](/guides/pools/#what-sluice-needs-of-the-workflow);
+- a step of a workflow [runs a
+  check](/guides/pools/#no-workflow-runs-a-check-of-its-own);
+- a gate's [`trust`](#trust) leaves out the signer of a pool its checks are
+  sent to;
+- a gate requires a check that no signer in its `trust` can give.
 
 No setting turns the check off, and no key names it. A submission that
 removes a task and its entry in `require` together passes it. sluice then
@@ -831,6 +839,21 @@ On a branch whose state is on its remote, in a policy with `[signers]`,
 `trust` lists signer names: a result counts only when one of them signed
 it. Without `trust`, such a branch trusts no signer, and its policy's
 author names them.
+
+The settings check asks two things of `trust` on such a branch, and
+fails a tree whose policy breaks either ([`require`](#require)):
+
+- Where [`[runs_on]`](#runs_on-where-a-check-may-run) names a pool for a check
+  that the branch requires, `trust` lists that pool's `signer`.
+  sluice starts no run of the branch in a pool it doesn't trust.
+- For each check that the branch requires, and each system the check must
+  pass on, `trust` lists a signer that can give that result. Such a signer
+  may claim the system. It signs for a pool with a runner of the system,
+  or for your hosts, and `[runs_on]` lets the check run there. Under
+  `confined`, it has `confined = true` too.
+
+The refusal names the branch's table, the checks, and the pool or the
+signers that `trust` leaves out.
 
 On a branch whose state is on this host, `trust` lists `"confined"` (no
 agent could reach the run) and executors (`"open"`, `"sandbox"`,

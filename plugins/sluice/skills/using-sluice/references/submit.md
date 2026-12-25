@@ -38,6 +38,22 @@ on the words:
   task or tell the user.
 - The policy doesn't parse, or no `[branches]` table names the branch: mend
   `.config/sluice.toml` where the refusal points.
+- A line that ends with a rule's name in parentheses breaks that rule, one of
+  sluice's for a release:
+  - `(a-workflow-runs-the-repositorys-tasks-with-the-tools-the-tree-pins)`: a
+    step of a workflow runs a check, such as `moon run` or `cargo test`. Take
+    the step out. Where no task that the branch requires runs the same check,
+    add one in the same work, or tell the user what would go unchecked.
+  - `(sluice-runs-in-a-workflow-by-its-own-action)`: `sluice.yml` or
+    `sluice-pr.yml` isn't what sluice writes from the policy. Run
+    `sluice init actions --force`, which keeps your own steps between the
+    `# sluice:` lines, and commit both files. Where one of your steps
+    `leaves the checks job's steps`, move it between those lines yourself.
+  - `(a-run-counts-only-through-a-signer-the-gate-trusts)`: the gate's `trust`
+    leaves out the signer of a pool its checks are sent to, or every signer
+    that can give a check it requires. The line names them. `trust` says whose
+    results count, so tell the user which signer is missing, unless changing
+    it is your work.
 - `[pools.github] setup names bun, which sluice does not know`: name a setup
   that sluice knows. If a newer sluice knows it, this host's sluice, whose
   version the refusal gives, has to be updated first: tell the user.
@@ -45,7 +61,8 @@ on the words:
   may have landed since you branched. Merge the branch, then submit again.
 
 `--json` lists each refusal under `error.settings`, with its `file`, `line`,
-`gate`, `entry`, `why` and `sluice`, the version that judged it.
+`gate`, `entry`, `why` and `sluice`, the version that judged it, and its `rule`
+where it breaks one.
 
 A `warning:` that says the task runner could not be started means that the
 submission was taken with its required checks unread; its combination is

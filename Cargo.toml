@@ -269,6 +269,8 @@ aws-smithy-types = "1.9"
 http = "1"
 # The CodeBuild pool's template read back as YAML by its tests.
 yaml-rust2 = "0.11"
+# The words of a shell command, as the shell splits them.
+shlex = "2"
 aws-smithy-http-client = { version = "1.5", features = ["rustls-ring"] }
 tokio = { version = "1", default-features = false, features = [
   "rt",

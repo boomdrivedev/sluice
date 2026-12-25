@@ -7,8 +7,9 @@ use sluice_core::notice::NO_CHECK_READS;
 use sluice_core::records::{BesideWhy, FlakyKey, Recorded};
 use sluice_core::takes::OpenTake;
 use sluice_core::KeptOut;
-use sluice_seams::SettingsRefusal;
-use sluice_seams::{Outcome, Rev, Submitter};
+use sluice_seams::{Outcome, Rev, SettingsRefusal, Submitter};
+
+use crate::profiles::github::readable::FORM;
 
 /// `passed` or `failed`.
 pub fn outcome(o: Outcome) -> &'static str {
@@ -136,11 +137,18 @@ pub fn fix_way_on(mover: Mover<'_>) -> String {
     }
 }
 
-/// What mends a tree the settings check refused for `refusals`.
+/// What mends a tree the settings check refused for `refusals`: a task only
+/// where each is a check a gate requires and nothing gives, and sluice's own
+/// command where each is a workflow that is not as it writes it.
 fn settings_mend(refusals: &[SettingsRefusal]) -> &'static str {
-    match refusals.iter().any(|r| r.entry.is_some()) {
-        true => "adds the task or stops requiring it, in the same work,",
-        false => "mends the settings",
+    let ungiven = |r: &SettingsRefusal| r.gate.is_some() && r.entry.is_some() && r.rule.is_none();
+    let off_form = |r: &SettingsRefusal| r.rule.as_deref() == Some(FORM);
+    if refusals.iter().all(ungiven) {
+        "adds the task or stops requiring it, in the same work,"
+    } else if refusals.iter().all(off_form) {
+        "writes the workflows with sluice init actions --force"
+    } else {
+        "mends the settings"
     }
 }
 

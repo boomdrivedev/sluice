@@ -937,6 +937,38 @@ impl Branch for LocalRefs {
         Ok(Some(object.data.clone()))
     }
 
+    /// Read from git's tree at `rev`, never the worktree; a link is named
+    /// as a file is, since git keeps it as one.
+    fn names_in(&self, rev: &Rev, dir: &str) -> Result<Vec<String>> {
+        let id = self.id(rev)?;
+        let repo = self.repo();
+        let tree = repo
+            .find_object(id)
+            .map_err(|e| anyhow!("{e}"))?
+            .peel_to_tree()
+            .map_err(|e| anyhow!("{rev} has no tree: {e}"))?;
+        let Some(folder) = tree
+            .lookup_entry_by_path(dir)
+            .map_err(|e| anyhow!("looking up {dir} in {rev}: {e}"))?
+            .filter(|e| e.mode().is_tree())
+        else {
+            return Ok(Vec::new());
+        };
+        let folder = folder
+            .object()
+            .map_err(|e| anyhow!("reading {dir} in {rev}: {e}"))?
+            .into_tree();
+        let mut names = Vec::new();
+        for entry in folder.iter() {
+            let entry = entry.map_err(|e| anyhow!("listing {dir} in {rev}: {e}"))?;
+            if entry.mode().is_blob_or_symlink() {
+                names.push(entry.filename().to_string());
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
     fn form(&self, onto: &Rev, head: &Rev) -> Result<Formed> {
         let (base, top) = (self.id(onto)?, self.id(head)?);
         match self.merge_tree(onto, head)? {
@@ -1298,6 +1330,34 @@ mod tests {
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
             let r = LocalRefs::open(repo.path()).unwrap();
             assert_eq!(r.move_to("bolt/x", &old, &new).unwrap(), Moved::Moved);
+        })
+    }
+
+    /// The files directly in a folder are named as the revision holds them,
+    /// sorted: no folder below it, no file the worktree alone holds, and
+    /// none for a path that is no folder there.
+    #[test]
+    fn names_in_lists_a_folder_of_the_revision() {
+        crate::in_kit(|kit, _| {
+            let repo = ScratchRepo::new(kit.state(), "names");
+            let at = repo.commit(
+                &[],
+                &[
+                    ("ci/b.yml", "b\n"),
+                    ("ci/a.yml", "a\n"),
+                    ("ci/old/c.yml", "c\n"),
+                    ("ci.yml", "d\n"),
+                ],
+            );
+            repo.set_ref("refs/heads/main", &at);
+            std::fs::create_dir_all(repo.path().join("ci")).unwrap();
+            std::fs::write(repo.path().join("ci/unkept.yml"), "e\n").unwrap();
+            let r = LocalRefs::open(repo.path()).unwrap();
+            assert_eq!(r.names_in(&at, "ci").unwrap(), ["a.yml", "b.yml"]);
+            assert_eq!(r.names_in(&at, "ci/old").unwrap(), ["c.yml"]);
+            for none in ["nope", "ci/nope", "ci.yml"] {
+                assert_eq!(r.names_in(&at, none).unwrap(), Vec::<String>::new());
+            }
         })
     }
 

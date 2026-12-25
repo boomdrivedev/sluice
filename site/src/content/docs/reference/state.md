@@ -938,8 +938,9 @@ A submission blamed for the settings check has one entry, `settings
 check`, with no `hash` or `log`: no test of its combination ran. Its
 `settings` lists each refusal with its `file`, and with its `line`, its
 `gate` and its `entry` where it has them, `why`, and `sluice`, the version
-of the sluice that judged it. A record written by
-an older sluice has no `settings`:
+of the sluice that judged it. One that breaks a rule of sluice's for a
+release has `rule`, the rule's name. A record written by an older sluice
+has no `settings`:
 
 ```json
 "failed": [

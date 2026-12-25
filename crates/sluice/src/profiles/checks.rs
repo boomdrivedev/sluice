@@ -79,6 +79,7 @@ use sluice_seams::{
     Through,
 };
 
+use super::github::steps::Start;
 use super::moon::{self, Moon};
 use crate::host_count::HostCount;
 use crate::host_process::room::{self, Room, Shared};
@@ -2838,10 +2839,9 @@ impl Tests for Checks {
     /// GitHub's reads a pool's workflow as one bound to it does.
     fn workflows(
         &self,
-        pools: &[sluice_seams::PoolRead],
-        file: &dyn Fn(&str) -> Result<Option<Vec<u8>>>,
+        of: &sluice_seams::WorkflowsOf,
     ) -> Result<Vec<sluice_seams::SettingsRefusal>> {
-        super::github::readable::refusals(pools, file)
+        super::github::readable::refusals(of, &starts(of.tests))
     }
 
     fn platform(&self) -> Result<sluice_seams::Platform> {
@@ -3347,6 +3347,17 @@ fn passes(listed: Listed) -> Result<()> {
 
 /// Why `[tests]` with no runner start nothing.
 const NO_RUNNER: &str = "[tests] names no runner: \"moon\" or \"command\"";
+
+/// What starts the checks of the runner `[tests]` names, as a workflow's
+/// step would run it: none where it names no runner sluice knows.
+fn starts(tests: &Settings) -> Vec<Start> {
+    let text = |key| text(tests, key).ok().flatten();
+    match text("runner") {
+        Some("moon") => Moon.starts(),
+        Some("command") => text("command").map(Start::of_command).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
 
 /// Why `[tests]` whose runner is `other` start nothing.
 fn unknown_runner(other: &str) -> String {
@@ -4295,6 +4306,40 @@ mod tests {
         ) -> Result<()> {
             self.1.locked().push(format!("{} wake {branch}", self.0));
             Ok(())
+        }
+    }
+
+    /// Each runner names what starts its checks, from `[tests]`: moon the
+    /// commands of its own that run a task, by either name; the command
+    /// runner its command. A table that names neither starts none.
+    #[test]
+    fn each_runner_names_what_starts_its_checks() {
+        let of = |pairs: &[(&str, &str)]| {
+            let tests: Settings = pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), Setting::Text(v.to_string())))
+                .collect();
+            let named = starts(&tests);
+            named.iter().map(Start::to_string).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            of(&[("runner", "moon")]),
+            [
+                "moon run",
+                "moon r",
+                "moon check",
+                "moon c",
+                "moon ci",
+                "moon exec",
+                "moon x"
+            ]
+        );
+        assert_eq!(
+            of(&[("runner", "command"), ("command", "sh run-tests.sh")]),
+            ["sh run-tests.sh"]
+        );
+        for none in [&[][..], &[("runner", "command")], &[("runner", "make")]] {
+            assert_eq!(of(none), Vec::<String>::new());
         }
     }
 

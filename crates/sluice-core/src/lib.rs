@@ -967,9 +967,12 @@ impl<'a> Sluice<'a> {
         if let Some(read) = self.policies.settings.get(&key) {
             return Ok(read);
         }
-        let file = |path: &str| self.seams.branch.read_file(rev, path);
+        let tree = TreeAt {
+            branch: self.seams.branch,
+            rev,
+        };
         let version = self.peer.version.as_deref();
-        let read = settings::read(branch, &file, self.seams.tests)?.by(version);
+        let read = settings::read(branch, &tree, self.seams.tests)?.by(version);
         self.policies.settings.keep(key, read.clone());
         Ok(read)
     }
@@ -1196,6 +1199,22 @@ pub enum Found {
     Unfound(Vec<Unread>),
     /// On more than one branch, so it names none of them alone.
     Several(Several),
+}
+
+/// The tree a revision holds, read through the branch seam.
+struct TreeAt<'a> {
+    branch: &'a dyn sluice_seams::Branch,
+    rev: &'a Rev,
+}
+
+impl sluice_seams::Tree for TreeAt<'_> {
+    fn file(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        self.branch.read_file(self.rev, path)
+    }
+
+    fn names(&self, dir: &str) -> Result<Vec<String>> {
+        self.branch.names_in(self.rev, dir)
+    }
 }
 
 #[cfg(test)]
