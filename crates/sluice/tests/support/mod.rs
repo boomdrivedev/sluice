@@ -109,7 +109,7 @@ pub fn kit_sluice(kit: &Kit) -> PathBuf {
 pub fn sluice_call(env: &[(OsString, OsString)], args: &[&str]) -> Call {
     let mut command = Command::new(env!("CARGO_BIN_EXE_sluice"));
     command.args(args).env_clear().envs(env.iter().cloned());
-    Call::new("sluice", command)
+    Call::new("sluice", command, sluice::programs::LONGEST)
 }
 
 #[cfg(feature = "tools")]
@@ -123,7 +123,7 @@ pub fn stops_host(kit: &Kit, env: &[(OsString, OsString)]) {
     let handle = tokio::runtime::Handle::current();
     let mut none = handle
         .block_on(kit.serve(
-            Call::new("true", Command::new("true")),
+            Call::new("true", Command::new("true"), sluice::programs::LONGEST),
             sluice_call(env, &["host", "--stop"]),
         ))
         .expect("the kit keeps the host's stop command");
@@ -157,9 +157,13 @@ struct Fenced<R> {
 }
 
 impl<R: weir_resident::children::Run> weir_resident::children::Run for Fenced<R> {
-    fn output(&self, mut call: Call) -> std::io::Result<weir_resident::children::Ended> {
+    fn output(
+        &self,
+        mut call: Call,
+        halt: &weir_resident::children::Halt,
+    ) -> std::io::Result<weir_resident::children::Ended> {
         fenced_git(call.command_mut(), &self.kit);
-        self.run.output(call)
+        self.run.output(call, halt)
     }
 }
 
@@ -170,7 +174,11 @@ impl<R: weir_resident::children::Run> weir_resident::children::Run for Fenced<R>
 pub fn no_programs(kit: &Kit) -> Programs {
     struct Refused;
     impl weir_resident::children::Run for Refused {
-        fn output(&self, call: Call) -> std::io::Result<weir_resident::children::Ended> {
+        fn output(
+            &self,
+            call: Call,
+            _: &weir_resident::children::Halt,
+        ) -> std::io::Result<weir_resident::children::Ended> {
             panic!(
                 "the child `{}` ({:?}) was started",
                 call.what(),
@@ -196,7 +204,7 @@ pub fn started(kit: &Kit, what: &str, mut command: Command) -> Child {
     let children = handle.block_on(kit.children());
     fenced_git(&mut command, kit);
     handle
-        .block_on(children.start(Call::new(what, command)))
+        .block_on(children.start(Call::new(what, command, sluice::programs::LONGEST)))
         .unwrap_or_else(|e| panic!("the child `{what}` did not start: {e}"))
 }
 
@@ -658,7 +666,7 @@ pub fn daemon_like(kit: &Kit, like: &Command) -> Child {
         .stderr(Stdio::null());
     let child = tokio::runtime::Handle::current()
         .block_on(kit.serve(
-            Call::new("sluice", c),
+            Call::new("sluice", c, sluice::programs::LONGEST),
             sluice_call(&env, &["host", "--stop"]),
         ))
         .expect("the daemon starts");

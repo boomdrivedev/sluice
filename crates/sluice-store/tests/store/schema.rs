@@ -60,24 +60,31 @@ fn the_generated_rust_is_what_weir_writes() {
     );
 }
 
-/// `sluice host` speaks each version that the pinned set holds, and no
-/// other.
+/// `sluice host` speaks each event of each version that the pinned set
+/// holds, and no other.
 #[test]
-fn sluice_speaks_each_version_of_the_pinned_set() {
-    let mut versions: Vec<u32> = std::fs::read_dir(published::store())
-        .unwrap()
-        .map(|entry| entry.unwrap())
-        .filter(|entry| entry.file_type().unwrap().is_dir())
-        .map(|entry| {
-            let name = entry.file_name().into_string().unwrap();
-            name.strip_prefix('v')
-                .and_then(|number| number.parse().ok())
-                .unwrap_or_else(|| panic!("{name} is no version's folder"))
-        })
-        .collect();
-    versions.sort_unstable();
-    assert!(versions.contains(&6), "{versions:?}");
-    assert_eq!(SPOKEN.versions, versions);
+fn sluice_speaks_each_event_of_the_pinned_set() {
+    let mut names: Vec<String> = Vec::new();
+    for version in std::fs::read_dir(published::store()).unwrap() {
+        let version = version.unwrap();
+        if !version.file_type().unwrap().is_dir() {
+            continue;
+        }
+        let folder = version.file_name().into_string().unwrap();
+        for entry in std::fs::read_dir(version.path()).unwrap() {
+            let file = entry.unwrap().file_name().into_string().unwrap();
+            if let Some(name) = file.strip_suffix(".schema.json") {
+                if name != "shared" {
+                    names.push(format!("{folder}.{name}"));
+                }
+            }
+        }
+    }
+    names.sort_unstable();
+    assert!(names.iter().any(|n| n == "v6.HostAlive"), "{names:?}");
+    let mut spoken = SPOKEN.names.to_vec();
+    spoken.sort_unstable();
+    assert_eq!(spoken, names);
 }
 
 /// An event added to a copy of the pinned set alone, with no Rust written for it,

@@ -5,18 +5,26 @@
 //!
 //! `sluice host` gives its `Children`, served from its pool for blocking
 //! work, and its own name. A pool's job, the one command that runs outside
-//! `sluice host`, runs each child as std's `Command` runs it, in its own
-//! process group, with no record; every other command asks `sluice host`,
+//! `sluice host`, runs each child through weir-bounded, in a process group
+//! of the child's own, with no record; every other command asks `sluice host`,
 //! and starts no program of its own
 //! (`clients-never-fetch-or-start-a-tool`). A test gives the kit's scripted
 //! child call, or its children.
 
 use std::ffi::OsStr;
 use std::io;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use std::sync::Arc;
+use std::time::Duration;
 
-use weir_resident::children::{Call, Ended, Run};
+use weir_resident::children::{Call, Ended, Halt, Run};
+
+/// How long a program may run whose work names no limit of its own: a
+/// toolchain's build, a step that equips a place, a run's checks, its watch
+/// and its supervisor. weir's child call takes a limit for each child, and a
+/// long worker names a long one: a day is past any of them, and one that
+/// hangs still ends.
+pub const LONGEST: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The child call that a profile or a command runs each program through,
 /// and the name of the `sluice host` it runs in, where it runs in one, as
@@ -59,8 +67,8 @@ impl Programs {
     }
 
     /// The programs of a pool's job, which runs where no `sluice host`
-    /// does: each child runs as std's `Command` runs it, in the job's own
-    /// process group, with no record in sluice's state folder. A run's
+    /// does: each child runs through weir-bounded, in a process group of its
+    /// own, with no record in sluice's state folder. A run's
     /// supervisor that a pool's job starts goes through a `Direct` on
     /// sluice's host state folder, made at its start: the core only answers
     /// that the supervisor starts, and this edge starts it.
@@ -68,7 +76,7 @@ impl Programs {
         let supervisors = Arc::new(crate::runs::DirectSupervisors::new(
             crate::runs::host_state()?,
         ));
-        Ok(Programs::new(Arc::new(AsStd), None, supervisors))
+        Ok(Programs::new(Arc::new(Bounded), None, supervisors))
     }
 
     /// The child call that each program runs through.
@@ -101,7 +109,11 @@ impl Programs {
     /// the child call, its output and its errors kept.
     pub fn output(&self, what: &str, command: Command) -> io::Result<Output> {
         let program = program_of(&command);
-        exited(what, &program, self.run.output(Call::new(what, command))?)
+        exited(
+            what,
+            &program,
+            self.ended(Call::new(what, command, LONGEST))?,
+        )
     }
 
     /// As [`Programs::output`], with `input` on its standard input.
@@ -110,70 +122,37 @@ impl Programs {
         exited(
             what,
             &program,
-            self.run
-                .output(Call::new(what, command).with_input(input))?,
+            self.ended(Call::new(what, command, LONGEST).with_input(input))?,
         )
     }
 
-    /// `call` run to its end through the child call, as it ended.
+    /// `call` run to its end or its limit through the child call, as it
+    /// ended. sluice halts no call of a program: its limit alone stops one.
     pub fn ended(&self, call: Call) -> io::Result<Ended> {
-        self.run.output(call)
+        self.run.output(call, &Halt::default())
     }
 }
 
-/// The child call of a command: each child as std's `Command` runs it, in
-/// the command's own process group, with no record, as main ran a child of
-/// a process that `sluice host` did not own. A call with its own limit
-/// runs through weir-bounded, in a process group of its own that its limit
-/// ends, as main ran a release command or a credential command.
-struct AsStd;
+/// The child call of a command: each child runs through weir-bounded, in a
+/// process group of its own that its limit or its caller's halt ends, with
+/// no record.
+struct Bounded;
 
-impl Run for AsStd {
-    fn output(&self, mut call: Call) -> io::Result<Ended> {
+impl Run for Bounded {
+    fn output(&self, mut call: Call, halt: &Halt) -> io::Result<Ended> {
         let input = call.input().map(<[u8]>::to_vec);
         let (limit, grace, kept) = (call.limit(), call.grace(), call.kept());
-        let command = call.command_mut();
-        if let Some(limit) = limit {
-            return weir_bounded::output_given(
-                command,
-                input.as_deref(),
-                Some(limit),
-                grace,
-                kept,
-                &weir_bounded::Halt::default(),
-                &weir_bounded::Count::default(),
-                |_| {},
-            );
-        }
-        if let Some(input) = input {
-            // The input is written whole to an unnamed file first, which
-            // the command reads as its standard input: no thread writes it.
-            use std::io::{Seek as _, Write as _};
-            let mut given = tempfile::tempfile()?;
-            given.write_all(&input)?;
-            given.seek(io::SeekFrom::Start(0))?;
-            command.stdin(Stdio::from(given));
-        }
-        let out = command.output()?;
-        let (stdout, stdout_cut) = cut(out.stdout, kept);
-        let (stderr, stderr_cut) = cut(out.stderr, kept);
-        Ok(Ended {
-            status: Some(out.status),
-            stopped: None,
-            stdout,
-            stderr,
-            stdout_cut,
-            stderr_cut,
-        })
+        weir_bounded::output_given(
+            call.command_mut(),
+            input.as_deref(),
+            Some(limit),
+            grace,
+            kept,
+            halt,
+            &weir_bounded::Count::default(),
+            |_| {},
+        )
     }
-}
-
-/// The first `kept` bytes of `bytes`, and whether that is less than all.
-fn cut(mut bytes: Vec<u8>, kept: u64) -> (Vec<u8>, bool) {
-    let kept = usize::try_from(kept).unwrap_or(usize::MAX);
-    let cut = bytes.len() > kept;
-    bytes.truncate(kept);
-    (bytes, cut)
 }
 
 /// The program `command` runs, as its words name it.

@@ -172,13 +172,13 @@ backon = { version = "1.6", default-features = false, features = [
 # client id, and limits the open of the store's sync socket to the
 # family's limit, `weir-bounded`'s `TRY_FOR`. weir-attach signs the
 # upgrade of a host's socket.
-weir-delivery = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
-weir-pack = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
-weir-bounded = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
+weir-delivery = { git = "https://github.com/boomdrivedev/weir", rev = "a4e18ab84b5519b263ffb596808d9444bb1cdd3f" }
+weir-pack = { git = "https://github.com/boomdrivedev/weir", rev = "a4e18ab84b5519b263ffb596808d9444bb1cdd3f" }
+weir-bounded = { git = "https://github.com/boomdrivedev/weir", rev = "a4e18ab84b5519b263ffb596808d9444bb1cdd3f" }
 # The check that the store's committed Rust is what weir's generator writes
 # from the published schema that devenv.yaml pins, with no weir binary and no
 # Node.
-weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
+weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "a4e18ab84b5519b263ffb596808d9444bb1cdd3f" }
 # Each drive's store, opened through weir's one way for a tool to open its
 # store and synced while an account's `host.toml` names its drive and lists
 # the store
@@ -189,11 +189,14 @@ weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f
 # which also signs the ask of each repository's forge token on a host
 # attached to the cloud
 # (`a-repositorys-forge-tokens-come-from-the-control-plane-of-its-account`).
-weir-resident = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
-weir-attach = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
+weir-resident = { git = "https://github.com/boomdrivedev/weir", rev = "a4e18ab84b5519b263ffb596808d9444bb1cdd3f" }
+weir-attach = { git = "https://github.com/boomdrivedev/weir", rev = "a4e18ab84b5519b263ffb596808d9444bb1cdd3f" }
+# The types of a decision, which the function that decides each change of a
+# branch takes and answers: it depends on nothing.
+weir-decide = { git = "https://github.com/boomdrivedev/weir", rev = "a4e18ab84b5519b263ffb596808d9444bb1cdd3f" }
 # The one check of an event against its schema version, which the Rust
 # that weir's generator writes for the store calls.
-weir-instance = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
+weir-instance = { git = "https://github.com/boomdrivedev/weir", rev = "a4e18ab84b5519b263ffb596808d9444bb1cdd3f" }
 # The time weir-attach's forge token call is asked at, given from sluice's
 # own clock: the crate reads no clock of its own.
 time = { version = "0.3", default-features = false }
@@ -210,11 +213,11 @@ time = { version = "0.3", default-features = false }
 # takes them: each upgrade's headers, a sync URL that keeps its path, and a
 # limit on a socket's open.
 # Its sync backend comes through weir-resident. Only sluice-store names it.
-livestore = { git = "https://github.com/afterthought/livestore-contrib", rev = "fc59ceea48433714d97ba23bd27273d40aac11a2" }
-livestore-schema = { git = "https://github.com/afterthought/livestore-contrib", rev = "fc59ceea48433714d97ba23bd27273d40aac11a2" }
-livestore-sync = { git = "https://github.com/afterthought/livestore-contrib", rev = "fc59ceea48433714d97ba23bd27273d40aac11a2" }
+livestore = { git = "https://github.com/afterthought/livestore-contrib", rev = "edeedc8a6522c08229500c429f71e0ccf4d11b4f" }
+livestore-schema = { git = "https://github.com/afterthought/livestore-contrib", rev = "edeedc8a6522c08229500c429f71e0ccf4d11b4f" }
+livestore-sync = { git = "https://github.com/afterthought/livestore-contrib", rev = "edeedc8a6522c08229500c429f71e0ccf4d11b4f" }
 # Its leader's event log, read whole for a store's delivery events in order.
-livestore-sqlite = { git = "https://github.com/afterthought/livestore-contrib", rev = "fc59ceea48433714d97ba23bd27273d40aac11a2" }
+livestore-sqlite = { git = "https://github.com/afterthought/livestore-contrib", rev = "edeedc8a6522c08229500c429f71e0ccf4d11b4f" }
 
 # Keyless signatures: a GitHub Actions job's bundle verified against the
 # trusted roots the crate carries, the public-good instance's and GitHub's,

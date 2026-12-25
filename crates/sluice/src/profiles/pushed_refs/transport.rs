@@ -190,7 +190,7 @@ impl Transport for Git {
         // command and has an exit.
         let ended = self
             .0
-            .ended(weir_resident::children::Call::new("git", cmd).with_limit(reach.limit))
+            .ended(weir_resident::children::Call::new("git", cmd, reach.limit))
             .with_context(|| format!("running git {}", args.join(" ")))?;
         let status = ended
             .status

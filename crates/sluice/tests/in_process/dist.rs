@@ -18,7 +18,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use weir_resident::children::{Call, Ended, Run};
+use weir_resident::children::{Call, Ended, Halt, Run};
 use weir_resident::kit::Kit;
 
 /// The releases the scratch tree's `.prototools` lists.
@@ -283,8 +283,12 @@ impl Scratch {
             .env("CARGO_TARGET_DIR", self.target())
             .envs(shell.iter().copied());
         let children = tokio::runtime::Handle::current().block_on(kit.children());
-        Run::output(&children, Call::new("dist.sh", command))
-            .unwrap_or_else(|e| panic!("dist.sh did not run: {e}"))
+        Run::output(
+            &children,
+            Call::new("dist.sh", command, sluice::programs::LONGEST),
+            &Halt::default(),
+        )
+        .unwrap_or_else(|e| panic!("dist.sh did not run: {e}"))
     }
 
     /// The lines the stand-ins wrote, one for each call, in order.
@@ -310,7 +314,12 @@ impl Scratch {
         let mut command = Command::new("tar");
         command.arg("-tzf").arg(self.archive(system));
         let children = tokio::runtime::Handle::current().block_on(kit.children());
-        let ended = Run::output(&children, Call::new("tar", command)).unwrap();
+        let ended = Run::output(
+            &children,
+            Call::new("tar", command, sluice::programs::LONGEST),
+            &Halt::default(),
+        )
+        .unwrap();
         assert!(
             ended.status.is_some_and(|s| s.success()),
             "{}",

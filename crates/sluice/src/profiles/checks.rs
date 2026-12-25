@@ -6681,7 +6681,7 @@ mod tests {
     #[test]
     fn two_equips_at_once_in_one_process_each_have_their_own_scratch() {
         use std::sync::{Arc, Condvar, Mutex};
-        use weir_resident::children::{Call, Ended, Run};
+        use weir_resident::children::{Call, Ended, Halt, Run};
         /// Answers as [`moon_answers`] does, but holds each toolchain until
         /// both are running, and keeps where each ran. Unlike the fake
         /// host's, its calls run side by side.
@@ -6690,7 +6690,7 @@ mod tests {
             met: Condvar,
         }
         impl Run for Meeting {
-            fn output(&self, call: Call) -> std::io::Result<Ended> {
+            fn output(&self, call: Call, _: &Halt) -> std::io::Result<Ended> {
                 let command = call.command();
                 if said(command).starts_with("devenv") {
                     let tmp = command

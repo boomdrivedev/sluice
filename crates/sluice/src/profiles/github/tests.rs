@@ -295,7 +295,11 @@ struct Script {
 /// the operation, its call's last argument, and what is asked on its
 /// standard input.
 impl weir_resident::children::Run for Script {
-    fn output(&self, call: weir_resident::children::Call) -> std::io::Result<weir_bounded::Ended> {
+    fn output(
+        &self,
+        call: weir_resident::children::Call,
+        _: &weir_bounded::Halt,
+    ) -> std::io::Result<weir_bounded::Ended> {
         use std::io::Write as _;
         let operation = call
             .command()

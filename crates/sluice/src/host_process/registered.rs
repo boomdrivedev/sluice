@@ -265,6 +265,7 @@ pub(crate) mod tests {
         fn output(
             &self,
             call: weir_resident::children::Call,
+            _: &weir_resident::children::Halt,
         ) -> std::io::Result<weir_resident::children::Ended> {
             self.0.fetch_add(1, Ordering::SeqCst);
             Err(std::io::Error::other(format!(

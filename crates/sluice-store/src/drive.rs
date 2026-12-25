@@ -77,7 +77,7 @@ pub const STORE: &str = "sluice";
 pub const HOST: &str = "host";
 
 /// sluice's store as the cloud speaks it, against which weir checks each
-/// event before it commits it: the versions of the schema it offers, the
+/// event before it commits it: the names of the events it offers, the
 /// check weir writes for them, and no event that names its maker
 /// (`a-tool-opens-its-store-for-a-drive-through-weir-resident`). The
 /// versions are those of the published set that `devenv.yaml` pins, as the
@@ -88,7 +88,7 @@ pub const HOST: &str = "host";
 /// branch's records, a host's sign of life and its signed runs, is among
 /// them, and sluice does not write it yet.
 pub const SPOKEN: Spoken = Spoken {
-    versions: crate::events::VERSIONS,
+    names: crate::events::NAMES,
     check: crate::events::check,
     makers: &[],
 };

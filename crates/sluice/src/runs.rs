@@ -100,6 +100,7 @@ pub use figures::{Figures, Measured, HIDDEN};
 use figures::{Measures, Seen};
 
 use crate::host_process::room::Holding;
+use crate::programs::LONGEST;
 
 /// What a supervisor runs: `request.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +139,14 @@ pub struct Request {
     /// host process ([`crate::cgroups`]); none elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cgroup: Option<crate::cgroups::Held>,
+}
+
+/// The limit of the child call of a run's supervisor, its checks and its
+/// watch: a day past the run's own `limit`, in seconds. The run's own limit,
+/// which its supervisor keeps on its clock and says in its result, always
+/// comes first.
+fn within(limit: Option<u64>) -> Duration {
+    LONGEST.saturating_add(Duration::from_secs(limit.unwrap_or(0)))
 }
 
 /// How long a watch has to write its first line before the run's command
@@ -947,7 +956,7 @@ impl Runs {
             .start(
                 name,
                 &dir,
-                Call::new("supervisor", cmd),
+                Call::new("supervisor", cmd, within(request.limit)),
                 self.start_within,
                 &*self.processes,
                 holding,
@@ -1232,8 +1241,7 @@ impl Runs {
         // own, to its limit and its grace: what is left of its group once
         // it ends is killed at once, as weir's child call does.
         let limit = Duration::from_secs(request.limit.unwrap_or(600));
-        let call = weir_resident::children::Call::new("release", command)
-            .with_limit(limit)
+        let call = weir_resident::children::Call::new("release", command, limit)
             .with_grace(Duration::from_secs(request.grace));
         let ran = self
             .programs
@@ -1597,24 +1605,25 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
     if let Some(c) = &cgroup {
         c.join(&mut command)?;
     }
-    let mut child = match system.start(Call::new("checks", command).with_grace(grace)) {
-        Ok(c) => c,
-        Err(e) => {
-            if let Some(w) = watch.as_mut() {
-                let _ = w.end();
+    let mut child =
+        match system.start(Call::new("checks", command, within(request.limit)).with_grace(grace)) {
+            Ok(c) => c,
+            Err(e) => {
+                if let Some(w) = watch.as_mut() {
+                    let _ = w.end();
+                }
+                return finish(Ended {
+                    exit: None,
+                    signal: None,
+                    timed_out: false,
+                    error: Some(format!("starting {program}: {e}")),
+                    started,
+                    ended: system.noted(),
+                    measured: Measured::default(),
+                    memory_kill: None,
+                });
             }
-            return finish(Ended {
-                exit: None,
-                signal: None,
-                timed_out: false,
-                error: Some(format!("starting {program}: {e}")),
-                started,
-                ended: system.noted(),
-                measured: Measured::default(),
-                memory_kill: None,
-            });
-        }
-    };
+        };
     let pgid = child.id() as i32;
     write_atomic(&dir.join("pgid"), format!("{pgid}\n").as_bytes())?;
     let mut times = Times::new(dir);
@@ -1733,13 +1742,14 @@ fn start_watch(
         .stdout(out)
         .stderr(err);
     let grace = Duration::from_secs(request.grace);
-    let mut watch = match system.start(Call::new("watch", command).with_grace(grace)) {
-        Ok(c) => c,
-        Err(e) => {
-            said(format!("could not start: {e}"))?;
-            return Ok(None);
-        }
-    };
+    let mut watch =
+        match system.start(Call::new("watch", command, within(request.limit)).with_grace(grace)) {
+            Ok(c) => c,
+            Err(e) => {
+                said(format!("could not start: {e}"))?;
+                return Ok(None);
+            }
+        };
     let pgid = watch.id() as i32;
     write_atomic(&dir.join("watch.pgid"), format!("{pgid}\n").as_bytes())?;
     let until = system.now() + WATCH_READY;
@@ -2548,6 +2558,7 @@ pub(crate) mod fake {
         fn output(
             &self,
             call: weir_resident::children::Call,
+            _: &weir_resident::children::Halt,
         ) -> std::io::Result<weir_bounded::Ended> {
             let command = call.command();
             if call.what() == "release" {
@@ -2814,22 +2825,22 @@ mod tests {
     /// grace, which the child call holds it to.
     #[test]
     fn a_release_gives_its_call_its_limit_and_its_grace() {
-        use weir_resident::children::{Call, Ended, Run};
+        use weir_resident::children::{Call, Ended, Halt, Run};
         use weir_resident::kit::{Answer, Called, Scripted};
         /// The kit's scripted child call, each call's folder, limit and
         /// grace kept.
         struct Reading {
             scripted: Scripted,
-            seen: std::sync::Mutex<Vec<(Option<PathBuf>, Option<Duration>, Duration)>>,
+            seen: std::sync::Mutex<Vec<(Option<PathBuf>, Duration, Duration)>>,
         }
         impl Run for Reading {
-            fn output(&self, call: Call) -> std::io::Result<Ended> {
+            fn output(&self, call: Call, halt: &Halt) -> std::io::Result<Ended> {
                 self.seen.lock().unwrap().push((
                     call.command().get_current_dir().map(Path::to_path_buf),
                     call.limit(),
                     call.grace(),
                 ));
-                self.scripted.output(call)
+                self.scripted.output(call, halt)
             }
         }
         crate::in_kit(|kit, _| {
@@ -2864,11 +2875,7 @@ mod tests {
             );
             assert_eq!(
                 *reading.seen.lock().unwrap(),
-                [(
-                    Some(place),
-                    Some(Duration::from_secs(30)),
-                    Duration::from_secs(5)
-                )]
+                [(Some(place), Duration::from_secs(30), Duration::from_secs(5))]
             );
             assert!(dir.join("released").exists(), "the release is noted");
         })
@@ -3990,7 +3997,7 @@ pub(crate) mod edge {
 
     /// A call of `sluice supervise`, which the fake never runs.
     fn call() -> Call {
-        Call::new("supervisor", Command::new("sluice"))
+        Call::new("supervisor", Command::new("sluice"), LONGEST)
     }
 
     /// A supervisor that says it holds its run is heard as started, and
@@ -4100,7 +4107,7 @@ pub(crate) mod edge {
     fn supervising(dir: &Path) -> Call {
         let mut command = Command::new("sluice");
         command.arg("supervise").arg(dir);
-        Call::new("supervisor", command)
+        Call::new("supervisor", command, LONGEST)
     }
 
     /// A room of one run, which a run of one repository holds, and which a

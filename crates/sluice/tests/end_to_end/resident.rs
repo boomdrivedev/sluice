@@ -685,10 +685,10 @@ impl Resident {
         let mut stop = d.command(dir);
         stop.args(["host", "--stop"]);
         let child = tokio::runtime::Handle::current()
-            .block_on(
-                d.kit()
-                    .serve(Call::new("sluice", c), Call::new("sluice", stop)),
-            )
+            .block_on(d.kit().serve(
+                Call::new("sluice", c, sluice::programs::LONGEST),
+                Call::new("sluice", stop, sluice::programs::LONGEST),
+            ))
             .expect("the resident starts");
         Resident { child, err }
     }
@@ -1023,7 +1023,10 @@ fn daemon_of(kit: &Kit, d: &OnDisk, copy: &Path) -> weir_resident::children::Chi
     let mut stop = Command::new(copy);
     stop.args(["host", "--stop"]).env_clear().envs(env);
     let child = tokio::runtime::Handle::current()
-        .block_on(kit.serve(Call::new("sluice", c), Call::new("sluice", stop)))
+        .block_on(kit.serve(
+            Call::new("sluice", c, sluice::programs::LONGEST),
+            Call::new("sluice", stop, sluice::programs::LONGEST),
+        ))
         .expect("the daemon starts");
     let paths = d.client(d.repo.dir()).paths().clone();
     support::Watched::new(kit).until_holds(&paths.version(), &format!("\"pid\":{}", child.pid()));
