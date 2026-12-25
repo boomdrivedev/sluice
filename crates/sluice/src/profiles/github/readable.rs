@@ -6,6 +6,7 @@
 //! changes both. It needs the tree's files alone: no key, no network, and no
 //! app.
 
+use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 
 use anyhow::Result;
@@ -114,9 +115,9 @@ impl<'a> Held<'a> {
         let own = [SLUICE, SLUICE_PR].map(|name| format!("{DIR}/{name}"));
         let named: Vec<String> = held.github().filter_map(|p| path_of(p).ok()).collect();
         for path in own.into_iter().chain(named) {
-            if !held.files.contains_key(&path) {
-                if let Some(bytes) = read.tree.file(&path)? {
-                    held.files.insert(path, bytes);
+            if let Entry::Vacant(unread) = held.files.entry(path) {
+                if let Some(bytes) = read.tree.file(unread.key())? {
+                    unread.insert(bytes);
                 }
             }
         }
