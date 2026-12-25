@@ -55,7 +55,8 @@ impl Files for Brought {
     }
 
     fn output(&self, digest: &str, _: Option<&str>) -> Option<Printed> {
-        self.outputs.get(digest).cloned()
+        let printed = self.outputs.get(digest)?;
+        Some(printed.located(&self.folder, digest))
     }
 }
 
@@ -87,6 +88,8 @@ struct Unstarted {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Reading {
     results: Vec<Heard>,
+    /// The run whose results it records, by the claim that it read.
+    of: Option<RunRef>,
     /// The runs that the decision says are lost.
     lost: BTreeSet<RunRef>,
     /// The runs whose claim lapsed in it, with who held each.
@@ -158,6 +161,14 @@ fn names(checks: &[v8::Check]) -> Vec<String> {
 }
 
 impl Reading {
+    /// Of an event that rests on the claim of `run`, where it rests on one.
+    pub(super) fn of_run(run: Option<RunRef>) -> Reading {
+        Reading {
+            of: run,
+            ..Reading::default()
+        }
+    }
+
     /// Reads `change`, which `by` made, into `line`.
     pub(super) fn apply(
         &mut self,
@@ -363,8 +374,9 @@ impl Reading {
                     tests: tests.0.as_ref().map(|f| f.digest.0.clone()),
                 });
             }
-            // The records of a signer's runs are read by themselves.
-            C::ResultSigned { .. } => {}
+            // The signed results, and those of an agent's own run, are read
+            // with the results.
+            C::ResultSigned { .. } | C::SessionChecked { .. } => {}
             C::RunEnded {
                 run,
                 outcomes,
@@ -639,6 +651,12 @@ impl Reading {
     /// and what waits for a hold is told of it.
     pub(super) fn finish(&mut self, line: &mut Line, by: Writer<'_>) {
         let now = by.at;
+        // The end of the run stands in a later event.
+        let results = std::mem::take(&mut self.results);
+        let of = self.of.as_ref().and_then(|run| line.owner(&run.owner));
+        if let Some(of) = of {
+            say_results(line, now, &of.revision, &results);
+        }
         self.say_unstarted(line, now, None);
         self.say_began(line, now, None);
         let leads = line.doc.lead.as_deref().is_none_or(|lead| lead == by.host);
@@ -1219,28 +1237,8 @@ fn failed_of(
     all
 }
 
-/// What a run's end says beside its outcomes.
-struct Said {
-    detail: Option<RunDetail>,
-    kept_out: Vec<String>,
-    beside: wire::Told,
-}
-
-/// The lines of a run's end that no outcome gives, and the counts of what it
-/// ran and replayed.
-#[allow(clippy::too_many_arguments)]
-fn said_of(
-    line: &mut Line,
-    by: Writer<'_>,
-    combination: &Rev,
-    ended: &Ended,
-    ends: &[v8::CheckEnd],
-    results: &[Heard],
-    said: Said,
-    files: &dyn Files,
-    owner: &str,
-) {
-    let now = by.at;
+/// A line for each result of a run of `combination`.
+fn say_results(line: &mut Line, now: &str, combination: &Rev, results: &[Heard]) {
     for r in results {
         let (task, hash) = (r.check.clone(), r.key.clone());
         let outcome = match r.failed {
@@ -1268,6 +1266,31 @@ fn said_of(
             },
         );
     }
+}
+
+/// What a run's end says beside its outcomes.
+struct Said {
+    detail: Option<RunDetail>,
+    kept_out: Vec<String>,
+    beside: wire::Told,
+}
+
+/// The lines of a run's end that no outcome gives, and the counts of what it
+/// ran and replayed.
+#[allow(clippy::too_many_arguments)]
+fn said_of(
+    line: &mut Line,
+    by: Writer<'_>,
+    combination: &Rev,
+    ended: &Ended,
+    ends: &[v8::CheckEnd],
+    results: &[Heard],
+    said: Said,
+    files: &dyn Files,
+    owner: &str,
+) {
+    let now = by.at;
+    say_results(line, now, combination, results);
     let beside = said.beside;
     if let Some(why) = beside.quarantine_unread {
         line.log(

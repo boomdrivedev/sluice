@@ -734,8 +734,7 @@ fn s73_a_timers_refused_writes_are_one_command_counted_and_shown_until_a_day_aft
 
     let h = Harness::bolt();
     let full = |n: u64| Rev::new(format!("{n:040x}"));
-    let command =
-        format!("git -C /home/me/app update-ref refs/heads/{BRANCH} <revision> <revision>");
+    let command = format!("git -C <path> update-ref refs/heads/{BRANCH} <revision> <revision>");
     let host = Peer::default().name;
     let s = h.sluice();
     let state = s.seams().state;

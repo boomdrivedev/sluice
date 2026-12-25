@@ -13,6 +13,7 @@ use sluice_seams::{
     TaskState,
 };
 
+use crate::machine::results;
 use crate::policy::{CheckPlace, Policy, Rules};
 use crate::records::{ResultLine, UnprovenKey};
 use crate::release::Releasing;
@@ -814,8 +815,12 @@ impl Sluice<'_> {
         // (`a-replay-counts-only-through-a-trusted-pass-for-its-key`); none
         // where the policy names no system for it.
         let system = self.home_system(&plan.base)?;
-        let mut bytes = Vec::new();
-        let mut n = 0;
+        // Its folder's name alone: the results go to every copy of the store,
+        // and no path of this computer goes with them.
+        let folder = std::path::Path::new(worktree).file_name();
+        let folder = folder.map(|name| name.to_string_lossy().into_owned());
+        let folder = folder.unwrap_or_default();
+        let mut lines = Vec::new();
         for t in report.tasks.iter().chain(&report.dependencies) {
             if !matches!(t.source, Source::Ran { .. }) {
                 continue;
@@ -826,18 +831,30 @@ impl Sluice<'_> {
                 &report.executor,
                 &plan.branch,
                 head,
-                Some(worktree),
+                Some(&folder),
                 system.as_deref(),
             );
             if !have.iter().any(|x| x.same_as(&r)) {
-                bytes.extend(crate::records::to_line(&r));
-                n += 1;
+                lines.push(r);
             }
         }
-        if !bytes.is_empty() {
-            self.seams.state.record_results(&bytes)?;
+        if lines.is_empty() {
+            return Ok(0);
         }
-        Ok(n)
+        // One event for each part of them that one holds, with its signature.
+        let (mut facts, mut files) = (Vec::new(), sluice_seams::Brought::default());
+        for lines in lines.chunks(results::RESULTS) {
+            let mut signed = Vec::new();
+            if plan.rules.signed {
+                let bytes: Vec<u8> = lines.iter().flat_map(crate::records::to_line).collect();
+                signed = self.seams.state.signed(&plan.branch, &bytes)?.runs;
+            }
+            let (checked, brought) = results::session_checked(lines, &signed, &self.peer.name)?;
+            facts.push(self.fact(Some(&plan.branch), checked));
+            files.small.extend(brought.small);
+        }
+        self.seams.state.note(facts, files)?;
+        Ok(lines.len())
     }
 }
 
@@ -1473,11 +1490,7 @@ mod tests {
                 Some("macos-arm64"),
             );
             f.world.signs_as(signer);
-            studio
-                .seams
-                .state
-                .record_results(&crate::records::to_line(&line))
-                .unwrap();
+            f.world.record_results(&crate::records::to_line(&line));
             let (_, unproven) = studio
                 .read_replays(&plan, &plan.base, replay.clone())
                 .unwrap();

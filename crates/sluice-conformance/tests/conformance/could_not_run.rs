@@ -2,6 +2,7 @@
 //! key, and the check runs again
 //! (`a-check-the-run-did-not-judge-has-no-outcome`).
 
+use crate::stored;
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::records::{Event, ResultLine, State};
 use sluice_seams::{Decided, Outcome, Progress, RunOutcome, RunReport};
@@ -233,7 +234,7 @@ const GONE: &str = "no container engine answers: /var/run/docker.sock refused th
 
 /// What a check that did not pass after the engine went is left with.
 fn engine_gone() -> String {
-    format!("after the run, {GONE}")
+    stored(&format!("after the run, {GONE}"))
 }
 
 /// satisfies: `a-run-that-needs-an-engine-goes-only-to-a-host-with-one`,
@@ -347,7 +348,7 @@ fn a_session_run_failed_after_the_engine_went_records_no_fail() {
     let (report, _) = h.session_run("unit/a");
     assert_eq!(report.not_run.len(), 1, "{report:?}");
     assert_eq!(report.not_run[0].task, "a:test");
-    assert_eq!(report.not_run[0].reason, engine_gone());
+    assert_eq!(report.not_run[0].reason, format!("after the run, {GONE}"));
     let mine: Vec<ResultLine> = results(&h)
         .into_iter()
         .filter(|r| r.combination == head)
@@ -437,7 +438,7 @@ fn a_check_failed_after_the_hosts_system_was_switched_has_no_outcome_and_a_pass_
     switch_and_end(&h);
     assert_eq!(
         not_run_events(&h),
-        [vec![("a:test".to_string(), switched(AAA, BBB))]]
+        [vec![("a:test".to_string(), stored(&switched(AAA, BBB)))]]
     );
     let mine = first_results(&h);
     assert!(mine
@@ -512,7 +513,7 @@ fn a_switch_is_read_whatever_the_policy_asks_of_the_host() {
     switch_and_end(&h);
     assert_eq!(
         not_run_events(&h),
-        [vec![("a:test".to_string(), switched(AAA, BBB))]]
+        [vec![("a:test".to_string(), stored(&switched(AAA, BBB)))]]
     );
     assert!(first_results(&h).iter().all(|r| r.task != "a:test"));
     assert_ne!(h.sub(one).state, State::Failed);
@@ -532,7 +533,7 @@ fn a_switch_and_an_engine_gone_name_the_switch() {
     switch_and_end(&h);
     assert_eq!(
         not_run_events(&h),
-        [vec![("a:test".to_string(), switched(AAA, BBB))]]
+        [vec![("a:test".to_string(), stored(&switched(AAA, BBB)))]]
     );
     // The one look is the one before the run again is claimed, which
     // finds the engine gone and claims nothing; none follows the run.
@@ -635,7 +636,10 @@ fn a_host_that_keeps_switching_blames_with_why_after_three_runs() {
         .find(|f| f.task == "a:test")
         .unwrap();
     assert!(a.hash.is_empty(), "no key: it has no result");
-    assert_eq!(a.not_run.as_deref(), Some(switched(AAA, BBB).as_str()));
+    assert_eq!(
+        a.not_run.as_deref(),
+        Some(stored(&switched(AAA, BBB)).as_str())
+    );
     match &h.delivered_to("agent-a")[0].decided {
         Decided::Failed { failed, .. } => assert!(failed.contains(&"a:test".to_string())),
         other => panic!("delivered {other:?}"),
@@ -777,7 +781,7 @@ fn a_check_failed_in_a_refused_run_is_a_fail_that_names_the_refusal() {
         .unwrap();
     assert!(!a.hash.is_empty() && a.not_run.is_none(), "{a:?}");
     assert_eq!(h.delivered_to("agent-a").len(), 1, "blamed");
-    assert_eq!(refused_said(&h), [Some(REFUSED.to_string())]);
+    assert_eq!(refused_said(&h), [Some(stored(REFUSED))]);
 }
 
 /// satisfies: `a-refusal-is-read-from-the-executors-own-report`,
@@ -818,7 +822,7 @@ fn a_switch_and_a_refusal_name_the_switch() {
     switch_and_end(&h);
     assert_eq!(
         not_run_events(&h),
-        [vec![("a:test".to_string(), switched(AAA, BBB))]]
+        [vec![("a:test".to_string(), stored(&switched(AAA, BBB)))]]
     );
     assert!(h.w().refusal_looks().is_empty(), "the refusals not read");
     assert_ne!(h.sub(one).state, State::Failed);

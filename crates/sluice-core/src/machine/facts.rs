@@ -4,7 +4,7 @@
 
 use sluice_seams::{ReleaseFailure, Rev};
 
-use super::{Change, Draft, Refusal};
+use super::{wire, Change, Draft, Refusal};
 use crate::records::RefusedWrite;
 use crate::refused_writes::{command_of, ends, stands, STANDING};
 use crate::release::Releasing;
@@ -144,7 +144,7 @@ pub(super) fn protected(draft: &mut Draft, write: &Protected) {
     draft.end_refused_writes();
     let host = draft.turn.host.clone();
     let now = draft.turn.at.clone();
-    let command = command_of(&write.by);
+    let command = command_of(&wire::kept(&write.by));
     let causes = &draft.line.doc.refused_writes;
     let standing = causes
         .iter()

@@ -204,7 +204,11 @@ impl<D: Deliveries> DriveStore<D> {
                                 numbered.event.name
                             )
                         })?;
-                    Ok(Numbered { number, event })
+                    Ok(Numbered {
+                        number,
+                        writer: numbered.client.clone(),
+                        event,
+                    })
                 })
                 .collect::<Result<Vec<_>>>()?;
         Ok((events, settled))

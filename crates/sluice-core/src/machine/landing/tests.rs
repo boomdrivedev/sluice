@@ -7,7 +7,7 @@ use weir_decide::{End as Ends, Message};
 
 use super::super::forming::Arrange;
 use super::super::holds::{self, Found, GateRead, Lacks, Listing, Read, Tree, Weigh};
-use super::super::tests::{submit, Kept};
+use super::super::tests::{asked, submit, Kept};
 use super::super::{Job, Outcome, Request};
 use super::*;
 use crate::policy::Policy;
@@ -64,7 +64,7 @@ fn form(kept: &mut Kept) -> Vec<String> {
         lacking: BTreeSet::new(),
     };
     loop {
-        let asked = Message::Request(Request::Arrange(read.clone()));
+        let asked = asked(Request::Arrange(read.clone()));
         let (_, acts) = kept.ask(&asked).unwrap();
         let merge = acts.into_iter().find_map(|act| match act.job().clone() {
             Job::Merge(merge) => Some((act, merge)),

@@ -16,22 +16,25 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Duration as Span, TimeZone, Utc};
-use sluice_core::machine::{replay, with_kept};
+use sluice_core::line::Line as BranchLine;
+use sluice_core::machine::results::{lines_of, run_of, signed_of, Stood};
+use sluice_core::machine::{alive, replay, with_kept, Brought};
 use sluice_core::policy::POLICY_PATH;
+use sluice_core::records::{parse_lines, to_line, ResultKind, ResultLine};
 use sluice_core::{Clock, Seams, Sluice};
 use sluice_events::v8;
 use sluice_seams::NumberedEvent;
 use sluice_seams::{
-    Adopted, Approval, Approvals, AtBound, BaseCheck, BesideWhy, Branch, Changes, CheckFigures,
-    CheckedOut, Checkout, ContestingCommit, Cost, DeclaredCost, Deliveries, Delivery, Driver,
-    Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, Holder, HostCopy, HostRun,
-    KeptHere, KeptOutTask, Landed, LandingCommit, LastResult, Listed, Listing, Merges, Moved,
-    Network, NotRun, Notification, Outcome, Over, Part, Place, PreviewPlace, Progress, Proof,
-    ReadRefused, Reading, Reads, ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev,
+    Adopted, Alive, Approval, Approvals, AtBound, BaseCheck, BesideWhy, Branch, Changes,
+    CheckFigures, CheckedOut, Checkout, ContestingCommit, Cost, DeclaredCost, Deliveries, Delivery,
+    Driver, Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, Holder, HostCopy,
+    HostRun, KeptHere, KeptOutTask, Landed, LandingCommit, LastResult, Listed, Listing, Merges,
+    Moved, Network, NotRun, Notification, Outcome, Over, Part, Place, PreviewPlace, Progress,
+    Proof, ReadRefused, Reading, Reads, ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev,
     RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Session, SessionPlace, Setting,
-    Settings, SettingsRefusal, Snapshot, Source, StartFailed, State, Stopped, StoreCommit,
-    StoreEvent, Submitter, Taken, TaskLog, TaskProgress, TaskResult, TaskState, Tests,
-    Tree as SettingsTree, TreeRead, Unanswered, WorkflowsOf, Written, RUN_LOG,
+    Settings, SettingsRefusal, Signed, SignedRun, Snapshot, Source, StartFailed, State, Stopped,
+    StoreCommit, StoreEvent, Submitter, Taken, TaskLog, TaskProgress, TaskResult, TaskState, Tests,
+    Tree as SettingsTree, TreeRead, Unanswered, WorkflowsOf, Written,
 };
 
 /// A lock of the fakes' shared state, which a thread's panic does not
@@ -65,9 +68,6 @@ pub enum Crash {
     /// The step stops once, after the next run's checks are started,
     /// before its `running` is written.
     AfterStart,
-    /// The step stops once, after the next run's results are recorded,
-    /// before its end is written.
-    AfterResults,
     /// The step stops once, after the next checkout is released,
     /// before its run is written closed.
     AfterRelease,
@@ -496,7 +496,7 @@ struct Inner {
     /// The host that made each candidate's place.
     place_host: BTreeMap<String, String>,
     /// Each host's last sign of life: a count of its beats, and the beat.
-    beats: BTreeMap<String, (u64, Vec<u8>)>,
+    beats: BTreeMap<String, (u64, Alive)>,
     /// Each host's view of every other host's beats.
     seen_beats: BTreeMap<(String, String), (String, String)>,
     /// When each host last pushed each branch's held landing, by host and
@@ -508,7 +508,7 @@ struct Inner {
     /// them, rather than as they stand.
     beats_by_ask: bool,
     /// Each host's copy of every host's beats, as its last ask brought it.
-    fetched_beats: BTreeMap<String, BTreeMap<String, (u64, Vec<u8>)>>,
+    fetched_beats: BTreeMap<String, BTreeMap<String, (u64, Alive)>>,
     /// Every run started on a pool, in order.
     launches: Vec<sluice_seams::Launch>,
     /// How the next start on a pool fails: `true` as a dispatch whose
@@ -623,7 +623,6 @@ struct Inner {
     /// Each branch's candidates' tasks, kept beside its records.
     progress: BTreeMap<String, BTreeMap<String, Vec<TaskProgress>>>,
     /// Each record a pool's sign job added, by its signer and path.
-    signed_adds: Vec<(String, String, Vec<u8>)>,
     results: Vec<u8>,
     next_id: u64,
     /// What each host alone keeps of each branch.
@@ -2949,6 +2948,72 @@ impl World {
         self.0.locked().fail_release = true;
     }
 
+    /// `lines`, one JSON document per line, stand among the results, signed
+    /// by the host's signer, with no event that says them.
+    pub fn record_results(&self, lines: &[u8]) {
+        let mut inner = self.0.locked();
+        let counted = World::counted(&inner, lines).expect("result lines");
+        inner.results.extend(counted);
+    }
+
+    /// `alive`, a host's sign of life, stands as its last.
+    pub fn shows(&self, alive: Alive) {
+        World::show(&mut self.0.locked(), alive);
+    }
+
+    fn show(inner: &mut Inner, alive: Alive) {
+        let n = inner.beats.get(&alive.host).map_or(0, |(n, _)| n + 1);
+        inner.beats.insert(alive.host.clone(), (n, alive));
+    }
+
+    /// `lines` as a gate reads them back: signed by the host's signer, where
+    /// it has one, and none that was signed with a key no policy lists.
+    fn counted(inner: &Inner, lines: &[u8]) -> Result<Vec<u8>> {
+        let Some(signer) = &inner.signer else {
+            return Ok(lines.to_vec());
+        };
+        if inner.unlisted.contains(&inner.host) {
+            return Ok(Vec::new());
+        }
+        let mut counted = Vec::new();
+        for mut l in parse_lines::<ResultLine>(lines)? {
+            if l.kind == ResultKind::Ran && inner.results_unread.contains(&l.task) {
+                continue;
+            }
+            l.signer = Some(signer.clone());
+            counted.extend(to_line(&l));
+        }
+        Ok(counted)
+    }
+
+    /// The results that `decided` records, `revision` that of the run whose
+    /// they are: the signed ones where it holds any, or else each that it
+    /// names, where nothing asks that they are signed.
+    fn record(inner: &mut Inner, decided: &v8::Decided, revision: Option<&Rev>, files: &Brought) {
+        let branch = decided.branch.0.clone().unwrap_or_default();
+        let signed: Vec<_> = decided.changes.iter().filter_map(signed_of).collect();
+        for run in &signed {
+            let digit = |b: u8| (b as char).to_digit(16).unwrap_or_default() as u8;
+            let pairs = run.payload.as_bytes().chunks(2);
+            let bytes = pairs.map(|p| digit(p[0]) << 4 | digit(p[1]));
+            inner.results.extend(bytes);
+        }
+        let own = World::kept(inner, &branch).starts_with("here@");
+        if !signed.is_empty() || !(own || inner.signer.is_none()) {
+            return;
+        }
+        let stood = Stood {
+            at: &decided.at.0,
+            branch: &branch,
+            revision: revision.map(|r| r.0.as_str()).unwrap_or_default(),
+        };
+        for change in &decided.changes {
+            for line in lines_of(change, stood, files) {
+                inner.results.extend(to_line(&line));
+            }
+        }
+    }
+
     /// A kept log's text, by where the records seam said it is.
     pub fn kept_log(&self, at: &str) -> Option<String> {
         self.0.locked().logs.get(at).cloned()
@@ -3413,11 +3478,6 @@ impl World {
             return None;
         }
         policy.remote_of(branch).ok().flatten()
-    }
-
-    /// Each record a pool's sign job added, by its signer and path.
-    pub fn signed_adds(&self) -> Vec<(String, String, Vec<u8>)> {
-        self.0.locked().signed_adds.clone()
     }
 
     pub fn results_log(&self) -> String {
@@ -5829,14 +5889,26 @@ fn finished_name(path: &str) -> Option<&str> {
 }
 
 impl State for FakeState {
-    fn beat(&self, host: &str, beat: &[u8]) -> Result<()> {
+    /// Each host has one copy of the store, named as the host is.
+    fn client(&self) -> String {
+        self.0 .0.locked().host.clone()
+    }
+
+    fn note(&self, facts: Vec<v8::Decided>, files: Brought) -> Result<()> {
         let mut inner = self.0 .0.locked();
-        let n = inner.beats.get(host).map_or(0, |(n, _)| n + 1);
-        inner.beats.insert(host.into(), (n, beat.to_vec()));
+        for fact in facts {
+            for change in &fact.changes {
+                if let Some(alive) = alive::read(change, &fact.at.0) {
+                    World::show(&mut inner, alive);
+                }
+            }
+            World::record(&mut inner, &fact, None, &files);
+            inner.events.push(fact);
+        }
         Ok(())
     }
 
-    fn beats(&self) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
+    fn beats(&self) -> Result<BTreeMap<String, (String, Alive)>> {
         let inner = self.0 .0.locked();
         let mut beats = match inner.fetched_beats.get(&inner.host) {
             Some(fetched) if inner.beats_by_ask => fetched.clone(),
@@ -6034,7 +6106,25 @@ impl State for FakeState {
             return Ok(Written::Refused);
         }
         let client = inner.host.clone();
-        let changes = replay(branch, read, &commit.decided, &client, &commit.files)?;
+        let changes = replay(
+            branch,
+            read.clone(),
+            &commit.decided,
+            &client,
+            &commit.files,
+        )?;
+        let line = BranchLine::load(branch, read)?;
+        for decided in &commit.decided {
+            let of = run_of(decided).and_then(|run| line.owner(&run.owner));
+            let of = of.map(|owner| owner.revision);
+            World::record(&mut inner, decided, of.as_ref(), &commit.files);
+        }
+        for (digest, printed) in &commit.files.outputs {
+            let at = printed.located(&commit.files.folder, digest);
+            let at = at.run.into_iter().chain(at.checks.into_values());
+            let texts = printed.run.iter().chain(printed.checks.values()).cloned();
+            inner.logs.extend(at.zip(texts));
+        }
         inner.next_id = next;
         for kept in commit.submitters {
             let here = inner.kept_here.entry((client.clone(), branch.into()));
@@ -6263,71 +6353,28 @@ impl State for FakeState {
         Ok(!inner.unlisted.contains(&inner.host))
     }
 
-    fn add_signed(&self, branch: &str, signer: &str, path: &str, record: &[u8]) -> Result<()> {
-        let mut inner = self.0 .0.locked();
-        if World::kept(&inner, branch).starts_with("here@") {
-            bail!("{branch}'s records hold no signer's runs, since its policy names no signer");
-        }
-        inner
-            .signed_adds
-            .push((signer.into(), path.into(), record.to_vec()));
-        Ok(())
-    }
-
-    fn record_results(&self, lines: &[u8]) -> Result<()> {
-        let mut inner = self.0 .0.locked();
-        let Some(signer) = inner.signer.clone() else {
-            inner.results.extend(lines);
-            if inner.crash == Some(Crash::AfterResults) {
-                inner.crash = None;
-                return Err(Stopped("crashed after recording results".into()).into());
-            }
-            return Ok(());
-        };
-        // Signed with a key no policy lists, it verifies for no gate.
-        if inner.unlisted.contains(&inner.host) {
-            return Ok(());
-        }
-        // As the remote refs profile reads a run back: signed by the host's
-        // signer, a replay as a replay.
-        for mut l in sluice_core::records::parse_lines::<sluice_core::records::ResultLine>(lines)? {
-            if l.kind == sluice_core::records::ResultKind::Ran
-                && inner.results_unread.contains(&l.task)
-            {
-                continue;
-            }
-            l.signer = Some(signer.clone());
-            inner.results.extend(sluice_core::records::to_line(&l));
-        }
-        if inner.crash == Some(Crash::AfterResults) {
-            inner.crash = None;
-            return Err(Stopped("crashed after recording results".into()).into());
-        }
-        Ok(())
-    }
-
-    /// The run's output as `logs/<branch>/<candidate>/run.out`, beside
-    /// each task's `<task>.log`.
-    fn keep_logs(&self, branch: &str, candidate: &str, logs: &RunLogs) -> Result<RunLogs> {
-        let mut inner = self.0 .0.locked();
-        let run = logs.run.as_ref().map(|text| {
-            let at = format!("logs/{branch}/{candidate}/{RUN_LOG}");
-            inner.logs.insert(at.clone(), text.clone());
-            at
+    /// The payload holds the results that the gate reads, as hexadecimal
+    /// digits, and a key that no policy lists signs none.
+    fn signed(&self, _: &str, lines: &[u8]) -> Result<Signed> {
+        let inner = self.0 .0.locked();
+        let counted = World::counted(&inner, lines)?;
+        let runs = inner.signer.iter().filter(|_| !counted.is_empty());
+        let runs = runs.map(|signer| SignedRun {
+            signer: signer.clone(),
+            payload_type: "sluice/fake-results".into(),
+            payload: counted.iter().map(|b| format!("{b:02x}")).collect(),
+            signatures: vec![(None, "ZmFrZQ==".into())],
+            system: None,
+            bundle: None,
         });
-        let tasks = logs
-            .tasks
-            .iter()
-            .map(|l| {
-                let at = format!("logs/{branch}/{candidate}/{}.log", l.task);
-                inner.logs.insert(at.clone(), l.text.clone());
-                TaskLog {
-                    task: l.task.clone(),
-                    text: at,
-                }
-            })
-            .collect();
-        Ok(RunLogs { run, tasks })
+        Ok(Signed {
+            runs: runs.collect(),
+            counted,
+        })
+    }
+
+    fn outputs(&self) -> String {
+        "outputs".into()
     }
 
     fn progress(&self, branch: &str) -> Result<BTreeMap<String, Vec<TaskProgress>>> {

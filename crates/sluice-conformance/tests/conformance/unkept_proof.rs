@@ -16,9 +16,9 @@ use sluice_seams::{Decided, NotRun, Outcome, RowResult};
 /// Where the fakes say they looked for the run's record of a pass.
 const STORE: &str = "/the/store";
 
-/// What the fakes say of a pass whose record is not in [`STORE`].
+/// What the store holds of a pass whose record is not in [`STORE`].
 const WHY: &str = "it passed, but nothing the run kept proves it ran: \
-                   its record is not in /the/store";
+                   its record is not in <path>";
 
 /// The bolt policy requiring `a:test` and `b:test`, on `origin`, its runs
 /// counted through the signer `box`, as

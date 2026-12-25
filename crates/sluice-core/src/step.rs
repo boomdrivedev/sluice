@@ -25,8 +25,8 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use sluice_seams::{
     read_refused, AtBound, Contested, Delivery, FailedBy, Formed, Holder, HostCopy, Job, Landed,
     LandingCommit, Limits, Moved, NotRun, Notification, Outcome, Over, Part, Progress, ReadRefused,
-    Reading, Reads, Refusals, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest,
-    SettingsRefusal, Source, StartFailed, Submitter, Taken, TasksHeld, TasksOf, Written,
+    Reading, Reads, Refusals, Rev, RunHandle, RunKind, RunReport, RunRequest, SettingsRefusal,
+    Source, StartFailed, Submitter, Taken, TasksHeld, TasksOf, Written,
 };
 use tracing::{info, info_span, warn};
 use weir_decide::Message;
@@ -245,23 +245,6 @@ pub enum JobStart<'a> {
     Started,
     /// The run could not start.
     Failed(&'a StartFailed),
-}
-
-/// `logs` as the one text that is kept of a run: what each task printed of
-/// its own under its name, then what the run printed; none where nothing of
-/// it was read.
-fn one_text(logs: &RunLogs) -> Option<String> {
-    if logs.tasks.is_empty() {
-        return logs.run.clone();
-    }
-    let mut text = String::new();
-    for l in &logs.tasks {
-        text.push_str(&format!("== {} ==\n{}\n", l.task, l.text.trim_end()));
-    }
-    if let Some(run) = &logs.run {
-        text.push_str(&format!("== the run ==\n{run}"));
-    }
-    Some(text)
 }
 
 /// Whoever asked for `sub`'s outcome, as weir names a reader, each once: its
@@ -1595,6 +1578,9 @@ impl Sluice<'_> {
         let recorded = (|| -> Result<Vec<weir_delivery::Numbered>> {
             let events = store.events()?;
             let notice = crate::notice(item.submission, branch, &item.outcome.to_decided());
+            // Every copy of the store gets it, so it holds no path of this
+            // computer and no secret.
+            let notice = weir_words::clean(&notice, &weir_words::Known::default()).words;
             let span = self.peer.expire_after.as_secs();
             match weir_delivery::record(&events, &key, &notice, &owed_to, &now, span)
                 .map_err(|refused| anyhow!("weir refuses its delivery: {refused}"))?
@@ -3322,9 +3308,7 @@ impl Sluice<'_> {
         &self,
         line: &Line,
         c: &RunOwner,
-        i: usize,
         run: &RunHandle,
-        system: Option<&str>,
         failed: &[FailedTask],
         report: Option<&RunReport>,
     ) -> Result<Kept> {
@@ -3334,23 +3318,23 @@ impl Sluice<'_> {
             .map(|f| f.task.clone())
             .collect();
         let logs = self.seams.tests.logs(run, &tasks)?;
-        let key = match system {
-            _ if c.asked() => format!("{}-{i}", c.id),
-            Some(s) if c.runs.len() > 1 => format!("{}-{s}", c.id),
-            _ => c.id.clone(),
+        let own = |task: &str| -> Option<&String> {
+            let own = logs.tasks.iter().find(|l| l.task == task);
+            own.map(|l| &l.text).or(logs.run.as_ref())
         };
-        let text = one_text(&logs);
-        let kept = self.seams.state.keep_logs(&line.branch, &key, &logs)?;
-        let own = |logs: &RunLogs, task: &str| -> Option<String> {
-            logs.tasks
-                .iter()
-                .find(|l| l.task == task)
-                .map(|l| l.text.clone())
-                .or_else(|| logs.run.clone())
+        let printed = machine::Printed {
+            run: logs.run.clone(),
+            checks: (logs.tasks.iter())
+                .map(|l| (l.task.clone(), l.text.clone()))
+                .collect(),
+            ..machine::Printed::default()
         };
+        // Where the event that ends the run will have it kept.
+        let digest = machine::output_digest(&printed);
+        let kept = printed.located(&self.seams.state.outputs(), &digest);
         // The output, for telemetry to send as its level says.
         for task in &tasks {
-            let text = own(&logs, task).unwrap_or_default();
+            let text = own(task).cloned().unwrap_or_default();
             let replayed = report.is_some_and(|r| {
                 r.tasks
                     .iter()
@@ -3363,7 +3347,7 @@ impl Sluice<'_> {
                 sluice.candidate = %c.revision,
                 sluice.submissions = ?c.submissions,
                 sluice.task = %task,
-                sluice.kept = own(&kept, task).unwrap_or_default().as_str(),
+                sluice.kept = kept.of(task).unwrap_or_default().as_str(),
                 sluice.bytes = text.len() as u64,
                 sluice.replayed = replayed,
                 "{}",
@@ -3371,11 +3355,7 @@ impl Sluice<'_> {
             );
         }
         Ok(Kept {
-            output: text.map(|_| machine::Printed {
-                run: kept.run,
-                checks: kept.tasks.into_iter().map(|l| (l.task, l.text)).collect(),
-                ..machine::Printed::default()
-            }),
+            output: (!printed.nothing()).then_some(printed),
             other: self.other_logs(line, c, failed),
         })
     }
@@ -3436,7 +3416,7 @@ impl Sluice<'_> {
         };
         let kept = match failed.is_empty() {
             true => None,
-            false => Some(self.keep_output(line, c, i, run, system, &failed, None)?),
+            false => Some(self.keep_output(line, c, run, &failed, None)?),
         };
         self.end_in(line, now, end(kept))?;
         Ok(())
@@ -3669,7 +3649,7 @@ impl Sluice<'_> {
             sluice_seams::ResultAsk::default().combination(&c.revision),
             |ask, t| ask.key(&t.task, &t.hash),
         );
-        let mut results = self.results_for(&line.branch, &ask)?;
+        let mut results = self.results_over(line, &ask)?;
         let mut fresh = Vec::new();
         let mut unkept: Vec<NotRun> = Vec::new();
         let mut unkept_replays: Vec<NotRun> = Vec::new();
@@ -3750,18 +3730,19 @@ impl Sluice<'_> {
                 fresh.push(l);
             }
         }
-        if !fresh.is_empty() {
-            let mut bytes = Vec::new();
-            for l in &fresh {
-                bytes.extend(crate::records::to_line(l));
-            }
-            self.seams.state.record_results(&bytes)?;
-            if rules.signed {
-                // What counts is what the records hold signed.
-                results = self.results_for(&line.branch, &ask)?;
-            } else {
-                results.extend(fresh);
-            }
+        // The event that ends the run records them. What counts on a branch
+        // whose gate reads signed results is what the signature bears out.
+        let mut signed = Vec::new();
+        if rules.signed && !fresh.is_empty() {
+            let bytes: Vec<u8> = fresh.iter().flat_map(crate::records::to_line).collect();
+            let of = self.seams.state.signed(&line.branch, &bytes)?;
+            results.extend(crate::records::parse_lines(&of.counted)?);
+            line.counted.extend(of.counted);
+            signed = of.runs;
+        } else {
+            line.counted
+                .extend(fresh.iter().flat_map(crate::records::to_line));
+            results.extend(fresh);
         }
         // The repository's list, read once before the verdict, on a branch
         // whose policy has a `[quarantine]` table
@@ -3803,6 +3784,7 @@ impl Sluice<'_> {
                 unkept_replays: unkept_replays.clone(),
                 proved,
                 results: results.clone(),
+                signed: signed.clone(),
                 list: list.clone(),
                 kept,
             })),
@@ -3813,7 +3795,7 @@ impl Sluice<'_> {
         // (`a-run-past-its-time-limit-ends-and-reads-as-failed`).
         let kept = match self.would_end(line, now, end(None))? {
             Some((failed, ended)) if ended.timed_out || !failed.is_empty() => {
-                Some(self.keep_output(line, c, i, run, system, &failed, Some(&report))?)
+                Some(self.keep_output(line, c, run, &failed, Some(&report))?)
             }
             _ => None,
         };
@@ -3981,7 +3963,7 @@ impl Sluice<'_> {
                 .filter(|c| c.state.under_test())
                 .map(|c| c.id.clone())
                 .collect();
-            let asked = Message::Request(Request::Arrange(read.clone()));
+            let asked = self.asked(&line.branch, Request::Arrange(read.clone()));
             let answer = match self.decide_at(line, now, &asked) {
                 Ok(answer) => answer,
                 Err(refusal) => return not_its_own(&line.branch, &refusal),
@@ -4479,12 +4461,12 @@ impl Sluice<'_> {
             .fold(sluice_seams::ResultAsk::default(), |ask, c| {
                 ask.combination(&c.revision)
             });
-        let mine = self.results_for(&line.branch, &landed)?;
+        let mine = self.results_over(line, &landed)?;
         let ask = mine.iter().fold(landed, |ask, r| ask.key(&r.task, &r.hash));
         let mut prove = landing::Prove {
             gate: gate.clone(),
             chain: chain.to_vec(),
-            results: self.results_for(&line.branch, &ask)?,
+            results: self.results_over(line, &ask)?,
             policy: format!("{}'s policy at {}", line.branch, gate.at.short()),
             // Read as the run's end reads it, so a fail passed over there is
             // passed over here.
@@ -4870,13 +4852,8 @@ impl Sluice<'_> {
             {
                 continue;
             }
-            let v: serde_json::Value = serde_json::from_slice(&beat).unwrap_or_default();
-            rooms.push((
-                host,
-                v["signer"].as_str().map(str::to_string),
-                v["system"].as_str().map(str::to_string),
-                serde_json::from_value::<sluice_seams::HostRoom>(v.clone()).ok(),
-            ));
+            let room = beat.room();
+            rooms.push((host, beat.signer, beat.system, room));
         }
         // A host whose signer may claim no run of the system takes none
         // (`a-claim-counts-only-when-its-signer-may-make-it`;
@@ -5449,21 +5426,16 @@ impl Sluice<'_> {
             {
                 continue;
             }
-            let v: serde_json::Value = serde_json::from_slice(&beat).unwrap_or_default();
-            if !v["signer"]
-                .as_str()
+            if !beat
+                .signer
+                .as_deref()
                 .is_some_and(|s| trusted(s) && rules.may_run_on(checks, Some(s)))
             {
                 continue;
             }
             let takes = match &run.system {
                 None => true,
-                Some(s) => {
-                    v["system"].as_str() == Some(s.as_str())
-                        || v["systems"]
-                            .as_array()
-                            .is_some_and(|l| l.iter().any(|x| x.as_str() == Some(s.as_str())))
-                }
+                Some(s) => beat.system.as_ref() == Some(s) || beat.systems.contains(s),
             };
             if takes && !self.lapsed("", &host, now, &[], None, None)? {
                 return Ok(true);
@@ -5890,34 +5862,28 @@ impl Sluice<'_> {
     fn beat(&self, home: Option<&str>) -> Result<()> {
         // Its room as its own count holds it: the gate's allocation, the
         // cores and memory its runs hold, and its even share; `held` and
-        // `bound` stay for the leads of older sluices (design 8 of
-        // `a-hosts-room-is-counted-in-cores-and-memory-against-declared-costs`).
-        // A drained host starts no run, so it shows no room: no allocation,
-        // which a lead of any version counts as none, and a bound that its
-        // runs fill
-        // (`a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`).
+        // `bound` count its runs. A drained host starts no run, and a lead
+        // reads no room of it ([`crate::machine::alive::read`]).
         let room = self.seams.tests.host_room()?;
-        let held = self.seams.tests.running()?.total();
-        let mut beat = serde_json::json!({
-            "host": self.peer.name,
-            "signer": self.peer.signer,
-            "system": home,
-            "systems": self.peer.systems,
-            "held": held,
-            "at": self.now(),
-        });
-        if room.drained {
-            beat["drained"] = true.into();
-            beat["bound"] = held.into();
-        } else {
-            beat["bound"] = self.seams.tests.bound()?.into();
-            beat["allocation"] = serde_json::to_value(room.allocation)?;
-            beat["holds"] = serde_json::to_value(room.holds)?;
-            beat["share"] = room.share.into();
-        }
+        let held = self.seams.tests.running()?.total() as u64;
+        let alive = sluice_seams::Alive {
+            host: self.peer.name.clone(),
+            signer: self.peer.signer.clone(),
+            system: home.map(str::to_string),
+            systems: self.peer.systems.clone().unwrap_or_default(),
+            held,
+            bound: match room.drained {
+                true => held,
+                false => self.seams.tests.bound()? as u64,
+            },
+            drained: room.drained,
+            ..sluice_seams::Alive::default()
+        };
+        let said = machine::alive::said(&alive, &room);
+        let fact = self.fact(None, vec![said]);
         self.seams
             .state
-            .beat(&self.peer.name, beat.to_string().as_bytes())
+            .note(vec![fact], machine::Brought::default())
     }
 
     /// On a branch whose records are on its remote, this host's sign of
@@ -7664,7 +7630,7 @@ mod tests {
                 .unwrap()
                 .remove("b")
                 .expect("its sign of life");
-            serde_json::from_slice(&beat.1).unwrap()
+            serde_json::to_value(&beat.1).unwrap()
         };
         let b = as_host(&f, "b");
         submitted(&f, &b, &tip, "a/lib");

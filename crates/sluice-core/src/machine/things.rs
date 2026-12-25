@@ -74,6 +74,11 @@ pub enum Thing {
 }
 
 impl Thing {
+    /// Whether it is the claim of a run.
+    pub fn is_claim(&self) -> bool {
+        matches!(self, Thing::Claim(_))
+    }
+
     /// The thing of an entry of a decision's reading, and the event that
     /// the decision saw as its last.
     pub fn of(read: &v8::Read) -> (Thing, Option<&str>) {

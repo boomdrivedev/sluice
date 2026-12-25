@@ -195,11 +195,11 @@ fn a_runs_states_are_written_in_order() {
 }
 
 /// satisfies: `a-stopped-lead-loses-no-entry`,
-/// `every-check-run-is-recorded-before-the-verdict-is-read`: each act leaves
-/// a proof the next reader checks: results that a host recorded before it
-/// stopped, with the run's end unwritten, are not recorded again.
+/// `every-check-run-is-recorded-before-the-verdict-is-read`: a run's results
+/// and its end are one write, so a step that stops before it records neither,
+/// and the next reads the same report and records each result once.
 #[test]
-fn results_recorded_before_the_end_was_written_are_not_recorded_again() {
+fn a_runs_results_are_recorded_with_its_end_or_not_at_all() {
     let h = local();
     h.w().hold_runs(true);
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
@@ -207,10 +207,9 @@ fn results_recorded_before_the_end_was_written_are_not_recorded_again() {
     h.step();
     assert_eq!(runs_of(&h, &[one])[0].state, RunState::Running);
     h.w().complete_all();
-    h.w().crash(Crash::AfterResults);
+    h.w().crash_next_write();
     assert!(h.sluice().step(BRANCH).is_err(), "the step stopped");
-    let recorded = h.results();
-    assert!(!recorded.is_empty(), "its results were recorded");
+    assert!(h.results().is_empty(), "nothing stands of the run");
     assert_eq!(runs_of(&h, &[one])[0].state, RunState::Running);
 
     h.step();
@@ -219,11 +218,12 @@ fn results_recorded_before_the_end_was_written_are_not_recorded_again() {
         run.is_empty() || run[0].ended.is_some(),
         "its end written from the same report"
     );
-    assert_eq!(h.results(), recorded, "no result recorded twice");
+    let recorded = h.results();
+    assert!(!recorded.is_empty(), "its results with it");
     assert_eq!(life(&h).iter().filter(|(w, _)| *w == "ended").count(), 1);
     h.settle();
     assert_eq!(h.sub(one).state, State::Landed);
-    assert_eq!(h.results(), recorded);
+    assert_eq!(h.results(), recorded, "no result recorded twice");
 }
 
 /// satisfies: `a-stopped-lead-loses-no-entry`: each act leaves a proof the
@@ -859,8 +859,10 @@ fn beat_of(h: &Harness, host: &str) -> Option<String> {
 /// `host` shows its sign of life with no round of the branch, as a host
 /// busy elsewhere does.
 fn beats(h: &Harness, host: &str) {
-    use sluice_seams::State as _;
-    h.f.state.beat(host, b"{}").unwrap();
+    h.w().shows(sluice_seams::Alive {
+        host: host.into(),
+        ..sluice_seams::Alive::default()
+    });
 }
 
 /// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`:
@@ -929,7 +931,7 @@ fn a_change_of_lead_keeps_a_live_claim() {
 fn beat_doc(h: &Harness, host: &str) -> serde_json::Value {
     use sluice_seams::State as _;
     let (_, beat) = h.f.state.beats().unwrap().remove(host).expect("a beat");
-    serde_json::from_slice(&beat).unwrap()
+    serde_json::to_value(beat).unwrap()
 }
 
 /// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`: a

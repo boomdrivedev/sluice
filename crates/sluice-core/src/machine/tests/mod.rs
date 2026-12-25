@@ -34,6 +34,7 @@ impl Kept {
                 host: "one".into(),
                 client: "copy-one".into(),
                 repository: "o/r".into(),
+                outputs: "outputs".into(),
             },
         }
     }
@@ -54,7 +55,7 @@ impl Kept {
 
     /// Decide `request` and write what it changes; those changes.
     pub fn make(&mut self, request: Request) -> Result<Vec<Change>, Refusal> {
-        self.hear(&Message::Request(request))
+        self.hear(&asked(request))
     }
 
     /// Decide `message` and write what it changes; those changes.
@@ -67,6 +68,16 @@ impl Kept {
             changes.extend(event.changes);
         }
         Ok(changes)
+    }
+}
+
+/// `request` under an id that no other request has.
+pub(super) fn asked(request: Request) -> Message<Machine> {
+    static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Message::Request {
+        id: super::event_id(&[&n.to_be_bytes()]),
+        request,
     }
 }
 

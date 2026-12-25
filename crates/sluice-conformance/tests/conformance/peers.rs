@@ -725,7 +725,7 @@ fn a_host_full_with_another_repositorys_runs_claims_nothing() {
 fn beat_of(h: &Harness, host: &str) -> serde_json::Value {
     let beats = h.sluice().seams().state.beats().unwrap();
     let (_, beat) = beats.get(host).expect("a sign of life");
-    serde_json::from_slice(beat).unwrap()
+    serde_json::to_value(beat).unwrap()
 }
 
 /// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room`,
@@ -1207,10 +1207,10 @@ fn shows(h: &Harness, host: &str, change: impl FnOnce(&mut serde_json::Value)) {
     let state = h.sluice().seams().state;
     let mut beat: serde_json::Value = {
         let beats = state.beats().unwrap();
-        serde_json::from_slice(&beats.get(host).expect("the host's sign of life").1).unwrap()
+        serde_json::to_value(&beats.get(host).expect("the host's sign of life").1).unwrap()
     };
     change(&mut beat);
-    state.beat(host, beat.to_string().as_bytes()).unwrap();
+    h.w().shows(serde_json::from_value(beat).unwrap());
 }
 
 /// The systems of the runs started on the pool.
@@ -2163,7 +2163,7 @@ fn head_run(h: &Harness, head: &sluice_seams::Rev, signer: &str) {
         })
         .collect();
     h.w().signs_as(signer);
-    s.seams().state.record_results(&lines).unwrap();
+    h.w().record_results(&lines);
     h.w().signs_as("box");
 }
 

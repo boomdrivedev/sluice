@@ -13,7 +13,7 @@ use super::checks::{
 };
 use super::forming::Gate;
 use super::runs::refused_end;
-use super::{Change, Draft, Judged, Refusal, RunRef};
+use super::{wire, Change, Draft, Judged, Refusal, RunRef};
 use crate::line::RunOwner;
 use crate::policy::Rules;
 use crate::records::{
@@ -271,7 +271,7 @@ pub(super) fn lacks(draft: &mut Draft, lacks: &Lacks) {
             if let Some(CheckOutcome::None { why }) = ended.outcomes.get_mut(&r.task) {
                 *why = key_held_why(&r.why);
             }
-            if ended.why.as_ref() == Some(&r.why) {
+            if ended.why.as_deref() == Some(wire::kept(&r.why).as_str()) {
                 ended.why = Some(key_held_why(&r.why));
             }
         }

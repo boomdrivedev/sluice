@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Result};
-use sha2::{Digest as _, Sha256};
+use sluice_events::v8;
 use sluice_seams::Brought;
 use weir_decide::{Act, Decide, Message};
 
@@ -20,29 +20,13 @@ use crate::Sluice;
 fn event_id(host: &str, branch: &str) -> String {
     static MADE: AtomicU64 = AtomicU64::new(0);
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    let digest = Sha256::new()
-        .chain_update(host)
-        .chain_update([0])
-        .chain_update(branch)
-        .chain_update(std::process::id().to_be_bytes())
-        .chain_update(since.unwrap_or_default().as_nanos().to_be_bytes())
-        .chain_update(MADE.fetch_add(1, Ordering::Relaxed).to_be_bytes())
-        .finalize();
-    let mut bytes = [0; 16];
-    bytes.copy_from_slice(&digest[..16]);
-    // The version that RFC 9562 keeps for an id made in its maker's own way,
-    // and its variant.
-    bytes[6] = bytes[6] & 0x0f | 0x80;
-    bytes[8] = bytes[8] & 0x3f | 0x80;
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    [
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..],
-    ]
-    .join("-")
+    crate::machine::event_id(&[
+        host.as_bytes(),
+        branch.as_bytes(),
+        &std::process::id().to_be_bytes(),
+        &since.unwrap_or_default().as_nanos().to_be_bytes(),
+        &MADE.fetch_add(1, Ordering::Relaxed).to_be_bytes(),
+    ])
 }
 
 /// What a turn decided, and the branch with it.
@@ -65,7 +49,30 @@ impl Sluice<'_> {
     /// The client id of this host's copy of the store, by which each event
     /// that it writes and the lead refs that it takes name it.
     pub(crate) fn client(&self) -> String {
-        self.peer.name.clone()
+        self.seams.state.client()
+    }
+
+    /// `changes`, facts that this host notes now and that rest on nothing, of
+    /// `branch` or, for none, of the host itself.
+    pub(crate) fn fact(&self, branch: Option<&str>, changes: Vec<v8::Change>) -> v8::Decided {
+        v8::Decided {
+            at: v8::Time(self.now()),
+            branch: v8::BranchOrNone(branch.map(str::to_string)),
+            changes,
+            computer: v8::Name(self.peer.name.clone()),
+            id: v8::EventId(event_id(&self.peer.name, branch.unwrap_or_default())),
+            owner: v8::IdOrNone(None),
+            read: Vec::new(),
+            repository: v8::Repository(self.peer.repository.clone()),
+        }
+    }
+
+    /// `request` of `branch` under an id of its own, which its event gets.
+    pub(crate) fn asked(&self, branch: &str, request: Request) -> Message<Machine> {
+        Message::Request {
+            id: event_id(&self.peer.name, branch),
+            request,
+        }
     }
 
     /// Decide `request` over `line`, as `branch` was read, and write each
@@ -77,7 +84,8 @@ impl Sluice<'_> {
         request: Request,
     ) -> Result<std::result::Result<Vec<Change>, Refusal>> {
         debug_assert_eq!(branch, line.branch);
-        let decided = self.decide_at(line, &self.now(), &Message::Request(request));
+        let asked = self.asked(branch, request);
+        let decided = self.decide_at(line, &self.now(), &asked);
         Ok(decided.map(|answer| answer.changes))
     }
 
@@ -96,6 +104,7 @@ impl Sluice<'_> {
                 host: self.peer.name.clone(),
                 client: self.client(),
                 repository: self.peer.repository.clone(),
+                outputs: self.seams.state.outputs(),
             },
             line: line.clone(),
         };
@@ -106,7 +115,12 @@ impl Sluice<'_> {
             event.apply(line);
             if !event.event.changes.is_empty() {
                 line.pending.push(event.event.clone());
-                let Brought { small, outputs } = event.brought.clone();
+                let Brought {
+                    small,
+                    outputs,
+                    folder,
+                } = event.brought.clone();
+                line.brought.folder = folder;
                 line.brought.small.extend(small);
                 line.brought.outputs.extend(outputs);
             }
@@ -126,7 +140,8 @@ impl Sluice<'_> {
         now: &str,
         request: Request,
     ) -> Result<Vec<Change>> {
-        match self.decide_at(line, now, &Message::Request(request)) {
+        let asked = self.asked(&line.branch, request);
+        match self.decide_at(line, now, &asked) {
             Ok(answer) => Ok(answer.changes),
             Err(refusal) => not_its_own(&line.branch, &refusal),
         }

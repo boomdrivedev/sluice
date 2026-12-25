@@ -829,7 +829,8 @@ fn a_session_run_records_what_it_ran_and_never_a_replay() {
     assert_eq!(r[0].kind, ResultKind::Ran);
     let e = r[0].executor.as_ref().unwrap();
     assert_eq!((e.kind.as_str(), e.confined), ("sandbox", false));
-    assert_eq!(r[0].worktree.as_deref(), Some("/w/a"));
+    // Its folder's name, and no path of the computer.
+    assert_eq!(r[0].worktree.as_deref(), Some("a"));
 }
 
 /// satisfies: `a-run-is-recorded-with-what-its-executor-enforced`,

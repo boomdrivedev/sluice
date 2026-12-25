@@ -13,7 +13,7 @@ use super::checks::{
 use super::forming::Gate;
 use super::holds::Tree;
 use super::report::{JobEnd, Kept, Report};
-use super::{Change, Draft, Judged, Refusal, RunRead, RunRef};
+use super::{wire, Change, Draft, Judged, Refusal, RunRead, RunRef};
 use crate::asked::chains;
 use crate::line::{HoldsRuns, RunOwner};
 use crate::policy::Rules;
@@ -300,6 +300,7 @@ pub(super) fn decline(draft: &mut Draft, decline: &Decline) {
         listed: true,
         ..decline.host.clone()
     };
+    let why = wire::kept(&decline.why);
     let owners: Vec<RunOwner> = draft
         .line
         .owners_at_work(false)
@@ -307,7 +308,7 @@ pub(super) fn decline(draft: &mut Draft, decline: &Decline) {
         .collect();
     for c in owners {
         for (run, r) in c.runs.iter().enumerate() {
-            let said = r.declined.get(&host.name) == Some(&decline.why);
+            let said = r.declined.get(&host.name) == Some(&why);
             if said || !host.may_take(&c, r, &decline.rules) {
                 continue;
             }
@@ -317,7 +318,7 @@ pub(super) fn decline(draft: &mut Draft, decline: &Decline) {
                     run,
                 },
                 host: host.name.clone(),
-                why: decline.why.clone(),
+                why: why.clone(),
             });
         }
     }

@@ -833,28 +833,25 @@ impl Sluice<'_> {
         let now = self.now();
         let mut out = Vec::new();
         for (host, (marker, beat)) in self.seams.state.beats()? {
-            let v: serde_json::Value = serde_json::from_slice(&beat).unwrap_or_default();
             let lapsed = match self.seams.state.observed_beat(&host)? {
                 Some((m, since)) if m == marker => crate::step::seconds_since(&since, &now)
                     .is_some_and(|s| s >= self.peer.alive.as_secs_f64()),
                 _ => false,
             };
-            let held = v["held"].as_u64().unwrap_or(0);
-            let bound = v["bound"].as_u64().unwrap_or(0);
             out.push(HostView {
-                signer: v["signer"].as_str().map(str::to_string),
-                system: v["system"].as_str().map(str::to_string),
-                held,
+                signer: beat.signer,
+                system: beat.system,
+                held: beat.held,
                 room: if lapsed {
                     0
                 } else {
-                    bound.saturating_sub(held)
+                    beat.bound.saturating_sub(beat.held)
                 },
-                allocation: serde_json::from_value(v["allocation"].clone()).ok(),
-                holds: serde_json::from_value(v["holds"].clone()).ok(),
-                drained: v["drained"].as_bool() == Some(true),
+                allocation: beat.allocation,
+                holds: beat.holds,
+                drained: beat.drained,
                 lapsed,
-                at: v["at"].as_str().map(str::to_string),
+                at: beat.at,
                 host,
             });
         }

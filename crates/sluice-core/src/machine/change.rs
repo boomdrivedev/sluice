@@ -3,8 +3,8 @@
 //! and [`super::record::apply`] is the one place that says what each does.
 
 use sluice_seams::{
-    Contested, CoveringVerdict, Enforced, NotRun, Rev, RunDetail, RunHandle, StartFailed,
-    Submitter, TaskResult,
+    Contested, CoveringVerdict, Enforced, NotRun, Rev, RunDetail, RunHandle, SignedRun,
+    StartFailed, Submitter, TaskResult,
 };
 
 use super::facts::ReadFact;
@@ -266,6 +266,15 @@ pub enum Change {
         executor: Box<Enforced>,
         /// The system that it ran on.
         system: Option<String>,
+        /// Who signed it, on a branch whose gate reads signed results.
+        signer: Option<String>,
+    },
+    /// The results of a run were signed.
+    ResultSigned {
+        /// The run.
+        run: RunRef,
+        /// The signed results.
+        signed: Box<SignedRun>,
     },
     /// Passes of a run have no outcome, since the host that ran it kept no
     /// proof of them.

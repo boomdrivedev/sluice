@@ -58,7 +58,7 @@ fn the_same_state_and_message_give_the_same_decision() {
         withdraw(&kept, 9),
     ];
     for (n, request) in requests.into_iter().enumerate() {
-        let message = Message::Request(request);
+        let message = asked(request);
         let first = kept.ask(&message);
         assert_eq!(kept.ask(&message), first, "request {n}");
     }

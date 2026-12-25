@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use sluice_seams::{
-    FailedBy, NotRun, Outcome, Refused, RunReport, SettingsRefusal, Source, StartFailed,
+    FailedBy, NotRun, Outcome, Refused, RunReport, SettingsRefusal, SignedRun, Source, StartFailed,
 };
 
 use super::checks::{
@@ -33,8 +33,9 @@ pub struct Kept {
 }
 
 /// The report of a run, of the checks that it was given alone, with what was
-/// read for it before the turn. Its results are recorded already
-/// (`every-check-run-is-recorded-before-the-verdict-is-read`).
+/// read for it before the turn. The event that ends the run records its
+/// results first
+/// (`every-check-run-is-recorded-before-the-verdict-is-read@aaa509c822d5`).
 #[derive(Clone, Debug)]
 pub struct Report {
     /// The report. The passes that the run kept no proof of are among its
@@ -60,8 +61,11 @@ pub struct Report {
     /// It kept the proof of a pass that ran.
     pub proved: bool,
     /// The results recorded under its keys and on its combination, its own
-    /// with them.
+    /// with them, as the gate reads them.
     pub results: Vec<ResultLine>,
+    /// Its own results as this host signed them, on a branch whose gate reads
+    /// signed results.
+    pub signed: Vec<SignedRun>,
     /// The repository's list of quarantined tests.
     pub list: verdict::List,
     /// What it printed, once that is kept; `None` until then, and for a run
@@ -90,8 +94,15 @@ pub(super) fn reported(
                 result: Box::new(t.clone()),
                 executor: Box::new(report.executor.clone()),
                 system: read.system.clone(),
+                signer: read.signed.first().map(|s| s.signer.clone()),
             });
         }
+    }
+    for signed in &read.signed {
+        draft.change(Change::ResultSigned {
+            run: run.clone(),
+            signed: Box::new(signed.clone()),
+        });
     }
     if c.asked() {
         // No branch is held for a check that was asked for: it has no

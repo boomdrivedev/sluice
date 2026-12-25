@@ -3217,8 +3217,8 @@ pub struct Snapshot {
 /// since a git branch's components never start with a dot.
 pub const FINISHED: &str = ".finished";
 
-/// What a run printed, as the one file of its end holds it, and where each
-/// part of it is read.
+/// What a run printed, as the one file of its end holds it; or, as
+/// [`Printed::located`] gives it, where each part of it is read.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Printed {
     /// What the run printed itself; none where nothing of it was kept.
@@ -3243,6 +3243,85 @@ impl Printed {
     pub fn of(&self, check: &str) -> Option<String> {
         self.checks.get(check).or(self.run.as_ref()).cloned()
     }
+
+    /// Where each part of it is read once `folder` keeps it under `digest`:
+    /// a file for the run and one for each check, in a folder of its own.
+    /// What the settings check refused stays in its words.
+    pub fn located(&self, folder: &str, digest: &str) -> Printed {
+        let at = |name: &str| format!("{folder}/{digest}.d/{name}");
+        Printed {
+            run: self.run.as_ref().map(|_| at(RUN_LOG)),
+            checks: (0..)
+                .zip(self.checks.keys())
+                .map(|(n, check)| (check.clone(), at(&log_name(n, check))))
+                .collect(),
+            settings: self.settings.clone(),
+        }
+    }
+
+    /// Each part of it by the name of its file, as [`Printed::located`]
+    /// names them.
+    pub fn parts(&self) -> Vec<(String, &str)> {
+        let run = self.run.as_deref().map(|text| (RUN_LOG.to_string(), text));
+        let checks = (0..).zip(&self.checks);
+        let checks = checks.map(|(n, (check, text))| (log_name(n, check), text.as_str()));
+        run.into_iter().chain(checks).collect()
+    }
+}
+
+/// The most characters of a check's name that its file's name holds: a file
+/// system takes 255 bytes.
+const LOG_NAME: usize = 60;
+
+/// The name of the file of what `check`, the `n`th of its run's, printed.
+/// One whose name does not fit is told from the others by its place.
+fn log_name(n: usize, check: &str) -> String {
+    let flat = check.replace('/', "_");
+    if flat == check && flat.chars().count() <= LOG_NAME {
+        return format!("{flat}.log");
+    }
+    let first: String = flat.chars().take(LOG_NAME).collect();
+    format!("{first}.{n}.log")
+}
+
+/// A host's sign of life: who it signs as, what it runs, and the room that it
+/// has.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Alive {
+    pub host: String,
+    pub signer: Option<String>,
+    /// The system that it is, where the policy names it.
+    pub system: Option<String>,
+    /// Each system that it can run.
+    pub systems: Vec<String>,
+    /// How many runs it holds, and how many it may.
+    pub held: u64,
+    pub bound: u64,
+    /// The gate's allocation, the cores and memory that its runs hold, and
+    /// its even share; none of them where it is drained.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allocation: Option<Cost>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds: Option<Cost>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share: Option<usize>,
+    /// It starts no run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drained: bool,
+    /// When it showed it.
+    pub at: Option<String>,
+}
+
+impl Alive {
+    /// Its room; none where it shows none.
+    pub fn room(&self) -> Option<HostRoom> {
+        Some(HostRoom {
+            allocation: self.allocation?,
+            holds: self.holds?,
+            share: self.share?,
+            ..HostRoom::default()
+        })
+    }
 }
 
 /// The files that decisions bring with them.
@@ -3250,8 +3329,39 @@ impl Printed {
 pub struct Brought {
     /// The bytes of each small file, by its digest.
     pub small: BTreeMap<String, Vec<u8>>,
-    /// Where each output is kept, by its digest.
+    /// What each run printed, by its digest.
     pub outputs: BTreeMap<String, Printed>,
+    /// The folder of this computer that keeps the outputs
+    /// ([`State::outputs`]).
+    pub folder: String,
+}
+
+/// The signed results of one run, as a DSSE envelope, for the event that
+/// records them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedRun {
+    /// The signer, by the name that the policy gives it.
+    pub signer: String,
+    pub payload_type: String,
+    /// The statement's bytes, as base64.
+    pub payload: String,
+    /// Each signature, with the key that made it where the signer names it.
+    pub signatures: Vec<(Option<String>, String)>,
+    /// The system that the run was on.
+    pub system: Option<String>,
+    /// The digest of the file in the registry that holds the whole proof of
+    /// a result that a workflow signed.
+    pub bundle: Option<String>,
+}
+
+/// What a branch's gate makes of results that this computer signed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Signed {
+    /// The signed results, for the event that records them.
+    pub runs: Vec<SignedRun>,
+    /// The results as the branch's gate reads them back, one JSON document
+    /// per line: each that verifies with a key that its policy lists.
+    pub counted: Vec<u8>,
 }
 
 /// Where one computer tells the outcome of a submission that was made on it,
@@ -3399,15 +3509,20 @@ pub trait State {
         Ok(())
     }
 
-    /// Rewrite this host's sign of life, `beat` its document: its signer,
-    /// its systems and the room it has. Only this host writes its own.
-    fn beat(&self, _host: &str, _beat: &[u8]) -> Result<()> {
-        Ok(())
-    }
+    /// The client id of this computer's copy of the store that holds the
+    /// repository's branches, by which each event and each lead ref that it
+    /// writes name it; empty where the store does not open, whose reads and
+    /// commits then fail.
+    fn client(&self) -> String;
+
+    /// Commit facts that rest on nothing, a sign of life and an agent's own
+    /// run among them, with the files that they name. Nobody can have
+    /// changed what they read, so they stand at once, and no lock is held.
+    fn note(&self, facts: Vec<v8::Decided>, files: Brought) -> Result<()>;
 
     /// Every host's last sign of life, by host: something that changes
-    /// with every beat, and the beat's document.
-    fn beats(&self) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
+    /// with every one, and what it says.
+    fn beats(&self) -> Result<BTreeMap<String, (String, Alive)>> {
         Ok(BTreeMap::new())
     }
 
@@ -3578,25 +3693,19 @@ pub trait State {
         Ok(true)
     }
 
-    /// Append to the repository's results log.
-    fn record_results(&self, lines: &[u8]) -> Result<()>;
+    /// `lines`, results of `branch` that its gate reads only signed, one
+    /// JSON document per line, signed with this computer's key, a statement
+    /// for each run. Nothing is written: the event that records the results
+    /// holds what this gives. A computer with no key fails.
+    fn signed(&self, branch: &str, lines: &[u8]) -> Result<Signed>;
 
-    /// Add `record`, signed elsewhere, at `path` among `signer`'s runs
-    /// where `branch`'s records are, as a pool's sign job adds its keyless
-    /// bundle; only added to. Records in one host's own files hold no
-    /// signer's runs (`a-signers-run-records-are-only-added-to`).
-    fn add_signed(&self, branch: &str, _signer: &str, _path: &str, _record: &[u8]) -> Result<()> {
-        anyhow::bail!("{branch}'s records hold no signer's runs, since its policy names no signer")
-    }
-
-    /// Keep what a failed candidate's run printed, its own output and each
-    /// task's, readable with no sluice running; the answer says where each
-    /// is, in the same shape, and keeps no `run` where `logs` had none. A
-    /// failed task with nothing of its own is named by the run's output.
-    /// Only the last `KEPT_LOGS` candidates of a branch, and as many
-    /// asked runs of it ([`log_kind`]), keep theirs
+    /// The folder of this computer that keeps what failed runs printed, each
+    /// under its digest ([`Printed::located`]), readable with no sluice
+    /// running. A commit keeps them ([`StoreCommit::files`]), and only the
+    /// last `KEPT_LOGS` combinations of a branch, and as many asks of it
+    /// ([`log_kind`]), keep theirs
     /// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`).
-    fn keep_logs(&self, branch: &str, candidate: &str, logs: &RunLogs) -> Result<RunLogs>;
+    fn outputs(&self) -> String;
 
     /// The tasks of each of the branch's candidates under test, as last
     /// kept, by candidate. Beside the branch's records, never in a `read`

@@ -4,6 +4,7 @@
 //! host takes is not passed at its time limit
 //! (`a-run-that-needs-an-engine-goes-only-to-a-host-with-one`).
 
+use crate::stored;
 use std::time::Duration;
 
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
@@ -100,10 +101,10 @@ fn a_host_says_once_for_each_reason_and_its_claim_clears_it() {
         h.step();
     }
     let me = HOST.to_string();
-    assert_eq!(declined(&h), [(me.clone(), NO_ENGINE.to_string())]);
+    assert_eq!(declined(&h), [(me.clone(), stored(NO_ENGINE))]);
     assert_eq!(
         runs(&h)[0].declined.clone().into_iter().collect::<Vec<_>>(),
-        [(me.clone(), NO_ENGINE.to_string())]
+        [(me.clone(), stored(NO_ENGINE))]
     );
 
     let refused = "/var/run/docker.sock refused the connection";
@@ -113,13 +114,13 @@ fn a_host_says_once_for_each_reason_and_its_claim_clears_it() {
     assert_eq!(
         declined(&h),
         [
-            (me.clone(), NO_ENGINE.to_string()),
-            (me.clone(), refused.to_string())
+            (me.clone(), stored(NO_ENGINE)),
+            (me.clone(), stored(refused))
         ]
     );
     assert_eq!(
         runs(&h)[0].declined.get(&me).map(String::as_str),
-        Some(refused)
+        Some(stored(refused).as_str())
     );
 
     h.w().engine_unmet(None);
@@ -220,7 +221,7 @@ fn a_host_whose_engine_answers_takes_the_run_another_turned_down() {
         on(&h, "a", Some("box")).step(BRANCH).unwrap();
     }
     assert!(claims(&h).is_empty());
-    assert_eq!(declined(&h), [("a".to_string(), NO_ENGINE.to_string())]);
+    assert_eq!(declined(&h), [("a".to_string(), stored(NO_ENGINE))]);
     on(&h, "b", Some("box")).step(BRANCH).unwrap();
     on(&h, "a", Some("box")).step(BRANCH).unwrap();
     assert_eq!(claims(&h), ["b"]);
@@ -274,7 +275,8 @@ fn a_run_no_host_takes_for_its_engine_is_not_passed_at_its_time_limit() {
     h.w().advance(chrono::Duration::minutes(29));
     h.step();
     let waited = format!(
-        "no host that could run its tests as its policy asks took them: {HOST}: {NO_ENGINE}"
+        "no host that could run its tests as its policy asks took them: {HOST}: {}",
+        stored(NO_ENGINE)
     );
     assert!(!not_passed_for(&h, &waited), "within its time limit");
     h.w().advance(chrono::Duration::minutes(2));
@@ -548,7 +550,7 @@ fn a_pools_job_on_a_machine_with_no_engine_runs_nothing_and_counts_toward_nothin
     assert!(h.w().delivered().is_empty(), "nobody is blamed");
     assert_eq!(
         not_run(&h),
-        [vec![("#gate".to_string(), NO_ENGINE.to_string())]]
+        [vec![("#gate".to_string(), stored(NO_ENGINE))]]
     );
     assert_eq!(
         h.doc().candidates[0].not_run_runs,
@@ -561,7 +563,7 @@ fn a_pools_job_on_a_machine_with_no_engine_runs_nothing_and_counts_toward_nothin
             .iter()
             .map(|f| (f.step.as_str(), f.words.as_str()))
             .collect::<Vec<_>>(),
-        [("executor", NO_ENGINE)]
+        [("executor", stored(NO_ENGINE).as_str())]
     );
     // The run ends with no outcome, its follow-up the lead's to open.
     let r = &runs(&h)[0];
@@ -572,7 +574,7 @@ fn a_pools_job_on_a_machine_with_no_engine_runs_nothing_and_counts_toward_nothin
     assert!(r
         .ended
         .as_ref()
-        .is_some_and(|e| e.why.as_deref() == Some(NO_ENGINE)));
+        .is_some_and(|e| e.why.as_deref() == Some(stored(NO_ENGINE).as_str())));
 
     // Nothing of the claim waits to start any more.
     let again = h.sluice().start_claimed(BRANCH, &claim, &mut releases);
@@ -627,7 +629,7 @@ fn a_run_claimed_in_one_round_reads_the_host_again_at_its_start() {
     assert!(h.w().requests().is_empty());
     assert_eq!(
         not_run(&h),
-        [vec![("#gate".to_string(), NO_ENGINE.to_string())]]
+        [vec![("#gate".to_string(), stored(NO_ENGINE))]]
     );
     // The run ends with no outcome, and the lead opens its follow-up, which
     // no host holds.
@@ -636,7 +638,7 @@ fn a_run_claimed_in_one_round_reads_the_host_again_at_its_start() {
     assert!(r
         .ended
         .as_ref()
-        .is_some_and(|e| e.why.as_deref() == Some(NO_ENGINE)));
+        .is_some_and(|e| e.why.as_deref() == Some(stored(NO_ENGINE).as_str())));
     keeper(&h).step(BRANCH).unwrap();
     let follow = &runs(&h)[1];
     assert_eq!(
@@ -682,7 +684,7 @@ fn an_engine_gone_leaves_a_check_failed_by_a_dependency_unjudged() {
         not_run(&h),
         [vec![(
             "root:integration".to_string(),
-            format!("after the run, {GONE}")
+            stored(&format!("after the run, {GONE}"))
         )]]
     );
     let lines = results(&h);

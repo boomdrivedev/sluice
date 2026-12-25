@@ -12,6 +12,7 @@
 //! first where the host lacks it
 //! (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
 
+use crate::stored;
 use std::time::Duration;
 
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
@@ -325,6 +326,7 @@ fn a_claimed_run_whose_combination_the_remote_no_longer_holds_never_began() {
     };
     assert!(why.contains("invalid reference"), "{why}");
     assert!(h.w().requests().is_empty(), "nothing started");
+    let why = stored(&why);
     assert_eq!(not_run(&h), [gate_not_run(&why)]);
     assert_eq!(in_a_row(&h), 0, "it counts toward nothing");
     assert!(h.w().delivered().is_empty(), "nobody is blamed");

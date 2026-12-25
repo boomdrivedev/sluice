@@ -21,6 +21,7 @@
 //! acts are the closed list [`Job`].
 
 mod act;
+pub mod alive;
 pub mod asks;
 mod change;
 pub(crate) mod checks;
@@ -32,6 +33,7 @@ pub mod queue;
 pub mod reading;
 mod record;
 pub mod report;
+pub mod results;
 pub mod runs;
 pub(crate) mod signed;
 pub mod takes;
@@ -53,6 +55,8 @@ pub use change::{
 };
 pub use record::{with_kept, Files};
 pub use sluice_seams::{Brought, Printed};
+pub(crate) use wire::event_id;
+pub use wire::output_digest;
 
 use crate::line::Line;
 use crate::ops::{AmendRefusal, SubmitRefusal, WithdrawRefusal};
@@ -85,6 +89,8 @@ pub struct Turn {
     pub client: String,
     /// The repository, by the name that its drive registers.
     pub repository: String,
+    /// The folder where that host keeps what a failed run printed.
+    pub outputs: String,
 }
 
 /// A branch as its events give it, read for one turn.
@@ -294,66 +300,72 @@ impl Decide for Machine {
     ) -> Result<Decision<Machine>, Refusal> {
         let mut draft = Draft::of(branch);
         match message {
-            Message::Request(Request::Submit(submit)) => queue::submit(&mut draft, submit)?,
-            Message::Request(Request::Amend(amend)) => queue::amend(&mut draft, amend)?,
-            Message::Request(Request::Withdraw(withdraw)) => queue::withdraw(&mut draft, withdraw)?,
-            Message::Request(Request::Arrange(read)) => forming::arrange(&mut draft, read)?,
-            Message::Request(Request::Open(open)) => forming::open(&mut draft, open)?,
-            Message::Request(Request::OpenLacking(open)) => {
-                forming::open_lacking(&mut draft, open)?;
-            }
-            Message::Request(Request::Claim(claim)) => runs::claim(&mut draft, claim)?,
-            Message::Request(Request::Spare(spare)) => runs::spare(&mut draft, spare),
-            Message::Request(Request::Look(look)) => runs::look(&mut draft, look)?,
-            Message::Request(Request::Decline(decline)) => runs::decline(&mut draft, decline),
-            Message::Request(Request::Dispatched(sent)) => runs::dispatched(&mut draft, sent),
-            Message::Request(Request::Started(started)) => runs::started(&mut draft, started),
-            Message::Request(Request::End(end)) => runs::end(&mut draft, end),
-            Message::Request(Request::Close(close)) => runs::close(&mut draft, close),
-            Message::Request(Request::Judge(judge)) => runs::judge(&mut draft, judge)?,
-            Message::Request(Request::FollowAsked) => runs::follow_asked(&mut draft),
-            Message::Request(Request::TreeRead(read)) => holds::read(&mut draft, read)?,
-            Message::Request(Request::Confirm(confirm)) => holds::confirm(&mut draft, confirm),
-            Message::Request(Request::Listing(listing)) => holds::listing(&mut draft, listing),
-            Message::Request(Request::Lacks(lacks)) => holds::lacks(&mut draft, lacks),
-            Message::Request(Request::Weigh(weigh)) => holds::weigh(&mut draft, weigh)?,
-            Message::Request(Request::Clear(clear)) => landing::clear(&mut draft, clear),
-            Message::Request(Request::BranchRead(read)) => landing::branch_read(&mut draft, read),
-            Message::Request(Request::FoundLanded(found)) => {
-                landing::found_landed(&mut draft, found)?;
-            }
-            Message::Request(Request::Beside(read)) => landing::beside(&mut draft, read)?,
-            Message::Request(Request::Prove(prove)) => landing::prove(&mut draft, prove)?,
-            Message::Request(Request::Land(land)) => landing::land(&mut draft, land)?,
-            Message::Request(Request::Pushed(pushed)) => landing::pushed(&mut draft, pushed),
-            Message::Request(Request::Ask(ask)) => asks::ask(&mut draft, ask)?,
-            Message::Request(Request::OpenAsked(open)) => asks::open_asked(&mut draft, open)?,
-            Message::Request(Request::AsksStepped(stepped)) => {
-                asks::asks_stepped(&mut draft, stepped);
-            }
-            Message::Request(Request::Take(take)) => takes::take(&mut draft, take),
-            Message::Request(Request::DropTakes(base)) => takes::drop_takes(&mut draft, base),
-            Message::Request(Request::NotDelivered(outcome)) => {
-                facts::not_delivered(&mut draft, outcome);
-            }
-            Message::Request(Request::ReadRefused(read)) => {
-                draft.change(Change::ReadRefused(read.clone()));
-            }
-            Message::Request(Request::ReadAgain(read)) => {
-                draft.change(Change::ReadAgain(read.clone()));
-            }
-            Message::Request(Request::TakeLead { above }) => {
-                facts::take_lead(&mut draft, *above);
-            }
-            Message::Request(Request::KeepLead) => facts::keep_lead(&mut draft),
-            Message::Request(Request::Accept(accept)) => facts::accept(&mut draft, accept)?,
-            Message::Request(Request::Made(made)) => facts::made(&mut draft, made),
-            Message::Request(Request::Removed) => facts::removed(&mut draft),
-            Message::Request(Request::Copied(copied)) => facts::copied(&mut draft, copied),
-            Message::Request(Request::Protected(write)) => facts::protected(&mut draft, write),
-            Message::Request(Request::Released(released)) => facts::released(&mut draft, released),
-            Message::Request(Request::ReleaseKept(place, kept)) => {
-                facts::release_kept(&mut draft, place, kept);
+            Message::Request { id, request } => {
+                // A repeat of the request is known by the event's own id.
+                draft.turn.id.clone_from(id);
+                match request {
+                    Request::Submit(submit) => queue::submit(&mut draft, submit)?,
+                    Request::Amend(amend) => queue::amend(&mut draft, amend)?,
+                    Request::Withdraw(withdraw) => queue::withdraw(&mut draft, withdraw)?,
+                    Request::Arrange(read) => forming::arrange(&mut draft, read)?,
+                    Request::Open(open) => forming::open(&mut draft, open)?,
+                    Request::OpenLacking(open) => {
+                        forming::open_lacking(&mut draft, open)?;
+                    }
+                    Request::Claim(claim) => runs::claim(&mut draft, claim)?,
+                    Request::Spare(spare) => runs::spare(&mut draft, spare),
+                    Request::Look(look) => runs::look(&mut draft, look)?,
+                    Request::Decline(decline) => runs::decline(&mut draft, decline),
+                    Request::Dispatched(sent) => runs::dispatched(&mut draft, sent),
+                    Request::Started(started) => runs::started(&mut draft, started),
+                    Request::End(end) => runs::end(&mut draft, end),
+                    Request::Close(close) => runs::close(&mut draft, close),
+                    Request::Judge(judge) => runs::judge(&mut draft, judge)?,
+                    Request::FollowAsked => runs::follow_asked(&mut draft),
+                    Request::TreeRead(read) => holds::read(&mut draft, read)?,
+                    Request::Confirm(confirm) => holds::confirm(&mut draft, confirm),
+                    Request::Listing(listing) => holds::listing(&mut draft, listing),
+                    Request::Lacks(lacks) => holds::lacks(&mut draft, lacks),
+                    Request::Weigh(weigh) => holds::weigh(&mut draft, weigh)?,
+                    Request::Clear(clear) => landing::clear(&mut draft, clear),
+                    Request::BranchRead(read) => landing::branch_read(&mut draft, read),
+                    Request::FoundLanded(found) => {
+                        landing::found_landed(&mut draft, found)?;
+                    }
+                    Request::Beside(read) => landing::beside(&mut draft, read)?,
+                    Request::Prove(prove) => landing::prove(&mut draft, prove)?,
+                    Request::Land(land) => landing::land(&mut draft, land)?,
+                    Request::Pushed(pushed) => landing::pushed(&mut draft, pushed),
+                    Request::Ask(ask) => asks::ask(&mut draft, ask)?,
+                    Request::OpenAsked(open) => asks::open_asked(&mut draft, open)?,
+                    Request::AsksStepped(stepped) => {
+                        asks::asks_stepped(&mut draft, stepped);
+                    }
+                    Request::Take(take) => takes::take(&mut draft, take),
+                    Request::DropTakes(base) => takes::drop_takes(&mut draft, base),
+                    Request::NotDelivered(outcome) => {
+                        facts::not_delivered(&mut draft, outcome);
+                    }
+                    Request::ReadRefused(read) => {
+                        draft.change(Change::ReadRefused(read.clone()));
+                    }
+                    Request::ReadAgain(read) => {
+                        draft.change(Change::ReadAgain(read.clone()));
+                    }
+                    Request::TakeLead { above } => {
+                        facts::take_lead(&mut draft, *above);
+                    }
+                    Request::KeepLead => facts::keep_lead(&mut draft),
+                    Request::Accept(accept) => facts::accept(&mut draft, accept)?,
+                    Request::Made(made) => facts::made(&mut draft, made),
+                    Request::Removed => facts::removed(&mut draft),
+                    Request::Copied(copied) => facts::copied(&mut draft, copied),
+                    Request::Protected(write) => facts::protected(&mut draft, write),
+                    Request::Released(released) => facts::released(&mut draft, released),
+                    Request::ReleaseKept(place, kept) => {
+                        facts::release_kept(&mut draft, place, kept);
+                    }
+                }
             }
             Message::Ended {
                 act,
@@ -396,7 +408,7 @@ impl Draft {
             line: branch.line.clone(),
             turn: branch.turn.clone(),
             changes: Vec::new(),
-            said: wire::Said::default(),
+            said: wire::Said::kept_in(&branch.turn.outputs),
             reading: record::Reading::default(),
             rests_on: BTreeSet::new(),
             reads: Vec::new(),
@@ -447,16 +459,36 @@ impl Draft {
         }
         let mut decision = Decision::new();
         if !self.changes.is_empty() {
+            let claims = self.rests_on.iter().filter(|t| t.is_claim());
+            let claims: Vec<v8::Read> = claims.map(|claim| claim.read(None)).collect();
+            let event = v8::Decided {
+                at: v8::Time(self.turn.at),
+                branch: v8::BranchOrNone(Some(self.line.branch)),
+                changes: Vec::new(),
+                computer: v8::Name(self.turn.host),
+                id: v8::EventId(self.turn.id),
+                owner: v8::IdOrNone(None),
+                read: self.rests_on.iter().map(|thing| thing.read(None)).collect(),
+                repository: v8::Repository(self.turn.repository),
+            };
+            let (before, last) = results::parted(self.said.changes);
+            for (n, changes) in (1_u64..).zip(before) {
+                decision = decision.write(Decided {
+                    event: v8::Decided {
+                        id: v8::EventId(wire::event_id(&[event.id.0.as_bytes(), &n.to_be_bytes()])),
+                        read: claims.clone(),
+                        changes,
+                        ..event.clone()
+                    },
+                    client: self.turn.client.clone(),
+                    changes: Vec::new(),
+                    brought: Brought::default(),
+                });
+            }
             decision = decision.write(Decided {
                 event: v8::Decided {
-                    at: v8::Time(self.turn.at),
-                    branch: v8::BranchOrNone(Some(self.line.branch)),
-                    changes: self.said.changes,
-                    computer: v8::Name(self.turn.host),
-                    id: v8::EventId(self.turn.id),
-                    owner: v8::IdOrNone(None),
-                    read: self.rests_on.iter().map(|thing| thing.read(None)).collect(),
-                    repository: v8::Repository(self.turn.repository),
+                    changes: last,
+                    ..event
                 },
                 client: self.turn.client,
                 changes: self.changes,
@@ -492,7 +524,7 @@ pub fn read_event(line: &mut Line, decided: &v8::Decided, client: &str, files: &
         host: &decided.computer.0,
         client,
     };
-    let mut reading = record::Reading::default();
+    let mut reading = record::Reading::of_run(results::run_of(decided));
     for change in &decided.changes {
         reading.apply(line, by, files, change);
     }

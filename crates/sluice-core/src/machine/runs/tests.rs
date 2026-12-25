@@ -9,8 +9,8 @@ use weir_decide::{Act, End as Ends, Message};
 
 use super::super::forming::{Arrange, Gate, Open, OpenLacking};
 use super::super::report::{JobEnd, Report, SignedResult, Unsigned};
-use super::super::tests::{submit, Kept};
-use super::super::{Change, Job, Machine, Merge, Outcome, Refusal, Request, RunRef, Taken};
+use super::super::tests::{asked, submit, Kept};
+use super::super::{Change, Job, Merge, Outcome, Refusal, Request, RunRef, Taken};
 use super::*;
 use crate::policy::Policy;
 use crate::records::{ResultLine, State};
@@ -80,7 +80,7 @@ fn queue(works: &[&str]) -> Kept {
 
 /// The merge that `read` asks for next.
 fn next(kept: &Kept, read: &Arrange) -> Option<(Act<Job>, Merge)> {
-    let asked = Message::Request(Request::Arrange(read.clone()));
+    let asked = asked(Request::Arrange(read.clone()));
     let (_, acts) = kept.ask(&asked).unwrap();
     acts.into_iter().find_map(|act| match act.job().clone() {
         Job::Merge(merge) => Some((act, merge)),
@@ -205,6 +205,7 @@ fn report(kept: &Kept, owner: &str, n: usize, tasks: Vec<TaskResult>) -> End {
             unkept_replays: Vec::new(),
             proved: false,
             results,
+            signed: Vec::new(),
             list: verdict::List::Off,
             kept: None,
         })),
@@ -277,7 +278,7 @@ fn a_head_that_is_lacking_ends_the_queue_and_blames_nobody() {
     assert!(next(&kept, &read).is_none());
     let chain = super::super::forming::chain(&kept.line, &read, "2026-12-25T12:00:00Z");
     assert_eq!(chain.unformed, BTreeSet::from([1, 2]));
-    let (events, _) = kept.ask(&Message::Request(Request::Arrange(read))).unwrap();
+    let (events, _) = kept.ask(&asked(Request::Arrange(read))).unwrap();
     assert!(events.is_empty());
 }
 
@@ -586,7 +587,7 @@ fn a_pools_job_ends_its_run_by_what_it_signed() {
 #[test]
 fn one_state_and_one_message_give_one_decision() {
     let (kept, chain) = testing(&["a", "b"]);
-    let message: Message<Machine> = Message::Request(Request::Look(Look {
+    let message = asked(Request::Look(Look {
         gate: gate(),
         owner: chain[1].clone(),
         takeable: BTreeMap::from([(0, false)]),

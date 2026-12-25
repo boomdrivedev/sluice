@@ -17,9 +17,10 @@ use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::records::{Event, ResultKind, State, UnprovenKey};
 use sluice_core::Peer;
 
-/// What the fakes say of a ran pass whose record is not in their store.
+/// What the store holds of a ran pass whose record is not where the
+/// fakes looked for it.
 const UNKEPT: &str = "it passed, but nothing the run kept proves it ran: \
-                      its record is not in /the/store";
+                      its record is not in <path>";
 
 /// What a run's end says of a pass with no result to read back.
 const NOT_BORNE_OUT: &str = "it passed, but no signed result on this combination bears it out";

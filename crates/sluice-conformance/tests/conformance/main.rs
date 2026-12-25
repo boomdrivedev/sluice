@@ -45,3 +45,14 @@ mod settings_faults;
 mod unkept_proof;
 mod unsigned_pass;
 mod verdicts;
+
+/// `words` as the store holds them, every copy of which gets them: with a
+/// stand-in for each path of a computer.
+fn stored(words: &str) -> String {
+    let words = words.split(' ').map(|word| match word.starts_with('/') {
+        true if word.ends_with(':') => "<path>:",
+        true => "<path>",
+        false => word,
+    });
+    words.collect::<Vec<_>>().join(" ")
+}

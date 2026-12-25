@@ -43,6 +43,10 @@ pub struct Line {
     pub(crate) pending: Vec<v8::Decided>,
     /// The files that they name.
     pub(crate) brought: Brought,
+    /// The results that they record and that the branch's gate counts, one
+    /// JSON document per line, which no read of the store gives before they
+    /// are committed.
+    pub(crate) counted: Vec<u8>,
     /// The submitters that this computer alone keeps, of the submissions
     /// that they make.
     pub(crate) submitters: Vec<KeptSubmitter>,
@@ -217,6 +221,7 @@ impl Line {
             original: snapshot.files,
             appended: Vec::new(),
             pending: Vec::new(),
+            counted: Vec::new(),
             brought: Brought::default(),
             submitters: Vec::new(),
             waits_behind: BTreeMap::new(),

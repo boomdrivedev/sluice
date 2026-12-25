@@ -163,11 +163,7 @@ fn result(at: &Rev, task: &str, hash: &str, outcome: Outcome, when: &str) -> Res
 }
 
 fn record(h: &Harness, line: &ResultLine) {
-    h.sluice()
-        .seams()
-        .state
-        .record_results(&to_line(line))
-        .expect("the result records");
+    h.w().record_results(&to_line(line));
 }
 
 /// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`:
@@ -663,9 +659,8 @@ fn only_a_pass_reads_as_passed() {
     assert_eq!(run.failed.len(), 1);
     assert_eq!(run.failed[0].task, "a:e2e");
     let log = run.failed[0].log.as_deref().expect("its log");
-    let id = &asked(&h)[0].id;
-    assert!(log.contains(&format!("/{id}-0/")), "{log}");
-    assert!(h.kept_log(log).is_some());
+    let kept = h.kept_log(log).expect("kept where the answer says");
+    assert!(kept.contains("a:e2e"), "{kept}");
 
     // Its time limit.
     let h = asking(&policy(false, "fail", 4));

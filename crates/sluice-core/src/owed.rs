@@ -110,10 +110,9 @@ impl Owed<'_, '_> {
     /// with weir's `deliver`, one add for each store, and say each on the
     /// host's log with where it reached. A hand-over confirms nothing by
     /// itself (`a-hand-over-confirms-nothing-by-itself`): where `confirms`,
-    /// each reader's position in each store moves forward to the last
-    /// delivery handed to it there, in the same add as the hand-overs,
-    /// which passes the earlier ones (`a-reader-keeps-its-own-position`).
-    /// One its reader's position passed since it was read, by another host,
+    /// each one handed over is confirmed, in the same add as the hand-overs,
+    /// since a confirmation takes the earlier deliveries of its own writer
+    /// alone (`a-reader-keeps-its-own-position`). One its reader's position passed since it was read, by another host,
     /// is left.
     pub fn hand(self, by: &str, to: &str, confirms: bool) -> Result<()> {
         let deliveries = self.sluice.seams.deliveries;
@@ -124,16 +123,11 @@ impl Owed<'_, '_> {
         }
         for (drive, mut outcomes) in by_drive {
             outcomes.sort_by_key(|o| o.owed.number);
-            let last: BTreeMap<&str, weir_delivery::Number> = outcomes
-                .iter()
-                .map(|o| (o.reader.as_str(), o.owed.number))
-                .collect();
             let store = DriveStore::new(deliveries, drive);
             let events = store.events()?;
             let mut add = Vec::new();
             let mut said = Vec::new();
             for o in &outcomes {
-                let confirming = confirms && last.get(o.reader.as_str()) == Some(&o.owed.number);
                 let reader = StoreReader::of(repository, &o.reader).to_string();
                 let delivered = weir_delivery::deliver(
                     &events,
@@ -141,7 +135,7 @@ impl Owed<'_, '_> {
                     &reader,
                     by,
                     &self.at,
-                    confirming,
+                    confirms,
                 )
                 .map_err(|refused| {
                     anyhow!(
@@ -158,7 +152,7 @@ impl Owed<'_, '_> {
                 add.extend(events);
                 let id = o.submission.id;
                 said.push(handed_line(repository, &o.branch, id, &o.key, by, to));
-                if confirming {
+                if confirms {
                     said.push(confirmed_line(
                         repository, &o.branch, id, &o.key, &o.reader, by,
                     ));
@@ -1042,12 +1036,17 @@ fn kept(
             .iter()
             .find(|p| p.delivery.key().as_str() == key)
     });
-    // Confirmed once the reader's position reaches it, by this delivery's
-    // confirmation or a later one's.
+    // Confirmed once the reader's position among its writer's deliveries
+    // reaches it, by this delivery's confirmation or a later one's. One of
+    // two writers' is confirmed alone, and shows no time.
     let confirmed = pending
         .positions
         .iter()
-        .find(|p| p.reader.as_str() == reader && p.number >= delivery.number)
+        .find(|p| {
+            p.reader.as_str() == reader
+                && p.writer == delivery.writer
+                && p.number >= delivery.number
+        })
         .map(|p| p.at.to_string());
     let handed = events
         .iter()

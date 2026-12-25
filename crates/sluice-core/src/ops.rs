@@ -2368,11 +2368,11 @@ mod tests {
     use sluice_events::v8;
     use sluice_seams::StoreCommit;
     use sluice_seams::{
-        Adopted, Branch, CheckedOut, Checkout, Delivery, Driver, GoneRelease, Guard, Holder,
-        HostRun, Landed, LandingCommit, LastResult, Moved, Notification, Over, Place, Platform,
-        PreviewPlace, Progress, Proof, ReleasePolicy, Released, RunHandle, RunLogs, RunReport,
-        RunRequest, Running, SessionPlace, Settings, State as Records, Submitter, Taken,
-        TaskProgress, Tests, Written, FINISHED,
+        Adopted, Branch, Brought, CheckedOut, Checkout, Delivery, Driver, GoneRelease, Guard,
+        Holder, HostRun, Landed, LandingCommit, LastResult, Moved, Notification, Over, Place,
+        Platform, PreviewPlace, Progress, Proof, ReleasePolicy, Released, RunHandle, RunLogs,
+        RunReport, RunRequest, Running, SessionPlace, Settings, Signed, State as Records,
+        Submitter, Taken, TaskProgress, Tests, Written, FINISHED,
     };
 
     use super::*;
@@ -2694,12 +2694,20 @@ mod tests {
             ))
         }
 
-        fn record_results(&self, _: &[u8]) -> Result<()> {
+        fn client(&self) -> String {
+            "copy".into()
+        }
+
+        fn note(&self, _: Vec<v8::Decided>, _: Brought) -> Result<()> {
+            unreachable!("a submit notes no fact")
+        }
+
+        fn signed(&self, _: &str, _: &[u8]) -> Result<Signed> {
             unreachable!("a submit records no result")
         }
 
-        fn keep_logs(&self, _: &str, _: &str, _: &RunLogs) -> Result<RunLogs> {
-            unreachable!("a submit keeps no log")
+        fn outputs(&self) -> String {
+            "outputs".into()
         }
 
         fn progress(&self, _: &str) -> Result<BTreeMap<String, Vec<TaskProgress>>> {

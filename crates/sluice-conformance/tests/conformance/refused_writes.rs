@@ -5,6 +5,7 @@
 //! records it
 //! (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
 
+use crate::stored;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::records::{Event, LogLine, RefusedWrite, State};
@@ -28,9 +29,9 @@ fn timer(n: u64) -> String {
     )
 }
 
-/// The timer's cause's command.
+/// The timer's cause's command, as the store holds it.
 fn timers_command() -> String {
-    format!("git -C /home/me/app update-ref refs/heads/{BRANCH} <revision> <revision>")
+    format!("git -C <path> update-ref refs/heads/{BRANCH} <revision> <revision>")
 }
 
 /// `by`'s write to the branch, from `from` to `to`, refused on `host` and
@@ -157,10 +158,10 @@ fn the_same_command_with_other_revisions_is_one_cause() {
             reference: format!("refs/heads/{BRANCH}"),
             from: full(3),
             to: Some(full(2)),
-            by: timer(1),
+            by: stored(&timer(1)),
             host: Some(HOST.into()),
         },
-        "the first refusal is logged with the command as git ran it"
+        "the first refusal is logged with the revisions that git was given"
     );
 }
 
@@ -294,7 +295,7 @@ fn a_cause_refused_after_its_end_opens_anew() {
                 Event::Protected { .. },
                 Event::ProtectedEnded { times: 1, .. },
                 Event::Protected { by, .. },
-            ] if *by == timer(2)
+            ] if *by == stored(&timer(2))
         ),
         "{events:#?}"
     );

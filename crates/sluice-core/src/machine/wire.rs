@@ -11,10 +11,12 @@
 use sha2::{Digest as _, Sha256};
 use sluice_events::v8;
 use sluice_seams::{
-    Brought, Enforced, Network, NotRun, Outcome, Printed, Rev, Source, StartFailed, TaskTests,
+    Brought, CheckFigures, Enforced, Network, NotRun, Outcome, Printed, Rev, Source, StartFailed,
+    TaskTests,
 };
 
 use super::record::Writer;
+use super::results::result_signed;
 use super::{Change, Judged, RunRead, RunRef, WhyDropped};
 use crate::line::Line;
 use crate::policy::POLICY_PATH;
@@ -96,12 +98,19 @@ fn cut(text: &str, most: usize) -> String {
     format!("{kept}… ({} more)", length - room)
 }
 
+/// `text` with a stand-in for each secret and each path of this computer,
+/// since the store refuses an event that holds one: every copy of it gets
+/// the event.
+fn clean(text: &str) -> String {
+    weir_words::clean(text, &weir_words::Known::default()).words
+}
+
 /// Words that say nothing are said so, since the form holds at least one
 /// character.
 fn said(text: &str, most: usize) -> String {
     match text.is_empty() {
         true => "nothing was said".into(),
-        false => cut(text, most),
+        false => cut(&clean(text), most),
     }
 }
 
@@ -111,6 +120,12 @@ fn read_of(of: crate::refused::Of) -> v8::ReadOf {
         crate::refused::Of::Intake => v8::ReadOf::Intake,
         crate::refused::Of::Pool => v8::ReadOf::Pool,
     }
+}
+
+/// `text` as the store keeps it, and so as a branch that was read holds it:
+/// what new words are compared as with those that stand.
+pub(super) fn kept(text: &str) -> String {
+    said(text, WORDS)
 }
 
 fn words(text: &str) -> v8::Words {
@@ -133,7 +148,7 @@ fn count(n: impl TryInto<i64>) -> v8::Count {
     v8::Count(n.try_into().unwrap_or(i64::MAX))
 }
 
-fn count_or_none(n: Option<impl TryInto<i64>>) -> v8::CountOrNone {
+pub(super) fn count_or_none(n: Option<impl TryInto<i64>>) -> v8::CountOrNone {
     v8::CountOrNone(n.map(|n| n.try_into().unwrap_or(i64::MAX)))
 }
 
@@ -206,7 +221,7 @@ fn verdict(state: CandidateState) -> v8::CombinationResult {
     }
 }
 
-fn outcome(outcome: Outcome) -> v8::Outcome {
+pub(super) fn outcome(outcome: Outcome) -> v8::Outcome {
     match outcome {
         Outcome::Pass => v8::Outcome::Pass,
         Outcome::Fail => v8::Outcome::Fail,
@@ -375,9 +390,51 @@ fn one_line(words: &str) -> String {
         .join(" ")
 }
 
+/// The id of an event, a UUID that its maker makes of `parts`, which no other
+/// event has together.
+pub(crate) fn event_id(parts: &[&[u8]]) -> String {
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part);
+    }
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&hash.finalize()[..16]);
+    // The version that RFC 9562 keeps for an id made in its maker's own way,
+    // and its variant.
+    bytes[6] = bytes[6] & 0x0f | 0x80;
+    bytes[8] = bytes[8] & 0x3f | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    [
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..],
+    ]
+    .join("-")
+}
+
+/// The digest that what a run `printed` is kept under.
+pub fn output_digest(printed: &Printed) -> String {
+    digest(&crate::records::to_document(printed))
+}
+
 impl Said {
+    /// Nothing said yet, by a computer that keeps what failed runs printed
+    /// in the folder `outputs`.
+    pub(super) fn kept_in(outputs: &str) -> Said {
+        Said {
+            changes: Vec::new(),
+            files: Brought {
+                folder: outputs.into(),
+                ..Brought::default()
+            },
+        }
+    }
+
     /// Keeps `bytes` under their digest, which this gives, on `host`'s disk.
-    fn file(&mut self, bytes: Vec<u8>, host: &str) -> v8::File {
+    pub(super) fn file(&mut self, bytes: Vec<u8>, host: &str) -> v8::File {
         let digest = digest(&bytes);
         self.files.small.insert(digest.clone(), bytes);
         v8::File {
@@ -388,7 +445,7 @@ impl Said {
 
     /// Keeps what a run `printed`, one object, on `host`'s disk.
     fn printed(&mut self, printed: Printed, host: &str) -> v8::FileOrNone {
-        let digest = digest(&crate::records::to_document(&printed));
+        let digest = output_digest(&printed);
         self.files.outputs.insert(digest.clone(), printed);
         v8::FileOrNone(Some(v8::FileOrNoneInner {
             digest: v8::Digest(digest),
@@ -410,7 +467,7 @@ impl Said {
                 host: name_or_none(new.from.host.as_deref()),
                 priority: v8::Priority(new.priority),
                 promotion_policy: v8::PromotionPolicy::Auto,
-                subject: v8::TitleOrNone(new.subject.as_deref().map(|s| cut(s, 300))),
+                subject: v8::TitleOrNone(new.subject.as_deref().map(|s| cut(&clean(s), 300))),
                 submission: submission(new.submission),
                 submitted_at: time(by.at),
                 takes: v8::BaseCommitOrNone(new.takes.as_ref().map(|base| {
@@ -754,6 +811,7 @@ impl Said {
                 result: r,
                 executor,
                 system,
+                signer,
             } => {
                 let asked = line.doc.asked.iter().any(|a| a.id == *owner);
                 let (kind, host) = match &r.source {
@@ -766,28 +824,28 @@ impl Said {
                     let v8::File { digest, host } = self.file(tests, by.host);
                     v8::FileOrNone(Some(v8::FileOrNoneInner { digest, host }))
                 });
-                let figures = v8::FiguresOrNoneInner {
-                    cpu_ms: count_or_none(r.figures.cpu_ms),
-                    peak_memory_bytes: count_or_none(r.figures.peak_memory),
-                    run_cpu_ms: count_or_none(r.figures.run_cpu_ms),
-                    run_peak_memory_bytes: count_or_none(r.figures.run_peak_memory),
-                    unmeasured: short_or_none(r.figures.unmeasured.as_deref()),
-                };
                 self.changes.push(v8::Change::ResultRecorded {
                     attempts: count_or_none(r.attempts),
                     check: v8::Check(r.task.clone()),
                     combination: v8::IdOrNone((!asked).then(|| owner.clone())),
                     executor: v8::ExecutorOrNone(ran.then(|| held_to(executor)).flatten()),
-                    figures: v8::FiguresOrNone(ran.then_some(figures)),
+                    figures: v8::FiguresOrNone(ran.then(|| figures(&r.figures))),
                     host: name_or_none(host),
                     key: v8::Key(r.hash.clone()),
                     kind,
                     outcome: outcome(r.outcome),
-                    signer: v8::NameOrNone(None),
+                    signer: name_or_none(signer.as_deref()),
                     system: name_or_none(system.as_deref()),
                     tests: tests.unwrap_or(v8::FileOrNone(None)),
                     took_ms: count_or_none(r.took_ms),
                 });
+            }
+            Change::ResultSigned { run, signed } => {
+                let asked = line.doc.asked.iter().any(|a| a.id == run.owner);
+                let combination = (!asked).then_some(run.owner.as_str());
+                let run = run_id(run);
+                let of = Some((&run, combination));
+                self.changes.push(result_signed(signed, of, None));
             }
             Change::RunLost { run, lost, counts } => self.changes.push(v8::Change::RunLost {
                 counts: v8::Bool(*counts),
@@ -1224,7 +1282,11 @@ impl Said {
             }
             Change::ProofMissing { host, unkept } => {
                 let mut standing = line.doc.proof_missing.clone();
-                crate::proof::note(&mut standing, host, unkept, false, by.at);
+                let mut unkept = unkept.clone();
+                for n in &mut unkept {
+                    n.reason = kept(&n.reason);
+                }
+                crate::proof::note(&mut standing, host, &unkept, false, by.at);
                 let touched = |p: &&crate::records::ProofMissing| {
                     p.host == *host && unkept.iter().any(|n| n.reason == p.why)
                 };
@@ -1381,7 +1443,18 @@ fn run_in(line: &Line, run: &RunRef) -> Option<SystemRun> {
 
 /// What an executor held a run to; none for a kind that the form does not
 /// know.
-fn held_to(e: &Enforced) -> Option<v8::ExecutorOrNoneInner> {
+/// What the processes of a check measured.
+pub(super) fn figures(f: &CheckFigures) -> v8::FiguresOrNoneInner {
+    v8::FiguresOrNoneInner {
+        cpu_ms: count_or_none(f.cpu_ms),
+        peak_memory_bytes: count_or_none(f.peak_memory),
+        run_cpu_ms: count_or_none(f.run_cpu_ms),
+        run_peak_memory_bytes: count_or_none(f.run_peak_memory),
+        unmeasured: short_or_none(f.unmeasured.as_deref()),
+    }
+}
+
+pub(super) fn held_to(e: &Enforced) -> Option<v8::ExecutorOrNoneInner> {
     Some(v8::ExecutorOrNoneInner {
         confined: v8::Bool(e.confined),
         docker: v8::Bool(e.docker),

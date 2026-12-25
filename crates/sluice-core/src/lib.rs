@@ -1127,6 +1127,17 @@ impl<'a> Sluice<'a> {
         parse_lines(&self.seams.state.results_for(branch, ask)?)
     }
 
+    /// [`Sluice::results_for`] of `line`'s branch, with those that the
+    /// events decided over it record: a run that ends in a round is judged
+    /// and lands in that round.
+    fn results_over(&self, line: &Line, ask: &sluice_seams::ResultAsk) -> Result<Vec<ResultLine>> {
+        let mut found = self.results_for(&line.branch, ask)?;
+        if !ask.is_empty() {
+            found.extend(parse_lines(&ask.answer(&line.counted))?);
+        }
+        Ok(found)
+    }
+
     /// The branch that holds submission `id`, live or finished. With no
     /// branch named, every branch with records is read, in the records'
     /// order, and none stops the reading: one whose records cannot be read,

@@ -21,6 +21,8 @@ tracing.workspace = true
 # The shape of the one function that decides, which calls nothing outside it.
 weir-decide.workspace = true
 weir-delivery.workspace = true
+# The one set of patterns that finds a secret and a path of the computer.
+weir-words.workspace = true
 
 [dev-dependencies]
 sluice-fakes = { path = "../sluice-fakes" }
