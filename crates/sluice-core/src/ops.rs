@@ -2383,10 +2383,10 @@ mod tests {
     use chrono::{DateTime, TimeZone, Utc};
     use sluice_seams::{
         Adopted, Branch, Changes, CheckedOut, Checkout, Delivery, Driver, GoneRelease, Guard,
-        HostRun, LandingCommit, LastResult, Moved, Notification, Place, Platform, PreviewPlace,
-        Progress, Proof, ReleasePolicy, Released, RunHandle, RunLogs, RunReport, RunRequest,
-        Running, SessionPlace, Settings, State as Records, Submitter, TaskProgress, Tests, Written,
-        FINISHED,
+        Holder, HostRun, Landed, LandingCommit, LastResult, Moved, Notification, Over, Place,
+        Platform, PreviewPlace, Progress, Proof, ReleasePolicy, Released, RunHandle, RunLogs,
+        RunReport, RunRequest, Running, SessionPlace, Settings, State as Records, Submitter, Taken,
+        TaskProgress, Tests, Written, FINISHED,
     };
 
     use super::*;
@@ -2579,7 +2579,19 @@ mod tests {
             Ok(None)
         }
 
-        fn move_to(&self, _: &str, _: &Rev, _: &Rev) -> Result<Moved> {
+        fn remote(&self, _: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+
+        fn lead(&self, _: &str) -> Result<Option<Holder>> {
+            Ok(None)
+        }
+
+        fn take_lead(&self, _: &str, _: &Holder, _: Over<'_>) -> Result<Taken> {
+            unreachable!("a submit takes no lead")
+        }
+
+        fn move_to(&self, _: &str, _: &Holder, _: &Rev, _: &Rev) -> Result<Landed> {
             unreachable!("a submit moves no branch")
         }
 
@@ -2587,7 +2599,7 @@ mod tests {
             unreachable!("a submit makes no branch")
         }
 
-        fn remove(&self, _: &str, _: &Rev) -> Result<Moved> {
+        fn remove(&self, _: &str, _: &Holder, _: &Rev) -> Result<Landed> {
             unreachable!("a submit removes no branch")
         }
     }

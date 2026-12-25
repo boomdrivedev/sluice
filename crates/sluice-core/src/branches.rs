@@ -11,7 +11,7 @@
 //! (`a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`).
 
 use anyhow::{bail, Result};
-use sluice_seams::{Moved, Rev};
+use sluice_seams::{Holder, Landed, Moved, Rev};
 
 use crate::machine::facts::{Accept, Made};
 use crate::machine::Request;
@@ -53,6 +53,8 @@ pub enum RemoveRefusal {
     NotLanded(Rev),
     /// It moved after it was read.
     Elsewhere(Option<Rev>),
+    /// Another host leads it, and alone removes it.
+    Led(Holder),
 }
 
 /// A revision the operator accepted as a held branch's, and the landing
@@ -207,21 +209,30 @@ impl Sluice<'_> {
         if !self.seams.branch.contains(&target, &tip)? && !self.over(&line, &tip, into, &target)? {
             return Ok(Err(RemoveRefusal::NotLanded(tip)));
         }
-        Ok(match self.seams.branch.remove(branch, &tip)? {
-            Moved::Moved => {
-                // No reader sees a hold on a branch that is gone.
-                if self.read_line(branch)?.doc.held.is_some() {
-                    self.update(branch, |l| {
-                        self.settle(l, &self.now(), Request::Removed)?;
-                        Ok(())
-                    })?;
+        Ok(
+            match self
+                .seams
+                .branch
+                .remove(branch, &self.holder(&line), &tip)?
+            {
+                Landed::Moved => {
+                    // No reader sees a hold on a branch that is gone.
+                    if self.read_line(branch)?.doc.held.is_some() {
+                        self.update(branch, |l| {
+                            self.settle(l, &self.now(), Request::Removed)?;
+                            Ok(())
+                        })?;
+                    }
+                    Ok(tip)
                 }
-                Ok(tip)
-            }
-            Moved::Elsewhere(found) => Err(RemoveRefusal::Elsewhere(found)),
-            // The forge refused the branch's removal.
-            Moved::Refused(words) => bail!("the forge refused removing {branch}: {words}"),
-        })
+                Landed::Elsewhere(found) => Err(RemoveRefusal::Elsewhere(found)),
+                Landed::Lost(Some(lead)) => Err(RemoveRefusal::Led(lead)),
+                Landed::Lost(None) => bail!("{branch}'s lead ref went while {branch} was removed"),
+                Landed::Unanswered(words) => bail!("removing {branch}: {words}"),
+                // The forge refused the branch's removal.
+                Landed::Refused(words) => bail!("the forge refused removing {branch}: {words}"),
+            },
+        )
     }
 
     /// The entries on `branch` still in a chain: neither landed, withdrawn,

@@ -552,7 +552,9 @@ impl Reading {
             C::KeyHoldEnded { check, revision } => {
                 self.hold_ended(line, now, &check.0, rev(revision));
             }
-            C::LeadTaken { host, take, .. } => {
+            C::LeadTaken {
+                client, host, take, ..
+            } => {
                 line.log(
                     now,
                     Event::Took {
@@ -562,6 +564,9 @@ impl Reading {
                 );
                 line.doc.lead = Some(host.0.clone());
                 line.doc.take = counted(take);
+                if !line.doc.clients.contains(&client.0) {
+                    line.doc.clients.push(client.0.clone());
+                }
                 line.doc.kept = Some(now.into());
             }
             C::LeadKept { .. } => line.doc.kept = Some(now.into()),
@@ -795,7 +800,9 @@ impl Reading {
         let Some((combination, r)) = run_of(line, &run) else {
             return;
         };
-        let told_of = |h: &str| h.starts_with("pool/") && h != by.host;
+        // One that another computer tells of names the pool's claim as what
+        // left them, and a job tells of its own under its own name.
+        let told_of = |h: &str| h.starts_with("pool/") && h == lost.host && h != by.host;
         let of_pool = r.holder().is_some_and(told_of);
         let counts = r.state == RunState::Running || r.state.done() || of_pool;
         let not_run = lost.not_run.clone();

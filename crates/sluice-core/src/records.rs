@@ -1432,6 +1432,11 @@ pub struct BranchDoc {
     /// How many times the lead of the branch was taken.
     #[serde(default, skip_serializing_if = "is_zero_ms")]
     pub take: u64,
+    /// The client ids that the takes of the lead name, each once: the copies
+    /// of this store that led the branch. A lead ref that names another is
+    /// of a store that does not sync with this one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clients: Vec<String>,
     /// The revision every read of the branch must contain: its last
     /// landing, the revision the operator accepted, or the one sluice made
     /// it at. `None` in records written before it, until a round takes it.
@@ -1768,6 +1773,7 @@ impl BranchDoc {
             landed: None,
             made_from: None,
             take: 0,
+            clients: Vec::new(),
             owed_takes: Vec::new(),
             held: None,
             key_held: None,

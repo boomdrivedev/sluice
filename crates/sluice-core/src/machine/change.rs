@@ -492,6 +492,8 @@ pub enum Change {
     LeadTaken {
         /// The host.
         host: String,
+        /// The count of the take.
+        take: u64,
     },
     /// The host that leads the branch still does.
     LeadKept,

@@ -2158,6 +2158,87 @@ pub enum Moved {
     Refused(String),
 }
 
+/// Who leads a branch, as its lead ref on the remote names it
+/// (`a-ref-on-the-remote-names-a-branchs-lead@0b2ac5d04332`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Holder {
+    /// The client id of the lead's own copy of the store.
+    pub client: String,
+    /// The lead's host, by the name that its peers know it by.
+    pub host: String,
+    /// How many times the lead of the branch was taken, this take counted.
+    pub take: u64,
+}
+
+/// Whose lead a change of lead may write over. A count that is not lower
+/// than the taker's own is never written over, whoever holds it.
+#[derive(Clone, Copy, Debug)]
+pub enum Over<'a> {
+    /// A lead of the taker's own store: one of these client ids, which the
+    /// store's events of the branch's lead name, or the taker's own. The
+    /// counts of two stores say nothing of each other.
+    Store(&'a [String]),
+    /// The one holder that a person was shown and moves the lead from,
+    /// whatever its store.
+    Shown(&'a Holder),
+}
+
+impl Over<'_> {
+    /// Whether `by` may write over `held`, its count apart.
+    pub fn allows(&self, held: &Holder, by: &Holder) -> bool {
+        match self {
+            Over::Store(clients) => held.client == by.client || clients.contains(&held.client),
+            Over::Shown(shown) => held == *shown,
+        }
+    }
+}
+
+/// How a change of lead came out at the lead ref.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// The ref names the taker.
+    Named,
+    /// The ref names another holder, which the taker may not write over or
+    /// which took it meanwhile.
+    Held(Holder),
+    /// The forge refused the write, in its words.
+    Refused(String),
+    /// The push's answer was not read, and the ref does not name the taker.
+    Unanswered(String),
+}
+
+/// How a move or a removal of a branch by its lead came out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Landed {
+    /// It moved, and its lead ref with it.
+    Moved,
+    /// Nothing moved: the branch was elsewhere, or absent.
+    Elsewhere(Option<Rev>),
+    /// Nothing moved: the lead is lost, to the holder that the lead ref
+    /// names, or to nobody where there is no such ref. It is no refusal of
+    /// the work.
+    Lost(Option<Holder>),
+    /// Nothing moved: the forge refused the branch's move, with the branch
+    /// where it was expected, in the forge's words whole: a refusal of the
+    /// move itself, never pushed again by itself.
+    Refused(String),
+    /// The push's answer was not read, and the refs do not show the move,
+    /// or could not be read either. The branch says at the next step which
+    /// it was, and nothing is pushed before it is read.
+    Unanswered(String),
+}
+
+impl From<Moved> for Landed {
+    /// The move of a branch in the host's own refs, which has no lead ref.
+    fn from(moved: Moved) -> Landed {
+        match moved {
+            Moved::Moved => Landed::Moved,
+            Moved::Elsewhere(at) => Landed::Elsewhere(at),
+            Moved::Refused(words) => Landed::Refused(words),
+        }
+    }
+}
+
 /// What a revision that a person named is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Named {
@@ -2310,16 +2391,38 @@ pub trait Branch {
         Ok(self.contains(tip, rev)?.then(|| tip.clone()))
     }
 
-    /// Move the branch from exactly `expected` to `to`, all or nothing
-    /// (`a-branch-moves-only-from-the-revision-it-expects`).
-    fn move_to(&self, branch: &str, expected: &Rev, to: &Rev) -> Result<Moved>;
+    /// The remote that the branch is kept on, read with no fetch; `None` for
+    /// a branch in the host's own refs.
+    fn remote(&self, branch: &str) -> Result<Option<String>>;
+
+    /// Who the branch's lead ref names, as the last ask of its remote left
+    /// it, with no fetch; `None` where it has none, and for a branch in the
+    /// host's own refs, which no other host can move
+    /// (`a-ref-on-the-remote-names-a-branchs-lead@0b2ac5d04332`).
+    fn lead(&self, branch: &str) -> Result<Option<Holder>>;
+
+    /// Name `by` the lead of the branch in its lead ref, once the event of
+    /// the take stands and before anything else is done on it: the ref is
+    /// read on the remote, and written only over a lower count of a holder
+    /// that `over` allows. The same take again is done, so one that stopped
+    /// is finished by asking again. A branch in the host's own refs has no
+    /// such ref, and answers [`Taken::Named`].
+    fn take_lead(&self, branch: &str, by: &Holder, over: Over<'_>) -> Result<Taken>;
+
+    /// Move the branch from exactly `expected` to `to` as `by`, its lead,
+    /// all or nothing, and its lead ref with it in one push
+    /// (`a-branch-moves-only-from-the-revision-it-expects`). A branch in the
+    /// host's own refs has no lead ref, and reads nothing of `by`.
+    fn move_to(&self, branch: &str, by: &Holder, expected: &Rev, to: &Rev) -> Result<Landed>;
 
     /// Make the branch at `at`, only while it is absent; refused with
     /// what it holds when present.
     fn make(&self, branch: &str, at: &Rev) -> Result<Moved>;
 
-    /// Remove the branch, only while it is at `expected`.
-    fn remove(&self, branch: &str, expected: &Rev) -> Result<Moved>;
+    /// Remove the branch as `by`, its lead, only while it is at `expected`,
+    /// and its lead ref with it in one push. A branch that nobody leads goes
+    /// for any host.
+    fn remove(&self, branch: &str, by: &Holder, expected: &Rev) -> Result<Landed>;
 }
 
 // ---------------------------------------------------------------------------

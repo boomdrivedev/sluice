@@ -23,10 +23,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use sluice_seams::{
-    read_refused, AtBound, Contested, Delivery, FailedBy, Formed, HostCopy, Job, LandingCommit,
-    Limits, Moved, NotRun, Notification, Outcome, Part, Progress, ReadRefused, Reading, Reads,
-    Refusals, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest, SettingsRefusal, Source,
-    StartFailed, Submitter, TasksHeld, TasksOf, Written,
+    read_refused, AtBound, Contested, Delivery, FailedBy, Formed, Holder, HostCopy, Job, Landed,
+    LandingCommit, Limits, Moved, NotRun, Notification, Outcome, Over, Part, Progress, ReadRefused,
+    Reading, Reads, Refusals, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest,
+    SettingsRefusal, Source, StartFailed, Submitter, Taken, TasksHeld, TasksOf, Written,
 };
 use tracing::{info, info_span, warn};
 use weir_decide::Message;
@@ -263,6 +263,12 @@ fn one_text(logs: &RunLogs) -> Option<String> {
         text.push_str(&format!("== the run ==\n{run}"));
     }
     Some(text)
+}
+
+/// Whoever asked for `sub`'s outcome, as weir names a reader, each once: its
+/// submitter first, to whom the round pushes the notice.
+fn askers(repository: &str, sub: &Submission) -> Vec<String> {
+    vec![StoreReader::of(repository, &sub.from.worktree).to_string()]
 }
 
 /// Run `i` of `owner`, a combination or an ask, by its id.
@@ -728,7 +734,8 @@ impl Sluice<'_> {
     /// instance keeps the branch.
     ///
     /// The home decides first. A queue open in this host's own files is
-    /// this host's, with no lead. A remote home is taken or kept only by an
+    /// this host's, and has a lead only where its branch is on a remote. A
+    /// remote home is taken or kept only by an
     /// instance the rules at the branch's revision accept: it signs as a
     /// signer they trust, and the records say they list the key it signs
     /// with; where they name no signer, as for a branch coming home, any
@@ -764,40 +771,96 @@ impl Sluice<'_> {
         // the round before it levels this host's copy, lands or
         // runs anything.
         let rules = self.rules_in_force(branch, &tip)?;
-        if line.home.as_ref().is_some_and(|h| h.at == HERE) {
-            return Ok(true);
-        }
         let signed = rules.as_ref().is_some_and(|r| r.signed);
-        // Records with no home yet go where the rules at the head send them.
-        if line.home.is_none() && !signed {
+        let here = match &line.home {
+            Some(h) => h.at == HERE,
+            // Records with no home yet go where the rules at the head send
+            // them.
+            None => !signed,
+        };
+        // A branch on no remote is moved by no other host, so it has no
+        // lead.
+        if here && self.seams.branch.remote(branch)?.is_none() {
             return Ok(true);
         }
-        if signed && !self.accepted(branch, &tip, rules.as_ref())? {
+        if !here && signed && !self.accepted(branch, &tip, rules.as_ref())? {
             return Ok(false);
         }
-        let me = self.peer.name.clone();
-        match &line.doc.lead {
-            Some(l) if *l == me => return Ok(true),
-            None => {}
-            Some(_) => {
-                let now = self.now();
-                let seen = self.seams.state.observed(branch)?;
-                let since = match seen {
-                    Some((v, at)) if v == line.version => at,
-                    _ => {
-                        self.seams.state.observe(branch, line.version, &now)?;
-                        return Ok(false);
-                    }
-                };
-                let waited = seconds_between(&since, &now).unwrap_or(0.0);
-                if waited < self.peer.lease.as_secs_f64() || !has_work(&line) {
+        let led = line.doc.lead.as_ref();
+        if !here && led.is_some_and(|l| *l != self.peer.name) {
+            let now = self.now();
+            let seen = self.seams.state.observed(branch)?;
+            let since = match seen {
+                Some((v, at)) if v == line.version => at,
+                _ => {
+                    self.seams.state.observe(branch, line.version, &now)?;
                     return Ok(false);
                 }
+            };
+            let waited = seconds_between(&since, &now).unwrap_or(0.0);
+            if waited < self.peer.lease.as_secs_f64() || !has_work(&line) {
+                return Ok(false);
             }
         }
-        let mut taken = line;
-        self.settle(&mut taken, &self.now(), Request::TakeLead)?;
-        Ok(matches!(self.write(&taken)?, Written::Written(_)))
+        self.leads(branch, line)
+    }
+
+    /// This host as the lead of the take that `line` holds, as the branch's
+    /// lead ref names it.
+    pub(crate) fn holder(&self, line: &Line) -> Holder {
+        Holder {
+            client: self.client(),
+            host: self.peer.name.clone(),
+            take: line.doc.take,
+        }
+    }
+
+    /// Lead the branch, whose records `line` lets this host lead, in this
+    /// order: the event of the take stands, the lead ref names it, the
+    /// branch is read, and only then does the caller act
+    /// (`a-ref-on-the-remote-names-a-branchs-lead@0b2ac5d04332`). A take
+    /// that stopped on the way goes on from where it stopped. False where
+    /// the ref names a lead that this host may not write over.
+    fn leads(&self, branch: &str, mut line: Line) -> Result<bool> {
+        let ours = line.doc.lead.as_deref() == Some(self.peer.name.as_str());
+        let by = self.holder(&line);
+        let named = self.seams.branch.lead(branch)?;
+        if ours && line.doc.take > 0 && named.as_ref() == Some(&by) {
+            return Ok(true);
+        }
+        let above = match &named {
+            // This copy of the store led it by a count that these records do
+            // not hold.
+            Some(h) if h.client == by.client => h.take,
+            // Another store's lead, or a take whose event is not here yet.
+            Some(h)
+                if !line.doc.clients.contains(&h.client)
+                    || h.take > line.doc.take
+                    || (ours && h.take == line.doc.take) =>
+            {
+                info!(
+                    sluice.branch = branch,
+                    "{} leads {branch}, by its lead ref on the remote", h.host
+                );
+                return Ok(false);
+            }
+            _ => 0,
+        };
+        let changes = self.settle(&mut line, &self.now(), Request::TakeLead { above })?;
+        if !changes.is_empty() && !matches!(self.write(&line)?, Written::Written(_)) {
+            return Ok(false);
+        }
+        let by = self.holder(&line);
+        let over = Over::Store(&line.doc.clients);
+        match self.seams.branch.take_lead(branch, &by, over)? {
+            Taken::Named => {
+                self.seams.branch.ask(branch)?;
+                Ok(true)
+            }
+            Taken::Held(_) => Ok(false),
+            Taken::Refused(words) => bail!("the forge refused {branch}'s lead ref: {words}"),
+            Taken::Unanswered(words) => bail!("naming the lead of {branch}: {words}"),
+        }
     }
 
     /// In a round this instance keeps as the lead of a remote home, while a
@@ -950,8 +1013,10 @@ impl Sluice<'_> {
     ) -> Result<()> {
         // An ended run's checkout is released, and the run closed, before
         // its combination's landing takes its record out of the branch's.
-        if !self.closes_before_landing(&self.read_line(branch)?, releases) {
-            self.perform_landing(branch)?;
+        if !self.closes_before_landing(&self.read_line(branch)?, releases)
+            && !self.perform_landing(branch)?
+        {
+            return Ok(());
         }
         releases.left = self.untried(&self.read_line(branch)?, releases)?;
         self.perform_outbox(branch)?;
@@ -1197,14 +1262,17 @@ impl Sluice<'_> {
     /// logged once more. One of whose submissions has left the queue is
     /// dropped first, pushing nothing, the rest back in the queue.
     ///
+    /// False where this host was found to lead the branch no more, so that
+    /// its round ends there.
+    ///
     /// [`State::held_pushed`]: sluice_seams::State::held_pushed
-    fn perform_landing(&self, branch: &str) -> Result<()> {
+    fn perform_landing(&self, branch: &str) -> Result<bool> {
         let mut line = self.read_line(branch)?;
         let Some(intent) = line.doc.landing.clone() else {
-            return Ok(());
+            return Ok(true);
         };
         if line.left_landing().is_some() {
-            return self.drop_landing(branch);
+            return self.drop_landing(branch).map(|()| true);
         }
         if intent.refused.is_some() {
             let now = self.now();
@@ -1215,7 +1283,7 @@ impl Sluice<'_> {
                 .and_then(|at| seconds_between(&at, &now))
                 .is_none_or(|s| s >= MINUTE.as_secs_f64());
             if !due {
-                return Ok(());
+                return Ok(true);
             }
         }
         let span = info_span!(
@@ -1245,22 +1313,22 @@ impl Sluice<'_> {
             line = self.read_line(branch)?;
             let same = |l: &LandingIntent| l.from == intent.from && l.to == intent.to;
             if !line.doc.landing.as_ref().is_some_and(same) {
-                return Ok(());
+                return Ok(true);
             }
             if line.left_landing().is_some() {
-                return self.drop_landing(branch);
+                return self.drop_landing(branch).map(|()| true);
             }
         }
         let found = self.seams.branch.held(branch)?;
         let moved = match &found {
             // Moved by a step that stopped before recording it.
-            Some(f) if *f == intent.to => Moved::Moved,
+            Some(f) if *f == intent.to => Landed::Moved,
             Some(f) if *f == intent.from => {
                 // Decided by a lead that stopped before it pushed it: its
                 // commit is in that host's clone alone, so the landing is
                 // formed again from the same combination.
                 if !self.seams.branch.holds(&intent.to)? {
-                    return self.update(branch, |l| {
+                    self.update(branch, |l| {
                         let pushed = landing::Pushed {
                             from: intent.from.clone(),
                             to: intent.to.clone(),
@@ -1268,20 +1336,21 @@ impl Sluice<'_> {
                         };
                         self.settle(l, &self.now(), Request::Pushed(pushed))?;
                         Ok(())
-                    });
+                    })?;
+                    return Ok(true);
                 }
                 self.seams
                     .branch
-                    .move_to(branch, &intent.from, &intent.to)?
+                    .move_to(branch, &self.holder(&line), &intent.from, &intent.to)?
             }
             // Moved, then moved again before the landing was recorded: it
             // is in the branch's history all the same.
-            Some(f) if self.seams.branch.contains(f, &intent.to)? => Moved::Moved,
-            _ => Moved::Elsewhere(found.clone()),
+            Some(f) if self.seams.branch.contains(f, &intent.to)? => Landed::Moved,
+            _ => Landed::Elsewhere(found.clone()),
         };
         let now = self.now();
         // A push the forge refused is held; the next is a minute on.
-        if matches!(moved, Moved::Refused(_)) {
+        if matches!(moved, Landed::Refused(_)) {
             if let Err(e) = self.seams.state.note_held_pushed(branch, &now) {
                 warn!(
                     sluice.branch = branch,
@@ -1301,7 +1370,7 @@ impl Sluice<'_> {
             })
         };
         match moved {
-            Moved::Moved => {
+            Landed::Moved => {
                 let from = self.rules_in_force(branch, &intent.from)?;
                 let gate = self.rules_in_force(branch, &intent.to)?;
                 let confirmed = write(Came::Holds {
@@ -1316,7 +1385,7 @@ impl Sluice<'_> {
                 })?;
                 span.record("sluice.outcome", "landed");
                 if !confirmed {
-                    return Ok(());
+                    return Ok(true);
                 }
                 // Then each take owed is written into its branch's records,
                 // and the takes of each branch whose work landed here, which
@@ -1351,17 +1420,17 @@ impl Sluice<'_> {
                         );
                     }
                 }
-                Ok(())
+                Ok(true)
             }
             // Held with the forge's words, its submissions refused, logged
             // once for each of its words, and pushed again at the next round
             // (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
-            Moved::Refused(words) => {
+            Landed::Refused(words) => {
                 span.record("sluice.outcome", "forge_refused");
                 write(Came::Refused(words))?;
-                Ok(())
+                Ok(true)
             }
-            Moved::Elsewhere(found) => {
+            Landed::Elsewhere(found) => {
                 span.record("sluice.outcome", "refused");
                 info!(
                     monotonic_counter.sluice.refused = 1u64,
@@ -1378,7 +1447,24 @@ impl Sluice<'_> {
                 if takes {
                     self.seams.branch.ask(branch)?;
                 }
-                Ok(())
+                Ok(true)
+            }
+            // Another host leads, or none is named: this one acts no more
+            // until it takes the lead again, and nobody is blamed.
+            Landed::Lost(holder) => {
+                span.record("sluice.outcome", "lead_lost");
+                info!(
+                    sluice.branch = branch,
+                    "lost the lead of {branch} to {}",
+                    holder.as_ref().map_or("nobody", |h| h.host.as_str())
+                );
+                write(Came::LeadLost)?;
+                Ok(false)
+            }
+            // The next step reads the branch, which says whether it landed.
+            Landed::Unanswered(words) => {
+                span.record("sluice.outcome", "unanswered");
+                bail!("landing on {branch}: {words}")
             }
         }
     }
@@ -1453,13 +1539,15 @@ impl Sluice<'_> {
         })?;
         let printed = key.printed();
         let key = key.to_string();
-        let reader = StoreReader::of(repository, &sub.from.worktree).to_string();
+        let readers = askers(repository, sub);
+        let reader = readers[0].clone();
+        let owed_to: Vec<&str> = readers.iter().map(String::as_str).collect();
         let now = self.now();
         let recorded = (|| -> Result<Vec<weir_delivery::Numbered>> {
             let events = store.events()?;
             let notice = crate::notice(item.submission, branch, &item.outcome.to_decided());
             let span = self.peer.expire_after.as_secs();
-            match weir_delivery::record(&events, &key, &notice, &[&reader], &now, span)
+            match weir_delivery::record(&events, &key, &notice, &owed_to, &now, span)
                 .map_err(|refused| anyhow!("weir refuses its delivery: {refused}"))?
             {
                 weir_delivery::Recorded::Add(delivery) => {

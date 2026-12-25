@@ -26,6 +26,12 @@ pub(crate) struct Answer {
 }
 
 impl Sluice<'_> {
+    /// The client id of this host's copy of the store, by which each event
+    /// that it writes and the lead refs that it takes name it.
+    pub(crate) fn client(&self) -> String {
+        self.peer.name.clone()
+    }
+
     /// Decide `request` over `line`, as `branch` was read, and write each
     /// change that it makes into `line`.
     fn decide_on(
@@ -56,7 +62,7 @@ impl Sluice<'_> {
                 // two events have one id.
                 id: format!("{}@{}.{}", line.branch, line.version + 1, line.turns),
                 host: self.peer.name.clone(),
-                client: self.peer.name.clone(),
+                client: self.client(),
             },
             line: line.clone(),
         };

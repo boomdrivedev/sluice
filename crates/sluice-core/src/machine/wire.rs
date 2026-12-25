@@ -1059,11 +1059,11 @@ impl Said {
     /// at a landed revision.
     fn facts(&mut self, line: &Line, by: Writer<'_>, change: &Change) {
         match change {
-            Change::LeadTaken { host } => self.changes.push(v8::Change::LeadTaken {
+            Change::LeadTaken { host, take } => self.changes.push(v8::Change::LeadTaken {
                 client: id(by.client),
                 from: name_or_none(line.doc.lead.as_deref()),
                 host: name(host),
-                take: count(line.doc.take + 1),
+                take: count(*take),
             }),
             Change::LeadKept => self.changes.push(v8::Change::LeadKept {
                 host: name(by.host),

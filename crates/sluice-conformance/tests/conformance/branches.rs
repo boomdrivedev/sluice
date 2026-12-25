@@ -4,6 +4,16 @@ use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::branches::{MakeRefusal, RemoveRefusal};
 use sluice_core::records::{Event, State};
 use sluice_core::Step;
+use sluice_seams::Holder;
+
+/// Any host: `main` is on no remote here, so it has no lead.
+fn by() -> Holder {
+    Holder {
+        client: "one".into(),
+        host: "one".into(),
+        take: 1,
+    }
+}
 
 /// `bolt/x` and `main`, each gated, `main` made at `bolt/x`'s revision.
 fn harness() -> Harness {
@@ -69,7 +79,10 @@ fn a_branch_is_removed_only_once_its_work_has_landed_into_another() {
     );
     // The bolt lands on main: its revision is now in main's history.
     let main = s.seams().branch.fetch("main").unwrap().unwrap();
-    s.seams().branch.move_to("main", &main, &tip).unwrap();
+    s.seams()
+        .branch
+        .move_to("main", &by(), &main, &tip)
+        .unwrap();
     assert_eq!(s.remove_branch(BRANCH, "main").unwrap(), Ok(tip.clone()));
     assert_eq!(s.seams().branch.fetch(BRANCH).unwrap(), None);
     assert_eq!(
@@ -161,7 +174,10 @@ fn a_branch_made_again_stands_on_the_revision_it_was_made_at() {
     let landing = h.tip();
     assert_eq!(h.doc().landed, Some(landing.clone()));
     let main = s.seams().branch.fetch("main").unwrap().unwrap();
-    s.seams().branch.move_to("main", &main, &landing).unwrap();
+    s.seams()
+        .branch
+        .move_to("main", &by(), &main, &landing)
+        .unwrap();
     assert_eq!(
         s.remove_branch(BRANCH, "main").unwrap(),
         Ok(landing.clone())

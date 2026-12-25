@@ -24,14 +24,14 @@ use sluice_seams::NumberedEvent;
 use sluice_seams::{
     Adopted, Approval, Approvals, AtBound, BaseCheck, Branch, Carried, Changes, CheckFigures,
     CheckedOut, Checkout, ContestingCommit, Cost, DeclaredCost, Deliveries, Delivery, Driver,
-    Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, HostCopy, HostRun,
-    KeptOutTask, LandingCommit, LastResult, Listed, Listing, Merges, Moved, Network, NotRun,
-    Notification, Outcome, Part, Place, PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads,
-    ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs,
-    RunReport, RunRequest, Running, Session, SessionPlace, Setting, Settings, SettingsRefusal,
-    Snapshot, Source, StartFailed, State, Stopped, StoreEvent, Submitter, TaskLog, TaskProgress,
-    TaskResult, TaskState, Tests, Tree as SettingsTree, TreeRead, Unanswered, WorkflowsOf, Written,
-    RUN_LOG,
+    Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, Holder, HostCopy, HostRun,
+    KeptOutTask, Landed, LandingCommit, LastResult, Listed, Listing, Merges, Moved, Network,
+    NotRun, Notification, Outcome, Over, Part, Place, PreviewPlace, Progress, Proof, ReadRefused,
+    Reading, Reads, ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind,
+    RunLogs, RunReport, RunRequest, Running, Session, SessionPlace, Setting, Settings,
+    SettingsRefusal, Snapshot, Source, StartFailed, State, Stopped, StoreEvent, Submitter, Taken,
+    TaskLog, TaskProgress, TaskResult, TaskState, Tests, Tree as SettingsTree, TreeRead,
+    Unanswered, WorkflowsOf, Written, RUN_LOG,
 };
 
 /// A lock of the fakes' shared state, which a thread's panic does not
@@ -76,6 +76,22 @@ pub enum Crash {
     /// The step stops once, after the next dispatch of a pool's job is
     /// sent, before it is written.
     AfterDispatch,
+    /// The process stops before the next change of lead is written in the
+    /// branch's lead ref.
+    BeforeLeadRef,
+    /// The process stops once the next change of lead is written in the
+    /// branch's lead ref, before anything else is done of it.
+    AfterLeadRef,
+}
+
+/// What became of a push whose answer the host never reads, nor what the
+/// refs hold after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// The remote never took it.
+    Lost,
+    /// The remote took it.
+    Made,
 }
 
 #[derive(Clone, Debug)]
@@ -91,6 +107,19 @@ pub struct MoveRecord {
     pub branch: String,
     pub from: Rev,
     pub to: Rev,
+}
+
+/// A push of a branch kept on a remote and of its lead ref together, sent
+/// by the branch's lead, whatever its answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushRecord {
+    pub branch: String,
+    /// Who sent it.
+    pub by: Holder,
+    /// The revision that its lease names.
+    pub from: Rev,
+    /// The revision it moves the branch to; `None` for a removal.
+    pub to: Option<Rev>,
 }
 
 type Predicate = Arc<dyn Fn(&Tree) -> bool + Send + Sync>;
@@ -216,6 +245,15 @@ struct Inner {
     /// by host and branch, once a read fetched it: until then, the value
     /// its copy starts at.
     fetched: BTreeMap<(String, String), Option<Rev>>,
+    /// Who the lead ref of each branch kept on a remote names, there.
+    leads: BTreeMap<String, Holder>,
+    /// Who each host's copy of a branch's lead ref names, by host and
+    /// branch, as last fetched or moved.
+    leads_held: BTreeMap<(String, String), Option<Holder>>,
+    /// Each push of a branch by its lead, in order.
+    pushes: Vec<PushRecord>,
+    /// The next such push has no answer that its host reads.
+    unread: Option<Unread>,
     /// Each host that is a pool's machine whose checkout holds nothing of
     /// the remote yet ([`World::holds_nothing_yet`]).
     holding_nothing: BTreeSet<String>,
@@ -1122,14 +1160,9 @@ impl World {
         if let Some(refused) = World::ask_refused(&inner, branch) {
             return Err(refused);
         }
-        let host = inner.host.clone();
-        let on: Vec<(String, Option<Rev>)> = inner
-            .remote
-            .keys()
-            .map(|b| (b.clone(), inner.refs.get(b).cloned()))
-            .collect();
-        for (b, at) in on {
-            inner.fetched.insert((host.clone(), b), at);
+        let on: Vec<String> = inner.remote.keys().cloned().collect();
+        for b in on {
+            World::bring(&mut inner, &b);
         }
         let candidates: Vec<Rev> = inner.candidates.values().cloned().collect();
         for rev in candidates {
@@ -1137,6 +1170,44 @@ impl World {
         }
         World::bring_beats(&mut inner);
         Ok(())
+    }
+
+    /// This host's copies of a branch kept on a remote and of its lead ref,
+    /// as the remote holds both now.
+    fn bring(inner: &mut Inner, branch: &str) {
+        let key = (inner.host.clone(), branch.to_string());
+        let (at, lead) = (inner.refs.get(branch), inner.leads.get(branch));
+        let (at, lead) = (at.cloned(), lead.cloned());
+        inner.fetched.insert(key.clone(), at);
+        inner.leads_held.insert(key, lead);
+    }
+
+    /// Who the branch's lead ref names on its remote now, whatever any host
+    /// holds of it.
+    pub fn lead_ref(&self, branch: &str) -> Option<Holder> {
+        self.0.locked().leads.get(branch).cloned()
+    }
+
+    /// The branch's lead ref names `holder` from now, or is gone with
+    /// `None`, written there by none of the world's hosts.
+    pub fn set_lead_ref(&self, branch: &str, holder: Option<Holder>) {
+        let mut inner = self.0.locked();
+        match holder {
+            Some(holder) => inner.leads.insert(branch.into(), holder),
+            None => inner.leads.remove(branch),
+        };
+    }
+
+    /// Each push that moved, or would have moved, a branch kept on a remote
+    /// with its lead ref, in the order sent.
+    pub fn pushes(&self) -> Vec<PushRecord> {
+        self.0.locked().pushes.clone()
+    }
+
+    /// The next push of a branch by its lead has no answer that its host
+    /// reads, and what became of it is `unread`.
+    pub fn next_push_unread(&self, unread: Unread) {
+        self.0.locked().unread = Some(unread);
     }
 
     pub fn on_remote(&self, branch: &str) {
@@ -3775,7 +3846,7 @@ impl Branch for FakeBranch {
         }
         let at = inner.refs.get(branch).cloned();
         if on_remote {
-            inner.fetched.insert(key, at.clone());
+            World::bring(&mut inner, branch);
             World::bring_beats(&mut inner);
         }
         Ok(at)
@@ -3801,14 +3872,9 @@ impl Branch for FakeBranch {
         if !on_remote {
             return Ok(());
         }
-        let host = inner.host.clone();
-        let on: Vec<(String, Option<Rev>)> = inner
-            .remote
-            .keys()
-            .map(|b| (b.clone(), inner.refs.get(b).cloned()))
-            .collect();
-        for (b, at) in on {
-            inner.fetched.insert((host.clone(), b), at);
+        let on: Vec<String> = inner.remote.keys().cloned().collect();
+        for b in on {
+            World::bring(&mut inner, &b);
         }
         World::bring_beats(&mut inner);
         Ok(())
@@ -3845,17 +3911,13 @@ impl Branch for FakeBranch {
     fn ask_every_remote(&self) -> Result<()> {
         let mut inner = self.0 .0.locked();
         World::fetch(&mut inner);
-        let on: Vec<(String, Option<Rev>)> = inner
-            .remote
-            .keys()
-            .map(|b| (b.clone(), inner.refs.get(b).cloned()))
-            .collect();
-        if let Some(refused) = on.iter().find_map(|(b, _)| World::ask_refused(&inner, b)) {
+        let on: Vec<String> = inner.remote.keys().cloned().collect();
+        if let Some(refused) = on.iter().find_map(|b| World::ask_refused(&inner, b)) {
             return Err(refused);
         }
         let host = inner.host.clone();
-        for (b, at) in on {
-            inner.fetched.insert((host.clone(), b), at);
+        for b in on {
+            World::bring(&mut inner, &b);
         }
         let candidates: Vec<Rev> = inner.candidates.values().cloned().collect();
         for rev in candidates {
@@ -4043,12 +4105,10 @@ impl Branch for FakeBranch {
     fn commit(&self, _: &str, c: &LandingCommit) -> Result<Rev> {
         let mut inner = self.0 .0.locked();
         let tree = inner.commits[&c.tree_of].tree.clone();
-        Ok(World::put_commit(
-            &mut inner,
-            tree,
-            vec![c.parent.clone(), c.head.clone()],
-            &c.message,
-        ))
+        let parents = vec![c.parent.clone(), c.head.clone()];
+        let made = World::put_commit(&mut inner, tree, parents, &c.message);
+        World::made_here(&mut inner, &made);
+        Ok(made)
     }
 
     fn contains(&self, tip: &Rev, rev: &Rev) -> Result<bool> {
@@ -4088,16 +4148,74 @@ impl Branch for FakeBranch {
         Ok(Some(at))
     }
 
-    fn move_to(&self, branch: &str, expected: &Rev, to: &Rev) -> Result<Moved> {
+    fn remote(&self, branch: &str) -> Result<Option<String>> {
+        let on_remote = self.0 .0.locked().remote.contains_key(branch);
+        Ok(on_remote.then(|| "origin".into()))
+    }
+
+    /// The host's copy of the lead ref of a branch kept on a remote, as last
+    /// fetched or moved, with no fetch; `None` for any other.
+    fn lead(&self, branch: &str) -> Result<Option<Holder>> {
+        let inner = self.0 .0.locked();
+        let key = (inner.host.clone(), branch.to_string());
+        Ok(inner.leads_held.get(&key).cloned().flatten())
+    }
+
+    /// The ref is read on the remote and written there in one step, and the
+    /// host holds what it then names.
+    fn take_lead(&self, branch: &str, by: &Holder, over: Over<'_>) -> Result<Taken> {
+        let mut inner = self.0 .0.locked();
+        if !inner.remote.contains_key(branch) {
+            return Ok(Taken::Named);
+        }
+        if inner.crash == Some(Crash::BeforeLeadRef) {
+            inner.crash = None;
+            bail!("crashed before {branch}'s lead ref was written");
+        }
+        let key = (inner.host.clone(), branch.to_string());
+        let found = inner.leads.get(branch).cloned();
+        inner.leads_held.insert(key.clone(), found.clone());
+        if let Some(lead) = found {
+            if lead == *by {
+                return Ok(Taken::Named);
+            }
+            if !over.allows(&lead, by) {
+                return Ok(Taken::Held(lead));
+            }
+            if lead.take >= by.take {
+                match over {
+                    Over::Store(_) => return Ok(Taken::Held(lead)),
+                    Over::Shown(_) => bail!(
+                        "{branch}'s lead ref names take {} of {}, and take {} of {} is not above it",
+                        lead.take,
+                        lead.host,
+                        by.take,
+                        by.host
+                    ),
+                }
+            }
+        }
+        inner.leads.insert(branch.into(), by.clone());
+        if inner.crash == Some(Crash::AfterLeadRef) {
+            inner.crash = None;
+            bail!("crashed after {branch}'s lead ref was written");
+        }
+        inner.leads_held.insert(key, Some(by.clone()));
+        Ok(Taken::Named)
+    }
+
+    /// On a remote, the branch and its lead ref are checked and moved in one
+    /// step; a branch in the host's own refs is moved alone.
+    fn move_to(&self, branch: &str, by: &Holder, expected: &Rev, to: &Rev) -> Result<Landed> {
         let mut inner = self.0 .0.locked();
         if inner.crash == Some(Crash::BeforeMove) {
             inner.crash = None;
             bail!("crashed before moving {branch}");
         }
-        let found = inner.refs.get(branch).cloned();
-        if found.as_ref() != Some(expected) {
-            return Ok(Moved::Elsewhere(found));
-        }
+        let pushed = match World::push(&mut inner, branch, by, expected, Some(to)) {
+            Push::Goes(pushed) => pushed,
+            Push::Ends(landed) => return Ok(landed),
+        };
         // A host pushes no commit that its own clone lacks.
         if World::lacks_here(&inner, to) {
             let host = &inner.host;
@@ -4106,24 +4224,20 @@ impl Branch for FakeBranch {
         // The forge refuses the move, the branch where it was expected.
         if let Some(words) = inner.forge_refuses.get(branch).cloned() {
             inner.refusals_of_moves.push(branch.to_string());
-            return Ok(Moved::Refused(words));
+            return Ok(Landed::Refused(words));
         }
         inner.refs.insert(branch.into(), to.clone());
-        // What the remote took is what this host holds of it.
-        if inner.remote.contains_key(branch) {
-            let key = (inner.host.clone(), branch.to_string());
-            inner.fetched.insert(key, Some(to.clone()));
-        }
         inner.moves.push(MoveRecord {
             branch: branch.into(),
             from: expected.clone(),
             to: to.clone(),
         });
+        let landed = World::pushed(&mut inner, branch, pushed);
         if inner.crash == Some(Crash::AfterMove) {
             inner.crash = None;
             bail!("crashed after moving {branch}");
         }
-        Ok(Moved::Moved)
+        Ok(landed)
     }
 
     fn make(&self, branch: &str, at: &Rev) -> Result<Moved> {
@@ -4135,14 +4249,93 @@ impl Branch for FakeBranch {
         Ok(Moved::Moved)
     }
 
-    fn remove(&self, branch: &str, expected: &Rev) -> Result<Moved> {
+    /// A branch kept on a remote takes its lead ref with it, in one step;
+    /// one that nobody leads goes alone.
+    fn remove(&self, branch: &str, by: &Holder, expected: &Rev) -> Result<Landed> {
         let mut inner = self.0 .0.locked();
+        let pushed = match World::push(&mut inner, branch, by, expected, None) {
+            Push::Goes(pushed) => pushed,
+            Push::Ends(landed) => return Ok(landed),
+        };
+        inner.refs.remove(branch);
+        inner.leads.remove(branch);
+        Ok(World::pushed(&mut inner, branch, pushed))
+    }
+}
+
+/// Where a move or a removal of a branch stands once its leases are read.
+enum Push {
+    /// Each lease holds, and the branch moves: how its answer is lost, where
+    /// a test loses it.
+    Goes(Option<Unread>),
+    /// Nothing moves, and this is its answer.
+    Ends(Landed),
+}
+
+impl World {
+    /// The leases of a push of `branch` from `expected` to `to` as `by`: its
+    /// lead ref's, where it is kept on a remote, and its own. A host that
+    /// holds the ref as naming another reads it again, and one that then
+    /// does not lead sends nothing.
+    fn push(
+        inner: &mut Inner,
+        branch: &str,
+        by: &Holder,
+        expected: &Rev,
+        to: Option<&Rev>,
+    ) -> Push {
+        let on_remote = inner.remote.contains_key(branch);
+        let mut unread = None;
+        if on_remote {
+            let key = (inner.host.clone(), branch.to_string());
+            let mut held = inner.leads_held.get(&key).cloned().flatten();
+            if held.as_ref() != Some(by) {
+                held = inner.leads.get(branch).cloned();
+                inner.leads_held.insert(key, held.clone());
+            }
+            let leads = match &held {
+                Some(lead) => lead == by,
+                None => to.is_none(),
+            };
+            if !leads {
+                return Push::Ends(Landed::Lost(held));
+            }
+            inner.pushes.push(PushRecord {
+                branch: branch.into(),
+                by: by.clone(),
+                from: expected.clone(),
+                to: to.cloned(),
+            });
+            unread = inner.unread.take();
+            if unread == Some(Unread::Lost) {
+                return Push::Ends(Landed::Unanswered("the push went unanswered".into()));
+            }
+            let now = inner.leads.get(branch).cloned();
+            if now != held {
+                World::bring(inner, branch);
+                return Push::Ends(Landed::Lost(now));
+            }
+        }
         let found = inner.refs.get(branch).cloned();
         if found.as_ref() != Some(expected) {
-            return Ok(Moved::Elsewhere(found));
+            if on_remote {
+                World::bring(inner, branch);
+            }
+            return Push::Ends(Landed::Elsewhere(found));
         }
-        inner.refs.remove(branch);
-        Ok(Moved::Moved)
+        Push::Goes(unread)
+    }
+
+    /// The answer of a push that moved `branch`: what the remote took is
+    /// what this host holds of it, unless the answer was lost.
+    fn pushed(inner: &mut Inner, branch: &str, unread: Option<Unread>) -> Landed {
+        if unread.is_some() {
+            return Landed::Unanswered("the push went unanswered".into());
+        }
+        if inner.remote.contains_key(branch) {
+            World::bring(inner, branch);
+        }
+        Landed::Moved
     }
 }
 
@@ -6703,6 +6896,63 @@ mod tests {
 
     fn line(f: &Fakes) -> sluice_core::line::Line {
         sluice_core::line::Line::load("bolt/x", f.state.read("bolt/x").unwrap()).unwrap()
+    }
+
+    /// Two hosts of one remote have one lead ref of a branch and a copy of it
+    /// each. A landing of the former lead moves nothing and says who leads,
+    /// a lost answer leaves each host to read what stands, and a removed
+    /// branch leaves no lead ref. A branch on no remote has none.
+    #[test]
+    fn a_branchs_lead_ref_is_moved_with_it_or_neither_is() {
+        let f = Fakes::new();
+        let w = &f.world;
+        let base = w.init("bolt/x", &[("a/lib", "a1")]);
+        let to = w.work(&base, &[("a/lib", Some("a2"))]);
+        let holder = |host: &str, take| Holder {
+            client: host.into(),
+            host: host.into(),
+            take,
+        };
+        let (a, b) = (holder("a", 1), holder("b", 2));
+        let store = ["a".to_string(), "b".to_string()];
+        let take = |by: &Holder| {
+            w.be_host(&by.host);
+            f.branch
+                .take_lead("bolt/x", by, Over::Store(&store))
+                .unwrap()
+        };
+        assert_eq!(take(&a), Taken::Named);
+        assert_eq!(w.lead_ref("bolt/x"), None, "on no remote");
+
+        w.on_remote("bolt/x");
+        let unled = f.branch.move_to("bolt/x", &a, &base, &to).unwrap();
+        assert_eq!(unled, Landed::Lost(None));
+        assert_eq!(take(&a), Taken::Named);
+        assert_eq!(take(&b), Taken::Named);
+        assert_eq!(take(&a), Taken::Held(b.clone()), "no lower count");
+        assert_eq!(take(&b), Taken::Named, "the same take again");
+
+        w.set_lead_ref("bolt/x", Some(a.clone()));
+        w.be_host("b");
+        let late = f.branch.move_to("bolt/x", &b, &base, &to).unwrap();
+        assert_eq!(late, Landed::Lost(Some(a.clone())));
+        assert_eq!(w.pushes().len(), 1, "it held itself the lead");
+        assert_eq!(w.tip("bolt/x"), base);
+
+        assert_eq!(take(&b), Taken::Named);
+        w.next_push_unread(Unread::Lost);
+        for moved in [false, true] {
+            let landed = f.branch.move_to("bolt/x", &b, &base, &to).unwrap();
+            assert_eq!(landed == Landed::Moved, moved, "{landed:?}");
+            assert_eq!(w.tip("bolt/x") == to, moved);
+        }
+        w.next_push_unread(Unread::Made);
+        let gone = f.branch.remove("bolt/x", &b, &to).unwrap();
+        assert!(matches!(gone, Landed::Unanswered(_)), "{gone:?}");
+        assert_eq!(f.branch.lead("bolt/x").unwrap(), Some(b), "read no more");
+        assert_eq!(f.branch.fetch("bolt/x").unwrap(), None);
+        assert_eq!(f.branch.lead("bolt/x").unwrap(), None);
+        assert_eq!(w.lead_ref("bolt/x"), None);
     }
 
     /// With hosts apart, a head made on one host is held there alone,

@@ -377,7 +377,10 @@ impl<'a> Sluice<'a> {
                         State::Landed | State::Failed | State::Conflict | State::Refused
                     ),
                 };
-                if !owed || s.from.worktree != work || !self.made(here, &s.from) {
+                // The submitter is held to its own worktree; another reader
+                // is the one that the delivery names.
+                let theirs = s.from.worktree != work || self.made(here, &s.from);
+                if !owed || !theirs {
                     continue;
                 }
                 let Some(decided) = decided_of(line, &s, &printed) else {
@@ -688,6 +691,9 @@ pub enum DeliveryView {
         /// Its reader as sluice prints it: a worktree's branch, or a
         /// request's `pull/<n>`.
         reader: String,
+        /// Each reader that it is owed to, as sluice prints them: whoever
+        /// asked for the outcome, the submission's submitter first.
+        readers: Vec<String>,
         /// `owed`, `expired` or `done`.
         state: &'static str,
         recorded_at: String,
@@ -709,6 +715,7 @@ impl DeliveryView {
                 key,
                 number,
                 reader,
+                readers,
                 state,
                 recorded_at,
                 expires_at,
@@ -719,6 +726,7 @@ impl DeliveryView {
                 "key": key,
                 "number": number,
                 "reader": reader,
+                "readers": readers,
                 "state": state,
                 "recorded_at": recorded_at,
                 "expires_at": expires_at,
@@ -770,6 +778,7 @@ impl OwedOutcome {
             key: self.key.clone(),
             number: self.owed.number.get(),
             reader: self.reader.clone(),
+            readers: readers_of(d),
             state: match (confirms, self.owed.expired) {
                 (true, _) => "done",
                 (false, true) => "expired",
@@ -782,6 +791,15 @@ impl OwedOutcome {
             known: self.known || confirms,
         }
     }
+}
+
+/// Each reader that `d` is owed to, as sluice prints them.
+fn readers_of(d: &weir_delivery::Delivery) -> Vec<String> {
+    d.readers()
+        .iter()
+        .map(|r| r.to_string())
+        .map(|r| StoreReader::read(&r).map_or(r, |r| r.work))
+        .collect()
 }
 
 fn handovers(owed: &PendingDelivery) -> Vec<(String, String)> {
@@ -1052,6 +1070,7 @@ fn kept(
         number: delivery.number.get(),
         key: StoreKey::read(&key).map_or(key, |k| k.printed()),
         reader: StoreReader::read(&reader).map_or(reader, |r| r.work),
+        readers: readers_of(d),
         handed,
         confirmed,
         known,

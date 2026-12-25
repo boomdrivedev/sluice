@@ -61,12 +61,17 @@ pub struct Released {
     pub retries: u32,
 }
 
-/// The deciding host takes the lead of the branch.
-pub(super) fn take_lead(draft: &mut Draft) {
-    if draft.line.doc.lead.as_deref() != Some(draft.turn.host.as_str()) {
-        let host = draft.turn.host.clone();
-        draft.change(Change::LeadTaken { host });
+/// The deciding host takes the lead of the branch, by a take above each one
+/// before it and above `above`, what the branch's lead ref counts already.
+pub(super) fn take_lead(draft: &mut Draft, above: u64) {
+    let doc = &draft.line.doc;
+    let leads = doc.lead.as_deref() == Some(draft.turn.host.as_str());
+    if leads && doc.take > above {
+        return;
     }
+    let take = doc.take.max(above) + 1;
+    let host = draft.turn.host.clone();
+    draft.change(Change::LeadTaken { host, take });
 }
 
 /// The deciding host says that it still leads the branch, where it does

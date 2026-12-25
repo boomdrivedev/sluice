@@ -508,3 +508,15 @@ fn a_hold_is_read_again_only_where_the_branch_moved_or_it_names_a_key() {
     assert!(!holds::gate_to_read(&kept.line, &Rev::new("b0")));
     assert!(holds::gate_to_read(&kept.line, &Rev::new("b1")));
 }
+
+/// A push that found the lead lost changes nothing: the landing stands, and
+/// nobody is told.
+#[test]
+fn a_push_that_found_the_lead_lost_decides_nothing() {
+    let (mut kept, chain) = passed(&["a"], 1);
+    land(&mut kept, &chain, &[(1, "l1")]);
+    assert!(pushed(&mut kept, "l1", Came::LeadLost).is_empty());
+    assert_eq!(state(&kept, 1), State::Landing);
+    assert!(kept.line.doc.landing.is_some());
+    assert!(kept.line.doc.outbox.is_empty(), "nobody is told");
+}

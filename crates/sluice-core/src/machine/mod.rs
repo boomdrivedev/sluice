@@ -168,7 +168,11 @@ pub enum Request {
     /// To say which takes of a landing here are owed no more.
     TakesGiven(Vec<OwedTake>),
     /// To lead the branch from here on.
-    TakeLead,
+    TakeLead {
+        /// What the branch's lead ref counts already, 0 where it names no
+        /// lead: the take counts above it.
+        above: u64,
+    },
     /// To say that the lead still leads.
     KeepLead,
     /// To let the branch stand at a revision that lacks its last landing.
@@ -333,7 +337,9 @@ impl Decide for Machine {
             Message::Request(Request::Take(take)) => takes::take(&mut draft, take),
             Message::Request(Request::DropTakes(base)) => takes::drop_takes(&mut draft, base),
             Message::Request(Request::TakesGiven(given)) => facts::takes_given(&mut draft, given),
-            Message::Request(Request::TakeLead) => facts::take_lead(&mut draft),
+            Message::Request(Request::TakeLead { above }) => {
+                facts::take_lead(&mut draft, *above);
+            }
             Message::Request(Request::KeepLead) => facts::keep_lead(&mut draft),
             Message::Request(Request::Accept(accept)) => facts::accept(&mut draft, accept)?,
             Message::Request(Request::Made(made)) => facts::made(&mut draft, made),

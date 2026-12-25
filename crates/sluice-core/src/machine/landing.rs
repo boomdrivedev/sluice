@@ -499,6 +499,9 @@ pub enum Came {
     /// The branch is where it was expected, and this host does not hold the
     /// landing's commit.
     Lost,
+    /// The branch's lead ref no longer named this host, so nothing moved.
+    /// It is no refusal of the work, by sluice or by the forge.
+    LeadLost,
 }
 
 pub(super) fn pushed(draft: &mut Draft, pushed: &Pushed) {
@@ -541,5 +544,10 @@ pub(super) fn pushed(draft: &mut Draft, pushed: &Pushed) {
             }));
         }
         Came::Lost => draft.change(Change::LandingDropped(WhyDropped::Lost)),
+        // A host that lost the lead decides nothing: the landing stands as
+        // it was decided, its submissions keep their places, and whoever
+        // leads next pushes it or forms it again
+        // (`one-lead-advances-a-branch-at-a-time@49c042012573`).
+        Came::LeadLost => {}
     }
 }
