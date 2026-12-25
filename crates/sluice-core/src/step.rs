@@ -49,9 +49,8 @@ use crate::machine::{self, Change, Request, RunRead, RunRef};
 use crate::overview::Room;
 use crate::policy::{Policy, Rules, POLICY_PATH};
 use crate::records::{
-    BesideWhy, BranchHold, Candidate, CandidateState, Ended, Event, FailedTask, HomeState,
-    LandingIntent, Moving, OutboxItem, Recorded, ResultLine, RunState, State, Submission,
-    SystemRun, HERE,
+    BesideWhy, BranchHold, Candidate, CandidateState, Ended, Event, FailedTask, LandingIntent,
+    OutboxItem, Recorded, ResultLine, RunState, State, Submission, SystemRun,
 };
 use crate::refused::Refusal;
 use crate::turns::not_its_own;
@@ -552,24 +551,6 @@ impl Sluice<'_> {
         } else {
             *met = self.ask_for_wait(branch, &mut asks)?;
         }
-        // Before the branch is read, what this host owes a move is carried,
-        // wherever its home is not moving: the submissions it made left in
-        // a remote home closed toward the hosts' own files come into its
-        // own the first time a round of its own reads that home. A moving
-        // home is carried only by the round that keeps it, once nothing is
-        // under test ([`Sluice::decide`]). As there, a round that carries
-        // does nothing more: the next reads the branch where its queue
-        // is now.
-        let held = self.seams.state.read_held(branch)?;
-        let moving = match held.files.get(crate::records::HOME_FILE) {
-            Some(bytes) => serde_json::from_slice::<crate::records::HomeDoc>(bytes)
-                .is_ok_and(|h| h.state == HomeState::Moving),
-            None => false,
-        };
-        if !moving && self.seams.state.carry(branch)?.to.is_some() {
-            round.record("sluice.step", "carried");
-            return Ok(Step::Stepped);
-        }
         if !self.keeps_held(branch)? {
             // Another instance keeps the branch; this one takes, runs and
             // reports runs of its own.
@@ -664,7 +645,7 @@ impl Sluice<'_> {
     /// (`a-host-fetches-only-for-an-act-even-under-load@19964faff924`).
     pub fn waits_on(&self, branch: &str) -> Result<Option<Wait>> {
         let line = Line::load(branch, self.seams.state.read_held(branch)?)?;
-        if !line.home.as_ref().is_some_and(|h| h.at != HERE) {
+        if self.seams.branch.remote(branch)?.is_none() {
             return Ok(None);
         }
         let home = match self.seams.branch.held(branch)? {
@@ -733,16 +714,13 @@ impl Sluice<'_> {
     /// asks it too, to take a branch's pull requests in only where this
     /// instance keeps the branch.
     ///
-    /// The home decides first. A queue open in this host's own files is
-    /// this host's, and has a lead only where its branch is on a remote. A
-    /// remote home is taken or kept only by an
-    /// instance the rules at the branch's revision accept: it signs as a
-    /// signer they trust, and the records say they list the key it signs
-    /// with; where they name no signer, as for a branch coming home, any
-    /// instance may lead it, through the lease, so one carries its queue
-    /// home. An instance they do not accept never writes itself as lead,
-    /// and a lead they no longer accept keeps nothing from its next round,
-    /// so an accepted one takes the branch once the lease passes.
+    /// A branch on no remote has no lead: no other host moves it. One on a
+    /// remote is taken or kept only by an instance the rules at the
+    /// branch's revision accept: where they name signers, it signs as one
+    /// they trust, and the records say they list the key it signs with. An
+    /// instance they do not accept never writes itself as lead, and a lead
+    /// they no longer accept keeps nothing from its next round, so an
+    /// accepted one takes the branch once the lease passes.
     ///
     /// It holds the branch's lock, waited for, as every other write of the
     /// records does outside a round. Intake asks it before the round takes
@@ -772,22 +750,16 @@ impl Sluice<'_> {
         // runs anything.
         let rules = self.rules_in_force(branch, &tip)?;
         let signed = rules.as_ref().is_some_and(|r| r.signed);
-        let here = match &line.home {
-            Some(h) => h.at == HERE,
-            // Records with no home yet go where the rules at the head send
-            // them.
-            None => !signed,
-        };
         // A branch on no remote is moved by no other host, so it has no
         // lead.
-        if here && self.seams.branch.remote(branch)?.is_none() {
+        if self.seams.branch.remote(branch)?.is_none() {
             return Ok(true);
         }
-        if !here && signed && !self.accepted(branch, &tip, rules.as_ref())? {
+        if signed && !self.accepted(branch, &tip, rules.as_ref())? {
             return Ok(false);
         }
         let led = line.doc.lead.as_ref();
-        if !here && led.is_some_and(|l| *l != self.peer.name) {
+        if led.is_some_and(|l| *l != self.peer.name) {
             let now = self.now();
             let seen = self.seams.state.observed(branch)?;
             let since = match seen {
@@ -922,14 +894,11 @@ impl Sluice<'_> {
     /// no lease. A branch whose records are this host's own pushes no head
     /// (`sluice-host-alone-fetches-and-only-when-an-act-asks`, item 16).
     pub(crate) fn another_forms(&self, line: &Line, tip: &Rev) -> Result<bool> {
-        if line.home.as_ref().is_some_and(|h| h.at == HERE) {
+        if self.seams.branch.remote(&line.branch)?.is_none() {
             return Ok(false);
         }
         let rules = self.rules_in_force(&line.branch, tip)?;
         let signed = rules.as_ref().is_some_and(|r| r.signed);
-        if line.home.is_none() && !signed {
-            return Ok(false);
-        }
         if line
             .doc
             .lead
@@ -2638,9 +2607,6 @@ impl Sluice<'_> {
             _ => BTreeSet::new(),
         };
         self.weigh_holds(&mut line, &rules, &tip, &now)?;
-        // The home the rules at the head name, weighed against the one the
-        // queue is open in.
-        let moving = self.weigh_home(&mut line, &crate::home::named(&rules), &tip, &now);
         let home = self.home_system(&tip)?;
         let listed = self.key_listed(branch, &tip, &rules)?;
         let unmet = Unmet::of(self.policy_at(&tip)?.map(|p| p.limits).unwrap_or_default());
@@ -2652,21 +2618,6 @@ impl Sluice<'_> {
             line.doc.window = rules.parallel;
         }
         line.doc.window = line.doc.window.clamp(1, rules.parallel);
-        // A moving home with no combination under test or judged, and no
-        // landing unsettled, is carried under this round's lock: the round's
-        // decisions written first, then every live submission carried to
-        // the home the move names, logged `carried` there, and the old home
-        // closed with its pointer
-        // (`a-queues-home-is-read-from-its-records-and-moves-in-written-steps`).
-        // The round ends there; the next forms in the new home.
-        if moving && !line.doc.candidates.iter().any(|c| c.state.pins()) {
-            if let Written::Refused = self.write(&line)? {
-                return Ok(Decided::Contended);
-            }
-            self.seams.state.carry(branch)?;
-            return Ok(Decided::Written(unmet, Parts::new()));
-        }
-
         // Heads submitted from other hosts, fetched to be formed here, and a
         // candidate another lead formed, to be tested here: an act's ask,
         // made only where one is lacking here. The heads of submissions out
@@ -2710,19 +2661,16 @@ impl Sluice<'_> {
         // Work no required check reads lands beside the chain, before
         // anything is formed; a round that lands so does nothing else, and
         // the next forms on the revision it made.
-        // Nothing lands beside a queue whose move is written, which waits
-        // for no landing but its chain's.
         // What the host's log says of a hold this round first tells of.
         let mut hold_said = None;
-        let beside = !moving
-            && info_span!("sluice.beside").in_scope(|| {
-                let gate = gate_at(&line, &rules, home.as_deref())?;
-                self.choose_beside(&mut line, gate, &awaiting, &waiting_takes, &now)
-            })?;
+        let beside = info_span!("sluice.beside").in_scope(|| {
+            let gate = gate_at(&line, &rules, home.as_deref())?;
+            self.choose_beside(&mut line, gate, &awaiting, &waiting_takes, &now)
+        })?;
         if !beside {
             let arranged = |line: &mut Line| {
                 let home = home.as_deref();
-                self.arrange(line, &rules, home, moving, &awaiting, takes_wait, &now)
+                self.arrange(line, &rules, home, &awaiting, takes_wait, &now)
             };
             let (mut chain, mut unformed) = arranged(&mut line)?;
             // A pass read unsigned is read failed: its entry is blamed and
@@ -2776,7 +2724,7 @@ impl Sluice<'_> {
                 )?;
                 self.note_declined(&mut line, &rules, home.as_deref(), listed, &unmet, &now)?;
             }
-            derive_states(&mut line, &chain, moving, &unformed);
+            derive_states(&mut line, &chain, &unformed);
             // The first told of a hold say it to the branch's operator too.
             let untold = line
                 .doc
@@ -2897,46 +2845,6 @@ impl Sluice<'_> {
         };
         self.settle(line, now, Request::Weigh(weigh))?;
         Ok(())
-    }
-
-    /// In a round that keeps the queue's open home, the home the rules at
-    /// the head `tip` name, `named`, against it. Where they differ, the
-    /// move is written in the home, logged `moving`; a head naming the open
-    /// home again ends a move written, logged `stayed`; one naming a third
-    /// home writes the move there instead. Whether the queue's move stands
-    /// written after it. Records with no home yet have the one their first
-    /// write writes, and move nothing.
-    fn weigh_home(&self, line: &mut Line, named: &str, tip: &Rev, now: &str) -> bool {
-        let Some(home) = line.home.as_mut() else {
-            return false;
-        };
-        let event = match home.state {
-            HomeState::Closed => return false,
-            HomeState::Open if home.at == named => return false,
-            HomeState::Moving if home.at == named => {
-                home.state = HomeState::Open;
-                home.moving = None;
-                Event::Stayed {
-                    at: Some(tip.clone()),
-                }
-            }
-            HomeState::Moving if home.moving_to() == Some(named) => return true,
-            HomeState::Open | HomeState::Moving => {
-                home.state = HomeState::Moving;
-                home.moving = Some(Moving {
-                    to: named.to_string(),
-                    chosen_at: Some(tip.clone()),
-                    since: now.to_string(),
-                });
-                Event::Moving {
-                    to: named.to_string(),
-                    at: Some(tip.clone()),
-                }
-            }
-        };
-        let moving = matches!(event, Event::Moving { .. });
-        line.log(now, event);
-        moving
     }
 
     /// Every submission in the queue, not landing and in no candidate
@@ -3970,16 +3878,14 @@ impl Sluice<'_> {
     /// longer holds dropped, and a failure's submission sent back
     /// ([`forming::arrange`]): the combinations, in order, and the
     /// submissions left unformed behind a head that this host lacks.
-    /// `awaiting` names what waits for an approval. Where `moving`, the
-    /// queue's move is written, and nothing is formed; where `takes_wait`,
-    /// no take of the base the branch follows is.
+    /// `awaiting` names what waits for an approval. Where
+    /// `takes_wait`, no take of the base the branch follows is formed.
     #[allow(clippy::too_many_arguments)]
     fn arrange(
         &self,
         line: &mut Line,
         rules: &Rules,
         home: Option<&str>,
-        moving: bool,
         awaiting: &BTreeSet<u64>,
         takes_wait: bool,
         now: &str,
@@ -3998,7 +3904,6 @@ impl Sluice<'_> {
             gate,
             awaiting: awaiting.clone(),
             takes_wait,
-            moving,
             unfit,
             lacking: BTreeSet::new(),
         };
@@ -6384,7 +6289,7 @@ fn pool_claim(pool: &str, n: u64, combination: &Rev) -> String {
 /// lacks: it waits for that head, not on an entry it names. The round
 /// reads every live submission, so it takes each in intake in
 /// ([`Line::take_in`]).
-fn derive_states(line: &mut Line, chain: &[String], moving: bool, unformed: &BTreeSet<u64>) {
+fn derive_states(line: &mut Line, chain: &[String], unformed: &BTreeSet<u64>) {
     line.take_in();
     let base = line.doc.base.clone();
     let mut under_test: BTreeSet<u64> = BTreeSet::new();
@@ -6409,7 +6314,7 @@ fn derive_states(line: &mut Line, chain: &[String], moving: bool, unformed: &BTr
         // Its own candidate passed: passed, though a deeper one holding it
         // is under test, as when a hold keeps it.
         s.state = if !in_chain.contains(&s.id) {
-            match moving || unformed.contains(&s.id) {
+            match unformed.contains(&s.id) {
                 true => State::Queued,
                 false => State::Waiting,
             }

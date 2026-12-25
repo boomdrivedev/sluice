@@ -330,8 +330,10 @@ fn a_claimed_run_whose_combination_the_remote_no_longer_holds_never_began() {
     assert!(h.w().delivered().is_empty(), "nobody is blamed");
     let r = &runs(&h)[0];
     assert!(ended_with_none(r, "#gate", &why), "{r:?}");
-    // The lead's next round opens its follow-up, and, no host being live,
-    // gives it a claim of its own on the pool.
+    // The lead, whose own clone holds the combination that it formed, opens
+    // its follow-up in its next round, and, no host being live, gives it a
+    // claim of its own on the pool.
+    h.w().lack(&combination, false);
     keeper(&h).step(BRANCH).unwrap();
     let follow = &runs(&h)[1];
     assert_eq!(follow.follows, Some(0));

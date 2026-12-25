@@ -4,10 +4,9 @@
 
 use sluice_conformance::{Harness, Rig, BRANCH};
 use sluice_core::branches::{AcceptRefusal, Acceptance};
-use sluice_core::line::Line;
-use sluice_core::records::{to_document, BranchHold, Event, State, BRANCH_FILE};
+use sluice_core::records::{BranchHold, Event, State};
 use sluice_core::Step;
-use sluice_seams::{Changes, Rev, Written};
+use sluice_seams::Rev;
 
 /// A bolt that has landed one submission: the harness, the revision it
 /// was made at, and the landing.
@@ -156,63 +155,6 @@ fn a_run_under_test_finishes_and_lands_once_the_landing_is_back() {
     assert!(!h.events().iter().any(|e| matches!(e, Event::Moved { .. })));
 }
 
-/// The branch's records as an earlier sluice left them: no revision a
-/// read must contain, and `base` as given when it is.
-fn written_before(h: &Harness, base: Option<&Rev>) {
-    let s = h.sluice();
-    let lock = s.seams().state.lock(BRANCH).unwrap().expect("the lock");
-    let snapshot = s.seams().state.read(BRANCH).unwrap();
-    let version = snapshot.version;
-    let mut doc = Line::load(BRANCH, snapshot).unwrap().doc;
-    doc.landed = None;
-    if let Some(b) = base {
-        doc.base = Some(b.clone());
-    }
-    let mut changes = Changes::default();
-    changes.put.insert(BRANCH_FILE.into(), to_document(&doc));
-    let written = s.seams().state.write(BRANCH, version, changes).unwrap();
-    assert!(matches!(written, Written::Written(_)));
-    drop(lock);
-    assert_eq!(h.doc().landed, None);
-}
-
-/// satisfies: `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`
-#[test]
-fn an_older_branchs_records_hold_it_by_their_last_landing() {
-    let (h, made, landing) = landed_once();
-    written_before(&h, None);
-    h.branch_at(BRANCH, &made);
-    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
-    let two = h.submit("unit/b");
-    assert_eq!(h.step(), Step::Held);
-    assert_eq!(h.sub(two).state, State::Queued);
-    assert_eq!(held_lines(&h), vec![(made, landing.clone())]);
-    assert_eq!(h.doc().landed, Some(landing), "taken and written");
-}
-
-/// satisfies: `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`,
-/// `sluice-makes-a-branch-only-from-a-branch-it-lands-on`,
-/// `sluice-removes-a-branch-only-once-its-work-landed-elsewhere`
-#[test]
-fn an_older_branch_removed_and_made_again_stands_on_its_new_revision() {
-    let (h, made, landing) = landed_once();
-    // An earlier sluice removed it, made it again where the landing is
-    // not, and formed on that revision.
-    let again = h.w().work(&made, &[("c/lib", Some("made again"))]);
-    h.branch_at(BRANCH, &again);
-    written_before(&h, Some(&again));
-    h.work_on("unit/a", &again, &[("a/more", Some("a3"))]);
-    let two = h.submit("unit/a");
-    assert_eq!(h.step(), Step::Stepped);
-    assert_eq!(h.doc().landed, Some(again.clone()), "taken from base");
-    assert_ne!(h.doc().landed, Some(landing));
-    h.settle();
-    let s = h.sub(two);
-    assert_eq!(s.state, State::Landed);
-    assert_eq!(s.tested.unwrap().on, again);
-    assert!(held_lines(&h).is_empty());
-}
-
 /// A bolt landed once and then read at the revision it was made at,
 /// held there, with a submission queued.
 fn held_at_made() -> (Harness, Rev, Rev, u64) {
@@ -327,87 +269,30 @@ fn a_held_status_asks_no_remote() {
     assert!(h.sluice().holding().round(BRANCH).is_err());
 }
 
-/// satisfies: `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`:
-/// the overview's branch and a branch's status name its home, `in this host's
-/// own files` and `on origin`, and, while a move is written, where it goes,
-/// since when, and how many combinations under test it waits for.
+/// satisfies: `a-branchs-records-are-in-the-store-of-the-drive-that-registers-its-repository`: the overview's branch and a branch's
+/// status name where its queue is kept: `in this host's own files` for a
+/// branch on no remote, and `on origin` for one on a remote.
 #[test]
-fn the_overview_names_each_branchs_home_and_its_move() {
-    use sluice_core::overview::{HomeView, MovingView};
-    let unsigned = sluice_conformance::policy(false, "fail", 4);
-    let signed = unsigned.replace(
-        "trust = [\"open\", \"sandbox\", \"container\"]\n",
-        "trust = [\"box\"]\nremote = \"origin\"\n",
-    ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n";
-    let home_of = |h: &Harness| {
+fn the_overview_names_where_each_branchs_queue_is_kept() {
+    let kept = |remote: bool| {
+        let h = Harness::new(&sluice_conformance::policy(false, "fail", 4));
+        if remote {
+            h.w().on_remote(BRANCH);
+        }
+        h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        h.submit("unit/a");
         let s = h.sluice();
-        let view = s
-            .overview(None)
-            .unwrap()
-            .into_iter()
+        let mut all = s.overview(None).unwrap().into_iter();
+        let view = all
             .find(|b| b.branch == BRANCH)
             .expect("the overview lists the branch");
         let status = s.status(BRANCH).unwrap().home;
-        assert_eq!(
-            view.home, status,
-            "the overview and the status say one home"
-        );
-        view.home.expect("a home")
+        assert_eq!(view.home, status, "the overview and the status say one");
+        view.home.expect("where its queue is kept")
     };
-
-    let h = Harness::new(&unsigned);
-    h.w().hold_runs(true);
-    h.work(
-        "unit/p",
-        "agent-p",
-        &[(".config/sluice.toml", Some(&signed))],
-    );
-    let p = h.submit("unit/p");
-    let at = h.w().work(&h.sub(p).head, &[("a/lib", Some("a2"))]);
-    h.w().session("unit/a", "agent-a", &at);
-    h.submit("unit/a");
-    h.step();
-    let here = home_of(&h);
-    assert_eq!(
-        here,
-        HomeView {
-            at: "here".into(),
-            moving: None
-        }
-    );
-    assert_eq!(here.line(), "in this host's own files");
-    let first = h
-        .doc()
-        .candidates
-        .iter()
-        .find(|c| c.submissions == [p])
-        .unwrap()
-        .revision
-        .clone();
-    h.w().complete(&first);
-    h.step();
-    h.step();
-    let moving = home_of(&h);
-    let since = match &moving.moving {
-        Some(MovingView { to, since, waiting }) => {
-            assert_eq!((to.as_str(), *waiting), ("origin", 1));
-            since.clone()
-        }
-        None => panic!("no move: {moving:?}"),
-    };
-    assert_eq!(
-        moving.line(),
-        format!("moving to origin since {since}, waiting for 1 combination under test")
-    );
-    let v = serde_json::to_value(&moving).unwrap();
-    assert_eq!(v["at"], "here");
-    assert_eq!(v["moving"]["to"], "origin");
-
-    let h = Harness::new(&signed);
-    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
-    h.submit("unit/a");
-    let origin = home_of(&h);
-    assert_eq!(origin.line(), "on origin");
+    assert_eq!(kept(false).at, "here");
+    assert_eq!(kept(false).line(), "in this host's own files");
+    assert_eq!(kept(true).line(), "on origin");
 }
 
 /// A branch whose records are on its remote, trusting the signer `box`,

@@ -40,12 +40,7 @@ impl Sluice<'_> {
     ) -> Result<()> {
         let line = self.read_line(branch)?;
         let left = |a: &AskedChecks| !a.ended() || a.published;
-        // What a moving queue holds is carried as it stands.
-        let moving = line
-            .home
-            .as_ref()
-            .is_some_and(|h| h.state == HomeState::Moving);
-        if moving || !line.doc.asked.iter().any(left) {
+        if !line.doc.asked.iter().any(left) {
             return Ok(());
         }
         let _span = info_span!("sluice.asked").entered();

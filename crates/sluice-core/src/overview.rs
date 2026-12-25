@@ -160,71 +160,39 @@ pub struct BranchView {
     /// (`each-host-reads-a-shared-branchs-records-while-another-is-unreachable`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale: Option<String>,
-    /// Where the branch's queue lives, and its move while one is written;
-    /// `None` for records with no home yet, and in a document from before it.
+    /// Where the branch's queue is kept; `None` in a document from before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<HomeView>,
 }
 
-/// A branch's home as the overview and a status give it: `at`, `here` for
-/// this host's own files or a remote's name, and while a move is written,
-/// where to, since when, and how many combinations under test it waits for.
+/// Where a branch's queue is kept, as the overview and a status give it:
+/// `at` is the remote that the branch is on, or `here` for a branch in this
+/// host's own refs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HomeView {
     pub at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub moving: Option<MovingView>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MovingView {
-    pub to: String,
-    pub since: String,
-    /// How many combinations under test the move waits for.
-    pub waiting: usize,
 }
 
 impl HomeView {
-    /// `line`'s home, `None` where its records hold none.
-    pub fn of(line: &Line) -> Option<HomeView> {
-        let home = line.home.as_ref()?;
-        let moving = home
-            .moving
-            .as_ref()
-            .filter(|_| home.moving_to().is_some())
-            .map(|m| MovingView {
-                to: m.to.clone(),
-                since: m.since.clone(),
-                waiting: line
-                    .doc
-                    .candidates
-                    .iter()
-                    .filter(|c| c.state.under_test())
-                    .count(),
-            });
-        Some(HomeView {
-            at: home.at.clone(),
-            moving,
-        })
+    /// Of a branch on `remote`, or on none.
+    pub fn of(remote: Option<String>) -> HomeView {
+        HomeView {
+            at: remote.unwrap_or_else(|| HERE.into()),
+        }
     }
 
-    /// The line a status says it in: `on origin`,
-    /// `in this host's own files`, or
-    /// `moving to origin since <time>, waiting for <n> combinations under test`.
+    /// The line a status says it in: `on origin`, or
+    /// `in this host's own files`.
     pub fn line(&self) -> String {
-        match &self.moving {
-            Some(m) => format!(
-                "moving to {} since {}, waiting for {} combination{} under test",
-                crate::home::describe(&m.to),
-                m.since,
-                m.waiting,
-                if m.waiting == 1 { "" } else { "s" }
-            ),
-            None if self.at == crate::records::HERE => "in this host's own files".into(),
-            None => format!("on {}", self.at),
+        match self.at == HERE {
+            true => "in this host's own files".into(),
+            false => format!("on {}", self.at),
         }
     }
 }
+
+/// What [`HomeView::at`] says of a branch that is on no remote.
+const HERE: &str = "here";
 
 impl BranchView {
     /// `branch`, which could not be read, shown with the refusal `why` and
@@ -613,7 +581,7 @@ pub fn branch_view(read: BranchRead) -> Result<BranchView> {
         start_failures: crate::start_failures::views(&line.doc, &now),
         unread: None,
         stale: None,
-        home: HomeView::of(&line),
+        home: None,
     })
 }
 
@@ -810,6 +778,7 @@ impl Sluice<'_> {
         // gone; its records are shown all the same.
         view.gone = stale.is_none() && view.revision.is_none();
         view.stale = stale.map(|r| r.to_string());
+        view.home = Some(HomeView::of(self.seams.branch.remote(branch)?));
         view.refused_writes = crate::refused_writes::standing(&view.refused_writes, || self.now());
         Ok(view)
     }

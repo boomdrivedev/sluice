@@ -43,7 +43,6 @@ fn arrange() -> Arrange {
         gate: gate(),
         awaiting: BTreeSet::new(),
         takes_wait: false,
-        moving: false,
         unfit: BTreeSet::new(),
         lacking: BTreeSet::new(),
     }

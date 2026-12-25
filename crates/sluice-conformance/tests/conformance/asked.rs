@@ -6,7 +6,7 @@ use std::time::Duration;
 use sluice_conformance::{policy, Crash, Harness, Rig, BRANCH};
 use sluice_core::records::{
     to_line, AskedChecks, CheckOutcome, Event, ResultKind, ResultLine, RunState, State, SystemRun,
-    HERE, RESULT_SCHEMA,
+    RESULT_SCHEMA,
 };
 use sluice_core::step::Wait;
 use sluice_core::{
@@ -933,81 +933,6 @@ fn a_pools_report_tells_how_its_asked_run_ended() {
     assert_eq!(run.cause, Some(Cause::NoResult));
     assert_eq!(tasks(&run), ["b:e2e"]);
     assert_eq!(h.w().launches().len(), 3, "no job past the bound");
-}
-
-/// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`,
-/// `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`: the
-/// checks asked for go with a queue that changes its home, which waits for
-/// none of their runs; and one that ran under no claim runs again there.
-#[test]
-fn a_move_takes_the_asked_checks_with_it() {
-    let unsigned = policy(false, "fail", 4);
-    let signed = unsigned.replace(
-        "trust = [\"open\", \"sandbox\", \"container\"]\n",
-        "trust = [\"box\"]\nremote = \"origin\"\n",
-    ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n";
-    let moves_to = |h: &Harness, policy: &str| {
-        h.w()
-            .hand_commit(BRANCH, &[(".config/sluice.toml", Some(policy))]);
-    };
-
-    // From the host's own files to the remote: one that waits, and one that
-    // runs in a round of the old home; the move waits for neither.
-    let h = asking(&unsigned);
-    h.w().be_host("a");
-    h.w().hold_runs(true);
-    h.w().signs_as("box");
-    h.w().host_limit(1);
-    let tip = h.tip();
-    ask(&h, &tip, &["a:tools"]);
-    on(&h, "a").step(BRANCH).unwrap();
-    assert_eq!(only(&h).state, RunState::Running);
-    let place = only(&h).place.unwrap();
-    ask(&h, &tip, &["#e2e"]);
-    moves_to(&h, &signed);
-    // The step that writes the new home stops before it closes the old one,
-    // and the next closes it, with each ask there once.
-    h.w().stop_next_carry();
-    assert!(on(&h, "a").step(BRANCH).is_err());
-    on(&h, "a").step(BRANCH).unwrap();
-    let own = h.w().home_in(HERE, BRANCH).unwrap();
-    assert_eq!(own.closed_to(), Some("origin"));
-    let entries = asked(&h);
-    assert_eq!(entries.len(), 1);
-    let first = &entries[0].runs[0];
-    assert_eq!(first.state, RunState::Closed);
-    assert_eq!(entries[0].not_run_runs, 0, "it counts toward nothing");
-    assert_eq!(wanted(&h), [(tip.clone(), "#e2e".to_string())]);
-    h.w().host_limit(4);
-    for _ in 0..3 {
-        on(&h, "a").step(BRANCH).unwrap();
-    }
-    assert_eq!(h.releases_of(&place), 1, "the old checkout is released");
-    h.w().complete_all();
-    for _ in 0..3 {
-        on(&h, "a").step(BRANCH).unwrap();
-    }
-    let checks = answer(&h, &tip, &["a:tools", "#e2e"]).checks;
-    assert_eq!(checks[0].state, Stands::Passed);
-    assert_eq!(checks[1].state, Stands::Passed);
-
-    // And back: each entry goes with the host that asked for it.
-    let h = asking(&signed);
-    h.w().signs_as("box");
-    h.w().hold_runs(true);
-    let tip = h.tip();
-    let asks = read(&h, tip.as_str(), &["a:tools"]).unwrap();
-    on(&h, "b").ask_checks(&asks).unwrap();
-    moves_to(&h, &unsigned);
-    for _ in 0..3 {
-        on(&h, "a").step(BRANCH).unwrap();
-    }
-    assert!(h.w().started().is_empty(), "it is b's");
-    for _ in 0..3 {
-        on(&h, "b").step(BRANCH).unwrap();
-    }
-    assert_eq!(h.w().started(), std::slice::from_ref(&tip));
-    assert_eq!(only(&h).state, RunState::Running);
 }
 
 /// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`,

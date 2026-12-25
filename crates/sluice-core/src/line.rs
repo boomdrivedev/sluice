@@ -8,9 +8,8 @@ use sluice_seams::{Changes, Rev, Snapshot};
 
 use crate::records::{
     finished_file, parse_lines, submission_file, to_document, to_line, AskedChecks, BranchDoc,
-    Candidate, Ended, Event, FailedTask, FinishedLine, HomeDoc, InStep, LogLine, OutboxItem,
-    QueueStep, RunLog, RunState, State, Submission, SystemRun, WayBack, BRANCH_FILE,
-    FINISHED_INDEX, HOME_FILE, LOG_FILE,
+    Candidate, Ended, Event, FailedTask, FinishedLine, InStep, LogLine, OutboxItem, QueueStep,
+    RunLog, RunState, State, Submission, SystemRun, WayBack, BRANCH_FILE, FINISHED_INDEX, LOG_FILE,
 };
 
 #[derive(Clone, Debug)]
@@ -18,9 +17,6 @@ pub struct Line {
     pub branch: String,
     pub version: u64,
     pub doc: BranchDoc,
-    /// The home document, `None` where the records hold none; written back
-    /// with the rest where it changed.
-    pub home: Option<HomeDoc>,
     /// The submissions in the live records: every one not yet moved to
     /// the finished records.
     pub subs: BTreeMap<u64, Submission>,
@@ -178,13 +174,6 @@ impl Line {
                 .with_context(|| format!("reading {branch}'s {BRANCH_FILE}"))?,
             None => BranchDoc::new(branch),
         };
-        let home = match snapshot.files.get(HOME_FILE) {
-            Some(bytes) => Some(
-                serde_json::from_slice(bytes)
-                    .with_context(|| format!("reading {branch}'s {HOME_FILE}"))?,
-            ),
-            None => None,
-        };
         let mut subs = BTreeMap::new();
         for (path, bytes) in &snapshot.files {
             if path.starts_with("submissions/") {
@@ -206,7 +195,6 @@ impl Line {
             branch: branch.into(),
             version: snapshot.version,
             doc,
-            home,
             subs,
             finished,
             read_states,
@@ -729,9 +717,6 @@ impl Line {
                 }
             };
             put(BRANCH_FILE.into(), to_document(&self.doc));
-            if let Some(home) = &self.home {
-                put(HOME_FILE.into(), to_document(home));
-            }
             for s in self.subs.values() {
                 if !self.done_with(s) {
                     put(submission_file(s.id), to_document(s));

@@ -529,8 +529,7 @@ pub struct Status {
     /// to sluice's copy of it, for the words after them. Read only while
     /// any stand, and `false` while none do.
     pub on_remote: bool,
-    /// Where its queue lives, and its move while one is written; `None`
-    /// for records with no home yet.
+    /// Where its queue is kept.
     pub home: Option<crate::overview::HomeView>,
     /// The branch's landing the forge refused, held: its submissions and
     /// the forge's refusal
@@ -888,10 +887,7 @@ impl Sluice<'_> {
         // before this read, and none writes one before the write below.
         self.read_takes(&req.branch, &mut submit.heads)?;
         let turned = self.turn(&req.branch, |l| {
-            // The write goes where the branch's records are now, a move
-            // having closed the home it read; a number that home's count
-            // gave and the records it is written in hold already is given
-            // again by theirs.
+            // A number that the records hold already is given again.
             if submit.heads.iter().any(|h| l.has(h.number)) {
                 self.number(&req.branch, &mut submit.heads)?;
             }
@@ -1596,16 +1592,13 @@ impl Sluice<'_> {
         self.held_on(&branch, id)
     }
 
-    /// Submission `id` as `branch`'s records hold it, live or finished, in
-    /// its open home or a closed one this host reached it through.
+    /// Submission `id` as `branch`'s records hold it, live or finished.
     fn held_on(&self, branch: &str, id: u64) -> Result<Option<Submission>> {
         self.reach(branch, id)
     }
 
     /// Submission `id` as `sluice wait <n>` and `sluice status <n>` look it
-    /// up: as last written, or the submission it became when a move carried
-    /// it under another number
-    /// (`a-carried-submission-keeps-its-number-where-the-new-home-holds-none`).
+    /// up: as last written.
     /// Every branch is read. A branch that cannot be read is passed by
     /// where one branch read holds the number; named, with the words it
     /// was refused with, where none does
@@ -1618,8 +1611,7 @@ impl Sluice<'_> {
     }
 
     /// [`Sluice::lookup`] of `branch`'s submission `id`, reading `branch`
-    /// alone: one that holds no such number, nor a submission it became,
-    /// answers `Unfound(vec![])`, and one that cannot be read is named
+    /// alone: one that holds no such number answers `Unfound(vec![])`, and one that cannot be read is named
     /// alone, so no other branch is ever named.
     pub fn lookup_on(&self, branch: &str, id: u64) -> Result<Lookup> {
         self.lookup_in(Some(branch), id)
@@ -1627,22 +1619,13 @@ impl Sluice<'_> {
 
     /// [`Sluice::lookup`], on `on` alone where it is named.
     fn lookup_in(&self, on: Option<&str>, id: u64) -> Result<Lookup> {
-        let mut unread = match self.find(id, on)? {
+        Ok(match self.find(id, on)? {
             Found::On(branch) => match self.held_on(&branch, id)? {
-                Some(s) => return Ok(Lookup::Found(s)),
-                None => Vec::new(),
+                Some(s) => Lookup::Found(s),
+                None => Lookup::Unfound(Vec::new()),
             },
-            Found::Unfound(unread) => unread,
-            Found::Several(several) => return Ok(Lookup::Several(several)),
-        };
-        let mut moved = self.moved(id, on, &mut unread)?;
-        Ok(match moved.len() {
-            0 => Lookup::Unfound(unread),
-            1 => Lookup::Found(moved.remove(0)),
-            _ => Lookup::Several(Several {
-                branches: moved.into_iter().map(|s| s.branch).collect(),
-                unread,
-            }),
+            Found::Unfound(unread) => Lookup::Unfound(unread),
+            Found::Several(several) => Lookup::Several(several),
         })
     }
 
@@ -1689,61 +1672,6 @@ impl Sluice<'_> {
             None => false,
         };
         Ok(moved.then(|| commit.commit.clone()))
-    }
-
-    /// The submission that `old` became when a move carried it under
-    /// another number, from the branches that read: none where it became
-    /// one on more than one branch, since it then names none of them alone.
-    pub fn moved_to(&self, old: u64) -> Result<Option<Submission>> {
-        let mut moved = self.moved(old, None, &mut Vec::new())?;
-        Ok((moved.len() == 1).then(|| moved.remove(0)))
-    }
-
-    /// The submission `old` became on each branch, read from every branch,
-    /// or from `on` alone where it is named, in the records' order, adding
-    /// to `unread` each branch it passed by that is not there yet.
-    fn moved(
-        &self,
-        old: u64,
-        on: Option<&str>,
-        unread: &mut Vec<Unread>,
-    ) -> Result<Vec<Submission>> {
-        let branches = match on {
-            Some(b) => vec![b.to_string()],
-            None => self.seams.state.branches()?,
-        };
-        let mut moved = Vec::new();
-        for b in branches {
-            match self.moved_on(&b, old) {
-                Ok(Some(s)) => moved.push(s),
-                Ok(None) => {}
-                Err(e) => {
-                    if !unread.iter().any(|u| u.branch == b) {
-                        unread.push(Unread::of(&b, &e));
-                    }
-                }
-            }
-        }
-        Ok(moved)
-    }
-
-    /// The submission of `branch` that `old` became, if any: one a carry
-    /// took under another number, its record naming `old` in `was` and the
-    /// home it came from in `carried_from`.
-    fn moved_on(&self, branch: &str, old: u64) -> Result<Option<Submission>> {
-        let line = self.read_line(branch)?;
-        let carried = |s: &Submission| s.was == Some(old) && s.carried_from.is_some();
-        if let Some(s) = line.subs.values().find(|s| carried(s)) {
-            return Ok(Some(s.clone()));
-        }
-        for id in line.finished.keys() {
-            if let Some(s) = self.finished_sub(branch, *id)? {
-                if carried(&s) {
-                    return Ok(Some(s));
-                }
-            }
-        }
-        Ok(None)
     }
 
     /// Submission `id` of `branch` when it is among the finished records
@@ -2052,7 +1980,9 @@ impl Sluice<'_> {
             .collect();
         let held: BTreeSet<u64> = awaiting.keys().copied().collect();
         let chain = line.order(at.as_ref(), true, &held).chain;
-        let home = crate::overview::HomeView::of(&line);
+        let home = Some(crate::overview::HomeView::of(
+            self.seams.branch.remote(branch)?,
+        ));
         let quarantine = rules
             .as_ref()
             .filter(|r| r.quarantine)

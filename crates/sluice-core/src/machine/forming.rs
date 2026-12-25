@@ -50,8 +50,6 @@ pub struct Arrange {
     /// The takes of the base that this branch follows wait, while the
     /// branch's own work is in the base's queue.
     pub takes_wait: bool,
-    /// The queue moves to another home, so nothing more is formed.
-    pub moving: bool,
     /// The combinations that the work landed beside them no longer merges
     /// with.
     pub unfit: BTreeSet<String>,
@@ -81,9 +79,6 @@ pub fn chain(line: &Line, read: &Arrange, now: &str) -> Chain {
         let formed = line.doc.candidates.iter().find(|c| {
             c.on == *base && c.submissions[..] == ids[..=k] && stands(c, now, &read.unfit)
         });
-        if read.moving && !formed.is_some_and(|c| c.state.pins()) {
-            break;
-        }
         if let Some(c) = formed {
             chain.ids.push(c.id.clone());
             ahead.push((id, c.revision.clone()));

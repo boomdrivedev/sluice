@@ -164,42 +164,6 @@ fn a_number_one_branch_holds_is_found_as_before() {
     assert_eq!(on(&h, OTHER, N).state, State::Queued);
 }
 
-/// satisfies: `a-number-two-branches-hold-names-neither-alone`,
-/// `a-carried-submission-keeps-its-number-where-the-new-home-holds-none`: #41
-/// carried on each of two branches under another number, each record naming
-/// `was` 41 and the home it came from, is followed on neither alone: the
-/// lookup by it is refused naming both, as for any number two branches hold.
-#[test]
-fn a_number_two_branches_carried_elsewhere_is_refused() {
-    use sluice_seams::Changes;
-    let h = Harness::bolt();
-    branch(&h, OTHER);
-    // Each branch holds a submission already, so each lists its records.
-    submit_to(&h, BRANCH, "unit/x", "a/x");
-    submit_to(&h, OTHER, "unit/a", "a/a");
-    for (b, worktree) in [(BRANCH, "unit/y"), (OTHER, "unit/z")] {
-        let id = submit_to(&h, b, worktree, "a/carried");
-        // As a carry wrote it, #41 having been taken where it went.
-        let s = h.sluice();
-        let _lock = s.seams().state.lock(b).unwrap().unwrap();
-        let read = s.seams().state.read(b).unwrap();
-        let file = format!("submissions/{id}.json");
-        let mut doc: serde_json::Value = serde_json::from_slice(&read.files[&file]).unwrap();
-        doc["was"] = 41.into();
-        doc["carried_from"] = "here".into();
-        let changes = Changes {
-            put: [(file, serde_json::to_vec(&doc).unwrap())].into(),
-            ..Changes::default()
-        };
-        s.seams().state.write(b, read.version, changes).unwrap();
-    }
-    let s = h.sluice();
-
-    assert_eq!(s.lookup(41).unwrap(), Lookup::Several(both(vec![])));
-    assert_eq!(s.moved_to(41).unwrap(), None);
-    assert_eq!(s.state(41).unwrap(), None);
-}
-
 /// satisfies: `a-number-two-branches-hold-names-neither-alone`
 #[test]
 fn the_branch_named_is_read_alone() {

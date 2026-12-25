@@ -1964,7 +1964,7 @@ fn s18_a_signer_the_gate_does_not_trust_settles_nothing() {
 }
 
 /// satisfies: `one-lead-advances-a-branch-at-a-time`,
-/// `a-lead-keeps-a-branch-only-by-writing-its-records`: `bolt/x`'s home is
+/// `a-lead-keeps-a-branch-only-by-writing-its-records`: `bolt/x` is on
 /// origin, its policy trusts only `box`, host s signs as no one and submits
 /// while no host leads it; s writes its submission and no lead, its rounds
 /// are led, and a host signing as `box` with its key listed takes the lead at
@@ -1975,10 +1975,6 @@ fn a_host_whose_signature_the_branch_does_not_accept_never_leads() {
     h.w().be_host("s");
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     h.submit("unit/a");
-    assert_eq!(
-        h.w().home_in("origin", BRANCH).map(|h| h.at),
-        Some("origin".into())
-    );
     for _ in 0..2 {
         assert_eq!(as_signer(&h, "s", None).step(BRANCH).unwrap(), Step::Led);
     }
@@ -2040,13 +2036,11 @@ fn a_lead_the_branch_no_longer_accepts_is_taken_after_the_lease() {
 }
 
 /// satisfies: `a-lead-keeps-a-branch-only-by-writing-its-records`,
-/// `a-taker-measures-the-lease-by-its-own-observation`,
-/// `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`:
-/// `bolt/x`'s home is origin and a landing brings a policy naming no signers;
-/// host s, which signs as no one, steps it while no host leads it, takes the
-/// lead, and writes its move home.
+/// `a-taker-measures-the-lease-by-its-own-observation`: `bolt/x` is on
+/// origin and a landing brings a policy naming no signers; host s, which
+/// signs as no one, steps it while no host leads it, and takes the lead.
 #[test]
-fn any_host_leads_a_remote_home_whose_policy_names_no_signer() {
+fn any_host_leads_a_branch_on_a_remote_whose_policy_names_no_signer() {
     let h = peers();
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     h.submit("unit/a");
@@ -2054,16 +2048,8 @@ fn any_host_leads_a_remote_home_whose_policy_names_no_signer() {
     h.w()
         .hand_commit(BRANCH, &[(".config/sluice.toml", Some(&unsigned))]);
     as_signer(&h, "s", None).step(BRANCH).unwrap();
-    let log = h.w().file_in("origin", BRANCH, "log.jsonl").unwrap();
-    assert!(log.contains("\"event\":\"took\",\"by\":\"s\""), "{log}");
-    assert!(
-        log.contains("\"event\":\"moving\",\"to\":\"here\""),
-        "{log}"
-    );
-    assert_eq!(
-        h.w().home_in("origin", BRANCH).unwrap().closed_to(),
-        Some("here")
-    );
+    assert_eq!(took(&h), [("s".to_string(), None)]);
+    assert_eq!(h.doc().lead.as_deref(), Some("s"));
 }
 
 fn lapses(h: &Harness) -> usize {

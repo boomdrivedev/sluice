@@ -60,7 +60,6 @@ fn form(kept: &mut Kept) -> Vec<String> {
         gate: gate(kept),
         awaiting: BTreeSet::new(),
         takes_wait: false,
-        moving: false,
         unfit: BTreeSet::new(),
         lacking: BTreeSet::new(),
     };
@@ -514,7 +513,7 @@ fn a_hold_is_read_again_only_where_the_branch_moved_or_it_names_a_key() {
 #[test]
 fn a_push_that_found_the_lead_lost_decides_nothing() {
     let (mut kept, chain) = passed(&["a"], 1);
-    land(&mut kept, &chain, &[(1, "l1")]);
+    land(&mut kept, &chain, &[(1, "l1")]).unwrap();
     assert!(pushed(&mut kept, "l1", Came::LeadLost).is_empty());
     assert_eq!(state(&kept, 1), State::Landing);
     assert!(kept.line.doc.landing.is_some());

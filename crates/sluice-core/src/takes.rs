@@ -456,8 +456,7 @@ impl Sluice<'_> {
             if holds_take(l, base, head) {
                 return Ok(Taken::There);
             }
-            // A number the records hold already, as after a move of the
-            // queue's home, is given again.
+            // A number that the records hold already is given again.
             if l.has(id) {
                 id = self.seams.state.allocate_id(branch)?;
             }

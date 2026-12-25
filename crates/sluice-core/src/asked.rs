@@ -14,7 +14,7 @@ use crate::machine::forming::Gate;
 use crate::machine::{asks, Request};
 use crate::policy::{CheckPlace, Flaky, Policy, Pool, Rules};
 use crate::records::{
-    AskedChecks, CheckOutcome, Ended, FailedTask, ResultKind, ResultLine, RunState, SystemRun, HERE,
+    AskedChecks, CheckOutcome, Ended, FailedTask, ResultKind, ResultLine, RunState, SystemRun,
 };
 use crate::Sluice;
 
@@ -1111,17 +1111,14 @@ impl Sluice<'_> {
         self.results_for(branch, &ask)
     }
 
-    /// Whether no host leads the branch: its records are on its remote, no
+    /// Whether no host leads the branch: it is on a remote, no
     /// lead stands in them or the one that does has shown no sign of life
     /// for the lease by this host's own observation, and this host may not
     /// lead it. A sluice that reads held notes no observation, and takes a
     /// lead with none, or with one of another marker, as alive.
     fn unled(&self, line: &Line, tip: &Rev, rules: &Rules) -> Result<bool> {
-        let remote = match &line.home {
-            Some(h) => h.at != HERE,
-            None => rules.signed,
-        };
-        if !remote || self.accepted(&line.branch, tip, Some(rules))? {
+        let remote = self.seams.branch.remote(&line.branch)?;
+        if remote.is_none() || self.accepted(&line.branch, tip, Some(rules))? {
             return Ok(false);
         }
         let Some(lead) = &line.doc.lead else {

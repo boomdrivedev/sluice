@@ -1422,8 +1422,6 @@ fn submitted(line: &mut Line, now: &str, change: &v8::Change) {
             withdrawn: None,
             landed_as: None,
             landed_elsewhere: false,
-            was: None,
-            carried_from: None,
             held: None,
             subject: subject.0.clone(),
             beside: None,
