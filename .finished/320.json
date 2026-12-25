@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 320,
+  "branch": "bolt/sluice-starts-only-pool-runs-that-can-help",
+  "head": "1f575aef23061099084245af0c0091fc380b7270",
+  "from": {
+    "agent": "change/a-pools-run-that-cannot-start-is-shown-and-tried-again-after-a-wait",
+    "worktree": "change/a-pools-run-that-cannot-start-is-shown-and-tried-again-after-a-wait",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--a-pools-run-that-cannot-start-is-shown-and-tried-again-after-a-wait",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-24T14:28:08Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 2,
+  "state": "landed",
+  "tested": {
+    "combination": "e2038f24f6f973617e3b263603ffe2de55b85bd2",
+    "on": "f22e9397748c303e99925b739c86407a3106f92c",
+    "submissions": [
+      320
+    ]
+  },
+  "result": "passed",
+  "landed_as": "30adca8ac3f34b154b3a0b3a1c84efba0879f692",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 963000,
+  "span": "00-21ad0d92eca5d51078c9c302662568ef-dc75ae69757f47d4-01"
+}

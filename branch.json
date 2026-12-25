@@ -1,0 +1,45 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluice-starts-only-pool-runs-that-can-help",
+  "log": "sluice/log@1",
+  "base": "38f856fbb1c9de88c0baeb0070d7e4c35ae6d781",
+  "verified": true,
+  "covered_by": {
+    "at": "38f856fbb1c9de88c0baeb0070d7e4c35ae6d781",
+    "result": "passed",
+    "ran": 1,
+    "replayed": 18
+  },
+  "window": 3,
+  "next_place": 25,
+  "next_candidate": 7,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "38f856fbb1c9de88c0baeb0070d7e4c35ae6d781",
+  "made_from": "main",
+  "kept": "2026-12-25T03:10:32Z",
+  "pool_starts": {
+    "forge": [
+      6,
+      3,
+      5,
+      3,
+      199,
+      6,
+      3,
+      5,
+      4,
+      6,
+      4,
+      5,
+      6,
+      5,
+      6,
+      4,
+      5
+    ]
+  }
+}

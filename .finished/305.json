@@ -1,0 +1,36 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 305,
+  "branch": "bolt/sluice-starts-only-pool-runs-that-can-help",
+  "head": "343d4246b8305ff9d58d8c18d72440a73267e10c",
+  "from": {
+    "agent": "change/a-pools-run-that-cannot-start-is-shown-and-tried-again-after-a-wait",
+    "worktree": "change/a-pools-run-that-cannot-start-is-shown-and-tried-again-after-a-wait",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--a-pools-run-that-cannot-start-is-shown-and-tried-again-after-a-wait",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-24T11:27:03Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "withdrawn",
+  "conflict": {
+    "paths": [
+      "crates/sluice-conformance/tests/could_not_start.rs",
+      "crates/sluice-core/src/step.rs",
+      "openspec/specs/actions-pool/spec.md",
+      "site/src/content/docs/reference/commands.md"
+    ],
+    "with": []
+  },
+  "withdrawn": {
+    "by": "resubmission",
+    "at": "2026-12-24T14:28:08Z"
+  },
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "span": "00-b75d769a3be0e5bd59495e0aa4cc7260-b5d3112b04425bec-01",
+  "sent_back": {
+    "name": "conflicting",
+    "at": "2026-12-24T11:27:06Z"
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 328,
+  "branch": "bolt/sluice-starts-only-pool-runs-that-can-help",
+  "head": "3b8b78ba61173aea3c4e2a70a2b97d9fa59e93a8",
+  "from": {
+    "agent": "fix/sluice-starts-only-pool-runs-that-can-help--take-main-9077c09",
+    "worktree": "fix/sluice-starts-only-pool-runs-that-can-help--take-main-9077c09",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--sluice-starts-only-pool-runs-that-can-help--take-main-9077c09",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-24T16:44:32Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "withdrawn",
+  "tested": {
+    "combination": "4b8c2cde527d54fa575b447269a6418b962f59ac",
+    "on": "30adca8ac3f34b154b3a0b3a1c84efba0879f692",
+    "submissions": [
+      328
+    ]
+  },
+  "result": "failed",
+  "failed": [
+    {
+      "task": "cli:test",
+      "hash": "aeb8fb79ab125ea6409bc61f7ac06bd779bbd71a0a3d3dfbbdefb34fcf8ade37",
+      "log": "/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice-remote/origin/.logs/bolt/sluice-starts-only-pool-runs-that-can-help/c5-macos-arm64/cli:test.log",
+      "flaky": {
+        "here": "pass",
+        "at": "2026-12-24T16:49:06Z",
+        "host": "deneb",
+        "other": {
+          "outcome": "fail",
+          "at": "2026-12-24T16:14:16Z",
+          "branch": "bolt/sluice-starts-only-pool-runs-that-can-help",
+          "combination": "3b8b78ba61173aea3c4e2a70a2b97d9fa59e93a8",
+          "host": "deneb"
+        }
+      },
+      "system": "macos-arm64"
+    }
+  ],
+  "run_logs": [
+    {
+      "system": "macos-arm64",
+      "log": "/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice-remote/origin/.logs/bolt/sluice-starts-only-pool-runs-that-can-help/c5-macos-arm64/run.out"
+    }
+  ],
+  "withdrawn": {
+    "by": "resubmission",
+    "at": "2026-12-25T02:55:31Z"
+  },
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 335000,
+  "span": "00-d204c5a59476974b1bad84626ad97e70-80b6e02cd35828fb-01",
+  "sent_back": {
+    "name": "blamed",
+    "at": "2026-12-24T16:49:06Z"
+  }
+}

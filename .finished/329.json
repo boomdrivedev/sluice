@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 329,
+  "branch": "bolt/sluice-starts-only-pool-runs-that-can-help",
+  "head": "189dd44d07e7fadf4f8cf330d544bbef56a0d519",
+  "from": {
+    "agent": "fix/sluice-starts-only-pool-runs-that-can-help--take-main-9077c09",
+    "worktree": "fix/sluice-starts-only-pool-runs-that-can-help--take-main-9077c09",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/fix--sluice-starts-only-pool-runs-that-can-help--take-main-9077c09",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-25T02:55:31Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 2,
+  "state": "landed",
+  "tested": {
+    "combination": "d79cd01b6402e2a6ef8b45b438543db59cec0b63",
+    "on": "30adca8ac3f34b154b3a0b3a1c84efba0879f692",
+    "submissions": [
+      329
+    ]
+  },
+  "result": "passed",
+  "landed_as": "38f856fbb1c9de88c0baeb0070d7e4c35ae6d781",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 866000,
+  "span": "00-5e0bc433d15e8df68089dc29ca5b27ce-1b3039c293e4c89b-01"
+}

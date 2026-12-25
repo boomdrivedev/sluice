@@ -1,0 +1,30 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 323,
+  "branch": "bolt/sluice-starts-only-pool-runs-that-can-help",
+  "head": "265e24fc3d15e792ed051a5d574e52019d00349d",
+  "from": {
+    "agent": "main",
+    "worktree": "main",
+    "head": "main",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-24T15:13:35Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 3,
+  "state": "conflict",
+  "conflict": {
+    "paths": [
+      "crates/sluice-core/src/step.rs",
+      "openspec/specs/run-outcome/spec.md",
+      "site/src/content/docs/reference/state.md"
+    ],
+    "with": []
+  },
+  "span": "00-d339521506e9d05284df15fa23b2af8c-8135e45e7d9b4040-01",
+  "sent_back": {
+    "name": "conflicting",
+    "at": "2026-12-24T15:13:52Z"
+  }
+}

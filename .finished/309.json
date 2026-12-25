@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 309,
+  "branch": "bolt/sluice-starts-only-pool-runs-that-can-help",
+  "head": "97da214d6d39a021aebd917ffdd18ba86098b911",
+  "from": {
+    "agent": "change/a-pools-job-starts-only-for-a-check-that-the-change-alters",
+    "worktree": "change/a-pools-job-starts-only-for-a-check-that-the-change-alters",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--a-pools-job-starts-only-for-a-check-that-the-change-alters",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-24T12:18:31Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "98657c69c1071e81923fd1c331e3250699ebf922",
+    "on": "3859d8ee10e041a9969a5de792e42d3ca614f685",
+    "submissions": [
+      309
+    ]
+  },
+  "result": "passed",
+  "landed_as": "8681f16eb25a1a3085c97c5c4288204ef94687ee",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 1083000,
+  "span": "00-9eb4d37d56e264349578dfccca1f0a6d-6febe0f5bd1f482b-01"
+}
