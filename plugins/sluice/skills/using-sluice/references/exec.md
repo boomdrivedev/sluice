@@ -50,6 +50,12 @@ recorded 1 result under its key for 8d41b6c
   `SLUICE_JOBS`. The allocation counts every repository's runs on the
   host, queues and agents alike, so another repository's runs can make it
   wait. It never takes the cores `[runs] reserved` keeps for submissions.
+- Takes turns with the host's other worktrees while it waits. Once a run
+  of your worktree starts, your worktree's other waiting runs go behind
+  every other worktree's, so starting more runs at once in one worktree,
+  from any of its folders, starts none of them sooner. `sluice status`
+  lists the runs that wait, the first to start first, as
+  `waiting 1: <worktree> → <branch>`.
 - Leaves out each required test the branch's `[runs_on]` does not let run
   on this host, one kept to a pool this host is no machine of, saying `left out: <test> runs only in <pools>` before the tests
   run; the queue runs it there, on your submission's combination. It runs

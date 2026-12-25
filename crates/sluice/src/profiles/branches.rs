@@ -452,6 +452,14 @@ impl Branch for Branches {
         }
     }
 
+    /// The host's own tag, wherever the branch is.
+    fn named_here(&self, branch: &str, revision: &str) -> Result<Named> {
+        match self.route(branch)? {
+            Some(p) => p.named_here(branch, revision),
+            None => self.local.named_here(branch, revision),
+        }
+    }
+
     fn copy(&self, branch: &str) -> Result<HostCopy> {
         match self.route(branch)? {
             Some(p) => p.copy(branch),

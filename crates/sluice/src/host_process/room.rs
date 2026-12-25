@@ -47,20 +47,31 @@
 //!   what the reserve keeps, and less what the combinations waiting are
 //!   owed while the turn is theirs, what the reserve keeps counted toward
 //!   what they are owed. Held, the turn becomes the queue's.
+//! - Sessions' and previews' runs wait in one line, each with a number, the
+//!   lowest first. A run joins the end when it first waits. As a part is
+//!   held for one, each other wait of its worktree, the one its run is
+//!   asked from in its repository, takes a new number, in their order, so
+//!   they stand behind every wait that was there and worktrees take turns.
+//!   Each preview is a worktree of its own
+//!   (`a-candidates-run-starts-first-and-takes-turns-with-sessions-runs@4a62f61f7359`).
+//! - A session's or a preview's part given back unstarted puts its wait
+//!   back in the line at the number it had, before each run that stood
+//!   behind it, until its asker lets it go.
 //! - A part for a check asked for at a landed revision is held where its
 //!   cost fits the room left less what the reserve keeps and less what
 //!   every combination and every session waiting is owed, whosever the turn
 //!   is, of any repository. Refused, it records no wait and is owed nothing;
 //!   held, it moves no turn, and the share never counts it
 //!   (`sluice-runs-named-checks-at-a-landed-revision-when-asked@b46bad36b85c`).
-//! - A combination's or a session's refusal records or renews the run's wait and its cost, and a hold
-//!   removes it. A combination's wait lasts until its branch's run holds a
-//!   part, a pass of its repository ends without its branch's ask, or its
-//!   repository's task ends, and keeps the moment it began through every
-//!   pass that asks again; a step of one branch ends none. A pass or a step
-//!   that has run for [`PASS_KEEPS`] keeps no room from another repository
-//!   or a session, its waits standing. A session's or a preview's wait
-//!   lasts while its asker waits.
+//! - A combination's refusal records or renews its run's wait and its cost,
+//!   a session's renews a wait that stands, and a hold takes the wait away.
+//!   A combination's wait lasts until its branch's run holds a part, a pass
+//!   of its repository ends without its branch's ask, or its repository's
+//!   task ends, and keeps the moment it began through every pass that asks
+//!   again; a step of one branch ends none. A pass or a step that has run
+//!   for [`PASS_KEEPS`] keeps no room from another repository or a session,
+//!   its waits standing. A session's or a preview's wait lasts while its
+//!   asker waits.
 //! - The allocation changes from the next ask; a part held or a run going
 //!   keeps the cost it was held at
 //!   (`host-settings-apply-from-the-next-round@a3d1a59d18de`).
@@ -153,6 +164,18 @@ pub struct Waiting {
     pub sessions: usize,
 }
 
+/// A session's or a preview's run in the host's line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InLine {
+    /// Its repository, by its common git directory.
+    pub repository: PathBuf,
+    /// The worktree it is asked from, or its preview's name.
+    pub worktree: String,
+    /// The branch its run is held to, where its ask names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
 /// One repository's share of the host's bound: its runs under test, a part
 /// of any kind held for each, and its runs waiting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +226,10 @@ struct Held {
     entry: host_count::Entry,
     /// Its entry in the host's registry, where the room keeps one.
     admission: Option<Admission>,
+    /// The session's or preview's wait it was held from, which goes back in
+    /// the line at its number where the part is given back; `None` for any
+    /// other run, and once its asker let the wait go.
+    wait: Option<SessionWait>,
 }
 
 /// A run started from a part, as a room that keeps its own count holds it.
@@ -239,7 +266,12 @@ struct Pass {
 #[derive(Clone, Debug)]
 struct SessionWait {
     id: u64,
+    /// Its place in the line: the lowest number is first.
+    number: u64,
     repository: PathBuf,
+    /// The worktree its run is asked from, or its preview's name: with the
+    /// repository, whose turn its run takes.
+    worktree: String,
     /// The branch its run is held to, where its ask names one.
     branch: Option<String>,
     /// When it came to wait, which its wait for room is timed from.
@@ -284,7 +316,7 @@ pub struct Room {
     queue_waits: BTreeMap<(PathBuf, Option<String>), QueueWait>,
     /// The pass or step under way of each repository.
     passes: BTreeMap<PathBuf, Pass>,
-    /// Sessions' and previews' waits in the order they came to wait.
+    /// The line of sessions' and previews' waits, by number.
     session_waits: Vec<SessionWait>,
     /// Each part held since the last [`Room::waits`], with its wait.
     waits: Vec<Wait>,
@@ -487,6 +519,19 @@ impl Room {
         }
     }
 
+    /// The sessions' and previews' runs that wait, the first to start first.
+    /// A combination that waits is in no line: the share orders it.
+    pub fn in_line(&self) -> Vec<InLine> {
+        self.session_waits
+            .iter()
+            .map(|w| InLine {
+                repository: w.repository.clone(),
+                worktree: w.worktree.clone(),
+                branch: w.branch.clone(),
+            })
+            .collect()
+    }
+
     /// The runs the room counts against its allocation, by repository and
     /// branch, and the cores and memory they hold: the registry's live
     /// entries, an entry that records no cost at the even share, or the
@@ -534,19 +579,28 @@ impl Room {
     }
 
     /// A session's or a preview's wait for a run of `repository` on
-    /// `branch`, where it names one, from now, behind every one before it:
-    /// its asker's id, which it asks with and lets go of.
-    pub fn wait(&mut self, repository: &Path, branch: Option<&str>) -> u64 {
-        self.wait_at(repository, branch, Instant::now())
+    /// `branch`, where it names one, asked from `worktree`, or for the
+    /// preview it names, from now, at the end of the line: its asker's id,
+    /// which it asks with and lets go of.
+    pub fn wait(&mut self, repository: &Path, worktree: &str, branch: Option<&str>) -> u64 {
+        self.wait_at(repository, worktree, branch, Instant::now())
     }
 
     /// [`Room::wait`], from `now`.
-    pub fn wait_at(&mut self, repository: &Path, branch: Option<&str>, now: Instant) -> u64 {
+    pub fn wait_at(
+        &mut self,
+        repository: &Path,
+        worktree: &str,
+        branch: Option<&str>,
+        now: Instant,
+    ) -> u64 {
         let id = self.id();
         let cost = self.cost_of(RunKind::Session, &DeclaredCost::EVEN_SHARE);
         self.session_waits.push(SessionWait {
             id,
+            number: id,
             repository: repository.to_path_buf(),
+            worktree: worktree.to_string(),
             branch: branch.map(str::to_string),
             since: now,
             cost,
@@ -561,9 +615,29 @@ impl Room {
     }
 
     /// The session's or preview's wait `id` is let go: its asker ended,
-    /// however it ended, or its run holds its part.
+    /// however it ended, or its run started. It stands in the line no
+    /// longer, and a part held from it goes back to none.
     pub fn let_go(&mut self, id: u64) {
         self.session_waits.retain(|w| w.id != id);
+        for held in self.held.values_mut() {
+            held.wait.take_if(|w| w.id == id);
+        }
+    }
+
+    /// The wait `id` leaves the line as its run holds a part, and each other
+    /// wait of its worktree goes to the end of the line, in their order.
+    fn take_turn(&mut self, id: u64) -> Option<SessionWait> {
+        let at = self.session_waits.iter().position(|w| w.id == id)?;
+        let wait = self.session_waits.remove(at);
+        let (own, mut line): (Vec<_>, Vec<_>) = std::mem::take(&mut self.session_waits)
+            .into_iter()
+            .partition(|w| w.repository == wait.repository && w.worktree == wait.worktree);
+        for mut w in own {
+            w.number = self.id();
+            line.push(w);
+        }
+        self.session_waits = line;
+        Some(wait)
     }
 
     /// The repositories with a combination waiting that room is kept for at
@@ -688,8 +762,8 @@ impl Room {
     }
 
     /// What the sessions and previews waiting are owed of `free`: of the
-    /// room beyond `kept`, what the reserve keeps, each in the order it
-    /// came to wait.
+    /// room beyond `kept`, what the reserve keeps, each in the line's
+    /// order.
     fn owed_to_sessions(&self, free: Cost, kept: Cost) -> Cost {
         Room::owed_of(free.less(&kept), self.session_waits.iter().map(|w| w.cost))
     }
@@ -737,7 +811,7 @@ impl Room {
         if self.drained.is_some() {
             match asker {
                 Asker::Queue(repo) => self.queue_wait(repo, &branch, cost, now),
-                Asker::Session(id) => self.session_wait(*id, repository, branch, cost, now),
+                Asker::Session(id) => self.session_wait(*id, cost),
                 Asker::Asked => {}
             }
             return Ok(Asked::Refused(Why::Drained));
@@ -745,8 +819,8 @@ impl Room {
         let holds = self.holds()?;
         let free = self.allocation.less(&holds.total());
         let kept = self.kept(&holds);
-        // When a session's or a preview's run came to wait.
-        let mut session_since = None;
+        // Whose the next contested run is, once the part is held.
+        let mut turn = self.turn;
         let refused = match asker {
             Asker::Queue(repo) => {
                 let sessions = match self.turn {
@@ -762,7 +836,7 @@ impl Room {
                         && Room::sessions_room(free, kept, ahead.plus(&cost))
                             != Room::sessions_room(free, kept, ahead)
                     {
-                        self.turn = Turn::Sessions;
+                        turn = Turn::Sessions;
                     }
                     None
                 } else {
@@ -771,7 +845,7 @@ impl Room {
                 }
             }
             Asker::Session(id) => {
-                self.session_wait(*id, repository, branch.clone(), cost, now);
+                self.session_wait(*id, cost);
                 let first = self.session_waits.first().map(|w| w.id) == Some(*id);
                 let owed = match self.turn {
                     Turn::Queue => self.owed_to_combinations(free, now)?,
@@ -782,13 +856,7 @@ impl Room {
                 } else if !cost.fits(&Room::sessions_room(free, kept, owed)) {
                     Some(Why::CombinationFirst)
                 } else {
-                    session_since = self
-                        .session_waits
-                        .iter()
-                        .find(|w| w.id == *id)
-                        .map(|w| w.since);
-                    self.let_go(*id);
-                    self.turn = Turn::Queue;
+                    turn = Turn::Queue;
                     None
                 }
             }
@@ -830,6 +898,13 @@ impl Room {
             }
             Count::Own(_) => None,
         };
+        // The part is held for certain: the turn passes on, and a session's
+        // or a preview's wait leaves the line.
+        self.turn = turn;
+        let wait = match asker {
+            Asker::Session(id) => self.take_turn(*id),
+            Asker::Queue(_) | Asker::Asked => None,
+        };
         // The run's wait for room, from the ask first refused to this hold,
         // zero where none was.
         let since = match asker {
@@ -837,7 +912,7 @@ impl Room {
                 .queue_waits
                 .remove(&(repo.clone(), branch.clone()))
                 .map(|w| w.since),
-            Asker::Session(_) => session_since,
+            Asker::Session(_) => wait.as_ref().map(|w| w.since),
             Asker::Asked => None,
         };
         // A run that is owed no room waited for none.
@@ -858,30 +933,17 @@ impl Room {
                 cost,
                 entry,
                 admission,
+                wait,
             },
         );
         Ok(Asked::Held(id))
     }
 
-    /// The session's or preview's run `id` waits from `now`, or still
-    /// waits, owed `cost`, the cost of its last ask.
-    fn session_wait(
-        &mut self,
-        id: u64,
-        repository: &Path,
-        branch: Option<String>,
-        cost: Cost,
-        now: Instant,
-    ) {
-        match self.session_waits.iter_mut().find(|w| w.id == id) {
-            Some(w) => w.cost = cost,
-            None => self.session_waits.push(SessionWait {
-                id,
-                repository: repository.to_path_buf(),
-                branch,
-                since: now,
-                cost,
-            }),
+    /// The session's or preview's run `id` still waits, owed `cost`, the
+    /// cost of its last ask. One whose wait was let go joins nothing.
+    fn session_wait(&mut self, id: u64, cost: Cost) {
+        if let Some(w) = self.session_waits.iter_mut().find(|w| w.id == id) {
+            w.cost = cost;
         }
     }
 
@@ -974,9 +1036,19 @@ impl Room {
 
     /// The part `id` dropped unstarted, by a start that failed, a refused
     /// write or a connection that closed: its room is free at once, and the
-    /// repository it is owed to is answered, where one waits.
+    /// repository it is owed to is answered, where one waits. The session's
+    /// or preview's wait it was held from stands in the line again, at the
+    /// number it had.
     pub fn give_back(&mut self, id: u64) -> Option<PathBuf> {
-        self.held.remove(&id)?;
+        // The part's entry in the registry goes here, before the runs are
+        // counted.
+        let wait = self.held.remove(&id)?.wait;
+        if let Some(wait) = wait {
+            let at = self
+                .session_waits
+                .partition_point(|w| w.number < wait.number);
+            self.session_waits.insert(at, wait);
+        }
         self.last = self.running().ok().map(|r| r.total());
         self.owed(Instant::now()).ok().flatten()
     }
@@ -1200,7 +1272,7 @@ impl Shared {
                 Instant::now(),
             )?,
             RunKind::Session => {
-                let waiter = room.wait(repository, Some(branch));
+                let waiter = room.wait(repository, "", Some(branch));
                 let asked = room.ask(
                     &Asker::Session(waiter),
                     repository,
@@ -1418,7 +1490,7 @@ mod tests {
         // Nor is what a waiting session is owed.
         let mut room = Room::new(runs(1), 1, 0);
         let going = go(&mut room, &queue(), now);
-        let agent = room.wait(&repo(), None);
+        let agent = room.wait(&repo(), "", None);
         assert_eq!(refused(&mut room, &Asker::Session(agent), now), Why::Full);
         room.ended(going);
         assert_eq!(refused(&mut room, &Asker::Asked, now), Why::Full);
@@ -1441,7 +1513,7 @@ mod tests {
         let later = now + Duration::from_secs(1);
         let mut room = Room::new(runs(2), 2, 0);
         go(&mut room, &Asker::Asked, now);
-        let waited = room.wait(&repo(), None);
+        let waited = room.wait(&repo(), "", None);
         let session = go(&mut room, &Asker::Session(waited), now);
         assert_eq!(refused(&mut room, &queue(), now), Why::Full);
         assert_eq!(refused_for(&mut room, &elsewhere, &other, later), Why::Full);
@@ -1456,7 +1528,7 @@ mod tests {
         let now = Instant::now();
         let mut room = Room::new(runs(1), 1, 0);
         let going = go(&mut room, &queue(), now);
-        let agent = room.wait(&repo(), None);
+        let agent = room.wait(&repo(), "", None);
         assert_eq!(refused(&mut room, &Asker::Session(agent), now), Why::Full);
         assert_eq!(refused(&mut room, &queue(), now), Why::Full);
         room.ended(going);
@@ -1476,7 +1548,7 @@ mod tests {
         let now = Instant::now();
         let mut room = Room::new(runs(1), 1, 0);
         let going = go(&mut room, &queue(), now);
-        let agent = room.wait(&repo(), None);
+        let agent = room.wait(&repo(), "", None);
         assert_eq!(refused(&mut room, &Asker::Session(agent), now), Why::Full);
         room.ended(going);
         let first = go(&mut room, &queue(), now);
@@ -1497,10 +1569,10 @@ mod tests {
     fn s75_turns_on_a_bound_of_two() {
         let now = Instant::now();
         let mut room = Room::new(runs(2), 2, 0);
-        let (one, two) = (room.wait(&repo(), None), room.wait(&repo(), None));
+        let (one, two) = (room.wait(&repo(), "", None), room.wait(&repo(), "", None));
         let first = go(&mut room, &Asker::Session(one), now);
         let second = go(&mut room, &Asker::Session(two), now);
-        let third = room.wait(&repo(), None);
+        let third = room.wait(&repo(), "", None);
         assert_eq!(refused(&mut room, &Asker::Session(third), now), Why::Full);
         assert_eq!(refused(&mut room, &queue(), now), Why::Full);
         assert_eq!(
@@ -1529,15 +1601,15 @@ mod tests {
         assert_eq!(room.turn(), Turn::Queue);
     }
 
-    /// Sessions' and previews' runs start in the order they came to wait,
-    /// whatever repository they are for.
+    /// Runs of two worktrees start in the order they came to wait, whatever
+    /// repository they are for.
     #[test]
     fn sessions_start_in_the_order_they_came_to_wait() {
         let now = Instant::now();
         let mut room = Room::new(runs(1), 1, 0);
         let going = go(&mut room, &queue(), now);
         let other = PathBuf::from("/host/other.git");
-        let (a, b) = (room.wait(&repo(), None), room.wait(&other, None));
+        let (a, b) = (room.wait(&repo(), "", None), room.wait(&other, "", None));
         room.ended(going);
         assert_eq!(
             refused_for(&mut room, &Asker::Session(b), &other, now),
@@ -1549,6 +1621,217 @@ mod tests {
             Why::Full
         );
         assert_eq!(room.waiting().sessions, 1);
+    }
+
+    /// A run of `worktree` of [`repo`] that comes to wait, by its name and
+    /// its asker.
+    fn comes(room: &mut Room, name: &'static str, worktree: &str) -> (&'static str, Asker) {
+        let id = room.wait(&repo(), worktree, None);
+        (name, Asker::Session(id))
+    }
+
+    /// The names of `waiting` in the order they start as each run ends in
+    /// turn, the run `going` first: at each end every run still waiting
+    /// asks, the last to come first.
+    fn starts(
+        room: &mut Room,
+        mut going: u64,
+        mut waiting: Vec<(&'static str, Asker)>,
+        now: Instant,
+    ) -> Vec<&'static str> {
+        let mut order = Vec::new();
+        while !waiting.is_empty() {
+            room.ended(going);
+            let mut started = None;
+            for at in (0..waiting.len()).rev() {
+                let asked = room.ask(&waiting[at].1, &repo(), None, &EVEN, now);
+                if let Asked::Held(id) = asked.unwrap() {
+                    assert!(started.replace((at, id)).is_none(), "two started at once");
+                    room.started(id);
+                }
+            }
+            let (at, id) = started.expect("a run that waits starts");
+            order.push(waiting.remove(at).0);
+            going = id;
+        }
+        order
+    }
+
+    /// Six runs of one worktree wait, and then one each of two others: the
+    /// two others start second and third.
+    #[test]
+    fn worktrees_take_turns_in_the_line() {
+        let now = Instant::now();
+        let mut room = Room::new(runs(1), 1, 0);
+        let going = go(&mut room, &queue(), now);
+        let mut waiting: Vec<_> = ["a1", "a2", "a3", "a4", "a5", "a6"]
+            .into_iter()
+            .map(|name| comes(&mut room, name, "/w/a"))
+            .collect();
+        waiting.push(comes(&mut room, "b", "/w/b"));
+        waiting.push(comes(&mut room, "c", "/w/c"));
+        assert_eq!(
+            starts(&mut room, going, waiting, now),
+            ["a1", "b", "c", "a2", "a3", "a4", "a5", "a6"]
+        );
+    }
+
+    /// Two runs end at once: one worktree's second run waits for another
+    /// worktree's, though it asks first.
+    #[test]
+    fn the_line_gives_two_free_runs_to_two_worktrees() {
+        let now = Instant::now();
+        let mut room = Room::new(runs(2), 2, 0);
+        let going = [go(&mut room, &queue(), now), go(&mut room, &queue(), now)];
+        let (_, a1) = comes(&mut room, "a1", "/w/a");
+        let (_, a2) = comes(&mut room, "a2", "/w/a");
+        let (_, b) = comes(&mut room, "b", "/w/b");
+        for id in going {
+            room.ended(id);
+        }
+        held(&mut room, &a1, now);
+        assert_eq!(refused(&mut room, &a2, now), Why::Full);
+        held(&mut room, &b, now);
+        assert_eq!(refused(&mut room, &a2, now), Why::Full);
+        assert_eq!(room.waiting().sessions, 1);
+    }
+
+    /// A worktree that comes to wait after another's turn stands behind it.
+    #[test]
+    fn the_line_puts_a_later_worktree_behind() {
+        let now = Instant::now();
+        let mut room = Room::new(runs(1), 1, 0);
+        let (_, a1) = comes(&mut room, "a1", "/w/a");
+        let a2 = comes(&mut room, "a2", "/w/a");
+        let going = go(&mut room, &a1, now);
+        let b = comes(&mut room, "b", "/w/b");
+        assert_eq!(starts(&mut room, going, vec![a2, b], now), ["a2", "b"]);
+    }
+
+    /// One worktree alone in the line keeps the order its runs came in.
+    #[test]
+    fn the_line_keeps_one_worktrees_order() {
+        let now = Instant::now();
+        let mut room = Room::new(runs(1), 1, 0);
+        let going = go(&mut room, &queue(), now);
+        let waiting = ["a1", "a2", "a3"]
+            .map(|name| comes(&mut room, name, "/w/a"))
+            .to_vec();
+        assert_eq!(starts(&mut room, going, waiting, now), ["a1", "a2", "a3"]);
+    }
+
+    /// Each preview is a worktree of its own in the line.
+    #[test]
+    fn the_line_gives_each_preview_a_turn() {
+        let now = Instant::now();
+        let mut room = Room::new(runs(1), 1, 0);
+        let going = go(&mut room, &queue(), now);
+        let waiting = vec![
+            comes(&mut room, "a1", "/w/a"),
+            comes(&mut room, "a2", "/w/a"),
+            comes(&mut room, "one", "preview/0a1b2c3d4e5f"),
+            comes(&mut room, "two", "preview/5f4e3d2c1b0a"),
+        ];
+        assert_eq!(
+            starts(&mut room, going, waiting, now),
+            ["a1", "one", "two", "a2"]
+        );
+    }
+
+    /// `a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test@71463377c673`:
+    /// the turns of worktrees move no combination: with one always waiting,
+    /// a combination's run starts before each of the line's.
+    #[test]
+    fn combinations_take_turns_with_the_line_as_before() {
+        let now = Instant::now();
+        let mut room = Room::new(runs(1), 1, 0);
+        let mut going = go(&mut room, &queue(), now);
+        let mut line = vec![
+            comes(&mut room, "a1", "/w/a"),
+            comes(&mut room, "a2", "/w/a"),
+            comes(&mut room, "b", "/w/b"),
+        ];
+        let mut order = Vec::new();
+        while !line.is_empty() {
+            assert_eq!(refused(&mut room, &queue(), now), Why::Full);
+            room.ended(going);
+            for (_, agent) in &line {
+                refused(&mut room, agent, now);
+            }
+            let combination = go(&mut room, &queue(), now);
+            order.push("combination");
+            assert_eq!(refused(&mut room, &queue(), now), Why::Full);
+            room.ended(combination);
+            assert_eq!(refused(&mut room, &queue(), now), Why::Full);
+            let (at, id) = line
+                .iter()
+                .enumerate()
+                .find_map(|(at, (_, agent))| {
+                    match room.ask(agent, &repo(), None, &EVEN, now).unwrap() {
+                        Asked::Held(id) => Some((at, id)),
+                        Asked::Refused(_) => None,
+                    }
+                })
+                .expect("the line's turn");
+            room.started(id);
+            order.push(line.remove(at).0);
+            going = id;
+        }
+        assert_eq!(
+            order,
+            ["combination", "a1", "combination", "b", "combination", "a2"]
+        );
+    }
+
+    /// A run whose start is refused stands where it stood, before the runs
+    /// that stood behind it and a worktree that came meanwhile; its
+    /// worktree's other run goes after them both.
+    #[test]
+    fn a_refused_start_keeps_its_place_in_the_line() {
+        let now = Instant::now();
+        let mut room = Room::new(runs(1), 1, 0);
+        let mut waiting = vec![
+            comes(&mut room, "a1", "/w/a"),
+            comes(&mut room, "a2", "/w/a"),
+            comes(&mut room, "b", "/w/b"),
+        ];
+        let part = held(&mut room, &waiting[0].1, now);
+        assert_eq!(room.waiting().sessions, 2);
+        room.give_back(part);
+        assert_eq!(room.waiting().sessions, 3);
+        waiting.push(comes(&mut room, "c", "/w/c"));
+        // No run goes: `starts` ends a run the room does not know.
+        assert_eq!(
+            starts(&mut room, part, waiting, now),
+            ["a1", "b", "c", "a2"]
+        );
+    }
+
+    /// A run whose command ends after its start was refused, or while its
+    /// part is held, stands in the line no longer: the next one starts.
+    #[test]
+    fn a_refused_start_whose_command_ends_leaves_the_line() {
+        let now = Instant::now();
+        for given_back_first in [true, false] {
+            let mut room = Room::new(runs(1), 1, 0);
+            let a = room.wait(&repo(), "/w/a", None);
+            let (_, b) = comes(&mut room, "b", "/w/b");
+            let part = held(&mut room, &Asker::Session(a), now);
+            if given_back_first {
+                room.give_back(part);
+                room.let_go(a);
+            } else {
+                room.let_go(a);
+                room.give_back(part);
+            }
+            assert_eq!(room.waiting().sessions, 1);
+            assert_eq!(room.running().unwrap().total(), 0);
+            // Its wait let go, an ask joins nothing.
+            assert_eq!(refused(&mut room, &Asker::Session(a), now), Why::Full);
+            assert_eq!(room.waiting().sessions, 1);
+            held(&mut room, &b, now);
+            assert!(room.session_waits.is_empty());
+        }
     }
 
     /// A check waiting for room says why: a check whose wait is at the
@@ -1602,7 +1885,7 @@ mod tests {
             let mut room = room.lock();
             assert_eq!(room.drained(), Some(at().as_str()));
             let other = PathBuf::from("/host/other.git");
-            let (agent, preview) = (room.wait(&repo(), None), room.wait(&other, None));
+            let (agent, preview) = (room.wait(&repo(), "", None), room.wait(&other, "", None));
             assert_eq!(refused(&mut room, &queue(), now), Why::Drained);
             assert_eq!(
                 refused(&mut room, &Asker::Session(agent), now),
@@ -1659,7 +1942,7 @@ mod tests {
         let theirs = Asker::Queue(other.clone());
         let agent = {
             let mut room = room.lock();
-            let agent = room.wait(&repo(), None);
+            let agent = room.wait(&repo(), "", None);
             refused(&mut room, &queue(), now);
             refused_for(&mut room, &theirs, &other, now);
             refused(&mut room, &Asker::Session(agent), now);
@@ -1713,9 +1996,9 @@ mod tests {
             1,
         );
         assert_eq!(room.reserve().cores, 4);
-        let first = room.wait(&repo(), None);
+        let first = room.wait(&repo(), "", None);
         go(&mut room, &Asker::Session(first), now);
-        let second = room.wait(&repo(), None);
+        let second = room.wait(&repo(), "", None);
         assert_eq!(refused(&mut room, &Asker::Session(second), now), Why::Full);
         held(&mut room, &queue(), now);
     }
@@ -1753,7 +2036,7 @@ mod tests {
         room.begin_pass(&repo(), true, now);
         assert_eq!(refused(&mut room, &queue(), now), Why::Full);
         assert!(!room.end_pass(&repo()), "it asked, so its wait goes on");
-        let agents: Vec<u64> = (0..7).map(|_| room.wait(&repo(), None)).collect();
+        let agents: Vec<u64> = (0..7).map(|_| room.wait(&repo(), "", None)).collect();
         room.ended(theirs);
         let later = now + Duration::from_secs(1);
         assert_eq!(
@@ -1793,7 +2076,7 @@ mod tests {
         let first = go(&mut room, &queue(), now);
         let second = go(&mut room, &queue(), now);
         assert_eq!(refused(&mut room, &queue(), now), Why::Full);
-        let agents: Vec<u64> = (0..7).map(|_| room.wait(&repo(), None)).collect();
+        let agents: Vec<u64> = (0..7).map(|_| room.wait(&repo(), "", None)).collect();
         room.ended(second);
         assert_eq!(
             refused(&mut room, &Asker::Session(agents[0]), now),
@@ -1832,11 +2115,11 @@ mod tests {
         let static_checks = held_at(&mut room, &queue(), &one, now);
         room.started(static_checks);
         for _ in 0..4 {
-            let agent = room.wait(&repo(), None);
+            let agent = room.wait(&repo(), "", None);
             let id = held_at(&mut room, &Asker::Session(agent), &one, now);
             room.started(id);
         }
-        let fifth = room.wait(&repo(), None);
+        let fifth = room.wait(&repo(), "", None);
         assert_eq!(
             room.ask(&Asker::Session(fifth), &repo(), None, &one, now)
                 .unwrap(),
@@ -1866,10 +2149,10 @@ mod tests {
         for cores in [6, 12] {
             let now = Instant::now();
             let mut room = Room::new(eight, 2, 1);
-            let other = room.wait(&repo(), None);
+            let other = room.wait(&repo(), "", None);
             let theirs = held_at(&mut room, &Asker::Session(other), &costing(1, 0), now);
             room.started(theirs);
-            let agent = room.wait(&repo(), None);
+            let agent = room.wait(&repo(), "", None);
             assert_eq!(
                 room.ask(
                     &Asker::Session(agent),
@@ -1890,14 +2173,14 @@ mod tests {
 
             let mut room = Room::new(eight, 2, 1);
             go(&mut room, &queue(), now);
-            let agent = room.wait(&repo(), None);
+            let agent = room.wait(&repo(), "", None);
             let id = held_at(&mut room, &Asker::Session(agent), &costing(cores, 0), now);
             assert_eq!(room.held_cost(id).unwrap().cores, 4, "{cores} cores");
         }
         crate::in_kit(move |kit, _| {
             let registry = HostCount::new(kit.state().join("room-session-cut/running"));
             let mut room = Room::over(registry, eight, 2, 1);
-            let agent = room.wait(&repo(), None);
+            let agent = room.wait(&repo(), "", None);
             let id = held_at(
                 &mut room,
                 &Asker::Session(agent),
@@ -1951,7 +2234,7 @@ mod tests {
                 memory: 12 << 30
             }
         );
-        let agent = room.wait(&repo(), None);
+        let agent = room.wait(&repo(), "", None);
         assert_eq!(
             room.ask(&Asker::Session(agent), &repo(), None, &release, now)
                 .unwrap(),
@@ -1990,13 +2273,13 @@ mod tests {
         );
         let static_checks = costing(1, 0);
         for _ in 0..12 {
-            let agent = room.wait(&repo(), None);
+            let agent = room.wait(&repo(), "", None);
             let id = held_at(&mut room, &Asker::Session(agent), &static_checks, now);
             room.started(id);
         }
         assert_eq!(room.running().unwrap().sessions, 12);
         assert_eq!(room.holds().unwrap().sessions.cores, 12);
-        let thirteenth = room.wait(&repo(), None);
+        let thirteenth = room.wait(&repo(), "", None);
         assert_eq!(
             room.ask(
                 &Asker::Session(thirteenth),
@@ -2026,7 +2309,7 @@ mod tests {
             3,
             0,
         );
-        let (a, b) = (room.wait(&repo(), None), room.wait(&repo(), None));
+        let (a, b) = (room.wait(&repo(), "", None), room.wait(&repo(), "", None));
         let four = held_at(&mut room, &Asker::Session(a), &costing(4, 0), now);
         room.started(four);
         let two = held_at(&mut room, &Asker::Session(b), &costing(2, 0), now);
@@ -2037,7 +2320,7 @@ mod tests {
                 .unwrap(),
             Asked::Refused(Why::Full)
         );
-        let agent = room.wait(&repo(), None);
+        let agent = room.wait(&repo(), "", None);
         assert_eq!(
             room.ask(&Asker::Session(agent), &repo(), None, &costing(1, 0), now)
                 .unwrap(),
@@ -2125,7 +2408,7 @@ mod tests {
         let going = go(&mut room, &queue(), now);
         refused(&mut room, &queue(), now);
         room.ended(going);
-        let agent = room.wait(&repo(), None);
+        let agent = room.wait(&repo(), "", None);
         let later = now + Duration::from_secs(60 * 60);
         room.begin_pass(&repo(), false, later);
         assert!(!room.end_pass(&repo()), "a step ends no wait");
@@ -2392,7 +2675,7 @@ mod tests {
                 .unwrap(),
             Asked::Refused(Why::Full)
         );
-        let agent = room.wait_at(&repo(), Some("work/s"), at(5));
+        let agent = room.wait_at(&repo(), "", Some("work/s"), at(5));
         assert_eq!(
             room.ask(&Asker::Session(agent), &repo(), None, &EVEN, at(5))
                 .unwrap(),
@@ -2463,7 +2746,7 @@ mod tests {
         for _ in 0..2 {
             ids.push(held_for(&mut room, &Asker::Queue(busy.clone()), &busy, now));
         }
-        let agent = room.wait(&busy, None);
+        let agent = room.wait(&busy, "", None);
         ids.push(held_for(&mut room, &Asker::Session(agent), &busy, now));
         for id in &ids {
             room.started(*id);

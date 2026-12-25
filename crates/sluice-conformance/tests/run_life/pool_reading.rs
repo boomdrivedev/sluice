@@ -341,6 +341,7 @@ fn write_passed(h: &Harness, id: u64, check: &str) {
         timed_out: false,
         why: Some("its combination changes nothing it reads, so nothing ran".into()),
         untaken: false,
+        never_cached: Vec::new(),
     });
     let _g = state.lock(BRANCH).unwrap().unwrap();
     assert!(matches!(
@@ -669,6 +670,7 @@ fn a_run_jobs_report_never_passes_an_unsigned_check() {
         dependencies: Vec::new(),
         failed_by: Vec::new(),
         timed_out: false,
+        never_cached: Vec::new(),
         refusals_unread: None,
         refused: None,
     };

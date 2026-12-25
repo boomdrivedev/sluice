@@ -16,6 +16,7 @@ use sluice_core::records::{CandidateState, RefusedWrite, State};
 use sluice_core::{Clock, Sluice};
 
 use crate::exec::Host;
+use crate::host_process::room::InLine;
 use crate::preview::preview_json;
 use crate::{hashes, held_line, progress, sessions_json, telemetry, Across, Names, PullRequests};
 
@@ -113,8 +114,8 @@ fn document_held(
 }
 
 /// The host's room as the overview gives it, the runs waiting by kind,
-/// whose turn the next contested run is and each repository's runs under
-/// test and waiting beside the count, and sluice's host process,
+/// whose turn the next contested run is, each repository's runs under test
+/// and waiting and the runs in the host's line beside the count, and sluice's host process,
 /// `{version, revision, build, pid, since, daemon}`, its `version` null
 /// where its package names none, both read from the host process where one
 /// answers: where none does, nothing waits and the process is `null`.
@@ -148,14 +149,15 @@ pub(crate) fn room_and_process(
             room["waiting"] = serde_json::json!({ "queue": 0, "sessions": 0 });
             room["turn"] = "queue".into();
             room["repositories"] = serde_json::json!({});
+            room["in_line"] = serde_json::json!([]);
             (room, serde_json::Value::Null)
         }
     })
 }
 
 /// What the host process's room says beside the counts: the runs waiting,
-/// whose turn the next contested run is, each repository's runs, and when
-/// the host was drained, left out while it is not.
+/// whose turn the next contested run is, each repository's runs, the line of
+/// sessions' and previews' runs in its order, and when the host was drained, left out while it is not.
 fn held_by_the_process(
     room: &mut serde_json::Value,
     view: &crate::host_process::protocol::RoomView,
@@ -163,6 +165,7 @@ fn held_by_the_process(
     room["waiting"] = serde_json::to_value(view.waiting)?;
     room["turn"] = serde_json::to_value(view.turn)?;
     room["repositories"] = serde_json::to_value(&view.repositories)?;
+    room["in_line"] = serde_json::to_value(&view.in_line)?;
     if let Some(since) = &view.drained {
         room["drained"] = since.as_str().into();
     }
@@ -232,6 +235,27 @@ pub(crate) fn room_line(room: &serde_json::Value) -> Option<String> {
         line.push_str(" · drained");
     }
     Some(line)
+}
+
+/// The runs in the host's line, a line of text for each, the first to start
+/// first, from the room as the overview gives it: `waiting <n>: <worktree> →
+/// <branch>`. A preview is `<name> of <repository>`, since two repositories
+/// may have a preview of one name.
+pub(crate) fn line_of_runs(room: &serde_json::Value) -> Vec<String> {
+    let runs = serde_json::from_value::<Vec<InLine>>(room["in_line"].clone()).unwrap_or_default();
+    runs.iter()
+        .enumerate()
+        .map(|(at, run)| {
+            let mut line = format!("waiting {}: {}", at + 1, run.worktree);
+            if run.worktree.starts_with(sluice_core::preview::PREVIEW) {
+                line.push_str(&format!(" of {}", run.repository.display()));
+            }
+            if let Some(branch) = &run.branch {
+                line.push_str(&format!(" → {branch}"));
+            }
+            line
+        })
+        .collect()
 }
 
 /// Each branch's pull requests the host follows and another host takes in,
@@ -866,7 +890,7 @@ fn recent_line(r: &serde_json::Value, names: &Names) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_line, held_by_the_process, room_line};
+    use super::{copy_line, held_by_the_process, line_of_runs, room_line};
 
     /// Each remote's copy on a line of its own: when its last answered
     /// fetch began, or that none was, and the first line of a refusal that
@@ -934,6 +958,7 @@ mod tests {
             turn: Turn::Queue,
             drained: drained.map(str::to_string),
             repositories: Default::default(),
+            in_line: Vec::new(),
         };
         held_by_the_process(&mut room, &view).unwrap();
         room
@@ -951,6 +976,66 @@ mod tests {
         let open = room_line(&room(1, None)).expect("a line");
         assert!(open.ends_with(" · 1 agent"), "{open}");
         assert_eq!(room_line(&room(1, since)), Some(open + " · drained"));
+    }
+
+    /// What `sluice status --json` gives of `shared`, beside its counts.
+    fn given(shared: &crate::host_process::room::Shared) -> serde_json::Value {
+        let mut room = serde_json::json!({});
+        let view = crate::host_process::view_of(shared).unwrap();
+        held_by_the_process(&mut room, &view).unwrap();
+        room
+    }
+
+    /// A room of one run.
+    fn room_of_one() -> crate::host_process::room::Shared {
+        use crate::host_process::room::{Room, Shared};
+        let allocation = sluice_seams::Cost {
+            cores: 4,
+            memory: 0,
+        };
+        Shared::new(Room::new(allocation, 1, 0))
+    }
+
+    /// A preview that waits is named with its repository, a worktree by its
+    /// path alone, and each with its branch where its ask named one.
+    #[test]
+    fn a_waiting_preview_is_named_with_its_repository() {
+        let shared = room_of_one();
+        let app = std::path::Path::new("/r/app/.git");
+        let preview = "preview/0a1b2c3d4e5f";
+        shared.lock().wait(app, preview, Some("main"));
+        assert_eq!(
+            line_of_runs(&given(&shared)),
+            ["waiting 1: preview/0a1b2c3d4e5f of /r/app/.git → main"]
+        );
+        shared.lock().wait(app, "/w/a", None);
+        let room = given(&shared);
+        assert_eq!(line_of_runs(&room)[1], "waiting 2: /w/a");
+        assert_eq!(
+            room["in_line"],
+            serde_json::json!([
+                { "repository": "/r/app/.git", "worktree": preview, "branch": "main" },
+                { "repository": "/r/app/.git", "worktree": "/w/a" },
+            ])
+        );
+    }
+
+    /// A combination that waits is counted as waiting, and is in no line.
+    #[test]
+    fn a_waiting_combination_is_not_in_the_line() {
+        use sluice_seams::{DeclaredCost, RunKind};
+        let shared = room_of_one();
+        let app = std::path::Path::new("/r/app/.git");
+        let ask = || {
+            let even = DeclaredCost::EVEN_SHARE;
+            shared.hold(RunKind::Queue, app, "main", &even).unwrap()
+        };
+        let _held = ask().expect("the first holds the room");
+        assert!(ask().is_none(), "the second waits");
+        let room = given(&shared);
+        assert_eq!(room["waiting"]["queue"], 1);
+        assert_eq!(room["in_line"], serde_json::json!([]));
+        assert!(line_of_runs(&room).is_empty());
     }
 
     /// `room.drained` is when the host was drained, and is left out while

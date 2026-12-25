@@ -59,6 +59,23 @@ for it, absent when none were. An entry with no run going SHALL have no
   session run ends
 - **THEN** the watch prints the document again
 
+### Requirement: A check that is starting is going
+
+A session run SHALL be going from its start, while its supervisor has not
+yet taken it, and the start of another run SHALL NOT remove its record. A
+run whose start failed, or that was ended, SHALL NOT be going.
+
+#### Scenario: Another check starts while a check is starting
+
+- **WHEN** the supervisor of one worktree's run has not yet taken its
+  run, and another worktree's run starts
+- **THEN** the `sessions[]` entry of each of the two has a `run`
+
+#### Scenario: A check whose start failed
+
+- **WHEN** the supervisor of a worktree's run fails to start
+- **THEN** the worktree's `sessions[]` entry has no `run`
+
 ### Requirement: The overview gives the host's room
 
 `sluice overview --json` SHALL give a top-level `room`, `{bound, queue,

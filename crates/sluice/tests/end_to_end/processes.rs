@@ -113,6 +113,20 @@ fn edge_runs(
     (Runs::new(common, program, programs), told)
 }
 
+/// Where no report of a changed file comes, the check that the tests below
+/// start with fails with words that name this computer's fault. The file is
+/// written outside the folder watched, so its report is withheld.
+#[test]
+#[should_panic(
+    expected = "this computer lost its reports of changed files, so this is no fault of the change"
+)]
+fn a_computer_that_reports_no_changed_file_is_named_as_the_cause() {
+    support::in_kit(|kit| {
+        let unwatched = tempfile::tempdir().unwrap();
+        support::reports_changed_files(&kit, unwatched.path(), std::time::Duration::from_secs(1));
+    });
+}
+
 /// The core answers that a run's supervisor starts, and the edge starts it:
 /// the edge hears the real `sluice supervise` say that it holds its run, by
 /// its word and not at the run's time to start, and the run reads as
@@ -122,6 +136,12 @@ fn edge_runs(
 #[test]
 fn a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result() {
     weir_resident::kit::run(crate::support::setup(), |kit| async move {
+        let asked = kit.clone();
+        kit.tasks()
+            .core(move || {
+                support::reports_changed_files(&asked, asked.state(), support::REPORTED_WITHIN)
+            })
+            .await;
         let (common, place) = (kit.state().join("repo.git"), kit.state().join("place"));
         std::fs::create_dir_all(&common).unwrap();
         std::fs::create_dir_all(&place).unwrap();
@@ -185,6 +205,7 @@ fn a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result() {
 #[test]
 fn the_run_supervisor_against_real_processes() {
     support::in_kit(|kit| {
+        support::reports_changed_files(&kit, kit.state(), support::REPORTED_WITHIN);
         let dir = support::folder(&kit, "e2e-supervisor");
         std::env::set_var("SLUICE_TEST_LEAK", "leaked");
         let place = dir.join("place");

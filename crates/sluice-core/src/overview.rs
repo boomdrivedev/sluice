@@ -1283,6 +1283,7 @@ mod tests {
                 timed_out: false,
                 why: none.then(|| "could not start".to_string()),
                 untaken: false,
+                never_cached: Vec::new(),
             }
         };
         let run = |state: RunState, end: Option<bool>| {

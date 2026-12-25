@@ -902,6 +902,12 @@ impl Branch for LocalRefs {
         )
     }
 
+    /// The host's own refs are the branch's, and [`Branch::named`] reads
+    /// them alone.
+    fn named_here(&self, branch: &str, revision: &str) -> Result<Named> {
+        self.named(branch, revision)
+    }
+
     /// The host's ref is the branch here: it has no copy apart from it.
     fn copy(&self, _branch: &str) -> Result<HostCopy> {
         Ok(HostCopy::Itself)

@@ -894,7 +894,8 @@ impl Exec<'_> {
 
     /// Room for a run of `work` asked of the host process, which holds the
     /// host's bound for every repository, waiting in its order while it
-    /// says why; a start refused at the bound asks again. The run is
+    /// says why; a start refused at the bound asks again, in the place it
+    /// had. The run is
     /// started and kept on the host's records of its session runs. Nothing
     /// starts where Ctrl-C gave the room or the wait back, or where the
     /// host process hands over.
@@ -916,16 +917,21 @@ impl Exec<'_> {
             pulls: &(),
             clock: self.clock,
         };
+        // The run counts for its whole worktree in the host's line, whichever
+        // of its folders it is asked from; everything else keeps the folder.
+        let top = self.host.working_copy(worktree)?;
+        // Kept until the run has started, so a refused start waits where it
+        // stood in the line.
+        let mut holding = self.host.host_process().hold(
+            &here,
+            &crate::host_process::protocol::PartAsk {
+                kind: sluice_seams::RunKind::Session,
+                place: top.unwrap_or_else(|| worktree.to_string()),
+                branch: self.branch.clone(),
+                cost: plan.cost_of(work),
+            },
+        )?;
         loop {
-            let mut holding = self.host.host_process().hold(
-                &here,
-                &crate::host_process::protocol::PartAsk {
-                    kind: sluice_seams::RunKind::Session,
-                    place: worktree.to_string(),
-                    branch: self.branch.clone(),
-                    cost: plan.cost_of(work),
-                },
-            )?;
             let part = loop {
                 match holding.next(std::time::Duration::from_millis(100))? {
                     Some(crate::host_process::Holds::Held(part)) => break part,
@@ -943,7 +949,6 @@ impl Exec<'_> {
                     return Ok(Started::Stopped);
                 }
             };
-            drop(holding);
             let _guard = s.seams().state.wait_lock(&self.branch)?;
             match s.start_session(plan, worktree, &session.head, work, part) {
                 Ok(started) => {

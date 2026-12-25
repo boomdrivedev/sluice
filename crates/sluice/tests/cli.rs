@@ -4205,6 +4205,66 @@ fn exec(f: &Fakes, args: &[&str]) -> (i32, String) {
     exec_with(f, 0, &Rounds(Cell::new(0)), args)
 }
 
+/// A `sluice exec` beside the test, on a thread of its own over the same
+/// world and room: it stands at a pause until the test has it look again.
+struct Beside {
+    go: std::sync::mpsc::Sender<()>,
+    paused: std::sync::mpsc::Receiver<()>,
+    thread: std::thread::JoinHandle<(i32, String)>,
+}
+
+/// The pause of a [`Beside`]: it says that it pauses, and is stopped where
+/// its test ends.
+struct Stands {
+    go: std::sync::mpsc::Receiver<()>,
+    paused: std::sync::mpsc::Sender<()>,
+}
+
+impl Pause for Stands {
+    fn pause(&self) -> bool {
+        self.paused.send(()).is_ok() && self.go.recv().is_ok()
+    }
+}
+
+impl Beside {
+    /// `sluice exec <branch> --worktree <worktree>`, up to its first pause.
+    fn exec(f: &Fakes, worktree: &str) -> Beside {
+        // The room is made by the first command that asks for it.
+        let bound = sluice_seams::Tests::bound(&f.tests).unwrap();
+        let room = support::fake_room(bound, 0);
+        let tops = support::TOPS.with(|t| t.borrow().clone());
+        let world = f.world.clone();
+        let args = [BRANCH, "--worktree", worktree].map(str::to_string);
+        let (go, gone) = std::sync::mpsc::channel();
+        let (pauses, paused) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            support::ROOM.with(|r| *r.borrow_mut() = Some(room));
+            support::TOPS.with(|t| *t.borrow_mut() = tops);
+            let stands = Stands {
+                go: gone,
+                paused: pauses,
+            };
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            exec_with(&Fakes::of(world), 0, &stands, &args)
+        });
+        let beside = Beside { go, paused, thread };
+        assert!(beside.paused.recv().is_ok(), "it ended before a pause");
+        beside
+    }
+
+    /// It looks once more, up to its next pause: whether it still runs.
+    fn looks(&self) -> bool {
+        self.go.send(()).is_ok() && self.paused.recv().is_ok()
+    }
+
+    /// It looks until it ends: its exit and what it said.
+    fn ends(self) -> (i32, String) {
+        let looks = (0..50).take_while(|_| self.looks()).count();
+        assert!(looks < 50, "waited too long");
+        self.thread.join().expect("the exec beside")
+    }
+}
+
 /// The arguments: a branch, and a command after `--`.
 #[test]
 fn exec_takes_a_branch_and_a_command() {
@@ -4499,25 +4559,155 @@ fn the_overview_names_the_runs_waiting_and_the_turn() {
 /// A start the check seam refuses at the host's bound, another
 /// repository's run having taken the last one after the count was read,
 /// waits as one the count refused, says so once, and starts on the next
-/// try.
+/// try, before another worktree's that came to wait at the refusal.
 #[test]
 fn exec_waits_on_a_start_refused_at_the_bound() {
     let f = setup();
-    work(
-        &f,
-        "unit/a",
-        "agent-a",
-        &[("plugin/lib/plan.py", Some("p2"))],
-    );
+    f.world.host_limit(1);
+    f.world.hold_runs(true);
+    for (worktree, agent) in [("unit/a", "agent-a"), ("unit/b", "agent-b")] {
+        work(&f, worktree, agent, &[("plugin/lib/plan.py", Some(agent))]);
+    }
     f.world.refuse_next_start();
-    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    let other: RefCell<Option<Beside>> = RefCell::new(None);
+    let places = || -> Vec<String> {
+        let requests = f.world.requests();
+        requests.into_iter().map(|r| r.place.name).collect()
+    };
+    let pause = Then(Cell::new(0), |n| {
+        match n {
+            1 => {
+                assert!(f.world.started().is_empty(), "its start was refused");
+                *other.borrow_mut() = Some(Beside::exec(&f, "unit/b"));
+                assert!(f.world.started().is_empty(), "it goes behind");
+            }
+            2 => {
+                assert!(other.borrow().as_ref().unwrap().looks());
+                assert_eq!(f.world.started().len(), 1);
+                assert_eq!(places().last().unwrap(), "session/unit/a");
+                f.world.complete_all();
+            }
+            _ => {}
+        }
+        true
+    });
+    let (code, out) = exec_with(&f, 0, &pause, &[BRANCH, "--worktree", "unit/a"]);
     assert_eq!(code, LANDED, "{out}");
     assert_eq!(
         out.matches("waiting: the host is full\n").count(),
         1,
         "{out}"
     );
+    f.world.hold_runs(false);
+    let (code, out) = other.take().expect("the other's exec").ends();
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(f.world.started().len(), 2);
+    assert_eq!(places().last().unwrap(), "session/unit/b");
+}
+
+/// `room.in_line` of a document of `sluice <args>`, the worktree and the
+/// branch of each run in it.
+fn in_line(f: &Fakes, args: &[&str]) -> Vec<(String, String)> {
+    let (code, out) = sluice(f, args);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    let runs = doc["room"]["in_line"].as_array().expect("a list").clone();
+    runs.iter()
+        .map(|run| {
+            assert_eq!(run["repository"], "/fake/repo.git", "{run}");
+            let of = |key: &str| run[key].as_str().unwrap().to_string();
+            (of("worktree"), of("branch"))
+        })
+        .collect()
+}
+
+/// `sluice status` lists the runs that wait for room, the first to start
+/// first, and `sluice status --json` and `sluice overview --json` give the
+/// same: after a run of a worktree starts, its next stands behind another
+/// worktree's.
+#[test]
+fn the_status_lists_the_line_in_its_order() {
+    let f = setup();
+    f.world.host_limit(1);
+    f.world.session_run("/w/other", true);
+    f.world.hold_runs(true);
+    for (worktree, agent) in [("/w/a", "agent-a"), ("/w/b", "agent-b")] {
+        work(&f, worktree, agent, &[("plugin/lib/plan.py", Some(agent))]);
+    }
+    let listed = || -> Vec<String> {
+        let (_, text) = sluice(&f, &["status"]);
+        let lines = text.lines().skip_while(|l| !l.starts_with("host: "));
+        lines.skip(1).map(str::to_string).collect()
+    };
+    assert!(listed().is_empty(), "none waits");
+    assert!(in_line(&f, &["status", "--json"]).is_empty());
+    let [first, second, other] = ["/w/a", "/w/a", "/w/b"].map(|w| Beside::exec(&f, w));
+    f.world.kill_session("/w/other");
+    assert!(first.looks());
     assert_eq!(f.world.started().len(), 1);
+    assert_eq!(
+        listed(),
+        [
+            format!("waiting 1: /w/b → {BRANCH}"),
+            format!("waiting 2: /w/a → {BRANCH}"),
+        ]
+    );
+    let left = [("/w/b", BRANCH), ("/w/a", BRANCH)];
+    let left = left.map(|(w, b)| (w.to_string(), b.to_string()));
+    assert_eq!(in_line(&f, &["status", "--json"]), left);
+    assert_eq!(in_line(&f, &["overview", "--json"]), left);
+    f.world.hold_runs(false);
+    f.world.complete_all();
+    for exec in [first, other, second] {
+        let (code, out) = exec.ends();
+        assert_eq!(code, LANDED, "{out}");
+    }
+    assert!(listed().is_empty(), "none waits");
+}
+
+/// Two runs asked from two folders of one worktree are that worktree's in
+/// the host's line: another worktree's run starts between them.
+#[test]
+fn execs_of_two_folders_of_a_worktree_count_as_one() {
+    let f = setup();
+    f.world.host_limit(1);
+    f.world.session_run("/w/other", true);
+    f.world.hold_runs(true);
+    support::TOPS.with(|t| {
+        for folder in ["/w/a/app", "/w/a/lib"] {
+            t.borrow_mut().insert(folder.into(), "/w/a".into());
+        }
+    });
+    let folders = ["/w/a/app", "/w/a/lib", "/w/b"];
+    for folder in folders {
+        work(&f, folder, folder, &[("plugin/lib/plan.py", Some(folder))]);
+    }
+    let [app, lib, other] = folders.map(|w| Beside::exec(&f, w));
+    let waiting = in_line(&f, &["status", "--json"]);
+    let worktrees: Vec<&str> = waiting.iter().map(|(w, _)| w.as_str()).collect();
+    assert_eq!(worktrees, ["/w/a", "/w/a", "/w/b"]);
+    let last = || f.world.requests().pop().unwrap().place.name;
+
+    f.world.kill_session("/w/other");
+    assert!(lib.looks() && other.looks());
+    assert!(f.world.started().is_empty(), "the first asked is first");
+    assert!(app.looks());
+    // Everything but the line keeps the folder.
+    assert_eq!(last(), "session//w/a/app");
+    f.world.complete_all();
+    assert_eq!(app.ends().0, LANDED);
+
+    assert!(lib.looks());
+    assert_eq!(f.world.started().len(), 1, "the other worktree is next");
+    assert!(other.looks());
+    assert_eq!(last(), "session//w/b");
+    f.world.complete_all();
+    assert_eq!(other.ends().0, LANDED);
+
+    assert!(lib.looks());
+    assert_eq!(last(), "session//w/a/lib");
+    f.world.complete_all();
+    assert_eq!(lib.ends().0, LANDED);
 }
 
 /// A session run never uses what the reserve keeps; stopped while waiting,
@@ -4746,7 +4936,7 @@ fn overview_shows_an_agents_check_and_the_hosts_room() {
         serde_json::json!({
             "bound": 3, "queue": 0, "sessions": 1, "reserve": 1,
             "waiting": {"queue": 0, "sessions": 0}, "turn": "queue",
-            "repositories": {},
+            "repositories": {}, "in_line": [],
         })
     );
     assert_eq!(
@@ -6299,6 +6489,7 @@ fn wait_says_why_a_pass_is_not_signed_and_what_to_do() {
                 timed_out: false,
                 why: None,
                 untaken: false,
+                never_cached: Vec::new(),
             });
             r.place = None;
             r.run = None;
@@ -16451,6 +16642,183 @@ fn check_prints_the_example_of_each_state() {
     assert_eq!(refused["error"]["kind"], "refused");
     let message = refused["error"]["message"].as_str().unwrap();
     assert!(message.ends_with("has #soak"), "{message}");
+}
+
+/// satisfies: `a-read-of-sluice-changes-nothing`: `sluice check --status`
+/// prints where each named check stands, in the form that an ask prints, and
+/// exits 0 wherever that is; it asks for none and writes nothing; and each
+/// command that its refusal names is a status too.
+#[test]
+fn check_status_says_where_checks_stand() {
+    let none = |_| -> bool { panic!("it does not wait") };
+    let (f, revision) = checked("[\"linux-x64\"]");
+    f.world.tag("v0.42.0", &revision);
+    let short = revision.short();
+    from_the_pool(&f, &revision, "cli:tools", true, ASKED_AT, 372_000);
+    let stands = |named: &str, checks: &[&str]| {
+        let mut args = vec![named, "--status"];
+        checks.iter().for_each(|c| args.extend(["--check", c]));
+        let before = f.world.version("main");
+        let (code, out, _) = check(&f, &args, none);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(f.world.version("main"), before, "a status wrote");
+        out
+    };
+
+    // Nobody asked: a task's pass reads, and a tag's tasks are not known.
+    assert_eq!(
+        stands("v0.42.0", &["cli:tools", "#check-e2e"]),
+        format!(
+            "v0.42.0 is {short}, landed on main\n\
+             \x20 cli:tools   linux-x64  pool forge  passed     6m12s\n\
+             \x20 #check-e2e  linux-x64              not asked\n"
+        )
+    );
+    pool_lead(&f).step("main").unwrap();
+    assert!(f.world.launches().is_empty(), "a status asked for a check");
+
+    // Asked for: it waits, with why; it runs; and it failed, each time.
+    let (code, _, _) = check(&f, &[short, "--check", "#check-e2e"], none);
+    assert_eq!(code, 0);
+    let out = stands(short, &["#check-e2e"]);
+    assert!(out.starts_with(&format!("{short}, landed on main\n")));
+    let waits = "waiting\n    the next round of main opens its run\n";
+    assert!(out.ends_with(waits), "{out}");
+    pool_lead(&f).step("main").unwrap();
+    let since = ASKED_AT.to_string();
+    let running = sluice_seams::Job::Running { since };
+    f.world.move_job(&f.world.launches()[0].claim, running);
+    pool_lead(&f).step("main").unwrap();
+    let out = stands(short, &["#check-e2e"]);
+    assert!(out.ends_with("pool forge  running\n"), "{out}");
+    from_the_pool(&f, &revision, "cli:e2e", false, ASKED_AT, 700_000);
+    from_the_pool(&f, &revision, "site:e2e", true, ASKED_AT, 90_000);
+    job_ends(&f, &[("cli:e2e", false), ("site:e2e", true)], "", false);
+    for _ in 0..2 {
+        let out = stands(short, &["#check-e2e"]);
+        assert!(out.contains("failed"), "{out}");
+        assert!(out.contains("\n    cli:e2e failed\n"), "{out}");
+        assert!(out.contains("\n    its log: https://github.com/"), "{out}");
+        pool_lead(&f).step("main").unwrap();
+    }
+    assert_eq!(f.world.launches().len(), 1);
+
+    // What it refuses, and the command that would answer.
+    let other = f.world.work(&revision, &[("lib", Some("2"))]);
+    let first = f.world.init("bolt/x", &[(POLICY_PATH, POLICY)]);
+    // An ask there gives the branch its records, by which it is found.
+    let args = [first.as_str(), "--check", "cli:e2e", "--branch", "bolt/x"];
+    assert_eq!(check(&f, &args, none).0, 0);
+    f.world.set_branch("bolt/x", &other);
+    f.world.tag_on_remote("v0.43.0", &revision);
+    for (named, words) in [
+        (other.as_str(), "main does not hold "),
+        ("main", "main is a branch"),
+        ("v0.43.0", "a status asks no remote: name the commit"),
+    ] {
+        let args = [named, "--check", "#check-e2e", "--status"];
+        let (code, out, _) = check(&f, &args, none);
+        assert_eq!(code, CONFLICT, "{out}");
+        assert!(out.starts_with("refused: ") && out.contains(words), "{out}");
+    }
+    let args = [
+        other.as_str(),
+        "--check",
+        "#check-e2e",
+        "--status",
+        "--json",
+    ];
+    let (code, out, _) = check(&f, &args, none);
+    assert_eq!(code, CONFLICT, "{out}");
+    let refused: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(refused["error"]["kind"], "refused");
+    assert_eq!(
+        refused["error"]["next"],
+        serde_json::json!([format!(
+            "sluice check {other} --check '#check-e2e' --branch bolt/x --status"
+        )])
+    );
+
+    // It follows nothing, so it takes no wait.
+    let line = [
+        "sluice",
+        "check",
+        short,
+        "--check",
+        "#check-e2e",
+        "--status",
+    ];
+    for more in [
+        &["--wait"][..],
+        &["--timeout", "9m"],
+        &["--wait", "--timeout", "9m"],
+    ] {
+        let e = Cli::try_parse_from(line.iter().chain(more)).expect_err("no line it can read");
+        assert_ne!(e.exit_code(), 0, "the binary exits 64 for it: {e}");
+    }
+    let help = Cli::try_parse_from(["sluice", "check", "--help"]).unwrap_err();
+    let help = help.to_string();
+    for told in [
+        "--check '#check-e2e' --status",
+        "with --status,\n       wherever the checks stand",
+        "no sluice host answers",
+    ] {
+        assert!(help.contains(told), "{told:?} is not in {help}");
+    }
+}
+
+/// satisfies: `a-read-of-sluice-changes-nothing`: `sluice check --status
+/// --json` prints, for each state, the document that the site shows for it,
+/// value for value: that of `sluice check --json`.
+#[test]
+fn check_status_prints_the_example_of_each_state() {
+    let none = |_| -> bool { panic!("it does not wait") };
+    let printed = |f: &Fakes, args: &[&str]| -> serde_json::Value {
+        let (code, out, _) = check(f, args, none);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out.lines().count(), 1, "one line: {out}");
+        serde_json::from_str(&out).unwrap()
+    };
+    let ask = |f: &Fakes, r: &Rev| printed(f, &[r.as_str(), "--check", "#check-e2e", "--json"]);
+    let status = |f: &Fakes, r: &Rev, check: &str| {
+        printed(f, &[r.as_str(), "--check", check, "--status", "--json"])
+    };
+
+    let (f, r) = checked("[\"linux-x64\"]");
+    assert_eq!(status(&f, &r, "#check-e2e"), example("not_asked", &r));
+
+    // Running, by the pool's own word of when it started.
+    ask(&f, &r);
+    pool_lead(&f).step("main").unwrap();
+    let running = sluice_seams::Job::Running {
+        since: "2026-12-22T21:04:49Z".into(),
+    };
+    f.world.move_job(&f.world.launches()[0].claim, running);
+    at(&f, "2026-12-22T21:04:50Z");
+    pool_lead(&f).step("main").unwrap();
+    assert_eq!(status(&f, &r, "#check-e2e"), example("running", &r));
+
+    // Failed, by what its job signed.
+    let ended = "2026-12-22T21:15:51Z";
+    at(&f, "2026-12-22T21:15:50Z");
+    from_the_pool(&f, &r, "cli:e2e", false, ended, 700_000);
+    from_the_pool(&f, &r, "site:e2e", true, ended, 90_000);
+    job_ends(&f, &[("cli:e2e", false), ("site:e2e", true)], "", false);
+    pool_lead(&f).step("main").unwrap();
+    assert_eq!(status(&f, &r, "#check-e2e"), example("failed", &r));
+
+    // Passed: a tag that was asked for, whose tasks its ask recorded.
+    let (f, r) = checked("[\"linux-x64\"]");
+    let (code, _, _) = check(&f, &[r.as_str(), "--check", "#check-tools"], none);
+    assert_eq!(code, 0);
+    from_the_pool(&f, &r, "cli:tools", true, "2026-12-22T21:10:23Z", 372_000);
+    assert_eq!(status(&f, &r, "#check-tools"), example("passed", &r));
+
+    // Waiting, on a system the pool has no runner for.
+    let (f, r) = checked("[\"linux-arm64\"]");
+    ask(&f, &r);
+    pool_lead(&f).step("main").unwrap();
+    assert_eq!(status(&f, &r, "#check-e2e"), example("waiting", &r));
 }
 
 /// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`:
