@@ -16,9 +16,10 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use anyhow::Result;
+use anyhow::{bail, Context, Result};
+use sluice_core::policy::POLICY_PATH;
 
-use crate::own_steps::{self, Carry, Layout, OwnLine, Reading};
+use crate::own_steps::{self, Carry, Layout, Leaves, OwnLine, Reading};
 
 /// Where the workflows live in a repository.
 pub const DIR: &str = ".github/workflows";
@@ -118,11 +119,16 @@ fn steps_of(job: &str) -> Vec<own_steps::Seg> {
 /// is the job that holds the room for the repository's own steps, under the
 /// name the template gives it, [`run_job`].
 fn layout() -> Layout<'static> {
-    let run = run_job();
+    layout_of(run_job(), &job_of)
+}
+
+/// The [`layout`] of a workflow whose run job is `run`, each of its lines in
+/// the job `key` names.
+fn layout_of<'a>(run: &'a str, key: &'a dyn Fn(&[&str], usize) -> String) -> Layout<'a> {
     Layout {
         open: ROOM_OPEN,
         close: ROOM_CLOSE,
-        key: &job_of,
+        key,
         list: &steps_of,
         own_line: Some(OwnLine {
             line: "packages: write",
@@ -138,6 +144,41 @@ fn layout() -> Layout<'static> {
 /// differing; or the repository's own steps leaving the run job's.
 pub fn read(had: &str, wants: &str) -> Result<Reading> {
     own_steps::read(had, wants, &layout())
+}
+
+/// How a workflow stands to the one of its name that has landed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Beside {
+    /// The same, but for the repository's own steps and the run job's
+    /// `packages: write`.
+    Same,
+    /// The same but for steps of the repository's own that leave their job.
+    Leaves(Leaves),
+    /// Another.
+    Other,
+}
+
+/// How `had` stands to `landed`, whichever sluice wrote that one: its run
+/// job is the job that holds its room, by the name it has there. One with
+/// no room, or that is not YAML, is the same by its bytes alone.
+pub fn beside(had: &str, landed: &str) -> Beside {
+    if had == landed {
+        return Beside::Same;
+    }
+    let lines: Vec<&str> = landed.lines().collect();
+    let Some(room) = lines.iter().position(|l| l.trim() == ROOM_OPEN) else {
+        return Beside::Other;
+    };
+    let run = job_at(&lines, room);
+    let layout = layout_of(&run, &job_at);
+    let Some(written) = own_steps::emptied(landed, &layout) else {
+        return Beside::Other;
+    };
+    match own_steps::read(had, &written, &layout) {
+        Ok(Reading::AsWritten { .. }) => Beside::Same,
+        Ok(Reading::Leaves(l)) => Beside::Leaves(l),
+        Ok(Reading::Differs(_)) | Err(_) => Beside::Other,
+    }
 }
 
 /// What a workflow as sluice writes it holds of the repository's own, as
@@ -161,7 +202,7 @@ pub fn carry(had: &str, wants: &str) -> Result<Carry> {
 }
 
 /// sluice's action as the templates name it, at its released major.
-const ACTION: &str = "boomdrivedev/sluice-action";
+pub const ACTION: &str = "boomdrivedev/sluice-action";
 const RELEASED: &str = "@v1";
 
 /// `sluice.yml` as this sluice writes it.
@@ -195,6 +236,143 @@ pub fn sluice_pr_at(runners: &BTreeMap<String, String>, action: Option<&str>) ->
         entries.join(", ")
     );
     at_action(&SLUICE_PR_TEMPLATE.replace(RUNNERS_LINE, &line), action)
+}
+
+/// The runner GitHub hosts for a system, by its `os` and `arch` as
+/// `[systems]` names them.
+fn hosted_runner(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("linux", "x86_64") => Some("ubuntu-24.04"),
+        ("linux", "aarch64") => Some("ubuntu-24.04-arm"),
+        ("macos", "aarch64") => Some("macos-15"),
+        ("macos", "x86_64") => Some("macos-15-intel"),
+        ("windows", "x86_64") => Some("windows-2025"),
+        _ => None,
+    }
+}
+
+/// What a policy's text says of its pool on GitHub: the first it names, or
+/// what `sluice init actions` names in the one it appends.
+#[derive(Clone, Debug)]
+pub enum Pool {
+    Named {
+        name: String,
+        runners: BTreeMap<String, String>,
+        /// Whether the pool names a setup.
+        setup: bool,
+        /// The commit of sluice's action its workflows name, by its full
+        /// hash, where its `github` table names one while sluice's release
+        /// is stuck.
+        action: Option<String>,
+    },
+    Unnamed {
+        /// The runner for each system `[systems]` names that GitHub hosts,
+        /// else `linux-x64`'s.
+        runners: BTreeMap<String, String>,
+        /// Whether the policy names `[systems]`.
+        systems: bool,
+        /// Each system `[systems]` names that GitHub hosts no runner for,
+        /// as `<name> (<os> <arch>)`.
+        unhosted: Vec<String>,
+    },
+}
+
+impl Pool {
+    /// The two workflows as this sluice writes them for the pool, each by
+    /// its name in [`DIR`]: what `sluice init actions` writes, and what the
+    /// settings check holds a tree's to.
+    pub fn files(&self) -> [(&'static str, String); 2] {
+        let (runners, action) = match self {
+            Pool::Named {
+                runners, action, ..
+            } => (runners, action.as_deref()),
+            Pool::Unnamed { runners, .. } => (runners, None),
+        };
+        [
+            (SLUICE, sluice_at(action)),
+            (SLUICE_PR, sluice_pr_at(runners, action)),
+        ]
+    }
+}
+
+/// The pool on GitHub of the policy whose text is `policy`, or the words
+/// that refuse the policy one.
+pub fn pool_of(policy: &str) -> Result<Pool> {
+    let table: toml::Table = policy
+        .parse()
+        .with_context(|| format!("reading {POLICY_PATH}"))?;
+    let pools = table.get("pools").and_then(|p| p.as_table());
+    let github = pools.and_then(|p| {
+        p.iter()
+            .filter_map(|(name, v)| Some((name, v.as_table()?)))
+            .find(|(_, t)| t.contains_key("github"))
+    });
+    if let Some((name, pool)) = github {
+        let runners = pool
+            .get("runners")
+            .and_then(|r| r.as_table())
+            .map(|r| {
+                r.iter()
+                    .filter_map(|(s, v)| Some((s.clone(), v.as_str()?.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let setup = match pool.get("setup") {
+            Some(toml::Value::String(s)) => !s.is_empty(),
+            Some(toml::Value::Array(a)) => !a.is_empty(),
+            _ => false,
+        };
+        // While sluice's release is stuck, the pool names the commit of
+        // sluice's action that names its fix build, and both workflows name
+        // the action at it by its full hash
+        // (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build`).
+        let action = match pool.get("github").and_then(|g| g.get("action")) {
+            None => None,
+            Some(toml::Value::String(c)) if is_full_hash(c) => Some(c.clone()),
+            Some(v) => bail!(
+                "{POLICY_PATH}'s [pools.{name}] github.action is {v}, where it names a commit of \
+                 sluice's action by its full hash, forty lowercase hexadecimal digits"
+            ),
+        };
+        return Ok(Pool::Named {
+            name: name.clone(),
+            runners,
+            setup,
+            action,
+        });
+    }
+    let signers = table.get("signers").and_then(|s| s.as_table());
+    if signers.is_some_and(|s| s.contains_key("github")) {
+        bail!(
+            "{POLICY_PATH} names [signers.github] and no pool on GitHub; name the pool, or rename the signer"
+        );
+    }
+    if pools.is_some_and(|p| p.contains_key("github")) {
+        bail!("{POLICY_PATH} names [pools.github], which is no pool on GitHub");
+    }
+    let mut runners = BTreeMap::new();
+    let mut unhosted = Vec::new();
+    let systems = table.get("systems").and_then(|s| s.as_table());
+    for (name, s) in systems.into_iter().flatten() {
+        let field = |k: &str| s.get(k).and_then(|v| v.as_str()).unwrap_or_default();
+        match hosted_runner(field("os"), field("arch")) {
+            Some(runner) => {
+                runners.insert(name.clone(), runner.to_string());
+            }
+            None => unhosted.push(format!("{name} ({} {})", field("os"), field("arch"))),
+        }
+    }
+    if systems.is_none() {
+        runners.insert("linux-x64".into(), "ubuntu-24.04".into());
+    }
+    if runners.is_empty() {
+        bail!("{POLICY_PATH}'s [systems] names no system GitHub hosts a runner for");
+    }
+    Ok(Pool::Unnamed {
+        runners,
+        systems: systems.is_some(),
+        unhosted,
+    })
 }
 
 /// `template` with each of its steps of sluice's action, the run's and the
@@ -284,6 +462,63 @@ mod tests {
             ("linux-x64".to_string(), "ubuntu-24.04".to_string()),
             ("linux-arm64".to_string(), "ubuntu-24.04-arm".to_string()),
         ])
+    }
+
+    /// A workflow is the landed one where its bytes are, or where it differs
+    /// in the repository's own steps or the run job's `packages: write`
+    /// alone, whichever sluice wrote the landed one and whatever it names
+    /// its run job; a step that leaves its job is told by its line.
+    #[test]
+    fn a_file_is_the_landed_one_but_for_the_repositorys_own() {
+        let earlier = include_str!("../../../tests/profiles/github/earlier-sluice.yml");
+        let open = format!("      {ROOM_OPEN}\n");
+        let with = |file: &str, own: &str| file.replacen(&open, &format!("{open}{own}"), 1);
+        let step = "      - run: echo mine\n";
+        for written in [sluice(), earlier.to_string()] {
+            let landed = with(&written, "      - run: echo landed\n");
+            for landed in [&written, &landed] {
+                assert_eq!(beside(landed, landed), Beside::Same);
+                let own = with(&written, step);
+                assert_eq!(beside(&own, landed), Beside::Same);
+                assert_eq!(beside(&written, landed), Beside::Same);
+
+                let read = "      contents: read\n";
+                let packages =
+                    |file: &str| file.replacen(read, &format!("{read}      packages: write\n"), 1);
+                assert_eq!(beside(&packages(&own), landed), Beside::Same);
+                assert_eq!(beside(&own, &packages(landed)), Beside::Same);
+                // In the sign job, it is no line of the repository's.
+                let at = own.rfind(read).unwrap() + read.len();
+                let signs = format!("{}      packages: write\n{}", &own[..at], &own[at..]);
+                assert_eq!(beside(&signs, landed), Beside::Other);
+
+                let moved = own.replacen("runs-on: ubuntu-latest", "runs-on: ours", 1);
+                assert_ne!(moved, own);
+                assert_eq!(beside(&moved, landed), Beside::Other);
+
+                let left = with(&written, &format!("{step}    environment: production\n"));
+                let line = 1 + left
+                    .lines()
+                    .position(|l| l == "    environment: production")
+                    .unwrap();
+                match beside(&left, landed) {
+                    Beside::Leaves(l) => assert_eq!(l.line, line, "{l}"),
+                    other => panic!("{other:?}"),
+                }
+                assert_eq!(beside(&left, &left), Beside::Same);
+            }
+        }
+        assert_eq!(beside(&sluice(), earlier), Beside::Other);
+
+        // With no room, and with no YAML, by the bytes alone.
+        let roomless = "on: push\njobs:\n  a:\n    steps:\n      - run: echo a\n";
+        assert_eq!(beside(roomless, roomless), Beside::Same);
+        let other = roomless.replace("echo a", "echo b");
+        assert_eq!(beside(&other, roomless), Beside::Other);
+        let broken = sluice().replace("jobs:\n", "jobs: [\n");
+        assert_eq!(beside(&broken, &broken), Beside::Same);
+        assert_eq!(beside(&with(&broken, step), &broken), Beside::Other);
+        assert_eq!(beside(&sluice(), &broken), Beside::Other);
     }
 
     /// While sluice's release is stuck, the pool names the commit of

@@ -8,7 +8,8 @@ use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use sluice_seams::{Contested, Formed, HostCopy, Rev, Session, Submitter};
+use sluice_seams::{Contested, Formed, HostCopy, Rev, Session, SettingsRefusal, Submitter};
+use tracing::debug;
 
 use crate::deliveries::{confirmed_line, store_name, DriveStore, StoreReader};
 use crate::line::Line;
@@ -17,6 +18,8 @@ use crate::overview::{after_landed, BranchView};
 use crate::records::{
     CandidateState, Event, InStep, QueueStep, State, Submission, Withdrawal, SUBMISSION_SCHEMA,
 };
+use crate::settings::{branch_lacks, mended_by, unread_keys, GateEntry, SettingsRead};
+use crate::step::passes_through;
 use crate::takes::OpenTake;
 use crate::{Found, Sluice};
 
@@ -188,6 +191,15 @@ pub enum SubmitRefusal {
     /// worktree, keeps out of CI, so the branch cannot pass
     /// (`a-submit-is-refused-while-its-gate-requires-a-check-the-runner-never-runs`).
     KeptOut(Vec<KeptOut>),
+    /// The tree of the head fails the settings check, for more than the
+    /// branch's own revision fails it for
+    /// (`a-candidate-whose-tree-gives-no-readable-gate-fails-the-settings-check`).
+    Settings {
+        refusals: Vec<SettingsRefusal>,
+        /// The head lacks the branch's revision, so the tree may fail for
+        /// what has landed since.
+        behind: bool,
+    },
     /// The head's work is a branch that follows the branch submitted to and
     /// holds a take of it open: the branch's own submission to its base is
     /// taken once the take is decided
@@ -468,6 +480,10 @@ pub struct Status {
     /// the branch held on a check whose key names a file the tree does not
     /// hold, and the entries it holds.
     pub key_held: Option<crate::records::KeyHold>,
+    /// The checks the branch's own policy requires that no task of its own
+    /// tree gives, and the submissions that wait on them
+    /// (`a-branch-already-naming-a-check-nothing-gives-blames-no-one`).
+    pub gate_held: Option<crate::records::GateHold>,
     /// Each host or pool whose runs of the branch could not start, the
     /// queue's own fault, for each system, with the step that failed, its
     /// words and when it tries again
@@ -620,7 +636,7 @@ impl Sluice<'_> {
         let Some(at) = self.seams.branch.fetch(branch)? else {
             return Ok(own);
         };
-        let Some(rules) = self.rules_at(branch, &at)? else {
+        let Some(rules) = self.rules_in_force(branch, &at)? else {
             return Ok(own);
         };
         if self.seams.branch.copy(branch)? == HostCopy::Itself {
@@ -792,7 +808,7 @@ impl Sluice<'_> {
         let tip = self.seams.branch.fetch(&req.branch)?;
         match &tip {
             None => whole(SubmitRefusal::NoBranch),
-            Some(tip) if self.rules_at(&req.branch, tip)?.is_none() => {
+            Some(tip) if self.rules_in_force(&req.branch, tip)?.is_none() => {
                 whole(SubmitRefusal::NotManaged)
             }
             Some(_) => {
@@ -820,21 +836,6 @@ impl Sluice<'_> {
         if !refused.is_empty() {
             return Ok(Err(refused));
         }
-        let mut refused = Vec::new();
-        // Each place's runner is asked which of the gate's required checks
-        // it keeps out of CI; a place that keeps one out is refused, and
-        // the act with it. A branch named has no worktree to ask, so is
-        // taken with nothing asked.
-        let mut warnings = Vec::new();
-        for (name, session, _) in &sessions {
-            match self.check_kept_out(session, &req.branch, &tip)? {
-                Ok(w) => warnings.push(w),
-                Err(r) => refused.push((name.to_string(), r)),
-            }
-        }
-        if !refused.is_empty() {
-            return Ok(Err(refused));
-        }
         // From a worktree on a branch sluice lands on, the remote's revision
         // of it; a branch named, as it was read.
         let submitted = sessions
@@ -844,6 +845,33 @@ impl Sluice<'_> {
                 None => self.submitted_head(s),
             })
             .collect::<Result<Vec<_>>>()?;
+        // Each head's own settings are read, and each place's runner is
+        // asked which tasks its tree has; a tree that fails is refused, and
+        // the act with it.
+        let mut refused = Vec::new();
+        let mut warnings = Vec::new();
+        for ((name, session, _), at) in sessions.iter().zip(&submitted) {
+            match self.check_settings(session, &at.head, &req.branch, &tip)? {
+                Ok(w) => warnings.push(w),
+                Err(r) => refused.push((name.to_string(), r)),
+            }
+        }
+        if !refused.is_empty() {
+            return Ok(Err(refused));
+        }
+        // Each place's runner is asked which of the gate's required checks
+        // it keeps out of CI; a place that keeps one out is refused, and
+        // the act with it. A branch named has no worktree to ask, so is
+        // taken with nothing asked.
+        for ((name, session, _), warned) in sessions.iter().zip(&mut warnings) {
+            match self.check_kept_out(session, &req.branch, &tip)? {
+                Ok(w) => warned.extend(w),
+                Err(r) => refused.push((name.to_string(), r)),
+            }
+        }
+        if !refused.is_empty() {
+            return Ok(Err(refused));
+        }
         let sessions: Vec<Session> = sessions.into_iter().map(|(_, s, _)| s).collect();
         // A submit asked again at the heads its places' live entries hold
         // is the first submit delivered twice: those entries are given
@@ -986,7 +1014,7 @@ impl Sluice<'_> {
         let Some(at) = self.seams.branch.fetch(branch)? else {
             return Ok(Err(SubmitRefusal::NoHead(branch.into())));
         };
-        if self.rules_at(branch, &at)?.is_none() {
+        if self.rules_in_force(branch, &at)?.is_none() {
             return Ok(Err(SubmitRefusal::NotLandedOn));
         }
         let session = Session {
@@ -1001,6 +1029,98 @@ impl Sluice<'_> {
             copy: None,
         };
         Ok(Ok((session, submitted)))
+    }
+
+    /// Refuse `session`'s submission of `head` to `branch`, whose revision
+    /// is `tip`, when the head's tree fails the settings check
+    /// (`a-candidate-whose-tree-gives-no-readable-gate-fails-the-settings-check`);
+    /// otherwise the warnings to take it with. The settings are read at the
+    /// head, and the tasks are listed in the session's worktree: a session
+    /// with none on this host, or whose worktree is not at the head, has its
+    /// settings alone read. What the branch's own revision fails for too is
+    /// no refusal but a warning, since the submission waits on the branch
+    /// (`a-branch-already-naming-a-check-nothing-gives-blames-no-one`).
+    /// Since the head may lack what the branch has landed, it is read beside
+    /// the revision it was cut from too, which no round's reading is.
+    /// Writes nothing.
+    pub fn check_settings(
+        &self,
+        session: &Session,
+        head: &Rev,
+        branch: &str,
+        tip: &Rev,
+    ) -> Result<std::result::Result<Vec<String>, SubmitRefusal>> {
+        let refused = |refusals| -> Result<_> {
+            let behind = !self.seams.branch.contains(head, tip)?;
+            Ok(Err(SubmitRefusal::Settings { refusals, behind }))
+        };
+        let waits = |held: Vec<GateEntry>| -> Vec<String> {
+            held.iter()
+                .map(|e| {
+                    format!(
+                        "{}: the submission waits until work lands that {}",
+                        branch_lacks(branch, e),
+                        mended_by(e)
+                    )
+                })
+                .collect()
+        };
+        let unread = |e: &anyhow::Error| {
+            vec![format!(
+                "the task runner could not be started, so whether each check that {branch} \
+                 requires has a task was not read: {e:#}"
+            )]
+        };
+        let cut_from = self.cut_from(head, branch, tip);
+        let settings = match self.settings_at(branch, head, Some(tip), cut_from.as_ref())? {
+            SettingsRead::Refused(why) => {
+                return match self.part_refusals(tip, &why) {
+                    Ok((own, held)) if own.is_empty() => Ok(Ok(waits(held))),
+                    Ok((own, _)) => refused(own),
+                    Err(e) if passes_through(&e) => Err(e),
+                    Err(_) => refused(why),
+                }
+            }
+            SettingsRead::Read(settings) => settings,
+        };
+        let worktree = session.from.path.as_ref().filter(|_| session.head == *head);
+        let (Some(worktree), Some(listing)) = (worktree, settings.listing()) else {
+            return Ok(Ok(Vec::new()));
+        };
+        let listed = match self.seams.tests.listed_in(Path::new(worktree), &listing) {
+            Ok(listed) => listed,
+            Err(e) if passes_through(&e) => return Err(e),
+            Err(e) => return Ok(Ok(unread(&e))),
+        };
+        let Some(why) = listed.refused() else {
+            return Ok(Ok(Vec::new()));
+        };
+        let (own, held) = match self.part_refusals(tip, &settings.refusals(&why)) {
+            Ok(parted) => parted,
+            Err(e) if passes_through(&e) => return Err(e),
+            Err(e) => return Ok(Ok(unread(&e))),
+        };
+        if !own.is_empty() {
+            return refused(own);
+        }
+        Ok(Ok(waits(held)))
+    }
+
+    /// The revision of `branch` that `head` was cut from, its merge base with
+    /// the branch's revision `tip`; `None` where that is `tip` itself, where
+    /// the two share no commit, and where it cannot be read, which then
+    /// counts for nothing.
+    fn cut_from(&self, head: &Rev, branch: &str, tip: &Rev) -> Option<Rev> {
+        match self.seams.branch.merge_base(head, tip) {
+            Ok(base) => base.filter(|base| base != tip),
+            Err(e) => {
+                debug!(
+                    sluice.branch = branch,
+                    "the revision of {branch} that {head} was cut from could not be read: {e:#}"
+                );
+                None
+            }
+        }
     }
 
     /// Refuse `session`'s submission to `branch`, whose revision is `tip`,
@@ -1131,7 +1251,7 @@ impl Sluice<'_> {
             }
             return Ok(Err(SubmitRefusal::NoBranch));
         };
-        if self.rules_at(branch, &tip)?.is_none() {
+        if self.rules_in_force(branch, &tip)?.is_none() {
             return Ok(Err(SubmitRefusal::NotManaged));
         }
         Ok(Ok(self.forecast_onto(
@@ -1162,7 +1282,7 @@ impl Sluice<'_> {
         if !branch.holds(&queue.tip)? || !branch.holds(head)? || self.lacks(&queue)? {
             return Ok(None);
         }
-        if self.rules_at(&view.branch, &queue.tip)?.is_none() {
+        if self.rules_in_force(&view.branch, &queue.tip)?.is_none() {
             return Ok(Some(Err(SubmitRefusal::NotManaged)));
         }
         Ok(Some(Ok(self.forecast_on(
@@ -1260,7 +1380,7 @@ impl Sluice<'_> {
         // counts names wait out of the chain, ahead of nothing; where the
         // approvals cannot be read, each one waits, as the round holds them
         // (design.md D3, D4).
-        let awaiting = match self.rules_at(branch, &tip)? {
+        let awaiting = match self.rules_in_force(branch, &tip)? {
             None => BTreeSet::new(),
             Some(rules) => {
                 let queued = || {
@@ -1759,7 +1879,7 @@ impl Sluice<'_> {
     /// from that revision names it. An update to it by anything but sluice
     /// is refused (`the-protection-refuses-a-change-of-a-guarded-refs-value`).
     pub fn protects(&self, branch: &str, at: &Rev) -> Result<bool> {
-        Ok(self.rules_at(branch, at)?.is_some())
+        Ok(self.rules_in_force(branch, at)?.is_some())
     }
 
     /// The submissions that still need `branch`: in a chain, or landing.
@@ -1891,7 +2011,18 @@ impl Sluice<'_> {
             None => None,
         };
         let parallel = rules.as_ref().map(|r| r.parallel);
-        let mut warnings = policy.map(|p| p.warnings).unwrap_or_default();
+        // The branch's own faults first: nobody is blamed for one, and work
+        // that mends it lands.
+        let faults = policy.iter().flat_map(unread_keys);
+        let says = |e: GateEntry| {
+            format!(
+                "{}; work that {} lands",
+                branch_lacks(branch, &e),
+                mended_by(&e)
+            )
+        };
+        let mut warnings: Vec<String> = faults.map(says).collect();
+        warnings.extend(policy.map(|p| p.warnings).unwrap_or_default());
         warnings.extend(kept_out.iter().map(|t| kept_out_warning(branch, t)));
         let refused = self
             .refusal(branch)?
@@ -1990,6 +2121,7 @@ impl Sluice<'_> {
             parallel,
             held: line.doc.held.clone(),
             key_held: line.doc.key_held.clone(),
+            gate_held: line.doc.gate_held.clone(),
             start_failures: crate::start_failures::views(&line.doc, &self.now()),
             landing_refused: line
                 .doc
@@ -2514,8 +2646,9 @@ mod tests {
             unreachable!("a submit reads no history")
         }
 
+        /// No head here shares a commit with a branch.
         fn merge_base(&self, _: &Rev, _: &Rev) -> Result<Option<Rev>> {
-            unreachable!("a submit reads no history")
+            Ok(None)
         }
 
         fn move_to(&self, _: &str, _: &Rev, _: &Rev) -> Result<Moved> {

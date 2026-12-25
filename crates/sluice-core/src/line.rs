@@ -55,8 +55,38 @@ pub struct RunOwner {
     pub opened: Option<String>,
     /// Whether its runs run every check they hold.
     pub every_check: bool,
+    /// The checks a combination drops with their tasks, of which no result
+    /// is asked for ([`Candidate::not_asked`]); empty for an asked revision.
+    pub not_asked: Vec<String>,
     /// Each check asked for, with its tasks; empty for a combination.
     names: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// What the runs of a combination or of an asked revision are read by.
+pub trait HoldsRuns {
+    fn runs(&self) -> &[SystemRun];
+    /// The checks it drops with their tasks, of which no result is asked for.
+    fn not_asked(&self) -> &[String];
+}
+
+impl HoldsRuns for Candidate {
+    fn runs(&self) -> &[SystemRun] {
+        &self.runs
+    }
+
+    fn not_asked(&self) -> &[String] {
+        &self.not_asked
+    }
+}
+
+impl HoldsRuns for RunOwner {
+    fn runs(&self) -> &[SystemRun] {
+        &self.runs
+    }
+
+    fn not_asked(&self) -> &[String] {
+        &self.not_asked
+    }
 }
 
 impl From<&Candidate> for RunOwner {
@@ -69,6 +99,7 @@ impl From<&Candidate> for RunOwner {
             runs: c.runs.clone(),
             opened: c.opened.clone(),
             every_check: c.every_check,
+            not_asked: c.not_asked.clone(),
             names: BTreeMap::new(),
         }
     }
@@ -84,6 +115,7 @@ impl From<&AskedChecks> for RunOwner {
             runs: a.runs.clone(),
             opened: None,
             every_check: true,
+            not_asked: Vec::new(),
             names: a
                 .checks
                 .iter()
@@ -943,6 +975,7 @@ mod tests {
                 not_run_runs: 0,
                 passed_at: None,
                 carries: Vec::new(),
+                not_asked: Vec::new(),
             })
             .collect();
         let files = std::iter::once((BRANCH_FILE.to_string(), to_document(&doc)))
@@ -1144,6 +1177,7 @@ mod tests {
             why: None,
             untaken,
             never_cached: Vec::new(),
+            settings: Vec::new(),
         };
         let mut line = reading(&[(1, "testing"), (2, "testing")], &[("1", &[1, 2])]);
         let ends = [

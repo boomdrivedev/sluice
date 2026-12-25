@@ -162,7 +162,9 @@ The run job hands over two files that say this, in the directory
   another word in it, sluice reads `start`.
 
 `setup` is a setup of the machine that couldn't be installed, or one the
-tree under test names that sluice can't read. The step that installs a
+tree under test names that sluice can't read. That can be an older sluice
+in the job, which refuses a setup that the host running the queue knows:
+the fault then gives the version that refused it. The step that installs a
 setup writes both files itself, since `sluice job run` never ran. A job that leaves no report and no `why` is a claim that lapsed,
 and counts toward the runs in a row.
 
@@ -309,10 +311,15 @@ jobs:
 - **checks**, on the system's runner. The action installs sluice, then
   the setup that the tree under test names for the pool, which
   [`sluice job setup`](/reference/commands/#sluice-job) reads
-  from the combination. It starts the claimed run as a host would,
-  with that setup in place of `[tests] toolchain`, so the job
-  installs no Nix unless the tree names `nix` or `devenv`, and keeps the
-  run's report. It keeps the checkout the checks ran in for
+  from the combination. Before any check starts, the job asks the
+  task runner for the combination's own list of tasks, and starts none
+  where a gate of its policy requires a check no task gives. It hands
+  over what it read, and the host that runs the queue reads that
+  combination too before it blames a submission. Otherwise it starts the
+  claimed run as a host would, with that setup in place of
+  `[tests] toolchain`, so the job installs no Nix unless the tree names
+  `nix` or `devenv`, and keeps the run's report. It keeps the checkout
+  the checks ran in for
   [your own steps](#your-own-steps-after-the-checks); the action's last
   step releases it after them, whatever they came to, and hands the
   report over. The job reads the repository and nothing else: it holds
@@ -327,10 +334,12 @@ jobs:
 The host that runs the branch's queue reads the tree's setup before it
 starts the workflow. Where the tree names a
 [setup sluice does not know](/reference/configuration/#setup-the-tools-on-a-pools-machine),
-or no pool of that name, no job starts. It's a
-[run the pool couldn't start](#a-run-the-pool-couldnt-start), at the step
-`setup`, and the host reads the tree again only once the pool's wait is
-over.
+or no pool of that name, no job starts: the combination fails the
+settings check, and the submission that made it so is blamed. For a check
+asked for at a landed revision it's a
+[run the pool couldn't start](#a-run-the-pool-couldnt-start) instead, at
+the step `setup`, and the host reads the tree again only once the pool's
+wait is over.
 
 That host records the run. Once the workflow run
 has completed and its sign job is done, the host downloads what the two
@@ -364,6 +373,55 @@ after job, and a [CodeBuild fleet](#a-codebuild-fleet)'s instance runs
 build after build, so a run on either keeps the executor the policy
 names. The action saves no cache, so no run restores what an earlier
 one saved.
+
+### What sluice needs of the workflow
+
+Each submission can change the workflow file, so sluice reads it in
+every combination before it starts a run, and refuses the submission
+that leaves a file it can't start a run in. The workflow each pool names
+must:
+
+- be in the tree, and be YAML;
+- take the inputs sluice sends, and require no other;
+- name the claim in its `run-name`, by which sluice finds the run;
+- run `boomdrivedev/sluice-action` as a step of a job;
+- keep the sign job's name.
+
+Where a pool names `sluice.yml`, both `sluice.yml` and `sluice-pr.yml`
+must also be what `sluice init actions` writes from the policy in the
+same tree. Two things in them stay yours: your own steps between the two
+`# sluice:` lines, and `packages: write` in the `checks` job.
+
+sluice refuses a submission for either file only when the submission
+changes that file, or changes the settings it's written from, and the
+file then isn't what sluice writes. The refusal gives its line number, what
+your file holds there, what sluice writes, and the version of the sluice
+that judged it:
+
+```text
+.github/workflows/sluice.yml line 51: it holds "runs-on: ours", where sluice writes "runs-on: ubuntu-latest"; sluice init actions --force writes it again and keeps your own steps (judged by sluice 0.138.0) (sluice-runs-in-a-workflow-by-its-own-action)
+```
+
+A change to the pool's `runners` or `action` changes what sluice writes,
+so run `sluice init actions --force` in the same work.
+
+A new version of sluice may write the files differently too. sluice
+leaves the older files alone: a submission that keeps them as the branch
+holds them lands, and so does one that brings them from the branch that
+yours [follows](/reference/configuration/#follow_base). So your hosts can
+take a newer sluice one at a time. Run `sluice init actions --force`
+once every host of the branch runs the newer sluice, since a host with an
+older one refuses the new files.
+
+It's the same for a workflow that a pool names and sluice can't start a
+run in. When the branch already holds the file that way, a submission
+that leaves it alone isn't blamed for it. One that changes the file and
+still leaves it unusable is refused.
+
+With no pool that names `sluice.yml`, sluice holds a file of either name
+to the same form only when it names sluice's action.
+
+sluice reads no other workflow of your repository, whatever it runs.
 
 ### Your own steps after the checks
 

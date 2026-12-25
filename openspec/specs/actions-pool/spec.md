@@ -823,24 +823,24 @@ judge it (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`,
 
 Before it starts a job on a pool on GitHub, sluice SHALL read the setup
 that the combination names. Where the tree names a setup that sluice does
-not list, or names no such pool, it SHALL start no job. It SHALL keep the
-fault under `pool/<pool>` with the step `setup` and why, blame no
-submission, and go on with the round
-(`a-run-whose-gate-never-started-blames-no-one@37faf01a03a0`).
+not list, or names no such pool, it SHALL start no job, and the
+combination SHALL fail the settings check
+(`a-candidate-whose-tree-gives-no-readable-gate-fails-the-settings-check@61672927766c`).
 
 #### Scenario: A setup that sluice does not list
 
-- **WHEN** #1's tree names `setup = "bun"` for the pool `github`, and
-  the host that leads `main` reaches its run
-- **THEN** no job starts, `sluice status main` names `pool/github`, the
-  step `setup`, `bun` and the setups that sluice knows, the operator is
-  warned, #1 is not blamed, and the combination counts no runs in a row
+- **WHEN** #1's tree names `setup = "bun"` for the pool `github`, whose
+  setup at `main` is `proto`, and the host that leads `main` reaches it
+- **THEN** no job starts, #1 fails the settings check, which names
+  `.config/sluice.toml`, `[pools.github] setup`, `bun` and the setups
+  that sluice knows, its sender is told, no fault of `pool/github` is
+  kept, and the queue goes on with #2
 
 #### Scenario: A tree that does not name the pool
 
 - **WHEN** #1's tree renames `[pools.github]` to `[pools.actions]`
-- **THEN** no job starts, and the fault says that the policy at the
-  combination's revision names no pool `github`
+- **THEN** no job starts, and #1 fails the settings check, which says
+  that the policy at the combination's revision names no pool `github`
 
 #### Scenario: Another run in the same round
 
@@ -854,6 +854,23 @@ submission, and go on with the round
 - **WHEN** the branch's pool is on CodeBuild, and the combination's tree
   names no pool of that name
 - **THEN** the job starts, since no setup is read for that pool
+
+### Requirement: An asked check whose tree's setup cannot be read is a fault
+
+A check asked for at a revision that has landed is brought by no
+submission. Where that revision's tree names no setup that sluice can
+read for the pool, sluice SHALL start no job. It SHALL keep the fault
+under `pool/<pool>` with the step `setup` and why, blame no submission,
+and go on with the round
+(`a-run-whose-gate-never-started-blames-no-one@37faf01a03a0`).
+
+#### Scenario: The landed revision names a setup that sluice does not list
+
+- **WHEN** a check is asked for at a landed revision whose tree names
+  `setup = "bun"` for the pool `github`
+- **THEN** no job starts, `sluice status main` names `pool/github`, the
+  step `setup`, `bun` and the setups that sluice knows, and the operator
+  is warned
 
 ### Requirement: A pool's job says why its tree's setup cannot be read
 

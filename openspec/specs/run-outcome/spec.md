@@ -767,9 +767,9 @@ it is. Under the wait it SHALL take no later combination either
 
 #### Scenario: A tree whose setup cannot be read
 
-- **WHEN** #1's tree names `setup = "bun"` for the pool `github`, which
-  sluice does not list, and the host that leads `main` reaches its run on
-  `linux-x64`
+- **WHEN** a check asked for at a landed revision, whose tree names
+  `setup = "bun"` for the pool `github`, which sluice does not list, has
+  its run on `linux-x64` reached by the host that leads `main`
 - **THEN** the fault of `pool/github` on `linux-x64` has the step `setup`
   and a wait of one minute, no round claims the run for the pool or reads
   the tree's setup before that minute has passed, and the round after it
@@ -844,11 +844,11 @@ step `setup`, since each tree names its own setup.
 
 #### Scenario: The setup of the queue's own tree
 
-- **WHEN** `main + #1`'s run could not start in `github` on `linux-x64`,
-  at the step `setup`, since its tree names `bun`, and an asked run for
-  `github` on `linux-x64` is open
-- **THEN** the asked run's job starts at the next round, while the run of
-  `main + #1` waits
+- **WHEN** `main + #1` fails the settings check, since its tree names
+  `bun` for the pool `github`, and an asked run for `github` on
+  `linux-x64` is open
+- **THEN** the asked run's job starts at the next round, since no wait of
+  `github` began
 
 ### Requirement: A submission that waits for a fault names it
 

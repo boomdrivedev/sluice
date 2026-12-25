@@ -56,6 +56,7 @@ fn on<'a>(h: &'a Harness, name: &str) -> Sluice<'a> {
         signer: Some("box".into()),
         systems: None,
         expire_after: sluice_core::EXPIRE_AFTER,
+        version: None,
     })
 }
 
@@ -1049,6 +1050,7 @@ fn taking<'a>(h: &'a Harness, name: &str, systems: &[&str]) -> Sluice<'a> {
         signer: Some("box".into()),
         systems: Some(systems.iter().map(|s| s.to_string()).collect()),
         expire_after: sluice_core::EXPIRE_AFTER,
+        version: None,
     })
 }
 
@@ -1678,6 +1680,7 @@ fn leading<'a>(h: &'a Harness, name: &str) -> Sluice<'a> {
         signer: Some("lead".into()),
         systems: None,
         expire_after: sluice_core::EXPIRE_AFTER,
+        version: None,
     })
 }
 
@@ -1741,6 +1744,7 @@ fn forge_job(h: &Harness, claim: &str) {
         signer: Some("forge".into()),
         systems: None,
         expire_after: sluice_core::EXPIRE_AFTER,
+        version: None,
     });
     for _ in 0..2 {
         job.step(BRANCH).unwrap();

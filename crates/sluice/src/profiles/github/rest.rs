@@ -283,6 +283,7 @@ fn posting_json(name: &str, posting: &Posting) -> Value {
         Status::InProgress => ("in_progress", None),
         Status::Failure => ("completed", Some("failure")),
         Status::Success => ("completed", Some("success")),
+        Status::Neutral => ("completed", Some("neutral")),
     };
     // GitHub takes no output without a summary.
     let summary = if posting.summary.is_empty() {
@@ -562,6 +563,7 @@ fn requests_page(v: &Value) -> Result<(Vec<Value>, Option<String>)> {
 fn posted(v: &Value) -> Option<Posted> {
     let status = match (v["status"].as_str(), v["conclusion"].as_str()) {
         (Some("completed"), Some("success")) => Status::Success,
+        (Some("completed"), Some("neutral")) => Status::Neutral,
         (Some("completed"), _) => Status::Failure,
         (Some("in_progress"), _) => Status::InProgress,
         _ => Status::Queued,

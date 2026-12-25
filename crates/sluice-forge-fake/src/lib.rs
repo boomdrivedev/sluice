@@ -561,7 +561,10 @@ impl Forge for FileForge {
             let on = h.posted.entry(rev.into()).or_default();
             let mut kept = posting.clone();
             if let Some(was) = on.iter().find(|p| p.id == id) {
-                let completed = matches!(was.posting.status, Status::Failure | Status::Success);
+                let completed = matches!(
+                    was.posting.status,
+                    Status::Failure | Status::Success | Status::Neutral
+                );
                 let undecided = matches!(posting.status, Status::Queued | Status::InProgress);
                 if completed && undecided {
                     kept.status = was.posting.status;

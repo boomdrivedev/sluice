@@ -1193,6 +1193,7 @@ pub fn scoped<T>(settings: &Settings, f: impl FnOnce() -> T) -> T {
         let none = tracing::subscriber::NoSubscriber::default();
         return tracing::subscriber::with_default(none, || run(off, Box::new(f)));
     }
+    tls();
     let named = settings.resource();
     let resource = match named.reads_environment {
         true => Resource::builder(),

@@ -597,7 +597,7 @@ impl Records {
         };
         self.lists_read
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let policy = Policy::parse(std::str::from_utf8(&bytes)?).with_context(|| match remote {
+        let policy = Policy::read(&bytes).with_context(|| match remote {
             Some(remote) => format!("{branch}'s policy on {remote} at {rev}"),
             None => format!("{branch}'s policy at {rev}"),
         })?;
@@ -2390,6 +2390,7 @@ mod tests {
                     signer: Some("lead".into()),
                     systems: None,
                     expire_after: sluice_core::EXPIRE_AFTER,
+                    version: None,
                 })
             };
             let main = at(&a, "refs/heads/main");

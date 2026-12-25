@@ -50,6 +50,7 @@ fn host<'a>(h: &'a Harness, name: &str) -> Sluice<'a> {
         signer: Some("box".into()),
         systems: None,
         expire_after: sluice_core::EXPIRE_AFTER,
+        version: None,
     })
 }
 

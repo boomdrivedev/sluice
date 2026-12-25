@@ -168,6 +168,18 @@ pub fn verdict_view(
             _ => {}
         }
     }
+    // The checks the combination's own policy drops with their tasks, as
+    // the round last read them.
+    let left_out = log.iter().rev().find_map(|l| match &l.event {
+        Event::NotAsked {
+            combination,
+            checks,
+        } if *combination == t.combination => Some(checks),
+        _ => None,
+    });
+    for task in left_out.into_iter().flatten() {
+        view.rows.push(Row::not_asked(task));
+    }
     view.rows
         .sort_by(|a, b| (a.result, &a.task, &a.system).cmp(&(b.result, &b.task, &b.system)));
     view
@@ -304,6 +316,7 @@ fn rows(sub: &Submission, combination: &Rev, results: &[ResultLine]) -> Vec<Row>
                 failed_by: Vec::new(),
                 unsigned: failed.and_then(|f| f.unsigned.clone()),
                 unsigned_pass: failed.and_then(|f| f.unsigned_pass.clone()),
+                settings: Vec::new(),
                 log: failed.and_then(|f| f.log.clone()),
                 quarantined: Vec::new(),
                 figures: r.figures.clone(),
@@ -322,7 +335,7 @@ fn rows(sub: &Submission, combination: &Rev, results: &[ResultLine]) -> Vec<Row>
         }
         let result = if f.not_run.is_some() {
             RowResult::NotRun
-        } else if !f.failed_by.is_empty() {
+        } else if !f.failed_by.is_empty() || !f.settings.is_empty() {
             RowResult::Failed
         } else if timed_out {
             RowResult::TimedOut
@@ -347,6 +360,7 @@ fn rows(sub: &Submission, combination: &Rev, results: &[ResultLine]) -> Vec<Row>
             failed_by: f.failed_by.clone(),
             unsigned: f.unsigned.clone(),
             unsigned_pass: f.unsigned_pass.clone(),
+            settings: f.settings.clone(),
             log: f.log.clone(),
             quarantined: Vec::new(),
             figures: Default::default(),

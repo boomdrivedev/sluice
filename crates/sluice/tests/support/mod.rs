@@ -1342,6 +1342,7 @@ pub fn moon_request(
         )]),
         command: None,
         replay: true,
+        listing: None,
         system: None,
     }
 }

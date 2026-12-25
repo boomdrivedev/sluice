@@ -17,6 +17,62 @@ Full reference: <https://agentplot.github.io/sluice/reference/commands/>.
 | `--json` | One JSON document: the submission record when it finishes; `{id,branch,ahead,wait}` with `--no-wait`, its `wait` the command that follows it from any folder, `sluice wait <id> --branch <branch>`, and `{id,branch,ahead,pull_request,wait}` for a pull request sluice queued at once; `{"conflict":null}` or `{"conflict":{paths,with}}` with `--check`; `{pull_request,branch,state,wait}` for a pull request still waiting for its conditions, with its `head` and `draft` under `--status`, and `taken_in_by`, `{host}` naming the host that keeps the branch, and `queue` where another host keeps the branch and takes its pull requests in; under `--status`, with `sends`, the revision a submit from the worktree would send now; `{branch,submissions}` for several worktrees. A pull request's `wait` is the command that follows it by its number from any folder: start it in the background. |
 | `--timeout 9m` | `wt submit` only: submit, then wait at most that long, exit `5` when it runs out; run again, follow the submission already made. See "Who moves the queue". |
 
+## Refused: the settings check
+
+```
+refused: export fails the settings check:
+  .config/sluice.toml line 12, the gate of main, #nope: no task of the tree has the tag nope (judged by sluice 0.138.0)
+the agent working in export adds the task or stops requiring it, in the same work, and submits again
+```
+
+sluice read its own settings at your head and can't use them. Nothing was
+queued, and on a pull-request branch nothing was pushed. No setting turns the
+check off, and submitting again unchanged is refused again. What to do depends
+on the words:
+
+- `no task of the tree has the tag nope`, or `the tree has no task app:nope`:
+  your work requires a check that nothing gives, or removed the task of one
+  that's required. Add the task, or stop requiring the check in
+  `.config/sluice.toml`, in the same work. Removing a check from the policy
+  changes what guards the branch: if that isn't your change to make, keep the
+  task or tell the user.
+- The policy doesn't parse, or no `[branches]` table names the branch: mend
+  `.config/sluice.toml` where the refusal points.
+- A line that ends with a rule's name in parentheses breaks that rule, one of
+  sluice's for a release:
+  - `(sluice-runs-in-a-workflow-by-its-own-action)`: your work
+    changed `sluice.yml` or `sluice-pr.yml`, or the settings they're written
+    from, and the file isn't what sluice writes. Run
+    `sluice init actions --force`, which keeps your own steps between the
+    `# sluice:` lines, and commit both files. Where one of your steps
+    `leaves the checks job's steps`, move it between those lines yourself.
+    If you didn't mean to change the file, put it back as the branch has it.
+  - `(a-run-counts-only-through-a-signer-the-gate-trusts)`: your work
+    has a gate require a check that no signer in its `trust` can give. The
+    line names the check, its system and the signers that could. `trust` says whose
+    results count, so tell the user which signer is missing, unless changing
+    it is your work.
+- `[pools.github] setup names bun, which sluice does not know`: name a setup
+  that sluice knows. If a newer sluice knows it, this host's sluice, whose
+  version the refusal gives, has to be updated first: tell the user.
+- `unit/a lacks the latest of main: take main in first`: the table or the task
+  may have landed since you branched. Merge the branch, then submit again.
+
+`--json` lists each refusal under `error.settings`, with its `file`, `line`,
+`gate`, `entry`, `why` and `sluice`, the version that judged it, and its `rule`
+where it breaks one.
+
+A `warning:` that says the task runner could not be started means that the
+submission was taken with its required checks unread; its combination is
+checked all the same. A `warning:` that says `the submission waits until work
+lands that adds the task or stops requiring it` means that the branch itself
+has the fault: you're not blamed, and submitting again changes nothing. The
+work that mends it lands as any other.
+
+Two submissions that each pass can fail together, as when one removes the task
+the other requires. The later one is then blamed for `settings check`, with
+the same lines. Take the branch in and mend it the same way.
+
 ## Refused: a required task kept out of CI
 
 ```

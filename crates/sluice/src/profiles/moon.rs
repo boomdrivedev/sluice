@@ -39,8 +39,8 @@ use std::process::Output;
 use anyhow::{anyhow, bail, Context as _, Result};
 use serde_json::Value;
 use sluice_seams::{
-    CheckFigures, EquipStep, FailedBy, KeptOutTask, NotRun, Outcome, Reads, Rev, RunDetail, Source,
-    TaskProgress, TaskResult, TaskState, TasksHeld, Through,
+    CheckFigures, EquipStep, FailedBy, KeptOutTask, Listed, NotRun, Outcome, Reads, Rev, RunDetail,
+    Source, TaskProgress, TaskResult, TaskState, TasksHeld, Through,
 };
 
 use super::checks::{cold_tests, failed, judged, not_run_reason, printed, Context, Plan};
@@ -132,12 +132,103 @@ impl Asks for InPlace<'_, '_> {
     }
 }
 
-impl Moon {
-    pub fn plan(&self, cx: &Context) -> Result<Plan> {
-        self.plan_by(cx, &InPlace(cx))
+/// Asks that make the unfiltered `moon query tasks` once, so the settings
+/// check's list and the plan or reading after it read one answer.
+pub struct ListedOnce<'a> {
+    asks: &'a dyn Asks,
+    listed: std::cell::OnceCell<Vec<u8>>,
+}
+
+impl<'a> ListedOnce<'a> {
+    pub fn new(asks: &'a dyn Asks) -> ListedOnce<'a> {
+        ListedOnce {
+            asks,
+            listed: std::cell::OnceCell::new(),
+        }
+    }
+}
+
+impl Asks for ListedOnce<'_> {
+    fn moon(&self, args: &[&str], env: &[(&str, &str)], input: Option<&[u8]>) -> Result<Vec<u8>> {
+        if args != ["query", "tasks"] || !env.is_empty() || input.is_some() {
+            return self.asks.moon(args, env, input);
+        }
+        if let Some(listed) = self.listed.get() {
+            return Ok(listed.clone());
+        }
+        let listed = self.asks.moon(args, env, input)?;
+        Ok(self.listed.get_or_init(|| listed).clone())
     }
 
-    /// [`Moon::plan`], moon and git asked through `asks`.
+    fn changed(&self, base: &str, head: &str) -> Result<Vec<String>> {
+        self.asks.changed(base, head)
+    }
+}
+
+/// A program that ran and failed: its command, how it ended, and what it
+/// printed on its error stream.
+#[derive(Debug)]
+pub struct Exited {
+    pub command: String,
+    pub status: std::process::ExitStatus,
+    pub stderr: String,
+}
+
+impl std::fmt::Display for Exited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} exited {}: {}",
+            self.command, self.status, self.stderr
+        )
+    }
+}
+
+impl std::error::Error for Exited {}
+
+impl Exited {
+    /// Its words, where the program itself ran and refused what it was
+    /// asked; `None` where a signal ended it or its shell found no such
+    /// program to start, which say nothing of what it was asked.
+    fn refused(&self) -> Option<String> {
+        let code = self.status.code()?;
+        if matches!(code, 126 | 127) {
+            return None;
+        }
+        Some(match self.stderr.is_empty() {
+            true => format!("moon exited {code} and said nothing"),
+            false => self.stderr.clone(),
+        })
+    }
+}
+
+impl Moon {
+    /// Which of `entries` no task gives, by moon's list of every task: a tag
+    /// is given where some task carries it, a task where it is in the list,
+    /// one moon keeps out of its CI mode among them. moon refusing to list
+    /// them is told in its words; one that could not be started is an error.
+    pub fn listed_by(&self, asks: &dyn Asks, entries: &[String]) -> Result<Listed> {
+        let tasks = match self.tasks(asks, Affected::All) {
+            Ok(tasks) => tasks,
+            Err(e) => {
+                let words = e
+                    .chain()
+                    .find_map(|c| c.downcast_ref::<Exited>())
+                    .and_then(Exited::refused);
+                return words.map(Listed::Refused).ok_or(e);
+            }
+        };
+        let given = |entry: &str| match entry.strip_prefix('#') {
+            Some(tag) => tasks.values().any(|t| t.tags.iter().any(|t| t == tag)),
+            None => tasks.contains_key(entry),
+        };
+        Ok(Listed::Given {
+            missing: entries.iter().filter(|e| !given(e)).cloned().collect(),
+        })
+    }
+
+    /// What `cx`'s request runs: the required tasks its candidate affects,
+    /// moon and git asked through `asks`.
     pub fn plan_by(&self, cx: &Context, asks: &dyn Asks) -> Result<Plan> {
         let request = cx.request;
         let place = &request.place.path;
@@ -251,53 +342,8 @@ impl Moon {
     /// place, which holds the first change's second revision; every task
     /// for a change to a setting of moon's own, and for a change whose
     /// first revision differs from the place's in one, since the graph
-    /// the place holds is then not that change's. Runs no task.
-    pub fn reads(&self, cx: &Context, pairs: &[(Rev, Rev)]) -> Result<Vec<Reads>> {
-        self.reads_by(cx, &InPlace(cx), pairs)
-    }
-
-    /// The tasks each of `required` holds in the place `cx` is equipped
-    /// in: a task its own one, a tag each task moon tags with it, in
-    /// moon's order; of what a run runs alone, those moon has and does not
-    /// keep out of its CI mode.
-    pub fn tasks_of(
-        &self,
-        cx: &Context,
-        required: &[String],
-        run_alone: bool,
-    ) -> Result<BTreeMap<String, TasksHeld>> {
-        self.tasks_of_by(&InPlace(cx), required, run_alone)
-    }
-
-    /// [`Moon::tasks_of`], moon asked through `asks`.
-    pub fn tasks_of_by(
-        &self,
-        asks: &dyn Asks,
-        required: &[String],
-        run_alone: bool,
-    ) -> Result<BTreeMap<String, TasksHeld>> {
-        let tasks = self.tasks(asks, Affected::All)?;
-        Ok(required
-            .iter()
-            .map(|check| {
-                let named: Vec<String> = match check.strip_prefix('#') {
-                    Some(tag) => tasks
-                        .iter()
-                        .filter(|(_, task)| task.tags.iter().any(|t| t == tag))
-                        .map(|(t, _)| t.clone())
-                        .collect(),
-                    None if run_alone && !tasks.contains_key(check) => Vec::new(),
-                    None => vec![check.clone()],
-                };
-                let (kept_out, tasks) = named
-                    .into_iter()
-                    .partition(|t| run_alone && tasks.get(t).is_some_and(|t| !t.in_ci));
-                (check.clone(), TasksHeld { tasks, kept_out })
-            })
-            .collect())
-    }
-
-    /// [`Moon::reads`], moon and git asked through `asks`.
+    /// the place holds is then not that change's. Runs no task. moon and git
+    /// are asked through `asks`.
     pub fn reads_by(
         &self,
         cx: &Context,
@@ -344,6 +390,47 @@ impl Moon {
             ));
         }
         Ok(reads)
+    }
+
+    /// The tasks each of `required` holds in the place `cx` is equipped
+    /// in: a task its own one, a tag each task moon tags with it, in
+    /// moon's order; of what a run runs alone, those moon has and does not
+    /// keep out of its CI mode.
+    pub fn tasks_of(
+        &self,
+        cx: &Context,
+        required: &[String],
+        run_alone: bool,
+    ) -> Result<BTreeMap<String, TasksHeld>> {
+        self.tasks_of_by(&InPlace(cx), required, run_alone)
+    }
+
+    /// [`Moon::tasks_of`], moon asked through `asks`.
+    pub fn tasks_of_by(
+        &self,
+        asks: &dyn Asks,
+        required: &[String],
+        run_alone: bool,
+    ) -> Result<BTreeMap<String, TasksHeld>> {
+        let tasks = self.tasks(asks, Affected::All)?;
+        Ok(required
+            .iter()
+            .map(|check| {
+                let named: Vec<String> = match check.strip_prefix('#') {
+                    Some(tag) => tasks
+                        .iter()
+                        .filter(|(_, task)| task.tags.iter().any(|t| t == tag))
+                        .map(|(t, _)| t.clone())
+                        .collect(),
+                    None if run_alone && !tasks.contains_key(check) => Vec::new(),
+                    None => vec![check.clone()],
+                };
+                let (kept_out, tasks) = named
+                    .into_iter()
+                    .partition(|t| run_alone && tasks.get(t).is_some_and(|t| !t.in_ci));
+                (check.clone(), TasksHeld { tasks, kept_out })
+            })
+            .collect())
     }
 
     /// What a task printed, as moon keeps it in the place: `stdout.log`
@@ -657,12 +744,12 @@ impl Moon {
             .with_context(|| format!("running {}", cx.argv(argv).join(" ")))?;
         if !out.status.success() {
             let argv = cx.argv(argv);
-            bail!(
-                "{} exited {}: {}",
-                argv.join(" "),
-                out.status,
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
+            return Err(Exited {
+                command: argv.join(" "),
+                status: out.status,
+                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            }
+            .into());
         }
         Ok(out.stdout)
     }
@@ -3209,6 +3296,7 @@ mod tests {
                 tests: sluice_seams::Settings::new(),
                 command: None,
                 replay: true,
+                listing: None,
                 system: None,
             };
             let cx = Context {
@@ -3886,6 +3974,7 @@ mod tests {
                 tests: sluice_seams::Settings::new(),
                 command: None,
                 replay: false,
+                listing: None,
                 system: None,
             };
             let env = BTreeMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
@@ -4090,6 +4179,91 @@ mod tests {
             }
         }
 
+        /// moon's answer to its list of tasks, or how it failed.
+        struct Lists(std::cell::Cell<usize>, Box<dyn Fn() -> Result<Vec<u8>>>);
+
+        impl Asks for Lists {
+            fn moon(
+                &self,
+                args: &[&str],
+                env: &[(&str, &str)],
+                input: Option<&[u8]>,
+            ) -> Result<Vec<u8>> {
+                assert_eq!(args, ["query", "tasks"], "moon's own list, unfiltered");
+                assert!(env.is_empty() && input.is_none());
+                self.0.set(self.0.get() + 1);
+                (self.1)()
+            }
+
+            fn changed(&self, _: &str, _: &str) -> Result<Vec<String>> {
+                panic!("a list reads no change")
+            }
+        }
+
+        /// The entries no task gives, by moon's own list: a tag no task
+        /// carries and a task not in it, never one moon keeps out of CI.
+        /// moon exiting with a failure of its own refused the list, in its
+        /// words; one that never ran, or that a signal ended, did not.
+        #[test]
+        fn the_list_names_each_entry_no_task_gives() {
+            use std::os::unix::process::ExitStatusExt as _;
+            const LISTED: &str = r#"{"tasks":{"app":{
+                "test":{"target":"app:test","tags":["check-fast"]},
+                "held":{"target":"app:held","tags":["check-held"],
+                        "options":{"runInCI":false}}}}}"#;
+            let ask = |entries: &[&str], answer: Box<dyn Fn() -> Result<Vec<u8>>>| {
+                let entries: Vec<String> = entries.iter().map(|e| e.to_string()).collect();
+                Moon.listed_by(&Lists(Default::default(), answer), &entries)
+            };
+            let listed =
+                |entries: &[&str]| match ask(entries, Box::new(|| Ok(LISTED.as_bytes().to_vec())))
+                    .unwrap()
+                {
+                    Listed::Given { missing } => missing,
+                    other => panic!("{other:?}"),
+                };
+            assert_eq!(listed(&["#check-fast", "app:test"]), [""; 0]);
+            assert_eq!(listed(&["#check-held", "app:held"]), [""; 0]);
+            assert_eq!(
+                listed(&["#nope", "app:test", "app:gone", "#app:test"]),
+                ["#nope", "app:gone", "#app:test"]
+            );
+
+            let ended = |raw: i32, words: &'static str| -> Box<dyn Fn() -> Result<Vec<u8>>> {
+                Box::new(move || {
+                    Err(anyhow::Error::from(Exited {
+                        command: "moon query tasks".into(),
+                        status: std::process::ExitStatus::from_raw(raw),
+                        stderr: words.into(),
+                    })
+                    .context("running moon"))
+                })
+            };
+            assert_eq!(
+                ask(&["#a"], ended(1 << 8, "app/moon.yml: unknown field `task`")).unwrap(),
+                Listed::Refused("app/moon.yml: unknown field `task`".into())
+            );
+            assert!(matches!(
+                ask(&["#a"], ended(2 << 8, "")).unwrap(),
+                Listed::Refused(words) if words.contains("exited 2")
+            ));
+            // Killed, not found by its shell, and never started.
+            assert!(ask(&["#a"], ended(9, "")).is_err());
+            assert!(ask(&["#a"], ended(127 << 8, "moon: not found")).is_err());
+            assert!(ask(&["#a"], Box::new(|| bail!("could not be run"))).is_err());
+
+            // The plan after it reads the same answer.
+            let lists = Lists(
+                Default::default(),
+                Box::new(|| Ok(LISTED.as_bytes().to_vec())),
+            );
+            let once = ListedOnce::new(&lists);
+            Moon.listed_by(&once, &["app:test".into()]).unwrap();
+            Moon.tasks_of_by(&once, &["app:test".into()], false)
+                .unwrap();
+            assert_eq!(lists.0.get(), 1);
+        }
+
         impl Asks for Answers {
             fn moon(
                 &self,
@@ -4181,6 +4355,7 @@ mod tests {
                 tests: Settings::from([("runner".into(), Setting::Text("moon".into()))]),
                 command: None,
                 replay: true,
+                listing: None,
                 system: None,
             }
         }

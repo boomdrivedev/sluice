@@ -15,10 +15,14 @@
 use std::time::Duration;
 
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
+use sluice_core::line::Line;
 use sluice_core::policy::POLICY_PATH;
-use sluice_core::records::{Event, RunState, StartFailure, State, SystemRun};
-use sluice_core::{JobRead, JobStart, Peer, Requester, Sluice, Started, Unsigned};
-use sluice_seams::{Job, StartFailed, State as _};
+use sluice_core::records::{
+    Event, GateHold, RunState, StartFailure, State, SystemRun, SETTINGS_CHECK,
+};
+use sluice_core::settings::GateEntry;
+use sluice_core::{JobRead, JobStart, Peer, Requester, Sluice, Started, SubmitRefusal, Unsigned};
+use sluice_seams::{Job, StartFailed, State as _, Written};
 
 /// What a toolchain that fails to enter says.
 const TOOLCHAIN: &str =
@@ -228,6 +232,7 @@ fn on<'a>(h: &'a Harness, name: &str, signer: Option<&str>) -> Sluice<'a> {
         signer: signer.map(str::to_string),
         systems: None,
         expire_after: sluice_core::EXPIRE_AFTER,
+        version: None,
     })
 }
 
@@ -859,27 +864,44 @@ fn setup_policy(setup: &str) -> String {
     pool_policy().replace("[pools.forge]\n", &table)
 }
 
-/// satisfies: `a-run-whose-gate-never-started-blames-no-one@37faf01a03a0`,
+/// The head of `unit` with `policy` as its policy, queued as a sluice that
+/// makes no settings check at a submit queues it.
+fn queued_with(h: &Harness, unit: &str, agent: &str, policy: &str) -> u64 {
+    h.work(unit, agent, &[("note", Some(unit))]);
+    let id = h.submit(unit);
+    let head = h.work(unit, agent, &[(POLICY_PATH, Some(policy))]);
+    let s = h.sluice();
+    let state = s.seams().state;
+    let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
+    line.sub_mut(id).head = head;
+    let _lock = state.lock(BRANCH).unwrap().expect("the branch's lock");
+    let wrote = state.write(BRANCH, line.version, line.changes()).unwrap();
+    assert!(matches!(wrote, Written::Written(_)));
+    id
+}
+
+/// satisfies: `a-candidate-whose-tree-gives-no-readable-gate-fails-the-settings-check@61672927766c`,
 /// `a-pool-names-the-setup-of-its-machines@6ba3a963658c`, point 12: a
 /// combination whose tree names a setup sluice does not list, or no such
-/// pool, gets no job on GitHub, round after round: its run ends with no
-/// outcome, counts toward no runs in a row and blames nobody, and the queue
-/// keeps the fault for the pool and the run's system, at `setup`, with the
-/// words, logged once, and the pool waits a minute, then two, before the
-/// tree is read again (run-outcome's "A tree whose setup cannot be read").
-/// The round goes on: a check asked for at the landed revision, whose tree
-/// names a setup sluice knows, gets its job of the same pool.
+/// pool, gets no job on GitHub: it fails the settings check, which names the
+/// file, the entry, why and the sluice that judged, and its sender is told.
+/// It is no start of the pool's that failed, so the queue keeps no fault and
+/// no wait, and goes on with the next submission. The round goes on: a check
+/// asked for at the landed revision, whose tree names a setup sluice knows,
+/// gets its job of the same pool.
 #[test]
 fn a_tree_whose_setup_sluice_does_not_list_starts_no_job() {
     let landed = setup_policy("proto");
-    for (tree, says) in [
+    for (tree, entry, says) in [
         (
             setup_policy("bun"),
-            "is refused: [pools.github] setup names bun, which sluice does not know; the \
-             setups sluice knows are proto, nix and devenv",
+            "[pools.github] setup",
+            "[pools.github] setup names bun, which sluice does not know; the setups sluice \
+             knows are proto, nix and devenv",
         ),
         (
             landed.replace("[pools.github]", "[pools.actions]"),
+            "[pools.github]",
             "names no pool github",
         ),
     ] {
@@ -888,66 +910,66 @@ fn a_tree_whose_setup_sluice_does_not_list_starts_no_job() {
         h.w().tagged_task("a:tools", "a/", "tools");
         h.w().hold_runs(true);
         let base = h.tip();
-        h.work("unit/a", "agent-a", &[(POLICY_PATH, Some(tree.as_str()))]);
-        let one = h.submit("unit/a");
+        let one = queued_with(&h, "unit/a", "agent-a", &tree);
         let asked = h
             .sluice()
             .read_ask(BRANCH, base.as_str(), &["a:tools".to_string()])
             .unwrap()
             .expect("the ask is taken");
         h.sluice().ask_checks(&asked).unwrap();
+        let round = || {
+            h.w().be_host("lead");
+            h.w().no_room();
+            let peer = Peer {
+                name: "lead".into(),
+                signer: Some("box".into()),
+                version: Some("0.9.1".into()),
+                ..Peer::default()
+            };
+            h.sluice().as_peer(peer).step(BRANCH).unwrap();
+        };
 
-        keeper(&h).step(BRANCH).unwrap();
+        round();
         let launches = h.w().launches();
         assert_eq!(launches.len(), 1, "the asked check's job alone");
         assert_eq!(launches[0].combination, base);
-        let combination = h.doc().candidates[0].revision.clone();
-        let why = format!("the policy at {combination} {says}");
-        let fault = |runs, wait| {
-            let failures = faults(&h);
-            assert_eq!(failures.len(), 1, "{failures:?}");
-            let f = &failures[0];
-            assert_eq!(
-                (f.host.as_str(), f.step.as_str(), f.words.as_str(), f.runs),
-                ("pool/github", "setup", why.as_str(), runs)
-            );
-            assert_eq!((f.system.as_deref(), f.wait), (Some("linux-x64"), wait));
-        };
-        fault(1, Some(60));
-        assert!(ended_with_none(
-            &runs(&h)[0],
-            "#gate",
-            &could_not_start(&why)
-        ));
 
-        // Its follow-up is open, and the pool gets it only at the next try,
-        // which starts no job either.
-        let round = || {
-            keeper(&h).step(BRANCH).unwrap();
+        // The next submission takes its turn while the first is blamed.
+        h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+        let two = h.submit("unit/b");
+        for _ in 0..3 {
+            round();
+        }
+        let sub = h.sub(one);
+        assert_eq!(sub.state, State::Failed, "{sub:?}");
+        let [failed] = &sub.failed[..] else {
+            panic!("one failure of the settings check: {:?}", sub.failed);
         };
-        let waited = while_it_waits(&h, round, || {
-            fault(1, Some(60));
-            assert_eq!(runs(&h)[1].state, RunState::Open, "none while it waits");
-        });
-        assert!(waited > 0, "a round found it waiting");
-        round();
-        fault(2, Some(120));
-        assert_eq!(runs(&h)[1].follows, Some(0));
-        assert_eq!(h.w().launches().len(), 1, "no job started for it");
-        assert_eq!(
-            start_failed_lines(&h),
-            [("pool/github".to_string(), "setup".to_string(), why.clone())],
-            "logged once"
-        );
+        assert_eq!(failed.task, SETTINGS_CHECK);
+        let [why] = &failed.settings[..] else {
+            panic!("one entry: {:?}", failed.settings);
+        };
+        assert_eq!(why.file, POLICY_PATH);
+        assert_eq!(why.entry.as_deref(), Some(entry));
+        assert!(why.why.contains(says), "{why}");
+        assert!(why.to_string().contains("sluice 0.9.1"), "{why}");
+        assert_eq!(h.delivered_to("agent-a").len(), 1, "its sender is told");
+        assert!(faults(&h).is_empty(), "no start of the pool's failed");
+        assert!(start_failed_lines(&h).is_empty());
         assert_eq!(in_a_row(&h), 0, "it counts toward nothing");
-        assert!(h.w().delivered().is_empty(), "nobody is blamed");
-        assert_ne!(h.sub(one).state, State::Failed);
+
+        let launches = h.w().launches();
+        assert_eq!(launches.len(), 2, "no job for the refused tree");
+        let tested = h.doc().candidates.last().cloned().expect("a combination");
+        assert_eq!(tested.submissions, [two], "without the blamed one");
+        assert_eq!(launches[1].combination, tested.revision);
     }
 }
 
 /// run-outcome's "The setup of the queue's own tree": a check asked for
-/// while the pool waits after a combination's tree named a setup sluice
-/// does not list gets its job at the next round, the combination waiting.
+/// after a combination's tree named a setup sluice does not list gets its
+/// job at the next round, that combination failed by the settings check and
+/// no wait of the pool begun.
 #[test]
 fn a_check_asked_for_while_a_trees_setup_waits_gets_its_job() {
     let landed = setup_policy("proto");
@@ -957,11 +979,17 @@ fn a_check_asked_for_while_a_trees_setup_waits_gets_its_job() {
     h.w().tagged_task("a:tools", "a/", "tools");
     h.w().hold_runs(true);
     let base = h.tip();
-    h.work("unit/a", "agent-a", &[(POLICY_PATH, Some(brings.as_str()))]);
-    h.submit("unit/a");
+    // In its worktree it is refused before it enters the queue.
+    h.work("unit/w", "agent-w", &[(POLICY_PATH, Some(brings.as_str()))]);
+    let refused = h.try_submit("unit/w", &[], 0);
+    assert!(
+        matches!(&refused, Err(SubmitRefusal::Settings { refusals, .. })
+            if refusals[0].entry.as_deref() == Some("[pools.github] setup")),
+        "{refused:?}"
+    );
+    let one = queued_with(&h, "unit/a", "agent-a", &brings);
     keeper(&h).step(BRANCH).unwrap();
-    let begun = faults(&h);
-    assert_eq!((begun.len(), begun[0].step.as_str()), (1, "setup"));
+    assert!(faults(&h).is_empty(), "the tree's fault is no pool's");
     assert!(h.w().launches().is_empty(), "no job for the combination");
 
     let asked = h
@@ -974,8 +1002,217 @@ fn a_check_asked_for_while_a_trees_setup_waits_gets_its_job() {
     let launches = h.w().launches();
     assert_eq!(launches.len(), 1, "the asked check's job");
     assert_eq!(launches[0].combination, base);
-    assert_eq!(faults(&h), begun, "the combination still waits");
-    assert_eq!(runs(&h).last().unwrap().state, RunState::Open);
+    assert!(faults(&h).is_empty());
+    assert_eq!(h.sub(one).state, State::Failed, "blamed all the same");
+}
+
+/// satisfies: `a-branch-already-naming-a-check-nothing-gives-blames-no-one`,
+/// of a key: where the branch's own revision names a setup sluice does not
+/// know, a submission with the same fault waits and is blamed for nothing,
+/// the status naming the fault, and one that mends it lands and ends the
+/// wait.
+#[test]
+fn a_setup_the_branch_itself_names_unknown_blames_no_one_and_is_mended() {
+    let h = Harness::new(&setup_policy("bun"));
+    h.w().signs_as("box");
+    // The lead, on the branch's one system, with room of its own.
+    let round = || {
+        let peer = Peer {
+            name: "lead".into(),
+            signer: Some("box".into()),
+            systems: Some(vec!["linux-x64".into()]),
+            ..Peer::default()
+        };
+        h.w().be_host("lead");
+        h.sluice().as_peer(peer).step(BRANCH).unwrap();
+    };
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    for _ in 0..3 {
+        round();
+    }
+    let says = "[pools.github] setup names bun, which sluice does not know";
+    let sub = h.sub(one);
+    assert!(!sub.state.is_out() && sub.failed.is_empty(), "{sub:?}");
+    assert!(h.started().is_empty() && h.w().launches().is_empty());
+    assert!(h.w().delivered().is_empty(), "nobody is told");
+    assert!(faults(&h).is_empty());
+    let held = h.doc().gate_held.expect("the branch waits");
+    assert_eq!(held.ids, [one]);
+    assert!(held.entries[0].why.as_ref().unwrap().contains(says));
+    let status = h.sluice().status(BRANCH).unwrap();
+    assert!(
+        status.warnings.iter().any(|w| w.contains(says)),
+        "{:?}",
+        status.warnings
+    );
+
+    let mended = setup_policy("proto");
+    h.work("unit/b", "agent-b", &[(POLICY_PATH, Some(mended.as_str()))]);
+    let two = h.submit("unit/b");
+    for _ in 0..8 {
+        round();
+    }
+    let tested = h.sub(two).tested.expect("its combination");
+    assert_eq!(tested.submissions, [two], "without what waits");
+    assert_eq!(h.sub(two).state, State::Landed, "{:?}", h.sub(two));
+    assert!(h.doc().gate_held.is_none(), "the wait ends");
+    assert!(h.sluice().status(BRANCH).unwrap().warnings.is_empty());
+    assert_eq!(h.sub(one).state, State::Landed, "tested on the mend");
+}
+
+/// settings-check's "The pool is removed or renamed": work that mends the
+/// branch's own fault by dropping the pool is not blamed. Its run goes to
+/// no pool that the fault makes unusable, waits for a host the policy lets
+/// take it, and lands from there. Work that names a setup sluice knows gets
+/// its job in the pool.
+#[test]
+fn a_mend_that_drops_the_pool_waits_for_a_host_and_blames_no_one() {
+    let own = setup_policy("bun");
+    let gone = own.split("\n[pools.github]").next().unwrap().to_string()
+        + "\n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n";
+    let renamed = setup_policy("proto").replace("[pools.github]", "[pools.actions]");
+    for mend in [gone, renamed] {
+        let h = Harness::new(&own);
+        h.w().signs_as("box");
+        let one = queued_with(&h, "unit/a", "agent-a", &mend);
+        let round = |system: &str| {
+            let peer = Peer {
+                name: "lead".into(),
+                signer: Some("box".into()),
+                systems: Some(vec![system.into()]),
+                ..Peer::default()
+            };
+            h.w().be_host("lead");
+            h.sluice().as_peer(peer).step(BRANCH).unwrap();
+        };
+        for _ in 0..4 {
+            round("macos-arm64");
+        }
+        let sub = h.sub(one);
+        assert!(!sub.state.is_out() && sub.failed.is_empty(), "{sub:?}");
+        assert!(h.w().launches().is_empty(), "to no pool");
+        assert!(faults(&h).is_empty() && h.doc().gate_held.is_none());
+        let run = &runs(&h)[0];
+        assert_eq!(run.state, RunState::Open, "{run:?}");
+        assert!(run.no_executor, "it waits for a host");
+        let says = "work that names a setup that sluice knows lands";
+        let status = h.sluice().status(BRANCH).unwrap();
+        assert!(status.warnings.iter().any(|w| w.contains(says)));
+
+        for _ in 0..8 {
+            round("linux-x64");
+        }
+        assert_eq!(h.sub(one).state, State::Landed, "{:?}", h.sub(one));
+    }
+
+    let h = Harness::new(&own);
+    h.w().signs_as("box");
+    let known = queued_with(&h, "unit/a", "agent-a", &setup_policy("proto"));
+    keeper(&h).step(BRANCH).unwrap();
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(h.w().launches().len(), 1, "its job in the pool");
+    assert!(h.sub(known).failed.is_empty());
+}
+
+/// A run that a sluice which knows the setup opened and claimed for the
+/// pool, dispatched by one that does not, on a branch that names that setup
+/// itself: no job starts, and nobody is blamed for the branch's own fault,
+/// whether the combination has it too or drops the pool.
+#[test]
+fn a_run_another_sluice_claimed_is_not_blamed_for_the_branchs_own_fault() {
+    let renamed = setup_policy("proto").replace("[pools.github]", "[pools.actions]");
+    for (tree, same) in [(setup_policy("bun"), true), (renamed, false)] {
+        let h = Harness::new(&setup_policy("proto"));
+        h.w().signs_as("box");
+        h.w().hold_runs(true);
+        h.elsewhere(&[(POLICY_PATH, Some(&setup_policy("bun")))]);
+        let one = queued_with(&h, "unit/a", "agent-a", &tree);
+        keeper(&h).step(BRANCH).unwrap();
+        {
+            // As the sluice that knows `bun` left it.
+            let s = h.sluice();
+            let state = s.seams().state;
+            let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
+            line.doc.gate_held = None;
+            let revision = h.w().work(
+                &h.tip(),
+                &[(POLICY_PATH, Some(&tree)), ("a/lib", Some("a2"))],
+            );
+            let opened = "2026-10-11T09:00:05Z";
+            let candidate = serde_json::json!({
+                "id": "c9",
+                "on": h.tip(),
+                "submissions": [one],
+                "revision": revision,
+                "state": "testing",
+                "opened": opened,
+                "runs": [{
+                    "system": "linux-x64",
+                    "checks": ["#gate"],
+                    "state": "claimed",
+                    "place": "sluice/try/bolt/x/1",
+                    "opened": opened,
+                    "claim": {
+                        "by": format!("pool/github/1-{}", &revision.as_str()[..12]),
+                        "at": opened,
+                    },
+                }],
+            });
+            line.doc.candidates = vec![serde_json::from_value(candidate).unwrap()];
+            line.sub_mut(one).state = State::Testing;
+            let _lock = state.lock(BRANCH).unwrap().expect("the branch's lock");
+            let wrote = state.write(BRANCH, line.version, line.changes()).unwrap();
+            assert!(matches!(wrote, Written::Written(_)));
+        }
+        for _ in 0..3 {
+            keeper(&h).step(BRANCH).unwrap();
+        }
+        let sub = h.sub(one);
+        assert!(!sub.state.is_out() && sub.failed.is_empty(), "{sub:?}");
+        assert!(h.w().launches().is_empty(), "no job starts");
+        assert!(h.w().delivered().is_empty(), "nobody is told");
+        let held = h.doc().gate_held.map(|g| g.ids);
+        assert_eq!(held, same.then(|| vec![one]), "held for the same fault");
+    }
+}
+
+/// The branch's wait on a setup that another sluice did not know, which
+/// this one reads: the wait ends at the same revision, and what waited is
+/// tested.
+#[test]
+fn a_wait_on_a_setup_ends_once_a_sluice_that_knows_it_leads() {
+    let h = Harness::new(&setup_policy("proto"));
+    h.w().signs_as("box");
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    let tip = h.tip();
+    {
+        // As an older sluice, to which `proto` was unknown, left it.
+        let s = h.sluice();
+        let state = s.seams().state;
+        let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
+        line.doc.gate_held = Some(GateHold {
+            entries: vec![GateEntry {
+                gate: String::new(),
+                entry: "[pools.github] setup".into(),
+                line: None,
+                why: Some("[pools.github] setup names proto, which sluice does not know".into()),
+            }],
+            at: tip.clone(),
+            ids: vec![one],
+            since: "2026-10-11T09:00:00Z".into(),
+        });
+        let _lock = state.lock(BRANCH).unwrap().expect("the branch's lock");
+        let wrote = state.write(BRANCH, line.version, line.changes()).unwrap();
+        assert!(matches!(wrote, Written::Written(_)));
+    }
+    keeper(&h).step(BRANCH).unwrap();
+    assert!(h.doc().gate_held.is_none(), "the wait ends");
+    assert_eq!(h.tip(), tip, "at the same revision");
+    let tested = h.doc().candidates.last().cloned().expect("a combination");
+    assert_eq!(tested.submissions, [one]);
 }
 
 /// satisfies: `a-pool-names-the-setup-of-its-machines@6ba3a963658c`: only a
