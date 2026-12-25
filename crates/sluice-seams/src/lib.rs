@@ -3267,25 +3267,39 @@ pub trait State {
     /// it kept.
     fn keep_pool_waits(&self, branch: &str, waits: &BTreeMap<String, String>) -> Result<()>;
 
-    /// Make a submitted head fetchable by every host that may run its checks or
-    /// keep its branch, before its submission is written
-    /// (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
+    /// Make a submitted head fetchable by another machine that forms its
+    /// combinations
+    /// (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`):
+    /// the core calls it only where another host leads the branch or this
+    /// host may not. A profile with a remote pushes the head only where its
+    /// copy of the remote's refs lacks it, and a push the remote took
+    /// writes that copy, so a call made again costs nothing.
     fn publish_head(&self, _branch: &str, _head: &Rev) -> Result<()> {
         Ok(())
     }
 
-    /// A head whose submission has left the queue.
+    /// A head whose submission has left the queue. A profile with a remote
+    /// calls it only where its copy of the remote's refs holds the head, by
+    /// this host's push or its last ask, and clears the copy after: a head
+    /// never pushed costs no call.
     fn unpublish_head(&self, _branch: &str, _head: &Rev) -> Result<()> {
         Ok(())
     }
 
-    /// Make a candidate open to claims fetchable by every host that may
-    /// claim it, before it is opened.
+    /// Make a candidate fetchable by another machine that may run it: the
+    /// core calls it only before a run of it is open to another live
+    /// host's claim or is claimed for a pool. A profile with a remote
+    /// pushes the candidate only where its copy of the remote's refs lacks
+    /// it at `rev`, and a push the remote took writes that copy, so a call
+    /// made again costs nothing.
     fn publish_candidate(&self, _branch: &str, _id: &str, _rev: &Rev) -> Result<()> {
         Ok(())
     }
 
-    /// A candidate no longer open to claims.
+    /// A candidate no longer open to claims. A profile with a remote calls
+    /// it only where its copy of the remote's refs holds the candidate, by
+    /// this host's push or its last ask, and clears the copy after: a
+    /// candidate never pushed costs no call.
     fn unpublish_candidate(&self, _branch: &str, _id: &str) -> Result<()> {
         Ok(())
     }

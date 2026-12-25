@@ -307,7 +307,7 @@ impl Sluice<'_> {
     /// branch's revision the plan read, from the submissions and
     /// combinations as this host last fetched them, with nothing fetched
     /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
-    /// item 2): where this host lacks one, it is [`crate::Unheld::Work`].
+    /// item 2): a submission whose head this host lacks is left out.
     /// A session's run is told it before it runs; it refuses nothing and is
     /// never recorded or read as a verdict
     /// (`a-forecast-forms-what-a-submit-would-and-changes-nothing`). `None`

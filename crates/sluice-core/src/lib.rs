@@ -58,8 +58,8 @@ pub use asked::{Answer, AskRefusal, Asked, Cause, CheckAnswer, NoTasks, RunAnswe
 pub use notice::notice;
 pub use ops::{
     Accepted, AmendRefusal, AwaitingApproval, CopyDiffers, CopyHow, Forecast, Forecasted,
-    GroupRequest, KeptOut, Lookup, QuarantineWait, Refused, Requester, Several, Status, SubmitHead,
-    SubmitRefusal, SubmitRequest, SubmittedHead, Unread, WithdrawRefusal, Withdrew,
+    GroupRequest, KeptOut, LeftOut, Lookup, QuarantineWait, Refused, Requester, Several, Status,
+    SubmitHead, SubmitRefusal, SubmitRequest, SubmittedHead, Unread, WithdrawRefusal, Withdrew,
 };
 pub use owed::{
     Collect, ConfirmAs, Confirmation, Confirmations, DeliveryView, OutcomesRead, Owed, OwedOutcome,
@@ -132,19 +132,18 @@ pub struct Seams<'a> {
 /// forecast asks a reading afresh once; where that reading is current and
 /// still brings no revision of a branch, the branch is no branch, refused
 /// as one; anything else still lacking is said as a read it could not make.
+/// Work the host lacks fails no forecast: it leaves a head out, and forms
+/// a combination again ([`Forecasted::left_out`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unheld {
     /// The branch named: the host holds no revision of it.
     Branch(String),
-    /// The work queued on the branch named, or a combination formed on it.
-    Work(String),
 }
 
 impl std::fmt::Display for Unheld {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let what = match self {
             Unheld::Branch(b) => format!("a revision of {b}"),
-            Unheld::Work(b) => format!("the work queued on {b} or a combination formed on it"),
         };
         write!(
             f,

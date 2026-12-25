@@ -306,6 +306,88 @@ fn a_forecast_takes_the_candidates_a_round_formed() {
     assert_eq!(h.w().forms() - before, 1);
 }
 
+/// satisfies: `a-forecast-forms-what-a-submit-would-and-changes-nothing`,
+/// `a-candidate-is-its-head-merged-onto-its-revision`,
+/// `a-submission-reaches-its-outcome-with-its-submitters-host-off`: host
+/// `a` leads the branch, whose records are on its remote, and keeps in its
+/// own clone `#2`'s head and the combinations it formed. A forecast on host
+/// `b` asks the remote, still lacks `#2`'s head, and forms without `#2`,
+/// naming it with `a`; it forms `#1`'s combination again, the same commit,
+/// and the head on it.
+#[test]
+fn a_forecast_leaves_out_a_head_another_host_holds() {
+    let p = policy(false, "fail", 4).replace(
+        "trust = [\"open\", \"sandbox\", \"container\"]\n",
+        "trust = [\"box\"]\nremote = \"origin\"\n",
+    ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n";
+    let h = Harness::new(&p);
+    h.w().signs_as("box");
+    h.w().hosts_apart(true);
+    h.w().hold_runs(true);
+    let on = |host: &str| {
+        h.w().be_host(host);
+        h.sluice().as_peer(sluice_core::Peer {
+            name: host.into(),
+            signer: Some("box".into()),
+            ..sluice_core::Peer::default()
+        })
+    };
+    let submit_on = |host: &str, worktree: &str| {
+        h.w().from_host(worktree, host);
+        on(host)
+            .submit(&sluice_core::SubmitRequest {
+                head: sluice_core::SubmitHead::Worktree(h.place(worktree)),
+                branch: BRANCH.into(),
+                after: Vec::new(),
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            })
+            .expect("submit runs")
+            .expect("accepted")
+            .id
+    };
+    assert!(on("a").keeps(BRANCH).unwrap());
+    h.w().be_host("b");
+    h.work("unit/b", "agent-b", &[("b/lib", Some("from b"))]);
+    let one = submit_on("b", "unit/b");
+    h.w().be_host("a");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("from a"))]);
+    let two = submit_on("a", "unit/a");
+    on("a").step(BRANCH).unwrap();
+    assert_eq!(h.tested(), vec![vec![one], vec![one, two]]);
+    assert!(h.w().remote_combinations().is_empty(), "a keeps them");
+    let formed = h
+        .doc()
+        .candidates
+        .iter()
+        .find(|c| c.submissions == [one])
+        .expect("#1's combination")
+        .revision
+        .clone();
+
+    h.w().be_host("b");
+    h.work("unit/c", "agent-c", &[("c/lib", Some("from c"))]);
+    assert!(!h.w().held_on("b", &formed));
+    let before = h.w().forms();
+    let f = on("b")
+        .forecast(&h.place("unit/c"), BRANCH, &[])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        f.left_out,
+        [sluice_core::LeftOut {
+            id: two,
+            host: Some("a".into()),
+        }]
+    );
+    assert_eq!(f.ahead, [one]);
+    assert_eq!(f.forecast, Forecast::Clear);
+    assert_eq!(h.w().forms() - before, 2, "#1 formed again, and the head");
+    assert!(h.w().held_on("b", &formed), "the same commit");
+}
+
 /// satisfies: `a-result-belongs-to-its-key-and-its-system`,
 /// `a-session-run-is-recorded-only-when-its-worktree-holds-exactly-its-head`,
 /// `an-outcome-is-observed-and-a-replay-says-it-is-one`

@@ -263,11 +263,6 @@ impl Sluice<'_> {
             }
             GateRead::Waits => {}
         }
-        let passed = c.state == CandidateState::Passed;
-        if passed && rules.signed {
-            let state = self.seams.state;
-            state.publish_candidate(&line.branch, id, &c.revision)?;
-        }
         let x = line.candidate_mut(id).expect("a lacking candidate");
         x.state = CandidateState::Testing;
         x.passed_at = None;

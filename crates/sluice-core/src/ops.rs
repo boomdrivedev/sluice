@@ -323,6 +323,18 @@ pub struct Forecasted {
     /// The submissions formed ahead of the head, in order.
     pub ahead: Vec<u64>,
     pub forecast: Forecast,
+    /// Each submission left out of what the forecast formed, since this
+    /// host lacks its head after the forecast's ask, by number
+    /// (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
+    pub left_out: Vec<LeftOut>,
+}
+
+/// A submission a forecast left out: its number, and the host it was
+/// submitted on, which holds its head, where its records name one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftOut {
+    pub id: u64,
+    pub host: Option<String>,
 }
 
 /// A branch's queue as a forecast forms on it, read from its records or
@@ -527,6 +539,12 @@ pub struct Status {
     /// for a branch that follows none, and one that is gone
     /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
     pub follows: Option<String>,
+    /// Each live submission from another host whose head this host lacks
+    /// and which no combination holds, by number, with the host it was
+    /// submitted on: it waits for that host to push its head
+    /// (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
+    /// Read from this host's clone, and never written.
+    pub waits_for_head: BTreeMap<u64, String>,
 }
 
 /// The repository's list of quarantined tests, as a branch's status shows
@@ -880,10 +898,13 @@ impl Sluice<'_> {
         if let Some(given) = self.given_back(req, &sessions, &submitted)? {
             return Ok(Ok(given));
         }
-        // Every head is fetchable by every host before any is submitted
+        // Each head stays in this host's clone, and is pushed before any is
+        // submitted only where another machine forms their combinations
         // (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
-        for s in &submitted {
-            self.seams.state.publish_head(&req.branch, &s.head)?;
+        if self.another_forms(&self.read_line(&req.branch)?, &tip)? {
+            for s in &submitted {
+                self.seams.state.publish_head(&req.branch, &s.head)?;
+            }
         }
         let mut ids = Vec::new();
         for _ in &sessions {
@@ -1234,8 +1255,9 @@ impl Sluice<'_> {
 
     /// The forecast of `head` on the branch as a round reads it, or, where
     /// this sluice reads held, as the host holds it since the host
-    /// process's last reading, with nothing fetched: what the host lacks of
-    /// it is then [`crate::Unheld`]. `own` is the work the head is, as its
+    /// process's last reading, with nothing fetched: a branch the host
+    /// holds no revision of is then [`crate::Unheld`], and a head it lacks
+    /// is left out ([`Forecasted::left_out`]). `own` is the work the head is, as its
     /// driver names it: submissions of it are left out, as a submission of
     /// it would withdraw them.
     pub fn forecast_head(
@@ -1314,10 +1336,11 @@ impl Sluice<'_> {
     /// The forecast on `tip`, the branch's revision as its caller just read
     /// it. Work submitted from another host, or a combination one formed,
     /// that is not on this host is fetched first, as a round fetches it,
-    /// where `fetch` lets it: a submit's forecast. Where it does not, as for
-    /// `sluice exec`'s, which reads
+    /// where `fetch` lets it: a submit's forecast. `sluice exec`'s, which
+    /// reads, fetches nothing
     /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
-    /// item 2), work this host lacks is [`crate::Unheld::Work`].
+    /// item 2). A head still lacking is left out, and a combination still
+    /// lacking is formed again ([`Sluice::forecast_on`]).
     pub(crate) fn forecast_onto(
         &self,
         head: &Rev,
@@ -1329,10 +1352,7 @@ impl Sluice<'_> {
     ) -> Result<Forecasted> {
         let line = self.read_line(branch)?;
         let queue = Queue::from_line(&line, tip);
-        if self.lacks(&queue)? {
-            if !fetch {
-                return Err(crate::Unheld::Work(branch.into()).into());
-            }
+        if fetch && self.lacks(&queue)? {
             self.seams.state.fetch_work(branch)?;
         }
         self.forecast_on(branch, &queue, head, own, after)
@@ -1342,6 +1362,10 @@ impl Sluice<'_> {
     /// the records or a reader's read of them: the conflicts it would meet,
     /// each named with whom
     /// (`a-conflict-names-what-is-contested-and-every-entry-it-is-contested-with`).
+    /// A submission whose head this host lacks is left out, naming the
+    /// host it was submitted on, and a round's combination this host lacks
+    /// is formed again, the same commit
+    /// (`a-candidate-is-its-head-merged-onto-its-revision`).
     fn forecast_on(
         &self,
         branch: &str,
@@ -1355,8 +1379,16 @@ impl Sluice<'_> {
         // back.
         const PROBE: u64 = u64::MAX;
         let mut entries = Vec::new();
+        let mut left_out = Vec::new();
         for (id, s) in &queue.subs {
             if s.state == State::Landing || s.from.worktree == own {
+                continue;
+            }
+            if !self.seams.branch.holds(&s.head)? {
+                left_out.push(LeftOut {
+                    id: *id,
+                    host: s.from.host.clone(),
+                });
                 continue;
             }
             entries.push(Entry {
@@ -1370,11 +1402,12 @@ impl Sluice<'_> {
             priority: i64::MIN,
             after: Vec::new(),
         });
+        let out = |id: &u64| left_out.iter().any(|l: &LeftOut| l.id == *id);
         let pinned: Vec<Vec<u64>> = queue
             .combinations
             .iter()
             .filter(|c| c.on == tip && c.state.pins())
-            .map(|c| c.submissions.clone())
+            .map(|c| c.submissions.iter().copied().filter(|i| !out(i)).collect())
             .collect();
         // A manual branch's submissions whose head no approval the gate
         // counts names wait out of the chain, ahead of nothing; where the
@@ -1403,7 +1436,7 @@ impl Sluice<'_> {
         // Its `after` entries are ahead of it, waiting or not.
         let mut ahead_ids: Vec<u64> = ord.chain.into_iter().filter(|i| *i != PROBE).collect();
         for a in after {
-            if !ahead_ids.contains(a) && queue.subs.contains_key(a) {
+            if !ahead_ids.contains(a) && queue.subs.contains_key(a) && !out(a) {
                 ahead_ids.push(*a);
             }
         }
@@ -1414,15 +1447,18 @@ impl Sluice<'_> {
         for id in ahead_ids {
             prefix.push(id);
             // A candidate a round formed on this revision with exactly these
-            // submissions is the same merge: taken, not formed again.
-            if let Some(c) = queue
+            // submissions is the same merge: taken, not formed again, where
+            // this host holds it.
+            let formed = queue
                 .combinations
                 .iter()
-                .find(|c| c.on == tip && c.submissions == prefix)
-            {
-                prev = c.revision.clone();
-                ahead.push((id, prev.clone()));
-                continue;
+                .find(|c| c.on == tip && c.submissions == prefix);
+            if let Some(c) = formed {
+                if self.seams.branch.holds(&c.revision)? {
+                    prev = c.revision.clone();
+                    ahead.push((id, prev.clone()));
+                    continue;
+                }
             }
             // An entry ahead that conflicts itself would leave the chain.
             match self.seams.branch.form(&prev, &queue.sub(id)?.head)? {
@@ -1450,6 +1486,7 @@ impl Sluice<'_> {
             onto: tip,
             ahead: ahead.iter().map(|(id, _)| *id).collect(),
             forecast,
+            left_out,
         })
     }
 
@@ -2101,12 +2138,14 @@ impl Sluice<'_> {
             true => None,
             false => crate::takes::followed(&line.doc, rules.as_ref()),
         };
+        let waits_for_head = self.waits_for_head(&line)?;
         Ok(Status {
             quarantine,
             follows,
             awaiting_approval,
             approvals_unread,
             home,
+            waits_for_head,
             branch: branch.into(),
             at,
             gone,
@@ -2145,6 +2184,32 @@ impl Sluice<'_> {
             refused,
             intake_refused,
         })
+    }
+}
+
+impl Sluice<'_> {
+    /// Each live submission of `line` from another host whose head this
+    /// host lacks, and which no combination holds, with that host.
+    fn waits_for_head(&self, line: &Line) -> Result<BTreeMap<u64, String>> {
+        let formed: BTreeSet<u64> = line
+            .doc
+            .candidates
+            .iter()
+            .flat_map(|c| c.submissions.iter().copied())
+            .collect();
+        let mut waits = BTreeMap::new();
+        for s in line.subs.values() {
+            let Some(host) = s.from.host.as_deref() else {
+                continue;
+            };
+            if s.state.is_out() || host == self.peer.name || formed.contains(&s.id) {
+                continue;
+            }
+            if !self.seams.branch.holds(&s.head)? {
+                waits.insert(s.id, host.to_string());
+            }
+        }
+        Ok(waits)
     }
 }
 
@@ -4334,14 +4399,21 @@ mod forecasts {
     }
 
     /// Where the host lacks a queued submission's head, or the head
-    /// forecast, the read is not formed on; the records' forecast forms all
-    /// the same.
+    /// forecast, the read is not formed on. The records' forecast, after its
+    /// ask, leaves out a submission whose head the host still lacks, naming
+    /// it, and forms again a round's combination the host lacks, which
+    /// gives the same forecast as taking it.
     #[test]
     fn a_missing_head_gives_none() {
         let (f, head, one) = queued();
         let s = sluice(&f);
         let tip = f.world.tip("main");
         let read = view(&s);
+        let whole = s
+            .forecast_onto(&head, "unit/c", "main", tip.clone(), &[], true)
+            .unwrap();
+        assert_eq!(whole.ahead, [1, 2]);
+        assert!(whole.left_out.is_empty());
         f.world.lack(&one, true);
         assert_eq!(s.forecast_read(&read, &head, "unit/c", &[]).unwrap(), None);
         f.world.lack(&one, false);
@@ -4350,8 +4422,26 @@ mod forecasts {
         f.world.lack(&head, false);
         f.world.lack(&one, true);
         let formed = s
+            .forecast_onto(&head, "unit/c", "main", tip.clone(), &[], true)
+            .unwrap();
+        assert_eq!(formed.ahead, [2]);
+        assert_eq!(formed.left_out, [LeftOut { id: 1, host: None }]);
+        assert_eq!(formed.forecast, Forecast::Clear, "#1 left out");
+        f.world.lack(&one, false);
+        let combination = s
+            .read_line("main")
+            .unwrap()
+            .doc
+            .candidates
+            .iter()
+            .find(|c| c.submissions == [1])
+            .expect("#1's combination")
+            .revision
+            .clone();
+        f.world.lack(&combination, true);
+        let again = s
             .forecast_onto(&head, "unit/c", "main", tip, &[], true)
             .unwrap();
-        assert_eq!(formed.ahead, [1, 2]);
+        assert_eq!(again, whole, "formed again, the same forecast");
     }
 }
