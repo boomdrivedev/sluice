@@ -47,6 +47,8 @@ use sluice_seams::{
     State, Tests, Written,
 };
 
+use tracing::debug;
+
 use crate::line::Line;
 use crate::policy::{Policy, Rules, POLICY_PATH};
 use crate::records::{parse_lines, ResultLine, Submission};
@@ -224,14 +226,20 @@ impl SignOfLife {
 #[derive(Default)]
 pub struct Policies {
     policies: Used<(Rev, bool), Decided>,
-    /// What a tree's settings came to, by its revision and the branch its
-    /// work lands on, which they are a function of as a policy is.
-    settings: Used<(Rev, String), settings::SettingsRead>,
+    /// What a tree's settings came to, by what they are a function of as a
+    /// policy is ([`SettingsKey`]).
+    settings: Used<SettingsKey, settings::SettingsRead>,
     /// The entries no task of a revision's tree gives, of those asked, by
     /// the runner's own list there. A list refused, or a runner that could
     /// not be started, is asked again.
     missing: Used<(Rev, Vec<String>), Vec<String>>,
 }
+
+/// What a reading of a tree's settings is a function of: the tree's
+/// revision, the branch its work lands on, that branch's own current
+/// revision, at a submit the one the head was cut from, and that of the
+/// branch it follows.
+type SettingsKey = (Rev, String, Option<Rev>, Option<Rev>, Option<Rev>);
 
 /// What a reader keeps, by key, with the keys it used since the last pass.
 struct Used<K, V>(std::sync::Mutex<(BTreeMap<K, V>, BTreeSet<K>)>);
@@ -960,21 +968,72 @@ impl<'a> Sluice<'a> {
     }
 
     /// What the settings of the tree `rev` holds come to, for work that
-    /// lands on `branch`, read once per revision while the reader keeps it;
-    /// a read that failed is made again.
-    pub(crate) fn settings_at(&self, branch: &str, rev: &Rev) -> Result<settings::SettingsRead> {
-        let key = (rev.clone(), branch.to_string());
+    /// lands on `branch`, whose current revision is `own`, `None` where it
+    /// has none: beside that revision, that of the branch it follows, and
+    /// `cut_from`, the branch's revision that a submitted head was cut from,
+    /// `None` but at a submit. Read once per revision while the reader keeps
+    /// it, and again beside any other landed revision; a read that failed is
+    /// made again.
+    pub(crate) fn settings_at(
+        &self,
+        branch: &str,
+        rev: &Rev,
+        own: Option<&Rev>,
+        cut_from: Option<&Rev>,
+    ) -> Result<settings::SettingsRead> {
+        let followed = self.followed_revision(branch);
+        let key = (
+            rev.clone(),
+            branch.to_string(),
+            own.cloned(),
+            cut_from.cloned(),
+            followed.clone(),
+        );
         if let Some(read) = self.policies.settings.get(&key) {
             return Ok(read);
         }
-        let tree = TreeAt {
+        let at = |rev| TreeAt {
             branch: self.seams.branch,
             rev,
         };
+        let (tree, own, cut_from) = (at(rev), own.map(at), cut_from.map(at));
+        let followed = followed.as_ref().map(at);
+        let landed = settings::Landed {
+            own: own.as_ref().map(|t| t as &dyn sluice_seams::Tree),
+            cut_from: cut_from.as_ref().map(|t| t as &dyn sluice_seams::Tree),
+            followed: followed.as_ref().map(|t| t as &dyn sluice_seams::Tree),
+        };
         let version = self.peer.version.as_deref();
-        let read = settings::read(branch, &tree, self.seams.tests)?.by(version);
+        let read = settings::read(branch, &tree, landed, self.seams.tests)?.by(version);
         self.policies.settings.keep(key, read.clone());
         Ok(read)
+    }
+
+    /// The current revision of the branch that `branch` follows, as this
+    /// host holds it, asking no remote; `None` where it follows none, and
+    /// where that branch cannot be read here, which then counts for nothing.
+    fn followed_revision(&self, branch: &str) -> Option<Rev> {
+        let read = || -> Result<Option<Rev>> {
+            let Some(base) = self.follows(branch)? else {
+                return Ok(None);
+            };
+            let Some(rev) = self.seams.branch.held(&base)? else {
+                debug!(
+                    sluice.branch = branch,
+                    "{branch} follows {base}, of which this host holds no revision"
+                );
+                return Ok(None);
+            };
+            let held = self.seams.branch.holds(&rev)?;
+            Ok(held.then_some(rev))
+        };
+        read().unwrap_or_else(|e| {
+            debug!(
+                sluice.branch = branch,
+                "the branch that {branch} follows could not be read: {e:#}"
+            );
+            None
+        })
     }
 
     /// What the task runner's own list at `rev` says of `listing`, a list
@@ -1211,10 +1270,6 @@ impl sluice_seams::Tree for TreeAt<'_> {
     fn file(&self, path: &str) -> Result<Option<Vec<u8>>> {
         self.branch.read_file(self.rev, path)
     }
-
-    fn names(&self, dir: &str) -> Result<Vec<String>> {
-        self.branch.names_in(self.rev, dir)
-    }
 }
 
 #[cfg(test)]
@@ -1303,6 +1358,156 @@ mod tests {
         assert!(s.policy_at(&missing).is_err());
         assert!(s.policy_at(&missing).is_err());
         assert_eq!(f.world.file_reads(), reads + 2);
+    }
+
+    /// A policy whose one pool is `pool`, by which an ask names its tree.
+    fn naming(pool: &str) -> String {
+        format!(
+            "[branches.main]\n[branches.\"bolt/*\"]\n\
+             [signers.ci]\n\
+             github = {{ workflow = \"w.yml\", ref = \"refs/heads/main\" }}\n\
+             [pools.{pool}]\ngithub = {{ workflow = \"w.yml\" }}\nsigner = \"ci\"\n\
+             runners = {{ linux-x64 = \"ubuntu-24.04\" }}\n\
+             [systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n"
+        )
+    }
+
+    /// satisfies: settings-check, "The branch moves" and "The followed branch
+    /// cannot be read": a tree is read beside its branch's current revision
+    /// and that of the branch it follows, once while both stand, and again
+    /// once either moves; a branch that follows none, and one whose followed
+    /// branch this host holds no revision of, is read beside its own alone.
+    #[test]
+    fn a_reading_is_made_again_once_a_landed_revision_moves() {
+        let f = Fakes::new();
+        let main = f.world.init("main", &[(POLICY_PATH, &naming("one"))]);
+        let s = Sluice::new(seams(&f), &Noon);
+        assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main.clone()));
+        let tree = f.world.work(&main, &[(POLICY_PATH, Some(&naming("work")))]);
+        // The pools of the landed trees the tree is read beside, and how
+        // many readings were made since the last.
+        let read = |branch: &str, own: &Rev| {
+            let before = f.world.workflow_asks().len();
+            for _ in 0..3 {
+                s.settings_at(branch, &tree, Some(own), None).unwrap();
+            }
+            let asks = f.world.workflow_asks();
+            let [_, own, _, followed] = asks.last().expect("an ask").clone();
+            let one = |pools: Option<Vec<String>>| pools.map(|p| p.concat());
+            (asks.len() - before, one(own), one(followed))
+        };
+        let one = Some("one".to_string());
+        let two = Some("two".to_string());
+
+        assert_eq!(read("bolt/x", &main), (1, one.clone(), one.clone()));
+        // `main` follows none.
+        assert_eq!(read("main", &main), (1, one.clone(), None));
+
+        // The followed branch moves, then the branch's own.
+        let moved = f
+            .world
+            .hand_commit("main", &[(POLICY_PATH, Some(&naming("two")))]);
+        assert_eq!(read("bolt/x", &main), (1, one.clone(), two.clone()));
+        assert_eq!(read("bolt/x", &main).0, 0, "neither has moved");
+        assert_eq!(read("bolt/x", &moved), (1, two.clone(), two));
+
+        // This host holds no revision of the followed branch.
+        f.world.delete_branch("main");
+        assert_eq!(read("bolt/x", &main), (1, one, None));
+    }
+
+    /// satisfies: settings-check, "Work cut before the workflows were written
+    /// again", "No commit in common" and "A combination": a submit reads its
+    /// head beside the branch's revision it was cut from too, and passes what
+    /// that one holds; a head on the branch's current revision, one that
+    /// shares no commit with the branch and one whose merge base cannot be
+    /// read are read beside the current revisions alone, and so is the same
+    /// revision in a round, anew.
+    #[test]
+    fn a_submit_is_read_beside_the_revision_its_head_was_cut_from() {
+        const AT: &str = ".github/workflows/w.yml";
+        const BRANCH: &str = "bolt/x";
+        let f = Fakes::new();
+        let refusal = sluice_seams::SettingsRefusal {
+            file: AT.into(),
+            why: "another form".into(),
+            ..sluice_seams::SettingsRefusal::default()
+        };
+        f.world.refuses_workflow(refusal, "old");
+        let main = f
+            .world
+            .init("main", &[(POLICY_PATH, &naming("base")), (AT, "new")]);
+        let s = Sluice::new(seams(&f), &Noon);
+        assert!(s.make_branch(BRANCH, "main").unwrap().is_ok());
+        let cut = f.world.hand_commit(
+            BRANCH,
+            &[(POLICY_PATH, Some(&naming("cut"))), (AT, Some("old"))],
+        );
+        let tip = f.world.hand_commit(
+            BRANCH,
+            &[(POLICY_PATH, Some(&naming("tip"))), (AT, Some("new"))],
+        );
+        assert_ne!(main, cut);
+        let given = |pools: [Option<&str>; 4]| pools.map(|p| p.map(|p| vec![p.to_string()]));
+        // Whether the submit of `head` is taken, with no warning, and the
+        // trees its one reading was given, by their pools.
+        let submit = |head: &Rev| {
+            let before = f.world.workflow_asks().len();
+            let session = sluice_seams::Session {
+                head: head.clone(),
+                from: sluice_seams::Submitter {
+                    agent: "agent".into(),
+                    worktree: "unit/a".into(),
+                    path: None,
+                    head: None,
+                    host: None,
+                    session: None,
+                },
+                dirty: Vec::new(),
+                detached: false,
+            };
+            let taken = match s.check_settings(&session, head, BRANCH, &tip).unwrap() {
+                Ok(warnings) => {
+                    assert_eq!(warnings, Vec::<String>::new());
+                    true
+                }
+                Err(ops::SubmitRefusal::Settings { refusals, .. }) => {
+                    assert_eq!(refusals.len(), 1, "{refusals:?}");
+                    assert_eq!(refusals[0].file, AT);
+                    false
+                }
+                Err(other) => panic!("refused for another reason: {other:?}"),
+            };
+            let mut asks = f.world.workflow_asks().split_off(before);
+            assert_eq!(asks.len(), 1, "{asks:?}");
+            (taken, asks.remove(0))
+        };
+        let work = [(POLICY_PATH, naming("work"))];
+        let work = [(work[0].0, Some(work[0].1.as_str()))];
+
+        // Cut from the older revision, whose old file it left alone.
+        let older = f.world.work(&cut, &work);
+        let beside = [Some("work"), Some("tip"), Some("cut"), Some("base")];
+        assert_eq!(submit(&older), (true, given(beside)));
+        // A round reads the same revision without it, anew.
+        let asks = f.world.workflow_asks().len();
+        let read = s.settings_at(BRANCH, &older, Some(&tip), None).unwrap();
+        assert!(matches!(read, settings::SettingsRead::Refused(_)));
+        let alone = [Some("work"), Some("tip"), None, Some("base")];
+        assert_eq!(f.world.workflow_asks()[asks..], [given(alone)]);
+
+        // On the branch's current revision, the old file written back.
+        let back = f.world.work(&tip, &[work[0], (AT, Some("old"))]);
+        assert_eq!(submit(&back), (false, given(alone)));
+        // No commit in common.
+        let apart = f
+            .world
+            .init("other", &[(POLICY_PATH, &naming("work")), (AT, "old")]);
+        assert_eq!(submit(&apart), (false, given(alone)));
+        // A merge base that cannot be read.
+        f.world.merge_base_fails(Some("the history is cut short"));
+        let more = f.world.work(&older, &[("a", Some("1"))]);
+        assert_eq!(submit(&more), (false, given(alone)));
     }
 
     /// satisfies: `a-pool-names-the-setup-of-its-machines@6ba3a963658c`,

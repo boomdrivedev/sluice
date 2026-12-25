@@ -19,7 +19,7 @@ use std::sync::OnceLock;
 use anyhow::{bail, Context, Result};
 use sluice_core::policy::POLICY_PATH;
 
-use crate::own_steps::{self, Carry, Layout, OwnLine, Reading};
+use crate::own_steps::{self, Carry, Layout, Leaves, OwnLine, Reading};
 
 /// Where the workflows live in a repository.
 pub const DIR: &str = ".github/workflows";
@@ -119,11 +119,16 @@ fn steps_of(job: &str) -> Vec<own_steps::Seg> {
 /// is the job that holds the room for the repository's own steps, under the
 /// name the template gives it, [`run_job`].
 fn layout() -> Layout<'static> {
-    let run = run_job();
+    layout_of(run_job(), &job_of)
+}
+
+/// The [`layout`] of a workflow whose run job is `run`, each of its lines in
+/// the job `key` names.
+fn layout_of<'a>(run: &'a str, key: &'a dyn Fn(&[&str], usize) -> String) -> Layout<'a> {
     Layout {
         open: ROOM_OPEN,
         close: ROOM_CLOSE,
-        key: &job_of,
+        key,
         list: &steps_of,
         own_line: Some(OwnLine {
             line: "packages: write",
@@ -139,6 +144,41 @@ fn layout() -> Layout<'static> {
 /// differing; or the repository's own steps leaving the run job's.
 pub fn read(had: &str, wants: &str) -> Result<Reading> {
     own_steps::read(had, wants, &layout())
+}
+
+/// How a workflow stands to the one of its name that has landed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Beside {
+    /// The same, but for the repository's own steps and the run job's
+    /// `packages: write`.
+    Same,
+    /// The same but for steps of the repository's own that leave their job.
+    Leaves(Leaves),
+    /// Another.
+    Other,
+}
+
+/// How `had` stands to `landed`, whichever sluice wrote that one: its run
+/// job is the job that holds its room, by the name it has there. One with
+/// no room, or that is not YAML, is the same by its bytes alone.
+pub fn beside(had: &str, landed: &str) -> Beside {
+    if had == landed {
+        return Beside::Same;
+    }
+    let lines: Vec<&str> = landed.lines().collect();
+    let Some(room) = lines.iter().position(|l| l.trim() == ROOM_OPEN) else {
+        return Beside::Other;
+    };
+    let run = job_at(&lines, room);
+    let layout = layout_of(&run, &job_at);
+    let Some(written) = own_steps::emptied(landed, &layout) else {
+        return Beside::Other;
+    };
+    match own_steps::read(had, &written, &layout) {
+        Ok(Reading::AsWritten { .. }) => Beside::Same,
+        Ok(Reading::Leaves(l)) => Beside::Leaves(l),
+        Ok(Reading::Differs(_)) | Err(_) => Beside::Other,
+    }
 }
 
 /// What a workflow as sluice writes it holds of the repository's own, as
@@ -422,6 +462,63 @@ mod tests {
             ("linux-x64".to_string(), "ubuntu-24.04".to_string()),
             ("linux-arm64".to_string(), "ubuntu-24.04-arm".to_string()),
         ])
+    }
+
+    /// A workflow is the landed one where its bytes are, or where it differs
+    /// in the repository's own steps or the run job's `packages: write`
+    /// alone, whichever sluice wrote the landed one and whatever it names
+    /// its run job; a step that leaves its job is told by its line.
+    #[test]
+    fn a_file_is_the_landed_one_but_for_the_repositorys_own() {
+        let earlier = include_str!("../../../tests/profiles/github/earlier-sluice.yml");
+        let open = format!("      {ROOM_OPEN}\n");
+        let with = |file: &str, own: &str| file.replacen(&open, &format!("{open}{own}"), 1);
+        let step = "      - run: echo mine\n";
+        for written in [sluice(), earlier.to_string()] {
+            let landed = with(&written, "      - run: echo landed\n");
+            for landed in [&written, &landed] {
+                assert_eq!(beside(landed, landed), Beside::Same);
+                let own = with(&written, step);
+                assert_eq!(beside(&own, landed), Beside::Same);
+                assert_eq!(beside(&written, landed), Beside::Same);
+
+                let read = "      contents: read\n";
+                let packages =
+                    |file: &str| file.replacen(read, &format!("{read}      packages: write\n"), 1);
+                assert_eq!(beside(&packages(&own), landed), Beside::Same);
+                assert_eq!(beside(&own, &packages(landed)), Beside::Same);
+                // In the sign job, it is no line of the repository's.
+                let at = own.rfind(read).unwrap() + read.len();
+                let signs = format!("{}      packages: write\n{}", &own[..at], &own[at..]);
+                assert_eq!(beside(&signs, landed), Beside::Other);
+
+                let moved = own.replacen("runs-on: ubuntu-latest", "runs-on: ours", 1);
+                assert_ne!(moved, own);
+                assert_eq!(beside(&moved, landed), Beside::Other);
+
+                let left = with(&written, &format!("{step}    environment: production\n"));
+                let line = 1 + left
+                    .lines()
+                    .position(|l| l == "    environment: production")
+                    .unwrap();
+                match beside(&left, landed) {
+                    Beside::Leaves(l) => assert_eq!(l.line, line, "{l}"),
+                    other => panic!("{other:?}"),
+                }
+                assert_eq!(beside(&left, &left), Beside::Same);
+            }
+        }
+        assert_eq!(beside(&sluice(), earlier), Beside::Other);
+
+        // With no room, and with no YAML, by the bytes alone.
+        let roomless = "on: push\njobs:\n  a:\n    steps:\n      - run: echo a\n";
+        assert_eq!(beside(roomless, roomless), Beside::Same);
+        let other = roomless.replace("echo a", "echo b");
+        assert_eq!(beside(&other, roomless), Beside::Other);
+        let broken = sluice().replace("jobs:\n", "jobs: [\n");
+        assert_eq!(beside(&broken, &broken), Beside::Same);
+        assert_eq!(beside(&with(&broken, step), &broken), Beside::Other);
+        assert_eq!(beside(&sluice(), &broken), Beside::Other);
     }
 
     /// While sluice's release is stuck, the pool names the commit of

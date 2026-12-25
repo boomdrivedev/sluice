@@ -1964,11 +1964,10 @@ mod tests {
             &self,
             of: &sluice_seams::WorkflowsOf,
         ) -> Result<Vec<sluice_seams::SettingsRefusal>> {
-            assert!(of.tree.file("ci.yml")?.is_none());
-            assert!(of.tree.names("ci")?.is_empty());
-            assert!(of.tests.contains_key("toolchain"));
+            assert!(of.tree.tree.file("ci.yml")?.is_none());
+            assert_eq!(of.landed().count(), 1);
             Ok(vec![sluice_seams::SettingsRefusal {
-                file: of.pools[0].name.clone(),
+                file: of.tree.pools[0].name.clone(),
                 ..Default::default()
             }])
         }
@@ -2078,10 +2077,16 @@ mod tests {
             kind: ("github".into(), Setting::Text(String::new())),
             runners: Default::default(),
         }];
+        let files = sluice_fakes::Files::default();
+        let read = sluice_seams::TreeRead {
+            pools: pools.into(),
+            tree: &files,
+        };
         let of = sluice_seams::WorkflowsOf {
-            pools: &pools,
-            tests: &tests,
-            tree: &sluice_fakes::Files::default(),
+            tree: read.clone(),
+            own: Some(read),
+            cut_from: None,
+            followed: None,
         };
         let refused = pool.workflows(&of).unwrap();
         assert_eq!(refused[0].file, "forge");

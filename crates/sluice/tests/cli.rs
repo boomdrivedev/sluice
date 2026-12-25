@@ -1283,77 +1283,79 @@ fn a_submit_refused_by_the_settings_check_names_the_entry() {
     assert_eq!(error["settings"], serde_json::json!(each));
 }
 
-/// satisfies: settings-check, "At the submit", "As JSON" and "What mends
-/// it": a submit whose workflow runs a check by a step of its own exits 2,
-/// its line ending with the rule, which `--json` gives as `rule`; one whose
-/// workflow is not as sluice writes it is told the command that writes it;
-/// and neither is told of a task to add.
+/// satisfies: settings-check, "At the submit", "As JSON", "What mends it" and
+/// "A line that differs": a submit whose `sluice-pr.yml` has a line changed
+/// by hand exits 2, its line naming the file, the version of the sluice that
+/// judged it and the command that writes the file again, and ending with the
+/// rule, which `--json` gives as `rule`; and it is told of no task to add.
 #[test]
 fn a_submit_refused_by_a_release_rule_names_the_rule() {
-    const CI: &str = ".github/workflows/ci.yml";
     const PR: &str = ".github/workflows/sluice-pr.yml";
-    let ci = "on: push\njobs:\n  test:\n    steps:\n      - run: moon run app:test\n";
+    const RULE: &str = "sluice-runs-in-a-workflow-by-its-own-action";
     let runners = [("linux-x64".to_string(), "ubuntu-24.04".to_string())];
-    let pr = sluice::profiles::github::workflows::sluice_pr(&runners.into())
-        .replace("fail-fast: false", "fail-fast: true");
-    // What sluice says of a submission that adds `text` at `path`, in words
-    // and as JSON.
-    let refused = |path: &str, text: &str| {
-        let f = setup();
-        refuse_workflow(&f, path, text);
-        work(&f, "unit/a", "agent", &[(path, Some(text))]);
-        let submit = ["submit", BRANCH, "--worktree", "unit/a", "--json"];
-        let (code, out) = sluice(&f, &submit[..4]);
-        assert_eq!(code, CONFLICT, "{out}");
-        let (code, doc) = sluice(&f, &submit);
-        assert_eq!(code, CONFLICT, "{doc}");
-        (out, json(&doc)["error"]["settings"].clone())
+    let written = sluice::profiles::github::workflows::sluice_pr(&runners.into());
+    let pr = written.replace("fail-fast: false", "fail-fast: true");
+    let line = 1 + pr.lines().position(|l| l.contains("fail-fast")).unwrap();
+    let f = setup();
+    refuse_workflow(&f, PR, &pr);
+    work(&f, "unit/a", "agent", &[(PR, Some(&pr))]);
+    let submit = ["submit", BRANCH, "--worktree", "unit/a", "--json"];
+    let host = support::FakeHost {
+        peer: sluice_core::Peer {
+            version: Some("0.138.0".into()),
+            ..sluice_core::Peer::default()
+        },
+        ..support::FakeHost::new(f.world.clone(), 0)
     };
+    let judged = |args: &[&str]| {
+        let cli = Cli::try_parse_from([&["sluice"], args].concat()).unwrap();
+        let (mut out, pause) = (Vec::new(), Rounds(Cell::new(0)));
+        let code = run(cli, f.seams(), &host, &(), &(), &f.clock, &pause, &mut out).unwrap();
+        (code, String::from_utf8(out).unwrap())
+    };
+    let why = "it holds \"fail-fast: true\", where sluice writes \"fail-fast: false\"; sluice \
+               init actions --force writes it again and keeps your own steps";
 
-    let rule = "a-workflow-runs-the-repositorys-tasks-with-the-tools-the-tree-pins";
-    let why = "it runs moon run, a check by a step of its own; a check runs in the gate, on the \
-               hosts or in a pool";
-    let (out, settings) = refused(CI, ci);
+    let (code, out) = judged(&submit[..4]);
+    assert_eq!(code, CONFLICT, "{out}");
     assert_eq!(
         out,
         format!(
-            "refused: unit/a fails the settings check:\n  {CI}, jobs.test.steps[0]: {why} \
-             ({rule})\nthe agent working in unit/a mends the settings and submits again\n"
+            "refused: unit/a fails the settings check:\n  {PR} line {line}: {why} (judged by \
+             sluice 0.138.0) ({RULE})\nthe agent working in unit/a writes the workflows with \
+             sluice init actions --force and submits again\n"
         )
     );
+    assert!(!out.contains("task"), "{out}");
+
+    let (code, doc) = judged(&submit);
+    assert_eq!(code, CONFLICT, "{doc}");
     assert_eq!(
-        settings,
+        json(&doc)["error"]["settings"],
         serde_json::json!([{
-            "file": CI,
-            "entry": "jobs.test.steps[0]",
+            "file": PR,
+            "line": line,
             "why": why,
-            "rule": rule,
+            "sluice": "0.138.0",
+            "rule": RULE,
         }])
     );
-
-    let (out, settings) = refused(PR, &pr);
-    assert!(
-        out.ends_with(
-            " (sluice-runs-in-a-workflow-by-its-own-action)\nthe agent working in unit/a writes \
-             the workflows with sluice init actions --force and submits again\n"
-        ),
-        "{out}"
-    );
-    assert!(!out.contains("task"), "{out}");
-    assert_eq!(settings[0]["file"], PR);
 }
 
 /// From now the check seam refuses a tree that holds `text` at `path` for
-/// what sluice's own reading of that workflow refuses, under moon.
+/// what sluice's own reading of that workflow refuses.
 fn refuse_workflow(f: &Fakes, path: &str, text: &str) {
-    use sluice::profiles::github::{readable, steps::Start};
     let tree = sluice_fakes::Files::from([(path, text)]);
     let of = sluice_seams::WorkflowsOf {
-        pools: &[],
-        tests: &Default::default(),
-        tree: &tree,
+        tree: sluice_seams::TreeRead {
+            pools: Vec::new(),
+            tree: &tree,
+        },
+        own: None,
+        cut_from: None,
+        followed: None,
     };
-    let refused = readable::refusals(&of, &[Start::of(&["moon", "run"])]).unwrap();
+    let refused = sluice::profiles::github::readable::refusals(&of).unwrap();
     assert!(!refused.is_empty());
     for refusal in refused {
         f.world.refuses_workflow(refusal, text);

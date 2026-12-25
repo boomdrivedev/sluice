@@ -10,9 +10,13 @@ use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::line::Line;
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{Beside, Event, State, SETTINGS_CHECK};
-use sluice_core::settings::TRUST_RULE;
+use sluice_core::settings::{branch_lacks, mended_by, TRUST_RULE};
 use sluice_core::{Peer, Requester, Sluice, SubmitRefusal, Unsigned};
 use sluice_seams::{SettingsRefusal, Written};
+
+/// A workflow of sluice's, which the tests have the check seam refuse by what
+/// it holds.
+const WORKFLOW: &str = ".github/workflows/sluice.yml";
 
 /// A policy that does not parse: `requires` is no key of a gate.
 fn unparsed() -> String {
@@ -117,7 +121,6 @@ fn given_by(h: &Harness, task: &str, tag: &str, path: &'static str) {
 /// whatever its gate requires.
 #[test]
 fn a_tree_that_gives_no_gate_fails_whatever_its_gate_requires() {
-    const WORKFLOW: &str = ".github/workflows/sluice.yml";
     let gated = policy(false, "fail", 4);
     let open = gated.replace("require = [\"#gate\"]\n", "require = []\n");
     assert_ne!(gated, open);
@@ -450,14 +453,25 @@ fn a_pools_refusal_blames_only_once_the_leading_host_reads_it() {
 
 /// A pool's job whose sluice refuses a release rule in a tree the hosts
 /// passed, as an older one that writes the workflows otherwise, starts its
-/// run: the hosts alone judge those rules. A refusal of any other kind
-/// still ends it.
+/// run: the hosts alone judge those rules. So does one that refuses a
+/// workflow the branch's own revision holds as it is. A refusal of any other
+/// kind still ends it.
 #[test]
 fn a_pools_job_leaves_the_release_rules_to_the_hosts() {
     use sluice_core::Started;
-    for rule in [Some("a-rule".to_string()), None] {
+    // The rule refused, what the refused file holds, and whether the run
+    // starts: the work leaves `a2` in it, where the branch holds `a1`.
+    for (rule, content, starts) in [
+        (Some("a-rule".to_string()), "a2", true),
+        (None, "a2", false),
+        (None, "a1", true),
+    ] {
         let h = Harness::new(&on_a_pool());
-        h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        let change = match content {
+            "a1" => ("b/lib", Some("b2")),
+            work => ("a/lib", Some(work)),
+        };
+        h.work("unit/a", "agent-a", &[change]);
         h.submit("unit/a");
         lead(&h).step(BRANCH).unwrap();
         let claim = h.w().launches().last().expect("a launch").claim.clone();
@@ -467,13 +481,13 @@ fn a_pools_job_leaves_the_release_rules_to_the_hosts() {
             rule: rule.clone(),
             ..SettingsRefusal::default()
         };
-        h.w().refuses_workflow(refusal, "a2");
+        h.w().refuses_workflow(refusal, content);
         h.w().be_host("runner");
         let started = h.sluice().start_claimed(BRANCH, &claim, &mut Vec::new());
-        match (rule, started.unwrap()) {
-            (Some(_), Some(Started::Running(_))) => {}
-            (None, Some(Started::Refused(why))) => assert_eq!(why.len(), 1, "{why:?}"),
-            (rule, other) => panic!("{rule:?}: {other:?}"),
+        match (starts, started.unwrap()) {
+            (true, Some(Started::Running(_))) => {}
+            (false, Some(Started::Refused(why))) => assert_eq!(why.len(), 1, "{why:?}"),
+            (_, other) => panic!("{rule:?}, {content}: {other:?}"),
         }
     }
 }
@@ -526,8 +540,8 @@ fn a_policy_that_does_not_parse_starts_no_pool_job() {
     assert!(h.w().launches().is_empty(), "no job started");
 }
 
-/// satisfies: settings-check, "A pool's signer left out": a combination that
-/// sends its gate's check to a pool whose signer the gate does not trust
+/// satisfies: settings-check, "The pool alone": a combination whose gate's
+/// check only a pool may run, and that does not trust that pool's signer,
 /// fails with no run opened and no job started, and blames the submission
 /// that made it so, with the rule.
 #[test]
@@ -546,7 +560,7 @@ fn a_gate_that_does_not_trust_its_pool_blames_its_submission() {
     assert_eq!(why[0].file, POLICY_PATH);
     assert_eq!(why[0].gate.as_deref(), Some("bolt/*"));
     assert_eq!(why[0].entry.as_deref(), Some("trust"));
-    for word in ["the pool forge", "#gate"] {
+    for word in ["that can: forge", "#gate"] {
         assert!(why[0].why.contains(word), "{word}: {why:?}");
     }
     assert_eq!(why[0].rule.as_deref(), Some(TRUST_RULE));
@@ -1047,18 +1061,12 @@ fn a_submission_that_cannot_be_checked_is_taken_with_a_warning() {
 /// holds `docs/gone`, a path no check reads; covered by a result, one
 /// submission having landed through the queue.
 fn covered() -> Harness {
-    const WORKFLOW: &str = ".github/workflows/sluice.yml";
     let own = policy(false, "fail", 4).replace("[\"#gate\"]", "[\"#gate\", \"#old\"]");
     let h = Harness::new(&own);
     h.w().tagged_task("old:test", "old/", "old");
     h.w()
         .drops_when("old:test", |tree| tree.contains_key("docs/gone"));
-    let workflow = SettingsRefusal {
-        file: WORKFLOW.into(),
-        why: "it takes no input combination".into(),
-        ..SettingsRefusal::default()
-    };
-    h.w().refuses_workflow(workflow, "no input");
+    h.w().refuses_workflow(workflow_refusal(None), "no input");
     submits(&h, "unit/first", "c/lib", "c2");
     h.settle();
     assert!(h.doc().verified);
@@ -1094,34 +1102,146 @@ fn work_whose_tree_fails_takes_the_queue() {
     }
 }
 
-/// satisfies: settings-check, "The task runner in a job", and landing-beside:
-/// work that only adds a workflow refused for a check of its own, a file no
-/// required check reads, does not land beside the queue. It takes the queue
-/// and is refused there, with the rule.
-#[test]
-fn a_workflow_with_a_check_of_its_own_never_lands_beside() {
-    const CI: &str = ".github/workflows/ci.yml";
-    const RUNS: &str = "jobs: { test: { steps: [{ run: moon run app:test }] } }";
-    let h = covered();
-    let refusal = SettingsRefusal {
-        file: CI.into(),
-        entry: Some("jobs.test.steps[0]".into()),
-        why: "it runs moon run".into(),
-        rule: Some("a-rule".into()),
+/// The refusal of [`WORKFLOW`] for what it holds, by the rule `rule` where
+/// it is one's.
+fn workflow_refusal(rule: Option<&str>) -> SettingsRefusal {
+    SettingsRefusal {
+        file: WORKFLOW.into(),
+        why: "it takes no input combination".into(),
+        rule: rule.map(str::to_string),
         ..SettingsRefusal::default()
+    }
+}
+
+/// Whether the branch's log blames anyone, or says that it waits.
+fn blames_or_waits(h: &Harness) -> bool {
+    let events = h.events();
+    let of = |e: &Event| matches!(e, Event::Blamed { .. } | Event::GateHeld { .. });
+    events.iter().any(of) || h.doc().gate_held.is_some()
+}
+
+/// satisfies: settings-check, "Another file is changed", "A change leaves it
+/// broken" and "A change mends it": where the branch's own revision holds a
+/// workflow the check refuses, work on another file is taken with no
+/// warning, runs and lands, and blames nobody; work that leaves the file
+/// refused otherwise is refused at the submit, and blamed in the queue where
+/// an older sluice took it; and work that mends it lands.
+#[test]
+fn a_landed_workflow_blames_no_change_of_another_file() {
+    let h = Harness::bolt();
+    for content in ["no input", "still no input"] {
+        h.w().refuses_workflow(workflow_refusal(None), content);
+    }
+    h.elsewhere(&[(WORKFLOW, Some("no input"))]);
+
+    in_worktree(&h, "unit/a", &[("a/lib", Some("a2"))]);
+    let accepted = h.try_submit("unit/a", &[], 0).expect("accepted");
+    assert!(accepted.warnings.is_empty(), "{:?}", accepted.warnings);
+    h.settle();
+    assert_eq!(h.sub(accepted.id).state, State::Landed);
+    assert_eq!(opened(&h).len(), 1, "its run opened");
+    assert!(!blames_or_waits(&h));
+
+    let leaves = [(WORKFLOW, Some("still no input"))];
+    in_worktree(&h, "unit/b", &leaves);
+    let (why, _) = refused_for(&h.try_submit("unit/b", &[], 0).unwrap_err());
+    assert_eq!(why, [(None, workflow_refusal(None).why)]);
+    let id = queued_unread(&h, "unit/c", &leaves);
+    h.settle();
+    assert_eq!(blamed(&h, id), [workflow_refusal(None)]);
+
+    in_worktree(&h, "unit/d", &[(WORKFLOW, Some("its inputs"))]);
+    let mends = h.try_submit("unit/d", &[], 0).expect("accepted");
+    h.settle();
+    assert_eq!(h.sub(mends.id).state, State::Landed);
+}
+
+/// satisfies: settings-check, "Another line of the policy" and "A second
+/// gap": on a signed branch whose policy has a gate with a check no signer it
+/// trusts can give, a change of a comment lands, and one that brings a second
+/// such check is blamed for that one alone.
+#[test]
+fn a_landed_gap_blames_no_change_of_another_line() {
+    let gate = |require: &str| {
+        signed() + &format!("\n[branches.main]\nremote = \"origin\"\nrequire = [{require}]\n")
     };
-    h.w().refuses_workflow(refusal.clone(), RUNS);
+    let own = gate("\"a:test\"");
+    let h = Harness::new(&own);
+    h.w().signs_as("box");
+    let comment = format!("# ours\n{own}");
+    let id = queued_unread(&h, "unit/a", &[(POLICY_PATH, Some(&comment))]);
+    settle_signed(&h);
+    assert_eq!(h.sub(id).state, State::Landed, "{:?}", h.sub(id));
+    assert!(!blames_or_waits(&h));
+
+    let second = gate("\"a:test\", \"b:test\"");
+    let id = queued_unread(&h, "unit/b", &[(POLICY_PATH, Some(&second))]);
+    settle_signed(&h);
+    let why = blamed(&h, id);
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert_eq!(why[0].gate.as_deref(), Some("main"));
+    assert_eq!(why[0].rule.as_deref(), Some(TRUST_RULE));
+    assert!(why[0].why.contains("b:test"), "{why:?}");
+    assert!(!why[0].why.contains("a:test"), "{why:?}");
+}
+
+/// satisfies: settings-check, "A bolt takes main": a branch that follows
+/// `main` takes a workflow of `main`'s that is refused for its form alone,
+/// and lands the take; the same work on a branch that follows none is
+/// blamed.
+#[test]
+fn a_take_of_a_landed_workflow_blames_nobody() {
+    let refusal = workflow_refusal(Some("a-rule"));
+    let own = policy(false, "fail", 4) + "\n[branches.main]\nrequire = [\"#gate\"]\n";
+    let h = Harness::new(&own);
+    h.w().refuses_workflow(refusal.clone(), "another form");
+    h.w().set_branch("main", &h.tip());
+    h.w().delete_branch(BRANCH);
+    let made = h.sluice().make_branch(BRANCH, "main").unwrap();
+    assert!(made.is_ok(), "{made:?}");
+    let form = [(WORKFLOW, Some("another form"))];
+    h.w().hand_commit("main", &form);
+    let take = h.try_submit_by_name("main").expect("accepted");
+    assert!(take.warnings.is_empty(), "{:?}", take.warnings);
+    h.settle();
+    assert_eq!(h.sub(take.id).state, State::Landed, "{:?}", h.sub(take.id));
+    let landed = h.file(&h.tip(), WORKFLOW);
+    assert_eq!(landed.as_deref(), Some("another form"));
+    assert!(!blames_or_waits(&h));
+
+    let h = Harness::new(&own);
+    h.w().refuses_workflow(refusal.clone(), "another form");
+    let id = queued_unread(&h, "unit/a", &form);
+    h.settle();
+    assert_eq!(blamed(&h, id), [refusal]);
+}
+
+/// satisfies: settings-check, "A host takes a newer sluice", and
+/// landing-beside: where the branch's own workflow is one this sluice
+/// refuses, work that only changes docs, which no required check reads,
+/// lands beside the queue; and work that brings such a workflow, no more
+/// read by a check, takes the queue and is blamed there.
+#[test]
+fn a_refused_workflow_never_lands_beside() {
+    let refusal = workflow_refusal(Some("a-rule"));
+    let h = covered();
+    let id = submits(&h, "unit/old", WORKFLOW, "an older form");
+    h.settle();
+    assert_eq!(h.sub(id).state, State::Landed);
+    // The host takes a newer sluice, which writes the file otherwise.
+    for content in ["an older form", "another form"] {
+        h.w().refuses_workflow(refusal.clone(), content);
+    }
+    let docs = submits(&h, "unit/docs", "docs/guide.md", "guide");
+    h.settle();
+    assert_eq!(h.sub(docs).beside, Some(Beside::Landed));
+
     let (before, started) = (h.tip(), h.started().len());
-    let id = queued_unread(&h, "unit/ci", &[(CI, Some(RUNS))]);
+    let id = queued_unread(&h, "unit/form", &[(WORKFLOW, Some("another form"))]);
     h.settle();
     assert_eq!(blamed(&h, id), [refusal]);
     assert_eq!(h.sub(id).beside, None);
     assert_eq!((h.tip(), h.started().len()), (before, started));
-
-    // One that runs none lands beside it.
-    let docs = submits(&h, "unit/docs", ".github/workflows/docs.yml", "jobs: {}");
-    h.settle();
-    assert_eq!(h.sub(docs).beside, Some(Beside::Landed));
 }
 
 /// satisfies: landing-beside: docs whose tree passes the settings check land
@@ -1151,4 +1271,203 @@ fn docs_whose_tree_passes_still_land_beside() {
         "the tree read is the tree listed"
     );
     assert_eq!(listed[0].1.entries, ["#gate", "#old"]);
+}
+
+/// satisfies: settings-check, "Work cut before the workflows were written
+/// again", "Work cut before a gap was mended", "Work cut before a pool's
+/// workflow was mended", "Work cut before, with an edit of its own", "The old
+/// text written back" and "A combination": work cut while the branch held a
+/// fault, which the branch has mended since, is taken with no warning and
+/// lands with the branch's newer text. Work so cut that changes the faulty
+/// file and leaves it refused is refused at the submit, and so is work that
+/// takes the branch in and writes the old text back; and a combination that
+/// holds the old text is blamed.
+#[test]
+fn work_cut_before_a_landing_is_refused_for_nothing_it_left_alone() {
+    struct Case {
+        policy: String,
+        path: &'static str,
+        /// What the branch held, what an edit leaves and what it holds since.
+        old: String,
+        edited: String,
+        new: String,
+        rule: Option<&'static str>,
+    }
+    let workflow = |rule: Option<&'static str>| Case {
+        policy: policy(false, "fail", 4),
+        path: WORKFLOW,
+        old: "an older form".into(),
+        edited: "an older form, edited".into(),
+        new: "this sluice's form".into(),
+        rule,
+    };
+    let gate = |rest: &str| signed() + "\n[branches.main]\nremote = \"origin\"\n" + rest;
+    let gap = Case {
+        policy: gate("require = [\"a:test\"]\n"),
+        path: POLICY_PATH,
+        old: gate("require = [\"a:test\"]\n"),
+        edited: gate("require = [\"a:test\", \"b:test\"]\n"),
+        new: gate("require = [\"a:test\"]\ntrust = [\"box\"]\n"),
+        rule: Some(TRUST_RULE),
+    };
+    // One the check refuses for its form, one that cannot take a run, which
+    // no rule of a release names, and a gap in a gate's trust.
+    for case in [workflow(Some("a-rule")), workflow(None), gap] {
+        let h = Harness::new(&case.policy);
+        for content in [&case.old, &case.edited] {
+            h.w().refuses_workflow(workflow_refusal(case.rule), content);
+        }
+        let refused = |why: &[SettingsRefusal]| {
+            assert_eq!(why.len(), 1, "{why:?}");
+            assert_eq!(why[0].file, case.path);
+            assert_eq!(why[0].rule.as_deref(), case.rule);
+        };
+        let refused_at_submit = |unit: &str| match h.try_submit(unit, &[], 0) {
+            Err(SubmitRefusal::Settings { refusals, behind }) => {
+                refused(&refusals);
+                behind
+            }
+            other => panic!("{unit}: {other:?}"),
+        };
+        h.elsewhere(&[(case.path, Some(&case.old))]);
+        in_worktree(&h, "unit/a", &[("a/lib", Some("a2"))]);
+        in_worktree(&h, "unit/edits", &[(case.path, Some(&case.edited))]);
+        let cut = h.w().work(&h.tip(), &[("b/lib", Some("b2"))]);
+        let tip = h.elsewhere(&[(case.path, Some(&case.new))]);
+
+        let accepted = h.try_submit("unit/a", &[], 0).expect("accepted");
+        assert!(accepted.warnings.is_empty(), "{:?}", accepted.warnings);
+        assert!(refused_at_submit("unit/edits"), "it lacks the landing");
+        // The branch taken in, the old text kept over the branch's.
+        let back = h.w().merge_ours(&cut, &tip, "take the branch in");
+        assert_eq!(h.file(&back, case.path).as_ref(), Some(&case.old));
+        h.w().session("unit/back", "unit/back", &back);
+        h.w().at_path("unit/back", "/work/unit/back");
+        h.w().worktree_at("/work/unit/back", &back);
+        assert!(!refused_at_submit("unit/back"), "it holds the landing");
+
+        settle_signed(&h);
+        let sub = h.sub(accepted.id);
+        assert_eq!(sub.state, State::Landed, "{sub:?}");
+        assert_eq!(h.file(&h.tip(), case.path).as_ref(), Some(&case.new));
+        assert_eq!(h.file(&h.tip(), "a/lib").as_deref(), Some("a2"));
+        assert!(!blames_or_waits(&h));
+
+        let id = queued_unread(&h, "unit/old", &[(case.path, Some(&case.old))]);
+        settle_signed(&h);
+        refused(&blamed(&h, id));
+    }
+}
+
+/// satisfies: settings-check, "Only a fault the branch holds now makes its
+/// work wait", each scenario, for a required check no task gives and a setup
+/// sluice does not know: held by the branch's current revision, the work is
+/// taken with a warning that names the fault and what ends it, and waits,
+/// blamed for nothing; brought by the work, it is refused at the submit and
+/// blamed in the queue; and held only where the head was cut, it is refused,
+/// to take the branch in first. A policy that does not parse is the same
+/// where the work brings it; where the branch holds it, its status is
+/// refused with the fault, and what is queued is blamed for nothing and
+/// tested once a push mends the policy.
+#[test]
+fn only_a_fault_the_branch_holds_now_makes_work_wait() {
+    let pool = |setup: &str| {
+        signed()
+            + "\n[signers.forge]\ngithub = { workflow = \"w.yml\", ref = \"refs/heads/main\" }\n\
+               \n[pools.forge]\ngithub = { workflow = \"w.yml\" }\nsigner = \"forge\"\n\
+               runners = { linux-x64 = \"ubuntu-24.04\" }\n"
+            + setup
+            + "\n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n"
+    };
+    let gone = signed().replace("[\"#gate\"]", "[\"#gate\", \"#gone\"]");
+    let faults = [
+        (
+            signed(),
+            gone,
+            "has the tag gone",
+            "adds the task or stops requiring it",
+        ),
+        (
+            pool(""),
+            pool("setup = \"bun\"\n"),
+            "setup names bun",
+            "names a setup that sluice knows",
+        ),
+    ];
+    let refused = |h: &Harness, unit: &str, says: &str| {
+        let (why, behind) = refused_for(&h.try_submit(unit, &[], 0).unwrap_err());
+        assert_eq!(why.len(), 1, "{why:?}");
+        assert!(why[0].1.contains(says), "{says}: {why:?}");
+        behind
+    };
+    let brought = |sound: &str, fault: &str, says: &str| {
+        let h = Harness::new(sound);
+        let brings = [(POLICY_PATH, Some(fault))];
+        in_worktree(&h, "unit/brings", &brings);
+        assert!(!refused(&h, "unit/brings", says));
+        let id = queued_unread(&h, "unit/queued", &brings);
+        settle_signed(&h);
+        let why = blamed(&h, id);
+        assert_eq!(why.len(), 1, "{why:?}");
+        assert!(why[0].why.contains(says), "{says}: {why:?}");
+        assert!(h.doc().gate_held.is_none());
+    };
+    for (sound, fault, says, ends) in &faults {
+        // The branch holds it.
+        let h = Harness::new(fault);
+        in_worktree(&h, "unit/a", &[("a/lib", Some("a2"))]);
+        let accepted = h.try_submit("unit/a", &[], 0).expect("accepted");
+        let [warning] = &accepted.warnings[..] else {
+            panic!("one warning: {:?}", accepted.warnings);
+        };
+        assert!(warning.contains(says), "{warning}");
+        let until = format!("waits until work lands that {ends}");
+        assert!(warning.contains(&until), "{warning}");
+        settle_signed(&h);
+        assert_eq!(waiting(&h), [accepted.id]);
+        assert!(h.w().delivered().is_empty(), "nobody is told");
+        let held = h.sluice().status(BRANCH).unwrap().gate_held;
+        let held = held.expect("the status says what it waits for");
+        assert_eq!(held.ids, [accepted.id]);
+        let [entry] = &held.entries[..] else {
+            panic!("one fault: {held:?}");
+        };
+        assert!(branch_lacks(BRANCH, entry).contains(says), "{entry:?}");
+        assert_eq!(mended_by(entry), *ends);
+
+        // The work brings it.
+        brought(sound, fault, says);
+
+        // The branch held it when the work was cut.
+        let h = Harness::new(fault);
+        in_worktree(&h, "unit/a", &[("a/lib", Some("a2"))]);
+        h.elsewhere(&[(POLICY_PATH, Some(sound))]);
+        assert!(refused(&h, "unit/a", says), "to take the branch in first");
+        assert_eq!(h.version(), 0, "nothing is queued");
+    }
+
+    let sound = signed();
+    let broken = sound.replace("require = ", "requires = ");
+    brought(&sound, &broken, "requires");
+    // The branch's own policy does not parse.
+    let h = Harness::new(&sound);
+    in_worktree(&h, "unit/7", &[("a/lib", Some("a2"))]);
+    let seven = h.submit("unit/7");
+    h.elsewhere(&[(POLICY_PATH, Some(&broken))]);
+    for _ in 0..3 {
+        let e = signer(&h).step(BRANCH).expect_err("no round runs");
+        assert!(format!("{e:#}").contains("requires"), "{e:#}");
+    }
+    let e = h
+        .sluice()
+        .status(BRANCH)
+        .expect_err("its status is refused");
+    assert!(format!("{e:#}").contains("requires"), "{e:#}");
+    let sub = h.sub(seven);
+    assert!(!sub.state.is_out() && sub.failed.is_empty(), "{sub:?}");
+    assert!(!blames_or_waits(&h) && h.started().is_empty());
+    h.elsewhere(&[(POLICY_PATH, Some(&sound))]);
+    settle_signed(&h);
+    assert_eq!(h.sub(seven).state, State::Landed);
+    assert!(!blames_or_waits(&h));
 }

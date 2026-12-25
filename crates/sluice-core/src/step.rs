@@ -2411,7 +2411,7 @@ impl Sluice<'_> {
             .and_then(|()| match c.asked() {
                 true => Ok(None),
                 false => {
-                    let read = self.settings_at(branch, &c.revision)?;
+                    let read = self.settings_at(branch, &c.revision, Some(&from.base), None)?;
                     // A pool's job: the hosts judge the release rules.
                     Ok(Some(match from.claim {
                         Some(_) => read.past_rules(self.policy_at(&c.revision)?),
@@ -5412,7 +5412,9 @@ impl Sluice<'_> {
         // A tree that fails the settings check takes the chain, where its
         // candidate is refused: here for its settings, and below for its
         // tasks, listed in the checkout the affected reading makes.
-        let SettingsRead::Read(settings) = self.settings_at(&sub.branch, &on_tip)? else {
+        let SettingsRead::Read(settings) =
+            self.settings_at(&sub.branch, &on_tip, Some(tip), None)?
+        else {
             return Ok(Read::Chain);
         };
         for a in ahead {
