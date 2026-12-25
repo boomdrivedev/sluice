@@ -1,0 +1,75 @@
+## Purpose
+
+Starts the record of a repository in its drive's store with nothing
+carried over, and keeps an older sluice from writing beside it.
+
+## ADDED Requirements
+
+### Requirement: No record is in a ref or a file
+
+No copy of the record SHALL be a Git ref, a file of a tree or a database
+that only a server reads. So no record SHALL be pushed with a branch,
+and no signed run SHALL be in a ref. `refs/sluice` SHALL hold submitted
+heads, combinations, leads, flume's saved commits and the mark for older
+versions, and nothing else.
+
+#### Scenario: After a day of work
+
+- **WHEN** a repository's branches have had submissions, runs and
+  landings
+- **THEN** the remote's `refs/sluice` holds those kinds alone, and the
+  clone holds no file of sluice's records
+
+### Requirement: The old signed runs stay as history
+
+sluice SHALL neither read nor write `refs/sluice/runs`. What an older
+sluice left there SHALL stay on the remote as history.
+
+#### Scenario: A remote with old runs
+
+- **WHEN** the remote holds `refs/sluice/runs/box`
+- **THEN** sluice fetches, reads and changes nothing of it
+
+### Requirement: The first start finds no earlier state
+
+A sluice of this form SHALL start with no state, and hold no code that
+reads or converts an earlier one. Where it finds an earlier record of a
+repository, it SHALL say so and name the notes of its version, which
+give the reset by hand
+(`an-upgrade-of-flume-or-sluice-starts-with-no-state@0c7fb686e0dc`).
+
+#### Scenario: An earlier record
+
+- **WHEN** the clone holds an older sluice's record of `main`
+- **THEN** sluice says that it reads none of it, and names the notes
+
+### Requirement: An older sluice stops at the mark
+
+The reset SHALL leave a mark in each place where an older sluice kept a
+branch's record, on the host and on the remote. An older sluice SHALL
+refuse the branch at that mark, with words that say to take a newer
+version.
+
+#### Scenario: An older sluice on another host
+
+- **WHEN** the reset was made, and a host still runs an older sluice
+- **THEN** its commands on `main` are refused, and it writes nothing
+
+### Requirement: A repository moves drives only with empty queues
+
+A repository SHALL move to another drive only with empty queues, and no
+record SHALL move with it. After a move, a wait on an older number SHALL
+say that this drive holds no such submission
+(`a-repository-moves-to-another-drive-only-with-empty-queues@4d604cbacd3e`).
+
+#### Scenario: A submission is open
+
+- **WHEN** `#7` is open, and a person moves the repository to another
+  drive
+- **THEN** the move is refused, and names `#7`
+
+#### Scenario: An older number
+
+- **WHEN** the repository moved, and an agent waits on `#7`
+- **THEN** the wait ends, and says that this drive holds no such
+  submission
