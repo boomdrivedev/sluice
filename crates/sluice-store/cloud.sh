@@ -3,7 +3,7 @@
 # reaches the cloud and a second host. It serves the cloud's local stage from
 # the checkout of the cloud that SLUICE_STORE_CLOUD_TREE names, by the
 # checkout's control-plane:preview task on a port free on this machine,
-# runs the ignored test of tests/cloud.rs against it with the cloud's
+# runs the ignored test of tests/store/cloud.rs against it with the cloud's
 # origin in SLUICE_STORE_ORIGIN, and on exit, whether the test passed or
 # not, ends the preview by the stop script the preview wrote and removes
 # its scratch folder.
@@ -67,4 +67,4 @@ in_tree 'devenv shell -- moon run control-plane:preview'
 
 cd "$root"
 SLUICE_STORE_ORIGIN=http://localhost:$port \
-  cargo test -p sluice-store --test cloud -- --ignored
+  cargo test -p sluice-store --test store cloud:: -- --ignored

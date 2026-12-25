@@ -515,7 +515,7 @@ pool neither takes a part nor waits for one (record 0119; record 0123).
 - **THEN** B's run is launched with no part held, and A's next
   combination still waits only for A's run to end
   (`a_pools_launch_holds_no_part` in
-  `crates/sluice-conformance/tests/peers.rs`)
+  `crates/sluice-conformance/tests/conformance/peers.rs`)
 
 ### Requirement: Each run is given the cores of its cost
 
@@ -672,7 +672,7 @@ a worktree of its own.
 - **THEN** the run asked from `app` starts first, B's second and the run
   asked from `lib` third
   (`execs_of_two_folders_of_a_worktree_count_as_one` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: Two previews of one repository
 

@@ -81,13 +81,7 @@ impl ::std::convert::From<::std::string::String> for Preview {
     }
 }
 ///The drive asked a host for a preview of a revision that a branch has landed, at a member's asking, under the preview's own lease.
-#[derive(
-    ::livestore_schema::Event,
-    ::serde::Deserialize,
-    ::serde::Serialize,
-    Clone,
-    Debug
-)]
+#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v3.PreviewAsked")]
 #[serde(deny_unknown_fields)]
 pub struct PreviewAsked {
@@ -109,13 +103,7 @@ pub struct PreviewAsked {
     pub revision: Revision,
 }
 ///The host asked for a preview cannot make it, and says the first thing it lacks.
-#[derive(
-    ::livestore_schema::Event,
-    ::serde::Deserialize,
-    ::serde::Serialize,
-    Clone,
-    Debug
-)]
+#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v3.PreviewDeclined")]
 #[serde(deny_unknown_fields)]
 pub struct PreviewDeclined {
@@ -129,13 +117,7 @@ pub struct PreviewDeclined {
     pub repository: Repository,
 }
 ///The drive asked, at a member's asking, that the preview it asked for end.
-#[derive(
-    ::livestore_schema::Event,
-    ::serde::Deserialize,
-    ::serde::Serialize,
-    Clone,
-    Debug
-)]
+#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[event(name = "v3.PreviewStopAsked")]
 #[serde(deny_unknown_fields)]
 pub struct PreviewStopAsked {

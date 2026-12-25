@@ -2,14 +2,7 @@
 //! clock: the passes of the host process run here as `host_process::pass`
 //! runs them, in the test's own process.
 
-/// The parts of the tests' support that these tests take.
-mod support {
-    pub mod fake_host;
-    pub mod kit;
-
-    pub use fake_host::*;
-    pub use kit::*;
-}
+use crate::support;
 
 /// Refused every round, on the fakes' paused clock
 /// (`rounds-alone-push-a-held-landing-once-a-minute-at-most`): a

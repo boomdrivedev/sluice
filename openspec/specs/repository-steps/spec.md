@@ -51,7 +51,7 @@ release` releases it after them (timber 135, 139; 88).
   checks ran in, which still holds what they wrote, and its release has
   not run
   (`job_run_keeps_its_checkout_for_the_jobs_own_steps` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: Setting up keeps the repository's own steps
 
@@ -71,7 +71,7 @@ with its `packages: write`.
 - **THEN** `sluice init actions` says it is as sluice writes it, with
   the repository's own steps, leaves it, and exits 0
   (`init_actions_keeps_the_repositorys_own_steps` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A workflow an earlier release wrote
 
@@ -84,7 +84,7 @@ with its `packages: write`.
   those steps between its `checks` job's `# sluice:` lines, and
   `sluice.yml`'s `checks` job keeps `packages: write`
   (`init_actions_keeps_the_repositorys_own_steps` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A template with the repository's own commands
 
@@ -95,7 +95,7 @@ with its `packages: write`.
 - **THEN** `linux-x64`'s run project holds those commands between its
   lines, and `linux-arm64`'s holds none
   (`init_codebuild_keeps_the_repositorys_own_commands` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: A reading of the setup accepts the repository's own steps
 
@@ -120,7 +120,7 @@ writes it and saying it holds the repository's own steps (record 0119).
 - **THEN** `sluice pool check main` passes it, saying it is as sluice
   writes it, with the repository's own commands
   (`pool_check_reads_a_buildspec_with_the_repositorys_own_commands` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: The repository's own steps stay among the run job's steps
 
@@ -138,7 +138,7 @@ pool check` SHALL fail it, each naming the line (core.62).
   line as leaving the run job's steps and exits 1, and `sluice forge
   check main` fails naming it
   (`init_actions_refuses_own_steps_that_leave_the_run_job` in
-  `crates/sluice/tests/cli.rs`;
+  `crates/sluice/tests/in_process/cli.rs`;
   `forge_check_names_own_steps_that_leave_the_run_job` in
   `crates/sluice/tests/profiles/forge.rs`)
 
@@ -158,4 +158,4 @@ pool check` SHALL fail it, each naming the line (core.62).
 - **THEN** `sluice pool check main` fails, naming the run project and
   the line
   (`pool_check_names_own_commands_that_leave_the_buildspec` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)

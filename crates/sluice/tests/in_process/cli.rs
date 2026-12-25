@@ -1,19 +1,6 @@
 //! The CLI over the fakes: the walkthrough's output and exits.
 
-/// The parts of the tests' support that these tests take.
-mod support {
-    pub mod aws;
-    pub mod aws_here;
-    pub mod fake_host;
-    pub mod folders;
-    pub mod http;
-    pub mod kit;
-
-    pub use fake_host::*;
-    pub use folders::*;
-    pub use kit::*;
-}
-
+use crate::support;
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
@@ -15100,8 +15087,8 @@ const OWN_STEPS: &str = "      - name: Push what the checks built\n\
 /// `sluice.yml` and `sluice-pr.yml` as an earlier sluice wrote them, for
 /// `linux-x64` on `ubuntu-24.04`: each with a run job named `run` that
 /// installs Nix and sluice, and `sluice.yml` with `sign` and `sign-head`.
-const EARLIER_SLUICE: &str = include_str!("profiles/github/earlier-sluice.yml");
-const EARLIER_SLUICE_PR: &str = include_str!("profiles/github/earlier-sluice-pr.yml");
+const EARLIER_SLUICE: &str = include_str!("../profiles/github/earlier-sluice.yml");
+const EARLIER_SLUICE_PR: &str = include_str!("../profiles/github/earlier-sluice-pr.yml");
 
 /// A workflow as sluice writes it but for steps between its `checks` job's
 /// `# sluice:` lines is said so and left. The workflows an earlier sluice
@@ -16477,7 +16464,7 @@ fn a_branch_by_name_is_submitted_at_its_remotes_revision() {
 /// `rounds-alone-push-a-held-landing-once-a-minute-at-most`: `sluice push`
 /// and `sluice set-aside` are no commands sluice knows, so the command line
 /// is refused before anything runs or is written, and exits as any line
-/// sluice cannot read does (`tests/usage.rs`).
+/// sluice cannot read does (`tests/in_process/usage.rs`).
 #[test]
 fn push_and_set_aside_are_no_commands() {
     for args in [

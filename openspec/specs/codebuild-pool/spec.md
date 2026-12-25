@@ -26,7 +26,7 @@ Each such run SHALL hold no part of any host's bound (71; record 0119).
   `pool/codebuild/<n>-<revision>`, none is claimed by either host, and no part of
   either host's bound is held for them
   (`a_gate_trusting_only_a_pools_signer_runs_every_run_on_its_pool` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A run build is started after its claim, with its claim and nothing else
 
@@ -138,7 +138,7 @@ none of the combination's code (78, 109; record 0119; core.62).
   --build` writes the run ended with no outcome, saying the run build's
   hand-over is not what CodeBuild recorded, and nobody is blamed
   (`job_sign_keeps_a_hand_over_only_as_codebuild_recorded_it` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A run build's passes
 
@@ -148,7 +148,7 @@ none of the combination's code (78, 109; record 0119; core.62).
 - **THEN** `refs/sluice/runs/codebuild` gains one envelope signed by the
   pool's key over both, and the run reads `ended` and `closed` under
   the claim (`job_record_build_ends_the_run_with_what_the_key_signed`
-  in `crates/sluice/tests/cli.rs`)
+  in `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: The sign role in the template
 
@@ -206,7 +206,7 @@ give that why (77, 88; record 0122).
 - **THEN** the run ends with no outcome, its `why` the pool's, nobody
   blamed, and a follow-up run holds its checks
   (`a_pools_job_ended_with_its_why_lapses_with_it` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A pool's read that fails lapses nothing
 
@@ -222,7 +222,7 @@ core.28).
 - **THEN** the branch's log holds one line of the cause and one of its
   end, and the run is still `running` under its claim
   (`a_pools_read_refused_is_logged_once_and_lapses_nothing` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: The host names the AWS profile sluice reaches a pool as
 
@@ -260,7 +260,7 @@ unless `--force`, and SHALL print how to deploy it (C.8; record 0119).
   stack's start role to name as `[aws] profile` on each host that may
   run the branch's queue, and `sluice init codebuild --stack`, with no
   word `lead` in what it prints
-  (`init_codebuild_writes_the_stack` in `crates/sluice/tests/cli.rs`)
+  (`init_codebuild_writes_the_stack` in `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A template already there
 
@@ -269,7 +269,7 @@ unless `--force`, and SHALL print how to deploy it (C.8; record 0119).
 - **THEN** `sluice init codebuild` leaves it, says how it differs, exits
   non-zero, and writes it with `--force`
   (`init_codebuild_leaves_a_differing_template_unless_forced` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: sluice init codebuild names the pool from its stack
 
@@ -288,7 +288,7 @@ neither, leaving the file's own lines as they were (record 0119).
   half, and `[pools.codebuild]` with the region, `sluice-sign` and
   `sluice-run-linux-x64`, its own lines untouched
   (`init_codebuild_from_a_stack_appends_the_pool` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: sluice pool check reads a CodeBuild pool's setup back
 
@@ -306,7 +306,7 @@ exit non-zero naming each that fails (record 0119).
   `[signers.codebuild] kms.public`
 - **THEN** `sluice pool check main` names the key and exits non-zero
   (`pool_check_names_a_key_the_policy_does_not_list` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: sluice pool check names who may run a branch's queue
 
@@ -326,7 +326,7 @@ that run the queue alone.
   the pool's, naming their system where agents run their checks on them,
   or with systems = [] where they only run its queue`, and exits non-zero
   (`pool_check_names_a_branch_whose_queue_no_host_can_run` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A gate that trusts the hosts' signer beside the pool's
 
@@ -335,7 +335,7 @@ that run the queue alone.
 - **THEN** `sluice pool check main` says `main's queue is run by a host
   signing as box`
   (`pool_check_says_a_fleet_tests_side_by_side` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: sluice pool check says a fleet tests side by side
 
@@ -352,7 +352,7 @@ its fleets' maximum, naming `batch = false` and the maximum (record
   by side, `batch = false` with `parallel = 10`, and exits zero where
   every other line passes
   (`pool_check_says_a_fleet_tests_side_by_side` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: The start role changes nothing a run build runs
 
@@ -399,7 +399,7 @@ sluice installed from a release, naming its revision.
 - **THEN** the stack's builds download `releases/download/v9.8.7/`, and
   its description names sluice 9.8.7
   (`init_codebuild_pins_the_version_its_package_names` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A sluice of no version
 
@@ -409,7 +409,7 @@ sluice installed from a release, naming its revision.
   exits non-zero, and says it needs a sluice installed from a release,
   naming its revision
   (`pool_setup_refuses_a_sluice_of_no_version` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: Each build of a pool's stack writes the version it downloaded
 
@@ -459,7 +459,7 @@ queue alone
   only run its queue, and the branch's `systems` the systems its runs
   need``
   (`init_codebuild_from_a_stack_appends_the_pool` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: sluice pool check names a pool of hosts
 

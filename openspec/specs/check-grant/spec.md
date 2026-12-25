@@ -51,7 +51,7 @@ sluice's version SHALL be no part of it (83, 138; rule core.34).
   in a clean worktree
 - **THEN** each result it records carries the grant `open:1`
   (`exec_records_the_open_executors_grant` in
-  `crates/sluice/tests/exec.rs`)
+  `crates/sluice/tests/in_process/exec.rs`)
 
 #### Scenario: A sandboxed run
 
@@ -128,7 +128,7 @@ one in a host's own files (19, 108, 138; rules core.9, core.34).
   are under another grant, where it passes
 - **THEN** it lands, and no flake is named
   (`a_fail_under_another_grant_is_never_weighed_against_a_pass` in
-  `crates/sluice-conformance/tests/verdicts.rs`)
+  `crates/sluice-conformance/tests/conformance/verdicts.rs`)
 
 ### Requirement: A result with no grant is weighed only with others with none
 

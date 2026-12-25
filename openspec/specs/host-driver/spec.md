@@ -46,4 +46,4 @@ out of `sluice --help` (135, 137; rule core.31).
   that nothing needs `sluice run`, and that `sluice daemon` keeps it
   running on a machine that chooses to, and `sluice --help` names no
   `run`
-  (`sluice_run_says_nothing_needs_it` in `crates/sluice/tests/cli.rs`)
+  (`sluice_run_says_nothing_needs_it` in `crates/sluice/tests/in_process/cli.rs`)

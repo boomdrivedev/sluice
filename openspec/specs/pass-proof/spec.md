@@ -27,7 +27,7 @@ submission (114, 16; record 0105; rule core.35).
   log records the run with no result and each test not run with why,
   and #1 is not blamed
   (`a_pass_nothing_proves_has_no_outcome_and_runs_again` in
-  `crates/sluice-conformance/tests/unkept_proof.rs`)
+  `crates/sluice-conformance/tests/conformance/unkept_proof.rs`)
 
 #### Scenario: A test that failed on its own beside it
 
@@ -36,7 +36,7 @@ submission (114, 16; record 0105; rule core.35).
 - **THEN** the combination fails on `a:test` as before, and `b:test` is
   named as could not run, with why
   (`a_check_that_failed_beside_a_pass_nothing_proves_fails_as_before`
-  in `crates/sluice-conformance/tests/unkept_proof.rs`)
+  in `crates/sluice-conformance/tests/conformance/unkept_proof.rs`)
 
 ### Requirement: A combination whose passes had no proof is tested again
 
@@ -61,7 +61,7 @@ such run reads the combination as not passed and blames with why (114,
 - **THEN** the third leaves the combination not passed, its newest
   submission blamed, and its session told each test could not run, with
   why (`three_runs_whose_passes_nothing_proves_blame_with_why` in
-  `crates/sluice-conformance/tests/unkept_proof.rs`)
+  `crates/sluice-conformance/tests/conformance/unkept_proof.rs`)
 
 ### Requirement: Why is read from the missing proof itself
 
@@ -121,7 +121,7 @@ what stands for it is read from the signed results (run-signing).
 - **THEN** `a:test` is read as no pass under its key, as before, and
   #1 is blamed for it
   (`a_key_the_tree_does_not_bear_out_is_still_failed` in
-  `crates/sluice-conformance/tests/unkept_proof.rs`)
+  `crates/sluice-conformance/tests/conformance/unkept_proof.rs`)
 
 #### Scenario: A failed test whose manifest is gone
 
@@ -144,7 +144,7 @@ its runs, and SHALL be read as before (78).
 - **THEN** the combination passes and lands as before, and the log
   holds no `proof-missing` line
   (`a_branch_in_one_hosts_files_reads_no_proof` in
-  `crates/sluice-conformance/tests/unkept_proof.rs`)
+  `crates/sluice-conformance/tests/conformance/unkept_proof.rs`)
 
 ### Requirement: A missing proof is logged once per cause and host
 
@@ -161,7 +161,7 @@ core.28).
   each keep no proof of their passes in the same store
 - **THEN** the log holds one `proof-missing` line for them
   (`the_cause_is_logged_once_across_runs_and_combinations` in
-  `crates/sluice-conformance/tests/unkept_proof.rs`)
+  `crates/sluice-conformance/tests/conformance/unkept_proof.rs`)
 
 #### Scenario: Two hosts, and words that change
 
@@ -326,7 +326,7 @@ rule core.28).
 - **THEN** its `lost` line lists each with its key, the key the run
   gave it, and the log holds one `proof-missing` line
   (`a_lost_line_names_each_unkept_key` in
-  `crates/sluice-conformance/tests/unkept_proof.rs`)
+  `crates/sluice-conformance/tests/conformance/unkept_proof.rs`)
 
 ### Requirement: A key the tree does not bear out is blamed with why
 
@@ -345,9 +345,9 @@ waiting submit and `sluice wait` SHALL say, under the failed line,
 - **THEN** the submission is blamed on `a:test` under its key, and its
   record says why under `unsigned`, and the branch holds on nothing
   (`a_key_the_tree_does_not_bear_out_is_blamed_with_why` in
-  `crates/sluice-conformance/tests/unkept_proof.rs`;
+  `crates/sluice-conformance/tests/conformance/unkept_proof.rs`;
   `a_forged_key_holds_nothing` in
-  `crates/sluice-conformance/tests/key_hold.rs`)
+  `crates/sluice-conformance/tests/conformance/key_hold.rs`)
 
 #### Scenario: The words
 

@@ -74,7 +74,7 @@ given sluice's reason before them (147; record 0081).
   with words `exited 1: error: no such toolchain`, and exits 1
   (`equip_stops_at_the_step_that_failed` in
   `crates/sluice/tests/checks.rs`; `a_failed_step_exits_1` in
-  `crates/sluice/tests/equip.rs`)
+  `crates/sluice/tests/in_process/equip.rs`)
 
 #### Scenario: An old moon
 
@@ -149,7 +149,7 @@ has landed (147, 56; record 0081).
 - **THEN** the earlier revision's toolchain is the one asked for, and
   the document's `revision` is the earlier revision in full
   (`equip_reads_the_policy_at_the_revision_named` in
-  `crates/sluice/tests/equip.rs`)
+  `crates/sluice/tests/in_process/equip.rs`)
 
 #### Scenario: At a revision whose policy manages no branch
 
@@ -157,7 +157,7 @@ has landed (147, 56; record 0081).
   table, and `sluice equip main --at <revision>` runs
 - **THEN** that toolchain is the one asked for, and the command exits 0
   (`equip_at_a_revision_equips_whatever_its_branches_name` in
-  `crates/sluice/tests/equip.rs`)
+  `crates/sluice/tests/in_process/equip.rs`)
 
 #### Scenario: At the branch's revision
 
@@ -186,7 +186,7 @@ its own, and a failed step's words after it (147, the command).
 - **WHEN** every step passes under `--json`
 - **THEN** stdout is one document whose `steps` name each step with
   `passed: true`, stderr is empty, and the command exits 0
-  (`every_step_passed_exits_0` in `crates/sluice/tests/equip.rs`)
+  (`every_step_passed_exits_0` in `crates/sluice/tests/in_process/equip.rs`)
 
 #### Scenario: Printed for a person
 
@@ -214,7 +214,7 @@ With `--json` a refusal SHALL be `{"error": {"kind", "message",
   `message` names `nosuch`, and which holds no `steps`; the fake check
   seam was asked nothing; and the command exits 2
   (`equip_refuses_a_branch_it_cannot_read` in
-  `crates/sluice/tests/equip.rs`)
+  `crates/sluice/tests/in_process/equip.rs`)
 
 #### Scenario: A branch the policy does not manage
 
@@ -266,7 +266,7 @@ be gone (147, 71; rules core.16, core.18, core.46).
 - **WHEN** the host's bound is full of running checks
 - **THEN** `sluice equip main` runs its steps at once, and the count of
   running checks is unchanged by it
-  (`equip_takes_no_part_of_the_bound` in `crates/sluice/tests/equip.rs`)
+  (`equip_takes_no_part_of_the_bound` in `crates/sluice/tests/in_process/equip.rs`)
 
 #### Scenario: Its script is gone
 
@@ -388,7 +388,7 @@ own refs and under `--at`
 
 #### Scenario: A branch on a remote
 - **WHEN** `main` is on `origin`, this host's last answered fetch of `origin` began at `2026-12-12T09:58:02Z` with `main` at `c41e8f2`, and `sluice equip main` runs
-- **THEN** it prints `equipping <worktree> for main at c41e8f2`, then `read main at c41e8f2 from this host's copy: origin as fetched at 2026-12-12T09:58:02Z`, then each step; under `--json` the document's `copy` gives `origin` and that `began` (`equip_says_how_old_the_copy_is` in `crates/sluice/tests/equip.rs`)
+- **THEN** it prints `equipping <worktree> for main at c41e8f2`, then `read main at c41e8f2 from this host's copy: origin as fetched at 2026-12-12T09:58:02Z`, then each step; under `--json` the document's `copy` gives `origin` and that `began` (`equip_says_how_old_the_copy_is` in `crates/sluice/tests/in_process/equip.rs`)
 
 #### Scenario: At a revision named
 - **WHEN** `main` is on `origin`, and `sluice equip main --at <revision> --json` runs
@@ -535,7 +535,7 @@ the step as `cargo fetch` in what it prints and in its `--json` document.
   "localhost"`, and `sluice equip main` runs
 - **THEN** the check seam is asked to equip through the setup with that
   network (`equip_asks_with_the_policys_network` in
-  `crates/sluice/tests/equip.rs`)
+  `crates/sluice/tests/in_process/equip.rs`)
 
 #### Scenario: Through sluice host
 

@@ -21,7 +21,7 @@ depends on SHALL keep nothing of its own.
 #### Scenario: A test that printed output of its own
 
 - **WHEN** a combination's run fails `a:test`, which printed `assertion failed` of its own, and moon printed its own lines around it
-- **THEN** the combination's folder holds `a:test.log` with `assertion failed` and `run.out` with moon's lines, and `sluice wait` prints `log of a:test` and `log of the run`, each with its file (`a_failed_runs_output_is_kept_beside_each_failed_tests` in `crates/sluice-conformance/tests/verdicts.rs`)
+- **THEN** the combination's folder holds `a:test.log` with `assertion failed` and `run.out` with moon's lines, and `sluice wait` prints `log of a:test` and `log of the run`, each with its file (`a_failed_runs_output_is_kept_beside_each_failed_tests` in `crates/sluice-conformance/tests/conformance/verdicts.rs`)
 
 #### Scenario: A test that printed nothing of its own
 
@@ -48,7 +48,7 @@ ended. A `[tests] command` run, which names none, SHALL keep its output too.
 #### Scenario: A command the limit ended
 
 - **WHEN** a branch's `[tests] command` prints `waiting for the database` and runs past the time limit
-- **THEN** the submission is blamed as timed out, and `sluice wait` prints `timed out` and `log of the run`, whose file holds `waiting for the database` (`a_run_the_limit_ended_naming_no_test_keeps_its_output` in `crates/sluice-conformance/tests/verdicts.rs`)
+- **THEN** the submission is blamed as timed out, and `sluice wait` prints `timed out` and `log of the run`, whose file holds `waiting for the database` (`a_run_the_limit_ended_naming_no_test_keeps_its_output` in `crates/sluice-conformance/tests/conformance/verdicts.rs`)
 
 #### Scenario: A test running when the limit came
 
@@ -67,7 +67,7 @@ keep nothing.
 #### Scenario: The host process stopped during the last run in a row
 
 - **WHEN** a combination's runs end with no outcome as many times in a row as the bound, the last because `sluice host` stopped while it ran and started again
-- **THEN** the submission is blamed, each test named as one that could not run, and `sluice status <id>` prints `log of the run`, whose file holds what the run printed before it stopped (`a_lost_run_read_failed_keeps_its_output` in `crates/sluice-conformance/tests/run_life.rs`)
+- **THEN** the submission is blamed, each test named as one that could not run, and `sluice status <id>` prints `log of the run`, whose file holds what the run printed before it stopped (`a_lost_run_read_failed_keeps_its_output` in `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 #### Scenario: A run lost under the bound
 
@@ -99,7 +99,7 @@ after each failed test's `log of` row. Their `--json`, and `sluice inbox
 #### Scenario: The record names the run's output
 
 - **WHEN** `sluice wait 12 --json` follows submission 12 to its blame for a failed `a:test`
-- **THEN** its document's `failed` names `a:test` with its `log`, and its `run_logs` holds one element whose `log` names the combination's `run.out` (`a_failed_runs_output_is_named_by_wait_and_status` in `crates/sluice/tests/cli.rs`)
+- **THEN** its document's `failed` names `a:test` with its `log`, and its `run_logs` holds one element whose `log` names the combination's `run.out` (`a_failed_runs_output_is_named_by_wait_and_status` in `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: Two systems
 
@@ -115,4 +115,4 @@ oldest's folder whole.
 #### Scenario: Twenty-one failed combinations
 
 - **WHEN** twenty-one combinations of `bolt/x` fail one after another
-- **THEN** `.logs/bolt/x/` holds twenty folders, each with its `run.out`, and the first combination's is gone (`a_runs_output_is_kept_with_its_tests_for_the_last_ones` in `crates/sluice/tests/local_files.rs`)
+- **THEN** `.logs/bolt/x/` holds twenty folders, each with its `run.out`, and the first combination's is gone (`a_runs_output_is_kept_with_its_tests_for_the_last_ones` in `crates/sluice/tests/in_process/local_files.rs`)

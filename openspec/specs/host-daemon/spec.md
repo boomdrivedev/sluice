@@ -50,7 +50,7 @@ the daemon's machine (129, 137).
   other command, and another host submits to the branch
 - **THEN** the daemon's host tests and lands the submission
   (`a_daemon_lands_what_another_host_submits` in
-  `crates/sluice/tests/peers.rs`)
+  `crates/sluice/src/profiles/records.rs`)
 
 ### Requirement: A daemon started in a repository adds it to the index
 
@@ -163,7 +163,7 @@ its pid. The image started afresh SHALL read the settings file itself
   and the host process that answers has the daemon's pid and a later
   `since`
   (`a_daemon_takes_up_a_changed_telemetry_table_in_place` in
-  `crates/sluice/tests/instance.rs`)
+  `crates/sluice/tests/in_process/instance.rs`)
 
 ### Requirement: A command during a daemon's start afresh reaches the daemon
 
@@ -220,4 +220,4 @@ process running on a machine that chooses to, and that nothing needs it.
 - **WHEN** `sluice --help` runs
 - **THEN** it names `daemon`, and `sluice daemon --help` says nothing
   needs it
-  (`the_help_names_sluice_daemon` in `crates/sluice/tests/cli.rs`)
+  (`the_help_names_sluice_daemon` in `crates/sluice/tests/in_process/cli.rs`)

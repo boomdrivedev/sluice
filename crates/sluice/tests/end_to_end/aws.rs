@@ -3,7 +3,7 @@
 //! The AWS seam's contract: the HTTPS client sluice builds for the AWS
 //! SDK, over a connection, against the fake of AWS served over HTTP. What
 //! sluice decides of AWS's answers is proven by the units over the same
-//! fake in the test's own process (`tests/cli.rs`) and by the units of
+//! fake in the test's own process (`tests/in_process/cli.rs`) and by the units of
 //! `src/profiles/codebuild/sdk.rs`.
 
 use sluice::profiles::codebuild::aws::Aws as _;

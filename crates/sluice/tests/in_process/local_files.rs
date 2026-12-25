@@ -1,15 +1,7 @@
 //! The `local files` profile on a real filesystem: its acceptance tests. It
 //! needs no tool, so it is in the fast tier.
 
-/// The parts of the tests' support that these tests take.
-mod support {
-    pub mod folders;
-    pub mod kit;
-
-    pub use folders::*;
-    pub use kit::*;
-}
-
+use crate::support;
 use std::collections::BTreeMap;
 use std::time::Duration;
 

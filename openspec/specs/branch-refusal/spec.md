@@ -280,4 +280,4 @@ pass. A pass SHALL write nothing to that branch (26; rule core.14).
   its log says `main could not be read, passed by:` with those words
   once, `main`'s state is as it was, and `bolt/x`'s submission lands
   (`a_branch_whose_records_cannot_be_read_is_refused_alone` in
-  `crates/sluice/tests/reader_tick.rs`)
+  `crates/sluice/tests/in_process/reader_tick.rs`)

@@ -111,7 +111,7 @@ files of two versions (131, core.41).
 - **THEN** the status gives `main`'s submissions at one version, the
   landed one once, and exits 0
   (`a_read_beside_writes_is_one_version_whole` in
-  `crates/sluice/tests/local_files.rs`)
+  `crates/sluice/tests/in_process/local_files.rs`)
 
 ### Requirement: sluice host reads a worktree with no git process
 

@@ -79,4 +79,4 @@ host's `allocation` and `holds`, each `{cores, memory}`, memory in bytes.
 - **THEN** `sluice overview` shows the box with `4 of 12 cores held,
   memory not declared`, and no `0B of 48G`
   (`overview_says_a_hosts_memory_is_not_declared` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)

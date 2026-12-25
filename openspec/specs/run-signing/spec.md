@@ -98,7 +98,7 @@ never infer confinement (79, 29).
 - **WHEN** `bolt/x`'s policy names `macos-arm64` alone, a host the policy names no system for signs a pass of `a:test` as `sessions` on no system, and a macOS host's run of a combination replays `a:test`
 - **THEN** the run reads the replay as unproven, its follow-up runs `a:test` with no replay on `macos-arm64`, and the submission lands with no check read as not signed
   (`a_signed_pass_on_no_system_proves_no_replay_on_a_named_one` in
-  `crates/sluice-conformance/tests/peers.rs`)
+  `crates/sluice-conformance/tests/conformance/peers.rs`)
 
 #### Scenario: A run's end and its landing agree on a replay
 - **WHEN** a macOS host's run of a combination of `bolt/x` replays `a:test`, and the only pass of its key is a worktree's, signed as `sessions`
@@ -180,7 +180,7 @@ be run again for it.
 
 #### Scenario: A forged verdict in the state
 - **WHEN** a host writes a passing verdict for a combination into `main`'s state with no signed results behind it
-- **THEN** the lead reads the combination's checks as missing, does not land it, and blames its newest submission once, running nothing again (`a_verdict_the_state_alone_holds_lands_nothing` in `crates/sluice-conformance/tests/peers.rs`)
+- **THEN** the lead reads the combination's checks as missing, does not land it, and blames its newest submission once, running nothing again (`a_verdict_the_state_alone_holds_lands_nothing` in `crates/sluice-conformance/tests/conformance/peers.rs`)
 
 ### Requirement: A run's end asks what its landing asks
 On a branch whose records are on its remote, a run's end SHALL read each
@@ -193,19 +193,19 @@ SHALL be asked for no result.
 
 #### Scenario: Each answer
 - **WHEN** a check passes at a run's end by a counted result, by a replay with no result on the combination, and by a pass that ran and was not read back
-- **THEN** the first passes, the others run again, and the landing that follows finds nothing missing (`what_passes_at_a_runs_end_has_what_its_landing_asks_for` in `crates/sluice-conformance/tests/runs_end.rs`)
+- **THEN** the first passes, the others run again, and the landing that follows finds nothing missing (`what_passes_at_a_runs_end_has_what_its_landing_asks_for` in `crates/sluice-conformance/tests/conformance/runs_end.rs`)
 
 #### Scenario: A signer the gate does not count
 - **WHEN** the run's replays are signed by a signer that the policy does not trust, or that `[runs_on]` does not admit, and their keys have counted passes
-- **THEN** nothing runs again, and the landing blames the entry with why (`a_result_by_a_signer_the_gate_does_not_count_is_blamed_at_the_landing_with_why` in `crates/sluice-conformance/tests/runs_end.rs`)
+- **THEN** nothing runs again, and the landing blames the entry with why (`a_result_by_a_signer_the_gate_does_not_count_is_blamed_at_the_landing_with_why` in `crates/sluice-conformance/tests/conformance/runs_end.rs`)
 
 #### Scenario: A run asked for
 - **WHEN** an asked run replays `a:tools`, whose key passed at another revision, and its manifest is gone
-- **THEN** it runs again with no replay, and the answer is its signed result at the revision asked for (`an_asked_replay_whose_manifest_is_gone_runs_again_with_no_replay` in `crates/sluice-conformance/tests/asked.rs`)
+- **THEN** it runs again with no replay, and the answer is its signed result at the revision asked for (`an_asked_replay_whose_manifest_is_gone_runs_again_with_no_replay` in `crates/sluice-conformance/tests/conformance/asked.rs`)
 
 #### Scenario: A worktree's run
 - **WHEN** a worktree's run replays a check whose key has a counted pass, and its manifest is gone
-- **THEN** the check is not run again (`a_worktrees_replay_with_a_counted_pass_of_its_key_is_not_run_again` in `crates/sluice-conformance/tests/runs_end.rs`)
+- **THEN** the check is not run again (`a_worktrees_replay_with_a_counted_pass_of_its_key_is_not_run_again` in `crates/sluice-conformance/tests/conformance/runs_end.rs`)
 
 ### Requirement: A pass that nothing stands for runs again
 A check that passes at a run's end, and that no result on the combination
@@ -216,15 +216,15 @@ count toward the runs in a row with no outcome.
 
 #### Scenario: A manifest gone under a replay
 - **WHEN** the gate's run replays `a:test`, a counted pass of its key is recorded, and `a:test`'s manifest, or that of a task it depends on, is gone
-- **THEN** the run ends with `a:test` unproven, one follow-up runs it with no replay, and the change lands (`a_replay_whose_manifest_is_gone_runs_again_with_no_replay_and_lands` and `one_missing_manifest_of_a_shared_dependency_runs_each_replay_of_it_again` in `crates/sluice-conformance/tests/runs_end.rs`)
+- **THEN** the run ends with `a:test` unproven, one follow-up runs it with no replay, and the change lands (`a_replay_whose_manifest_is_gone_runs_again_with_no_replay_and_lands` and `one_missing_manifest_of_a_shared_dependency_runs_each_replay_of_it_again` in `crates/sluice-conformance/tests/conformance/runs_end.rs`)
 
 #### Scenario: Proof that never comes
 - **WHEN** the follow-ups of such a replay keep no proof either, or its key is refused each time with no file named
-- **THEN** the combination ends after four runs, one unproven and three counted, as not passed, naming the check and why (`a_replay_whose_manifest_stays_missing_ends_after_four_runs` and `a_replay_whose_key_stays_refused_ends_at_the_bound_with_why` in `crates/sluice-conformance/tests/runs_end.rs`)
+- **THEN** the combination ends after four runs, one unproven and three counted, as not passed, naming the check and why (`a_replay_whose_manifest_stays_missing_ends_after_four_runs` and `a_replay_whose_key_stays_refused_ends_at_the_bound_with_why` in `crates/sluice-conformance/tests/conformance/runs_end.rs`)
 
 #### Scenario: A pass never read back
 - **WHEN** `a:test` runs and passes, a counted pass of its key is recorded on another commit, and the run's own result is never read back
-- **THEN** it is not run at each run's end, and the third run in a row ends the combination as not passed (`a_pass_never_read_back_is_noticed_at_the_runs_end_and_ends_at_the_bound` in `crates/sluice-conformance/tests/runs_end.rs`)
+- **THEN** it is not run at each run's end, and the third run in a row ends the combination as not passed (`a_pass_never_read_back_is_noticed_at_the_runs_end_and_ends_at_the_bound` in `crates/sluice-conformance/tests/conformance/runs_end.rs`)
 
 ### Requirement: A run's end is judged on its signer's runs as new as the end
 A round that reads a run's end SHALL read the runs of the signer that
@@ -290,7 +290,7 @@ named there alike, with why the run kept no proof of it. A line written before `
   `keys`, each task with its key and `no result of its key was held to
   this run's limits`
   (`a_replay_no_trusted_pass_proves_runs_again_with_no_replay` in
-  `crates/sluice-conformance/tests/verdicts.rs`)
+  `crates/sluice-conformance/tests/conformance/verdicts.rs`)
 
 #### Scenario: An older line
 - **WHEN** the log holds an `unproven` line written with no `keys`
@@ -314,7 +314,7 @@ signer's records are only added to (69, 109; C.6; record 0093 as amended
 - **THEN** `main`'s gate counts that pass as a replay, and the results
   log and the signer's ref still hold it
   (`a_removed_branchs_results_still_count` in
-  `crates/sluice-conformance/tests/verdicts.rs`)
+  `crates/sluice-conformance/tests/conformance/verdicts.rs`)
 
 ### Requirement: A forge signer signs keylessly
 
@@ -429,7 +429,7 @@ combination, SHALL weigh nothing.
 
 #### Scenario: A dependency that failed an earlier test of the same combination
 - **WHEN** `bolt/x` requires `#gate`, `a:test` depends on `a:install`, which no tag carries, `#1`'s test of a combination fails `a:install` and its fail is signed, and `#2` submits the same head, whose test of the same combination passes `a:install` unnamed and `a:test`
-- **THEN** the landing reads `#gate` passed through `a:test`'s signed pass, `#2` lands, and the log holds no `unsigned` line (`a_dependency_that_failed_an_earlier_test_of_the_combination_leaves_its_pass_signed` in `crates/sluice-conformance/tests/unsigned_pass.rs`)
+- **THEN** the landing reads `#gate` passed through `a:test`'s signed pass, `#2` lands, and the log holds no `unsigned` line (`a_dependency_that_failed_an_earlier_test_of_the_combination_leaves_its_pass_signed` in `crates/sluice-conformance/tests/conformance/unsigned_pass.rs`)
 
 ### Requirement: sluice exec refuses an agent's checks on a host whose signer may not claim its system
 On a branch whose records are on its remote, `sluice exec <branch>` SHALL
@@ -443,13 +443,13 @@ SHALL never be refused for it
 - **WHEN** `main` is on its remote, its policy trusts `lead`, whose `systems = []`, this host signs as `lead`, and an agent runs `sluice exec main` in a worktree holding a change
 - **THEN** nothing runs or is recorded, exec exits 2, and it says `refused: this host signs as lead, which main's policy lets claim no system (systems = []), so main's gate would count none of its passes; a host where agents run their checks signs as a signer that names its system ([signing] signer)`
   (`exec_refuses_the_checks_of_a_host_whose_signer_claims_no_system` in
-  `crates/sluice/tests/exec.rs`)
+  `crates/sluice/tests/in_process/exec.rs`)
 
 #### Scenario: A signer that names another system
 - **WHEN** `main`'s policy names `linux-x64` and `macos-arm64`, trusts `box`, whose `systems = ["linux-x64"]`, and this host, a macOS host on aarch64, signs as `box`, and an agent runs `sluice exec main`
 - **THEN** nothing runs or is recorded, exec exits 2, and it says `refused: this host signs as box, which main's policy lets claim only linux-x64, not macos-arm64, the system this host is, so main's gate would count none of its passes; name macos-arm64 in [signers.box] systems, or sign as a signer that names it ([signing] signer)`
   (`exec_refuses_the_checks_of_a_host_whose_signer_names_another_system`
-  in `crates/sluice/tests/exec.rs`)
+  in `crates/sluice/tests/in_process/exec.rs`)
 
 #### Scenario: The refusal for scripts
 - **WHEN** the agent of the first scenario runs `sluice exec main --json`
@@ -488,7 +488,7 @@ SHALL agree on it.
 - **WHEN** a pass of `a:test` signed as `sessions` names no system, and a macOS host whose policy names `macos-arm64` reads it for a replay of `a:test`
 - **THEN** it reads the pass on no system, never on `macos-arm64`, and the replay as unproven
   (`a_signed_pass_on_no_system_proves_no_replay_on_a_named_one` in
-  `crates/sluice-conformance/tests/peers.rs`)
+  `crates/sluice-conformance/tests/conformance/peers.rs`)
 
 #### Scenario: The run and its landing read one system
 - **WHEN** the only pass of a replayed key is a worktree's, signed as `sessions`, read once at the run's end and once at the landing
@@ -506,19 +506,19 @@ it; otherwise, or where the reading fails, the tag SHALL read unsigned
 
 #### Scenario: Work the branch already holds
 - **WHEN** a verdict covers `bolt/x`, `#1` changes `a/lib`, `#2`'s head is a merge of `#1`'s head and `bolt/x`, `#2` is formed on `#1`'s candidate, and `#2`'s run starts once `#1` has landed, its combination's tree the tree `#1` landed as
-- **THEN** `#2`'s run runs nothing and signs nothing, the landing's reading of its combination reads no check, `#2` lands, and the log holds no `unsigned` line (`work_the_branch_already_holds_lands_with_nothing_run` in `crates/sluice-conformance/tests/unsigned_pass.rs`)
+- **THEN** `#2`'s run runs nothing and signs nothing, the landing's reading of its combination reads no check, `#2` lands, and the log holds no `unsigned` line (`work_the_branch_already_holds_lands_with_nothing_run` in `crates/sluice-conformance/tests/conformance/unsigned_pass.rs`)
 
 #### Scenario: A file no check reads beyond work the branch holds
 - **WHEN** the same, and `#2`'s head also adds `notes.md`, which no required check reads
-- **THEN** `#2` lands with nothing run, `notes.md` on `bolt/x`, and the log holds no `unsigned` line (`work_no_check_reads_beyond_what_the_branch_holds_lands_with_nothing_run` in `crates/sluice-conformance/tests/unsigned_pass.rs`)
+- **THEN** `#2` lands with nothing run, `notes.md` on `bolt/x`, and the log holds no `unsigned` line (`work_no_check_reads_beyond_what_the_branch_holds_lands_with_nothing_run` in `crates/sluice-conformance/tests/conformance/unsigned_pass.rs`)
 
 #### Scenario: A pass naming no task of work the gate reads
 - **WHEN** a verdict covers `bolt/x`, `#1` changes `a/lib`, and a host that can write the state writes its run ended passed for `#gate`, naming no task, with no signed result behind it
-- **THEN** the landing reads what the combination changes, a check reads it, `#1` is blamed once with `#gate` unsigned, and nothing lands (`a_pass_naming_no_task_of_work_the_gate_reads_stays_unsigned` in `crates/sluice-conformance/tests/unsigned_pass.rs`)
+- **THEN** the landing reads what the combination changes, a check reads it, `#1` is blamed once with `#gate` unsigned, and nothing lands (`a_pass_naming_no_task_of_work_the_gate_reads_stays_unsigned` in `crates/sluice-conformance/tests/conformance/unsigned_pass.rs`)
 
 #### Scenario: A reading that fails
 - **WHEN** `#2` of the first scenario reaches its landing while the affected reading fails
-- **THEN** `#2` is blamed once with `#gate` unsigned, and the same head submitted again once the reading answers lands beside the chain (`a_reading_that_fails_holds_the_pass_unsigned_until_the_entry_is_submitted_again` in `crates/sluice-conformance/tests/unsigned_pass.rs`)
+- **THEN** `#2` is blamed once with `#gate` unsigned, and the same head submitted again once the reading answers lands beside the chain (`a_reading_that_fails_holds_the_pass_unsigned_until_the_entry_is_submitted_again` in `crates/sluice-conformance/tests/conformance/unsigned_pass.rs`)
 
 #### Scenario: The reading is asked only of runs that named no task
 - **WHEN** the landing reads a candidate whose runs named tasks, each with a signed pass, and one whose runs named none
@@ -581,7 +581,7 @@ are gone. An end that an older sluice wrote SHALL read with none
   never cached, and the run is written ended
 - **THEN** the run's `ended` has `never_cached` `["a:e2e"]`
   (`a_pools_report_tells_how_its_asked_run_ended` in
-  `crates/sluice-conformance/tests/asked.rs`)
+  `crates/sluice-conformance/tests/conformance/asked.rs`)
 
 ### Requirement: A replay that only another commit's pass would prove says so
 
@@ -706,15 +706,15 @@ counted pass proves, SHALL still read unsigned.
 
 #### Scenario: A check whose run started no job
 - **WHEN** `#2` changes only `a/lib`, the lead ended the run that holds `b:test` with no job, and `a:test` passed signed
-- **THEN** the landing asks what `#2`'s combination changes, `b:test` passes with no signed result, `#2` lands, and the log holds no `unsigned` line (`an_unaffected_check_lands_with_no_job` in `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
+- **THEN** the landing asks what `#2`'s combination changes, `b:test` passes with no signed result, `#2` lands, and the log holds no `unsigned` line (`an_unaffected_check_lands_with_no_job` in `crates/sluice-conformance/tests/conformance/run_life/pool_reading.rs`)
 
 #### Scenario: A pass that the records alone hold
 - **WHEN** a host that can write the state writes the run of `b:test` ended passed with nothing run, and `#2` changes `b/lib`
-- **THEN** the landing's reading names `b:test`, `#2` is blamed once with `b:test` unsigned, and nothing lands (`a_pass_written_for_a_check_the_combination_affects_lands_nothing` in `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
+- **THEN** the landing's reading names `b:test`, `#2` is blamed once with `b:test` unsigned, and nothing lands (`a_pass_written_for_a_check_the_combination_affects_lands_nothing` in `crates/sluice-conformance/tests/conformance/run_life/pool_reading.rs`)
 
 #### Scenario: The landing's reading fails
 - **WHEN** the lead ended the run that holds `b:test` with no job, and the affected reading fails at the landing
-- **THEN** nothing lands, and `#2` is blamed once with `b:test` unsigned (`a_landing_whose_reading_fails_passes_no_unsigned_check` in `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
+- **THEN** nothing lands, and `#2` is blamed once with `b:test` unsigned (`a_landing_whose_reading_fails_passes_no_unsigned_check` in `crates/sluice-conformance/tests/conformance/run_life/pool_reading.rs`)
 
 #### Scenario: A tag beside an unaffected check
 - **WHEN** a run holds `#lint` and `b:test`, both written passed with nothing signed, and the combination affects a task of `#lint` and not `b:test`

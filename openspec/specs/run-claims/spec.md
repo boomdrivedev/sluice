@@ -57,7 +57,7 @@ that host SHALL write its ref.
 - **THEN** `refs/sluice/hosts/A` is rewritten at least once per
   sign-of-life bound, as every other host's is
   (`a_lead_shows_its_sign_of_life_as_any_claim_holder` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A claim lapses with its host's sign of life
 A claim SHALL lapse once a reader has seen its host's sign of life
@@ -159,7 +159,7 @@ record 0118).
 - **THEN** the machine fetches the combination by its own ref, makes the
   checkout at it, and starts its tests
   (`a_pools_job_makes_its_place_at_a_combination_only_the_remote_holds`
-  in `crates/sluice-conformance/tests/could_not_start.rs`)
+  in `crates/sluice-conformance/tests/conformance/could_not_start.rs`)
 
 #### Scenario: A combination only the remote holds
 
@@ -175,7 +175,7 @@ record 0118).
 - **THEN** it starts the run's tests with no fetch of the combination
   of its own
   (`a_host_that_holds_the_combination_fetches_nothing_more` in
-  `crates/sluice-conformance/tests/could_not_start.rs`)
+  `crates/sluice-conformance/tests/conformance/could_not_start.rs`)
 
 ### Requirement: A live claim's report is written whichever instance leads
 The report of a run whose claim holds SHALL be written as the run's end
@@ -186,7 +186,7 @@ reports (60, 73, 88).
 - **WHEN** host B takes the lead of `main` while host A, showing its sign of life, holds a claim on a running run
 - **THEN** A's claim holds, and A's report is written as the run's end
   (`a_change_of_lead_keeps_a_live_claim` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A pool signs as its kind's signer
 A `github` pool's `signer` SHALL be a `github` signer, a `codebuild`
@@ -219,7 +219,7 @@ afresh, one write at a time, so no host lapses a claim of a live host
   claim (`a_long_pass_keeps_the_hosts_sign_of_life_on_its_own_clock` in
   `crates/sluice/src/host_process/tasks.rs`;
   `a_claim_holds_while_its_holder_shows_its_sign_of_life_between_rounds`
-  in `crates/sluice-conformance/tests/run_life.rs`)
+  in `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 #### Scenario: A binding let go
 - **WHEN** the repository has no work in play, and `sluice host` lets
@@ -334,7 +334,7 @@ SHALL fail the command
   sign` signs its keys, and `job record` writes the run ended and
   closed under the claim
   (`a_pools_jobs_find_the_run_of_main_their_claim_holds_on_a_machine_that_holds_nothing`
-  in `crates/sluice/tests/cli.rs`)
+  in `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A CodeBuild sign build's empty repository
 
@@ -343,7 +343,7 @@ SHALL fail the command
 - **THEN** `sluice job sign --build` and `job record --build` find the
   run the build names and end it under its claim
   (`job_record_build_ends_the_run_with_what_the_key_signed` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: No revision of the branch to read its remote from
 
@@ -436,7 +436,7 @@ nothing ran and why
   `b:test` passed and nothing run, no result of `b:test` is signed for
   the combination, and `#2` lands once `a:test` passes
   (`an_unaffected_check_lands_with_no_job` in
-  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life/pool_reading.rs`)
 
 #### Scenario: A system whose check the combination can change
 
@@ -444,7 +444,7 @@ nothing ran and why
 - **THEN** a job starts on each system, and `#2` lands only once both
   checks have passed
   (`an_affected_check_never_lands_without_its_job` in
-  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life/pool_reading.rs`)
 
 #### Scenario: A tag whose tasks the combination cannot change
 
@@ -454,7 +454,7 @@ nothing ran and why
 - **THEN** no job starts on `linux-x64`, and `#2` lands once `#gate`
   passes
   (`a_tag_its_combination_cannot_change_lands_with_no_job` in
-  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life/pool_reading.rs`)
 
 ### Requirement: A pool's job holds only the checks that its combination can change
 
@@ -472,7 +472,7 @@ own, of the same system, ended with no job.
   in a run of its own with nothing run, no second job starts, and `#2`
   lands
   (`a_pools_job_holds_only_the_checks_its_combination_affects` in
-  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life/pool_reading.rs`)
 
 ### Requirement: A pool's job runs every check where the reading rules none out
 
@@ -491,7 +491,7 @@ reading of its own.
 - **THEN** a job starts on each system, each runs its check, and `#2`
   lands on their signed results
   (`a_reading_that_fails_runs_every_check` in
-  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life/pool_reading.rs`)
 
 #### Scenario: A revision that no verdict covers
 
@@ -499,7 +499,7 @@ reading of its own.
 - **THEN** a job starts on each system, and nothing asks what the
   combination affects
   (`an_uncovered_revision_runs_every_check` in
-  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life/pool_reading.rs`)
 
 ### Requirement: A check that no task of the tree gives is never read as unaffected
 

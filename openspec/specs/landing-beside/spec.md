@@ -101,7 +101,7 @@ by no result
   then submits a change only to docs
 - **THEN** the docs land beside, covered by that combination's result
   (`a_combination_behind_a_landing_that_adds_a_check_runs_it_before_it_lands`
-  in `crates/sluice-conformance/tests/verdicts.rs`)
+  in `crates/sluice-conformance/tests/conformance/verdicts.rs`)
 
 ### Requirement: A combination under test keeps its result and lands with the work
 

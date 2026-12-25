@@ -147,7 +147,7 @@ A check that its runner caches SHALL read across revisions, by its key.
 #### Scenario: A pass at another revision
 
 - **WHEN** `app:tools` is never cached, passed at `9b0e4d1`, fails at `4f1c9ae` under the same key, and `main` has `flaky = "pass"`
-- **THEN** it is shown as failed at `4f1c9ae`, and not as flaky (`a_never_cached_asked_check_reads_at_its_revision_alone` in `crates/sluice-conformance/tests/asked.rs`)
+- **THEN** it is shown as failed at `4f1c9ae`, and not as flaky (`a_never_cached_asked_check_reads_at_its_revision_alone` in `crates/sluice-conformance/tests/conformance/asked.rs`)
 
 #### Scenario: A pass and a fail there
 

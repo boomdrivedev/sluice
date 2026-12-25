@@ -185,7 +185,7 @@ folder that its client sent (record 0114 as amended 2026-11-26).
 - **THEN** the status shows `bolt/b`'s 26, `bolt/b`'s 26 has priority 5
   and stays queued, and `bolt/a`'s 26 is withdrawn with priority 0
   (`a_worktree_takes_its_own_submission_of_the_number` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A wait follows the worktree's own submission
 

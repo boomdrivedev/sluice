@@ -144,4 +144,4 @@ document's `outcome` under `--json`. Nothing the step prints SHALL say
   queue, and its lease has not passed`, the document's `outcome` is
   `elsewhere`, and neither says `led`
   (`step_on_a_host_that_does_not_run_the_queue_says_elsewhere` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)

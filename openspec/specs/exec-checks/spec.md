@@ -296,7 +296,7 @@ overview's `copies`, or `null` for a branch in this host's own refs
 
 #### Scenario: A branch on a remote
 - **WHEN** `main` is on `origin`, this host's last answered fetch of `origin` began at `2026-12-12T09:58:02Z` with `main` at `c41e8f2`, and `sluice exec main` runs
-- **THEN** its first line is `read main at c41e8f2 from this host's copy: origin as fetched at 2026-12-12T09:58:02Z`, and under `--json` its document's `copy` is `{"remote": "origin", "began": "2026-12-12T09:58:02Z", "ended": <ended>, "refused": null}` (`exec_says_how_old_the_copy_is` in `crates/sluice/tests/exec.rs`)
+- **THEN** its first line is `read main at c41e8f2 from this host's copy: origin as fetched at 2026-12-12T09:58:02Z`, and under `--json` its document's `copy` is `{"remote": "origin", "began": "2026-12-12T09:58:02Z", "ended": <ended>, "refused": null}` (`exec_says_how_old_the_copy_is` in `crates/sluice/tests/in_process/exec.rs`)
 
 #### Scenario: A refusal that stands
 - **WHEN** a later fetch of `origin` was refused with `remote: Repository not found.`, and `sluice exec main` runs
@@ -321,7 +321,7 @@ would otherwise
 
 #### Scenario: Another host's submission this host lacks
 - **WHEN** `main` is on `origin`, another host queued `#4` on it, this host's records name `#4` but this host lacks `#4`'s head, and `sluice exec main --json` runs
-- **THEN** nothing is fetched, the document's `forecast` is `null`, and the checks run and decide the exit (`exec_forms_no_forecast_on_work_this_host_lacks` in `crates/sluice/tests/exec.rs`)
+- **THEN** nothing is fetched, the document's `forecast` is `null`, and the checks run and decide the exit (`exec_forms_no_forecast_on_work_this_host_lacks` in `crates/sluice/tests/in_process/exec.rs`)
 
 #### Scenario: Work this host holds
 - **WHEN** this host holds the head of every submission queued on `main`, one of which changed `a.txt` differently from the worktree's head, and `sluice exec main` runs
@@ -471,7 +471,7 @@ memory held of the allocation, and SHALL never say the memory is free.
 - **THEN** the host line reads `host: 1 of 12 cores held, memory not
   declared · 1 agent`, and gives no `of 48G`
   (`a_room_that_holds_no_memory_says_it_is_not_declared` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: The host line says that the host is drained
 

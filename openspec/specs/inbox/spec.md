@@ -159,7 +159,7 @@ meanings, and MAY add fields; `delivered` and `delivered_to` are gone.
   forge's `words` and its `at`, a `notice` naming `#1` and those words,
   and a `delivery` whose `key` is `1:refused`
   (`a_landing_the_forge_refused_is_told_with_its_words` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: The command and the round never both deliver one outcome
 

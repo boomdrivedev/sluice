@@ -21,7 +21,7 @@ with `--force` (88, C.8).
 - **THEN** `sluice init actions` leaves it, prints how it differs, exits
   non-zero, and writes it with `--force`
   (`init_actions_leaves_a_differing_workflow_unless_forced` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: sluice init actions names the pool and its signer
 
@@ -43,14 +43,14 @@ operator must still do on GitHub: the app's permission to run workflows.
   system and `setup = "proto"`, prints the permission to set, and names
   no environment and no key of the app's
   (`init_actions_writes_both_workflows_and_the_pool` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A repository that pins nothing
 
 - **WHEN** the repository's root holds no `.prototools`
 - **THEN** `[pools.github]` names no setup
   (`init_actions_names_no_setup_where_nothing_is_pinned` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A system GitHub hosts no runner for
 
@@ -59,7 +59,7 @@ operator must still do on GitHub: the app's permission to run workflows.
 - **THEN** `[pools.github]` names no runner for it, and `sluice init
   actions` says GitHub hosts none for it
   (`init_actions_writes_both_workflows_and_the_pool` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A policy naming no systems
 
@@ -67,7 +67,7 @@ operator must still do on GitHub: the app's permission to run workflows.
 - **THEN** `sluice init actions` appends `[systems]` naming `linux-x64`
   with the pool, a runner for it, and says so
   (`init_actions_writes_both_workflows_and_the_pool` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A pool already named
 
@@ -78,7 +78,7 @@ operator must still do on GitHub: the app's permission to run workflows.
   root holds `.prototools`, it says that the pool's checks run in the
   job's own environment until it names `setup = "proto"`
   (`init_actions_keeps_a_pool_the_policy_names` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: A pool's run is claimed before its job is dispatched
 
@@ -97,7 +97,7 @@ finds one SHALL dispatch nothing more (88; run-life).
 - **THEN** the run is written `claimed` by `pool/forge/<n>-<revision>`
   before one dispatch of `sluice.yml` with that claim and `macos-15`
   (`a_pools_run_is_claimed_before_its_job_is_dispatched` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 #### Scenario: The dispatch's answer was lost
 
@@ -106,7 +106,7 @@ finds one SHALL dispatch nothing more (88; run-life).
   `sluice pool/forge/<n>-<revision>`
 - **THEN** nothing is dispatched again
   (`a_pools_dispatch_found_done_is_not_made_again` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A pool's claim names one run of one combination
 
@@ -123,7 +123,7 @@ records hold it.
 - **THEN** the round dispatches a job of its own for the claim, and reads
   nothing of the earlier run
   (`an_earlier_branchs_job_of_the_same_number_is_not_this_claims` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 #### Scenario: A claim an older sluice wrote
 
@@ -132,7 +132,7 @@ records hold it.
 - **THEN** the round finds that job by the claim as it is written, and
   dispatches nothing
   (`a_claim_an_older_sluice_wrote_finds_its_job` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A pool's run is running from its run job's start
 
@@ -151,7 +151,7 @@ log, and counts toward the runs in a row (88, 77, 115; run-life).
 - **THEN** the run reads `running` from that start, and its end is
   written by the host that leads the branch
   (`a_pools_run_is_running_from_its_run_jobs_start` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 #### Scenario: A run job that handed over nothing, run after run
 
@@ -167,7 +167,7 @@ log, and counts toward the runs in a row (88, 77, 115; run-life).
   (`a_pools_runs_recorded_with_no_report_count_toward_the_runs_in_a_row`,
   `a_pools_runs_recorded_lost_count_toward_the_runs_in_a_row` and
   `a_pools_runs_that_could_not_start_count_toward_nothing` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A job that signed nothing where the gate names no check
 
@@ -179,7 +179,7 @@ log, and counts toward the runs in a row (88, 77, 115; run-life).
   toward the runs in a row; at the third the combination reads failed,
   and no job of it is dispatched again
   (`a_pools_job_that_signed_nothing_for_an_empty_gate_is_sent_again_up_to_the_bound`
-  in `crates/sluice/tests/cli.rs`)
+  in `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A cancelled workflow run
 
@@ -189,7 +189,7 @@ log, and counts toward the runs in a row (88, 77, 115; run-life).
   record, nothing of it is recorded, nobody is blamed, and a follow-up
   run holds its checks
   (`a_pools_job_ended_with_no_record_is_a_lapsed_claim` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 #### Scenario: A lost job names its workflow run
 
@@ -226,7 +226,7 @@ repository's own secrets (79, 109; timber 135; record 0119).
   `--force` keeps the line, and the same file with `id-token: write`
   there instead differs
   (`init_actions_takes_the_run_jobs_packages_write_alone` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: A sign job runs none of the combination's code
 
@@ -256,7 +256,7 @@ run job's report only the keys the combination's tree bears out (78,
   whatever tag the branch's gate names
   (`job_sign_signs_only_what_the_tree_bears_out` and
   `job_record_leaves_a_key_the_tree_does_not_bear_out_without_a_result`
-  in `crates/sluice/tests/cli.rs`;
+  in `crates/sluice/tests/in_process/cli.rs`;
   `a_run_jobs_kept_proof_proves_its_keys_and_no_forged_one` in
   `crates/sluice/tests/profiles/moon.rs`)
 
@@ -304,7 +304,7 @@ record nothing, write no state and hold no key (82, 88).
 - **THEN** it writes the report and the manifests to its directory, and
   neither `refs/sluice/state/main` nor any `refs/sluice/runs/` ref moved
   (`job_run_writes_its_report_and_records_nothing` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: sluice job record writes the run's end only under a claim that holds it
 
@@ -320,7 +320,7 @@ longer holds the run (77; run-life).
 - **THEN** it exits non-zero, saying the claim no longer holds the run,
   and the run's written end is unchanged
   (`job_record_under_a_lapsed_claim_is_refused` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: Each job of a pool's workflows is one step of sluice's action
 
@@ -454,13 +454,13 @@ branch's policy names no such pool on GitHub.
   Linux on arm64 and macOS on arm64, neither given by another nor
   entered by a command, and exits 0; the records of `main` are as they
   were (`job_setup_names_the_pools_setup` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: One line for each setup
 
 - **WHEN** the same pool's setup is asked with no `--json`
 - **THEN** it prints `nix 2.36.0` and then `proto 0.64.2`, one to a line
-  (`job_setup_names_the_pools_setup` in `crates/sluice/tests/cli.rs`)
+  (`job_setup_names_the_pools_setup` in `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A setup that an earlier one gives
 
@@ -469,7 +469,7 @@ branch's policy names no such pool on GitHub.
   by `devenv print-dev-env`, and `proto` is given by `devenv` and
   installs nothing; with no `--json` it prints `devenv 2.4.0, with nix
   2.36.0` and then `proto, given by devenv`
-  (`job_setup_names_the_pools_setup` in `crates/sluice/tests/cli.rs`)
+  (`job_setup_names_the_pools_setup` in `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A pull request's head
 
@@ -479,7 +479,7 @@ branch's policy names no such pool on GitHub.
   runs
 - **THEN** it prints `{"pool":"github","setup":[]}` and exits 0
   (`job_setup_of_a_head_reads_the_heads_tree` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: Neither a claim nor a head
 
@@ -502,7 +502,7 @@ branch's policy names no such pool on GitHub.
   and `main`'s policy names no pool `other` on GitHub
 - **THEN** it prints nothing on its standard output, says that `main`'s
   policy names no pool `other` on GitHub, and exits 1
-  (`job_setup_names_the_pools_setup` in `crates/sluice/tests/cli.rs`)
+  (`job_setup_names_the_pools_setup` in `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: A pool's job on GitHub enters its setup in place of the toolchain
 
@@ -523,7 +523,7 @@ pool's, SHALL keep `[tests] toolchain`
 - **THEN** the run is equipped with no toolchain step, and `devenv` is
   not run
   (`job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain`
-  in `crates/sluice/tests/cli.rs`)
+  in `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A pool that names devenv
 
@@ -532,7 +532,7 @@ pool's, SHALL keep `[tests] toolchain`
 - **THEN** the run's toolchain step runs `devenv print-dev-env`, and
   not the policy's toolchain
   (`job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain`
-  in `crates/sluice/tests/cli.rs`)
+  in `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A chain of devenv and proto
 
@@ -541,7 +541,7 @@ pool's, SHALL keep `[tests] toolchain`
   `["direnv", "export", "bash"]`
 - **THEN** the run's toolchain step runs `devenv print-dev-env` alone
   (`job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain`
-  in `crates/sluice/tests/cli.rs`)
+  in `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A host's run
 
@@ -551,7 +551,7 @@ pool's, SHALL keep `[tests] toolchain`
 - **THEN** its run's toolchain step runs `devenv print-dev-env`, as
   `[tests] toolchain` names
   (`a_hosts_run_keeps_the_toolchain_where_its_pool_names_a_setup` in
-  `crates/sluice/tests/exec.rs`)
+  `crates/sluice/tests/in_process/exec.rs`)
 
 ### Requirement: A run on its own machine runs its checks under the open executor
 
@@ -611,7 +611,7 @@ executor, each result under `open:1`, telling no check it is offline;
 - **THEN** the run reads the test passed, and names no flake, since the
   two results are under two grants
   (`a_fail_under_another_grant_is_never_weighed_against_a_pass` in
-  `crates/sluice-conformance/tests/verdicts.rs`)
+  `crates/sluice-conformance/tests/conformance/verdicts.rs`)
 
 ### Requirement: A run on its own machine refuses a memory limit the runner cannot hold
 
@@ -733,7 +733,7 @@ crate holds, and exit 1, so sluice's action installs nothing
   `.prototools` names proto 0.63.1 and that sluice holds proto 0.64.2,
   and exits 1
   (`job_setup_refuses_a_version_the_setup_crate_does_not_hold` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: The same version given by an earlier setup
 
@@ -741,7 +741,7 @@ crate holds, and exit 1, so sluice's action installs nothing
   pool, and its `.prototools` holds `proto = "0.63.1"`
 - **THEN** it answers with `proto` given by `devenv`, and exits 0
   (`job_setup_refuses_a_version_the_setup_crate_does_not_hold` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: sluice reads a pool's run by the job names its workflow writes
 
@@ -907,7 +907,7 @@ reading SHALL say that the combination cannot change a check.
 - **THEN** `a:test` has no outcome, a job of a follow-up run holds it,
   and nothing lands before `a:test` passes signed
   (`a_run_jobs_report_never_passes_an_unsigned_check` in
-  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life/pool_reading.rs`)
 
 ### Requirement: A run job hands over the step its start failed at
 

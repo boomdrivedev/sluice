@@ -25,7 +25,7 @@ one cause exactly when all three are the same (148; record 0082).
 - **THEN** both are one cause, whose command is `git -C /home/me/app
   update-ref refs/heads/main <revision> <revision>`
   (`the_same_command_with_other_revisions_is_one_cause` in
-  `crates/sluice-conformance/tests/refused_writes.rs`)
+  `crates/sluice-conformance/tests/conformance/refused_writes.rs`)
 
 #### Scenario: An abbreviated revision is kept as written
 
@@ -148,7 +148,7 @@ the host, `times`, `first`, `last` and the last write's revisions, or
   host's main to each landing itself: stop what runs these`; and
   `--json` carries `refused_writes` with that cause
   (`status_shows_the_writes_its_protection_refused` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: None standing
 
@@ -212,7 +212,7 @@ reader, watch and follower gives them, and `[]` where none stand (26,
   its document
 - **THEN** the watch's document gives `main` the same `refused_writes`
   (`a_followers_overview_carries_refused_writes` in
-  `crates/sluice/tests/overview_watch.rs`)
+  `crates/sluice/tests/in_process/overview_watch.rs`)
 
 ### Requirement: Nothing is decided from a refused write
 

@@ -295,7 +295,7 @@ trust SHALL count for nothing.
 - **THEN** its combination reads the three passes by key and runs only
   the checks the submission ahead changes
   (`s40_a_pull_requests_head_runs_count_by_key` in
-  `crates/sluice-conformance/tests/peers.rs`)
+  `crates/sluice-conformance/tests/conformance/peers.rs`)
 
 #### Scenario: A head run by a signer the branch does not trust
 
@@ -304,4 +304,4 @@ trust SHALL count for nothing.
 - **THEN** its combination runs every required check as if the head had
   never been run
   (`a_head_run_by_an_untrusted_signer_counts_for_nothing` in
-  `crates/sluice-conformance/tests/peers.rs`)
+  `crates/sluice-conformance/tests/conformance/peers.rs`)

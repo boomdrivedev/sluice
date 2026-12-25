@@ -22,7 +22,7 @@ run again SHALL be a new run (record 0122; 75, 88).
   `running`, `ended` and `closed` in that order, and `branch.json` ends
   with the run `closed` and its report under `ended`
   (`a_runs_states_are_written_in_order` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A run's state is written by its claim holder or the lead that opened it
 
@@ -39,7 +39,7 @@ its run's end (record 0122; 75, 77, 88).
 - **THEN** host B wrote `claimed`, `running`, `ended` and `closed`, and
   host A wrote only `open`
   (`a_claim_holder_writes_its_own_runs_states` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: Nothing acts on a run before the state naming the act is written
 
@@ -58,7 +58,7 @@ outcome is written, and a branch landed only once the landing is written
   writes the run `running` from the run's own start, starts nothing
   again and releases nothing
   (`a_run_started_before_its_running_was_written_is_not_started_again` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 #### Scenario: A host that stops after making the checkout
 
@@ -67,7 +67,7 @@ outcome is written, and a branch landed only once the landing is written
 - **THEN** A's next round finds the checkout made at the combination,
   starts the checks in it once, and makes no second checkout
   (`a_checkout_made_before_the_start_is_used_once` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: Each act leaves a proof the next reader checks
 
@@ -86,7 +86,7 @@ core.16).
 - **THEN** A's next round writes `ended` from the same report, and no
   result is recorded twice
   (`results_recorded_before_the_end_was_written_are_not_recorded_again`
-  in `crates/sluice-conformance/tests/run_life.rs`)
+  in `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 #### Scenario: A host that stops after releasing
 
@@ -95,7 +95,7 @@ core.16).
 - **THEN** A's next round finds the checkout gone, writes the run
   `closed`, and runs no release command again
   (`a_release_found_done_is_closed_and_not_run_again` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A run's time limit counts from its own running
 
@@ -110,7 +110,7 @@ under no limit while a live executor that may take it is there (66, 87).
   10 minutes and passes
 - **THEN** it is not timed out, `main + #1` passes, and nobody is blamed
   (`a_run_that_waited_for_room_has_its_whole_limit` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 #### Scenario: A follow-up run's limit
 
@@ -118,7 +118,7 @@ under no limit while a live executor that may take it is there (66, 87).
   run holds one of its checks
 - **THEN** the follow-up run's limit counts 25 minutes from its own
   `running` (`a_follow_up_run_has_a_limit_of_its_own` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A run no live executor may take ends with no outcome
 
@@ -137,7 +137,7 @@ core.22).
 - **THEN** the run ends with no outcome, `cli:build` saying no host that
   may take it was live, and `results.jsonl` gains nothing
   (`a_run_no_live_executor_may_take_blames_no_one` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 #### Scenario: Turned down for its engine
 
@@ -145,7 +145,7 @@ core.22).
   engine answers there, and the time limit passes
 - **THEN** the run ends with no outcome, each check naming the host and
   its reason (`a_run_no_host_takes_for_its_engine_is_not_passed_at_its_time_limit`
-  in `crates/sluice-conformance/tests/engine.rs`)
+  in `crates/sluice-conformance/tests/conformance/engine.rs`)
 
 ### Requirement: A combination whose run no executor took is not passed and blames no one
 
@@ -162,7 +162,7 @@ formed again (66, 87, 115; rule core.22).
 - **THEN** `main + #3` is not passed, #3 is not blamed and stays queued,
   and the next round forms it again
   (`a_run_no_live_executor_may_take_blames_no_one` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A run's report is read only once the run has ended
 
@@ -177,7 +177,7 @@ read while it goes (60, 114).
   it holding one pass is there to read
 - **THEN** nothing of the run is recorded or read until it has ended
   (`a_report_is_not_read_while_its_run_goes` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A check the report holds no outcome for has none
 
@@ -196,7 +196,7 @@ toward the runs in a row (115).
   each saying the report holds none for it. #103 is not blamed, and a
   follow-up run holds the 38
   (`a_check_the_report_holds_no_outcome_for_is_never_failed` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 #### Scenario: Three runs in a row
 
@@ -206,7 +206,7 @@ toward the runs in a row (115).
   blames #1 and names `b:test` with why, the run's report holds no
   outcome for it. Nothing is recorded under its key
   (`a_check_no_report_holds_three_runs_in_a_row_is_blamed_with_why` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A follow-up run holds only what a run left undecided
 
@@ -223,7 +223,7 @@ replays were unproven (record 0122; S42).
 - **THEN** the run ends with `a:test` passed and `b:test` unproven, a
   follow-up run holds `b:test` alone with no replay, and once it passes
   `main + #1` passes (`an_unproven_replay_runs_again_alone` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A run that ended with no outcome is never read as a pass
 
@@ -244,7 +244,7 @@ was given none by name, every check of the run
   lands, and a follow-up run is given every check; #1 lands once that run
   passes
   (`a_lapsed_run_of_a_gate_that_names_no_check_is_run_again` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 #### Scenario: An end written with no outcome
 
@@ -260,7 +260,7 @@ was given none by name, every check of the run
 - **WHEN** the suite is one command, and the start of its run fails
 - **THEN** the follow-up run runs the whole command, and its pass lands
   the work (`a_command_suite_that_could_not_start_is_run_again_whole` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A run that passed on a gate that names no check lands
 
@@ -278,7 +278,7 @@ task SHALL end with no outcome and name none
   where the suite is the command `true`, and no outcome where the runner
   planned no task
   (`a_pass_on_a_gate_that_names_no_check_lands_after_one_run` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 #### Scenario: A pool's run that plans no task
 
@@ -286,7 +286,7 @@ task SHALL end with no outcome and name none
   that passed and names no task
 - **THEN** there is nothing to sign, and #1 lands after that one job
   (`a_pools_run_that_plans_no_task_lands_after_one_run` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: A run's outcomes are of the checks it was given
 
@@ -302,9 +302,9 @@ run's report names, so no follow-up run holds it.
 - **THEN** the run ends with no outcome named for the second, and its
   follow-up run holds the one check
   (`a_pools_follow_up_holds_only_the_checks_its_run_was_given` in
-  `crates/sluice/tests/cli.rs`,
+  `crates/sluice/tests/in_process/cli.rs`,
   `a_task_reported_beyond_the_runs_checks_has_no_outcome` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 #### Scenario: A task that failed a check of the run
 
@@ -312,7 +312,7 @@ run's report names, so no follow-up run holds it.
   that ran and failed
 - **THEN** that task's fail stays in the run's outcomes
   (`a_pools_run_keeps_the_fail_of_a_task_its_check_depends_on` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: A combination's verdict is read over a run and its follow-ups
 
@@ -325,7 +325,7 @@ whatever is left undecided beside it.
 - **WHEN** a run fails `a:test` and replays `b:test` unproven
 - **THEN** the combination fails on `a:test` at once, and no follow-up
   run is opened (`a_fail_beside_an_unproven_replay_is_read_at_once` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A change of lead changes no run
 
@@ -342,7 +342,7 @@ SHALL be written whichever instance leads (73, 77, 88).
   its sign of life
 - **THEN** A's claim holds, A writes its run `ended` with its report, and
   the run passes (`a_change_of_lead_keeps_a_live_claim` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 #### Scenario: A lead that stops
 
@@ -351,7 +351,7 @@ SHALL be written whichever instance leads (73, 77, 88).
 - **THEN** once B has seen A's sign of life stand for the bound, the run
   ends with no outcome, saying A's claim lapsed, and a follow-up run
   holds its checks (`a_stopped_leads_claim_lapses_by_its_own_sign_of_life`
-  in `crates/sluice-conformance/tests/run_life.rs`)
+  in `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A run's written end stands
 
@@ -369,7 +369,7 @@ with none. sluice SHALL run nothing of the combination again for them
 - **THEN** nothing of A's report is written, and the run's end is the
   lead's
   (`s20_a_lapsed_claim_runs_again_elsewhere_and_its_late_report_is_not_written`
-  in `crates/sluice-conformance/tests/peers.rs`)
+  in `crates/sluice-conformance/tests/conformance/peers.rs`)
 
 #### Scenario: A passed run with no signed result
 
@@ -379,7 +379,7 @@ with none. sluice SHALL run nothing of the combination again for them
   why, the log's `unsigned` line names `#gate`, and no run of the
   combination is opened or started again in the rounds that follow
   (`an_unsigned_pass_ends_its_submission_once_with_why_and_runs_nothing_again`
-  in `crates/sluice-conformance/tests/unsigned_pass.rs`)
+  in `crates/sluice-conformance/tests/conformance/unsigned_pass.rs`)
 
 ### Requirement: A status reads each run's state
 
@@ -397,14 +397,14 @@ rules core.11, core.14).
 - **THEN** `sluice status main` says `waiting for room since` with the
   time it opened, and no time against its limit
   (`a_run_waiting_for_room_says_since_when` in
-  `crates/sluice-conformance/tests/reading.rs`)
+  `crates/sluice-conformance/tests/conformance/reading.rs`)
 
 #### Scenario: A running run
 
 - **WHEN** a run of `main + #1` waited 30 minutes for room and has run
   for 4 minutes of a 25-minute limit
 - **THEN** its line gives `4m00s of 25m` (`a_running_runs_time_is_its_own`
-  in `crates/sluice-conformance/tests/reading.rs`)
+  in `crates/sluice-conformance/tests/conformance/reading.rs`)
 
 ### Requirement: Runs in a row count a lapsed claim beside 114's causes
 
@@ -423,7 +423,7 @@ record 0031 as amended 2026-11-18).
 - **THEN** no job is dispatched for it again, `main + #1` fails, and #1
   is told each check with the job's words, nothing recorded under a key
   (`a_pools_jobs_lost_in_a_row_read_the_combination_not_passed` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 #### Scenario: A suite of one command lost in runs in a row
 
@@ -433,7 +433,7 @@ record 0031 as amended 2026-11-18).
 - **THEN** no fourth run starts, nothing lands, and #1 fails, told why
   (`a_command_suites_lost_pool_jobs_are_sent_again_up_to_the_bound` and
   `a_command_suites_runs_lapsed_in_a_row_read_the_combination_not_passed`
-  in `crates/sluice-conformance/tests/run_life.rs`)
+  in `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 #### Scenario: A standing executor that stops in runs in a row
 
@@ -442,7 +442,7 @@ record 0031 as amended 2026-11-18).
 - **THEN** no run of it starts again, and #1 is blamed, each check named
   as its executor stopping before it reported
   (`a_run_whose_executor_stops_three_runs_in_a_row_is_blamed_with_why`
-  in `crates/sluice-conformance/tests/verdicts.rs`)
+  in `crates/sluice-conformance/tests/conformance/verdicts.rs`)
 
 ### Requirement: An end that holds no outcome counts toward the runs in a row
 
@@ -457,7 +457,7 @@ SHALL NOT be counted again
   of each follow-up, holds no outcome, three runs in a row
 - **THEN** no fourth run starts and #1 fails
   (`a_pools_job_that_signed_nothing_for_an_empty_gate_is_sent_again_up_to_the_bound`
-  in `crates/sluice/tests/cli.rs`)
+  in `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: A follow-up run runs every check it holds
 
@@ -476,7 +476,7 @@ combination affects.
 - **THEN** the follow-up runs `a:test` with no replay, and once it
   passes, #2 lands
   (`a_follow_up_run_runs_its_checks_after_the_work_ahead_lands` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A follow-up bound for a pool starts no job where its combination can change none of its checks
 
@@ -494,7 +494,7 @@ that no counted pass proved SHALL keep its job.
 - **THEN** no job starts for the follow-up, it ends with `b:test` passed
   and nothing run, and #2 lands
   (`a_follow_up_its_combination_cannot_change_starts_no_job` in
-  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life/pool_reading.rs`)
 
 #### Scenario: A replay that nothing proved
 
@@ -502,4 +502,4 @@ that no counted pass proved SHALL keep its job.
   was unproven
 - **THEN** a job starts for it and runs `b:test` with no replay
   (`a_follow_up_of_an_unproven_replay_keeps_its_job` in
-  `crates/sluice-conformance/tests/run_life/pool_reading.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life/pool_reading.rs`)

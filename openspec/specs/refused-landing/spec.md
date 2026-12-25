@@ -51,7 +51,7 @@ SHALL wait, nobody SHALL be blamed, and it SHALL decide no outcome
   `forge_refused` line with the forge's words, and `sluice status
   bolt/x` shows the landing held with them
   (`a_landing_the_forge_refused_is_pushed_once_and_held` in
-  `crates/sluice-conformance/tests/landing.rs`)
+  `crates/sluice-conformance/tests/conformance/landing.rs`)
 
 #### Scenario: The submissions behind it
 
@@ -59,9 +59,9 @@ SHALL wait, nobody SHALL be blamed, and it SHALL decide no outcome
 - **THEN** nothing is formed for #2022 while the landing is held, and its
   status says it waits behind the landing the forge refused
   (`the_submissions_behind_a_held_landing_wait` in
-  `crates/sluice-conformance/tests/landing.rs`;
+  `crates/sluice-conformance/tests/conformance/landing.rs`;
   `a_landing_the_forge_refused_is_told_with_its_words` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: Pushed again once a minute while work waits behind it
 
@@ -73,7 +73,7 @@ SHALL wait, nobody SHALL be blamed, and it SHALL decide no outcome
   (`a_held_landing_with_work_behind_it_is_pushed_once_a_minute` in
   `crates/sluice-core/src/step.rs`;
   `a_held_landing_is_pushed_once_a_minute` in
-  `crates/sluice/tests/reader_tick.rs`)
+  `crates/sluice/tests/in_process/reader_tick.rs`)
 
 ### Requirement: A held landing's submissions are their submitters'
 
@@ -92,14 +92,14 @@ be formed again on the branch (24; rule core.48).
 - **THEN** #2021 is withdrawn, the landing is dropped, and #2022 is
   formed and tested on `bolt/x`
   (`a_submission_from_its_place_clears_a_held_landing` in
-  `crates/sluice-conformance/tests/landing.rs`)
+  `crates/sluice-conformance/tests/conformance/landing.rs`)
 
 #### Scenario: One of two leaves
 
 - **WHEN** a held landing carries #5 and #6, and #5 is withdrawn
 - **THEN** the landing is dropped and #6 is queued again and formed on
   the branch (`a_held_landing_is_dropped_once_one_of_its_submissions_leaves`
-  in `crates/sluice-conformance/tests/landing.rs`)
+  in `crates/sluice-conformance/tests/conformance/landing.rs`)
 
 #### Scenario: A push after a withdrawal
 
@@ -108,7 +108,7 @@ be formed again on the branch (24; rule core.48).
 - **THEN** nothing is pushed, #5 stays withdrawn, and #6 is formed on the
   branch and lands (`a_push_after_a_withdrawal_lands_nothing_withdrawn`
   and `a_push_drops_a_held_landing_one_of_whose_submissions_left` in
-  `crates/sluice-conformance/tests/landing.rs`)
+  `crates/sluice-conformance/tests/conformance/landing.rs`)
 
 ### Requirement: A held landing is told to its submitter
 
@@ -125,9 +125,9 @@ words.
   carrying the forge's words, and `sluice status 2021` says `held: the
   forge refused its landing:` with them
   (`a_held_landing_is_owed_to_its_submitter` in
-  `crates/sluice-conformance/tests/landing.rs`;
+  `crates/sluice-conformance/tests/conformance/landing.rs`;
   `a_landing_the_forge_refused_is_told_with_its_words` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: Every document of a held submission carries its refusal
 
@@ -149,7 +149,7 @@ amended 2026-11-16).
   naming `#1` and the forge's words; `sluice status 2 --json` holds
   neither `refused` nor `notice`
   (`a_landing_the_forge_refused_is_told_with_its_words` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: The inbox hands a held landing's refusal over
 
@@ -167,6 +167,6 @@ as amended 2026-11-16).
 - **THEN** the inbox hands over #1's refusal under `1:refused` with the
   forge's words, and `sluice status 1 --json` gives its `delivery` under
   that key (`a_held_landing_is_collected_by_its_worktrees_inbox` in
-  `crates/sluice-conformance/tests/landing.rs`;
+  `crates/sluice-conformance/tests/conformance/landing.rs`;
   `a_landing_the_forge_refused_is_told_with_its_words` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)

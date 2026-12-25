@@ -2,15 +2,7 @@
 //! host's blocks of ports, live while their run is under way, begun under
 //! the host's lock. It needs no tool, so it is in the fast tier.
 
-/// The parts of the tests' support that these tests take.
-mod support {
-    pub mod folders;
-    pub mod kit;
-
-    pub use folders::*;
-    pub use kit::*;
-}
-
+use crate::support;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 

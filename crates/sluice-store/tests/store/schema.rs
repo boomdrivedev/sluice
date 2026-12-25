@@ -2,7 +2,7 @@
 //! pins, and the Rust weir writes from it, checked through weir's library,
 //! so the gate needs no weir binary.
 
-mod published;
+use crate::published;
 
 use std::path::{Path, PathBuf};
 

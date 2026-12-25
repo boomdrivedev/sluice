@@ -107,7 +107,7 @@ exist SHALL exit 1 with the not-found error document under `--json`.
   (`a_wait_on_a_landing_the_forge_refused_exits_6` in
   `crates/sluice/tests/remote_branch.rs`;
   `a_landing_the_forge_refused_is_told_with_its_words` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: A number on no branch read, while one was not, exits 3
 
@@ -147,7 +147,7 @@ these SHALL be renamed or removed and none added.
 - **THEN** it exits 6, its document holding `state` `refused`, `refused`
   with the forge's `words` and its `at`, and a `notice` naming `#1` and
   those words (`a_landing_the_forge_refused_is_told_with_its_words` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: A branch names this worktree's last submission
 

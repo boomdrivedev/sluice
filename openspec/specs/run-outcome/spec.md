@@ -64,7 +64,7 @@ be told each test that could not run, and why.
 - **THEN** a follow-up run holds `cli:tools` alone, `core:test` keeps
   its pass, and no submission is blamed
   (`a_check_that_could_not_run_records_nothing_and_runs_again` in
-  `crates/sluice-conformance/tests/could_not_run.rs`)
+  `crates/sluice-conformance/tests/conformance/could_not_run.rs`)
 
 #### Scenario: Three times in a row
 
@@ -156,7 +156,7 @@ run-life).
   then ran within it
 - **THEN** it is not timed out
   (`a_run_that_waited_for_room_has_its_whole_limit` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A failure says what to do without changing inputs
 
@@ -243,7 +243,7 @@ state saying why. The run SHALL be open again for any host (16, 114).
   counts toward no runs in a row (60; record 0118)
   (`a_run_whose_checkout_cannot_be_made_is_recorded_with_why` and
   `a_claimed_run_whose_combination_the_remote_no_longer_holds_never_began`
-  in `crates/sluice-conformance/tests/could_not_start.rs`)
+  in `crates/sluice-conformance/tests/conformance/could_not_start.rs`)
 
 #### Scenario: The executor turns the run down at its start
 
@@ -294,7 +294,7 @@ cause. It SHALL go once the combination's next run has a result
   `its last run, on this-host, had no outcome: plugin:test could not
   run: <why>`
   (`status_and_wait_say_why_a_combinations_last_run_had_no_outcome` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: Its next run has a result
 
@@ -345,7 +345,7 @@ from that run until the run's next result.
 - **THEN** the combination's run in `branch.json` names the host and
   each test with why under `lost`, until its next run has a result
   (`a_pass_nothing_proves_has_no_outcome_and_runs_again` in
-  `crates/sluice-conformance/tests/unkept_proof.rs`)
+  `crates/sluice-conformance/tests/conformance/unkept_proof.rs`)
 
 ### Requirement: A test that did not pass in a run the sandbox refused something records no result
 
@@ -366,7 +366,7 @@ pass SHALL stand (114, 139, 149).
   `results.jsonl` gains no line for it, no submission is blamed, and the
   combination is tested again
   (`a_check_failed_in_a_refused_run_has_no_outcome_and_a_pass_stands` in
-  `crates/sluice-conformance/tests/could_not_run.rs`)
+  `crates/sluice-conformance/tests/conformance/could_not_run.rs`)
 
 #### Scenario: No refusal
 
@@ -381,7 +381,7 @@ pass SHALL stand (114, 139, 149).
 - **THEN** neither the test nor the task has a result, and no line is
   recorded under the task's key
   (`a_refusal_leaves_a_check_failed_by_a_dependency_unjudged` in
-  `crates/sluice-conformance/tests/failed_dependency.rs`)
+  `crates/sluice-conformance/tests/conformance/failed_dependency.rs`)
 
 #### Scenario: A refusal in every run
 
@@ -430,7 +430,7 @@ never for the open executor (38, 139; rule core.35).
 - **THEN** its results are read as before, and what it was refused is
   never read
   (`a_run_that_passed_or_timed_out_never_reads_its_refusals` in
-  `crates/sluice-conformance/tests/could_not_run.rs`)
+  `crates/sluice-conformance/tests/conformance/could_not_run.rs`)
 
 ### Requirement: The sandbox's reports are kept from before the run's command starts until after it ends
 
@@ -500,7 +500,7 @@ branch's log (139).
 - **THEN** the fail is recorded under its key and blamed, and the run's
   `detail` line in the log carries `refusals_unread` with the words
   (`a_run_whose_refusals_could_not_be_read_is_read_as_before_and_says_so`
-  in `crates/sluice-conformance/tests/could_not_run.rs`)
+  in `crates/sluice-conformance/tests/conformance/could_not_run.rs`)
 
 #### Scenario: The words
 
@@ -524,7 +524,7 @@ asked (84, 114, 139; records 0074, 0097).
 - **THEN** the test is not run, saying the host's system was switched,
   and what the sandbox refused is not read
   (`a_switch_and_a_refusal_name_the_switch` in
-  `crates/sluice-conformance/tests/could_not_run.rs`)
+  `crates/sluice-conformance/tests/conformance/could_not_run.rs`)
 
 #### Scenario: A refusal and an engine gone
 
@@ -549,7 +549,7 @@ record 0074).
 - **THEN** the test is listed as not run, naming what was refused, and
   nothing is recorded under its key
   (`a_session_run_refused_something_records_no_fail` in
-  `crates/sluice-conformance/tests/could_not_run.rs`)
+  `crates/sluice-conformance/tests/conformance/could_not_run.rs`)
 
 #### Scenario: S66
 
@@ -560,7 +560,7 @@ record 0074).
   sandbox refused, and records nothing; the second records its pass
   under the wider grant, the only result under the test's key
   (`exec_records_nothing_for_a_test_the_sandbox_refused_and_its_pass_under_a_wider_grant`
-  in `crates/sluice/tests/exec.rs`)
+  in `crates/sluice/tests/in_process/exec.rs`)
 
 ### Requirement: A run whose checkout could not be made counts toward nothing
 
@@ -576,7 +576,7 @@ times it is tried (60; record 0118).
   result, no submission is blamed, and once its checkout is made its
   tests run and it lands
   (`checkouts_that_cannot_be_made_run_after_run_blame_no_one` in
-  `crates/sluice-conformance/tests/could_not_start.rs`)
+  `crates/sluice-conformance/tests/conformance/could_not_start.rs`)
 
 ### Requirement: A run that could not be started counts toward nothing
 
@@ -593,7 +593,7 @@ its follow-up SHALL be open to any host
 - **THEN** neither submission is blamed or told, the combination counts
   no runs in a row, and once its toolchain enters both land
   (`an_equip_that_fails_run_after_run_blames_no_one_and_names_equip` in
-  `crates/sluice-conformance/tests/could_not_start.rs`)
+  `crates/sluice-conformance/tests/conformance/could_not_start.rs`)
 
 #### Scenario: Pull requests
 
@@ -602,7 +602,7 @@ its follow-up SHALL be open to any host
 - **THEN** no comment, report or failed check is posted on either, both
   wait, and both land once equipping succeeds
   (`an_equip_that_fails_blames_no_one_and_posts_nothing` in
-  `crates/sluice/tests/requests.rs`)
+  `crates/sluice/tests/in_process/requests.rs`)
 
 #### Scenario: Causes mixed
 
@@ -613,7 +613,7 @@ its follow-up SHALL be open to any host
   leaves the combination not passed, `a:test` named with the `not_run`
   reason
   (`starts_that_fail_count_toward_nothing_beside_checks_that_could_not_run`
-  in `crates/sluice-conformance/tests/could_not_start.rs`)
+  in `crates/sluice-conformance/tests/conformance/could_not_start.rs`)
 
 ### Requirement: A host whose runs could not start is the queue's fault
 
@@ -632,9 +632,9 @@ status`, and warn the operator as it begins
   and the toolchain's words, the log holds one `start-failed` line, and
   `sluice status main` says nobody is blamed and names the step
   (`an_equip_that_fails_run_after_run_blames_no_one_and_names_equip` in
-  `crates/sluice-conformance/tests/could_not_start.rs`,
+  `crates/sluice-conformance/tests/conformance/could_not_start.rs`,
   `an_equip_that_fails_blames_no_one_and_posts_nothing` in
-  `crates/sluice/tests/requests.rs`)
+  `crates/sluice/tests/in_process/requests.rs`)
 
 #### Scenario: The host starts a run again
 
@@ -908,7 +908,7 @@ that its runner caches SHALL be weighed across commits, as before
 - **THEN** `#2` lands, no test reads as flaky, and `results.jsonl` holds
   both results under the runner's one key
   (`a_never_cached_check_that_failed_on_another_commit_is_not_flaky` in
-  `crates/sluice-conformance/tests/verdicts.rs`)
+  `crates/sluice-conformance/tests/conformance/verdicts.rs`)
 
 #### Scenario: An earlier pass saves no fail
 
@@ -916,7 +916,7 @@ that its runner caches SHALL be weighed across commits, as before
   this combination, and the branch has `flaky = "pass"`
 - **THEN** the submission is blamed for `a:live`
   (`a_never_cached_checks_pass_on_another_commit_saves_no_fail` in
-  `crates/sluice-conformance/tests/verdicts.rs`)
+  `crates/sluice-conformance/tests/conformance/verdicts.rs`)
 
 #### Scenario: An earlier pass on another branch
 
@@ -925,7 +925,7 @@ that its runner caches SHALL be weighed across commits, as before
 - **THEN** `main`'s submission fails, and where the same commit then
   passes it, the two read as `main`'s `flaky` says
   (`a_never_cached_checks_pass_on_another_branch_saves_no_fail` in
-  `crates/sluice-conformance/tests/verdicts.rs`)
+  `crates/sluice-conformance/tests/conformance/verdicts.rs`)
 
 #### Scenario: Both on one commit
 

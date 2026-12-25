@@ -45,7 +45,7 @@ by as a failed check, with its key and its log, and the check with
 #### Scenario: A check that runs nothing of its own
 
 - **WHEN** `main` requires `root:integration`, a task whose command is `noop` and which depends on `api:integration`, and a combination's run fails `api:integration`, so moon skips `root:integration`
-- **THEN** the newest submission of the combination is blamed, and its record's `failed` lists `api:integration` with its `hash` and `log`, and `root:integration` with `failed_by` `["api:integration"]` and no `hash` (`a_check_skipped_for_its_dependency_is_failed_by_it` in `crates/sluice-conformance/tests/failed_dependency.rs`)
+- **THEN** the newest submission of the combination is blamed, and its record's `failed` lists `api:integration` with its `hash` and `log`, and `root:integration` with `failed_by` `["api:integration"]` and no `hash` (`a_check_skipped_for_its_dependency_is_failed_by_it` in `crates/sluice-conformance/tests/conformance/failed_dependency.rs`)
 
 ### Requirement: A failure the runner allows fails no check
 
@@ -141,7 +141,7 @@ SHALL read as missing, as before (15).
 #### Scenario: The dependency's exit is a not-run exit
 
 - **WHEN** `[tests] not_run = [77]`, `api:integration` exits 77 and moon skips `root:integration`
-- **THEN** `results.jsonl` gains no line for either, `root:integration` is listed could not run with "its dependency api:integration could not run: exited 77", and no submission is blamed (`a_check_whose_dependency_could_not_run_is_tested_again` in `crates/sluice-conformance/tests/failed_dependency.rs`)
+- **THEN** `results.jsonl` gains no line for either, `root:integration` is listed could not run with "its dependency api:integration could not run: exited 77", and no submission is blamed (`a_check_whose_dependency_could_not_run_is_tested_again` in `crates/sluice-conformance/tests/conformance/failed_dependency.rs`)
 
 #### Scenario: Three runs in a row
 

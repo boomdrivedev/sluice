@@ -206,7 +206,7 @@ check SHALL start nothing, and say so with its pool and its system.
 - **THEN** the run on `linux-x64` holds `cli:dist-x86_64-linux` and not
   `cli:dist-aarch64-linux`, and the run on `linux-arm64` the reverse
   (`a_heads_run_holds_only_the_checks_the_gate_asks_of_its_system` in
-  `crates/sluice-conformance/tests/peers.rs`)
+  `crates/sluice-conformance/tests/conformance/peers.rs`)
 
 ### Requirement: A policy that writes [place] is read as [runs_on]
 

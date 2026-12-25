@@ -3,13 +3,7 @@
 //! stopped. Its main path through the real `sluice host` is
 //! `tests/end_to_end/commands.rs`'s.
 
-/// The parts of the tests' support that these tests take.
-mod support {
-    pub mod fake_host;
-
-    pub use fake_host::*;
-}
-
+use crate::support;
 use std::cell::Cell;
 
 use clap::Parser;

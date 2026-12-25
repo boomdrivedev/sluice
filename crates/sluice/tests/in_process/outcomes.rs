@@ -6,13 +6,7 @@
 //! stands for one in no pane; one they deliver to, for one in a pane
 //! that took the round's notice.
 
-/// The parts of the tests' support that these tests take.
-mod support {
-    pub mod fake_host;
-
-    pub use fake_host::*;
-}
-
+use crate::support;
 use std::cell::Cell;
 use std::time::Duration;
 

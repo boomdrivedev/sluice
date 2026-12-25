@@ -3,15 +3,7 @@
 //! reserve, the forge's table and its discovery. How the host process takes
 //! a change of them up is proven by the units of `src/host_process/`.
 
-/// The parts of the tests' support that these tests take.
-mod support {
-    pub mod folders;
-    pub mod kit;
-
-    pub use folders::*;
-    pub use kit::*;
-}
-
+use crate::support;
 use std::path::Path;
 
 use sluice::instance::Instance;

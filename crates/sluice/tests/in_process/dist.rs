@@ -12,13 +12,7 @@
 //! what the test gives each binary. No test runs git or reaches the
 //! network.
 
-/// The parts of the tests' support that these tests take.
-mod support {
-    pub mod kit;
-
-    pub use kit::*;
-}
-
+use crate::support;
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};

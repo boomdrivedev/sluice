@@ -532,7 +532,7 @@ an empty list where none waits or no host process answers.
   `waiting 2: /w/a → main`, and `room.in_line` gives `/w/b` and then
   `/w/a` in both documents
   (`the_status_lists_the_line_in_its_order` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A preview waits
 

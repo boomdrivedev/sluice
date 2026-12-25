@@ -101,4 +101,4 @@ record 0124 as amended 2026-11-16).
   `sluice status 1 --json` runs
 - **THEN** its `delivery` holds `key` `1:refused`
   (`a_landing_the_forge_refused_is_told_with_its_words` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)

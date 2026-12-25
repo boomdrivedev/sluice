@@ -4,7 +4,7 @@ dependsOn: [seams, setup, core, fakes, store, forge, forge-fake]
 
 # Each task that builds sluice's binary has a target folder of its own: cargo
 # writes `target/debug/sluice` again at each build, and a test that runs the binary
-# meanwhile finds no file there. tests/gate_targets.rs holds the tasks to this.
+# meanwhile finds no file there. tests/in_process/gate_targets.rs holds the tasks to this.
 #
 # tests/leaks.sh stops a process that a test left, and fails the task.
 tasks:
@@ -24,7 +24,7 @@ tasks:
     tags: [check-static]
     env: {CARGO_TARGET_DIR: 'target/count'}
     options: {runFromWorkspaceRoot: true}
-  # `moon run cli:test-files -- --test moon a_key`
+  # `moon run cli:test-files -- --test in_process a_key`
   test-files:
     command: "sh tests/leaks.sh cargo nextest run -p sluice -E 'not test(sandbox) and not test(speed)'"
     env: {CARGO_TARGET_DIR: 'target/test-files'}
