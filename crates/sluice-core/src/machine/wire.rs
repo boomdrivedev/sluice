@@ -31,7 +31,7 @@ const FAILED_BY: usize = 8;
 const WORDS: usize = 2000;
 
 /// The longest words of one check.
-const SHORT_WORDS: usize = 400;
+const SHORT_WORDS: usize = 200;
 
 /// The run of a combination that stands for the checks of the gate that it
 /// drops with their tasks: it is never opened, and it ends with no result of
@@ -147,6 +147,16 @@ fn checks(names: &[String]) -> Vec<v8::Check> {
     names.iter().cloned().map(v8::Check).collect()
 }
 
+fn agent(text: &str) -> v8::Agent {
+    v8::Agent(text.into())
+}
+
+/// The page of a pool's job, where it is an address that the form takes.
+fn page(at: Option<&str>) -> v8::AddressOrNone {
+    let taken = |at: &&str| at.starts_with("https://") && at.chars().count() <= 300;
+    v8::AddressOrNone(at.filter(taken).map(str::to_string))
+}
+
 fn name(text: &str) -> v8::Name {
     v8::Name(text.into())
 }
@@ -256,7 +266,7 @@ fn opened(line: &Line, run: &RunRef, r: &SystemRun) -> v8::Change {
     }
 }
 
-fn check_end(check: &str, end: &CheckOutcome, why: Option<&str>) -> v8::CheckEnd {
+fn check_end(check: &str, end: &CheckOutcome, why: Option<&str>, by: &[String]) -> v8::CheckEnd {
     let (outcome, own) = match end {
         CheckOutcome::Passed => (v8::EndOutcome::Passed, None),
         CheckOutcome::Failed => (v8::EndOutcome::Failed, None),
@@ -265,6 +275,8 @@ fn check_end(check: &str, end: &CheckOutcome, why: Option<&str>) -> v8::CheckEnd
     };
     v8::CheckEnd {
         check: v8::Check(check.into()),
+        failed_by: v8::CheckOrNone(by.first().cloned()),
+        failed_by_left_out: count(by.len().saturating_sub(1)),
         outcome,
         why: short_or_none(own.or(why)),
     }
@@ -285,19 +297,6 @@ pub(super) struct Told {
 /// How a place of a preview begins in the store, where no branch's own
 /// checkout does.
 pub(super) const PREVIEW: &str = "preview/";
-
-const FAILED_OF: &str = "failed by ";
-
-/// The why of a check that the tasks `by` failed.
-fn say_failed_by(by: &[String]) -> Option<String> {
-    (!by.is_empty()).then(|| format!("{FAILED_OF}{}", by.join(", ")))
-}
-
-/// The tasks that failed a check, where its why names them.
-pub(super) fn failed_by(why: &str) -> Option<Vec<String>> {
-    let by = why.strip_prefix(FAILED_OF)?;
-    Some(by.split(", ").map(str::to_string).collect())
-}
 
 const REFUSALS_UNREAD: &str = "what the executor refused could not be read: ";
 const QUARANTINE_UNREAD: &str = "the list of quarantined tests could not be read: ";
@@ -373,7 +372,7 @@ impl Said {
         match change {
             Change::Submitted(new) => self.changes.push(v8::Change::Submitted {
                 after: submissions(&new.after),
-                agent: name(&new.from.agent),
+                agent: agent(&new.from.agent),
                 attempt: count(new.attempt),
                 drive: v8::IdOrNone(new.drive.clone()),
                 from_head: v8::BranchOrNone(new.from.head.clone()),
@@ -398,7 +397,7 @@ impl Said {
                 by,
                 handed_over_to,
             } => self.changes.push(v8::Change::Withdrawn {
-                by: name(by),
+                by: agent(by),
                 handed_over_to: name_or_none(handed_over_to.as_deref()),
                 submission: submission(*n),
             }),
@@ -491,8 +490,12 @@ impl Said {
                     detail: v8::DetailOrNone(None),
                     kept_out: Vec::new(),
                     never_cached: Vec::new(),
-                    outcomes: dropped.iter().map(|c| check_end(c, &none, None)).collect(),
+                    outcomes: dropped
+                        .iter()
+                        .map(|c| check_end(c, &none, None, &[]))
+                        .collect(),
                     output: v8::FileOrNone(None),
+                    page: page(None),
                     run: v8::Id(format!("{combination}/{DROPPED}")),
                     timed_out: v8::Bool(false),
                     untaken: v8::Bool(false),
@@ -546,8 +549,9 @@ impl Said {
             detail: v8::DetailOrNone(None),
             kept_out: Vec::new(),
             never_cached: Vec::new(),
-            outcomes: vec![check_end(SETTINGS_CHECK, &CheckOutcome::Failed, None)],
+            outcomes: vec![check_end(SETTINGS_CHECK, &CheckOutcome::Failed, None, &[])],
             output,
+            page: page(None),
             run: v8::Id(format!("{}/{SETTINGS}", c.id)),
             timed_out: v8::Bool(false),
             untaken: v8::Bool(false),
@@ -679,7 +683,7 @@ impl Said {
                 output,
                 left,
                 read,
-                ..
+                page,
             } => {
                 let output = output.as_ref().map(|output| {
                     let digest = output.digest.clone();
@@ -691,14 +695,21 @@ impl Said {
                         host: name_or_none(Some(by.host)),
                     }
                 });
-                self.ended(run, ended, failed, output, read.as_deref(), by.host);
+                self.ended(
+                    run,
+                    ended,
+                    failed,
+                    (output, page.as_deref()),
+                    read.as_deref(),
+                    by.host,
+                );
                 if !left {
                     self.changes
                         .push(v8::Change::RunClosed { run: run_id(run) });
                 }
             }
             Change::EndReadAgain { run, ended } => {
-                self.ended(run, ended, &[], None, None, by.host);
+                self.ended(run, ended, &[], (None, None), None, by.host);
             }
             Change::ResultRecorded {
                 owner,
@@ -741,7 +752,8 @@ impl Said {
                     took_ms: count_or_none(r.took_ms),
                 });
             }
-            Change::RunLost { run, lost } => self.changes.push(v8::Change::RunLost {
+            Change::RunLost { run, lost, counts } => self.changes.push(v8::Change::RunLost {
+                counts: v8::Bool(*counts),
                 host: name(&lost.host),
                 not_run: lost.not_run.iter().map(not_run).collect(),
                 run: run_id(run),
@@ -785,14 +797,17 @@ impl Said {
         run: &RunRef,
         ended: &crate::records::Ended,
         failed: &[FailedTask],
-        output: Option<v8::FileOrNoneInner>,
+        (output, at): (Option<v8::FileOrNoneInner>, Option<&str>),
         read: Option<&RunRead>,
         host: &str,
     ) {
         let why_of = |check: &str| {
             let f = failed.iter().find(|f| f.task == check)?;
-            let own = f.unsigned.clone().or(f.not_run.clone());
-            own.or_else(|| say_failed_by(&f.failed_by))
+            f.unsigned.clone().or(f.not_run.clone())
+        };
+        let by_of = |check: &str| {
+            let f = failed.iter().find(|f| f.task == check);
+            f.map_or(&[][..], |f| &f.failed_by[..])
         };
         let unproven = |check: &str| {
             let u = read?.unproven.iter().find(|u| u.task == check)?;
@@ -800,7 +815,7 @@ impl Said {
         };
         let outcomes = ended.outcomes.iter();
         let mut outcomes: Vec<v8::CheckEnd> = outcomes
-            .map(|(c, o)| check_end(c, o, unproven(c).or(why_of(c)).as_deref()))
+            .map(|(c, o)| check_end(c, o, unproven(c).or(why_of(c)).as_deref(), by_of(c)))
             .collect();
         // A tag that failed names the tasks that failed it.
         for f in failed {
@@ -809,6 +824,7 @@ impl Said {
                     &f.task,
                     &CheckOutcome::Failed,
                     why_of(&f.task).as_deref(),
+                    &f.failed_by,
                 ));
             }
         }
@@ -820,7 +836,7 @@ impl Said {
                     let unread = CheckOutcome::None {
                         why: "a pool's job refused the tree, and no computer read it yet".into(),
                     };
-                    outcomes.push(check_end(SETTINGS_CHECK, &unread, None));
+                    outcomes.push(check_end(SETTINGS_CHECK, &unread, None, &[]));
                 }
                 self.file_or_none(crate::records::to_document(&ended.settings), host)
             }
@@ -844,6 +860,7 @@ impl Said {
             never_cached: checks(&ended.never_cached),
             outcomes,
             output,
+            page: page(at),
             run: run_id(run),
             timed_out: v8::Bool(ended.timed_out),
             untaken: v8::Bool(ended.untaken),
@@ -989,6 +1006,7 @@ impl Said {
                     check: v8::Check(e.check.clone()),
                     combination: found.clone(),
                     file: v8::Path(POLICY_PATH.into()),
+                    of: v8::HoldOf::Settings,
                     revision: revision(at),
                     submissions: submissions(ids),
                     why: words(&e.why),
@@ -1011,6 +1029,7 @@ impl Said {
                 for e in entries {
                     self.changes.push(v8::Change::KeyHoldEnded {
                         check: v8::Check(e.check.clone()),
+                        of: v8::HoldOf::Settings,
                         revision: self::revision(&at),
                     });
                 }
@@ -1026,6 +1045,7 @@ impl Said {
                 check: v8::Check(check.clone()),
                 combination: formed(combination),
                 file: v8::Path(file.clone()),
+                of: v8::HoldOf::Key,
                 revision: revision(on),
                 submissions: submissions(ids),
                 why: words(why),
@@ -1039,6 +1059,7 @@ impl Said {
                     check: v8::Check(hold.check.clone()),
                     combination: v8::IdOrNone(None),
                     file: v8::Path(hold.file.clone()),
+                    of: v8::HoldOf::Key,
                     revision: revision(&hold.at),
                     submissions: submissions(&ids),
                     why: words(&hold.why),
@@ -1049,6 +1070,7 @@ impl Said {
                 revision: at,
             } => self.changes.push(v8::Change::KeyHoldEnded {
                 check: v8::Check(check.clone()),
+                of: v8::HoldOf::Key,
                 revision: revision(&at.clone().unwrap_or_else(base)),
             }),
             _ => {}
@@ -1083,8 +1105,6 @@ impl Said {
                 self.changes.push(v8::Change::CopyLevelled {
                     holds: revision_or_none(Some(holds)),
                     host: name(host),
-                    lacks: v8::RevisionOrNone(None),
-                    why: v8::WordsOrNone(None),
                 });
             }
             Change::WriteRefused { cause, by: raw } => {
@@ -1257,10 +1277,12 @@ impl Said {
         let stands =
             standing.find(|f| f.host == host && f.system.as_deref() == system && f.asked == asked);
         self.changes.push(v8::Change::StartFailed {
+            asked: v8::Bool(asked),
             host: name(host),
             runs: count(stands.map_or(1, |f| f.runs + 1)),
             since_at: time(stands.map_or(by.at, |f| &f.since)),
             step: name(&failed.step),
+            system: name_or_none(system),
             words: words(&failed.words),
         });
     }
@@ -1268,10 +1290,12 @@ impl Said {
     fn started_again<'f>(&mut self, ended: impl Iterator<Item = &'f crate::records::StartFailure>) {
         for f in ended {
             self.changes.push(v8::Change::StartedAgain {
+                asked: v8::Bool(f.asked),
                 host: name(&f.host),
                 runs: count(f.runs),
                 since_at: time(&f.since),
                 step: name(&f.step),
+                system: name_or_none(f.system.as_deref()),
                 words: words(&f.words),
             });
         }

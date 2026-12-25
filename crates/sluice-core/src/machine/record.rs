@@ -6,9 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sluice_events::v8;
-use sluice_seams::{
-    CoveringVerdict, NotRun, Rev, RunDetail, RunHandle, StartFailed, Submitter, TaskLog,
-};
+use sluice_seams::{CoveringVerdict, NotRun, Rev, RunDetail, RunHandle, Submitter, TaskLog};
 
 use super::checks::seconds_between;
 use super::wire;
@@ -97,6 +95,16 @@ struct Heard {
     tests: Option<String>,
 }
 
+/// A start that failed, before the end of the run that it was of.
+#[derive(Clone, Debug)]
+struct Unstarted {
+    host: String,
+    system: Option<String>,
+    asked: bool,
+    step: String,
+    words: String,
+}
+
 /// One decision as it is read, with what an earlier change of it says of a
 /// later one.
 #[derive(Clone, Debug, Default)]
@@ -109,7 +117,7 @@ pub(super) struct Reading {
     /// The runs that it ends.
     ended: BTreeSet<RunRef>,
     /// The start that failed on a host, whose run's end comes later.
-    unstarted: Option<(String, StartFailed)>,
+    unstarted: Option<Unstarted>,
     /// The combination whose test begins, and which is not said yet.
     began: Option<String>,
     /// Sluice made the branch.
@@ -374,6 +382,7 @@ impl Reading {
                 }
             }
             C::RunLost {
+                counts,
                 host,
                 not_run,
                 run,
@@ -387,7 +396,7 @@ impl Reading {
                     system: system.0.clone(),
                     not_run: not_run.iter().map(not_run_of).collect(),
                 };
-                self.lost(line, by, run, lost);
+                self.lost(line, now, run, lost, counts.0);
             }
             C::ClaimLapsed { host, run } => {
                 let run = wire::run_ref(&run.0);
@@ -547,11 +556,18 @@ impl Reading {
                     },
                 );
             }
-            C::KeyHeld { file, .. } if file.0 == POLICY_PATH => self.gate_held(line, now, change),
-            C::KeyHeld { .. } => key_held(line, now, change),
-            C::KeyHoldEnded { check, revision } => {
-                self.hold_ended(line, now, &check.0, rev(revision));
-            }
+            C::KeyHeld { of, .. } => match of {
+                v8::HoldOf::Settings => self.gate_held(line, now, change),
+                v8::HoldOf::Key => key_held(line, now, change),
+            },
+            C::KeyHoldEnded {
+                check,
+                of,
+                revision,
+            } => match of {
+                v8::HoldOf::Settings => self.gate_hold_ended(line, now, rev(revision)),
+                v8::HoldOf::Key => key_hold_ended(line, now, &check.0, rev(revision)),
+            },
             C::LeadTaken {
                 client, host, take, ..
             } => {
@@ -585,30 +601,31 @@ impl Reading {
                 }
             }
             C::StartFailed {
-                host, step, words, ..
+                asked,
+                host,
+                step,
+                system,
+                words,
+                ..
             } => {
                 self.say_unstarted(line, now, None);
-                self.unstarted = Some((
-                    host.0.clone(),
-                    StartFailed {
-                        step: step.0.clone(),
-                        words: words.0.clone(),
-                    },
-                ));
+                self.unstarted = Some(Unstarted {
+                    host: host.0.clone(),
+                    system: system.0.clone(),
+                    asked: asked.0,
+                    step: step.0.clone(),
+                    words: words.0.clone(),
+                });
             }
             C::StartedAgain {
+                asked,
                 host,
-                runs,
-                since_at,
-                step,
+                system,
                 ..
             } => {
                 let standing = &mut line.doc.start_failures;
-                let events = start_failures::end_one(
-                    standing,
-                    (&host.0, &step.0, &since_at.0, counted(runs)),
-                    now,
-                );
+                let of = (host.0.as_str(), system.0.as_deref(), asked.0);
+                let events = start_failures::end_one(standing, of, now);
                 for event in events {
                     line.log(now, event);
                 }
@@ -647,22 +664,18 @@ impl Reading {
     /// The start that failed was that of `run`, or, for none, of the runner
     /// that lists a tree's tasks.
     fn say_unstarted(&mut self, line: &mut Line, now: &str, run: Option<&RunRef>) {
-        let Some((host, failed)) = self.unstarted.take() else {
+        let Some(failed) = self.unstarted.take() else {
             return;
         };
         let first = line.doc.first_combination().cloned();
-        let owner = run.and_then(|run| line.owner(&run.owner));
-        let r = run.and_then(|run| owner.as_ref()?.runs.get(run.run).cloned());
+        let claim = run.and_then(|run| run_of(line, run)?.1.claim.clone());
         let unstarted = start_failures::Unstarted {
-            host: &host,
-            system: r.as_ref().and_then(|r| r.system.as_deref()),
-            asked: owner.as_ref().is_some_and(|o| o.asked()),
+            host: &failed.host,
+            system: failed.system.as_deref(),
+            asked: failed.asked,
             step: &failed.step,
             words: &failed.words,
-            claimed: r
-                .as_ref()
-                .and_then(|r| r.claim.as_ref())
-                .map(|c| c.at.as_str()),
+            claimed: claim.as_ref().map(|c| c.at.as_str()),
             first: first.as_ref(),
         };
         let standing = &mut line.doc.start_failures;
@@ -792,23 +805,16 @@ impl Reading {
         }
     }
 
-    /// `run` left checks not run. One that had started, or that had ended
-    /// with nothing said, counts toward the runs in a row that did so, and
-    /// so does a pool's, whose job is told of at its end alone. One that a
-    /// host or a pool's own job never began counts toward nothing.
-    fn lost(&mut self, line: &mut Line, by: Writer<'_>, run: RunRef, lost: LostRun) {
+    /// `run` left checks not run, and counts toward the runs in a row that
+    /// did so where the decision says that it does.
+    fn lost(&mut self, line: &mut Line, now: &str, run: RunRef, lost: LostRun, counts: bool) {
         let Some((combination, r)) = run_of(line, &run) else {
             return;
         };
-        // One that another computer tells of names the pool's claim as what
-        // left them, and a job tells of its own under its own name.
-        let told_of = |h: &str| h.starts_with("pool/") && h == lost.host && h != by.host;
-        let of_pool = r.holder().is_some_and(told_of);
-        let counts = r.state == RunState::Running || r.state.done() || of_pool;
         let not_run = lost.not_run.clone();
         r.lost = Some(lost);
         line.log(
-            by.at,
+            now,
             Event::Lost {
                 combination,
                 not_run,
@@ -868,6 +874,7 @@ impl Reading {
             never_cached,
             outcomes: ends,
             output,
+            page,
             timed_out,
             untaken,
             why,
@@ -923,7 +930,15 @@ impl Reading {
         }
         let log = file
             .filter(|_| ended.settings.is_empty())
-            .and_then(|f| files.output(&f.digest.0, f.host.0.as_deref()));
+            .and_then(|f| files.output(&f.digest.0, f.host.0.as_deref()))
+            // A pool's job says what it printed on its own page.
+            .or_else(|| {
+                let run = page.0.clone().filter(|_| any_failed)?;
+                Some(Printed {
+                    run: Some(run),
+                    ..Printed::default()
+                })
+            });
         let failed = failed_of(ends, &ended, &results, system.as_deref(), log.as_ref());
         let said = Said {
             detail: detail.0.as_ref().map(|d| RunDetail {
@@ -1037,34 +1052,16 @@ impl Reading {
         });
     }
 
-    /// A wait on a check ended: at a revision that mends it, or with nobody
-    /// left to wait.
-    fn hold_ended(&mut self, line: &mut Line, now: &str, check: &str, at: Rev) {
-        let waits = |line: &Line, ids: &[u64]| {
-            let queued = |id: &u64| line.subs.get(id).is_some_and(|s| !s.state.is_out());
-            ids.iter().any(queued)
-        };
-        if line.doc.key_held.as_ref().is_some_and(|h| h.check == check) {
-            let Some(hold) = line.doc.key_held.take() else {
-                return;
-            };
-            let revision = waits(line, &hold.ids).then_some(at);
-            line.log(
-                now,
-                Event::KeyHoldEnded {
-                    check: hold.check,
-                    revision,
-                },
-            );
-            return;
-        }
+    /// The wait on what the branch's own settings lack ended, once for each
+    /// check that one decision says it of.
+    fn gate_hold_ended(&mut self, line: &mut Line, now: &str, at: Rev) {
         if std::mem::replace(&mut self.gate_ended, true) {
             return;
         }
         let Some(hold) = line.doc.gate_held.take() else {
             return;
         };
-        let revision = waits(line, &hold.ids).then_some(at);
+        let revision = someone_waits(line, &hold.ids).then_some(at);
         line.log(
             now,
             Event::GateHoldEnded {
@@ -1073,6 +1070,28 @@ impl Reading {
             },
         );
     }
+}
+
+/// Whether one of the submissions `ids` still waits in the queue. A wait
+/// that ends with nobody left to wait ended at no revision that mends it.
+fn someone_waits(line: &Line, ids: &[u64]) -> bool {
+    let queued = |id: &u64| line.subs.get(id).is_some_and(|s| !s.state.is_out());
+    ids.iter().any(queued)
+}
+
+/// The wait on the file that a check's key names ended.
+fn key_hold_ended(line: &mut Line, now: &str, check: &str, at: Rev) {
+    let Some(hold) = line.doc.key_held.take_if(|h| h.check == check) else {
+        return;
+    };
+    let revision = someone_waits(line, &hold.ids).then_some(at);
+    line.log(
+        now,
+        Event::KeyHoldEnded {
+            check: hold.check,
+            revision,
+        },
+    );
 }
 
 /// Each check that a run ended with no outcome for, with why.
@@ -1139,20 +1158,18 @@ fn failed_of(
         .filter(|r| r.failed && failed(&r.check))
         .map(|r| r.check.clone())
         .collect();
-    let ended_failed = |check: &str| failed(check) || failing.iter().any(|f| f == check);
     let mut all = Vec::new();
     for e in ends {
         if !failed(&e.check.0) || e.check.0 == SETTINGS_CHECK {
             continue;
         }
         let result = of(&e.check.0);
-        let named = e.why.0.as_deref().and_then(wire::failed_by);
-        let why = e.why.0.clone().filter(|_| named.is_none());
+        let why = e.why.0.clone();
         // A check that has a result under no failed key is failed by the
         // tasks that it depends on.
         let failed_by = match (result, &why) {
-            (None, None) if !ended.timed_out => match named {
-                Some(by) => by.into_iter().filter(|t| ended_failed(t)).collect(),
+            (None, None) if !ended.timed_out => match &e.failed_by.0 {
+                Some(by) => vec![by.clone()],
                 None => failing.clone(),
             },
             _ => Vec::new(),
@@ -1742,6 +1759,7 @@ fn key_held(line: &mut Line, now: &str, change: &v8::Change) {
         revision,
         submissions,
         why,
+        ..
     } = change
     else {
         return;

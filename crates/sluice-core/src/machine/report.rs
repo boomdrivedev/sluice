@@ -200,6 +200,7 @@ pub(super) fn reported(
                 draft.change(Change::RunLost {
                     run: run.clone(),
                     lost: left,
+                    counts: true,
                 });
                 why.get_or_insert_with(|| not_run[0].reason.clone());
                 none.extend(not_run);
@@ -222,6 +223,7 @@ pub(super) fn reported(
         failed: v.failed,
         output,
         read: Some(said),
+        page: None,
     }
 }
 
@@ -528,6 +530,7 @@ pub(super) fn job_ended(
                 draft.change(Change::RunLost {
                     run: run.clone(),
                     lost,
+                    counts: true,
                 });
             }
             Counted::Failed(named) => {
@@ -542,8 +545,6 @@ pub(super) fn job_ended(
     let undecided = outcomes
         .values()
         .any(|o| matches!(o, CheckOutcome::None { .. }));
-    let any_failed = outcomes.values().any(|o| *o == CheckOutcome::Failed);
-    let at = job.at.as_ref().filter(|_| c.asked() && any_failed);
     Ending {
         ended: Ended {
             outcomes,
@@ -557,14 +558,9 @@ pub(super) fn job_ended(
             ..with_none(&[], &now)
         },
         failed,
-        output: at.map(|at| Output {
-            digest: super::wire::digest(at.as_bytes()),
-            kept: super::Printed {
-                run: Some(at.clone()),
-                ..Default::default()
-            },
-        }),
+        output: None,
         read: None,
+        page: job.at.clone(),
     }
 }
 

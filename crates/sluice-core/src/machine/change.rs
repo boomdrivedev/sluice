@@ -261,6 +261,8 @@ pub enum Change {
         left: bool,
         /// What the reading of its report said, where it gave one.
         read: Option<Box<RunRead>>,
+        /// The page of the pool's job that ran it.
+        page: Option<String>,
     },
     /// The result of a task in a run was recorded.
     ResultRecorded {
@@ -308,6 +310,9 @@ pub enum Change {
         run: RunRef,
         /// The host that held it, its system and what it did not run.
         lost: LostRun,
+        /// It counts toward the runs in a row that left a check with no
+        /// outcome. One that never began does not.
+        counts: bool,
     },
     /// The holder of a run showed no sign of life for the bound.
     ClaimLapsed {

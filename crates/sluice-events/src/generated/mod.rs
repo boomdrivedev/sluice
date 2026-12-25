@@ -39,6 +39,7 @@ pub const NAMES: &[&str] = &[
     "v7.TestQuarantined",
     "v7.TestReleased",
     "v8.Decided",
+    "v8.SubmitterKept",
 ];
 /// The text of each version's files.
 const SCHEMA: &[::weir_instance::Version<'static>] = &[
@@ -95,6 +96,7 @@ pub enum Event {
     TestQuarantined(v7::TestQuarantined),
     TestReleased(v7::TestReleased),
     Decided(v8::Decided),
+    SubmitterKept(v8::SubmitterKept),
 }
 impl ::std::convert::From<v1::Blamed> for Event {
     fn from(event: v1::Blamed) -> Self {
@@ -226,6 +228,11 @@ impl ::std::convert::From<v8::Decided> for Event {
         Event::Decided(event)
     }
 }
+impl ::std::convert::From<v8::SubmitterKept> for Event {
+    fn from(event: v8::SubmitterKept) -> Self {
+        Event::SubmitterKept(event)
+    }
+}
 impl Event {
     /// The name `v<N>.<Name>` of each event, by version and then by
     /// name.
@@ -259,6 +266,7 @@ impl Event {
             Event::TestQuarantined(_) => "v7.TestQuarantined",
             Event::TestReleased(_) => "v7.TestReleased",
             Event::Decided(_) => "v8.Decided",
+            Event::SubmitterKept(_) => "v8.SubmitterKept",
         }
     }
     /// The number of the event's version.
@@ -290,6 +298,7 @@ impl Event {
             Event::TestQuarantined(_) => 7,
             Event::TestReleased(_) => 7,
             Event::Decided(_) => 8,
+            Event::SubmitterKept(_) => 8,
         }
     }
     /// The event's arguments, the JSON its type writes: null where
@@ -322,6 +331,7 @@ impl Event {
             Event::TestQuarantined(event) => ::serde_json::to_value(event),
             Event::TestReleased(event) => ::serde_json::to_value(event),
             Event::Decided(event) => ::serde_json::to_value(event),
+            Event::SubmitterKept(event) => ::serde_json::to_value(event),
         };
         written.unwrap_or(::serde_json::Value::Null)
     }
@@ -459,6 +469,11 @@ impl Event {
             "v8.Decided" => {
                 ::serde_json::from_value(args).map(Event::Decided).map_err(|_| unread())
             }
+            "v8.SubmitterKept" => {
+                ::serde_json::from_value(args)
+                    .map(Event::SubmitterKept)
+                    .map_err(|_| unread())
+            }
             _ => {
                 Err(::weir_instance::Refused::Unknown {
                     name: name.to_string(),
@@ -552,6 +567,9 @@ impl Event {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
                 Event::Decided(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::SubmitterKept(event) => {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
             },

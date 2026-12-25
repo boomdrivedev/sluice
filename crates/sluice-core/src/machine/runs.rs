@@ -208,6 +208,7 @@ pub(super) fn spare(draft: &mut Draft, spare: &Spare) {
         output: None,
         left: false,
         read: None,
+        page: None,
     });
 }
 
@@ -274,6 +275,7 @@ pub(super) fn look(draft: &mut Draft, look: &Look) -> Result<(), Refusal> {
             output: None,
             left: false,
             read: None,
+            page: None,
         });
     }
     Ok(())
@@ -481,11 +483,12 @@ pub(super) fn end(draft: &mut Draft, end: &End) {
         failed: Vec::new(),
         output: None,
         read: None,
+        page: None,
     };
     let ending = match &end.how {
         How::NoRoom => plain(with_none(&lost(&given, AT_BOUND), &now)),
         How::Unmade(not_run) => {
-            draft.say_lost(run, not_run);
+            draft.say_lost(run, not_run, false);
             plain(with_none(not_run, &now))
         }
         How::NotStarted {
@@ -495,7 +498,7 @@ pub(super) fn end(draft: &mut Draft, end: &End) {
         } => {
             // A pool's run is said lost by the pool's fault alone.
             if !host.starts_with("pool/") {
-                draft.say_lost(run, not_run);
+                draft.say_lost(run, not_run, false);
             }
             draft.change(Change::StartFailed {
                 run: run.clone(),
@@ -508,7 +511,7 @@ pub(super) fn end(draft: &mut Draft, end: &End) {
         How::Refused(why) => plain(refused_end(why.clone(), &now)),
         How::Stopped { system, kept } => {
             let none = lost(&given, LOST);
-            draft.say_lost(run, &none);
+            draft.say_lost(run, &none, true);
             draft.unreported(run, &none, system.as_deref(), kept.as_ref())
         }
         How::Lapsed { system, why } => {
@@ -532,6 +535,7 @@ pub(super) fn end(draft: &mut Draft, end: &End) {
         output: ending.output,
         left: end.left,
         read: ending.read.map(Box::new),
+        page: ending.page,
     });
     if let Some(result) = verdict {
         draft.judge_failed(&run.owner, result, failed);
@@ -556,6 +560,8 @@ pub(super) struct Ending {
     pub failed: Vec<FailedTask>,
     pub output: Option<Output>,
     pub read: Option<RunRead>,
+    /// The page of the pool's job.
+    pub page: Option<String>,
 }
 
 /// The end of a run whose tree fails the settings check for `why`.
@@ -604,8 +610,10 @@ impl Draft {
         }
     }
 
-    /// Say that `run`, held by this host, left `not_run` not run.
-    fn say_lost(&mut self, run: &RunRef, not_run: &[NotRun]) {
+    /// Say that `run`, held by this host, left `not_run` not run. It counts
+    /// toward the runs in a row that did so, but for one that never began
+    /// (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed@639a26718cf8`).
+    fn say_lost(&mut self, run: &RunRef, not_run: &[NotRun], counts: bool) {
         let lost = LostRun {
             host: self.turn.host.clone(),
             system: self.run(run).and_then(|r| r.system),
@@ -614,6 +622,7 @@ impl Draft {
         self.change(Change::RunLost {
             run: run.clone(),
             lost,
+            counts,
         });
     }
 
@@ -637,6 +646,7 @@ impl Draft {
                 failed: Vec::new(),
                 output: None,
                 read: None,
+                page: None,
             };
         }
         let failed = read_failed(none, system);
@@ -645,6 +655,7 @@ impl Draft {
             failed,
             output: kept.and_then(|k| k.output.clone()),
             read: None,
+            page: None,
         }
     }
 
@@ -858,14 +869,22 @@ fn count_empty_ends(
         let none = lost(&given_checks(c, r, rules), NO_END);
         let host = r.holder().unwrap_or(&draft.turn.host).to_string();
         match draft.count(&run, &none, false, r.system.as_deref(), &host) {
-            Counted::Lost(lost) => draft.change(Change::RunLost { run, lost }),
+            Counted::Lost(lost) => draft.change(Change::RunLost {
+                run,
+                lost,
+                counts: true,
+            }),
             Counted::Failed(named) => {
                 let lost = LostRun {
                     host,
                     system: r.system.clone(),
                     not_run: none,
                 };
-                draft.change(Change::RunLost { run, lost });
+                draft.change(Change::RunLost {
+                    run,
+                    lost,
+                    counts: true,
+                });
                 failed.extend(named);
             }
         }
