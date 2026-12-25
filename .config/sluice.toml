@@ -1,6 +1,3 @@
-# sluice's gate for its own branches, read from each branch's own revision
-# (`a-branchs-policy-is-one-toml-file-read-at-the-branchs-revision`).
-
 [tests]
 runner = "moon"
 # Printed outside the executor and sourced inside it.
@@ -8,173 +5,86 @@ toolchain = ["devenv", "print-dev-env"]
 
 [executor]
 kind = "sandbox"
-# The integration tests listen on localhost; nothing reaches further.
+# The integration tests listen on localhost.
 network = "localhost"
-# The stack and e2e tests start their containers themselves and wait for
-# them within their own time limit
-# (`checks-bring-up-what-they-need-in-their-place`).
-docker = true
 
-# The systems a run says it ran on. The two macOS names are of one
-# operating system and one architecture. A host is the first name, by
-# name, of its own: deneb is macos-arm64, and its signer claims that alone.
-# pool-macos-arm64 names the pool's macOS runner. No gate builds a macOS
-# archive, which sluice does not publish: a publish takes each archive
-# from the cache entry its build pushed to timber's store, and deneb has
-# no store it can write to, since it signs in to the cloud's registry as
-# itself and gets no token for ghcr.io. The user, 2026-12-17: "Publish
-# sluice's Linux archives now; Mac comes back with the cloud's registry".
+# Two names of one system: a host is the first by name, and pool-macos-arm64 names
+# the pool's macOS runner.
 [systems]
 macos-arm64 = { os = "macos", arch = "aarch64" }
 pool-macos-arm64 = { os = "macos", arch = "aarch64" }
 linux-x64 = { os = "linux", arch = "x86_64" }
 linux-arm64 = { os = "linux", arch = "aarch64" }
 
-# deneb, where the sessions run and submit, signing as sessions with its
-# own key (`a-run-counts-only-through-a-signer-the-gate-trusts`). Its runs
-# are sandboxed, never confined, and of macos-arm64 alone. Naming a signer
-# keeps the records of every branch with a remote on that remote, beside
-# the branch, so the host that keeps main on origin takes main's pull
-# requests in (`a-branch-in-each-hosts-own-files-takes-no-pull-requests`).
+# deneb, where the sessions run and submit.
 [signers.sessions]
 ssh = "deneb ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGx/Ip3yodP/Rg3DdMAjJXoYuBmMxTLpPrka3ei69M/ sluice deneb"
 systems = ["macos-arm64"]
 
-# sluice's Actions pool, on GitHub's runners: the workflow
-# .github/workflows/sluice.yml on main signs its runs by its own identity.
-# timber's policy accepts a version on its verdicts of the archives
-# (.config/timber.toml).
 [signers.forge]
 github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }
 
-# The pool that builds the Linux archives, each on a runner of its system.
-# Its run job pushes each build's cache entry to timber's store
-# (.github/workflows/sluice.yml). sluice's release is stuck, since no
-# release records a pool's run on the host that leads the branch, so the
-# pool names `action`, the commit of sluice's action that installs the
-# fix build sluice-a70d071, by its full hash, sluice-action's v1.0.0;
-# `sluice init actions` writes sluice-pr.yml at it, and sluice.yml, main's
-# written by hand, names it in its run job
-# (`a-tools-workflows-run-its-release-or-a-stuck-releases-fix-build@dead0e25f435`).
-# It sits in the pool's github table, which every sluice passes to its
-# pool unread, so a sluice that knows no `action` still reads the policy.
-# Once sluice-action releases a v1 that names a release of sluice, the
-# key goes and `sluice init actions --force` writes v1.
+# `action` is the commit each step of sluice's action names in both workflows;
+# `sluice init actions --force` writes it there. sluice refuses a comment at a
+# step, so the version stands here alone.
 [pools.forge]
-github = { workflow = ".github/workflows/sluice.yml", action = "1d8f0b597d684172bf3a7cf15592889d1210b481" }
+github = { workflow = ".github/workflows/sluice.yml", action = "75d2ebbfb17e05ddce3367d74c13dc93c9114bbe" } # v2.0.0
 signer = "forge"
-# The pool's machines take their tools from .prototools, installed by
-# proto, which sluice's action installs from its release by its digest.
-# The pool builds no Nix package, so its setup names neither nix nor
-# devenv: nix:build runs on the hosts alone ([place])
-# (`a-pool-names-the-setup-of-its-machines`).
+# proto installs no Nix, so nix:build runs on the hosts alone.
 setup = "proto"
 runners = { pool-macos-arm64 = "macos-15", linux-x64 = "ubuntu-24.04", linux-arm64 = "ubuntu-24.04-arm" }
 
-# Every branch requires the tasks tagged check-static, each project's
-# format, lint and typecheck, and those tagged check-fast, each crate's
-# cargo tests over the fakes and the tree's fast checks, for the projects
-# a candidate affects
-# (`each-gate-requires-the-layers-that-the-changes-risk-tier-asks-for@635eacb32908`).
-# The fast tier is in the gate: the person, 2026-12-18, through
-# boomdrive-planner: "Agents shouldn't be running by hand. They need to be
-# part of the merge sluice gate and then they could run by hand using
-# `sluice exec`". The slow tests stay out of every gate: the user,
-# 2026-12-03, through afterthought-design and boomdrive-design: "We still
-# want Crew, Flume, and Sluice running but we do not want the slow tests
-# running anywhere." So the slow tiers' tags, check-tools and check-e2e,
-# stay on their tasks for agents and people to run by hand, and no
-# workflow runs them.
-#
-# A bolt's gate requires each task of main's that builds an output of
-# timber's policy, the two Linux archives and the site's archive, each on
-# its own system on the pool as main's are, so a bolt's merge builds the
-# same files as a merge into main and its version can be installed or
-# deployed (`a-bolts-merge-builds-the-same-files-as-a-merge-into-main`).
-# It requires no nix:build, which builds no output.
-#
-# A bolt trusts the runs main trusts, deneb's and the pool's: the person,
-# 2026-12-19, "all the open-source and public repo tools have their checks
-# running in Sluice on the GitHub pool". Its static and fast checks run on
-# deneb's system, as main's do, and on the hosts alone ([place])
-# (`a-pass-on-one-system-never-stands-for-another@d3e870c68add`).
+# A bolt requires each task that builds an output, as main does, so a bolt's
+# version carries the files a version of main does. No gate requires the slow
+# tiers, check-tools and check-e2e.
 [branches."bolt/*"]
-required = [
+require = [
   "#check-static",
   "#check-fast",
   "cli:dist-x86_64-linux",
   "cli:dist-aarch64-linux",
+  "cli:dist-aarch64-darwin",
   "site:archive",
 ]
 systems = ["macos-arm64"]
-# A replay counts when a run deneb or the pool signed recorded a pass for
-# its key (`a-replay-counts-only-through-a-trusted-pass-for-its-key@36c75975cce1`).
 trust = ["sessions", "forge"]
-# Bolts live on GitHub, as main does: crew pushes each new one there, and
-# sluice lands on it by a leased push, so agents on any host share it.
 remote = "origin"
 
-# Each Linux archive and the site's archive on the system main builds it
-# on.
+# Only the pool has a runner for these systems.
 [branches."bolt/*".systems_for]
 "cli:dist-x86_64-linux" = ["linux-x64"]
 "cli:dist-aarch64-linux" = ["linux-arm64"]
+"cli:dist-aarch64-darwin" = ["pool-macos-arm64"]
 "site:archive" = ["linux-x64"]
 
-# main counts the runs deneb signs, sandboxed until runs are confined, and
-# the pool's. A replay counts only when such a run recorded a pass for its
-# key. #check-static and #check-fast run on deneb, and each Linux archive
-# and the site's archive on its own system on the pool, whose verdicts of
-# them timber's publish takes. main builds no macOS archive, which sluice
-# does not publish: deneb, the Mac that would build it, has no store to
-# push its cache entry to. The flake's package builds on deneb, nix:build,
-# in place of a workflow's job: no pool's setup installs Nix.
 [branches.main]
-required = [
+require = [
   "#check-static",
   "#check-fast",
   "cli:dist-x86_64-linux",
   "cli:dist-aarch64-linux",
+  "cli:dist-aarch64-darwin",
   "site:archive",
   "nix:build",
 ]
 systems = ["macos-arm64"]
 batch = true
 trust = ["sessions", "forge"]
-# main lives on GitHub: fetched every round, landed by a leased push.
 remote = "origin"
 
-# main takes its work as pull requests on GitHub: a submit pushes the
-# agent's branch and opens its pull request, which the host that keeps main
-# on origin takes in once it meets these, and tests and lands as any other.
-# sluice's gate is the one above, so a pull request waits on nothing more.
 [branches.main.pull_requests]
 reviews = 0
 
-# Each Linux archive on its own system, on the pool's runners, and the
-# site's archive on linux-x64, whose runner carries the Google Chrome its
-# diagrams are drawn in (site/astro.config.mjs).
+# The site's diagrams are drawn in the Google Chrome that linux-x64's runner
+# carries (site/astro.config.mjs).
 [branches.main.systems_for]
 "cli:dist-x86_64-linux" = ["linux-x64"]
 "cli:dist-aarch64-linux" = ["linux-arm64"]
+"cli:dist-aarch64-darwin" = ["pool-macos-arm64"]
 "site:archive" = ["linux-x64"]
 
-# Where each check may run (`a-policy-lists-where-a-check-may-run`): the
-# person, 2026-12-20, through design: "Cheap on the host; Linux and heavy
-# tests on GitHub's pool".
-#
-# The static and fast tiers, cheap, run on the hosts. Each Linux archive
-# and the site's archive, the binary and archive tiers, run on the pool;
-# the pattern names every dist task, the binary tier. The flake's checks,
-# nix:build among them, run on the hosts, where deneb's host gives the
-# build the nix daemon's socket and Nix's cache; the pool's setup names
-# no Nix, which a GitHub-hosted runner gets only in a job that builds Nix
-# packages
-# (`nix-is-installed-on-a-github-hosted-runner-only-to-build-nix-packages`).
-# The end-to-end tiers, check-tools and check-e2e, which no gate
-# requires, run on the hosts: each drives worktrunk, and check-tools a
-# container engine, which devenv.nix gives and .prototools does not, so
-# the pool's machines lack them.
+# The slow tiers drive worktrunk and a container engine, which the pool's machines
+# lack.
 [place]
 "#check-static" = ["hosts"]
 "#check-fast" = ["hosts"]

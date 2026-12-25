@@ -9,6 +9,9 @@
 //! A clone is a bare repository at `<root>/<owner>/<name>/<name>.git`, as
 //! flume host finds the host's clone of `<owner>/<name>`
 //! (`flume-hosts-clone-is-the-hosts-one-clone-of-a-repository@687b55780d3a`).
+//! [`super::registered`] finds each repository the host's drives register
+//! among the same clones, and the host serves it there; the refresh asks
+//! every clone under the root, served or not.
 //! At the start of each interval `I` the refresh lists the `n` clones under
 //! the root, sorted by `<owner>/<name>`, and asks clone `k` at `k·I/n`
 //! after the start, so no two start together. The list is read again at

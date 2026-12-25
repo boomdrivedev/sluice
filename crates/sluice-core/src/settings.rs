@@ -22,17 +22,39 @@ pub enum SettingsRead {
 #[derive(Clone, Debug)]
 pub struct TreeSettings {
     pub policy: Policy,
+    /// The version of the sluice that reads it, for what it refuses.
+    sluice: Option<String>,
 }
 
-/// One check a gate of a policy requires, and where.
+impl SettingsRead {
+    /// This reading, as made by the sluice whose version is `version`.
+    pub(crate) fn by(mut self, version: Option<&str>) -> SettingsRead {
+        let version = version.map(str::to_string);
+        match &mut self {
+            SettingsRead::Refused(why) => {
+                for refusal in why {
+                    refusal.sluice = version.clone();
+                }
+            }
+            SettingsRead::Read(settings) => settings.sluice = version,
+        }
+        self
+    }
+}
+
+/// One check a gate of a policy requires, and where; or one key of the
+/// policy that sluice cannot read ([`crate::policy::Fault`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GateEntry {
-    /// The `[branches]` pattern whose gate requires it.
+    /// The `[branches]` pattern whose gate requires it; empty for a key.
     pub gate: String,
     pub entry: String,
     /// Its line in `.config/sluice.toml`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
+    /// Why sluice cannot read it, for a key; none for a check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 impl TreeSettings {
@@ -63,6 +85,7 @@ impl TreeSettings {
         match refused {
             SettingsRefused::Refused(words) => vec![SettingsRefusal {
                 why: format!("the task runner could not list the tree's tasks: {words}"),
+                sluice: self.sluice.clone(),
                 ..SettingsRefusal::default()
             }],
             SettingsRefused::Missing(missing) => self
@@ -73,6 +96,7 @@ impl TreeSettings {
                     file: POLICY_PATH.into(),
                     line: e.line,
                     why: no_task_gives(&e.entry, "the tree"),
+                    sluice: self.sluice.clone(),
                     gate: Some(e.gate),
                     entry: Some(e.entry),
                 })
@@ -91,14 +115,30 @@ pub fn gate_entries(policy: &Policy) -> Vec<GateEntry> {
                 gate: gate.clone(),
                 entry: e.clone(),
                 line: rules.require_lines.get(n).copied(),
+                why: None,
             })
         })
         .collect()
 }
 
+/// Each key of `policy` that sluice cannot read, and reads its gates past.
+pub fn unread_keys(policy: &Policy) -> Vec<GateEntry> {
+    let key = |f: &crate::policy::Fault| GateEntry {
+        gate: String::new(),
+        entry: f.key.clone(),
+        line: None,
+        why: Some(f.why.clone()),
+    };
+    policy.faults.iter().map(key).collect()
+}
+
 /// That no task of `branch` itself gives `entry`, a check one of its own
-/// gates requires, and where that is written.
+/// gates requires, and where that is written; or why sluice cannot read
+/// `entry`, a key of its own policy.
 pub fn branch_lacks(branch: &str, entry: &GateEntry) -> String {
+    if let Some(why) = &entry.why {
+        return format!("{branch}'s own {POLICY_PATH}: {why}");
+    }
     let at = match entry.line {
         Some(line) => format!(" ({POLICY_PATH} line {line})"),
         None => String::new(),
@@ -144,7 +184,14 @@ pub fn read(
         Ok(p) => p,
         Err(e) => return Ok(SettingsRead::Refused(vec![unparsed(&bytes, &e)])),
     };
-    let mut refused = Vec::new();
+    let mut refused: Vec<SettingsRefusal> = policy
+        .faults
+        .iter()
+        .map(|f| SettingsRefusal {
+            entry: Some(f.key.clone()),
+            ..of_policy(None, f.why.clone())
+        })
+        .collect();
     let pattern = |i: usize| policy.branches[i].0.clone();
     let own = policy.tables_for(branch);
     match policy.rules_for(branch) {
@@ -189,7 +236,10 @@ pub fn read(
         .collect();
     refused.extend(tests.workflows(&pools, file)?);
     Ok(match refused.is_empty() {
-        true => SettingsRead::Read(TreeSettings { policy }),
+        true => SettingsRead::Read(TreeSettings {
+            policy,
+            sluice: None,
+        }),
         false => SettingsRead::Refused(refused),
     })
 }
@@ -219,8 +269,8 @@ fn unparsed(bytes: &[u8], e: &anyhow::Error) -> SettingsRefusal {
         file: POLICY_PATH.into(),
         line,
         gate,
-        entry: None,
         why,
+        ..SettingsRefusal::default()
     }
 }
 

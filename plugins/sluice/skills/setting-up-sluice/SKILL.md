@@ -27,18 +27,15 @@ or older than 0.12, install or upgrade it. Pick the first that fits:
 |---|---|---|
 | sluice from a flake input or home-manager (path under `/nix/store` or `/etc/profiles`) | bump the input in the user's own flake and rebuild; it is their config, so tell them, don't edit it unasked | same |
 | nix | `nix profile install github:agentplot/sluice`, a sluice of no version | `nix profile upgrade --all` (or its name in `nix profile list`) |
-| neither, Linux x86-64/ARM | the release tarball, below | the same command again |
+| neither, on Linux x86-64/ARM or an Apple-silicon Mac | the release tarball, below | the same command again |
 | Rust 1.99+ | `cargo install --locked --git https://github.com/agentplot/sluice sluice`, a sluice of no version | the same with `--force` |
-
-sluice publishes no macOS archive. On a Mac with neither nix nor Rust,
-say so, and propose installing nix first, then the nix row.
 
 The release tarball comes from the latest release's tag, and the install
 writes that tag's version, with no `v`, to `sluice.version` beside the
 binaries: a sluice reads its version there.
 
 ```sh
-# targets: x86_64-linux, aarch64-linux
+# targets: x86_64-linux, aarch64-linux, aarch64-darwin
 mkdir -p ~/.local/bin
 tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/agentplot/sluice/releases/latest | sed 's|.*/tag/||')
 curl -fsSL "https://github.com/agentplot/sluice/releases/download/$tag/sluice-x86_64-linux.tar.gz" \
@@ -54,12 +51,19 @@ has no version: its package writes no `sluice.version`. It runs every
 command but two: `sluice init codebuild` and `sluice pool check` write
 or read what downloads the release of the writing sluice's version, and
 refuse a sluice of no version. For those, install from the release
-tarball on Linux, or a flake input's `withVersion`.
+tarball, or a flake input's `withVersion`.
 
 After an upgrade, run `sluice hand-over`. Where sluice's host process
 runs an older sluice, it starts afresh as the new one and keeps the tests
 it runs. Where none runs, the command does nothing. Never stop the host
 process to upgrade it: a stop ends the tests it runs.
+
+Before a restart of the machine, or of the service that keeps `sluice
+daemon`, run `sluice drain`. It closes the host to new tests, names each
+test that still runs, of every repository on the host, and exits `0` once
+none is left. Restart then: the next host process takes tests again, and
+starts what waited. Where no restart follows, `sluice undrain` opens the
+host. An upgrade needs no drain.
 
 An upgrade leaves sluice's Claude Code plugins at the tag they were
 installed at. After one, tell the person to add the marketplace at the
@@ -202,7 +206,7 @@ Find out what the repository already uses before writing anything:
 | tests that start docker, compose or testcontainers | `[executor] docker = true`, a `[tests] release`, and a test that starts the engine's containers, waits for them, and exits with a `[tests] not_run` code when it cannot ([profiles/checkout.md](references/profiles/checkout.md)) |
 | tests that listen on ports | `[checkout] ports` ([profiles/checkout.md](references/profiles/checkout.md)) |
 | checks far heavier than the rest: release builds, stacks of containers | `[costs]` for them ([Parallel, batch and the host's allocation](#parallel-batch-and-the-hosts-allocation)) |
-| a check the user wants kept off the machines agents work on, such as a release build, with a pool to run it | `[place]` for it ([Where a check may run](#where-a-check-may-run)) |
+| a check the user wants kept off the machines agents work on, such as a release build, with a pool to run it, or a machine set aside for checks | `[runs_on]` for it ([Where a check may run](#where-a-check-may-run)) |
 | `.config/wt.toml`, `wt` on `PATH`, `wt merge` in scripts | worktrunk driver ([profiles/worktrunk.md](references/profiles/worktrunk.md)) |
 | `git remote get-url origin` on github.com, and the target branch lives there | `remote = "origin"` ([profiles/remote-branches.md](references/profiles/remote-branches.md)) |
 | reviews or other systems' checks must pass before landing | pull requests ([profiles/pull-requests.md](references/profiles/pull-requests.md)) |
@@ -353,7 +357,7 @@ ruleset with the button left on.
 | how work reaches the queue | straight from a worktree, or pull requests | [pull-requests](references/profiles/pull-requests.md) |
 | running copies of landed revisions (`[preview]`) | a command per repository | [previews](references/profiles/previews.md) |
 | more than one host, or more than one system (`[signers]`, `[systems]`) | peers on the git remote, standing hosts signing with SSH keys | [peers](references/profiles/peers.md) |
-| where each check may run (`[place]`) | the branch's hosts, a pool, or both; anywhere where it names none | [where a check may run](#where-a-check-may-run) |
+| where each check may run (`[runs_on]`) | the branch's hosts, a pool, some of the hosts as a pool, or several of them; anywhere where it names none | [where a check may run](#where-a-check-may-run) |
 | runs no standing host takes, a burst or a system none runs (`[pools]`) | a pool on GitHub Actions, set up by `sluice init actions`; or a CodeBuild fleet in the project's own AWS account, set up by `sluice init codebuild`, which takes the runs of a branch whose `trust` names its signer beside the signer the hosts that may run its queue sign as: that signer's `systems` name their system where agents run their checks on them, and are `systems = []` only for hosts that run the queue alone, which leaves the fleet every run | [running checks on a pool](https://agentplot.github.io/sluice/guides/pools/) |
 
 The rules per branch (`require`, `parallel`, `batch`, `hold`, `flaky`,
@@ -448,7 +452,7 @@ and a format check don't count the same against the host's allocation:
 A check runs on a host first and, when no host of its system has room, in
 the first pool the policy writes. Where the user wants a check kept off
 the machines agents work on, such as a release build, list where it may
-run in `[place]`, beside `[pools]` and `[costs]`:
+run in `[runs_on]`, beside `[pools]` and `[costs]`:
 
 ```toml
 [pools.github]
@@ -456,7 +460,7 @@ github = { workflow = ".github/workflows/sluice.yml" }
 signer = "github"
 runners = { linux-x64 = "ubuntu-24.04", macos-arm64 = "macos-15" }
 
-[place]
+[runs_on]
 "cli:dist-*" = ["github"]     # the release build, only in the pool
 "#check-static" = ["hosts"]   # the quick checks, only on the hosts
 ```
@@ -467,11 +471,40 @@ runners = { linux-x64 = "ubuntu-24.04", macos-arm64 = "macos-15" }
   name that is neither, and a name twice.
 - Where several keys name one check, it runs only where every one lets it.
   sluice refuses a branch that requires a check its keys leave nowhere.
-- A check kept to pools goes to its pool at once, with no wait for a host,
-  and `sluice exec` leaves it out and says so. A pull request's run on the
+- To keep a check to a machine set aside for checks, name that machine as a
+  pool: `[pools.studio]` with `hosts = {}` and `signer = "studio"`, an `ssh`
+  signer of its own that lists the machine's key and that the branch's
+  `trust` names, then `"control-plane:test-*" = ["studio"]`. The machine
+  runs `sluice host` and takes the runs itself, and no other host does. The
+  check waits for it, up to the branch's `timeout`. `"hosts"` still means
+  every host, that machine among them.
+- A check kept to a pool on GitHub or CodeBuild goes to its pool at once,
+  with no wait for a host. `sluice exec` leaves out a check that may not run
+  on its own host, and says so. A pull request's run on the
   pool runs only the checks that may run there.
-- Keep each system's one name in `[systems]`: `[place]`, not a second name
+- Keep each system's one name in `[systems]`: `[runs_on]`, not a second name
   for one system, keeps a check off the hosts.
+- A policy that writes the table's old name, `[place]`, reads the same with
+  a warning. Rename it only once every host that reads the policy runs a
+  sluice that reads `[runs_on]`: an older one refuses the whole policy.
+
+A heavy check, such as an end-to-end suite, that is too slow for every
+merge stays out of `require`, and is run at a landed revision when someone
+asks with `sluice check <revision> --check '#check-e2e'`. Give its tasks a
+tag of their own in the runner, and say in the policy where they run,
+though no gate names them:
+
+```toml
+[runs_on]
+"#check-e2e" = ["github"]     # only in the pool, off the agents' machines
+
+[branches.main.systems_for]
+"#check-e2e" = ["linux-x64"]  # each system it must pass on
+```
+
+The pool needs a runner for each of those systems; without one, the check
+waits and `sluice check` says so. The branch's `timeout` bounds the run,
+and `trust` must hold the pool's signer.
 
 After a failure sluice tests fewer at once, halving the number for each
 blamed submission and adding one back per pass; `sluice status <branch>`

@@ -144,7 +144,7 @@ impl Sluice<'_> {
         let Some(tip) = self.seams.branch.fetch(branch)? else {
             return Ok(Err(PreviewRefusal::NoBranch));
         };
-        let Some(rules) = self.rules_at(branch, &tip)? else {
+        let Some(rules) = self.rules_in_force(branch, &tip)? else {
             return Ok(Err(PreviewRefusal::NotManaged));
         };
         if !self.seams.branch.contains(&tip, revision)? {

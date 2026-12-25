@@ -306,6 +306,7 @@ fn the_check_seam_counts_the_hosts_running_checks() {
             admitted: "2026-10-23T09:00:00Z".into(),
             branch: None,
             cost: None,
+            asked: false,
         };
         checks
             .host_count()
@@ -331,4 +332,192 @@ fn the_check_seam_counts_the_hosts_running_checks() {
         drop(a);
         assert_eq!(checks.running().unwrap(), Running::default());
     })
+}
+
+/// `the-command-runner-runs-one-command-and-never-replays@ef0f0297f709`: a
+/// suite is one command where `[tests] runner` says `command`, and no one
+/// command under moon.
+#[test]
+fn a_suite_is_one_command_under_the_command_runner_alone() {
+    crate::in_kit(|kit, _| {
+        let checks = profile(&Scratch::new(&kit, "one-command"));
+        let moon = Settings::from([("runner".into(), Setting::Text("moon".into()))]);
+        assert!(checks.one_command(&command("true")).unwrap());
+        assert!(!checks.one_command(&moon).unwrap());
+    })
+}
+
+/// `the-hosts-bound-is-one-count-that-sluice-host-keeps@4502b07d8c28`: a
+/// run whose supervisor has not taken its lock yet keeps its room. At a
+/// bound of one the next ask is refused, its entry is still there, and
+/// `sluice status`, which reads the room and the registry, counts it.
+#[test]
+fn a_starting_run_keeps_its_room_until_its_supervisor_holds_it() {
+    use crate::host_count::HostCount;
+    use crate::host_process::room::{Room, Shared};
+    use crate::profiles::checks::RoomHandle;
+    use crate::runs::edge::{Does, Fake};
+    use sluice_seams::{Cost, DeclaredCost, RunKind, Running};
+    use std::sync::Arc;
+
+    weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+        let runs = kit.tasks().scope();
+        // The supervisor never says its word, nor takes its lock.
+        let edge = Arc::new(crate::runs::EdgeSupervisors::new(
+            Fake::doing(&[Does::Never], runs.token().clone()),
+            runs.clone(),
+            Arc::new(|_: &Path, _| {}),
+        ));
+        let mut dir = Scratch::new(&kit, "checks-starting");
+        dir.programs = crate::programs::Programs::new(Arc::new(kit.scripted()), None, edge);
+        let count = HostCount::new(dir.path().join("running"));
+        let one = Cost {
+            cores: 4,
+            memory: 16 << 30,
+        };
+        let room = Shared::new(Room::over(count.clone(), one, 1, 0));
+        let checks = profile(&dir)
+            .with_running(dir.path().join("running"))
+            .with_room(RoomHandle::Here(room.clone()));
+        kit.tasks()
+            .core(move || {
+                let at = "0123456789abcdef0123456789abcdef01234567";
+                let request = placed(dir.path(), at, "p1", command("true"));
+                let run = start(&checks, &request).unwrap();
+                let run_dir = checks.runs().dir(&run.0);
+                let second = checks
+                    .hold(RunKind::Queue, "main", &DeclaredCost::EVEN_SHARE)
+                    .unwrap();
+                assert!(
+                    second.is_none(),
+                    "a second run took the starting run's room"
+                );
+                let entries: Vec<_> = count.checks().unwrap();
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].run_dir, run_dir);
+                let starting = Running {
+                    queue: 1,
+                    sessions: 0,
+                };
+                assert_eq!(checks.running().unwrap(), starting);
+                assert_eq!(crate::host_process::view_of(&room).unwrap().queue, 1);
+            })
+            .await;
+        runs.stop().await;
+    });
+}
+
+/// The record of the session run in `run_dir`, of the worktree `worktree`.
+fn session_of(worktree: &str, run_dir: PathBuf) -> crate::sessions::SessionRun {
+    crate::sessions::SessionRun {
+        worktree: worktree.into(),
+        place: format!("session/{worktree}"),
+        branch: "main".into(),
+        pid: std::process::id(),
+        started: "2026-12-24T09:00:00Z".into(),
+        run_dir,
+        command: None,
+        tasks: Vec::new(),
+    }
+}
+
+/// `run` recorded in the list of `checks`, as its `sluice exec` records it.
+fn begin(checks: &Checks, run: &crate::sessions::SessionRun) {
+    let sessions = checks.host_sessions().unwrap();
+    let held = sessions.lock().unwrap();
+    sessions.begin(&held, run).unwrap();
+}
+
+/// The worktree of each session run in the list of `checks`.
+fn listed(checks: &Checks) -> Vec<String> {
+    let runs = checks.session_runs().unwrap();
+    runs.into_iter().map(|r| r.worktree).collect()
+}
+
+/// A session's run whose supervisor has not taken its lock yet is in the
+/// list, and the beginning of another session's run leaves it there. Once
+/// it is ended, it leaves the list, and the next beginning drops its record.
+#[test]
+fn a_starting_session_run_stays_in_the_list() {
+    use crate::runs::edge::{Does, Fake};
+    use std::sync::Arc;
+
+    weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+        let runs = kit.tasks().scope();
+        // The supervisor never says its word, nor takes its lock.
+        let edge = Arc::new(crate::runs::EdgeSupervisors::new(
+            Fake::doing(&[Does::Never], runs.token().clone()),
+            runs.clone(),
+            Arc::new(|_: &Path, _| {}),
+        ));
+        let mut dir = Scratch::new(&kit, "sessions-starting");
+        dir.programs = crate::programs::Programs::new(Arc::new(kit.scripted()), None, edge);
+        kit.tasks()
+            .core(move || {
+                let checks = profile(&dir).with_sessions(dir.path().join("sessions"));
+                let at = "0123456789abcdef0123456789abcdef01234567";
+                let request = placed(dir.path(), at, "p1", command("true"));
+                let run = start(&checks, &request).unwrap();
+                begin(&checks, &session_of("/work/a", checks.runs().dir(&run.0)));
+                let (run_dir, _b) = supervised(dir.path(), "run-b");
+                begin(&checks, &session_of("/work/b", run_dir));
+                assert_eq!(
+                    listed(&checks),
+                    ["/work/a", "/work/b"],
+                    "a run that is starting left the list"
+                );
+
+                checks.runs().end(&run.0).unwrap();
+                assert_eq!(listed(&checks), ["/work/b"], "an ended run is listed");
+                let (run_dir, _c) = supervised(dir.path(), "run-c");
+                begin(&checks, &session_of("/work/c", run_dir));
+                assert!(!dir.path().join("sessions/%2Fwork%2Fa.json").exists());
+            })
+            .await;
+        runs.stop().await;
+    });
+}
+
+/// A session's run whose supervisor failed to start leaves the list, and
+/// the beginning of another run drops its record.
+#[test]
+fn a_session_run_whose_start_failed_leaves_the_list() {
+    use crate::runs::edge::{Does, Fake};
+    use std::sync::Arc;
+
+    weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+        let runs = kit.tasks().scope();
+        let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+        let edge = Arc::new(crate::runs::EdgeSupervisors::new(
+            Fake::doing(&[Does::EndsFirst(1)], runs.token().clone()),
+            runs.clone(),
+            Arc::new(move |_: &Path, outcome: Result<(), String>| {
+                let _ = tell.send(outcome);
+            }),
+        ));
+        let mut dir = Scratch::new(&kit, "sessions-failed");
+        dir.programs = crate::programs::Programs::new(Arc::new(kit.scripted()), None, edge);
+        let checks = profile(&dir).with_sessions(dir.path().join("sessions"));
+        let (dir, checks) = kit
+            .tasks()
+            .core(move || {
+                let at = "0123456789abcdef0123456789abcdef01234567";
+                let request = placed(dir.path(), at, "p1", command("true"));
+                let run = start(&checks, &request).unwrap();
+                begin(&checks, &session_of("/work/a", checks.runs().dir(&run.0)));
+                (dir, checks)
+            })
+            .await;
+        told.recv().await.unwrap().expect_err("the start failed");
+        kit.tasks()
+            .core(move || {
+                assert!(listed(&checks).is_empty(), "a failed start is listed");
+                let (run_dir, _b) = supervised(dir.path(), "run-b");
+                begin(&checks, &session_of("/work/b", run_dir));
+                assert_eq!(listed(&checks), ["/work/b"]);
+                assert!(!dir.path().join("sessions/%2Fwork%2Fa.json").exists());
+            })
+            .await;
+        runs.stop().await;
+    });
 }

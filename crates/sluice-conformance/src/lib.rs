@@ -156,6 +156,18 @@ pub trait Rig {
     fn message(&self, rev: &Rev) -> String;
     fn tree(&self, rev: &Rev) -> String;
 
+    /// The revision whose gate judged what landed as `rev`: the one
+    /// `Sluice-Judged-At` its message holds.
+    fn judged_at(&self, rev: &Rev) -> Rev {
+        let m = self.message(rev);
+        let named: Vec<&str> = m
+            .lines()
+            .filter_map(|l| l.strip_prefix("Sluice-Judged-At: "))
+            .collect();
+        assert_eq!(named.len(), 1, "{m}");
+        Rev::new(named[0])
+    }
+
     /// The branch's first-parent history, newest first.
     fn first_parents(&self) -> Vec<Rev> {
         let mut out = Vec::new();
@@ -481,6 +493,20 @@ impl Harness {
 
     pub fn w(&self) -> &World {
         &self.f.world
+    }
+
+    /// The clock moves past each wait of the branch before a host or pool
+    /// tries it again after a start that failed.
+    pub fn pass_waits(&self) {
+        let waits = self.doc().start_failures;
+        let Some(next) = waits.iter().filter_map(|f| f.next_at.as_deref()).max() else {
+            return;
+        };
+        let next = chrono::DateTime::parse_from_rfc3339(next).expect("a time");
+        let left = next.signed_duration_since(self.w().now());
+        if left > chrono::Duration::zero() {
+            self.w().advance(left);
+        }
     }
 
     /// The same rig, each sluice it makes naming the repository

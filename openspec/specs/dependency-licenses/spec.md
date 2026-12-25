@@ -16,23 +16,23 @@ The gate's read of the license of each crate that sluice's build takes, so that 
 
 #### Scenario: A crate whose license is off the list
 
-- **WHEN** `root:licenses-cases` runs cargo-deny with the tree's `deny.toml` over a scratch workspace whose crate takes a crate under GPL-3.0
-- **THEN** cargo-deny fails, naming the crate and GPL-3.0
+- **WHEN** `root:licenses` runs over a tree whose crate takes a crate under GPL-3.0
+- **THEN** it fails, naming the crate and GPL-3.0
 
 #### Scenario: A crate with no license
 
-- **WHEN** `root:licenses-cases` runs cargo-deny with the tree's `deny.toml` over a scratch workspace whose crate takes a crate that names no license
-- **THEN** cargo-deny fails, naming the crate
+- **WHEN** `root:licenses` runs over a tree whose crate takes a crate that names no license
+- **THEN** it fails, naming the crate
 
 #### Scenario: A crate that one side of an OR leaves free
 
-- **WHEN** `root:licenses-cases` runs cargo-deny with the tree's `deny.toml` over a scratch workspace whose crate takes a crate under MIT OR GPL-3.0
-- **THEN** cargo-deny passes
+- **WHEN** `root:licenses` runs over a tree whose crate takes a crate under MIT OR GPL-3.0
+- **THEN** it passes
 
 #### Scenario: A crate that only a feature or another platform takes
 
-- **WHEN** `root:licenses-cases` runs cargo-deny with the tree's `deny.toml` over a scratch workspace whose crate takes a crate under LGPL-2.1 by a feature alone, and over one whose crate takes a crate under AGPL-3.0 for another platform alone
-- **THEN** cargo-deny fails each, naming the license
+- **WHEN** `root:licenses` runs over a tree whose crate takes a crate under LGPL-2.1 by a feature alone, or a crate under AGPL-3.0 for another platform alone
+- **THEN** it fails, naming the license
 
 ### Requirement: deny.toml allows only licenses that leave sluice free
 
@@ -40,5 +40,5 @@ The gate's read of the license of each crate that sluice's build takes, so that 
 
 #### Scenario: A crate under MPL-2.0 that deny.toml does not name
 
-- **WHEN** `root:licenses-cases` runs cargo-deny with the tree's `deny.toml` over a scratch workspace whose crate takes a crate under MPL-2.0 that `deny.toml` does not name
-- **THEN** cargo-deny fails, naming the crate and MPL-2.0
+- **WHEN** `root:licenses` runs over a tree whose crate takes a crate under MPL-2.0 that `deny.toml` does not name
+- **THEN** it fails, naming the crate and MPL-2.0

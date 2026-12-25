@@ -23,7 +23,9 @@ use gix::refs::file::transaction::prepare::ReferenceOutOfDate;
 use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
 use gix::refs::Target;
 use gix::ObjectId;
-use sluice_seams::{Branch, ContestingCommit, Formed, HostCopy, LandingCommit, Merges, Moved, Rev};
+use sluice_seams::{
+    Branch, ContestingCommit, Formed, HostCopy, LandingCommit, Merges, Moved, Named, Rev,
+};
 
 use crate::identity::Author;
 
@@ -603,6 +605,81 @@ impl LocalRefs {
         Ok(id)
     }
 
+    /// What `revision` names ([`Branch::named`]), a tag read by `tag` and a
+    /// branch's name by `branch`. A name git takes for no ref is neither.
+    pub(crate) fn named_by(
+        &self,
+        revision: &str,
+        tag: &dyn Fn(&str) -> Result<Option<Rev>>,
+        branch: &dyn Fn(&str) -> Result<bool>,
+    ) -> Result<Named> {
+        let whole = |rev: Rev| {
+            Ok(match self.is_commit(&rev)? {
+                true => Named::Commit(rev),
+                false => Named::Nothing,
+            })
+        };
+        if revision.len() == gix::hash::Kind::Sha1.len_in_hex() && is_hex(revision) {
+            return whole(Rev::new(revision.to_ascii_lowercase()));
+        }
+        let is_ref = |name: String| gix::refs::FullName::try_from(name).is_ok();
+        if let Some(name) = revision.strip_prefix("refs/heads/") {
+            return Ok(match is_ref(revision.into()) && branch(name)? {
+                true => Named::Branch,
+                false => Named::Nothing,
+            });
+        }
+        let name = revision.strip_prefix("refs/tags/").unwrap_or(revision);
+        if is_ref(format!("refs/tags/{name}")) {
+            if let Some(at) = tag(name)? {
+                return whole(at);
+            }
+            if name == revision && branch(name)? {
+                return Ok(Named::Branch);
+            }
+        }
+        match name == revision && is_hex(revision) {
+            true => self.shortened(&revision.to_ascii_lowercase()),
+            false => Ok(Named::Nothing),
+        }
+    }
+
+    /// Whether this host holds `rev` as a commit.
+    fn is_commit(&self, rev: &Rev) -> Result<bool> {
+        let id = ObjectId::from_hex(rev.as_str().as_bytes())
+            .map_err(|e| anyhow!("{rev} is not an object id: {e}"))?;
+        let repo = self.repo();
+        let found = repo
+            .try_find_object(id)
+            .map_err(|e| anyhow!("reading {rev}: {e}"))?;
+        Ok(found.is_some_and(|o| o.kind == gix::object::Kind::Commit))
+    }
+
+    /// The one commit that begins with `short`, as git reads a shortened
+    /// commit: an object of another kind that does is passed over.
+    fn shortened(&self, short: &str) -> Result<Named> {
+        let Ok(prefix) = gix::hash::Prefix::from_hex(short) else {
+            return Ok(Named::Nothing);
+        };
+        let mut held = std::collections::HashSet::new();
+        self.repo()
+            .objects
+            .lookup_prefix(prefix, Some(&mut held))
+            .map_err(|e| anyhow!("reading {short}: {e}"))?;
+        let mut commits = Vec::new();
+        for id in held {
+            let rev = Rev::new(id.to_string());
+            if self.is_commit(&rev)? {
+                commits.push(rev);
+            }
+        }
+        Ok(match commits.len() {
+            0 => Named::Nothing,
+            1 => Named::Commit(commits.remove(0)),
+            _ => Named::NotUnique,
+        })
+    }
+
     /// The landing `commit` written as `author`, its author and its
     /// committer, at the time now: the one the branch's remote is pushed as.
     pub fn commit_as(&self, commit: &LandingCommit, author: &Author) -> Result<Rev> {
@@ -646,6 +723,18 @@ impl LocalRefs {
                 String::from_utf8_lossy(&out.stderr).trim()
             )
         })
+    }
+
+    /// The tree of the commit `rev`.
+    fn tree_of(&self, rev: &Rev) -> Result<ObjectId> {
+        let id = self.id(rev)?;
+        let repo = self.repo();
+        let tree = repo
+            .find_object(id)
+            .map_err(|e| anyhow!("reading {rev}: {e}"))?
+            .peel_to_tree()
+            .map_err(|e| anyhow!("{rev} has no tree: {e}"))?;
+        Ok(tree.id)
     }
 
     fn candidate(&self, tree: ObjectId, base: ObjectId, top: ObjectId) -> Result<Rev> {
@@ -781,6 +870,11 @@ fn merged(stdout: &[u8], code: Option<i32>) -> Option<Merged> {
     }
 }
 
+/// Whether `text` is hexadecimal digits alone.
+fn is_hex(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 impl Branch for LocalRefs {
     /// The host's ref is the branch here: nothing to fetch, read as
     /// [`LocalRefs::held`] reads it.
@@ -797,6 +891,21 @@ impl Branch for LocalRefs {
     /// host holds.
     fn holds(&self, rev: &Rev) -> Result<bool> {
         Ok(ObjectId::from_hex(rev.as_str().as_bytes()).is_ok_and(|id| self.repo().has_object(id)))
+    }
+
+    /// The host's own tags and branches: no remote holds the branch.
+    fn named(&self, _: &str, revision: &str) -> Result<Named> {
+        self.named_by(
+            revision,
+            &|tag| self.read_ref(&format!("refs/tags/{tag}")),
+            &|branch| Ok(self.held(branch)?.is_some()),
+        )
+    }
+
+    /// The host's own refs are the branch's, and [`Branch::named`] reads
+    /// them alone.
+    fn named_here(&self, branch: &str, revision: &str) -> Result<Named> {
+        self.named(branch, revision)
     }
 
     /// The host's ref is the branch here: it has no copy apart from it.
@@ -837,10 +946,13 @@ impl Branch for LocalRefs {
     }
 
     /// `git merge-tree --write-tree` as [`Branch::form`] runs it, and no
-    /// commit written: the tree it writes no ref names.
+    /// commit written: the tree it writes no ref names. The merge changes
+    /// nothing where that tree is `onto`'s own.
     fn merges(&self, onto: &Rev, head: &Rev) -> Result<Merges> {
         Ok(match self.merge_tree(onto, head)? {
-            Merged::Clean(_) => Merges::Clean,
+            Merged::Clean(tree) => Merges::Clean {
+                changes: tree != self.tree_of(onto)?,
+            },
             Merged::Conflict(paths) => Merges::Conflict { paths },
         })
     }
@@ -920,6 +1032,19 @@ impl Branch for LocalRefs {
         // `rev` is in `tip`'s history exactly where it is their best common
         // ancestor, as `git merge-base --is-ancestor` answers it.
         Ok(self.base(rev, tip)? == Some(rev))
+    }
+
+    fn lacked(&self, onto: &Rev, head: &Rev) -> Result<Vec<Rev>> {
+        let (onto_id, head_id) = (self.id(onto)?, self.id(head)?);
+        let failed = |e: &dyn std::fmt::Display| anyhow!("the commits of {head} {onto} lacks: {e}");
+        let repo = self.repo();
+        let walk = repo
+            .rev_walk([head_id])
+            .with_hidden([onto_id])
+            .all()
+            .map_err(|e| failed(&e))?;
+        walk.map(|c| Ok(Rev::new(c.map_err(|e| failed(&e))?.id.to_string())))
+            .collect()
     }
 
     /// As `git merge-base` answers it, read with no process: `None` where
@@ -1617,6 +1742,34 @@ mod tests {
         })
     }
 
+    /// `lacked` lists the commits of a head's history that a revision's
+    /// lacks, as `git rev-list <head> ^<onto>` does, across a merge whose
+    /// second parent the revision holds.
+    #[test]
+    fn lacked_lists_the_commits_the_revision_does_not_hold() {
+        crate::in_kit(|kit, _| {
+            let repo = ScratchRepo::new(kit.state(), "lacked");
+            let root = repo.commit(&[], &[("a", "1")]);
+            let own = repo.commit(&[&root], &[("a", "1"), ("x", "1")]);
+            let moved = repo.commit(&[&root], &[("a", "2")]);
+            let both = [("a", "2"), ("x", "1")];
+            let landed = repo.commit(&[&moved, &own], &both);
+            let take = repo.commit(&[&own, &moved], &both);
+            repo.set_ref("refs/heads/main", &landed);
+            let r = LocalRefs::open(repo.path()).unwrap();
+            assert_eq!(
+                r.lacked(&landed, &take).unwrap(),
+                std::slice::from_ref(&take)
+            );
+            assert_eq!(r.lacked(&landed, &own).unwrap(), []);
+            let mut lacked = r.lacked(&moved, &take).unwrap();
+            lacked.sort();
+            let mut both = vec![own, take];
+            both.sort();
+            assert_eq!(lacked, both);
+        })
+    }
+
     /// conflict-check's "The check merges the head onto the branch as
     /// fetched and changes nothing else": `merges` gives the paths `git
     /// merge-tree --write-tree` contests, as `form` runs it, or that the
@@ -1656,7 +1809,9 @@ mod tests {
                 &x,
                 Answer::code(1).stdout(format!("{empty}\0src/lib.rs\0src/lib.rs\0\0")),
             );
+            let own = r.tree_of(&x).unwrap();
             merge_tree(&x, &main, Answer::code(0).stdout(format!("{empty}\0")));
+            merge_tree(&x, &x, Answer::code(0).stdout(format!("{own}\0")));
             let refs = || r.refs_under("refs/").unwrap();
             let (before, written) = (refs(), objects(&repo));
             assert_eq!(
@@ -1665,7 +1820,15 @@ mod tests {
                     paths: vec!["src/lib.rs".into()]
                 }
             );
-            assert_eq!(r.merges(&x, &main).unwrap(), Merges::Clean);
+            assert_eq!(
+                r.merges(&x, &main).unwrap(),
+                Merges::Clean { changes: true }
+            );
+            assert_eq!(
+                r.merges(&x, &x).unwrap(),
+                Merges::Clean { changes: false },
+                "the merge's tree is the one merged onto"
+            );
             assert_eq!((refs(), objects(&repo)), (before.clone(), written.clone()));
             assert!(matches!(r.form(&x, &main).unwrap(), Formed::Revision(_)));
             assert_eq!(
@@ -1686,7 +1849,14 @@ mod tests {
                     paths: vec!["src/lib.rs".into()]
                 }
             );
-            assert_eq!(f.branch.merges(&ours, &apart).unwrap(), Merges::Clean);
+            assert_eq!(
+                f.branch.merges(&ours, &apart).unwrap(),
+                Merges::Clean { changes: true }
+            );
+            assert_eq!(
+                f.branch.merges(&ours, &tip).unwrap(),
+                Merges::Clean { changes: false }
+            );
             assert_eq!(f.world.forms(), forms, "no form counted");
         })
     }

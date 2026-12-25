@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::process::{Command, Output};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use sluice::programs::Programs;
 use weir_resident::children::Call;
@@ -258,6 +259,13 @@ pub struct Watched {
 impl Watched {
     /// A watch of `kit`'s state folder, live.
     pub fn new(kit: &Kit) -> Watched {
+        let watched = Watched::set(kit);
+        watched.told_of_a_mark(kit.state(), None);
+        watched
+    }
+
+    /// A watch set on `kit`'s state folder, of which no event has come yet.
+    fn set(kit: &Kit) -> Watched {
         use notify_debouncer_full::notify::{recommended_watcher, RecursiveMode, Watcher};
         // The folder resolved: the system's events name resolved paths.
         let root = std::fs::canonicalize(kit.state()).expect("the kit's state folder, resolved");
@@ -269,20 +277,37 @@ impl Watched {
         watcher
             .watch(&root, RecursiveMode::Recursive)
             .expect("a watch on the kit's state folder");
-        let mark = tempfile::Builder::new()
-            .prefix(".watched")
-            .tempfile_in(&root)
-            .expect("the watch's mark");
-        loop {
-            let event = events.recv().expect("the folder's events");
-            if event.is_ok_and(|e| e.need_rescan() || e.paths.iter().any(|p| p == mark.path())) {
-                break;
-            }
-        }
-        drop(mark);
         Watched {
             _watcher: watcher,
             events,
+        }
+    }
+
+    /// Writes a mark in `folder` and blocks until its event comes: whether
+    /// it came within `limit`, where one is given.
+    fn told_of_a_mark(&self, folder: &Path, limit: Option<Duration>) -> bool {
+        use std::sync::mpsc::RecvTimeoutError;
+        let folder = std::fs::canonicalize(folder).expect("the mark's folder, resolved");
+        let mark = tempfile::Builder::new()
+            .prefix(".watched")
+            .tempfile_in(folder)
+            .expect("the watch's mark");
+        let since = Instant::now();
+        loop {
+            let event = match limit {
+                None => self.events.recv().expect("the folder's events"),
+                Some(limit) => {
+                    let left = limit.saturating_sub(since.elapsed());
+                    match self.events.recv_timeout(left) {
+                        Ok(event) => event,
+                        Err(RecvTimeoutError::Timeout) => return false,
+                        Err(e) => panic!("the folder's events: {e}"),
+                    }
+                }
+            };
+            if event.is_ok_and(|e| e.need_rescan() || e.paths.iter().any(|p| p == mark.path())) {
+                return true;
+            }
         }
     }
 
@@ -322,6 +347,24 @@ impl Watched {
 /// `there` says, on a live watch of the folder's file events.
 pub fn until_path(kit: &Kit, path: &Path, there: bool) {
     Watched::new(kit).until(path, there);
+}
+
+/// How long [`reports_changed_files`] waits in a test that needs the
+/// reports: under a high load a report can be late and still come.
+pub const REPORTED_WITHIN: Duration = Duration::from_secs(120);
+
+/// Proves that this computer reports changed files, on the watch that
+/// [`until_path`] waits on: writes a file in `folder`, and fails the test
+/// where no report of it comes within `limit`. A test that waits on such
+/// reports calls it first, since with none it would hang to its own limit
+/// and read as a fault of the change.
+pub fn reports_changed_files(kit: &Kit, folder: &Path, limit: Duration) {
+    assert!(
+        Watched::set(kit).told_of_a_mark(folder, Some(limit)),
+        "this computer lost its reports of changed files, so this is no fault of the change: \
+         no report of a file written in {} came within {limit:?}",
+        folder.display()
+    );
 }
 
 /// git, [`isolated`], with every credential helper cleared before any a
@@ -784,6 +827,19 @@ impl Repo {
         repo.git(&["clone", "-q", remote.to_str().unwrap(), "."]);
         no_credentials(&repo.dir().join(".git"), kit, &repo.programs);
         repo
+    }
+
+    #[cfg(feature = "tools")]
+    /// A bare clone of `remote` made at `bare`, a path under `kit`'s state
+    /// folder, with a tracking branch for each of its branches and no
+    /// branch of its own, as a runner makes the host's one clone.
+    pub fn bare_clone_of(kit: &Kit, remote: &Path, bare: &Path) {
+        std::fs::create_dir_all(bare).unwrap();
+        let repo = Repo::at(kit, bare.to_path_buf());
+        repo.git(&["init", "-q", "--bare", "-b", "main"]);
+        no_credentials(bare, kit, &repo.programs);
+        repo.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+        repo.git(&["fetch", "-q", "origin"]);
     }
 
     #[cfg(feature = "tools")]

@@ -188,6 +188,7 @@ fn on<'a>(h: &'a Harness, name: &str, signer: Option<&str>) -> Sluice<'a> {
         signer: signer.map(str::to_string),
         systems: None,
         expire_after: sluice_core::EXPIRE_AFTER,
+        version: None,
     })
 }
 
@@ -535,7 +536,12 @@ fn a_pools_job_on_a_machine_with_no_engine_runs_nothing_and_counts_toward_nothin
         .sluice()
         .start_claimed(BRANCH, &claim, &mut releases)
         .unwrap();
-    assert_eq!(started, Some(Started::NotRun(NO_ENGINE.to_string())));
+    let why = NO_ENGINE.to_string();
+    let failed = sluice_seams::StartFailed {
+        step: sluice_seams::StartFailed::EXECUTOR.into(),
+        words: why.clone(),
+    };
+    assert_eq!(started, Some(Started::NotRun { why, failed }));
     assert!(h.w().made_places().is_empty(), "no checkout is made");
     assert!(h.w().requests().is_empty(), "nothing starts");
     assert!(h.w().results_log().is_empty(), "nothing under any key");

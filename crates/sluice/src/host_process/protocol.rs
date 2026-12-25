@@ -12,7 +12,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::pass::Report;
-use super::room::{Share, Turn, Waiting};
+use super::room::{InLine, Share, Turn, Waiting};
 use super::version::naming;
 use crate::version::Version;
 
@@ -353,6 +353,22 @@ pub struct SubmitAsk {
     pub confirm: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirm_landing: bool,
+}
+
+/// What `sluice check` asks of `sluice host`: its command's arguments.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckAsk {
+    pub revision: String,
+    pub checks: Vec<String>,
+    /// The branch, the repository's default where the command names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The command waits: it is answered with the document its wait
+    /// follows on from, whatever it prints at its end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wait: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub json: bool,
 }
 
 fn is_zero(n: &i64) -> bool {
@@ -716,6 +732,39 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         json: bool,
     },
+    /// `sluice check`: checks asked for at a landed revision. Answered with
+    /// `output`.
+    Check {
+        folder: PathBuf,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        caller: BTreeMap<String, String>,
+        check: CheckAsk,
+    },
+    /// A step of `sluice check --wait`: where what it asked for stands, a
+    /// read that asks for nothing. Answered with `output`, a document.
+    Checks {
+        folder: PathBuf,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        caller: BTreeMap<String, String>,
+        asked: sluice_core::Asked,
+    },
+    /// `sluice check --status`: where named checks stand at a revision, a
+    /// read that asks for none. A request of its own, so a `sluice host`
+    /// that does not know it answers with an error and asks for no check.
+    /// Answered with `output`.
+    CheckStatus {
+        folder: PathBuf,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        caller: BTreeMap<String, String>,
+        /// The branch, the repository's default where the command names
+        /// none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        revision: String,
+        checks: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        json: bool,
+    },
     /// `sluice refresh`: each remote's copy, or `remote`'s, brought up
     /// through the repository's one fetcher; with `branch`, the head of the
     /// branch as its remote holds it now. Answered with `output`, with no
@@ -803,6 +852,24 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         ends: bool,
     },
+    /// `sluice drain`: with `close`, close the host to new checks; then,
+    /// with `wait`, wait until no check runs on it, the checks named as
+    /// they change, and answer with `output`. A client whose host process
+    /// started afresh meanwhile asks again without `close`, so it closes no
+    /// host that was opened since.
+    Drain {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        close: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wait: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        json: bool,
+    },
+    /// `sluice undrain`: open the host again, answered with `output`.
+    Undrain {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        json: bool,
+    },
 }
 
 /// A repository's reading, as the host process holds it for a read: whether
@@ -829,10 +896,13 @@ pub struct Reading {
 }
 
 /// A session's or a preview's ask for its part of the host's room, for the
-/// place `place`, held for `branch`, the branch its run is held to: what
-/// its run's checks declare, `cost`, which the room resolves on the host's
-/// allocation, and answers with the cost it held. An ask that carries no
-/// cost, as an older command's, holds the even share
+/// place `place`, held for `branch`, the branch its run is held to. The
+/// place is the one its run counts for in the host's line: for a session,
+/// the top of the worktree that holds the folder it is asked from, and for
+/// a preview, the preview's name. It says what its run's checks declare,
+/// `cost`, which the room resolves on the host's allocation, and answers
+/// with the cost it held. An ask that carries no cost, as an older
+/// command's, holds the even share
 /// (`each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartAsk {
@@ -852,10 +922,17 @@ pub struct RoomView {
     pub sessions: usize,
     pub waiting: Waiting,
     pub turn: Turn,
+    /// When the host was drained, RFC 3339, while it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drained: Option<String>,
     /// Each repository's runs under test and runs waiting, by its common
     /// git directory.
     #[serde(default)]
     pub repositories: BTreeMap<PathBuf, Share>,
+    /// The sessions' and previews' runs that wait, the first to start
+    /// first; empty from a host process that gives none.
+    #[serde(default)]
+    pub in_line: Vec<InLine>,
 }
 
 /// A read's answer: what the command prints on standard output, the lines
@@ -901,6 +978,10 @@ pub enum Answer {
     Results(String),
     /// What each task asked for measured, by task.
     Measured(BTreeMap<String, super::results::Measured>),
+    /// The host process stops, and the `sluice exec` or `sluice preview`
+    /// asked for waited for room: no run of it started, so its client may
+    /// ask the next host process.
+    NotStarted,
     /// The request could not be answered, in these words.
     Error(String),
 }
@@ -1573,6 +1654,35 @@ mod tests {
         };
         assert_eq!(serde_json::from_str::<Request>(line).unwrap(), release);
         assert_eq!(serde_json::to_string(&release).unwrap(), line);
+    }
+
+    /// A drain and an undrain read as their lines, and write back as the
+    /// same lines; so does the answer to a check that never started.
+    #[test]
+    fn a_drain_reads_as_its_line() {
+        for (line, request) in [
+            (
+                r#"{"ask":"drain","close":true,"wait":true}"#,
+                Request::Drain {
+                    close: true,
+                    wait: true,
+                    json: false,
+                },
+            ),
+            (
+                r#"{"ask":"undrain","json":true}"#,
+                Request::Undrain { json: true },
+            ),
+        ] {
+            assert_eq!(serde_json::from_str::<Request>(line).unwrap(), request);
+            assert_eq!(serde_json::to_string(&request).unwrap(), line);
+        }
+        let answer = serde_json::to_string(&Answer::NotStarted).unwrap();
+        assert_eq!(answer, r#""not-started""#);
+        assert_eq!(
+            serde_json::from_str::<Answer>(&answer).unwrap(),
+            Answer::NotStarted
+        );
     }
 
     /// `hold` is no request of this release.

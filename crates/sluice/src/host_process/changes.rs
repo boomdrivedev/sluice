@@ -50,6 +50,7 @@ pub fn is_change(request: &Request) -> bool {
             | Request::Branch { .. }
             | Request::Protect { .. }
             | Request::Previews { .. }
+            | Request::Check { .. }
             | Request::ForgeCheck { .. }
             | Request::Init { .. }
             | Request::PoolCheck { .. }
@@ -117,6 +118,11 @@ fn parts(request: &Request) -> (PathBuf, BTreeMap<String, String>, bool) {
             caller,
             branch,
         } => (folder.clone(), caller.clone(), branch_json(branch)),
+        Request::Check {
+            folder,
+            caller,
+            check,
+        } => (folder.clone(), caller.clone(), check.json),
         Request::ForgeCheck {
             folder,
             caller,
@@ -198,6 +204,7 @@ fn called(request: &Request) -> &'static str {
         Request::Branch { .. } => "branch change",
         Request::Protect { .. } => "protection",
         Request::Previews { .. } => "listing of previews",
+        Request::Check { .. } => "ask for checks",
         Request::ForgeCheck { .. } => "forge check",
         Request::Init { .. } => "init",
         Request::PoolCheck { .. } => "pool check",
@@ -312,6 +319,26 @@ pub(crate) async fn answer(
         repository.display(),
         serde_json::to_string(&request).unwrap_or_default()
     ));
+    // What an ask for checks names is read before the change is made, with
+    // no lock held: the runner can take minutes to say which tasks a
+    // revision has, and no round waits for it.
+    let mut asked = None;
+    if let Request::Check { check, .. } = &request {
+        stands.set(Standing::Making);
+        let (held, read_in, check) = (hosting.clone(), repository.clone(), check.clone());
+        let (folder, caller, _) = parts(&request);
+        let runtime = tokio::runtime::Handle::current();
+        let read = hosting
+            .connected
+            .core_caught(move || read_check(&held, &read_in, folder, caller, &check, runtime))
+            .await
+            .unwrap_or_else(|panicked| Err(failed(&format!("the ask ended: {panicked}"), json)));
+        match read {
+            Ok(read) => asked = Some(read),
+            Err(output) => return Answer::Output(output),
+        }
+        stands.set(Standing::Waiting);
+    }
     let held = hosting.clone();
     let made_in = repository.clone();
     let runtime = tokio::runtime::Handle::current();
@@ -323,7 +350,7 @@ pub(crate) async fn answer(
             // until the change is made.
             let _whole = changing.write().unwrap_or_else(|e| e.into_inner());
             stands.set(Standing::Making);
-            make(&held, &made_in, request, runtime)
+            make(&held, &made_in, request, asked, runtime)
         })
         .await
         .unwrap_or_else(|panicked| {
@@ -383,6 +410,77 @@ async fn claimed(
     }
 }
 
+/// What `check` names, read from `folder`: the ask to write, or what the
+/// command prints where it is refused or could not be read.
+fn read_check(
+    hosting: &Hosting,
+    repository: &Path,
+    folder: PathBuf,
+    caller: BTreeMap<String, String>,
+    check: &super::protocol::CheckAsk,
+    runtime: tokio::runtime::Handle,
+) -> std::result::Result<(sluice_core::Asked, Vec<String>), Output> {
+    use crate::exec::Host as _;
+    let within = Some(folder.clone());
+    let (ran, mut stderr) = crate::telemetry::capturing(|| {
+        crate::caller::in_folder(caller, within, || {
+            let policy = crate::retry::Policy::command();
+            let bound = bind(hosting, repository, &folder, policy, runtime)?;
+            let clock = super::clock::TokioClock::new();
+            let s = sluice_core::Sluice::new(bound.seams(), &clock).as_peer(bound.peer());
+            crate::check::read(&s, &bound, check)
+        })
+    });
+    let refused = match ran {
+        Ok(Ok(asked)) => return Ok((asked, stderr)),
+        Ok(Err(refused)) => refused,
+        Err(e) => {
+            let mut output = failed(&format!("{e:#}"), check.json);
+            stderr.append(&mut output.stderr);
+            output.stderr = stderr;
+            return Err(output);
+        }
+    };
+    let mut out = Vec::new();
+    let code = refused.say(check.json, &mut out);
+    Err(Output {
+        stdout: String::from_utf8_lossy(&out).into_owned(),
+        stderr,
+        code: code.unwrap_or(crate::INTERNAL),
+        pass: None,
+    })
+}
+
+/// The binding a change is made over: `folder` as the host holds
+/// `repository`, each call to a remote under `policy`.
+fn bind(
+    hosting: &Hosting,
+    repository: &Path,
+    folder: &Path,
+    policy: crate::retry::Policy,
+    runtime: tokio::runtime::Handle,
+) -> Result<crate::profiles::Bound> {
+    let bound = crate::profiles::Bound::open_holding(
+        folder,
+        std::env::current_exe()?,
+        // A change reads the host's settings as its command read
+        // them as it started; a round takes a change up only
+        // between rounds.
+        crate::instance::Instance::read().unwrap_or_else(|_| hosting.settings.instance()),
+        Arc::new(policy.recording_where_set()),
+        &hosting.tokens,
+        Some(&hosting.stores),
+        &hosting.programs,
+    )?;
+    Ok(crate::profiles::Bound {
+        state: bound
+            .state
+            .map(|records| records.reading_results(crate::profiles::records::ResultsFrom::Indexed)),
+        host_process: answering(hosting, repository, Reading::default(), runtime),
+        ..bound
+    })
+}
+
 /// What a change's call made.
 enum Made {
     Code(i32),
@@ -397,6 +495,7 @@ fn make(
     hosting: &Hosting,
     repository: &Path,
     request: Request,
+    asked: Option<(sluice_core::Asked, Vec<String>)>,
     runtime: tokio::runtime::Handle,
 ) -> Answer {
     let (folder, caller, json) = parts(&request);
@@ -422,27 +521,18 @@ fn make(
                 }
                 _ => crate::retry::Policy::command(),
             };
-            let bound = crate::profiles::Bound::open_holding(
-                &folder,
-                std::env::current_exe()?,
-                // A change reads the host's settings as its command read
-                // them as it started; a round takes a change up only
-                // between rounds.
-                crate::instance::Instance::read().unwrap_or_else(|_| hosting.settings.instance()),
-                Arc::new(policy.recording_where_set()),
-                &hosting.tokens,
-                Some(&hosting.stores),
-                &hosting.programs,
-            )?;
-            let bound = crate::profiles::Bound {
-                state: bound.state.map(|records| {
-                    records.reading_results(crate::profiles::records::ResultsFrom::Indexed)
-                }),
-                host_process: answering(hosting, repository, Reading::default(), runtime),
-                ..bound
-            };
+            let bound = bind(hosting, repository, &folder, policy, runtime)?;
             let clock = super::clock::TokioClock::new();
             let mut out = Vec::new();
+            if let (Request::Check { check, .. }, Some((asked, said))) = (&request, &asked) {
+                use crate::exec::Host as _;
+                said.iter().for_each(|line| crate::telemetry::say(line));
+                let s = sluice_core::Sluice::new(bound.seams(), &clock).as_peer(bound.peer());
+                let code = crate::telemetry::command(traced.as_ref(), "sluice check", || {
+                    crate::check::write(&s, asked, check, &mut out)
+                })?;
+                return Ok((Made::Code(code), out));
+            }
             let cli = Cli {
                 caller: traced,
                 ..cli_of(request)

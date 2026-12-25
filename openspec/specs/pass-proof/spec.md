@@ -98,8 +98,21 @@ proves it ran: moon's manifest of <whose> is not in <store>, <fact>`.
 ### Requirement: Only a pass with no proof is read so
 
 A manifest the combination's tree does not bear out, a test that
-failed, a replay and a task a check was failed by SHALL be read as
-before, whether their manifests were kept or not (108, 139, 149, C.6).
+failed and a task a check was failed by SHALL be read as before, whether
+their manifests were kept or not (108, 139, 149, C.6). A replay whose
+manifest was not kept SHALL be said apart, with why, and stay a replay:
+what stands for it is read from the signed results (run-signing).
+
+#### Scenario: A replay whose manifest is gone
+
+- **WHEN** a moon run replays `alpha:test`, and its manifest is in
+  neither store
+- **THEN** `alpha:test` is not among the passes with no proof, and is
+  named among the replays with none, its key that of `alpha:test`, saying
+  `it was replayed, but nothing the run kept proves its key: moon's
+  manifest of it is not in <store>, where moon kept others of the run's
+  manifests` (`a_replay_whose_manifest_is_gone_is_said_apart_naming_the_store`
+  in `crates/sluice/src/profiles/moon.rs`)
 
 #### Scenario: A key the tree does not bear out
 
@@ -135,7 +148,8 @@ its runs, and SHALL be read as before (78).
 
 ### Requirement: A missing proof is logged once per cause and host
 
-When a run keeps no proof of a pass, the branch's log SHALL gain a
+When a run keeps no proof of a pass, one that ran or one it replayed,
+the branch's log SHALL gain a
 `proof-missing` line naming the host that read the run and why, once
 for each distinct reason while it stands on that host, never once per
 run. Each host's causes SHALL be logged apart (record 0105; rule

@@ -597,7 +597,7 @@ impl Records {
         };
         self.lists_read
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let policy = Policy::parse(std::str::from_utf8(&bytes)?).with_context(|| match remote {
+        let policy = Policy::read(&bytes).with_context(|| match remote {
             Some(remote) => format!("{branch}'s policy on {remote} at {rev}"),
             None => format!("{branch}'s policy at {rev}"),
         })?;
@@ -2289,6 +2289,7 @@ mod tests {
                 key: "a:test-key".into(),
                 outcome: Outcome::Pass,
                 replayed: false,
+                files: BTreeMap::new(),
                 took_ms: Some(1_000),
                 attempts: Some(1),
                 tests: None,
@@ -2304,6 +2305,7 @@ mod tests {
             claim: Some(claim.into()),
             at: "2026-12-18T07:04:57Z".into(),
             held: None,
+            pushed: None,
         });
         let envelope = crate::signing::kms::envelope_of(&statement, KMS_KEY, |digest| {
             let sig: p256::ecdsa::Signature = key.sign_prehash(digest).unwrap();
@@ -2370,6 +2372,7 @@ mod tests {
             // real profiles', is the fakes': the pool's jobs above all.
             let f = sluice_fakes::Fakes::new();
             f.world.platform("linux", "x86_64");
+            f.world.task("a:test", "a/");
             let lead = || {
                 Sluice::new(
                     Seams {
@@ -2387,6 +2390,7 @@ mod tests {
                     signer: Some("lead".into()),
                     systems: None,
                     expire_after: sluice_core::EXPIRE_AFTER,
+                    version: None,
                 })
             };
             let main = at(&a, "refs/heads/main");

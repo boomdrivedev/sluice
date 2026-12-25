@@ -45,8 +45,8 @@ use sluice_core::records::{
     parse_lines, to_line, HomeDoc, ResultKind, ResultLine, HOME_FILE, RESULT_SCHEMA,
 };
 use sluice_seams::{
-    Changes, Enforced, Guard, ReadRefused, ResultAsk, Rev, RunLogs, Snapshot, State, TaskProgress,
-    Written, FINISHED, KEPT_LOGS, RUN_LOG,
+    log_kind, Changes, Enforced, Guard, ReadRefused, ResultAsk, Rev, RunLogs, Snapshot, State,
+    TaskProgress, Written, FINISHED, KEPT_LOGS, RUN_LOG,
 };
 
 use super::local_files::LocalFiles;
@@ -925,6 +925,7 @@ fn statements(lines: &[ResultLine]) -> Vec<Statement> {
                             key: l.hash.clone(),
                             outcome: l.outcome,
                             replayed: l.kind == ResultKind::Replayed,
+                            files: BTreeMap::new(),
                             took_ms: l.took_ms,
                             attempts: l.attempts,
                             tests: l.tests.clone(),
@@ -942,6 +943,7 @@ fn statements(lines: &[ResultLine]) -> Vec<Statement> {
                     at: ls.iter().map(|l| l.at.clone()).max().unwrap_or_default(),
                     // One held key, so the first line holds it for all.
                     held: ls[0].executor.as_ref().and_then(held_of),
+                    pushed: None,
                 })
             },
         )
@@ -1439,13 +1441,15 @@ impl State for RemoteRefs {
         let mut names: Vec<String> = String::from_utf8_lossy(&listed.stdout)
             .lines()
             .filter_map(|l| l.split('\t').nth(1).map(str::to_string))
+            .filter(|n| log_kind(n.rsplit('/').next().unwrap_or_default()) == log_kind(candidate))
             .collect();
-        // Candidates are numbered in order of forming: the oldest go.
+        // Candidates are numbered in order of forming: the oldest go, of
+        // this one's kind.
         names.sort_by_key(|n| {
             n.rsplit('/')
                 .next()
                 .and_then(|c| {
-                    c.trim_start_matches('c')
+                    c.trim_start_matches(|l: char| l.is_ascii_alphabetic())
                         .split('-')
                         .next()?
                         .parse::<u64>()
@@ -1507,6 +1511,7 @@ mod tests {
                 key: "cli-build-key".into(),
                 outcome: Outcome::Pass,
                 replayed: false,
+                files: BTreeMap::new(),
                 took_ms: Some(1_000),
                 attempts: Some(1),
                 tests: None,
@@ -1522,6 +1527,7 @@ mod tests {
             claim: Some(claim.into()),
             at: "2026-11-16T12:00:00Z".into(),
             held: None,
+            pushed: None,
         });
         let envelope = crate::signing::kms::envelope_of(&statement, KMS_KEY, |digest| {
             let sig: p256::ecdsa::Signature = key.sign_prehash(digest).unwrap();
@@ -1689,6 +1695,57 @@ mod tests {
             && l.system.as_deref() == Some("linux-x64")
             && l.executor.as_ref().is_some_and(|e| e.confined)));
         assert!(read(&files, &listed("other", &stranger)).is_err());
+    }
+
+    /// run-signing's "A run that names its files counts as the same run
+    /// without them": a signed run that names a file and says it pushed it
+    /// reads line for line as the same run signed with neither, and so does
+    /// one that says it did not push it.
+    #[test]
+    fn a_run_that_names_its_files_counts_as_one_that_names_none() {
+        // The key that signed the example alone, as a policy lists it.
+        let example = SignerKey::ssh(
+            "exec@build-1 ssh-ed25519 \
+             AAAAC3NzaC1lZDI1NTE5AAAAIKsPoRE1n3H/52LTPidFwYDcHGgPs2xXBYxBVWai5Qp6",
+        )
+        .unwrap();
+        let signed = crate::signing::statement::tests::SIGNED_RUN.as_bytes();
+        let lines = verify("box", &example, signed).unwrap();
+        let seen: Vec<(&str, ResultKind, Outcome)> = lines
+            .iter()
+            .map(|l| (l.task.as_str(), l.kind, l.outcome))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("cli:build", ResultKind::Ran, Outcome::Pass),
+                ("cli:lint", ResultKind::Ran, Outcome::Pass),
+                ("cli:test", ResultKind::Ran, Outcome::Fail),
+                ("site:archive", ResultKind::Replayed, Outcome::Pass),
+            ]
+        );
+
+        let envelope: Envelope = serde_json::from_slice(signed).unwrap();
+        let run = Statement::from_envelope(&envelope).unwrap().predicate;
+        assert_eq!(run.pushed, Some(true));
+        let key = ssh_key();
+        let read = |run: Run| {
+            let mut e = Statement::of(run).envelope().unwrap();
+            ssh::sign(&mut e, &key).unwrap();
+            let bytes = serde_json::to_vec(&e).unwrap();
+            verify("box", &listed("exec@build-1", &key), &bytes).unwrap()
+        };
+        let mut none = run.clone();
+        none.pushed = None;
+        for r in &mut none.results {
+            r.files.clear();
+        }
+        assert_eq!(lines, read(none));
+        let unpushed = Run {
+            pushed: Some(false),
+            ..run
+        };
+        assert_eq!(lines, read(unpushed));
     }
 
     /// `a-keys-results-are-weighed-only-under-one-grant`: one combination's
@@ -2396,11 +2453,12 @@ mod tests {
         crate::in_kit(|kit, _| {
             let (world, a, _b) = two_hosts(&kit, "rr-logs");
             let h = host(&world, &a, None);
-            for n in 1..=(KEPT_LOGS + 2) {
+            let ids = (1..=(KEPT_LOGS + 2)).map(|n| (n, format!("c{n}")));
+            for (n, id) in [(1, "a1-0".to_string())].into_iter().chain(ids) {
                 let kept = h
                     .keep_logs(
                         "main",
-                        &format!("c{n}"),
+                        &id,
                         &RunLogs {
                             run: Some(format!("run {n}\n")),
                             tasks: vec![TaskLog {
@@ -2424,9 +2482,11 @@ mod tests {
                 .into_iter()
                 .map(|(name, _)| name)
                 .collect();
-            assert_eq!(kept.len(), KEPT_LOGS);
+            assert_eq!(kept.len(), KEPT_LOGS + 1);
             assert!(!kept.contains(&"c1".to_string()));
             assert!(kept.contains(&format!("c{}", KEPT_LOGS + 2)));
+            // An asked run's stands beside them, and drops none.
+            assert!(kept.contains(&"a1-0".to_string()));
         })
     }
 

@@ -32,11 +32,11 @@ what main holds at 7ce112b4 is what the record removes:
   the run only at its start, so an agent's `sluice exec` takes the room
   between the two, and nothing shares a freed run among repositories:
   on 2026-11-13 switchboard-kit held all three of a box's runs while
-  willdan-apps-portal's proven bolt waited hours for one (record 0123).
+  client-apps-portal's proven bolt waited hours for one (record 0123).
 - A branch whose records each host keeps is taken in by whichever host
   holds `refs/sluice/intake/<branch>` (`pulls.rs`, `pushed_refs.rs`,
   `kept.rs`). Hosts hand requests over by withdrawing them, and a request
-  comes back under a new number each time: willdan-apps-portal's #1 was
+  comes back under a new number each time: client-apps-portal's #1 was
   submissions 358 to 363 on 2026-11-13 with nothing tested.
 - A one-shot `sluice status`, `sluice overview` or forecast with no
   reader fetches the repository under its lock and loads the whole
@@ -192,7 +192,7 @@ what main holds at 7ce112b4 is what the record removes:
 - **Hosts.** Nothing to install. A host's `sluice run` units keep
   running harmlessly as followers until removed.
 - **Told to the orchestrator.** sluice's own `main` and
-  WilldanGroup/switchboard-kit's `main` take pull requests with no
+  client/switchboard-kit's `main` take pull requests with no
   `[signers]`, so each is refused on the release that carries this until
   its policy names signers whose keys its hosts hold; which hosts sign is
   ops' choice and not this change's. crew reads `taken_in_by` from a

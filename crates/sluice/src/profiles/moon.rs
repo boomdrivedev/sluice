@@ -40,7 +40,7 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use serde_json::Value;
 use sluice_seams::{
     CheckFigures, EquipStep, FailedBy, KeptOutTask, Listed, NotRun, Outcome, Reads, Rev, RunDetail,
-    Source, TaskProgress, TaskResult, TaskState, Through,
+    Source, TaskProgress, TaskResult, TaskState, TasksHeld, Through,
 };
 
 use super::checks::{cold_tests, failed, judged, not_run_reason, printed, Context, Plan};
@@ -75,6 +75,8 @@ struct Task {
     tags: Vec<String>,
     /// Whether moon runs it in its CI mode (`runInCI`).
     in_ci: bool,
+    /// Whether moon caches it at all: false where its `cache` is `false`.
+    cached: bool,
     /// The tasks it depends on directly, every one of its `deps` but a
     /// `cleanup` one, which moon runs after it and never skips it for.
     deps: Vec<String>,
@@ -291,6 +293,7 @@ impl Moon {
             .map(|k| k.task)
             .filter(|t| targets.contains(t))
             .collect();
+        let never_cached = never_cached(&tasks, &targets, &deps);
         // A report left in the place is not this run's.
         match std::fs::remove_file(place.join(REPORT)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
@@ -303,6 +306,7 @@ impl Moon {
                 holds_processors: true,
                 stamps: Vec::new(),
                 kept_out,
+                never_cached,
                 cold: false,
                 deps,
                 reports,
@@ -318,6 +322,7 @@ impl Moon {
             // proto stamps each toolchain it runs as used.
             stamps: vec![".last-used"],
             kept_out,
+            never_cached,
             cold,
             deps,
             reports,
@@ -389,13 +394,15 @@ impl Moon {
 
     /// The tasks each of `required` holds in the place `cx` is equipped
     /// in: a task its own one, a tag each task moon tags with it, in
-    /// moon's order.
+    /// moon's order; of what a run runs alone, those moon has and does not
+    /// keep out of its CI mode.
     pub fn tasks_of(
         &self,
         cx: &Context,
         required: &[String],
-    ) -> Result<BTreeMap<String, Vec<String>>> {
-        self.tasks_of_by(&InPlace(cx), required)
+        run_alone: bool,
+    ) -> Result<BTreeMap<String, TasksHeld>> {
+        self.tasks_of_by(&InPlace(cx), required, run_alone)
     }
 
     /// [`Moon::tasks_of`], moon asked through `asks`.
@@ -403,20 +410,25 @@ impl Moon {
         &self,
         asks: &dyn Asks,
         required: &[String],
-    ) -> Result<BTreeMap<String, Vec<String>>> {
+        run_alone: bool,
+    ) -> Result<BTreeMap<String, TasksHeld>> {
         let tasks = self.tasks(asks, Affected::All)?;
         Ok(required
             .iter()
             .map(|check| {
-                let held = match check.strip_prefix('#') {
+                let named: Vec<String> = match check.strip_prefix('#') {
                     Some(tag) => tasks
                         .iter()
                         .filter(|(_, task)| task.tags.iter().any(|t| t == tag))
                         .map(|(t, _)| t.clone())
                         .collect(),
+                    None if run_alone && !tasks.contains_key(check) => Vec::new(),
                     None => vec![check.clone()],
                 };
-                (check.clone(), held)
+                let (kept_out, tasks) = named
+                    .into_iter()
+                    .partition(|t| run_alone && tasks.get(t).is_some_and(|t| !t.in_ci));
+                (check.clone(), TasksHeld { tasks, kept_out })
             })
             .collect())
     }
@@ -894,6 +906,7 @@ fn query_tasks(json: &Value) -> BTreeMap<String, Task> {
                 Task {
                     tags,
                     in_ci,
+                    cached: task["options"]["cache"] != Value::Bool(false),
                     deps,
                     reports,
                 },
@@ -940,6 +953,21 @@ fn dependencies(
             (!seen.is_empty()).then(|| (target.clone(), seen.into_iter().collect()))
         })
         .collect()
+}
+
+/// The `targets`, and the tasks of `deps` they depend on, that moon never
+/// caches, each once, sorted. A task that only depends on one is not named.
+fn never_cached(
+    tasks: &BTreeMap<String, Task>,
+    targets: &[String],
+    deps: &BTreeMap<String, Vec<String>>,
+) -> Vec<String> {
+    let named: BTreeSet<&String> = targets
+        .iter()
+        .chain(deps.values().flatten())
+        .filter(|t| tasks.get(*t).is_some_and(|task| !task.cached))
+        .collect();
+    named.into_iter().cloned().collect()
 }
 
 /// Every task of `projects`, by the project its target names before its last
@@ -2009,6 +2037,7 @@ mod tests {
         let task = |tags: &[&str], in_ci| Task {
             tags: tags.iter().map(|t| t.to_string()).collect(),
             in_ci,
+            cached: true,
             deps: Vec::new(),
             reports: Vec::new(),
         };
@@ -2035,6 +2064,70 @@ mod tests {
         );
     }
 
+    /// Of what a run runs alone, a name no task has holds none, and one
+    /// whose every task moon keeps out of its CI mode holds none and names
+    /// them; a tag of both kinds holds those a run runs. Any other ask
+    /// reads a plain name as its own one task and a tag as every task
+    /// tagged with it, as `sluice costs` does.
+    #[test]
+    fn a_name_no_run_runs_has_no_tasks() {
+        struct Tasks;
+        impl Asks for Tasks {
+            fn moon(&self, args: &[&str], _: &[(&str, &str)], _: Option<&[u8]>) -> Result<Vec<u8>> {
+                assert_eq!(args, ["query", "tasks"]);
+                Ok(br##"{"tasks":{"app":{
+                  "test":{"target":"app:test","tags":["fast"],"options":{"runInCI":true},"deps":[]},
+                  "serve":{"target":"app:serve","tags":["fast","serve"],"options":{"runInCI":false},"deps":[]}
+                }}}"##
+                .to_vec())
+            }
+
+            fn changed(&self, _: &str, _: &str) -> Result<Vec<String>> {
+                unreachable!("no change is asked of")
+            }
+        }
+        let names = [
+            "app:test",
+            "app:gone",
+            "app:serve",
+            "#fast",
+            "#serve",
+            "#gone",
+        ]
+        .map(String::from);
+        let held = |run_alone| {
+            let of = Moon.tasks_of_by(&Tasks, &names, run_alone).unwrap();
+            names
+                .iter()
+                .map(|n| (of[n].tasks.join(" "), of[n].kept_out.join(" ")))
+                .collect::<Vec<_>>()
+        };
+        let of =
+            |pairs: [(&str, &str); 6]| pairs.map(|(a, b)| (a.to_string(), b.to_string())).to_vec();
+        assert_eq!(
+            held(true),
+            of([
+                ("app:test", ""),
+                ("", ""),
+                ("", "app:serve"),
+                ("app:test", "app:serve"),
+                ("", "app:serve"),
+                ("", ""),
+            ])
+        );
+        assert_eq!(
+            held(false),
+            of([
+                ("app:test", ""),
+                ("app:gone", ""),
+                ("app:serve", ""),
+                ("app:serve app:test", ""),
+                ("app:serve", ""),
+                ("", ""),
+            ])
+        );
+    }
+
     /// A run is cold when it holds a test `[tests] cold` names, by
     /// its name or a tag it carries; tests it does not hold make it warm.
     #[test]
@@ -2042,6 +2135,7 @@ mod tests {
         let task = |tags: &[&str]| Task {
             tags: tags.iter().map(|t| t.to_string()).collect(),
             in_ci: true,
+            cached: true,
             deps: Vec::new(),
             reports: Vec::new(),
         };
@@ -3154,6 +3248,103 @@ mod tests {
         assert!(query()["root:all"].reports.is_empty());
     }
 
+    /// A plan names the targets, and the tasks they depend on at any depth,
+    /// that moon never caches, each once: not a task that only depends on
+    /// one, nor one no target depends on. A report that names none is
+    /// written without the key, and one written without it names none.
+    #[test]
+    fn a_task_with_cache_off_is_named_never_cached() {
+        /// moon's answer to `query tasks`, whatever is asked.
+        struct Tasks(&'static str);
+        impl Asks for Tasks {
+            fn moon(&self, _: &[&str], _: &[(&str, &str)], _: Option<&[u8]>) -> Result<Vec<u8>> {
+                Ok(self.0.as_bytes().to_vec())
+            }
+
+            fn changed(&self, _: &str, _: &str) -> Result<Vec<String>> {
+                bail!("a run of every check asks for no change")
+            }
+        }
+        let asks = Tasks(
+            r#"{"tasks":{
+              "alpha":{
+                "live":{"target":"alpha:live","tags":[],"options":{"cache":false}},
+                "build":{"target":"alpha:build","tags":[],"options":{"cache":true},
+                  "deps":[{"target":"alpha:live"}]},
+                "test":{"target":"alpha:test","tags":["check"],"options":{"cache":"local"},
+                  "deps":[{"target":"alpha:build"}]},
+                "idle":{"target":"alpha:idle","tags":[],"options":{"cache":false}}},
+              "root":{
+                "commits":{"target":"root:commits","tags":["check"],"options":{"cache":false},
+                  "deps":[{"target":"alpha:live"}]},
+                "lint":{"target":"root:lint","tags":["lint"],"options":{}}}}}"#,
+        );
+        let planned = move |state: &Path, programs: &crate::programs::Programs, required: &str| {
+            let request = sluice_seams::RunRequest {
+                place: sluice_seams::Place {
+                    name: "p1".into(),
+                    path: state.to_path_buf(),
+                    tmp: state.join("tmp"),
+                    env: Default::default(),
+                },
+                revision: Rev::new("head"),
+                required: vec![required.to_string()],
+                since: None,
+                beyond: Vec::new(),
+                limit: None,
+                limits: Default::default(),
+                tests: sluice_seams::Settings::new(),
+                command: None,
+                replay: true,
+                listing: None,
+                system: None,
+            };
+            let cx = Context {
+                request: &request,
+                env: &BTreeMap::new(),
+                toolchain: None,
+                jobs: 4,
+                programs,
+            };
+            Moon.plan_by(&cx, &asks).unwrap().never_cached
+        };
+        crate::in_kit(move |kit, programs| {
+            assert_eq!(
+                planned(kit.state(), &programs, "#check"),
+                ["alpha:live", "root:commits"]
+            );
+            assert_eq!(
+                planned(kit.state(), &programs, "alpha:test"),
+                ["alpha:live"]
+            );
+            assert!(planned(kit.state(), &programs, "#lint").is_empty());
+        });
+
+        let mut report: sluice_seams::RunReport = serde_json::from_value(serde_json::json!({
+            "tasks": [],
+            "executor": {"kind": "open", "confined": false},
+            "missing": [],
+            "not_run": [],
+            "dependencies": [],
+            "failed_by": [],
+            "timed_out": false,
+            "detail": null,
+            "kept_out": [],
+            "refusals_unread": null,
+        }))
+        .unwrap();
+        assert!(report.never_cached.is_empty());
+        let written = serde_json::to_value(&report).unwrap();
+        assert!(written.get("never_cached").is_none(), "{written}");
+        report.never_cached = vec!["alpha:live".into()];
+        let written = serde_json::to_value(&report).unwrap();
+        assert_eq!(written["never_cached"], serde_json::json!(["alpha:live"]));
+        assert_eq!(
+            serde_json::from_value::<sluice_seams::RunReport>(written).unwrap(),
+            report
+        );
+    }
+
     /// Each target's dependencies at any depth, each once and sorted; a
     /// cycle ends where it comes back, and a target with none is left out of
     /// the map.
@@ -4068,7 +4259,8 @@ mod tests {
             );
             let once = ListedOnce::new(&lists);
             Moon.listed_by(&once, &["app:test".into()]).unwrap();
-            Moon.tasks_of_by(&once, &["app:test".into()]).unwrap();
+            Moon.tasks_of_by(&once, &["app:test".into()], false)
+                .unwrap();
             assert_eq!(lists.0.get(), 1);
         }
 
@@ -4625,6 +4817,7 @@ mod tests {
                 timed_out: false,
                 detail: None,
                 kept_out: Vec::new(),
+                never_cached: Vec::new(),
                 refusals_unread: None,
                 refused: None,
             }
@@ -4737,6 +4930,37 @@ mod tests {
                         task: "alpha:test".into(),
                         reason: format!(
                             "it passed, but nothing the run kept proves it ran: \
+                             moon's manifest of it is not in {}, \
+                             where moon kept others of the run's manifests",
+                            r.own().display()
+                        ),
+                        key: Some(r.alpha.clone()),
+                    }]
+                );
+            })
+        }
+
+        /// A replay whose manifest is gone from the store is no pass the run
+        /// kept no proof of: it is said apart, with why, the missing
+        /// manifest's key and what the store says of itself.
+        #[test]
+        fn a_replay_whose_manifest_is_gone_is_said_apart_naming_the_store() {
+            crate::in_kit(|kit, _| {
+                let r = Run::new(&kit, "moon-unkept-replay");
+                let mut report = r.report();
+                for t in &mut report.tasks {
+                    t.source = Source::Replayed { from_run_at: None };
+                }
+                std::fs::remove_file(blob(&r.own(), &r.alpha)).unwrap();
+                let proof = r.checks.proven(&r.handle(), &report).unwrap();
+                assert_eq!(proof.proven, ["beta:test"]);
+                assert_eq!((proof.unkept, proof.refused), (vec![], vec![]));
+                assert_eq!(
+                    proof.unkept_replays,
+                    [NotRun {
+                        task: "alpha:test".into(),
+                        reason: format!(
+                            "it was replayed, but nothing the run kept proves its key: \
                              moon's manifest of it is not in {}, \
                              where moon kept others of the run's manifests",
                             r.own().display()

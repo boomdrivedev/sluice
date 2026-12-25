@@ -76,7 +76,7 @@ fn run_build(aws: &dyn Aws, arn: &str) -> Result<(Build, String, String)> {
     Ok((build, claim, branch))
 }
 
-/// The pool `claim` names, `pool/<pool>/<n>`.
+/// The pool `claim` names, `pool/<pool>/<n>-<revision>`.
 fn pool_of(claim: &str) -> Result<&str> {
     claim
         .strip_prefix("pool/")

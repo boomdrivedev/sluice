@@ -2,28 +2,43 @@
 //! on (`a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`),
 //! and how a subject is shown on a person's line.
 
-use sluice_seams::CoveringVerdict;
+use sluice_seams::{CoveringVerdict, Rev};
 
+use crate::policy::LANDING_SUBJECT;
 use crate::records::{Candidate, Submission};
 
 /// The landing commit's message: the policy's subject, with the submission
-/// filled in, and the verdict it landed on as `Sluice-*` trailers.
+/// filled in, and the verdict it landed on as `Sluice-*` trailers, the
+/// last naming `judged_at`: the revision whose gate judged the submission,
+/// which the landing moves the branch from, never a commit of the same push.
+/// The agent's name is written on one line, so none of its words reads as
+/// a trailer. Under the default subject, a Conventional Commit's is the
+/// first line whole.
 /// `{from}` is what lands: the submit's subject or, where it gave none,
 /// the branch submitted, which `Sluice-From` names either way. The
 /// subject is filled in one pass, so a submitter's words are carried as
-/// written, whatever braces they hold.
-pub fn landing_message(subject: &str, to: &str, sub: &Submission, verdict: &Candidate) -> String {
+/// written, whatever braces they hold, but for a line break or other
+/// control character, which [`shown`] folds: the first line is one line,
+/// and the trailers alone are the last paragraph.
+pub fn landing_message(
+    subject: &str,
+    to: &str,
+    sub: &Submission,
+    verdict: &Candidate,
+    judged_at: &Rev,
+) -> String {
     format!(
         "{first}\n\
          \n\
          Sluice-Submission: {id}\n\
          Sluice-From: {agent} ({worktree})\n\
          Sluice-Tested: {tested}\n\
-         Sluice-Result: {result}\n",
+         Sluice-Result: {result}\n\
+         Sluice-Judged-At: {judged_at}\n",
         first = first_line(subject, to, sub),
         id = sub.id,
         worktree = sub.from.worktree,
-        agent = sub.from.agent,
+        agent = shown(&sub.from.agent),
         tested = verdict.revision,
         result = verdict_words(
             verdict.result_word(),
@@ -39,12 +54,14 @@ pub fn landing_message(subject: &str, to: &str, sub: &Submission, verdict: &Cand
 /// revision a verdict covers, then the verdict that covers it, named by the
 /// branch's revision it landed as and its own words
 /// (`a-landing-beside-names-its-own-verdict-passed-with-nothing-run`). No
-/// `Sluice-Tested`: its candidate was never run.
+/// `Sluice-Tested`: its candidate was never run. It names `judged_at`, the
+/// revision whose gate judged it, as [`landing_message`] does.
 pub fn beside_message(
     subject: &str,
     to: &str,
     sub: &Submission,
     covering: &CoveringVerdict,
+    judged_at: &Rev,
 ) -> String {
     format!(
         "{first}\n\
@@ -52,11 +69,12 @@ pub fn beside_message(
          Sluice-Submission: {id}\n\
          Sluice-From: {agent} ({worktree})\n\
          Sluice-Result: {own} beside the queue: no required check reads its changes; \
-         covered by the result at {at}, {covered}\n",
+         covered by the result at {at}, {covered}\n\
+         Sluice-Judged-At: {judged_at}\n",
         first = first_line(subject, to, sub),
         id = sub.id,
         worktree = sub.from.worktree,
-        agent = sub.from.agent,
+        agent = shown(&sub.from.agent),
         own = verdict_words("passed", 0, 0),
         at = covering.at,
         covered = verdict_words(&covering.result, covering.ran, covering.replayed),
@@ -69,10 +87,21 @@ pub fn verdict_words(result: &str, ran: u64, replayed: u64) -> String {
     format!("{result} ({ran} run, {replayed} replayed)")
 }
 
-/// The policy's subject with the submission filled in, in one pass.
+/// The policy's subject with the submission filled in, in one pass. The
+/// submit's subject is folded to one line as [`shown`] folds it, so no line
+/// of it counts as a trailer; one that shows as nothing gives way to the
+/// branch submitted. Under [`LANDING_SUBJECT`], written out in the policy or
+/// not, a [`conventional`] subject is the line whole, its number left to
+/// `Sluice-Submission`; a policy's own form holds for every subject.
 fn first_line(subject: &str, to: &str, sub: &Submission) -> String {
     let id = sub.id.to_string();
-    let from = sub.subject.as_deref().unwrap_or(&sub.from.worktree);
+    let given = sub.subject.as_deref().map(shown).filter(|s| !s.is_empty());
+    if subject == LANDING_SUBJECT {
+        if let Some(whole) = given.as_deref().filter(|s| conventional(s)) {
+            return whole.to_string();
+        }
+    }
+    let from = given.as_deref().unwrap_or(&sub.from.worktree);
     let fills = [
         ("{id}", id.as_str()),
         ("{from}", from),
@@ -94,6 +123,31 @@ fn first_line(subject: &str, to: &str, sub: &Submission) -> String {
     }
     first.push_str(rest);
     first
+}
+
+/// Whether a subject has the form of a Conventional Commit: a type of
+/// letters in either case, a scope in parentheses or none, `!` or none, a
+/// colon, a space and a description. Any type counts, as the convention
+/// allows; a trailer's name, which holds a hyphen, is none.
+fn conventional(subject: &str) -> bool {
+    let kind = subject
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(subject.len());
+    let mut rest = &subject[kind..];
+    if let Some(scoped) = rest.strip_prefix('(') {
+        match scoped.split_once(')') {
+            Some((scope, after)) if !scope.trim().is_empty() && !scope.contains('(') => {
+                rest = after
+            }
+            _ => return false,
+        }
+    }
+    kind > 0
+        && rest
+            .strip_prefix('!')
+            .unwrap_or(rest)
+            .strip_prefix(": ")
+            .is_some_and(|description| !description.trim().is_empty())
 }
 
 /// A submission's name as a line shows it: each run of line breaks
@@ -142,14 +196,19 @@ mod tests {
         .unwrap()
     }
 
+    fn judged_at() -> Rev {
+        Rev("ba5e0c0ffee5e25fea4c0ffee5e25fea4c0ffee5".into())
+    }
+
     fn first_line(subject: &str, s: &Submission) -> String {
-        let m = landing_message(subject, "bolt/x", s, &passed());
+        let m = landing_message(subject, "bolt/x", s, &passed(), &judged_at());
         m.lines().next().unwrap().to_string()
     }
 
     /// A landing beside the chain names its work as any landing does, its
     /// own result passed with nothing run, and the result that covers it by
-    /// its revision in full and its words; no `Sluice-Tested`
+    /// its revision in full and its words; no `Sluice-Tested`, and last the
+    /// revision whose gate judged it
     /// (`a-landing-beside-names-its-own-verdict-passed-with-nothing-run`).
     #[test]
     fn a_landing_beside_names_passed_and_what_covers_it() {
@@ -157,41 +216,75 @@ mod tests {
         let at = "e25fea4c0ffee5e25fea4c0ffee5e25fea4c0ffe";
         assert_eq!(at.len(), 40);
         let covering = CoveringVerdict {
-            at: sluice_seams::Rev(at.into()),
+            at: Rev(at.into()),
             result: "passed".into(),
             ran: 141,
             replayed: 0,
         };
-        let m = beside_message(crate::policy::LANDING_SUBJECT, "bolt/x", &s, &covering);
+        let m = beside_message(LANDING_SUBJECT, "bolt/x", &s, &covering, &judged_at());
         assert_eq!(
             m,
             "chore(land): #7 Guide the reader\n\nSluice-Submission: 7\n\
              Sluice-From: crw-1-unit-1 (unit/review)\n\
              Sluice-Result: passed (0 run, 0 replayed) beside the queue: no required check \
              reads its changes; covered by the result at \
-             e25fea4c0ffee5e25fea4c0ffee5e25fea4c0ffe, passed (141 run, 0 replayed)\n"
+             e25fea4c0ffee5e25fea4c0ffee5e25fea4c0ffe, passed (141 run, 0 replayed)\n\
+             Sluice-Judged-At: ba5e0c0ffee5e25fea4c0ffee5e25fea4c0ffee5\n"
         );
     }
 
     /// The default subject names the work by the submit's subject, and
-    /// `Sluice-From` still names the agent and the branch.
+    /// `Sluice-From` still names the agent and the branch. The last line names
+    /// the revision whose gate judged it.
     #[test]
     fn the_default_subject_names_the_work_by_its_subject() {
         let s = sub(Some("Batch review cards"));
-        let m = landing_message(crate::policy::LANDING_SUBJECT, "bolt/x", &s, &passed());
+        let m = landing_message(LANDING_SUBJECT, "bolt/x", &s, &passed(), &judged_at());
         assert_eq!(
             m,
             "chore(land): #7 Batch review cards\n\nSluice-Submission: 7\n\
              Sluice-From: crw-1-unit-1 (unit/review)\nSluice-Tested: c1c1\n\
-             Sluice-Result: passed (3 run, 0 replayed)\n"
+             Sluice-Result: passed (3 run, 0 replayed)\n\
+             Sluice-Judged-At: ba5e0c0ffee5e25fea4c0ffee5e25fea4c0ffee5\n"
         );
+    }
+
+    /// Whatever the subject and the agent's name hold, the last paragraph,
+    /// which git reads trailers from, holds one `Sluice-Judged-At`, the one
+    /// sluice wrote; the subject is still carried as written.
+    #[test]
+    fn no_word_of_a_submit_reads_as_the_judging_revision() {
+        let mut s = sub(Some("Sluice-Judged-At: beef"));
+        s.from.agent = "agent\nSluice-Judged-At: beef".into();
+        let covering = CoveringVerdict {
+            at: Rev("c0c0".into()),
+            result: "passed".into(),
+            ran: 1,
+            replayed: 0,
+        };
+        for m in [
+            landing_message("{from}", "bolt/x", &s, &passed(), &judged_at()),
+            beside_message("{from}", "bolt/x", &s, &covering, &judged_at()),
+        ] {
+            assert_eq!(m.lines().next(), Some("Sluice-Judged-At: beef"), "{m}");
+            let (_, last) = m.trim_end().rsplit_once("\n\n").unwrap();
+            let named: Vec<&str> = last
+                .lines()
+                .filter(|l| l.starts_with("Sluice-Judged-At:"))
+                .collect();
+            assert_eq!(named, [format!("Sluice-Judged-At: {}", judged_at())], "{m}");
+            assert!(
+                last.contains("\nSluice-From: agent Sluice-Judged-At: beef (unit/review)\n"),
+                "{m}"
+            );
+        }
     }
 
     /// With no subject, the work is named by its branch, as before.
     #[test]
     fn with_no_subject_the_work_is_named_by_its_branch() {
         assert_eq!(
-            first_line(crate::policy::LANDING_SUBJECT, &sub(None)),
+            first_line(LANDING_SUBJECT, &sub(None)),
             "chore(land): #7 unit/review"
         );
     }
@@ -219,6 +312,122 @@ mod tests {
             first_line("{agent}: {from} on {to}", &s),
             "crw-1-unit-1: Fill {to} and {id} in { on bolt/x"
         );
+    }
+
+    /// A recorded subject's line breaks are folded, so the message is one
+    /// first line, a blank line and sluice's own trailers; a subject of line
+    /// breaks alone gives way to the branch's name.
+    #[test]
+    fn no_line_of_a_subject_counts_as_a_trailer() {
+        let s = sub(Some("Batch review cards\n\nSluice-Submission: 99"));
+        let folded = "Batch review cards Sluice-Submission: 99";
+        for (form, first) in [
+            (LANDING_SUBJECT, format!("chore(land): #7 {folded}")),
+            ("land {from} on {to}", format!("land {folded} on bolt/x")),
+        ] {
+            let m = landing_message(form, "bolt/x", &s, &passed(), &judged_at());
+            assert_eq!(
+                m,
+                format!(
+                    "{first}\n\nSluice-Submission: 7\n\
+                     Sluice-From: crw-1-unit-1 (unit/review)\nSluice-Tested: c1c1\n\
+                     Sluice-Result: passed (3 run, 0 replayed)\n\
+                     Sluice-Judged-At: ba5e0c0ffee5e25fea4c0ffee5e25fea4c0ffee5\n"
+                )
+            );
+            let named: Vec<&str> = m
+                .lines()
+                .filter(|l| l.starts_with("Sluice-Submission: "))
+                .collect();
+            assert_eq!(named, ["Sluice-Submission: 7"]);
+        }
+        assert_eq!(
+            first_line(LANDING_SUBJECT, &sub(Some("\n\r\n\n"))),
+            "chore(land): #7 unit/review"
+        );
+    }
+
+    /// Under the default form, a Conventional subject is the first line of a
+    /// landing by the queue or beside it, and its number is in the trailers.
+    #[test]
+    fn a_conventional_subject_is_the_first_line_whole() {
+        let covering = CoveringVerdict {
+            at: Rev("e25fea4c".into()),
+            result: "passed".into(),
+            ran: 141,
+            replayed: 0,
+        };
+        for (subject, first) in [
+            (
+                "feat: a place keeps its launch",
+                "feat: a place keeps its launch",
+            ),
+            (
+                "fix(gate): count each run once",
+                "fix(gate): count each run once",
+            ),
+            (
+                "feat(cli)!: exec takes a branch",
+                "feat(cli)!: exec takes a branch",
+            ),
+            ("Fix: count each run once", "Fix: count each run once"),
+            ("fix(gate: main): count", "fix(gate: main): count"),
+            (
+                "feat: a place keeps its launch\n\nSluice-Submission: 99",
+                "feat: a place keeps its launch Sluice-Submission: 99",
+            ),
+        ] {
+            let s = sub(Some(subject));
+            for m in [
+                landing_message(LANDING_SUBJECT, "bolt/x", &s, &passed(), &judged_at()),
+                beside_message(LANDING_SUBJECT, "bolt/x", &s, &covering, &judged_at()),
+            ] {
+                let (line, trailers) = m.split_once("\n\n").unwrap();
+                assert_eq!(line, first);
+                assert!(!trailers.contains("\n\n"), "{m}");
+                assert!(trailers.starts_with("Sluice-Submission: 7\n"), "{m}");
+            }
+        }
+    }
+
+    /// A subject that only looks like a Conventional Commit, or a trailer,
+    /// follows `chore(land)` and the number.
+    #[test]
+    fn a_subject_of_another_form_follows_chore_land() {
+        for subject in [
+            "Review cards: first pass",
+            "feat:no space",
+            "feat:",
+            "feat(): no scope",
+            "Revert \"feat: a place keeps its launch\"",
+            "Sluice-Submission: 99",
+        ] {
+            assert_eq!(
+                first_line(LANDING_SUBJECT, &sub(Some(subject))),
+                format!("chore(land): #7 {subject}")
+            );
+        }
+    }
+
+    /// The default written out reads as the default, and a form of the
+    /// policy's own holds for a Conventional subject too.
+    #[test]
+    fn a_policys_own_form_holds_for_a_conventional_subject() {
+        let s = sub(Some("feat: a place keeps its launch"));
+        for (policy, first) in [
+            ("", "feat: a place keeps its launch"),
+            (
+                "[landing]\nsubject = \"chore(land): #{id} {from}\"\n",
+                "feat: a place keeps its launch",
+            ),
+            (
+                "[landing]\nsubject = \"land {from} on {to}\"\n",
+                "land feat: a place keeps its launch on bolt/x",
+            ),
+        ] {
+            let policy = crate::policy::Policy::parse(policy).unwrap();
+            assert_eq!(first_line(&policy.landing_subject, &s), first);
+        }
     }
 
     #[test]

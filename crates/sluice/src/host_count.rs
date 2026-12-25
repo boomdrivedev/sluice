@@ -34,9 +34,11 @@
 //!
 //! The hold is what keeps the lock short: a starter takes `.lock`, counts,
 //! locks its hold, writes its entry and lets `.lock` go, then sets up and
-//! starts its run, which may take minutes; once the run's supervisor holds
-//! the run directory, the starter lets the hold go and the supervisor's own
-//! lock keeps the entry counted. Two starters, of any repositories, never
+//! starts its run, which may take minutes. The hold goes with the start of
+//! the run's supervisor, which in `sluice host` outlasts the call that asks
+//! for it: it is let go once the supervisor holds the run directory, whose
+//! lock keeps the entry counted from then, and a start that ends without
+//! one removes the entry. Two starters, of any repositories, never
 //! both take the bound's last run.
 //!
 //! Nothing but the entries and the limit decides an admission: no load or
@@ -90,6 +92,13 @@ pub struct Entry {
     /// for an older sluice's entry, which holds the even share.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<Cost>,
+    /// It is a check asked for at a landed revision, whose entry is a
+    /// session's in every other way: it holds none of the combinations'
+    /// reserve, and an older sluice on the host reads it as one. It is left
+    /// out of each repository's share
+    /// (`sluice-runs-named-checks-at-a-landed-revision-when-asked@b46bad36b85c`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked: bool,
 }
 
 impl Entry {
@@ -123,7 +132,8 @@ impl BranchRuns {
 pub struct Holds {
     /// Submissions' runs.
     pub queue: Cost,
-    /// Session runs and previews' commands.
+    /// Session runs, previews' commands and checks asked for at a landed
+    /// revision.
     pub sessions: Cost,
 }
 
@@ -244,6 +254,19 @@ impl HostCount {
         Ok(out)
     }
 
+    /// The checks running on the host, each as its entry records it, the
+    /// one admitted first before the others.
+    pub fn checks(&self) -> Result<Vec<Entry>> {
+        let mut out = Vec::new();
+        for (name, e) in self.recorded()? {
+            if self.live(&name, &e)? {
+                out.push(e);
+            }
+        }
+        out.sort_by(|a, b| a.admitted.cmp(&b.admitted));
+        Ok(out)
+    }
+
     /// The cores and memory the checks running on the host hold, by kind,
     /// an entry that names no cost holding the even share, `share` cores.
     pub fn holds(&self, share: usize) -> Result<Holds> {
@@ -256,13 +279,14 @@ impl HostCount {
         Ok(out)
     }
 
-    /// Each repository's checks running on the host, both kinds counted:
-    /// its runs under test, by which the next part of the bound that
-    /// frees goes to the repository with the fewest.
+    /// Each repository's checks running on the host, both kinds counted
+    /// and none that was asked for at a landed revision: its runs under
+    /// test, by which the next part of the bound that frees goes to the
+    /// repository with the fewest.
     pub fn under_test(&self) -> Result<std::collections::BTreeMap<PathBuf, usize>> {
         let mut out = std::collections::BTreeMap::new();
         for (name, e) in self.recorded()? {
-            if self.live(&name, &e)? {
+            if !e.asked && self.live(&name, &e)? {
                 *out.entry(e.repository).or_default() += 1;
             }
         }
@@ -339,8 +363,8 @@ impl HostCount {
     }
 
     /// Whether the entry `name` counts. The hold is read first: it is let
-    /// go only once the supervisor holds the run directory, so a run
-    /// between the two is never missed.
+    /// go only once the supervisor holds the run directory, or has ended, so
+    /// a run between the two is never missed.
     fn live(&self, name: &str, entry: &Entry) -> Result<bool> {
         Ok(held(&self.dir.join(format!("{name}.hold")))? || supervised(&entry.run_dir)?)
     }
@@ -369,8 +393,10 @@ impl Admission {
         std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))
     }
 
-    /// The run's supervisor holds its run directory, which keeps the
-    /// entry counted from now: let the hold go.
+    /// The run's supervisor holds its run directory, or held it and has
+    /// ended, so its lock alone keeps the entry counted from now: let the
+    /// hold go. Called before the supervisor holds it, the next admission
+    /// removes the entry of a run that goes on.
     pub fn started(mut self) {
         self.hold = None;
     }
@@ -477,6 +503,7 @@ mod tests {
             admitted: "2026-10-23T00:00:00Z".into(),
             branch: None,
             cost: None,
+            asked: false,
         }
     }
 

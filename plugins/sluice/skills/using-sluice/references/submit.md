@@ -21,7 +21,7 @@ Full reference: <https://agentplot.github.io/sluice/reference/commands/>.
 
 ```
 refused: export fails the settings check:
-  .config/sluice.toml line 12, the gate of main, #nope: no task of the tree has the tag nope
+  .config/sluice.toml line 12, the gate of main, #nope: no task of the tree has the tag nope (judged by sluice 0.138.0)
 the agent working in export adds the task or stops requiring it, in the same work, and submits again
 ```
 
@@ -38,11 +38,14 @@ on the words:
   task or tell the user.
 - The policy doesn't parse, or no `[branches]` table names the branch: mend
   `.config/sluice.toml` where the refusal points.
+- `[pools.github] setup names bun, which sluice does not know`: name a setup
+  that sluice knows. If a newer sluice knows it, this host's sluice, whose
+  version the refusal gives, has to be updated first: tell the user.
 - `unit/a lacks the latest of main: take main in first`: the table or the task
   may have landed since you branched. Merge the branch, then submit again.
 
 `--json` lists each refusal under `error.settings`, with its `file`, `line`,
-`gate`, `entry` and `why`.
+`gate`, `entry`, `why` and `sluice`, the version that judged it.
 
 A `warning:` that says the task runner could not be started means that the
 submission was taken with its required checks unread; its combination is
@@ -256,17 +259,30 @@ passed · landed as b7d2e94
 ## Landing commits
 
 One merge commit per submission: first parent the branch, second parent your
-head. Its first line names the work, `chore(land): #12 Batch review cards` by
-default: the submit's `--subject`, the title of the pull request it was taken
-from, or your branch with neither. Trailers record who submitted it and what
-was tested:
+head. Its first line names the work: the submit's `--subject`, the title of the
+pull request it was taken from, or your branch with neither. By default:
+
+- A Conventional Commit, such as `feat: batch review cards`, is the first line
+  whole. Give one where the landing is to read as a feature or a fix.
+- Any other subject, and a branch's name, follows `chore(land)` and the
+  submission's number: `chore(land): #12 Batch review cards`.
+
+A policy's own `[landing] subject` holds for every subject. Trailers record the
+submission's number, who submitted it, what was tested and the revision whose
+gate judged it:
 
 ```
 Sluice-Submission: 12
 Sluice-From: agent-1 (touches)
 Sluice-Tested: 9ab3d07c11
 Sluice-Result: passed (2 run, 31 replayed)
+Sluice-Judged-At: c41e8f2d907a3b5e1c6f84d2a0b9e7c3f5182d6a
 ```
+
+`Sluice-Judged-At` is, in full, the revision of the branch whose checks and
+policy your work was judged by: the one the landing moved the branch from.
+Submissions that landed together name the same one, so read it there and
+never from the commit's first parent.
 
 A change that landed beside the queue names no combination, since none
 was run. Its result is its own, passed with nothing run, followed by the
@@ -277,6 +293,7 @@ branch that result landed as and its own words:
 Sluice-Submission: 15
 Sluice-From: agent-4 (guide)
 Sluice-Result: passed (0 run, 0 replayed) beside the queue: no required check reads its changes; covered by the result at b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47, passed (2 run, 31 replayed)
+Sluice-Judged-At: b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47
 ```
 
 A tool that reads a branch's head as passed reads the first word of
