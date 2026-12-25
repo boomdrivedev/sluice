@@ -4,7 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use super::{Change, NewSubmission, RunRef, WhyDropped};
+use super::checks::seconds_between;
+use super::{Change, NewSubmission, RunRead, RunRef, Taken, WhyDropped};
 use crate::line::Line;
 use crate::records::{
     AskedChecks, Beside, BranchHold, Candidate, CandidateState, Claim, ConflictRecord,
@@ -12,7 +13,8 @@ use crate::records::{
     QueueStep, RunState, SentBack, State, Submission, SystemRun, Tested, WayBack, Withdrawal,
     SUBMISSION_SCHEMA,
 };
-use sluice_seams::TaskLog;
+use crate::{proof, start_failures};
+use sluice_seams::{Source, TaskLog};
 
 /// Who writes a change, and when.
 #[derive(Clone, Copy, Debug)]
@@ -26,6 +28,7 @@ pub(super) struct Writer<'a> {
 /// Write `change`, which `by` made, into `line`.
 pub(super) fn apply(line: &mut Line, by: Writer<'_>, change: &Change) {
     let now = by.at;
+    let by_host = by.host;
     match change {
         Change::Submitted(new) => submitted(line, now, new),
         Change::Withdrawn {
@@ -134,6 +137,45 @@ pub(super) fn apply(line: &mut Line, by: Writer<'_>, change: &Change) {
             line.doc.candidates.retain(|c| c.id != *combination);
             line.doc.release.extend(places);
         }
+        Change::TestBegan {
+            combination,
+            every_check,
+            runs,
+            taken,
+        } => test_began(line, by, combination, *every_check, runs, taken.as_ref()),
+        Change::TestedAgain { combination } => {
+            if let Some(c) = line.candidate_mut(combination) {
+                c.state = CandidateState::Testing;
+                c.passed_at = None;
+            }
+        }
+        Change::NotAsked {
+            combination,
+            checks,
+        } => {
+            let Some(c) = line.candidate_mut(combination) else {
+                return;
+            };
+            c.not_asked = checks.clone();
+            let combination = c.revision.clone();
+            line.log(
+                now,
+                Event::NotAsked {
+                    combination,
+                    checks: checks.clone(),
+                },
+            );
+        }
+        Change::EveryCheck { combination } => {
+            if let Some(c) = line.candidate_mut(combination) {
+                c.every_check = true;
+            }
+        }
+        Change::RunNarrowed { run, checks } => {
+            if let Some((_, r)) = run_of(line, run) {
+                r.checks = checks.clone();
+            }
+        }
         Change::RunOpened { owner, opened } => {
             let Some(x) = line.owner_mut(owner) else {
                 return;
@@ -167,16 +209,37 @@ pub(super) fn apply(line: &mut Line, by: Writer<'_>, change: &Change) {
             r.state = RunState::Claimed;
             r.place = place.clone();
             r.claim = holder.as_deref().map(|h| Claim::new(h, now));
-            if let Some(h) = holder {
-                r.declined.remove(h);
-                let system = r.system.clone();
+            let host = holder.as_deref().unwrap_or(by_host);
+            r.declined.remove(host);
+            let system = r.system.clone();
+            if place.is_some() {
+                line.doc.next_place += 1;
+            }
+            // A pool's claim is said once its job is started.
+            if host.starts_with("pool/") {
+                return;
+            }
+            line.log(
+                now,
+                Event::Claimed {
+                    combination: combination.clone(),
+                    system,
+                    host: host.into(),
+                    unanswered: None,
+                },
+            );
+            // The branch's lead says what it tests; another host's claim is
+            // said by itself.
+            let leads = line.doc.lead.as_deref().is_none_or(|l| l == by_host);
+            let tested = line.candidate(&run.owner).filter(|_| leads);
+            if let (Some(c), Some(place)) = (tested, place) {
+                let submissions = c.submissions.clone();
                 line.log(
                     now,
-                    Event::Claimed {
+                    Event::Testing {
                         combination,
-                        system,
-                        host: h.clone(),
-                        unanswered: None,
+                        submissions,
+                        place: place.clone(),
                     },
                 );
             }
@@ -190,17 +253,15 @@ pub(super) fn apply(line: &mut Line, by: Writer<'_>, change: &Change) {
             };
             claim.dispatched = Some(now.into());
             let (host, system) = (claim.by.clone(), r.system.clone());
-            if unanswered.is_some() {
-                line.log(
-                    now,
-                    Event::Claimed {
-                        combination,
-                        system,
-                        host,
-                        unanswered: unanswered.clone(),
-                    },
-                );
-            }
+            line.log(
+                now,
+                Event::Claimed {
+                    combination,
+                    system,
+                    host,
+                    unanswered: unanswered.clone(),
+                },
+            );
         }
         Change::RunStarted { run, handle, since } => {
             let Some((combination, r)) = run_of(line, run) else {
@@ -210,6 +271,18 @@ pub(super) fn apply(line: &mut Line, by: Writer<'_>, change: &Change) {
             r.run = handle.clone();
             r.running = Some(since.clone());
             let system = r.system.clone();
+            // How long a pool took from its dispatch to the start is kept
+            // for its usual start.
+            let waited = r.claim.as_ref().and_then(|k| {
+                let pool = start_failures::pool_of(&k.by)?;
+                let at = k.dispatched.as_deref()?;
+                Some((pool, seconds_between(at, since)?))
+            });
+            if let Some((pool, waited)) = waited {
+                let pool = pool.trim_start_matches("pool/");
+                line.doc
+                    .note_pool_start(pool, waited.max(0.0).round() as u64);
+            }
             line.log(
                 now,
                 Event::Running {
@@ -224,18 +297,29 @@ pub(super) fn apply(line: &mut Line, by: Writer<'_>, change: &Change) {
             ended,
             failed,
             log,
+            left,
+            lost,
+            read,
         } => {
+            if let Some(read) = read {
+                read_said(line, by, run, read);
+            }
             line.add_failed(&run.owner, run.run, failed.clone());
             if let Some(log) = log {
                 line.add_run_log(&run.owner, run.run, log.clone());
             }
+            // A run that decided nothing counts on each submission it held.
             line.count_no_outcome(&run.owner, ended);
             let Some((combination, r)) = run_of(line, run) else {
                 return;
             };
             r.state = RunState::Ended;
             r.ended = Some(ended.as_ref().clone());
-            let (system, closes) = (r.system.clone(), r.place.is_none());
+            r.lost = lost.clone();
+            if !left {
+                r.place = None;
+            }
+            let system = r.system.clone();
             line.log(
                 now,
                 Event::Ended {
@@ -246,8 +330,73 @@ pub(super) fn apply(line: &mut Line, by: Writer<'_>, change: &Change) {
                 },
             );
             // With no checkout to let go, nothing of it is left to do.
-            if closes {
+            if !left {
                 closed(line, now, run);
+            }
+        }
+        Change::EndCounted { owner } => {
+            if let Some(x) = line.owner_mut(owner) {
+                *x.not_run_runs += 1;
+            }
+        }
+        Change::ResultRecorded { owner, result } => {
+            let Some(combination) = line.owner(owner).map(|x| x.revision) else {
+                return;
+            };
+            let (task, hash) = (result.task.clone(), result.hash.clone());
+            let event = match &result.source {
+                Source::Ran { host } => Event::Ran {
+                    combination,
+                    task,
+                    hash,
+                    outcome: result.outcome,
+                    host: host.clone(),
+                },
+                Source::Replayed { from_run_at } => Event::Replayed {
+                    combination,
+                    task,
+                    hash,
+                    outcome: result.outcome,
+                    from_run_at: from_run_at.clone(),
+                },
+            };
+            line.log(now, event);
+        }
+        Change::ProofMissing { host, unkept } => {
+            for event in proof::note(&mut line.doc.proof_missing, host, unkept, false, now) {
+                line.log(now, event);
+            }
+        }
+        Change::ProofKept { host } => {
+            for event in proof::note(&mut line.doc.proof_missing, host, &[], true, now) {
+                line.log(now, event);
+            }
+        }
+        Change::StartFailed { run, host, failed } => {
+            let Some(owner) = line.owner(&run.owner) else {
+                return;
+            };
+            let Some(r) = owner.runs.get(run.run) else {
+                return;
+            };
+            let first = line.doc.first_combination().cloned();
+            let unstarted = start_failures::Unstarted {
+                host,
+                system: r.system.as_deref(),
+                asked: owner.asked(),
+                step: &failed.step,
+                words: &failed.words,
+                claimed: r.claim.as_ref().map(|c| c.at.as_str()),
+                first: first.as_ref(),
+            };
+            for event in start_failures::note(&mut line.doc.start_failures, &unstarted, now) {
+                line.log(now, event);
+            }
+        }
+        Change::StartedAgain { host, system } => {
+            let standing = &mut line.doc.start_failures;
+            for event in start_failures::end(standing, host, system.as_deref(), now) {
+                line.log(now, event);
             }
         }
         Change::RunLost { run, lost } => {
@@ -540,6 +689,122 @@ pub(super) fn apply(line: &mut Line, by: Writer<'_>, change: &Change) {
                 a.error = Some(error.clone());
             }
         }
+    }
+}
+
+/// The runs of `combination` are opened, and it is under test: each run, the
+/// one that the deciding host takes with it, then the test.
+fn test_began(
+    line: &mut Line,
+    by: Writer<'_>,
+    combination: &str,
+    every_check: bool,
+    runs: &[SystemRun],
+    taken: Option<&Taken>,
+) {
+    let now = by.at;
+    let Some(c) = line.candidate_mut(combination) else {
+        return;
+    };
+    c.state = CandidateState::Testing;
+    c.every_check = every_check;
+    c.opened = Some(now.into());
+    c.runs = runs.to_vec();
+    if let Some((taken, r)) = taken.and_then(|t| Some((t, c.runs.get_mut(t.run)?))) {
+        r.state = RunState::Claimed;
+        r.place = Some(taken.place.clone());
+        r.claim = taken.by.as_deref().map(|h| Claim::new(h, now));
+    }
+    let c = c.clone();
+    if taken.is_some() {
+        line.doc.next_place += 1;
+    }
+    for (run, r) in c.runs.iter().enumerate() {
+        line.log(
+            now,
+            Event::Opened {
+                combination: c.revision.clone(),
+                system: r.system.clone(),
+                run,
+            },
+        );
+        if r.state == RunState::Claimed {
+            line.log(
+                now,
+                Event::Claimed {
+                    combination: c.revision.clone(),
+                    system: r.system.clone(),
+                    host: by.host.into(),
+                    unanswered: None,
+                },
+            );
+        }
+    }
+    line.sub_mut(c.newest()).tested = Some(Tested {
+        combination: c.revision.clone(),
+        on: c.on.clone(),
+        submissions: c.submissions.clone(),
+    });
+    line.log(
+        now,
+        Event::Testing {
+            combination: c.revision.clone(),
+            submissions: c.submissions.clone(),
+            place: taken.map(|t| t.place.clone()).unwrap_or_default(),
+        },
+    );
+}
+
+/// What the reading of run `run`'s report said beside its outcomes, each a
+/// line of the branch's log.
+fn read_said(line: &mut Line, by: Writer<'_>, run: &RunRef, read: &RunRead) {
+    let Some(combination) = line.owner(&run.owner).map(|x| x.revision) else {
+        return;
+    };
+    let mut said = Vec::new();
+    if let Some(d) = &read.detail {
+        said.push(Event::Detail {
+            combination: combination.clone(),
+            system: d.system.clone(),
+            detail: d.said.clone(),
+            kept_out: d.kept_out.clone(),
+            refusals_unread: d.refusals_unread.clone(),
+            refused: d.refused.clone(),
+        });
+    }
+    for (task, tests) in &read.quarantined {
+        said.push(Event::Quarantined {
+            combination: combination.clone(),
+            task: task.clone(),
+            tests: tests.clone(),
+        });
+    }
+    if let Some(why) = &read.quarantine_unread {
+        said.push(Event::QuarantineUnread {
+            combination: combination.clone(),
+            why: why.clone(),
+        });
+    }
+    if !read.unproven.is_empty() {
+        said.push(Event::Unproven {
+            combination: combination.clone(),
+            tasks: read.unproven.iter().map(|u| u.task.clone()).collect(),
+            keys: read.unproven.clone(),
+        });
+    }
+    if !read.uncounted.is_empty() {
+        said.push(Event::Uncounted {
+            combination,
+            tasks: read.uncounted.clone(),
+            host: by.host.into(),
+        });
+    }
+    for event in said {
+        line.log(by.at, event);
+    }
+    if let Some(c) = line.candidate_mut(&run.owner) {
+        c.ran += read.ran;
+        c.replayed += read.replayed;
     }
 }
 

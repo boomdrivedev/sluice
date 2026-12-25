@@ -3,10 +3,10 @@
 //! answers is written into the records in one commit.
 
 use anyhow::{anyhow, bail, Result};
-use weir_decide::{Decide, Message};
+use weir_decide::{Act, Decide, Message};
 
 use crate::line::Line;
-use crate::machine::{Branch, BranchName, Change, Machine, Refusal, Request, Turn};
+use crate::machine::{Branch, BranchName, Change, Job, Machine, Refusal, Request, Turn};
 use crate::Sluice;
 
 /// What a turn decided, and the branch with it.
@@ -15,6 +15,14 @@ pub(crate) struct Turned {
     pub changes: Vec<Change>,
     /// The branch as the turn leaves it.
     pub line: Line,
+}
+
+/// What the function answers to one message.
+pub(crate) struct Answer {
+    /// Each change, in order, which the branch holds by now.
+    pub changes: Vec<Change>,
+    /// Each act that it asks for.
+    pub acts: Vec<Act<Job>>,
 }
 
 impl Sluice<'_> {
@@ -26,27 +34,56 @@ impl Sluice<'_> {
         line: &mut Line,
         request: Request,
     ) -> Result<std::result::Result<Vec<Change>, Refusal>> {
+        debug_assert_eq!(branch, line.branch);
+        let decided = self.decide_at(line, &self.now(), &Message::Request(request));
+        Ok(decided.map(|answer| answer.changes))
+    }
+
+    /// Decide `message` over `line` at the time `now`, and write each change
+    /// that it makes into `line`.
+    pub(crate) fn decide_at(
+        &self,
+        line: &mut Line,
+        now: &str,
+        message: &Message<Machine>,
+    ) -> std::result::Result<Answer, Refusal> {
+        line.turns += 1;
         let state = Branch {
             turn: Turn {
-                at: self.now(),
+                at: now.into(),
                 // Each write of a branch's records takes the version after
-                // the one that it read, so no two events have one id.
-                id: format!("{branch}@{}", line.version + 1),
+                // the one that it read, and holds its turns in order, so no
+                // two events have one id.
+                id: format!("{}@{}.{}", line.branch, line.version + 1, line.turns),
                 host: self.peer.name.clone(),
             },
             line: line.clone(),
         };
-        let name = BranchName(branch.into());
-        let decision = match Machine.decide(&name, &state, &Message::Request(request)) {
-            Ok(decision) => decision,
-            Err(refusal) => return Ok(Err(refusal)),
-        };
+        let name = BranchName(line.branch.clone());
+        let decision = Machine.decide(&name, &state, message)?;
         let mut changes = Vec::new();
         for event in decision.events() {
             event.apply(line);
             changes.extend(event.changes.iter().cloned());
         }
-        Ok(Ok(changes))
+        Ok(Answer {
+            changes,
+            acts: decision.acts().cloned().collect(),
+        })
+    }
+
+    /// Decide `request`, which this sluice makes itself from `line` as it
+    /// stands, so that nothing refuses it: each change that it made.
+    pub(crate) fn settle(
+        &self,
+        line: &mut Line,
+        now: &str,
+        request: Request,
+    ) -> Result<Vec<Change>> {
+        match self.decide_at(line, now, &Message::Request(request)) {
+            Ok(answer) => Ok(answer.changes),
+            Err(refusal) => not_its_own(&line.branch, &refusal),
+        }
     }
 
     /// What `request` comes to on `branch` as it reads now, with nothing

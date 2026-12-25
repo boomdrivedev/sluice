@@ -10,10 +10,11 @@ use sluice_seams::{Listed, Listing, Rev, SettingsRefusal, SettingsRefused, Start
 use tracing::{info, warn};
 
 use super::{
-    capped, end_run, failed_step, given_checks, lacking_runs, lost, note_unstarted, passes_through,
-    warn_unstarted, with_none, Releases,
+    capped, failed_step, note_unstarted, passes_through, run_ref, warn_unstarted, Releases,
 };
 use crate::line::{Line, RunOwner};
+use crate::machine::checks::{given_checks, lost, with_none};
+use crate::machine::runs::{refused_end, End, Hold, How};
 use crate::policy::{Policy, Rules};
 use crate::records::{
     Candidate, CandidateState, CheckOutcome, Ended, Event, FailedTask, GateHold, RunState,
@@ -195,7 +196,7 @@ impl Sluice<'_> {
     /// candidate; or not passed, blaming nobody, where the branch's own
     /// revision has each fault already. Whether it was written: not where
     /// the branch's own tasks could not be read here.
-    fn refuse(
+    pub(super) fn refuse(
         &self,
         line: &mut Line,
         id: &str,
@@ -237,38 +238,6 @@ impl Sluice<'_> {
         Ok(true)
     }
 
-    /// Before the runs candidate `id` lacks open, as a landing that changed
-    /// the gate leaves it: the checks of that gate it drops with their
-    /// tasks. Whether its runs may be judged this round: not where the
-    /// reading waits, when it stays under test.
-    pub(super) fn read_lacking(
-        &self,
-        line: &mut Line,
-        id: &str,
-        rules: &Rules,
-        home: Option<&str>,
-        now: &str,
-    ) -> Result<Option<bool>> {
-        let c = line.candidate(id).expect("a lacking candidate").clone();
-        match self.read_gate(line, &c.revision, rules, now)? {
-            GateRead::Asked(none) => {
-                leave_out(line, id, none, now);
-                let x = line.candidate(id).expect("a lacking candidate");
-                return Ok(Some(!lacking_runs(x, rules, home).is_empty()));
-            }
-            GateRead::Refused(why) => {
-                if self.refuse(line, id, why, now)? {
-                    return Ok(Some(false));
-                }
-            }
-            GateRead::Waits => {}
-        }
-        let x = line.candidate_mut(id).expect("a lacking candidate");
-        x.state = CandidateState::Testing;
-        x.passed_at = None;
-        Ok(None)
-    }
-
     /// Whether run `i` of candidate `c`, no check of which its combination
     /// can change, may end with no job started for it: a job's start makes
     /// the settings check, so this host makes it in its place. A tree that
@@ -279,6 +248,7 @@ impl Sluice<'_> {
         line: &mut Line,
         c: &RunOwner,
         i: usize,
+        rules: &Rules,
         now: &str,
     ) -> Result<bool> {
         match self.refusals_at(&line.branch, &c.revision, line.doc.base.as_ref()) {
@@ -288,7 +258,14 @@ impl Sluice<'_> {
             }
             Ok(why) => {
                 self.read_again(line, now);
-                end_run(line, &c.id, i, refused_end(why, now), now);
+                let end = End {
+                    run: run_ref(&c.id, i),
+                    hold: Hold::Open,
+                    rules: rules.clone(),
+                    left: false,
+                    how: How::Refused(why),
+                };
+                self.end_in(line, now, end)?;
                 Ok(false)
             }
             Err(e) if passes_through(&e) => Err(e),
@@ -338,22 +315,18 @@ impl Sluice<'_> {
                 ..SettingsRefusal::default()
             }],
         };
+        let end = End {
+            run: run_ref(&c.id, i),
+            hold: Hold::Claimed(claim.into()),
+            rules: rules.clone(),
+            left: false,
+            how: match unusable {
+                true => How::Unusable(format!("could not start: {why}")),
+                false => How::Refused(refused),
+            },
+        };
         self.update(branch, |l| {
-            let now = self.now();
-            let Some(r) = l.owner_mut(&c.id).and_then(|x| x.runs.get_mut(i)) else {
-                return Ok(());
-            };
-            if r.state == RunState::Claimed && r.holder() == Some(claim) {
-                let end = match unusable {
-                    true => {
-                        let given = given_checks(c, r, rules);
-                        with_none(&lost(&given, &format!("could not start: {why}")), &now)
-                    }
-                    false => refused_end(refused.clone(), &now),
-                };
-                r.place = None;
-                end_run(l, &c.id, i, end, &now);
-            }
+            self.end_in(l, &self.now(), end.clone())?;
             Ok(())
         })
     }
@@ -389,33 +362,19 @@ impl Sluice<'_> {
     /// settings check for `why`: ended failed by it alone, so nothing is
     /// recorded under any check's key, and its checkout, where one was
     /// made, released once that end is written.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn refused_run(
         &self,
         branch: &str,
+        rules: &Rules,
         c: &RunOwner,
         i: usize,
         place: &str,
         why: &[SettingsRefusal],
         releases: &mut Releases,
     ) -> Result<()> {
-        let made = self.seams.checkout.made()?.iter().any(|p| p == place);
-        self.update(branch, |l| {
-            let now = self.now();
-            let Some(r) = l.owner_mut(&c.id).and_then(|x| x.runs.get_mut(i)) else {
-                return Ok(());
-            };
-            if r.state != RunState::Claimed || r.place.as_deref() != Some(place) {
-                return Ok(());
-            }
-            if !made {
-                r.place = None;
-            }
-            end_run(l, &c.id, i, refused_end(why.to_vec(), &now), &now);
-            Ok(())
-        })?;
-        if made {
-            self.release_ended(branch, &c.id, i, place, releases)?;
-        }
+        let how = How::Refused(why.to_vec());
+        self.end_placed(branch, rules, &c.id, i, place, how, releases)?;
         Ok(())
     }
 
@@ -725,19 +684,6 @@ fn hold_on_gate(
             ids: hold.ids.clone(),
         };
         line.log(now, event);
-    }
-}
-
-/// The end of a run whose tree fails the settings check for `why`.
-fn refused_end(why: Vec<SettingsRefusal>, now: &str) -> Ended {
-    Ended {
-        at: now.to_string(),
-        outcomes: [(SETTINGS_CHECK.to_string(), CheckOutcome::Failed)].into(),
-        timed_out: false,
-        why: None,
-        untaken: false,
-        never_cached: Vec::new(),
-        settings: why,
     }
 }
 

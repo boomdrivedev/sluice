@@ -356,7 +356,9 @@ impl AskedChecks {
         for run in chain.iter().map(|n| &self.runs[*n]) {
             // What a run held again is read from it alone: a job that was
             // lost ends a tag as one, and the next each task of it.
-            outcomes.retain(|k, _| !run.checks.contains(k) && !crate::step::stands_for_every(k));
+            outcomes.retain(|k, _| {
+                !run.checks.contains(k) && !crate::machine::checks::stands_for_every(k)
+            });
             let Some(ended) = &run.ended else {
                 continue;
             };
@@ -371,7 +373,10 @@ impl AskedChecks {
             .map(|(check, _)| check.clone())
             .collect();
         // What stands for every check of a run is each of them again.
-        match left.iter().any(|c| crate::step::stands_for_every(c)) {
+        match left
+            .iter()
+            .any(|c| crate::machine::checks::stands_for_every(c))
+        {
             true => self.runs[chain[0]].checks.clone(),
             false => left,
         }
@@ -612,7 +617,7 @@ impl ReadFrom<'_> {
         // The tasks a name of a run's end stands for: a run that was lost
         // names its checks as they were asked.
         let root = &e.runs[chain[0]].checks;
-        let named = |name: &String| match crate::step::stands_for_every(name) {
+        let named = |name: &String| match crate::machine::checks::stands_for_every(name) {
             true => e.tasks_of_all(root),
             false => e.tasks_of(name),
         };

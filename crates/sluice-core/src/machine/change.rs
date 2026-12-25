@@ -2,11 +2,14 @@
 //! one event with a list of these, each in the words of the branch's facts,
 //! and [`super::record::apply`] is the one place that says what each does.
 
-use sluice_seams::{Contested, CoveringVerdict, Rev, RunHandle, Submitter};
+use sluice_seams::{
+    Contested, CoveringVerdict, NotRun, Rev, RunDetail, RunHandle, StartFailed, Submitter,
+    TaskResult,
+};
 
 use crate::records::{
     AskedCheck, CandidateState, Ended, FailedTask, LandingCommitRecord, LandingIntent, LostRun,
-    RunLog, SystemRun,
+    RunLog, SystemRun, UnprovenKey,
 };
 use crate::settings::GateEntry;
 
@@ -45,6 +48,56 @@ pub struct NewSubmission {
     pub span: Option<String>,
     /// The drive that its work belongs to, where its submit named one.
     pub drive: Option<String>,
+}
+
+/// The hold of a run that is taken: by whom, and in which place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Taken {
+    /// The run's place among its owner's runs.
+    pub run: usize,
+    /// The host; none on a branch that one host's own files hold, whose lead
+    /// holds every claim.
+    pub by: Option<String>,
+    /// The place that the run is made in.
+    pub place: String,
+}
+
+/// What the reading of a run's report said beside the outcome of each check.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunRead {
+    /// The run passed.
+    pub passed: bool,
+    /// How many tasks it ran.
+    pub ran: usize,
+    /// How many tasks it replayed.
+    pub replayed: usize,
+    /// What its replays saved, in milliseconds.
+    pub saved_ms: u64,
+    /// What its runner said of it.
+    pub detail: Option<Box<Detail>>,
+    /// Each check that passed by passing over quarantined tests, with them.
+    pub quarantined: Vec<(String, Vec<String>)>,
+    /// Why the list of quarantined tests could not be read.
+    pub quarantine_unread: Option<String>,
+    /// Each replay that no counted pass proves.
+    pub unproven: Vec<UnprovenKey>,
+    /// Each check whose result the gate does not count.
+    pub uncounted: Vec<String>,
+}
+
+/// What a runner said of a run, and what its executor refused it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Detail {
+    /// The system that it ran on.
+    pub system: Option<String>,
+    /// The runner's own words and figures.
+    pub said: RunDetail,
+    /// The checks that the runner keeps out of its CI mode.
+    pub kept_out: Vec<String>,
+    /// Why what the executor refused could not be read.
+    pub refusals_unread: Option<String>,
+    /// What the executor refused the run.
+    pub refused: Option<String>,
 }
 
 /// Why a landing that was begun does not go on.
@@ -113,12 +166,50 @@ pub enum Change {
         /// Its id.
         combination: String,
     },
+    /// The runs of a combination were opened, and it is under test.
+    TestBegan {
+        /// Its id.
+        combination: String,
+        /// Whether its runs run every check that they hold.
+        every_check: bool,
+        /// The runs, in order.
+        runs: Vec<SystemRun>,
+        /// The one that the deciding host takes in the same write.
+        taken: Option<Taken>,
+    },
+    /// A combination that passed is under test again, since the gate asks
+    /// for a check that its runs do not hold.
+    TestedAgain {
+        /// Its id.
+        combination: String,
+    },
+    /// The checks of the gate that a combination drops with their tasks,
+    /// and of which no result is asked for.
+    NotAsked {
+        /// Its id.
+        combination: String,
+        /// The checks.
+        checks: Vec<String>,
+    },
+    /// What a combination changes could not be read, so its runs run every
+    /// check that they hold.
+    EveryCheck {
+        /// Its id.
+        combination: String,
+    },
     /// A combination or an ask got one more run.
     RunOpened {
         /// What owns it.
         owner: String,
         /// The run.
         opened: Box<SystemRun>,
+    },
+    /// An open run holds fewer checks: the rest are another run's.
+    RunNarrowed {
+        /// The run.
+        run: RunRef,
+        /// The checks that it keeps.
+        checks: Vec<String>,
     },
     /// A host or a pool's job took a run.
     RunClaimed {
@@ -156,6 +247,55 @@ pub enum Change {
         failed: Vec<FailedTask>,
         /// Where its output is kept, where it failed.
         log: Option<RunLog>,
+        /// Its place is still to be let go. A run with none left closes as
+        /// it ends.
+        left: bool,
+        /// What the run, or one before it, left not run, which its record
+        /// says until a later one is read.
+        lost: Option<LostRun>,
+        /// What the reading of its report said, where it gave one.
+        read: Option<Box<RunRead>>,
+    },
+    /// One more run in a row left a check not run and failed none.
+    EndCounted {
+        /// What owns the run.
+        owner: String,
+    },
+    /// The result of a task in a run was recorded.
+    ResultRecorded {
+        /// What owns the run.
+        owner: String,
+        /// The result.
+        result: Box<TaskResult>,
+    },
+    /// Passes of a run have no outcome, since the host that ran it kept no
+    /// proof of them.
+    ProofMissing {
+        /// The host.
+        host: String,
+        /// Each pass, with why.
+        unkept: Vec<NotRun>,
+    },
+    /// The host kept the proof of a run again.
+    ProofKept {
+        /// The host.
+        host: String,
+    },
+    /// A run could not start: the queue's own fault, and nobody's work.
+    StartFailed {
+        /// The run.
+        run: RunRef,
+        /// The host, or `pool/<pool>`.
+        host: String,
+        /// The step that failed, with its words.
+        failed: StartFailed,
+    },
+    /// The host or the pool started a run again.
+    StartedAgain {
+        /// The host, or `pool/<pool>`.
+        host: String,
+        /// The run's system.
+        system: Option<String>,
     },
     /// What a run gave was lost, and with which checks not run.
     RunLost {

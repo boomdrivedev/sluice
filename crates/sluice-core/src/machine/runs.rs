@@ -1,0 +1,900 @@
+//! Runs: who takes one, how it starts and ends, what follows it, and the
+//! verdict that the ends of a combination's runs give.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sluice_seams::{NotRun, RunHandle, SettingsRefusal, StartFailed};
+
+use super::checks::{
+    empty, failing, gate_of, given_checks, lost, ours, placed_checks, read_runs, seconds_between,
+    waited_for, waits_there, with_none, RunsRead, AT_BOUND, LOST, NOT_RUN_BOUND, NO_END,
+    NO_LIVE_HOST,
+};
+use super::forming::Gate;
+use super::report::{JobEnd, Kept, Report};
+use super::{Change, Draft, Judged, Refusal, RunRead, RunRef};
+use crate::asked::chains;
+use crate::line::{HoldsRuns, RunOwner};
+use crate::policy::Rules;
+use crate::records::{
+    CandidateState, CheckOutcome, Ended, FailedTask, LostRun, RunLog, RunState, SystemRun,
+    SETTINGS_CHECK,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// A host that takes runs, by what decides which it may take.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claimer {
+    /// Its name.
+    pub name: String,
+    /// The signer that it signs as.
+    pub signer: Option<String>,
+    /// The systems that its own `[runs]` names; none where it names none,
+    /// and it runs those of the system it is.
+    pub systems: Option<Vec<String>>,
+    /// The policy's name for the system that it is.
+    pub home: Option<String>,
+    /// The branch's policy lists the key that it signs with.
+    pub listed: bool,
+}
+
+impl Claimer {
+    /// Whether it may take `run`, one of the runs that `c` holds: open, of a
+    /// system that it runs, one whose checks may all run on it by the signer
+    /// it signs as, whatever room it has
+    /// (`a-policy-lists-where-a-check-may-run@840893b4924b`), and one whose
+    /// result signed by it the gate would count.
+    pub fn may_take(&self, c: &dyn HoldsRuns, run: &SystemRun, rules: &Rules) -> bool {
+        run.state == RunState::Open
+            && run.claim.is_none()
+            && self.runs_system(run)
+            && rules.may_run_on(&placed_checks(c, run, rules), self.signer.as_deref())
+            && self.counts(run, rules)
+    }
+
+    /// Whether it runs `run`'s system: a run for no system, or for one that
+    /// its `[runs]` names, or for the one that it is.
+    pub fn runs_system(&self, run: &SystemRun) -> bool {
+        match (&self.systems, run.system.as_deref()) {
+            (_, None) => true,
+            (Some(list), Some(s)) => list.iter().any(|x| x == s),
+            (None, Some(_)) => ours(run, self.home.as_deref()),
+        }
+    }
+
+    /// Whether the gate would count `run`'s result signed by it: any where
+    /// each host's own files hold the branch, and otherwise one by a signer
+    /// that the gate trusts for what it needs, with a key that the policy
+    /// lists (`a-run-counts-only-through-a-signer-the-gate-trusts`).
+    pub fn counts(&self, run: &SystemRun, rules: &Rules) -> bool {
+        if !rules.signed {
+            return true;
+        }
+        let Some(signer) = &self.signer else {
+            return false;
+        };
+        let Some((may_confine, _)) = rules.claims.get(signer) else {
+            return false;
+        };
+        let system = run.system.as_deref().or(self.home.as_deref());
+        self.listed && (!rules.confined || *may_confine) && rules.may_claim(signer, system)
+    }
+}
+
+/// Who takes a run.
+#[derive(Clone, Debug)]
+pub enum By {
+    /// A host, with its part of its own room held.
+    Host(Claimer),
+    /// A pool, by the claim `pool/<pool>/<n>-<revision>`, its job to be
+    /// started.
+    Pool(String),
+}
+
+/// A run is taken.
+#[derive(Clone, Debug)]
+pub struct Claim {
+    /// The gate as whoever takes the run holds it. A host takes a run under
+    /// the gate that it holds, and the run's end is judged under the one in
+    /// force, so a host behind a landing refuses itself nothing.
+    pub rules: Rules,
+    /// The run.
+    pub run: RunRef,
+    /// Who takes it.
+    pub by: By,
+    /// The place that it is made in.
+    pub place: String,
+}
+
+pub(super) fn claim(draft: &mut Draft, claim: &Claim) -> Result<(), Refusal> {
+    let rules = &claim.rules;
+    let closed = || Refusal::NotOpen(claim.run.clone());
+    let owner = draft.line.owner(&claim.run.owner).ok_or_else(closed)?;
+    if claim.run.run >= owner.runs.len() {
+        return Err(closed());
+    }
+    let run = owner.placed(claim.run.run);
+    let (host, may) = match &claim.by {
+        By::Host(host) => (host.name.as_str(), host.may_take(&owner, &run, rules)),
+        By::Pool(name) => (
+            name.as_str(),
+            run.state == RunState::Open && run.claim.is_none(),
+        ),
+    };
+    let at = &draft.turn.at;
+    let waits =
+        matches!(claim.by, By::Host(_)) && waits_there(&draft.line, host, &run, owner.asked(), at);
+    if !may || waits {
+        return Err(closed());
+    }
+    // A branch in one host's own files keeps no claims.
+    let by = match &claim.by {
+        By::Host(_) if !rules.signed => None,
+        _ => Some(host.to_string()),
+    };
+    draft.change(Change::RunClaimed {
+        run: claim.run.clone(),
+        by,
+        place: Some(claim.place.clone()),
+    });
+    Ok(())
+}
+
+/// The checks of an open run, bound for a pool, that its combination cannot
+/// change: they pass with nothing run, and no job starts for them.
+#[derive(Clone, Debug)]
+pub struct Spare {
+    /// The run.
+    pub run: RunRef,
+    /// The checks; `None` where what the combination changes could not be
+    /// read, so that its runs run every check.
+    pub checks: Option<Vec<String>>,
+}
+
+pub(super) fn spare(draft: &mut Draft, spare: &Spare) {
+    let run = &spare.run;
+    let Some(checks) = &spare.checks else {
+        draft.change(Change::EveryCheck {
+            combination: run.owner.clone(),
+        });
+        return;
+    };
+    let Some(r) = draft.run(run).filter(|r| r.state == RunState::Open) else {
+        return;
+    };
+    let (kept, spared): (Vec<String>, Vec<String>) =
+        r.checks.iter().cloned().partition(|c| !checks.contains(c));
+    if spared.is_empty() {
+        return;
+    }
+    let ended = Ended {
+        outcomes: spared
+            .iter()
+            .map(|check| (check.clone(), CheckOutcome::Passed))
+            .collect(),
+        why: Some(super::checks::NOTHING_READ.into()),
+        ..with_none(&[], &draft.turn.at)
+    };
+    // Where they are not all that it holds, they end in a run of their own,
+    // of the same system.
+    let whole = kept.is_empty();
+    let at = match whole {
+        true => run.clone(),
+        false => {
+            let own = SystemRun {
+                checks: spared,
+                opened: Some(draft.turn.at.clone()),
+                declined: BTreeMap::new(),
+                lost: None,
+                ..r
+            };
+            draft.change(Change::RunNarrowed {
+                run: run.clone(),
+                checks: kept,
+            });
+            let run = draft.line.owner(&run.owner).map_or(0, |x| x.runs.len());
+            draft.change(Change::RunOpened {
+                owner: spare.run.owner.clone(),
+                opened: Box::new(own),
+            });
+            RunRef {
+                owner: spare.run.owner.clone(),
+                run,
+            }
+        }
+    };
+    draft.change(Change::RunEnded {
+        run: at,
+        ended: Box::new(ended),
+        failed: Vec::new(),
+        log: None,
+        left: false,
+        lost: None,
+        read: None,
+    });
+}
+
+/// Which open runs of a combination a live executor may take, whatever room
+/// it has.
+#[derive(Clone, Debug)]
+pub struct Look {
+    /// The gate in force.
+    pub gate: Gate,
+    /// The combination, or the ask.
+    pub owner: String,
+    /// Each open run, by its place among the owner's runs, and whether one
+    /// may take it.
+    pub takeable: BTreeMap<usize, bool>,
+}
+
+pub(super) fn look(draft: &mut Draft, look: &Look) -> Result<(), Refusal> {
+    look.gate.check(&draft.line)?;
+    let rules = &look.gate.rules;
+    let Some(owner) = draft.line.owner(&look.owner) else {
+        return Ok(());
+    };
+    for (&n, &takeable) in &look.takeable {
+        let Some(r) = owner.runs.get(n).filter(|r| r.state == RunState::Open) else {
+            continue;
+        };
+        let run = RunRef {
+            owner: look.owner.clone(),
+            run: n,
+        };
+        if r.no_executor == takeable {
+            draft.change(Change::RunUnplaceable {
+                run: run.clone(),
+                none: !takeable,
+            });
+        }
+        // A run that a live executor may take is under no limit while it
+        // waits: its limit counts from its own start.
+        let opened = r.opened.as_deref().or(owner.opened.as_deref());
+        let waited = opened.and_then(|o| seconds_between(o, &draft.turn.at));
+        let over = rules
+            .timeout
+            .zip(waited)
+            .is_some_and(|(limit, waited)| waited >= limit.as_secs_f64());
+        if takeable || !over || owner.asked() {
+            continue;
+        }
+        let why = match r.declined.is_empty() {
+            false => waited_for(&r.declined),
+            true => NO_LIVE_HOST.to_string(),
+        };
+        let none = lost(&given_checks(&owner, r, rules), &why);
+        draft.change(Change::RunEnded {
+            run,
+            ended: Box::new(Ended {
+                untaken: true,
+                ..with_none(&none, &draft.turn.at)
+            }),
+            failed: Vec::new(),
+            log: None,
+            left: false,
+            lost: r.lost.clone(),
+            read: None,
+        });
+    }
+    Ok(())
+}
+
+/// A host turns down each open run that it may take, for what it lacks. It
+/// says so once for each reason.
+#[derive(Clone, Debug)]
+pub struct Decline {
+    /// The gate that it reads its runs under.
+    pub rules: Rules,
+    /// The host.
+    pub host: Claimer,
+    /// What it lacks.
+    pub why: String,
+}
+
+pub(super) fn decline(draft: &mut Draft, decline: &Decline) {
+    // One that signs with a key that the policy does not list says so on
+    // each run that it would take with a listed key.
+    let host = Claimer {
+        listed: true,
+        ..decline.host.clone()
+    };
+    let owners: Vec<RunOwner> = draft
+        .line
+        .owners_at_work(false)
+        .chain(draft.line.owners_at_work(true))
+        .collect();
+    for c in owners {
+        for (run, r) in c.runs.iter().enumerate() {
+            let said = r.declined.get(&host.name) == Some(&decline.why);
+            if said || !host.may_take(&c, r, &decline.rules) {
+                continue;
+            }
+            draft.change(Change::RunDeclined {
+                run: RunRef {
+                    owner: c.id.clone(),
+                    run,
+                },
+                host: host.name.clone(),
+                why: decline.why.clone(),
+            });
+        }
+    }
+}
+
+/// A pool was asked for the job of a run.
+#[derive(Clone, Debug)]
+pub struct Dispatched {
+    /// The run.
+    pub run: RunRef,
+    /// The claim that the job is started under.
+    pub claim: String,
+    /// The forge's words, where it gave no answer that could be read.
+    pub unanswered: Option<String>,
+}
+
+pub(super) fn dispatched(draft: &mut Draft, sent: &Dispatched) {
+    let claimed = |r: &SystemRun| r.holder() == Some(sent.claim.as_str());
+    if draft.run(&sent.run).is_some_and(|r| claimed(&r)) {
+        draft.change(Change::RunDispatched {
+            run: sent.run.clone(),
+            unanswered: sent.unanswered.clone(),
+        });
+    }
+}
+
+/// How a run is held by whoever speaks for it. What is said of a run that is
+/// held otherwise by now changes nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// Open, and taken by nobody.
+    Open,
+    /// Taken, to be made in this place.
+    Place(String),
+    /// Taken under this claim, and not started.
+    Claimed(String),
+    /// Running under this claim; `None` on a branch that keeps no claims.
+    Running(Option<String>),
+    /// Taken or running under this claim.
+    Held(String),
+}
+
+impl Hold {
+    fn holds(&self, r: &SystemRun) -> bool {
+        let by = |claim: &str| r.holder() == Some(claim);
+        match self {
+            Hold::Open => r.state == RunState::Open && r.claim.is_none(),
+            Hold::Place(place) => {
+                r.state == RunState::Claimed && r.place.as_deref() == Some(place.as_str())
+            }
+            Hold::Claimed(claim) => r.state == RunState::Claimed && by(claim),
+            Hold::Running(claim) => r.state == RunState::Running && r.holder() == claim.as_deref(),
+            Hold::Held(claim) => r.state.held() && by(claim),
+        }
+    }
+}
+
+/// The checks of a run began.
+#[derive(Clone, Debug)]
+pub struct Started {
+    /// The run.
+    pub run: RunRef,
+    /// How it is held.
+    pub hold: Hold,
+    /// What the runner knows it by, for a run of a host.
+    pub handle: Option<RunHandle>,
+    /// When they began, by the run's own record.
+    pub since: String,
+}
+
+pub(super) fn started(draft: &mut Draft, started: &Started) {
+    let Some(r) = draft.run(&started.run) else {
+        return;
+    };
+    if r.state != RunState::Claimed || !started.hold.holds(&r) {
+        return;
+    }
+    draft.change(Change::RunStarted {
+        run: started.run.clone(),
+        handle: started.handle.clone(),
+        since: started.since.clone(),
+    });
+    // A run that this host started ends its failure to start one
+    // (`a-run-whose-gate-never-started-blames-no-one`).
+    if started.handle.is_some() {
+        let host = draft.turn.host.clone();
+        draft.started_again(host, None);
+    }
+}
+
+/// A run's end.
+#[derive(Clone, Debug)]
+pub struct End {
+    /// The run.
+    pub run: RunRef,
+    /// How it is held. The end of a run that is held otherwise by now
+    /// changes nothing.
+    pub hold: Hold,
+    /// The gate that the run was given its checks under.
+    pub rules: Rules,
+    /// Whether its place is still to be let go.
+    pub left: bool,
+    /// What it came to.
+    pub how: How,
+}
+
+/// What a run came to.
+#[derive(Clone, Debug)]
+pub enum How {
+    /// Its host had no room for it: it counts toward nothing.
+    NoRoom,
+    /// Its place could not be made: it counts toward nothing.
+    Unmade(Vec<NotRun>),
+    /// Its checks could not be started: the queue's own fault, kept for the
+    /// host or the pool, and nobody's work
+    /// (`a-run-whose-gate-never-started-blames-no-one`).
+    NotStarted {
+        /// The host, or `pool/<pool>`.
+        host: String,
+        /// The step that failed, with its words.
+        failed: StartFailed,
+        /// Each check that was not run, with why.
+        not_run: Vec<NotRun>,
+    },
+    /// Nothing can start it where it was to run, for the branch's own
+    /// fault: it counts toward nothing.
+    Unusable(String),
+    /// The settings check refuses its tree, for these.
+    Refused(Vec<SettingsRefusal>),
+    /// Its executor stopped before it reported.
+    Stopped {
+        /// The system that it ran on.
+        system: Option<String>,
+        /// What it printed until then, once that is kept.
+        kept: Option<Kept>,
+    },
+    /// Its holder showed no sign of life for the bound.
+    Lapsed {
+        /// The system that it was to run on.
+        system: Option<String>,
+        /// Why.
+        why: String,
+    },
+    /// Its report.
+    Reported(Box<Report>),
+    /// What the job of a pool handed over.
+    Job(Box<JobEnd>),
+}
+
+pub(super) fn end(draft: &mut Draft, end: &End) {
+    let Some(owner) = draft.line.owner(&end.run.owner) else {
+        return;
+    };
+    let Some(r) = owner.runs.get(end.run.run).filter(|r| end.hold.holds(r)) else {
+        return;
+    };
+    let given = given_checks(&owner, r, &end.rules);
+    let now = draft.turn.at.clone();
+    let run = &end.run;
+    let plain = |ended: Ended| Ending {
+        ended,
+        failed: Vec::new(),
+        log: None,
+        lost: r.lost.clone(),
+        read: None,
+    };
+    let ending = match &end.how {
+        How::NoRoom => plain(with_none(&lost(&given, AT_BOUND), &now)),
+        How::Unmade(not_run) => {
+            let lost = draft.say_lost(run, not_run);
+            Ending {
+                lost: Some(lost),
+                ..plain(with_none(not_run, &now))
+            }
+        }
+        How::NotStarted {
+            host,
+            failed,
+            not_run,
+        } => {
+            // A pool's run is said lost by the pool's fault alone.
+            let lost = match host.starts_with("pool/") {
+                true => r.lost.clone(),
+                false => Some(draft.say_lost(run, not_run)),
+            };
+            draft.change(Change::StartFailed {
+                run: run.clone(),
+                host: host.clone(),
+                failed: failed.clone(),
+            });
+            Ending {
+                lost,
+                ..plain(with_none(not_run, &now))
+            }
+        }
+        How::Unusable(why) => plain(with_none(&lost(&given, why), &now)),
+        How::Refused(why) => plain(refused_end(why.clone(), &now)),
+        How::Stopped { system, kept } => {
+            draft.change(Change::RunLost {
+                run: run.clone(),
+                lost: LostRun {
+                    host: draft.turn.host.clone(),
+                    system: r.system.clone(),
+                    not_run: Vec::new(),
+                },
+            });
+            let host = draft.turn.host.clone();
+            let none = lost(&given, LOST);
+            let on = (system.as_deref(), host.as_str());
+            draft.unreported(run, &none, on, r.lost.clone(), kept.as_ref())
+        }
+        How::Lapsed { system, why } => {
+            let host = r.holder().unwrap_or(&draft.turn.host).to_string();
+            draft.change(Change::ClaimLapsed {
+                run: run.clone(),
+                host: host.clone(),
+            });
+            let none = lost(&given, why);
+            let on = (system.as_deref(), host.as_str());
+            draft.unreported(run, &none, on, r.lost.clone(), None)
+        }
+        How::Reported(report) => super::report::reported(draft, &owner, run, &end.rules, report),
+        How::Job(job) => super::report::job_ended(draft, &owner, run, &given, job),
+    };
+    draft.change(Change::RunEnded {
+        run: run.clone(),
+        ended: Box::new(ending.ended),
+        failed: ending.failed,
+        log: ending.log,
+        left: end.left,
+        lost: ending.lost,
+        read: ending.read.map(Box::new),
+    });
+}
+
+/// What a run's end writes.
+pub(super) struct Ending {
+    pub ended: Ended,
+    pub failed: Vec<FailedTask>,
+    pub log: Option<RunLog>,
+    pub lost: Option<LostRun>,
+    pub read: Option<RunRead>,
+}
+
+/// The end of a run whose tree fails the settings check for `why`.
+pub(crate) fn refused_end(why: Vec<SettingsRefusal>, now: &str) -> Ended {
+    Ended {
+        outcomes: [(SETTINGS_CHECK.to_string(), CheckOutcome::Failed)].into(),
+        settings: why,
+        ..with_none(&[], now)
+    }
+}
+
+impl Draft {
+    /// The run that `run` names, as it stands.
+    pub(super) fn run(&self, run: &RunRef) -> Option<SystemRun> {
+        self.line.owner(&run.owner)?.runs.get(run.run).cloned()
+    }
+
+    /// `host` started a run again: its failures to start one end.
+    pub(super) fn started_again(&mut self, host: String, system: Option<String>) {
+        let every = !host.starts_with("pool/");
+        let failed =
+            |f: &crate::records::StartFailure| f.host == host && (every || f.system == system);
+        if self.line.doc.start_failures.iter().any(failed) {
+            self.change(Change::StartedAgain { host, system });
+        }
+    }
+
+    /// Say that `run`, held by this host, left `not_run` not run.
+    fn say_lost(&mut self, run: &RunRef, not_run: &[NotRun]) -> LostRun {
+        let lost = LostRun {
+            host: self.turn.host.clone(),
+            system: self.run(run).and_then(|r| r.system),
+            not_run: not_run.to_vec(),
+        };
+        self.change(Change::RunLost {
+            run: run.clone(),
+            lost: lost.clone(),
+        });
+        lost
+    }
+
+    /// The end of `run`, which gave no report, so that each check in `none`
+    /// was not run: counted toward its runs in a row, with no outcome for
+    /// them under the bound, and past it each read failed with why. Nothing
+    /// of it is recorded under a key. The run was `on` that system and host,
+    /// and `before` is what its record said was left not run.
+    fn unreported(
+        &mut self,
+        run: &RunRef,
+        none: &[NotRun],
+        on: (Option<&str>, &str),
+        before: Option<LostRun>,
+        kept: Option<&Kept>,
+    ) -> Ending {
+        let now = self.turn.at.clone();
+        match self.count(run, none, false, on.0, on.1) {
+            Counted::Lost(lost) => Ending {
+                ended: with_none(none, &now),
+                failed: Vec::new(),
+                log: None,
+                lost: Some(lost),
+                read: None,
+            },
+            Counted::Failed(mut failed) => {
+                let ended = failing(&failed, &now);
+                let log = kept.map(|k| k.point(&mut failed));
+                Ending {
+                    ended,
+                    failed,
+                    log,
+                    lost: before,
+                    read: None,
+                }
+            }
+        }
+    }
+
+    /// What the checks `not_run` of `run` come to, held by `host`, on
+    /// `system`. Where the run judged none, it is one more run in a row that
+    /// left a check with no outcome; under the bound nobody is blamed, and
+    /// its follow-up runs them again
+    /// (`a-check-the-run-did-not-judge-has-no-outcome`). At the bound, or
+    /// `judged`, each is read failed, with why
+    /// (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`).
+    pub(super) fn count(
+        &mut self,
+        run: &RunRef,
+        not_run: &[NotRun],
+        judged: bool,
+        system: Option<&str>,
+        host: &str,
+    ) -> Counted {
+        if !judged {
+            self.change(Change::EndCounted {
+                owner: run.owner.clone(),
+            });
+            let counted = self.line.owner_mut(&run.owner).map(|x| *x.not_run_runs);
+            if counted.is_some_and(|n| n < NOT_RUN_BOUND) {
+                return Counted::Lost(LostRun {
+                    host: host.into(),
+                    system: self.run(run).and_then(|r| r.system),
+                    not_run: not_run.to_vec(),
+                });
+            }
+        }
+        let failed = |n: &NotRun| FailedTask {
+            task: n.task.clone(),
+            hash: String::new(),
+            log: None,
+            flaky: None,
+            system: system.map(str::to_string),
+            not_run: Some(n.reason.clone()),
+            failed_by: Vec::new(),
+            unsigned: None,
+            unsigned_pass: None,
+            settings: Vec::new(),
+        };
+        Counted::Failed(not_run.iter().map(failed).collect())
+    }
+
+    /// A run that follows `last`, one of the runs of `owner`, of its system
+    /// and with `checks` alone; with no replay where one was `unproven`, or
+    /// where that run had none. Why that run had no outcome goes with it.
+    fn follow_up(&mut self, owner: &str, last: usize, checks: Vec<String>, unproven: bool) {
+        let run = RunRef {
+            owner: owner.into(),
+            run: last,
+        };
+        let Some(before) = self.run(&run) else {
+            return;
+        };
+        self.change(Change::RunOpened {
+            owner: owner.into(),
+            opened: Box::new(SystemRun {
+                system: before.system,
+                checks,
+                state: RunState::Open,
+                place: None,
+                run: None,
+                no_replay: unproven || before.no_replay,
+                declined: BTreeMap::new(),
+                lost: before.lost,
+                opened: Some(self.turn.at.clone()),
+                claim: None,
+                running: None,
+                ended: None,
+                closed: None,
+                follows: Some(last),
+                no_executor: false,
+            }),
+        });
+    }
+}
+
+/// What the checks that a run did not run come to.
+pub(super) enum Counted {
+    /// They have no outcome, and are run again.
+    Lost(LostRun),
+    /// They are read failed.
+    Failed(Vec<FailedTask>),
+}
+
+/// Nothing of an ended run is left: its place was let go.
+#[derive(Clone, Debug)]
+pub struct Close {
+    /// The run.
+    pub run: RunRef,
+    /// The place that it held.
+    pub place: Option<String>,
+}
+
+pub(super) fn close(draft: &mut Draft, close: &Close) {
+    let host = draft.turn.host.clone();
+    let mine = |r: &SystemRun| r.holder().is_none_or(|h| h == host);
+    let ended = draft
+        .run(&close.run)
+        .is_some_and(|r| r.state == RunState::Ended && r.place == close.place && mine(&r));
+    if ended {
+        draft.change(Change::RunClosed {
+            run: close.run.clone(),
+        });
+    }
+}
+
+/// The verdict of a combination, once each of its runs has an end.
+#[derive(Clone, Debug)]
+pub struct Judge {
+    /// The gate in force.
+    pub gate: Gate,
+    /// The combination's id.
+    pub combination: String,
+    /// A run that was given no check by name may have planned no task and
+    /// passed: no gate names one, and the suite is no one command.
+    pub may_plan_none: bool,
+    /// What the settings check of its tree came to, where a run's end gives
+    /// a refusal.
+    pub tree: Option<Tree>,
+}
+
+/// What the settings check of a combination's tree came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tree {
+    /// It fails for these, its own work's fault.
+    Refused(Vec<SettingsRefusal>),
+    /// It fails only for what the branch itself names already, which nobody
+    /// is blamed for.
+    Held,
+}
+
+pub(super) fn judge(draft: &mut Draft, judge: &Judge) -> Result<(), Refusal> {
+    judge.gate.check(&draft.line)?;
+    let rules = &judge.gate.rules;
+    let Some(c) = draft.line.candidate(&judge.combination).cloned() else {
+        return Ok(());
+    };
+    if c.runs.is_empty() || !c.state.under_test() {
+        return Ok(());
+    }
+    let may_plan_none = judge.may_plan_none && gate_of(&c, rules).require.is_empty();
+    let read = read_runs(&c.runs, may_plan_none);
+    let mut failed: Vec<FailedTask> = match &judge.tree {
+        Some(Tree::Refused(why)) => vec![FailedTask::settings_check(why.clone())],
+        Some(Tree::Held) | None => Vec::new(),
+    };
+    let mut bounded = false;
+    if !read.failed && !read.timed_out {
+        let named = count_empty_ends(draft, &RunOwner::from(&c), &read, rules);
+        bounded = !named.is_empty();
+        failed.extend(named);
+    }
+    let held_on_a_key = draft
+        .line
+        .doc
+        .key_held
+        .as_ref()
+        .is_some_and(|h| c.submissions.iter().all(|id| h.ids.contains(id)));
+    let result = if judge.tree == Some(Tree::Held) {
+        // Formed again once the branch gives or drops what it waits on.
+        CandidateState::NotPassed
+    } else if read.failed || bounded {
+        CandidateState::Failed
+    } else if read.timed_out {
+        CandidateState::TimedOut
+    } else if read.untaken || (read.waiting && held_on_a_key) {
+        // Nobody is blamed for a run that no live executor may take, nor for
+        // a hold on a key
+        // (`a-key-the-tree-does-not-bear-out-holds-the-branch`).
+        CandidateState::NotPassed
+    } else if read.waiting {
+        for (last, checks, unproven) in read.follow {
+            draft.follow_up(&c.id, last, checks, unproven);
+        }
+        return Ok(());
+    } else {
+        CandidateState::Passed
+    };
+    let window = draft.line.doc.window;
+    let widens = result == CandidateState::Passed && c.on == judge.gate.at;
+    draft.change(Change::Judged(Box::new(Judged {
+        combination: c.id,
+        result,
+        failed,
+        window: match widens {
+            true => (window + 1).min(rules.parallel),
+            false => window,
+        },
+    })));
+    Ok(())
+}
+
+/// Each run that `read` follows up for an end with no outcome at all,
+/// counted once toward the runs in a row
+/// (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed@639a26718cf8`):
+/// its checks read failed with why, where the bound is reached.
+fn count_empty_ends(
+    draft: &mut Draft,
+    c: &RunOwner,
+    read: &RunsRead,
+    rules: &Rules,
+) -> Vec<FailedTask> {
+    let mut failed = Vec::new();
+    for (n, ..) in &read.follow {
+        let r = &c.runs[*n];
+        if !r.ended.as_ref().is_some_and(empty) {
+            continue;
+        }
+        // One that was counted as it was written names its host and no
+        // check.
+        if r.lost.as_ref().is_some_and(|l| l.not_run.is_empty()) {
+            continue;
+        }
+        let run = RunRef {
+            owner: c.id.clone(),
+            run: *n,
+        };
+        let none = lost(&given_checks(c, r, rules), NO_END);
+        let host = r.holder().unwrap_or(&draft.turn.host).to_string();
+        match draft.count(&run, &none, false, r.system.as_deref(), &host) {
+            Counted::Lost(lost) => draft.change(Change::RunLost { run, lost }),
+            Counted::Failed(named) => failed.extend(named),
+        }
+    }
+    failed
+}
+
+/// A run after each one of an ask that ended with checks left with no
+/// result, with those alone.
+pub(super) fn follow_asked(draft: &mut Draft) {
+    let mut follow = Vec::new();
+    for a in &draft.line.doc.asked {
+        for chain in chains(&a.runs) {
+            let left = a.left(&chain);
+            let Some(&last) = chain.last() else {
+                continue;
+            };
+            if !a.runs[last].state.done() || left.is_empty() {
+                continue;
+            }
+            let unproven = a.runs[last]
+                .ended
+                .as_ref()
+                .is_some_and(|e| e.outcomes.values().any(|o| *o == CheckOutcome::Unproven));
+            follow.push((a.id.clone(), last, left, unproven));
+        }
+    }
+    for (owner, last, left, unproven) in follow {
+        draft.follow_up(&owner, last, left, unproven);
+    }
+}
+
+/// The open runs of `owner` that nobody has taken, by their place among its
+/// runs.
+pub fn unclaimed(owner: &RunOwner) -> BTreeSet<usize> {
+    let open = |r: &SystemRun| r.state == RunState::Open && r.claim.is_none();
+    (0..owner.runs.len())
+        .filter(|n| open(&owner.runs[*n]))
+        .collect()
+}

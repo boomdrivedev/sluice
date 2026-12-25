@@ -37,6 +37,9 @@ pub struct Line {
     steps_ended: Vec<EndedStep>,
     original: BTreeMap<String, Vec<u8>>,
     appended: Vec<u8>,
+    /// How many turns were decided over it since it was read, by which each
+    /// of their events has its own id.
+    pub(crate) turns: u32,
 }
 
 /// What owns runs, as a round reads it: a combination, or a landed revision
@@ -212,6 +215,7 @@ impl Line {
             steps_ended: Vec::new(),
             original: snapshot.files,
             appended: Vec::new(),
+            turns: 0,
         })
     }
 

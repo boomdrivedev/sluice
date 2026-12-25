@@ -52,7 +52,12 @@ impl Kept {
 
     /// Decide `request` and write what it changes; those changes.
     pub fn make(&mut self, request: Request) -> Result<Vec<Change>, Refusal> {
-        let (events, _) = self.ask(&Message::Request(request))?;
+        self.hear(&Message::Request(request))
+    }
+
+    /// Decide `message` and write what it changes; those changes.
+    pub fn hear(&mut self, message: &Message<Machine>) -> Result<Vec<Change>, Refusal> {
+        let (events, _) = self.ask(message)?;
         self.turns += 1;
         let mut changes = Vec::new();
         for event in events {

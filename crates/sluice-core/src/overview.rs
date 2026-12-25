@@ -418,7 +418,7 @@ impl RunView {
     /// Whether it ended passed with no job, since its combination changes
     /// nothing it reads.
     fn ran_nothing(&self) -> bool {
-        self.state.done() && self.why.as_deref() == Some(crate::step::NOTHING_READ)
+        self.state.done() && self.why.as_deref() == Some(crate::machine::checks::NOTHING_READ)
     }
 }
 
@@ -1356,7 +1356,7 @@ mod tests {
         // Its checks there passed with no job, which settles the system
         // alone, and not beside a run that still waits.
         let mut no_job = run(RunState::Closed, Some(false));
-        no_job.ended.as_mut().unwrap().why = Some(crate::step::NOTHING_READ.into());
+        no_job.ended.as_mut().unwrap().why = Some(crate::machine::checks::NOTHING_READ.into());
         let v = seen(vec![no_job.clone()]);
         assert_eq!(given(&v, 1), std::slice::from_ref(&arm64));
         for waits in [run(RunState::Closed, Some(true)), run(RunState::Open, None)] {

@@ -1,0 +1,675 @@
+//! What a run's report, or what a pool's job handed over, is read as: the
+//! outcome of each check of the run, and why where it has none.
+
+use std::collections::BTreeMap;
+
+use sluice_seams::{
+    FailedBy, NotRun, Outcome, Refused, RunReport, SettingsRefusal, Source, StartFailed,
+};
+
+use super::checks::{
+    first_run, given_checks, lost, outcomes_of, placed_checks, unjudged_in, with_none,
+    NOT_BORNE_OUT, UNCOUNTED, UNPROVEN,
+};
+use super::runs::{Counted, Ending};
+use super::signed::SignedResults;
+use super::{Change, Detail, Draft, RunRead, RunRef};
+use crate::line::RunOwner;
+use crate::policy::Rules;
+use crate::records::{
+    AskedChecks, CheckOutcome, Ended, FailedTask, ResultKind, ResultLine, RunLog, UnprovenKey,
+};
+use crate::verdict;
+
+/// What a run printed, kept.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    /// Where the output of the whole run is kept.
+    pub log: RunLog,
+    /// Where each task's own output is kept.
+    pub tasks: BTreeMap<String, String>,
+    /// Where the output of the other run of a flaky task is kept, by the
+    /// task.
+    pub other: BTreeMap<String, String>,
+}
+
+impl Kept {
+    /// Point each of `failed` at what it printed, its own or else the run's.
+    /// A check that another task failed never ran, and printed nothing.
+    pub(super) fn point(&self, failed: &mut [FailedTask]) -> RunLog {
+        for f in failed.iter_mut().filter(|f| f.failed_by.is_empty()) {
+            let own = self.tasks.get(&f.task).or(self.log.log.as_ref());
+            f.log = own.cloned();
+        }
+        self.log.clone()
+    }
+}
+
+/// The report of a run, of the checks that it was given alone, with what was
+/// read for it before the turn. Its results are recorded already
+/// (`every-check-run-is-recorded-before-the-verdict-is-read`).
+#[derive(Clone, Debug)]
+pub struct Report {
+    /// The report. The passes that the run kept no proof of are among its
+    /// checks not run, and those whose key the tree does not bear out for a
+    /// file that it lacks are left out.
+    pub report: RunReport,
+    /// The system that it ran on.
+    pub system: Option<String>,
+    /// The policy's name for the system of the host that read it.
+    pub home: Option<String>,
+    /// The tasks whose proof the run kept; `None` on a branch in one host's
+    /// own files, which asks for none.
+    pub proven: Option<Vec<String>>,
+    /// The tasks whose key the tree does not bear out for another cause.
+    pub refused: Vec<Refused>,
+    /// The tasks whose key names a file that the tree does not hold, the one
+    /// that the branch would hold on first.
+    pub lacking: Vec<Refused>,
+    /// Each pass and each replay that the run kept no proof of.
+    pub unkept: Vec<NotRun>,
+    /// Each replay among them.
+    pub unkept_replays: Vec<NotRun>,
+    /// It kept the proof of a pass that ran.
+    pub proved: bool,
+    /// The results recorded under its keys and on its combination, its own
+    /// with them.
+    pub results: Vec<ResultLine>,
+    /// The repository's list of quarantined tests.
+    pub list: verdict::List,
+    /// What it printed, once that is kept; `None` until then, and for a run
+    /// that keeps nothing.
+    pub kept: Option<Kept>,
+}
+
+/// The end that `read` gives `run`, one of the runs of `c`.
+pub(super) fn reported(
+    draft: &mut Draft,
+    c: &RunOwner,
+    run: &RunRef,
+    rules: &Rules,
+    read: &Report,
+) -> Ending {
+    let r = &c.runs[run.run];
+    let now = draft.turn.at.clone();
+    let host = draft.turn.host.clone();
+    let system = read.system.as_deref();
+    let mut report = read.report.clone();
+    note_proof(draft, &host, read);
+    for t in report.tasks.iter().chain(&report.dependencies) {
+        if read.proven.as_ref().is_none_or(|p| p.contains(&t.task)) {
+            draft.change(Change::ResultRecorded {
+                owner: c.id.clone(),
+                result: Box::new(t.clone()),
+            });
+        }
+    }
+    if c.asked() {
+        // No branch is held for a check that was asked for: it has no
+        // result, saying so, and is tried again within the bound.
+        report.not_run.extend(read.lacking.iter().map(not_run_of));
+    }
+    let checks = &given_checks(c, r, rules);
+    let mut v = verdict::read(
+        &report,
+        &c.revision,
+        &read.results,
+        rules,
+        system,
+        read.home.as_deref(),
+        read.proven.as_deref(),
+        checks,
+        &placed_checks(c, r, rules),
+        &read.list,
+    );
+    let unproven_by_key = !v.unproven.is_empty();
+    if rules.signed {
+        let not_borne = not_borne_out(c, run, rules, read, &report, &mut v);
+        report.not_run.extend(not_borne);
+    }
+    // A check failed under a key that the check profile refused says why, in
+    // the profile's words, on the submission blamed for it.
+    for f in &mut v.failed {
+        let refused = |r: &&Refused| r.task == f.task && r.key == f.hash;
+        if let Some(r) = read.refused.iter().find(refused) {
+            f.unsigned = Some(r.why.clone());
+        }
+    }
+    let mut said = RunRead {
+        detail: detail(read),
+        quarantined: v
+            .quarantined
+            .iter()
+            .map(|q| (q.task.clone(), q.tests.clone()))
+            .collect(),
+        quarantine_unread: v.quarantine_unread.clone(),
+        unproven: v.unproven.clone(),
+        saved_ms: v.saved_ms,
+        ran: v.ran,
+        replayed: v.replayed,
+        ..RunRead::default()
+    };
+    // A replay that no counted pass proves, or with no result on this
+    // combination, counts for nothing, and its follow-up runs it with no
+    // replay (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
+    let mut why: Option<String> = v.unproven.first().map(|u| match unproven_by_key {
+        true => UNPROVEN.into(),
+        false => u.why.clone(),
+    });
+    // Checks whose results this host signed with a key that the policy does
+    // not list are missing, never failed: the follow-up is open to a host
+    // whose results count.
+    if !v.missing.is_empty() && v.failed.is_empty() && !v.timed_out {
+        why.get_or_insert_with(|| UNCOUNTED.into());
+        said.uncounted.clone_from(&v.missing);
+    }
+    // On a revision that no verdict covers, a report that holds none of its
+    // checks is no pass (`an-uncovered-revision-runs-every-required-check`).
+    if c.every_check && !checks.is_empty() && report.tasks.is_empty() {
+        v.passed = false;
+        let unnamed = report.not_run.is_empty()
+            && v.unjudged.is_empty()
+            && v.none.is_empty()
+            && v.failed.is_empty();
+        for check in checks.iter().filter(|c| unnamed && c.starts_with('#')) {
+            v.none.push(NotRun {
+                task: check.clone(),
+                reason: verdict::NO_OUTCOME.into(),
+                key: None,
+            });
+        }
+    }
+    // A check whose key names a file that the tree does not hold has no
+    // outcome, in the profile's words
+    // (`a-key-the-tree-does-not-bear-out-holds-the-branch`).
+    let mut none: Vec<NotRun> = Vec::new();
+    for r in read.lacking.iter().filter(|_| !c.asked()) {
+        v.none.retain(|n| n.task != r.task);
+        none.push(not_run_of(r));
+        v.passed = false;
+    }
+    if let Some(n) = v.none.first().or(none.first()) {
+        why.get_or_insert_with(|| n.reason.clone());
+    }
+    // Each check of an asked run is read alone, so one that failed leaves
+    // the rest to be tried again. Beside a check of a combination that
+    // failed on its own result, one that the report holds nothing for keeps
+    // no outcome, and nobody is blamed for it.
+    let judged = (!v.failed.is_empty() && !c.asked()) || v.timed_out;
+    let mut not_run: Vec<NotRun> = report.not_run.iter().chain(&v.unjudged).cloned().collect();
+    match judged {
+        true => none.append(&mut v.none),
+        false => not_run.append(&mut v.none),
+    }
+    // Why its last run had no outcome goes once its next report is read.
+    let mut lost = None;
+    if !not_run.is_empty() {
+        match draft.count(run, &not_run, judged, system, &host) {
+            Counted::Failed(named) => {
+                v.passed = false;
+                v.failed.extend(named);
+            }
+            Counted::Lost(left) => {
+                draft.change(Change::RunLost {
+                    run: run.clone(),
+                    lost: left.clone(),
+                });
+                lost = Some(left);
+                why.get_or_insert_with(|| not_run[0].reason.clone());
+                none.extend(not_run);
+            }
+        }
+    }
+    let failed_or_cut = !v.passed && (v.timed_out || !v.failed.is_empty());
+    let log = read
+        .kept
+        .as_ref()
+        .filter(|_| failed_or_cut)
+        .map(|kept| kept.point(&mut v.failed));
+    point_at_flakes(draft, c, read, &report, &mut v.failed);
+    said.passed = v.passed;
+    Ending {
+        ended: Ended {
+            outcomes: outcomes_of(checks, &v, &report, &none),
+            timed_out: v.timed_out,
+            why: why.filter(|_| !v.timed_out && v.failed.is_empty()),
+            never_cached: never_cached(&report),
+            ..with_none(&[], &now)
+        },
+        failed: v.failed,
+        log,
+        lost,
+        read: Some(said),
+    }
+}
+
+fn not_run_of(r: &Refused) -> NotRun {
+    NotRun {
+        task: r.task.clone(),
+        reason: r.why.clone(),
+        key: Some(r.key.clone()),
+    }
+}
+
+/// The passes that the host kept no proof of begin or go on as its fault,
+/// or that fault ends, where it kept the proof of a pass that ran.
+fn note_proof(draft: &mut Draft, host: &str, read: &Report) {
+    if !read.unkept.is_empty() {
+        draft.change(Change::ProofMissing {
+            host: host.into(),
+            unkept: read.unkept.clone(),
+        });
+    } else if read.proved && draft.line.doc.proof_missing.iter().any(|p| p.host == host) {
+        draft.change(Change::ProofKept { host: host.into() });
+    }
+}
+
+/// What the runner said of the run, and what its executor refused it. No
+/// verdict reads it (`a-runners-own-figures-are-shown-and-never-read`).
+fn detail(read: &Report) -> Option<Box<Detail>> {
+    let report = &read.report;
+    let said = report.detail.clone().unwrap_or_default();
+    let nothing = said.is_empty()
+        && report.kept_out.is_empty()
+        && report.refusals_unread.is_none()
+        && report.refused.is_none();
+    (!nothing).then(|| {
+        Box::new(Detail {
+            system: read.system.clone(),
+            said,
+            kept_out: report.kept_out.clone(),
+            refusals_unread: report.refusals_unread.clone(),
+            refused: report.refused.clone(),
+        })
+    })
+}
+
+/// The tests of `report` that its runner never caches, as a run's end keeps
+/// them (`a-never-cached-tasks-result-counts-for-the-revision-it-ran-on`).
+fn never_cached(report: &RunReport) -> Vec<String> {
+    let tasks = report.tasks.iter().map(|t| &t.task);
+    tasks
+        .filter(|t| report.never_cached.contains(t))
+        .cloned()
+        .collect()
+}
+
+/// What the landing asks of each check that reads passed is asked here
+/// first, so a pass that nothing stands for on this combination is run again
+/// and blames no entry there
+/// (`a-check-the-run-did-not-judge-has-no-outcome`). A replay is unproven
+/// once, since its follow-up runs with no replay; any other is returned, as
+/// a check that was not run. One by a signer that the gate counts no pass
+/// of is left for the landing to say why.
+fn not_borne_out(
+    c: &RunOwner,
+    run: &RunRef,
+    rules: &Rules,
+    read: &Report,
+    report: &RunReport,
+    v: &mut verdict::Verdict,
+) -> Vec<NotRun> {
+    let r = &c.runs[run.run];
+    let signed = SignedResults {
+        results: &read.results,
+        combination: &c.revision,
+        rules,
+        home: read.home.as_deref(),
+        list: &read.list,
+    };
+    let on = signed.on(r.system.as_deref());
+    let (first, mut uncached) = first_run(&c.runs, r);
+    uncached.extend(report.never_cached.iter().map(String::as_str));
+    let held = given_checks(c, first, rules);
+    let mut not_borne = Vec::new();
+    for t in &report.tasks {
+        if v.failed.iter().any(|f| f.task == t.task)
+            || v.unproven.iter().any(|u| u.task == t.task)
+            || v.missing.contains(&t.task)
+        {
+            continue;
+        }
+        let places = rules.places_of_task(&t.task, &held);
+        let stands = signed.stands(
+            &on,
+            &t.task,
+            places.as_ref(),
+            uncached.contains(t.task.as_str()),
+        );
+        if !stands.runs_again() {
+            continue;
+        }
+        let refusal = |r: &&Refused| r.task == t.task && r.key == t.hash;
+        let unkept = |n: &&NotRun| n.task == t.task;
+        let (why, key) = match read.refused.iter().find(refusal) {
+            Some(r) => (r.why.clone(), Some(r.key.clone())),
+            None => match read.unkept_replays.iter().find(unkept) {
+                Some(n) => (n.reason.clone(), n.key.clone()),
+                None => (NOT_BORNE_OUT.into(), None),
+            },
+        };
+        v.passed = false;
+        if matches!(t.source, Source::Replayed { .. }) && !r.no_replay {
+            v.unproven.push(UnprovenKey {
+                task: t.task.clone(),
+                key: t.hash.clone(),
+                why,
+            });
+        } else {
+            not_borne.push(NotRun {
+                task: t.task.clone(),
+                reason: why,
+                key,
+            });
+        }
+    }
+    not_borne
+}
+
+/// Where each flaky task of `failed` has this run's own result, and where
+/// what the other run printed is kept. The time and the host are those of
+/// the newest line of the kind that this run reported for the task; neither
+/// for a result with no line.
+fn point_at_flakes(
+    draft: &Draft,
+    c: &RunOwner,
+    read: &Report,
+    report: &RunReport,
+    failed: &mut [FailedTask],
+) {
+    for f in failed {
+        let Some(k) = &mut f.flaky else {
+            continue;
+        };
+        let kind = report
+            .tasks
+            .iter()
+            .chain(&report.dependencies)
+            .find(|t| t.task == f.task && t.hash == f.hash)
+            .map(|t| match t.source {
+                Source::Ran { .. } => ResultKind::Ran,
+                Source::Replayed { .. } => ResultKind::Replayed,
+            });
+        let this = read
+            .results
+            .iter()
+            .filter(|l| {
+                Some(l.kind) == kind
+                    && l.task == f.task
+                    && l.hash == f.hash
+                    && l.branch == draft.line.branch
+                    && l.combination == c.revision
+                    && l.worktree.is_none()
+                    && l.system == read.system
+            })
+            .max_by(|a, b| a.at.cmp(&b.at));
+        k.at = this.map(|l| l.at.clone());
+        k.host = this.and_then(|l| l.host.clone());
+        let other = read.kept.as_ref().and_then(|k| k.other.get(&f.task));
+        k.other.log = other.cloned();
+    }
+}
+
+/// One check's result as a pool's sign job signed it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedResult {
+    /// The check.
+    pub check: String,
+    /// Its outcome.
+    pub outcome: Outcome,
+    /// It was replayed from the runner's cache.
+    pub replayed: bool,
+}
+
+/// What a pool's run that its record ends with nothing signed came to, as
+/// the record reads what its run job handed over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unsigned {
+    /// The run started and was lost before it reported, or its job handed
+    /// over no report and no why, a lapsed claim: each check it ends with
+    /// no outcome counts toward the runs in a row, as a host's lost run's
+    /// does (`a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
+    /// `a-run-whose-executor-stopped-has-no-outcome`).
+    Lost,
+    /// Its tests never began, or what it handed over counts for nothing:
+    /// it counts toward nothing
+    /// (`a-run-whose-gate-never-started-blames-no-one`).
+    Uncounted,
+    /// Its report passed and its runner planned no task, so there was
+    /// nothing to sign: where the run was given no check by name, it ends
+    /// with no outcome and none named, as a host's such run does, and its
+    /// reader says what that comes to.
+    PlannedNone,
+    /// Its job read that its tree fails the settings check for these, and
+    /// started no task. The job's word is unsigned, so its checks stay
+    /// undecided until the host that leads the branch reads the tree too
+    /// (`a-pools-refusal-blames-only-once-a-host-reads-the-same`).
+    Settings(Vec<SettingsRefusal>),
+}
+
+/// What a pool's job handed over at the end of its run, of the checks that
+/// the run was given alone.
+#[derive(Clone, Debug)]
+pub struct JobEnd {
+    /// The claim that the job ran under.
+    pub claim: String,
+    /// What its sign job signed.
+    pub signed: Vec<SignedResult>,
+    /// What it left with no result, each with why.
+    pub left: Vec<NotRun>,
+    /// Why a check has no result where nothing else says so.
+    pub why: String,
+    /// What it came to where nothing was signed.
+    pub unsigned: Unsigned,
+    /// The run could not start, at this step.
+    pub unstarted: Option<StartFailed>,
+    /// The run started.
+    pub started: bool,
+    /// The run's report, where it kept one.
+    pub report: Option<RunReport>,
+    /// Which tasks failed a check that an asked run was given.
+    pub failed_by: Vec<FailedBy>,
+    /// Where the pool keeps the job's log.
+    pub at: Option<String>,
+}
+
+/// The end that `job` gives `run`, one of the runs of `c`, which was `given`
+/// those checks.
+pub(super) fn job_ended(
+    draft: &mut Draft,
+    c: &RunOwner,
+    run: &RunRef,
+    given: &[String],
+    job: &JobEnd,
+) -> Ending {
+    let now = draft.turn.at.clone();
+    let r = &c.runs[run.run];
+    // A run that could not start is the pool's fault on its system, and one
+    // that started ends that fault there.
+    let pool = crate::start_failures::pool_of(&job.claim);
+    match (pool, &job.unstarted) {
+        (Some(host), Some(failed)) => draft.change(Change::StartFailed {
+            run: run.clone(),
+            host,
+            failed: failed.clone(),
+        }),
+        (Some(host), None) if job.started => draft.started_again(host, r.system.clone()),
+        _ => {}
+    }
+    let mut outcomes = signed_outcomes(job);
+    let ask = draft.line.doc.asked.iter().find(|a| a.id == c.id);
+    let timed_out = match (ask, &job.report) {
+        (Some(ask), Some(report)) => fill(report, ask, given, job, &mut outcomes),
+        _ => false,
+    };
+    // A tag that was given is read by the checks it names; a check that the
+    // job signed nothing of has no outcome.
+    let mut none: Vec<NotRun> = Vec::new();
+    for check in given {
+        outcomes.entry(check.clone()).or_insert_with(|| {
+            if check.starts_with('#') && !job.signed.is_empty() {
+                return CheckOutcome::Passed;
+            }
+            none.push(NotRun {
+                task: check.clone(),
+                reason: job.why.clone(),
+                key: None,
+            });
+            CheckOutcome::None {
+                why: job.why.clone(),
+            }
+        });
+    }
+    // Where nothing says what a run given no check by name came to, every
+    // check of the run has no outcome, but for one whose report passed with
+    // no task planned.
+    let nothing = outcomes.is_empty() && job.unsigned != Unsigned::PlannedNone;
+    if nothing {
+        none = lost(given, &job.why);
+        outcomes = with_none(&none, &now).outcomes;
+    }
+    // Nothing of an asked revision changes between two of its runs, so each
+    // check that a reported one leaves with no outcome counts toward the
+    // runs in a row, whatever it was left out for. So does each of a lost
+    // run, and of one that handed over a report with nothing signed of it.
+    let reported = c.asked() && job.report.is_some();
+    if reported {
+        none = unjudged_in(&outcomes);
+    }
+    let began = reported || (nothing && job.report.is_some());
+    let mut failed = Vec::new();
+    let mut left = r.lost.clone();
+    if (job.unsigned == Unsigned::Lost || began) && !none.is_empty() {
+        // An asked run's checks are each read alone.
+        let judged = !c.asked() && outcomes.values().any(|o| *o == CheckOutcome::Failed);
+        match draft.count(run, &none, judged, r.system.as_deref(), &job.claim) {
+            Counted::Lost(lost) => {
+                draft.change(Change::RunLost {
+                    run: run.clone(),
+                    lost: lost.clone(),
+                });
+                left = Some(lost);
+            }
+            Counted::Failed(named) => {
+                for n in &named {
+                    outcomes.insert(n.task.clone(), CheckOutcome::Failed);
+                }
+                failed.extend(named);
+            }
+        }
+    }
+    failed.extend(failed_by(job, r.system.as_deref(), &outcomes));
+    let undecided = outcomes
+        .values()
+        .any(|o| matches!(o, CheckOutcome::None { .. }));
+    let any_failed = outcomes.values().any(|o| *o == CheckOutcome::Failed);
+    let at = job.at.as_ref().filter(|_| c.asked() && any_failed);
+    Ending {
+        ended: Ended {
+            outcomes,
+            timed_out,
+            why: undecided.then(|| job.why.clone()),
+            never_cached: job.report.as_ref().map(never_cached).unwrap_or_default(),
+            settings: match &job.unsigned {
+                Unsigned::Settings(refused) => refused.clone(),
+                Unsigned::Lost | Unsigned::Uncounted | Unsigned::PlannedNone => Vec::new(),
+            },
+            ..with_none(&[], &now)
+        },
+        failed,
+        log: at.map(|at| RunLog {
+            system: r.system.clone(),
+            log: Some(at.clone()),
+        }),
+        lost: left,
+        read: None,
+    }
+}
+
+/// What a job signed of each check, and each check that it left out with
+/// why.
+fn signed_outcomes(job: &JobEnd) -> BTreeMap<String, CheckOutcome> {
+    let mut outcomes: BTreeMap<String, CheckOutcome> = job
+        .signed
+        .iter()
+        .map(|s| {
+            let outcome = match s.outcome {
+                _ if s.replayed => CheckOutcome::Unproven,
+                Outcome::Pass => CheckOutcome::Passed,
+                Outcome::Fail => CheckOutcome::Failed,
+            };
+            (s.check.clone(), outcome)
+        })
+        .collect();
+    for n in &job.left {
+        outcomes
+            .entry(n.task.clone())
+            .or_insert_with(|| CheckOutcome::None {
+                why: n.reason.clone(),
+            });
+    }
+    outcomes
+}
+
+/// Each check that a task it depends on failed, named with that task, and
+/// each such task.
+fn failed_by(
+    job: &JobEnd,
+    system: Option<&str>,
+    outcomes: &BTreeMap<String, CheckOutcome>,
+) -> Vec<FailedTask> {
+    let named = |task: &String, failed_by| FailedTask {
+        task: task.clone(),
+        hash: String::new(),
+        log: None,
+        flaky: None,
+        system: system.map(str::to_string),
+        not_run: None,
+        failed_by,
+        unsigned: None,
+        unsigned_pass: None,
+        settings: Vec::new(),
+    };
+    let mut all = Vec::new();
+    for f in &job.failed_by {
+        let failed = |t: &&String| outcomes.get(*t) == Some(&CheckOutcome::Failed);
+        let by: Vec<String> = f.by.iter().filter(failed).cloned().collect();
+        if by.is_empty() {
+            continue;
+        }
+        all.extend(by.iter().map(|t| named(t, Vec::new())));
+        all.push(named(&f.task, by));
+    }
+    all
+}
+
+/// `outcomes`, what the job of an asked run signed or left out of the checks
+/// `given`, with what its report says of the rest: a check that a failed
+/// task failed, those that a time limit cut off, and each task that a name
+/// of the ask stands for that has no result. Whether the time limit ended
+/// the run.
+fn fill(
+    report: &RunReport,
+    ask: &AskedChecks,
+    given: &[String],
+    job: &JobEnd,
+    outcomes: &mut BTreeMap<String, CheckOutcome>,
+) -> bool {
+    let failed = |o: Option<&CheckOutcome>| o == Some(&CheckOutcome::Failed);
+    for f in &job.failed_by {
+        if f.by.iter().any(|by| failed(outcomes.get(by))) {
+            outcomes.insert(f.task.clone(), CheckOutcome::Failed);
+        }
+    }
+    for task in ask.tasks_of_all(given) {
+        outcomes
+            .entry(task)
+            .or_insert_with(|| match report.timed_out {
+                true => CheckOutcome::Failed,
+                false => CheckOutcome::None {
+                    why: job.why.clone(),
+                },
+            });
+    }
+    report.timed_out
+}

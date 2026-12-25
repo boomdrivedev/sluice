@@ -10,15 +10,9 @@ use super::RunRef;
 /// What an act is to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Job {
-    /// Merge a submission's head onto a revision, in the clone alone.
-    Merge {
-        /// The revision.
-        onto: Rev,
-        /// The submission.
-        submission: u64,
-        /// Its head.
-        head: Rev,
-    },
+    /// Merge a submission's head onto what stands before it, in the clone
+    /// alone.
+    Merge(Merge),
     /// Make a run's place, and start its checks there.
     Run {
         /// The run.
@@ -69,6 +63,33 @@ pub enum Job {
         /// The place.
         place: String,
     },
+}
+
+/// The merge that forms the next combination of a branch's queue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merge {
+    /// The branch's revision that the combination stands on.
+    pub on: Rev,
+    /// Each submission before it in the combination, in order, with the
+    /// revision that holds the work up to it.
+    pub ahead: Vec<(u64, Rev)>,
+    /// The submission.
+    pub submission: u64,
+    /// Its head.
+    pub head: Rev,
+}
+
+impl Merge {
+    /// The revision that the head is merged onto.
+    pub fn onto(&self) -> &Rev {
+        self.ahead.last().map_or(&self.on, |(_, rev)| rev)
+    }
+
+    /// The submissions of the combination, in order.
+    pub fn submissions(&self) -> Vec<u64> {
+        let ahead = self.ahead.iter().map(|(id, _)| *id);
+        ahead.chain([self.submission]).collect()
+    }
 }
 
 /// What an act came to.

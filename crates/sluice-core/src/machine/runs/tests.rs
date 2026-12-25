@@ -1,0 +1,600 @@
+//! The runs of a branch in the function alone, over records made in memory.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sluice_seams::{
+    Enforced, FailedBy, Outcome as Outcomes, Refused, Rev, RunReport, Source, TaskResult,
+};
+use weir_decide::{Act, End as Ends, Message};
+
+use super::super::forming::{Arrange, Gate, Open, OpenLacking};
+use super::super::report::{JobEnd, Report, SignedResult, Unsigned};
+use super::super::tests::{submit, Kept};
+use super::super::{Change, Job, Machine, Merge, Outcome, Refusal, Request, RunRef, Taken};
+use super::*;
+use crate::policy::Policy;
+use crate::records::{ResultLine, State};
+use crate::verdict;
+
+const POLICY: &str = r##"
+[tests]
+runner = "fake"
+
+[branches.main]
+require = ["a:test", "b:test"]
+parallel = 4
+"##;
+
+fn rules() -> Rules {
+    let policy = Policy::parse(POLICY).unwrap();
+    policy.rules_for("main").unwrap().unwrap().clone()
+}
+
+fn gate() -> Gate {
+    Gate {
+        at: Rev::new("b0"),
+        rules: rules(),
+        home: None,
+    }
+}
+
+fn arrange() -> Arrange {
+    Arrange {
+        gate: gate(),
+        awaiting: BTreeSet::new(),
+        takes_wait: false,
+        moving: false,
+        unfit: BTreeSet::new(),
+        lacking: BTreeSet::new(),
+    }
+}
+
+fn host() -> Claimer {
+    Claimer {
+        name: "one".into(),
+        signer: None,
+        systems: None,
+        home: None,
+        listed: false,
+    }
+}
+
+fn at(owner: &str, run: usize) -> RunRef {
+    RunRef {
+        owner: owner.into(),
+        run,
+    }
+}
+
+/// A branch with the work `a`, `b`, … submitted, a window of four.
+fn queue(works: &[&str]) -> Kept {
+    let mut kept = Kept::new();
+    kept.line.doc.window = 4;
+    kept.line.doc.verified = true;
+    for (n, work) in works.iter().enumerate() {
+        kept.make(Request::Submit(submit(work, n as u64 + 1)))
+            .unwrap();
+    }
+    kept
+}
+
+/// The merge that `read` asks for next.
+fn next(kept: &Kept, read: &Arrange) -> Option<(Act<Job>, Merge)> {
+    let asked = Message::Request(Request::Arrange(read.clone()));
+    let (_, acts) = kept.ask(&asked).unwrap();
+    acts.into_iter().find_map(|act| match act.job().clone() {
+        Job::Merge(merge) => Some((act, merge)),
+        _ => None,
+    })
+}
+
+/// Write what the function answers to the end of `act`.
+fn ended(kept: &mut Kept, act: Act<Job>, outcome: Outcome) -> Vec<Change> {
+    kept.hear(&Message::Ended {
+        act,
+        end: Ends::Done(outcome),
+    })
+    .unwrap()
+}
+
+/// Form each combination of the queue, a merge at a time.
+fn form(kept: &mut Kept) -> Vec<String> {
+    while let Some((act, merge)) = next(kept, &arrange()) {
+        let made = format!("{}+{}", merge.onto(), merge.head);
+        ended(kept, act, Outcome::Merged(Rev::new(made)));
+    }
+    kept.make(Request::Arrange(arrange())).unwrap();
+    let now = kept.read().turn.at;
+    super::super::forming::chain(&kept.line, &arrange(), &now).ids
+}
+
+/// The queue formed, its combinations under test.
+fn testing(works: &[&str]) -> (Kept, Vec<String>) {
+    let mut kept = queue(works);
+    let chain = form(&mut kept);
+    kept.make(Request::Open(Open {
+        gate: gate(),
+        chain: chain.clone(),
+        waits: BTreeSet::new(),
+        taken: BTreeMap::new(),
+    }))
+    .unwrap();
+    (kept, chain)
+}
+
+/// Run `n` of `owner`, claimed by this host and running.
+fn run(kept: &mut Kept, owner: &str, n: usize) {
+    let place = format!("place-{owner}-{n}");
+    kept.make(Request::Claim(Claim {
+        rules: rules(),
+        run: at(owner, n),
+        by: By::Host(host()),
+        place: place.clone(),
+    }))
+    .unwrap();
+    let started = kept
+        .make(Request::Started(Started {
+            run: at(owner, n),
+            hold: Hold::Place(place),
+            handle: Some(RunHandle("h".into())),
+            since: "2026-12-25T12:00:00Z".into(),
+        }))
+        .unwrap();
+    assert!(!started.is_empty());
+}
+
+fn result(task: &str, outcome: Outcomes) -> TaskResult {
+    TaskResult {
+        task: task.into(),
+        hash: format!("{task}-key"),
+        outcome,
+        source: Source::Ran { host: "one".into() },
+        took_ms: None,
+        attempts: None,
+        tests: None,
+        figures: sluice_seams::CheckFigures::default(),
+    }
+}
+
+/// The end of run `n` of `owner` by its report of `tasks`.
+fn report(kept: &Kept, owner: &str, n: usize, tasks: Vec<TaskResult>) -> End {
+    let executor = Enforced {
+        kind: "open".into(),
+        confined: false,
+        processors: None,
+        memory: None,
+        network: None,
+        docker: false,
+        grant: None,
+    };
+    let revision = kept.line.owner(owner).unwrap().revision;
+    let results = tasks
+        .iter()
+        .map(|t| {
+            let at = "2026-12-25T12:00:01Z";
+            ResultLine::of(at, t, &executor, "main", &revision, None, None)
+        })
+        .collect();
+    let report = RunReport {
+        tasks,
+        executor,
+        missing: Vec::new(),
+        not_run: Vec::new(),
+        dependencies: Vec::new(),
+        failed_by: Vec::new(),
+        timed_out: false,
+        detail: None,
+        kept_out: Vec::new(),
+        never_cached: Vec::new(),
+        refusals_unread: None,
+        refused: None,
+    };
+    End {
+        run: at(owner, n),
+        hold: Hold::Running(None),
+        rules: rules(),
+        left: true,
+        how: How::Reported(Box::new(Report {
+            report,
+            system: None,
+            home: None,
+            proven: None,
+            refused: Vec::new(),
+            lacking: Vec::new(),
+            unkept: Vec::new(),
+            unkept_replays: Vec::new(),
+            proved: false,
+            results,
+            list: verdict::List::Off,
+            kept: None,
+        })),
+    }
+}
+
+fn judge(kept: &mut Kept, combination: &str) -> Vec<Change> {
+    kept.make(Request::Judge(Judge {
+        gate: gate(),
+        combination: combination.into(),
+        may_plan_none: false,
+        tree: None,
+    }))
+    .unwrap()
+}
+
+fn state(kept: &Kept, id: &str) -> CandidateState {
+    kept.line.candidate(id).unwrap().state
+}
+
+#[test]
+fn a_queue_is_formed_a_merge_at_a_time_each_on_the_one_before() {
+    let mut kept = queue(&["a", "b"]);
+    let (act, merge) = next(&kept, &arrange()).unwrap();
+    assert_eq!(merge.onto(), &Rev::new("b0"));
+    assert_eq!(merge.submissions(), [1]);
+    ended(&mut kept, act, Outcome::Merged(Rev::new("c-a")));
+    let (act, merge) = next(&kept, &arrange()).unwrap();
+    assert_eq!(merge.onto(), &Rev::new("c-a"));
+    assert_eq!(merge.submissions(), [1, 2]);
+    let changes = ended(&mut kept, act, Outcome::Merged(Rev::new("c-b")));
+    assert!(matches!(&changes[..], [Change::Combined { .. }]));
+    assert!(next(&kept, &arrange()).is_none());
+}
+
+#[test]
+fn a_merge_that_the_queue_no_longer_asks_for_changes_nothing() {
+    let mut kept = queue(&["a"]);
+    let (act, _) = next(&kept, &arrange()).unwrap();
+    kept.line.doc.base = Some(Rev::new("b1"));
+    let changes = ended(&mut kept, act, Outcome::Merged(Rev::new("c-a")));
+    assert_eq!(changes, []);
+    assert!(kept.line.doc.candidates.is_empty());
+}
+
+#[test]
+fn a_conflict_sends_its_submission_back_and_the_next_is_formed_without_it() {
+    let mut kept = queue(&["a", "b", "c"]);
+    let (act, _) = next(&kept, &arrange()).unwrap();
+    ended(&mut kept, act, Outcome::Merged(Rev::new("c-a")));
+    let (act, merge) = next(&kept, &arrange()).unwrap();
+    assert_eq!(merge.submission, 2);
+    let conflict = Outcome::Conflict {
+        paths: vec!["file".into()],
+        with: Vec::new(),
+    };
+    ended(&mut kept, act, conflict);
+    assert_eq!(kept.line.subs[&2].state, State::Conflict);
+    let (_, merge) = next(&kept, &arrange()).unwrap();
+    assert_eq!(merge.submissions(), [1, 3]);
+}
+
+#[test]
+fn a_head_that_is_lacking_ends_the_queue_and_blames_nobody() {
+    let kept = queue(&["a", "b"]);
+    let read = Arrange {
+        lacking: BTreeSet::from([1]),
+        ..arrange()
+    };
+    assert!(next(&kept, &read).is_none());
+    let chain = super::super::forming::chain(&kept.line, &read, "2026-12-25T12:00:00Z");
+    assert_eq!(chain.unformed, BTreeSet::from([1, 2]));
+    let (events, _) = kept.ask(&Message::Request(Request::Arrange(read))).unwrap();
+    assert!(events.is_empty());
+}
+
+#[test]
+fn a_gate_read_at_another_revision_is_read_again() {
+    let mut kept = queue(&["a"]);
+    kept.line.doc.base = Some(Rev::new("b1"));
+    let refused = kept.make(Request::Arrange(arrange()));
+    assert_eq!(refused, Err(Refusal::ReadAgain));
+}
+
+#[test]
+fn a_combination_opens_with_the_run_that_its_host_takes() {
+    let mut kept = queue(&["a"]);
+    let chain = form(&mut kept);
+    let place = kept.line.doc.next_place;
+    let taken = Taken {
+        run: 0,
+        by: None,
+        place: "p".into(),
+    };
+    kept.make(Request::Open(Open {
+        gate: gate(),
+        chain: chain.clone(),
+        waits: BTreeSet::new(),
+        taken: BTreeMap::from([(chain[0].clone(), taken)]),
+    }))
+    .unwrap();
+    let c = kept.line.candidate(&chain[0]).unwrap();
+    assert_eq!(c.state, CandidateState::Testing);
+    assert!(!c.every_check);
+    assert_eq!(c.runs[0].state, RunState::Claimed);
+    assert_eq!(c.runs[0].place.as_deref(), Some("p"));
+    assert_eq!(kept.line.doc.next_place, place + 1);
+}
+
+#[test]
+fn a_run_is_taken_once() {
+    let (mut kept, chain) = testing(&["a"]);
+    run(&mut kept, &chain[0], 0);
+    let again = kept.make(Request::Claim(Claim {
+        rules: rules(),
+        run: at(&chain[0], 0),
+        by: By::Host(host()),
+        place: "other".into(),
+    }));
+    assert_eq!(again, Err(Refusal::NotOpen(at(&chain[0], 0))));
+}
+
+#[test]
+fn a_run_whose_checks_pass_gives_its_combination_a_pass_and_widens_the_window() {
+    let (mut kept, chain) = testing(&["a"]);
+    kept.line.doc.window = 1;
+    run(&mut kept, &chain[0], 0);
+    let tasks = vec![
+        result("a:test", Outcomes::Pass),
+        result("b:test", Outcomes::Pass),
+    ];
+    let end = report(&kept, &chain[0], 0, tasks);
+    kept.make(Request::End(Box::new(end))).unwrap();
+    judge(&mut kept, &chain[0]);
+    assert_eq!(state(&kept, &chain[0]), CandidateState::Passed);
+    assert_eq!(kept.line.doc.window, 2);
+}
+
+#[test]
+fn a_failure_sends_back_the_newest_submission_of_the_first_failed_combination() {
+    let (mut kept, chain) = testing(&["a", "b"]);
+    for (id, outcome) in chain.iter().zip([Outcomes::Pass, Outcomes::Fail]) {
+        run(&mut kept, id, 0);
+        let tasks = vec![result("a:test", outcome), result("b:test", Outcomes::Pass)];
+        let end = report(&kept, id, 0, tasks);
+        kept.make(Request::End(Box::new(end))).unwrap();
+        judge(&mut kept, id);
+    }
+    assert_eq!(state(&kept, &chain[1]), CandidateState::Failed);
+    let changes = kept.make(Request::Arrange(arrange())).unwrap();
+    assert!(matches!(
+        &changes[..],
+        [Change::Blamed {
+            submission: 2,
+            window: 2,
+            ..
+        }]
+    ));
+    assert_eq!(kept.line.subs[&2].state, State::Failed);
+    assert_ne!(kept.line.subs[&1].state, State::Failed);
+}
+
+#[test]
+fn a_check_with_no_outcome_is_run_again_alone() {
+    let (mut kept, chain) = testing(&["a"]);
+    run(&mut kept, &chain[0], 0);
+    let end = report(&kept, &chain[0], 0, vec![result("a:test", Outcomes::Pass)]);
+    kept.make(Request::End(Box::new(end))).unwrap();
+    judge(&mut kept, &chain[0]);
+    let c = kept.line.candidate(&chain[0]).unwrap();
+    assert_eq!(c.state, CandidateState::Testing);
+    assert_eq!(c.runs[1].checks, ["b:test"]);
+    assert_eq!(c.runs[1].follows, Some(0));
+}
+
+#[test]
+fn a_run_that_stops_has_no_outcome_until_the_bound_reads_it_failed() {
+    let (mut kept, chain) = testing(&["a"]);
+    for n in 0..NOT_RUN_BOUND as usize {
+        assert_eq!(state(&kept, &chain[0]), CandidateState::Testing, "run {n}");
+        run(&mut kept, &chain[0], n);
+        kept.make(Request::End(Box::new(End {
+            run: at(&chain[0], n),
+            hold: Hold::Running(None),
+            rules: rules(),
+            left: true,
+            how: How::Stopped {
+                system: None,
+                kept: None,
+            },
+        })))
+        .unwrap();
+        judge(&mut kept, &chain[0]);
+    }
+    let c = kept.line.candidate(&chain[0]).unwrap();
+    assert_eq!(c.state, CandidateState::Failed);
+    assert!(c.failed.iter().all(|f| f.not_run.is_some()));
+}
+
+#[test]
+fn a_run_that_could_not_start_counts_toward_nothing_and_is_the_hosts_fault() {
+    let (mut kept, chain) = testing(&["a"]);
+    kept.make(Request::Claim(Claim {
+        rules: rules(),
+        run: at(&chain[0], 0),
+        by: By::Host(host()),
+        place: "p".into(),
+    }))
+    .unwrap();
+    let end = End {
+        run: at(&chain[0], 0),
+        hold: Hold::Place("p".into()),
+        rules: rules(),
+        left: false,
+        how: How::NotStarted {
+            host: "one".into(),
+            failed: StartFailed {
+                step: StartFailed::EQUIP.into(),
+                words: "no toolchain".into(),
+            },
+            not_run: lost(&["a:test".into(), "b:test".into()], "could not start"),
+        },
+    };
+    kept.make(Request::End(Box::new(end))).unwrap();
+    let c = kept.line.candidate(&chain[0]).unwrap();
+    assert_eq!(c.not_run_runs, 0);
+    assert_eq!(c.runs[0].state, RunState::Closed);
+    assert_eq!(kept.line.doc.start_failures[0].step, StartFailed::EQUIP);
+}
+
+#[test]
+fn the_end_of_a_run_that_is_held_otherwise_changes_nothing() {
+    let (mut kept, chain) = testing(&["a"]);
+    run(&mut kept, &chain[0], 0);
+    let end = End {
+        run: at(&chain[0], 0),
+        hold: Hold::Held("another".into()),
+        rules: rules(),
+        left: false,
+        how: How::Lapsed {
+            system: None,
+            why: "another's claim lapsed".into(),
+        },
+    };
+    assert_eq!(kept.make(Request::End(Box::new(end))), Ok(Vec::new()));
+}
+
+#[test]
+fn a_key_that_the_tree_does_not_bear_out_leaves_its_check_with_no_outcome() {
+    let (mut kept, chain) = testing(&["a"]);
+    run(&mut kept, &chain[0], 0);
+    let mut end = report(&kept, &chain[0], 0, vec![result("a:test", Outcomes::Pass)]);
+    if let How::Reported(report) = &mut end.how {
+        report.lacking.push(Refused {
+            task: "b:test".into(),
+            key: "b:test-key".into(),
+            why: "its key names a file".into(),
+            file: Some("file".into()),
+        });
+    }
+    kept.make(Request::End(Box::new(end))).unwrap();
+    let c = kept.line.candidate(&chain[0]).unwrap();
+    let outcomes = &c.runs[0].ended.as_ref().unwrap().outcomes;
+    assert_eq!(outcomes["a:test"], CheckOutcome::Passed);
+    assert!(matches!(outcomes["b:test"], CheckOutcome::None { .. }));
+    assert!(c.failed.is_empty());
+}
+
+#[test]
+fn checks_that_a_combination_cannot_change_pass_in_a_run_of_their_own() {
+    let (mut kept, chain) = testing(&["a"]);
+    kept.make(Request::Spare(Spare {
+        run: at(&chain[0], 0),
+        checks: Some(vec!["b:test".into()]),
+    }))
+    .unwrap();
+    let c = kept.line.candidate(&chain[0]).unwrap();
+    assert_eq!(c.runs[0].checks, ["a:test"]);
+    assert_eq!(c.runs[0].state, RunState::Open);
+    let ended = c.runs[1].ended.as_ref().unwrap();
+    assert_eq!(ended.outcomes["b:test"], CheckOutcome::Passed);
+    assert_eq!(c.runs[1].state, RunState::Closed);
+}
+
+#[test]
+fn a_run_that_no_live_executor_may_take_ends_at_its_time_limit_and_blames_nobody() {
+    let (mut kept, chain) = testing(&["a"]);
+    let mut gate = gate();
+    gate.rules.timeout = Some(std::time::Duration::from_secs(60));
+    let look = |takeable| {
+        Request::Look(Look {
+            gate: gate.clone(),
+            owner: chain[0].clone(),
+            takeable: BTreeMap::from([(0, takeable)]),
+        })
+    };
+    let changes = kept.make(look(false)).unwrap();
+    assert!(matches!(
+        changes[0],
+        Change::RunUnplaceable { none: true, .. }
+    ));
+    // Each turn of the harness is a minute after the one before it.
+    kept.make(look(false)).unwrap();
+    judge(&mut kept, &chain[0]);
+    assert_eq!(state(&kept, &chain[0]), CandidateState::NotPassed);
+    assert_eq!(kept.line.subs[&1].sent_back, None);
+}
+
+#[test]
+fn a_combination_that_lacks_a_check_of_a_changed_gate_is_tested_again() {
+    let (mut kept, chain) = testing(&["a"]);
+    run(&mut kept, &chain[0], 0);
+    let tasks = vec![
+        result("a:test", Outcomes::Pass),
+        result("b:test", Outcomes::Pass),
+    ];
+    let end = report(&kept, &chain[0], 0, tasks);
+    kept.make(Request::End(Box::new(end))).unwrap();
+    judge(&mut kept, &chain[0]);
+    let policy = Policy::parse(&POLICY.replace("\"b:test\"]", "\"b:test\", \"c:test\"]")).unwrap();
+    let mut gate = gate();
+    gate.rules = policy.rules_for("main").unwrap().unwrap().clone();
+    assert_eq!(super::super::forming::lacking(&kept.line, &gate), chain);
+    kept.make(Request::OpenLacking(OpenLacking {
+        gate,
+        combination: chain[0].clone(),
+        dropped: Some(Vec::new()),
+    }))
+    .unwrap();
+    let c = kept.line.candidate(&chain[0]).unwrap();
+    assert_eq!(c.state, CandidateState::Testing);
+    assert_eq!(c.runs[1].checks, ["c:test"]);
+}
+
+#[test]
+fn a_pools_job_ends_its_run_by_what_it_signed() {
+    let (mut kept, chain) = testing(&["a"]);
+    let claim = "pool/linux/1-abc";
+    kept.make(Request::Claim(Claim {
+        rules: rules(),
+        run: at(&chain[0], 0),
+        by: By::Pool(claim.into()),
+        place: "p".into(),
+    }))
+    .unwrap();
+    let job = JobEnd {
+        claim: claim.into(),
+        signed: vec![SignedResult {
+            check: "a:test".into(),
+            outcome: Outcomes::Fail,
+            replayed: false,
+        }],
+        left: Vec::new(),
+        why: "it was never reached".into(),
+        unsigned: Unsigned::Uncounted,
+        unstarted: None,
+        started: true,
+        report: None,
+        failed_by: Vec::<FailedBy>::new(),
+        at: None,
+    };
+    kept.make(Request::End(Box::new(End {
+        run: at(&chain[0], 0),
+        hold: Hold::Held(claim.into()),
+        rules: rules(),
+        left: false,
+        how: How::Job(Box::new(job)),
+    })))
+    .unwrap();
+    let run = &kept.line.candidate(&chain[0]).unwrap().runs[0];
+    let ended = run.ended.as_ref().unwrap();
+    assert_eq!(ended.outcomes["a:test"], CheckOutcome::Failed);
+    assert_eq!(
+        ended.outcomes["b:test"],
+        CheckOutcome::None {
+            why: "it was never reached".into()
+        }
+    );
+    assert_eq!(run.state, RunState::Closed);
+}
+
+#[test]
+fn one_state_and_one_message_give_one_decision() {
+    let (kept, chain) = testing(&["a", "b"]);
+    let message: Message<Machine> = Message::Request(Request::Look(Look {
+        gate: gate(),
+        owner: chain[1].clone(),
+        takeable: BTreeMap::from([(0, false)]),
+    }));
+    let first = kept.ask(&message).unwrap();
+    assert!(!first.0.is_empty());
+    assert_eq!(kept.ask(&message).unwrap(), first);
+}
