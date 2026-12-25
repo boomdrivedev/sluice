@@ -3102,7 +3102,7 @@ impl Sluice<'_> {
         // another host that may take it shows a sign of life, before the
         // write that keeps the run open to its claim.
         for c in line.doc.candidates.iter().filter(|c| c.state.under_test()) {
-            self.offer(branch, &c.id, &c.revision, &c.runs, &rules, &now)?;
+            self.offer(branch, c, &rules, &now)?;
         }
         self.keep_tasks(&line)?;
         self.keep_lead(&mut line, &now);
@@ -5870,12 +5870,11 @@ impl Sluice<'_> {
                 None => String::new(),
             };
             // Open to another host's claim only once that host can fetch it.
-            let rev = line
-                .candidate(&id)
-                .expect("a chain's candidate")
-                .revision
-                .clone();
-            self.offer(&line.branch, &id, &rev, &runs, rules, now)?;
+            let opened = Candidate {
+                runs: runs.clone(),
+                ..line.candidate(&id).expect("a chain's candidate").clone()
+            };
+            self.offer(&line.branch, &opened, rules, now)?;
             let c = line.candidate_mut(&id).expect("a chain's candidate");
             c.state = CandidateState::Testing;
             for r in &mut runs {
@@ -6771,31 +6770,26 @@ impl Sluice<'_> {
         Ok(false)
     }
 
-    /// Push the combination `id` at `rev`, under test, where one of its
-    /// `runs` is open with no claim and another host may take it
+    /// Push the combination `c`, under test, where one of its runs is open with no claim and another host may take it
     /// ([`Sluice::another_host_takes`]), so that host can fetch it before
     /// it claims. A combination whose runs this host claimed, or that no
     /// other live host may take, stays in this host's clone
     /// (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
     /// A branch whose records are this host's own pushes nothing.
-    fn offer(
-        &self,
-        branch: &str,
-        id: &str,
-        rev: &Rev,
-        runs: &[SystemRun],
-        rules: &Rules,
-        now: &str,
-    ) -> Result<()> {
+    fn offer(&self, branch: &str, c: &Candidate, rules: &Rules, now: &str) -> Result<()> {
         if !rules.signed {
             return Ok(());
         }
-        for run in runs
+        for run in c
+            .runs
             .iter()
             .filter(|r| r.state == RunState::Open && r.claim.is_none())
         {
-            if self.another_host_takes(run, rules, now)? {
-                return self.seams.state.publish_candidate(branch, id, rev);
+            if self.another_host_takes(run, &placed_checks(c, run, rules), rules, now)? {
+                return self
+                    .seams
+                    .state
+                    .publish_candidate(branch, &c.id, &c.revision);
             }
         }
         Ok(())
