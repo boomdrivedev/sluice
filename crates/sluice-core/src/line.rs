@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{anyhow, Context, Result};
-use sluice_seams::{Changes, Rev, Snapshot};
+use sluice_events::v8;
+use sluice_seams::{BesideWhy, Brought, Changes, KeptSubmitter, Rev, Snapshot};
 
 use crate::records::{
     finished_file, parse_lines, submission_file, to_document, to_line, AskedChecks, BranchDoc,
@@ -37,9 +38,17 @@ pub struct Line {
     steps_ended: Vec<EndedStep>,
     original: BTreeMap<String, Vec<u8>>,
     appended: Vec<u8>,
-    /// How many turns were decided over it since it was read, by which each
-    /// of their events has its own id.
-    pub(crate) turns: u32,
+    /// The events decided over it since it was read, in order, which its
+    /// next write commits.
+    pub(crate) pending: Vec<v8::Decided>,
+    /// The files that they name.
+    pub(crate) brought: Brought,
+    /// The submitters that this computer alone keeps, of the submissions
+    /// that they make.
+    pub(crate) submitters: Vec<KeptSubmitter>,
+    /// What this computer read work to wait behind, with why, which no
+    /// event says.
+    pub(crate) waits_behind: BTreeMap<u64, (u64, BesideWhy)>,
 }
 
 /// What owns runs, as a round reads it: a combination, or a landed revision
@@ -207,7 +216,10 @@ impl Line {
             steps_ended: Vec::new(),
             original: snapshot.files,
             appended: Vec::new(),
-            turns: 0,
+            pending: Vec::new(),
+            brought: Brought::default(),
+            submitters: Vec::new(),
+            waits_behind: BTreeMap::new(),
         })
     }
 
@@ -774,6 +786,58 @@ impl Line {
         self.doc.candidates.iter_mut().find(|c| c.id == id)
     }
 
+    /// Fails where the branch is not what its events make of it as it was
+    /// read: something was written into it that no event says, and every
+    /// copy of the store would lose it.
+    #[cfg(debug_assertions)]
+    pub(crate) fn is_what_its_events_give(&self, client: &str) -> Result<()> {
+        let read = Snapshot {
+            version: self.version,
+            files: self.original.clone(),
+        };
+        let mut given = Line::load(&self.branch, read)?;
+        for event in &self.pending {
+            crate::machine::read_event(&mut given, event, client, &self.brought);
+        }
+        // What this computer alone keeps is in no event.
+        let bare = |line: &Line| -> Result<serde_json::Value> {
+            let mut subs = line.subs.clone();
+            for s in subs.values_mut() {
+                s.from.path = None;
+                s.from.session = None;
+                s.trace = None;
+                s.span = None;
+                s.beside = s
+                    .beside
+                    .take()
+                    .filter(|b| *b == crate::records::Beside::Landed);
+            }
+            let log: Vec<LogLine> = parse_lines(&line.appended)?;
+            Ok(serde_json::json!({ "doc": line.doc, "subs": subs, "log": log }))
+        };
+        let (here, given) = (bare(self)?, bare(&given)?);
+        for part in ["doc", "subs", "log"] {
+            if here[part] != given[part] {
+                let differs = match (&here[part], &given[part]) {
+                    (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+                        let keys: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+                        let of = |k: &&String| a.get(*k) != b.get(*k);
+                        let of = keys.into_iter().filter(of);
+                        of.map(|k| format!("{k}: {:?}\nand not {:?}", a.get(k), b.get(k)))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    }
+                    (a, b) => format!("{a}\nand not {b}"),
+                };
+                return Err(anyhow!(
+                    "{}'s {part} holds what no event says: {differs}",
+                    self.branch
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Every file whose bytes changed, and the log lines appended. A write
     /// that changes anything also moves each submission done with to the
     /// finished records, in the same write
@@ -1200,24 +1264,22 @@ mod tests {
             queued.remove.contains(&submission_file(12)),
             "moved while its item stands"
         );
-        for changes in [queued] {
-            assert!(
-                paths(&changes)
-                    .iter()
-                    .all(|p| !p.ends_with("deliveries.jsonl")),
-                "{:?}",
-                paths(&changes)
-            );
-            let log = changes
-                .append
-                .get(LOG_FILE)
-                .map(|b| String::from_utf8(b.clone()).unwrap())
-                .unwrap_or_default();
-            assert!(
-                !log.contains("\"handed\"") && !log.contains("\"confirmed\""),
-                "{log}"
-            );
-        }
+        assert!(
+            paths(&queued)
+                .iter()
+                .all(|p| !p.ends_with("deliveries.jsonl")),
+            "{:?}",
+            paths(&queued)
+        );
+        let log = queued
+            .append
+            .get(LOG_FILE)
+            .map(|b| String::from_utf8(b.clone()).unwrap())
+            .unwrap_or_default();
+        assert!(
+            !log.contains("\"handed\"") && !log.contains("\"confirmed\""),
+            "{log}"
+        );
     }
 
     /// A `deliveries.jsonl` an earlier sluice left among the branch's live

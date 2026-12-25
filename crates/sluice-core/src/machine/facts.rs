@@ -264,3 +264,20 @@ fn tries_failed(draft: &Draft, place: &str) -> u32 {
         .find(|f| f.place == place)
         .map_or(0, |f| f.tries)
 }
+
+/// What this host could not read of a branch, and for how long.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadFact {
+    /// What could not be read.
+    pub of: crate::refused::Of,
+    /// The remote or the pool that was asked.
+    pub remote: String,
+    /// What was asked.
+    pub asked: String,
+    /// What was answered.
+    pub said: String,
+    /// How many rounds were refused.
+    pub rounds: u64,
+    /// Since when.
+    pub since: String,
+}

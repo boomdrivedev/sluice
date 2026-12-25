@@ -180,7 +180,7 @@ fn s59_heads_submitted_as_one_act_are_formed_together_and_each_its_own() {
 /// satisfies: `several-heads-submitted-as-one-act-are-taken-all-or-none`,
 /// `a-records-write-is-all-or-nothing-from-the-version-it-read`
 #[test]
-fn a_round_between_an_acts_numbering_and_its_write_sees_none_of_it() {
+fn a_round_between_an_acts_reading_and_its_write_sees_none_of_it() {
     let h = Harness::new(&policy(true, "fail", 4));
     for (w, p) in [
         ("unit/1", "a/one"),
@@ -189,10 +189,11 @@ fn a_round_between_an_acts_numbering_and_its_write_sees_none_of_it() {
     ] {
         h.work(w, &format!("agent-{w}"), &[(p, Some("x"))]);
     }
-    // Another process runs a round each time the act takes a number.
+    // Another process runs a round once the act is read and before it is
+    // written.
     let seen = Arc::new(Mutex::new(Vec::new()));
     let saw = seen.clone();
-    h.w().after_allocating(move |world, _| {
+    h.w().before_waiting(move |world| {
         let other = Fakes::of(world.clone());
         assert_eq!(other.sluice().step(BRANCH).unwrap(), Step::Stepped);
         saw.lock()
@@ -200,7 +201,7 @@ fn a_round_between_an_acts_numbering_and_its_write_sees_none_of_it() {
             .push(other.sluice().status(BRANCH).unwrap().submissions.len());
     });
     let ids = h.submit_group(&["unit/1", "unit/2", "unit/3"]);
-    assert_eq!(*seen.lock().unwrap(), vec![0, 0, 0], "none of the act");
+    assert_eq!(*seen.lock().unwrap(), vec![0], "none of the act");
     assert!(h.tested().is_empty(), "nothing formed on any of it");
     let queued: Vec<u64> = h
         .sluice()
@@ -797,7 +798,7 @@ fn s73_a_timers_refused_writes_are_one_command_counted_and_shown_until_a_day_aft
         let mut close = Changes::default();
         close.put.insert("log/1.jsonl".into(), log);
         close.remove.insert("log.jsonl".into());
-        state.write(BRANCH, h.version(), close).unwrap();
+        h.w().rewrite(BRANCH, h.version(), close);
     }
     assert!(h.events().is_empty());
     assert_eq!(shown(&h), std::slice::from_ref(&cause));

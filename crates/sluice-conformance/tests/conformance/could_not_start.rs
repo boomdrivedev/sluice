@@ -21,7 +21,7 @@ use sluice_core::records::{
     Event, GateHold, HeldEntry, RunState, StartFailure, State, SystemRun, SETTINGS_CHECK,
 };
 use sluice_core::{JobRead, JobStart, Peer, Requester, Sluice, Started, SubmitRefusal, Unsigned};
-use sluice_seams::{Job, StartFailed, State as _, Written};
+use sluice_seams::{Job, StartFailed, State as _};
 
 /// What a toolchain that fails to enter says.
 const TOOLCHAIN: &str =
@@ -876,8 +876,7 @@ fn queued_with(h: &Harness, unit: &str, agent: &str, policy: &str) -> u64 {
     let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
     line.sub_mut(id).head = head;
     let _lock = state.lock(BRANCH).unwrap().expect("the branch's lock");
-    let wrote = state.write(BRANCH, line.version, line.changes()).unwrap();
-    assert!(matches!(wrote, Written::Written(_)));
+    h.w().rewrite(BRANCH, line.version, line.changes());
     id
 }
 
@@ -1163,8 +1162,7 @@ fn a_run_another_sluice_claimed_is_not_blamed_for_the_branchs_own_fault() {
             line.doc.candidates = vec![serde_json::from_value(candidate).unwrap()];
             line.sub_mut(one).state = State::Testing;
             let _lock = state.lock(BRANCH).unwrap().expect("the branch's lock");
-            let wrote = state.write(BRANCH, line.version, line.changes()).unwrap();
-            assert!(matches!(wrote, Written::Written(_)));
+            h.w().rewrite(BRANCH, line.version, line.changes());
         }
         for _ in 0..3 {
             keeper(&h).step(BRANCH).unwrap();
@@ -1204,8 +1202,7 @@ fn a_wait_on_a_setup_ends_once_a_sluice_that_knows_it_leads() {
             since: "2026-10-11T09:00:00Z".into(),
         });
         let _lock = state.lock(BRANCH).unwrap().expect("the branch's lock");
-        let wrote = state.write(BRANCH, line.version, line.changes()).unwrap();
-        assert!(matches!(wrote, Written::Written(_)));
+        h.w().rewrite(BRANCH, line.version, line.changes());
     }
     keeper(&h).step(BRANCH).unwrap();
     assert!(h.doc().gate_held.is_none(), "the wait ends");

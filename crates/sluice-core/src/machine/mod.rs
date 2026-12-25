@@ -37,19 +37,22 @@ pub(crate) mod signed;
 pub mod takes;
 #[cfg(test)]
 mod tests;
+pub mod things;
 mod wire;
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use sluice_events::v8;
-use sluice_seams::ReleaseFailure;
+use sluice_seams::{Changes, ReleaseFailure, Snapshot};
 use weir_decide::{Act, Decide, Decision, End, Message};
 
 pub use act::{Job, Merge, Outcome};
 pub use change::{
     Change, Detail, Judged, Landed, NewSubmission, RunRead, RunRef, Taken, WhyDropped,
 };
-pub use record::{Brought, Files, Printed};
+pub use record::{with_kept, Files};
+pub use sluice_seams::{Brought, Printed};
 
 use crate::line::Line;
 use crate::ops::{AmendRefusal, SubmitRefusal, WithdrawRefusal};
@@ -80,6 +83,8 @@ pub struct Turn {
     pub host: String,
     /// The id of that host's copy of the store.
     pub client: String,
+    /// The repository, by the name that its drive registers.
+    pub repository: String,
 }
 
 /// A branch as its events give it, read for one turn.
@@ -162,6 +167,10 @@ pub enum Request {
     /// To drop the waiting takes of the base named, which holds the branch's
     /// work.
     DropTakes(String),
+    /// To say that this host could not read something of the branch.
+    ReadRefused(facts::ReadFact),
+    /// To say that this host reads it again.
+    ReadAgain(facts::ReadFact),
     /// To say that no carrier took an outcome.
     NotDelivered(facts::NotDelivered),
     /// To lead the branch from here on.
@@ -235,23 +244,18 @@ impl fmt::Display for Refusal {
     }
 }
 
-/// One decision: when, by which host, and each change that it makes, in
-/// order. It is written whole or not at all.
+/// One decision, which is written whole or not at all.
 #[derive(Clone, Debug)]
 pub struct Decided {
-    /// The event's own id.
-    pub id: String,
-    /// The time of the turn that decided it.
-    pub at: String,
-    /// The host that decided it.
-    pub host: String,
-    /// The id of that host's copy of the store.
+    /// It as the store's event. The event that was the last of each thing
+    /// that it read is the store's to say, and so is the owner of a branch
+    /// with no remote.
+    pub event: v8::Decided,
+    /// The id of the store's copy that it is written to.
     pub client: String,
     /// What it changes, in the words of the branch's facts.
     pub changes: Vec<Change>,
-    /// What it changes, as the store's event holds it.
-    pub said: Vec<v8::Change>,
-    /// The files that those changes name.
+    /// The files that the event names.
     pub brought: Brought,
 }
 
@@ -259,11 +263,8 @@ pub struct Decided {
 /// generated forms compare by what they are written as.
 impl PartialEq for Decided {
     fn eq(&self, other: &Decided) -> bool {
-        let written = |d: &Decided| serde_json::to_value(&d.said).ok();
-        self.id == other.id
-            && self.at == other.at
-            && self.host == other.host
-            && self.client == other.client
+        let written = |d: &Decided| serde_json::to_value(&d.event).ok();
+        self.client == other.client
             && self.changes == other.changes
             && self.brought == other.brought
             && written(self) == written(other)
@@ -335,6 +336,12 @@ impl Decide for Machine {
             Message::Request(Request::NotDelivered(outcome)) => {
                 facts::not_delivered(&mut draft, outcome);
             }
+            Message::Request(Request::ReadRefused(read)) => {
+                draft.change(Change::ReadRefused(read.clone()));
+            }
+            Message::Request(Request::ReadAgain(read)) => {
+                draft.change(Change::ReadAgain(read.clone()));
+            }
             Message::Request(Request::TakeLead { above }) => {
                 facts::take_lead(&mut draft, *above);
             }
@@ -377,6 +384,8 @@ struct Draft {
     /// line one by one.
     said: wire::Said,
     reading: record::Reading,
+    /// The things that the changes rest on.
+    rests_on: BTreeSet<things::Thing>,
     /// The acts that change nothing outside, and that no event begins.
     reads: Vec<Act<Job>>,
 }
@@ -389,6 +398,7 @@ impl Draft {
             changes: Vec::new(),
             said: wire::Said::default(),
             reading: record::Reading::default(),
+            rests_on: BTreeSet::new(),
             reads: Vec::new(),
         }
     }
@@ -403,6 +413,7 @@ impl Draft {
         let from = self.said.changes.len();
         self.said.say(&self.line, by, &change);
         for said in &self.said.changes[from..] {
+            self.rests_on.extend(things::reads_of(said, &self.line));
             self.reading
                 .apply(&mut self.line, by, &self.said.files, said);
         }
@@ -437,12 +448,18 @@ impl Draft {
         let mut decision = Decision::new();
         if !self.changes.is_empty() {
             decision = decision.write(Decided {
-                id: self.turn.id,
-                at: self.turn.at,
-                host: self.turn.host,
+                event: v8::Decided {
+                    at: v8::Time(self.turn.at),
+                    branch: v8::BranchOrNone(Some(self.line.branch)),
+                    changes: self.said.changes,
+                    computer: v8::Name(self.turn.host),
+                    id: v8::EventId(self.turn.id),
+                    owner: v8::IdOrNone(None),
+                    read: self.rests_on.iter().map(|thing| thing.read(None)).collect(),
+                    repository: v8::Repository(self.turn.repository),
+                },
                 client: self.turn.client,
                 changes: self.changes,
-                said: self.said.changes,
                 brought: self.said.files,
             });
         }
@@ -453,18 +470,47 @@ impl Draft {
 impl Decided {
     /// Read the event into `line`, with what this host alone keeps of it.
     pub fn apply(&self, line: &mut Line) {
-        let by = record::Writer {
-            at: &self.at,
-            host: &self.host,
-            client: &self.client,
-        };
-        let mut reading = record::Reading::default();
-        for said in &self.said {
-            reading.apply(line, by, &self.brought, said);
-        }
-        reading.finish(line, by);
+        read_event(line, &self.event, &self.client, &self.brought);
         for change in &self.changes {
             record::note(line, change);
         }
     }
+}
+
+/// Reads one event of the store into `line`, its branch as the events before
+/// it give it. The store's copy `client` wrote the event, and `files` holds
+/// what the event names by its digest. This is the one reader of an event:
+/// what a decision does to the branch that it was made on is what each copy
+/// of the store makes of it
+/// (`each-branchs-queue-is-a-state-machine-built-from-its-events@5dd71e94416f`).
+pub fn read_event(line: &mut Line, decided: &v8::Decided, client: &str, files: &dyn Files) {
+    if decided.changes.is_empty() {
+        return;
+    }
+    let by = record::Writer {
+        at: &decided.at.0,
+        host: &decided.computer.0,
+        client,
+    };
+    let mut reading = record::Reading::default();
+    for change in &decided.changes {
+        reading.apply(line, by, files, change);
+    }
+    reading.finish(line, by);
+}
+
+/// What `decided`, in order, change of `branch`, whose documents are
+/// `snapshot`'s: what a store writes of them.
+pub fn replay(
+    branch: &str,
+    snapshot: Snapshot,
+    decided: &[v8::Decided],
+    client: &str,
+    files: &dyn Files,
+) -> anyhow::Result<Changes> {
+    let mut line = Line::load(branch, snapshot)?;
+    for event in decided {
+        read_event(&mut line, event, client, files);
+    }
+    Ok(line.changes())
 }

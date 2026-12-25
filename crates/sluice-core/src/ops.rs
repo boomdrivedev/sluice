@@ -881,17 +881,15 @@ impl Sluice<'_> {
                     .publish_head(&req.branch, &head.submitted.head)?;
             }
         }
-        self.number(&req.branch, &mut submit.heads)?;
         let _lock = self.seams.state.wait_lock(&req.branch)?;
         // Read again under the branch's lock, which each round of it that
         // writes a take holds: a landing during the publish wrote its takes
         // before this read, and none writes one before the write below.
         self.read_takes(&req.branch, &mut submit.heads)?;
-        let turned = self.turn(&req.branch, |l| {
-            // A number that the records hold already is given again.
-            if submit.heads.iter().any(|h| l.has(h.number)) {
-                self.number(&req.branch, &mut submit.heads)?;
-            }
+        let turned = self.turn(&req.branch, |_| {
+            // The commit takes the numbers. Where another submission took
+            // one first, the turn is made again with those after it.
+            self.number(&req.branch, &mut submit.heads)?;
             Ok(Request::Submit(submit.clone()))
         })?;
         let Turned { changes, line } = match turned {
@@ -970,10 +968,11 @@ impl Sluice<'_> {
         Ok(())
     }
 
-    /// Give each of `heads` a number of `branch`'s count.
+    /// Give each of `heads` the next numbers of `branch`'s count, in order.
     fn number(&self, branch: &str, heads: &mut [queue::Head]) -> Result<()> {
-        for head in heads {
-            head.number = self.seams.state.allocate_id(branch)?;
+        let next = self.seams.state.next_number(branch)?;
+        for (head, number) in heads.iter_mut().zip(next..) {
+            head.number = number;
         }
         Ok(())
     }
@@ -2366,11 +2365,13 @@ mod tests {
     use sluice_seams::Decided;
 
     use chrono::{DateTime, TimeZone, Utc};
+    use sluice_events::v8;
+    use sluice_seams::StoreCommit;
     use sluice_seams::{
-        Adopted, Branch, Changes, CheckedOut, Checkout, Delivery, Driver, GoneRelease, Guard,
-        Holder, HostRun, Landed, LandingCommit, LastResult, Moved, Notification, Over, Place,
-        Platform, PreviewPlace, Progress, Proof, ReleasePolicy, Released, RunHandle, RunLogs,
-        RunReport, RunRequest, Running, SessionPlace, Settings, State as Records, Submitter, Taken,
+        Adopted, Branch, CheckedOut, Checkout, Delivery, Driver, GoneRelease, Guard, Holder,
+        HostRun, Landed, LandingCommit, LastResult, Moved, Notification, Over, Place, Platform,
+        PreviewPlace, Progress, Proof, ReleasePolicy, Released, RunHandle, RunLogs, RunReport,
+        RunRequest, Running, SessionPlace, Settings, State as Records, Submitter, Taken,
         TaskProgress, Tests, Written, FINISHED,
     };
 
@@ -2643,11 +2644,18 @@ mod tests {
                 .collect())
         }
 
-        fn write(&self, _: &str, read_at: u64, changes: Changes) -> Result<Written> {
+        fn commit(&self, branch: &str, commit: StoreCommit) -> Result<Written> {
+            let read = Records::read(self, branch)?;
             let mut records = self.records.borrow_mut();
-            if records.version != read_at {
+            if records.version != commit.read_at {
                 return Ok(Written::Refused);
             }
+            let (decided, files) = (&commit.decided, &commit.files);
+            let changes = crate::machine::replay(branch, read, decided, "copy", files)?;
+            let submitted = decided.iter().flat_map(|d| &d.changes);
+            let submitted = submitted.filter(|c| matches!(c, v8::Change::Submitted { .. }));
+            self.next_id
+                .set(self.next_id.get() + submitted.count() as u64);
             records.files.extend(changes.put);
             for (path, bytes) in changes.append {
                 records.files.entry(path).or_default().extend(bytes);
@@ -2671,10 +2679,8 @@ mod tests {
             Ok(all)
         }
 
-        fn allocate_id(&self, _branch: &str) -> Result<u64> {
-            let id = self.next_id.get();
-            self.next_id.set(id + 1);
-            Ok(id)
+        fn next_number(&self, _branch: &str) -> Result<u64> {
+            Ok(self.next_id.get())
         }
 
         fn results_for(&self, branch: &str, ask: &sluice_seams::ResultAsk) -> Result<Vec<u8>> {

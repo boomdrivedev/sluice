@@ -5,9 +5,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
 use sluice_events::v8;
-use sluice_seams::{CoveringVerdict, NotRun, Rev, RunDetail, RunHandle, Submitter, TaskLog};
+use sluice_seams::{
+    Brought, CoveringVerdict, KeptHere, KeptSubmitter, NotRun, Printed, Rev, RunDetail, RunHandle,
+    Submitter, TaskLog,
+};
 
 use super::checks::seconds_between;
 use super::wire;
@@ -45,43 +47,6 @@ pub trait Files {
     /// Where what a run printed is read, on `host` or, for none, in the
     /// drive's registry.
     fn output(&self, digest: &str, host: Option<&str>) -> Option<Printed>;
-}
-
-/// What a run printed, as the one file of its end holds it, and where each
-/// part of it is read.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Printed {
-    /// What the run printed itself; none where nothing of it was kept.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run: Option<String>,
-    /// What each check printed of its own, by the check.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub checks: BTreeMap<String, String>,
-    /// What the settings check refused of the run's tree.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub settings: Vec<sluice_seams::SettingsRefusal>,
-}
-
-impl Printed {
-    /// Whether the run printed nothing that is kept.
-    fn nothing(&self) -> bool {
-        self.run.is_none() && self.checks.is_empty()
-    }
-
-    /// Where what `check` printed is read: its own, or else the run's, which
-    /// names it.
-    fn of(&self, check: &str) -> Option<String> {
-        self.checks.get(check).or(self.run.as_ref()).cloned()
-    }
-}
-
-/// The files that one decision brings with it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Brought {
-    /// The bytes of each small file, by its digest.
-    pub small: BTreeMap<String, Vec<u8>>,
-    /// Where each output is kept, by its digest.
-    pub outputs: BTreeMap<String, Printed>,
 }
 
 impl Files for Brought {
@@ -687,7 +652,7 @@ impl Reading {
         line.doc.prune_asked();
         // Each decision that the lead makes keeps it the lead
         // (`a-lead-keeps-a-branch-only-by-writing-its-records`).
-        if line.doc.lead.is_some() && leads {
+        if line.doc.lead.is_some() && leads && line.doc.kept.as_deref() < Some(now) {
             line.doc.kept = Some(now.into());
         }
         *self = Reading::default();
@@ -2136,6 +2101,43 @@ fn told(line: &mut Line, now: &str, change: &v8::Change) {
                 },
             );
         }
+        C::ReadRefused {
+            asked,
+            host,
+            of,
+            remote,
+            said,
+            ..
+        } => line.log(
+            now,
+            Event::ReadRefused {
+                host: host.0.clone(),
+                remote: remote.0.clone(),
+                asked: asked.0.clone(),
+                said: said.0.clone(),
+                intake: matches!(of, v8::ReadOf::Intake),
+                pool: matches!(of, v8::ReadOf::Pool),
+            },
+        ),
+        C::ReadAgain {
+            host,
+            of,
+            remote,
+            rounds,
+            since_at,
+            ..
+        } => line.log(
+            now,
+            Event::ReadAgain {
+                host: host.0.clone(),
+                remote: remote.0.clone(),
+                since: since_at.0.clone(),
+                stood: proof::stood(&since_at.0, now),
+                rounds: counted(rounds),
+                intake: matches!(of, v8::ReadOf::Intake),
+                pool: matches!(of, v8::ReadOf::Pool),
+            },
+        ),
         C::OutcomeNotDelivered {
             key,
             submission,
@@ -2178,11 +2180,11 @@ fn told(line: &mut Line, now: &str, change: &v8::Change) {
 }
 
 /// What this computer alone keeps of the branch, since no other reads it:
-/// no event says it, and it is lost with nothing decided anew.
+/// no event of the drive's store says it.
 pub(super) fn note(line: &mut Line, change: &super::Change) {
     match change {
-        // Where it was submitted from, and what telemetry follows it by.
         super::Change::Submitted(new) => {
+            line.submitters.extend(submitter_kept(new));
             if let Some(s) = line.subs.get_mut(&new.submission) {
                 s.from.clone_from(&new.from);
                 s.trace.clone_from(&new.trace);
@@ -2194,6 +2196,7 @@ pub(super) fn note(line: &mut Line, change: &super::Change) {
             behind,
             why,
         } => {
+            line.waits_behind.insert(*submission, (*behind, *why));
             if let Some(s) = line.subs.get_mut(submission) {
                 s.beside = Some(Beside::Behind {
                     behind: *behind,
@@ -2202,6 +2205,64 @@ pub(super) fn note(line: &mut Line, change: &super::Change) {
             }
         }
         _ => {}
+    }
+}
+
+/// Where the outcome of `new` is told on this computer, and what telemetry
+/// follows it by; none where it has neither.
+fn submitter_kept(new: &super::NewSubmission) -> Option<KeptSubmitter> {
+    let kept = KeptSubmitter {
+        submission: new.submission,
+        head: new.head.clone(),
+        session: new.from.session.clone(),
+        path: new.from.path.clone(),
+        trace: new.trace.clone(),
+        span: new.span.clone(),
+    };
+    let says = kept.session.is_some()
+        || kept.path.is_some()
+        || kept.trace.is_some()
+        || kept.span.is_some();
+    says.then_some(kept)
+}
+
+/// Writes what `host` alone keeps of a branch into `files`, the documents of
+/// its submissions as the store's events give them: each submission's
+/// submitter, where the submission names that host and that head, and what
+/// its work waits behind while it is in the queue.
+pub fn with_kept(files: &mut BTreeMap<String, Vec<u8>>, host: &str, kept: &KeptHere) {
+    let numbers = kept.submitters.keys().chain(kept.waits_behind.keys());
+    for id in numbers.collect::<BTreeSet<_>>() {
+        let names = [
+            crate::records::submission_file(*id),
+            crate::records::finished_name(*id),
+        ];
+        for name in names {
+            let Some(bytes) = files.get_mut(&name) else {
+                continue;
+            };
+            let Ok(mut s) = serde_json::from_slice::<Submission>(bytes) else {
+                continue;
+            };
+            let submitter = kept.submitters.get(id);
+            if let Some(by) = submitter
+                .filter(|by| by.head == s.head && s.from.host.as_deref().is_none_or(|h| h == host))
+            {
+                s.from.session.clone_from(&by.session);
+                s.from.path.clone_from(&by.path);
+                s.trace.clone_from(&by.trace);
+                s.span.clone_from(&by.span);
+            }
+            if let Some((behind, why)) = kept.waits_behind.get(id) {
+                if s.beside.is_none() && !s.state.is_out() {
+                    s.beside = Some(Beside::Behind {
+                        behind: *behind,
+                        why: *why,
+                    });
+                }
+            }
+            *bytes = crate::records::to_document(&s);
+        }
     }
 }
 

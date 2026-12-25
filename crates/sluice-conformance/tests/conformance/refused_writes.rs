@@ -9,7 +9,7 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::records::{Event, LogLine, RefusedWrite, State};
 use sluice_core::{Clock, Peer};
-use sluice_seams::{Changes, Rev, Written};
+use sluice_seams::{Changes, Rev};
 
 /// The name the harness's sluice records its own refusals under.
 const HOST: &str = "this-host";
@@ -110,21 +110,12 @@ fn written(at: DateTime<Utc>) -> String {
 /// The log's lines moved aside, as a part's close moves them: the live
 /// records keep no line of the log.
 fn close_log(h: &Harness) {
-    let s = h.sluice();
-    let state = s.seams().state;
-    let _lock = state
-        .lock(BRANCH)
-        .expect("the lock is asked")
-        .expect("the lock is free");
     let mut files = h.w().files(BRANCH);
     let log = files.remove("log.jsonl").expect("the branch has a log");
     let mut changes = Changes::default();
     changes.put.insert("log/1.jsonl".into(), log);
     changes.remove.insert("log.jsonl".into());
-    let written = state
-        .write(BRANCH, h.version(), changes)
-        .expect("the log is moved");
-    assert!(matches!(written, Written::Written(_)));
+    h.w().rewrite(BRANCH, h.version(), changes);
     assert!(
         h.log().is_empty(),
         "the live records hold no line of the log"

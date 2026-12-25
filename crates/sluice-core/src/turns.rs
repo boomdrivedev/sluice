@@ -1,13 +1,49 @@
-//! A turn of a branch's queue over the records that sluice keeps today: the
-//! branch is read, [`Machine`] decides on what was read, and the event it
-//! answers is written into the records in one commit.
+//! A turn of a branch's queue: the branch is read, [`Machine`] decides on
+//! what was read, and the event that it answers is read into the branch and
+//! waits there for the commit that writes it.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Result};
+use sha2::{Digest as _, Sha256};
+use sluice_seams::Brought;
 use weir_decide::{Act, Decide, Message};
 
 use crate::line::Line;
 use crate::machine::{Branch, BranchName, Change, Job, Machine, Refusal, Request, Turn};
 use crate::Sluice;
+
+/// A new id for an event that `host` makes of `branch`. The store numbers its
+/// events again when it orders them, so an event is named by an id that no
+/// other has: this process, the time and a count of this process make it one.
+fn event_id(host: &str, branch: &str) -> String {
+    static MADE: AtomicU64 = AtomicU64::new(0);
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    let digest = Sha256::new()
+        .chain_update(host)
+        .chain_update([0])
+        .chain_update(branch)
+        .chain_update(std::process::id().to_be_bytes())
+        .chain_update(since.unwrap_or_default().as_nanos().to_be_bytes())
+        .chain_update(MADE.fetch_add(1, Ordering::Relaxed).to_be_bytes())
+        .finalize();
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    // The version that RFC 9562 keeps for an id made in its maker's own way,
+    // and its variant.
+    bytes[6] = bytes[6] & 0x0f | 0x80;
+    bytes[8] = bytes[8] & 0x3f | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    [
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..],
+    ]
+    .join("-")
+}
 
 /// What a turn decided, and the branch with it.
 pub(crate) struct Turned {
@@ -53,16 +89,13 @@ impl Sluice<'_> {
         now: &str,
         message: &Message<Machine>,
     ) -> std::result::Result<Answer, Refusal> {
-        line.turns += 1;
         let state = Branch {
             turn: Turn {
                 at: now.into(),
-                // Each write of a branch's records takes the version after
-                // the one that it read, and holds its turns in order, so no
-                // two events have one id.
-                id: format!("{}@{}.{}", line.branch, line.version + 1, line.turns),
+                id: event_id(&self.peer.name, &line.branch),
                 host: self.peer.name.clone(),
                 client: self.client(),
+                repository: self.peer.repository.clone(),
             },
             line: line.clone(),
         };
@@ -71,6 +104,12 @@ impl Sluice<'_> {
         let mut changes = Vec::new();
         for event in decision.events() {
             event.apply(line);
+            if !event.event.changes.is_empty() {
+                line.pending.push(event.event.clone());
+                let Brought { small, outputs } = event.brought.clone();
+                line.brought.small.extend(small);
+                line.brought.outputs.extend(outputs);
+            }
             changes.extend(event.changes.iter().cloned());
         }
         Ok(Answer {

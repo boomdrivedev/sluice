@@ -7,6 +7,7 @@ use sluice_seams::{
     Submitter, TaskResult,
 };
 
+use super::facts::ReadFact;
 use crate::records::{
     AskedCheck, BesideWhy, CandidateState, Ended, FailedTask, HeldEntry, LandingCommitRecord,
     LandingIntent, LostRun, RefusedWrite, SystemRun, UnprovenKey,
@@ -352,6 +353,10 @@ pub enum Change {
         /// Its end.
         ended: Box<Ended>,
     },
+    /// The deciding host could not read something of the branch.
+    ReadRefused(ReadFact),
+    /// The deciding host reads it again.
+    ReadAgain(ReadFact),
     /// Work that no check reads at the branch's revision takes the queue all
     /// the same.
     WaitsBehind {

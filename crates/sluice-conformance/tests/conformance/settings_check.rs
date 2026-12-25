@@ -12,7 +12,7 @@ use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{Beside, Event, State, SETTINGS_CHECK};
 use sluice_core::settings::TRUST_RULE;
 use sluice_core::{Peer, Requester, Sluice, SubmitRefusal, Unsigned};
-use sluice_seams::{SettingsRefusal, Written};
+use sluice_seams::SettingsRefusal;
 
 /// A workflow of sluice's, which the tests have the check seam refuse by what
 /// it holds.
@@ -48,8 +48,7 @@ fn queued_unread(h: &Harness, unit: &str, changes: &[(&str, Option<&str>)]) -> u
     let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
     line.sub_mut(id).head = head;
     let _lock = state.lock(BRANCH).unwrap().expect("the branch's lock");
-    let wrote = state.write(BRANCH, line.version, line.changes()).unwrap();
-    assert!(matches!(wrote, Written::Written(_)));
+    h.w().rewrite(BRANCH, line.version, line.changes());
     id
 }
 

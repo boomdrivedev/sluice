@@ -451,7 +451,6 @@ fn a_round_after_a_withdrawal_lands_nothing_withdrawn() {
 #[test]
 fn a_round_drops_a_held_landing_one_of_whose_submissions_left() {
     use sluice_core::line::Line;
-    use sluice_seams::Written;
     let h = Harness::bolt();
     h.w().forge_refuses(BRANCH, Some(DECLINED));
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
@@ -468,8 +467,7 @@ fn a_round_drops_a_held_landing_one_of_whose_submissions_left() {
         let lock = state.lock(BRANCH).unwrap().expect("the lock");
         let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
         line.sub_mut(one).state = State::Withdrawn;
-        let written = state.write(BRANCH, line.version, line.changes()).unwrap();
-        assert!(matches!(written, Written::Written(_)));
+        h.w().rewrite(BRANCH, line.version, line.changes());
         drop(lock);
     }
     let pushed = h.w().refused_moves().len();

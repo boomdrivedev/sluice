@@ -33,6 +33,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use sluice_events::v8;
 
 /// A remote's or a forge's 5xx answer to a call, in the profile's words:
 /// its server could not answer just then, which says nothing of what it
@@ -3216,6 +3217,94 @@ pub struct Snapshot {
 /// since a git branch's components never start with a dot.
 pub const FINISHED: &str = ".finished";
 
+/// What a run printed, as the one file of its end holds it, and where each
+/// part of it is read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Printed {
+    /// What the run printed itself; none where nothing of it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    /// What each check printed of its own, by the check.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub checks: BTreeMap<String, String>,
+    /// What the settings check refused of the run's tree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<SettingsRefusal>,
+}
+
+impl Printed {
+    /// Whether the run printed nothing that is kept.
+    pub fn nothing(&self) -> bool {
+        self.run.is_none() && self.checks.is_empty()
+    }
+
+    /// Where what `check` printed is read: its own, or else the run's, which
+    /// names it.
+    pub fn of(&self, check: &str) -> Option<String> {
+        self.checks.get(check).or(self.run.as_ref()).cloned()
+    }
+}
+
+/// The files that decisions bring with them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Brought {
+    /// The bytes of each small file, by its digest.
+    pub small: BTreeMap<String, Vec<u8>>,
+    /// Where each output is kept, by its digest.
+    pub outputs: BTreeMap<String, Printed>,
+}
+
+/// Where one computer tells the outcome of a submission that was made on it,
+/// and what telemetry follows the submission by. No other computer reads it
+/// (`v8.SubmitterKept`), and it counts only for the submission's own head.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptSubmitter {
+    pub submission: u64,
+    /// The commit that was submitted.
+    pub head: Rev,
+    /// The session to tell.
+    pub session: Option<String>,
+    /// The worktree that it was submitted from.
+    pub path: Option<String>,
+    pub trace: Option<String>,
+    pub span: Option<String>,
+}
+
+/// Why work no check reads at the branch's revision takes the chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BesideWhy {
+    /// A formed candidate's checks would read it.
+    Read,
+    /// It does not merge cleanly with the work of the entry ahead.
+    Conflict,
+}
+
+/// What one computer alone keeps of a branch, by the submission's number.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeptHere {
+    /// The submitter of each submission that was made on it.
+    pub submitters: BTreeMap<u64, KeptSubmitter>,
+    /// The submission that work which no check reads waits behind, and why.
+    /// It is read again where it is lost.
+    pub waits_behind: BTreeMap<u64, (u64, BesideWhy)>,
+}
+
+/// The decisions of one write, as the branch's one store takes them.
+#[derive(Clone, Debug, Default)]
+pub struct StoreCommit {
+    /// The version of the branch that they were made on.
+    pub read_at: u64,
+    /// The decisions, in order. The store adds what it alone knows: the
+    /// event that was the last of each thing that a decision read, and the
+    /// owner of a branch with no remote.
+    pub decided: Vec<v8::Decided>,
+    /// The files that the decisions name by their digest.
+    pub files: Brought,
+    /// The submitters that this computer alone keeps.
+    pub submitters: Vec<KeptSubmitter>,
+}
+
 /// One write: whole files replaced, bytes appended to logs, and files
 /// removed, all or nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -3441,16 +3530,33 @@ pub trait State {
     /// [`FINISHED`], for a reader that asks for the branch's history.
     fn read_all_finished(&self, branch: &str) -> Result<BTreeMap<String, Vec<u8>>>;
 
-    /// Write all or nothing, only from the version read
-    /// (`a-records-write-is-all-or-nothing-from-the-version-it-read`).
-    fn write(&self, branch: &str, read_at: u64, changes: Changes) -> Result<Written>;
+    /// Commit each decision of `commit`, all or none, only where nothing that
+    /// they read has changed since the version that they were made on
+    /// (`a-decision-stands-only-if-nothing-that-it-read-has-changed@9321e3199972`),
+    /// and only where each new submission has the number after the last. The
+    /// files that they name, and the submitters, are kept before them.
+    fn commit(&self, branch: &str, commit: StoreCommit) -> Result<Written>;
+
+    /// Keep what the work of `submission`, of `branch`, waits behind. It is
+    /// kept on this computer alone, and [`State::read`] gives it back in the
+    /// submission's document.
+    fn keep_wait_behind(
+        &self,
+        _branch: &str,
+        _submission: u64,
+        _behind: u64,
+        _why: BesideWhy,
+    ) -> Result<()> {
+        Ok(())
+    }
 
     /// Every branch with records.
     fn branches(&self) -> Result<Vec<String>>;
 
-    /// The next submission number for `branch`, from the count of the records
-    /// that hold it, so it repeats no number the branch already holds.
-    fn allocate_id(&self, branch: &str) -> Result<u64>;
+    /// The number that the next submission to `branch` has: the one after
+    /// the last of the count that the branch is in, which is the
+    /// repository's. It is taken by the commit that uses it.
+    fn next_number(&self, branch: &str) -> Result<u64>;
 
     /// The lines of the repository's results log that `ask` names, one
     /// JSON document per line, as `branch`'s gate reads them: the branch

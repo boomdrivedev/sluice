@@ -9,7 +9,7 @@ use sluice_core::line::Line;
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{Candidate, CheckOutcome, Ended, Event, RunState, State, SystemRun};
 use sluice_core::{JobRead, JobStart, SignedResult, Unsigned};
-use sluice_seams::{Launch, Outcome, RunReport, RunRequest, StartFailed, Written};
+use sluice_seams::{Launch, Outcome, RunReport, RunRequest, StartFailed};
 
 use super::{candidates, forge_job, lead};
 
@@ -262,8 +262,7 @@ fn work_that_no_job_starts_for_is_refused_for_its_settings() {
         let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
         line.sub_mut(id).head = head;
         let _lock = state.lock(BRANCH).unwrap().expect("the branch's lock");
-        let wrote = state.write(BRANCH, line.version, line.changes()).unwrap();
-        assert!(matches!(wrote, Written::Written(_)));
+        h.w().rewrite(BRANCH, line.version, line.changes());
     }
 
     h.w().list_fails(Some("no moon on the PATH"));
@@ -397,10 +396,7 @@ fn write_passed(h: &Harness, id: u64, check: &str) {
         settings: Vec::new(),
     });
     let _g = state.lock(BRANCH).unwrap().unwrap();
-    assert!(matches!(
-        state.write(BRANCH, line.version, line.changes()).unwrap(),
-        sluice_seams::Written::Written(_)
-    ));
+    h.w().rewrite(BRANCH, line.version, line.changes());
 }
 
 /// satisfies: `a-landing-reads-its-verdict-again-from-the-signed-runs@0abb63a3b98c`,

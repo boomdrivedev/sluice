@@ -46,7 +46,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
 use sluice_seams::{
     Approvals, Branch, Checkout, Deliveries, Driver, Listed, Listing, Quarantine, ReadRefused, Rev,
-    State, Tests, Written,
+    State, StoreCommit, Tests, Written,
 };
 
 use tracing::debug;
@@ -514,67 +514,54 @@ impl<'a> Sluice<'a> {
         Sluice { held: true, ..self }
     }
 
-    /// Write `line`'s changes. The lines of this host's refusal of the
-    /// branch's remote not yet in its log go in the same write, each at the
-    /// time it happened, and once written are marked so. A write that
-    /// changes something ends the causes of refused writes past their day,
-    /// logging each end.
+    /// Commit what was decided over `line` since it was read. What this host
+    /// could not read of the branch, and no event says yet, goes in the same
+    /// commit, each at the time it happened, and once written is marked so.
     fn write(&self, line: &Line) -> Result<Written> {
         self.carry(line, false)
     }
 
-    /// [`Sluice::write`]; with `always`, the refusal's lines are written
-    /// even when `line` changes nothing else, and no cause of refused
-    /// writes is ended unless it does.
+    /// [`Sluice::write`]; with `always`, what this host could not read is
+    /// written even when nothing else was decided over `line`.
     fn carry(&self, line: &Line, always: bool) -> Result<Written> {
-        // The write's time, asked of the clock once and only where the
-        // write needs one.
-        let at = std::cell::OnceCell::new();
-        let now = || at.get_or_init(|| self.now()).clone();
-        let own = line.changes();
-        if own.is_empty() && !always {
+        let branch = line.branch.as_str();
+        let state = self.seams.state;
+        // Read again where it is lost, so no event says it, and a write that
+        // is refused leaves it true.
+        for (submission, (behind, why)) in &line.waits_behind {
+            state.keep_wait_behind(branch, *submission, *behind, *why)?;
+        }
+        if line.pending.is_empty() && !always {
             return Ok(Written::Written(line.version));
         }
-        let refusal = self.refusal(&line.branch)?;
-        // This host's refusal of the branch's intake, its lines marked so,
-        // written beside the round's.
-        let intake = self.intake_refusal(&line.branch)?;
-        // Its refusal of the reads of the branch's pools' jobs, its lines
-        // marked so.
-        let pool = self.pool_refusal(&line.branch)?;
-        let carried: Vec<(String, crate::records::Event)> = refusal
-            .as_ref()
-            .map(|r| r.unwritten(&self.peer.name))
-            .unwrap_or_default()
-            .into_iter()
-            .chain(
-                intake
-                    .as_ref()
-                    .map(|r| r.unwritten_as(&self.peer.name, refused::Of::Intake))
-                    .unwrap_or_default(),
-            )
-            .chain(
-                pool.as_ref()
-                    .map(|r| r.unwritten_as(&self.peer.name, refused::Of::Pool))
-                    .unwrap_or_default(),
-            )
-            .collect();
-        let changes = if carried.is_empty() {
-            own
-        } else {
-            let mut with = line.clone();
-            for (at, event) in carried.iter().cloned() {
-                with.log(&at, event);
-            }
-            with.changes()
+        let refusal = self.refusal(branch)?;
+        let intake = self.intake_refusal(branch)?;
+        let pool = self.pool_refusal(branch)?;
+        let unwritten = |r: &Option<Refusal>, of| {
+            let facts = r.as_ref().map(|r| r.unwritten(of));
+            facts.unwrap_or_default()
         };
-        if changes.is_empty() {
+        let mut carried = unwritten(&refusal, refused::Of::Remote);
+        carried.extend(unwritten(&intake, refused::Of::Intake));
+        carried.extend(unwritten(&pool, refused::Of::Pool));
+        let mut with = std::borrow::Cow::Borrowed(line);
+        for (at, request) in &carried {
+            self.settle(with.to_mut(), at, request.clone())?;
+        }
+        if with.pending.is_empty() {
             return Ok(Written::Written(line.version));
         }
-        let written = self
-            .seams
-            .state
-            .write(&line.branch, line.version, changes)?;
+        #[cfg(debug_assertions)]
+        with.is_what_its_events_give(&self.client())?;
+        let written = state.commit(
+            branch,
+            StoreCommit {
+                read_at: line.version,
+                decided: with.pending.clone(),
+                files: with.brought.clone(),
+                submitters: with.submitters.clone(),
+            },
+        )?;
         if let Written::Written(_) = written {
             // Each step and each submission this write ended is sent once,
             // by whichever process wrote it (the design of
@@ -586,7 +573,7 @@ impl<'a> Sluice<'a> {
             }
             let ended = line.ended();
             if !ended.is_empty() {
-                let at = now();
+                let at = self.now();
                 for s in ended {
                     self.send_life(&line.branch, s, &at);
                 }
@@ -818,10 +805,9 @@ impl<'a> Sluice<'a> {
     /// done; a write that fails leaves them for the next.
     pub(crate) fn write_pool_lines(&self, branch: &str) {
         let written = (|| -> Result<()> {
-            let owed = self.pool_refusal(branch)?.is_some_and(|r| {
-                !r.unwritten_as(&self.peer.name, refused::Of::Pool)
-                    .is_empty()
-            });
+            let owed = self
+                .pool_refusal(branch)?
+                .is_some_and(|r| !r.unwritten(refused::Of::Pool).is_empty());
             if !owed || self.seams.state.stale(branch).is_some() {
                 return Ok(());
             }
@@ -1214,6 +1200,20 @@ impl sluice_seams::Tree for TreeAt<'_> {
     fn file(&self, path: &str) -> Result<Option<Vec<u8>>> {
         self.branch.read_file(self.rev, path)
     }
+}
+
+/// Writes `change` into `branch`'s documents with no decision, for a case
+/// that starts from a state which is long to reach.
+#[cfg(test)]
+pub(crate) fn rewrite(
+    f: &sluice_fakes::Fakes,
+    s: &Sluice<'_>,
+    branch: &str,
+    change: impl FnOnce(&mut Line),
+) {
+    let mut line = s.read_line(branch).unwrap();
+    change(&mut line);
+    f.world.rewrite(branch, line.version, line.changes());
 }
 
 #[cfg(test)]

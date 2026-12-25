@@ -10,9 +10,11 @@
 
 use sha2::{Digest as _, Sha256};
 use sluice_events::v8;
-use sluice_seams::{Enforced, Network, NotRun, Outcome, Rev, Source, StartFailed, TaskTests};
+use sluice_seams::{
+    Brought, Enforced, Network, NotRun, Outcome, Printed, Rev, Source, StartFailed, TaskTests,
+};
 
-use super::record::{Brought, Printed, Writer};
+use super::record::Writer;
 use super::{Change, Judged, RunRead, RunRef, WhyDropped};
 use crate::line::Line;
 use crate::policy::POLICY_PATH;
@@ -100,6 +102,14 @@ fn said(text: &str, most: usize) -> String {
     match text.is_empty() {
         true => "nothing was said".into(),
         false => cut(text, most),
+    }
+}
+
+fn read_of(of: crate::refused::Of) -> v8::ReadOf {
+    match of {
+        crate::refused::Of::Remote => v8::ReadOf::Remote,
+        crate::refused::Of::Intake => v8::ReadOf::Intake,
+        crate::refused::Of::Pool => v8::ReadOf::Pool,
     }
 }
 
@@ -1294,6 +1304,24 @@ impl Said {
             } => self.changes.push(v8::Change::AskFailed {
                 ask: id(ask),
                 error: words(why),
+            }),
+            Change::ReadRefused(read) => self.changes.push(v8::Change::ReadRefused {
+                asked: words(&read.asked),
+                host: name(by.host),
+                of: read_of(read.of),
+                remote: name(&read.remote),
+                rounds: count(read.rounds),
+                said: words(&read.said),
+                since_at: time(&read.since),
+            }),
+            Change::ReadAgain(read) => self.changes.push(v8::Change::ReadAgain {
+                asked: words(&read.asked),
+                host: name(by.host),
+                of: read_of(read.of),
+                remote: name(&read.remote),
+                rounds: count(read.rounds),
+                said: words(&read.said),
+                since_at: time(&read.since),
             }),
             Change::OutcomeNotDelivered {
                 submission: n,

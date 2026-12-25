@@ -7,7 +7,6 @@ use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::line::Line;
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::State;
-use sluice_seams::Written;
 
 /// The bolt policy that requires `c:test` beside its gate, and lists it in
 /// `places`.
@@ -85,8 +84,7 @@ fn covered(h: &Harness) {
     line.doc.base = Some(h.tip());
     line.doc.verified = true;
     let _lock = state.lock(BRANCH).unwrap().expect("the branch's lock");
-    let wrote = state.write(BRANCH, line.version, line.changes()).unwrap();
-    assert!(matches!(wrote, Written::Written(_)));
+    h.w().rewrite(BRANCH, line.version, line.changes());
 }
 
 /// satisfies: gate-mend, "No place is left" and "The check needs a result":
@@ -182,8 +180,8 @@ fn a_policy_that_does_not_parse_names_the_line_and_the_way_out() {
         let s = h.sluice();
         let line = format!("line {}", line_of(&broken, what));
         for refused in [
-            s.status(BRANCH).err().expect("its status is refused"),
-            s.step(BRANCH).err().expect("no round runs"),
+            s.status(BRANCH).expect_err("its status is refused"),
+            s.step(BRANCH).expect_err("no round runs"),
         ] {
             let words = format!("{refused:#}");
             let who = ["no queue can land the mend", "whoever"];

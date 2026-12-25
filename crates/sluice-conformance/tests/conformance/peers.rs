@@ -815,10 +815,7 @@ fn a_verdict_the_state_alone_holds_lands_nothing() {
     let at = line.version;
     {
         let _g = state.lock(BRANCH).unwrap().unwrap();
-        assert!(matches!(
-            state.write(BRANCH, at, line.changes()).unwrap(),
-            sluice_seams::Written::Written(_)
-        ));
+        h.w().rewrite(BRANCH, at, line.changes());
     }
     on(&h, "a").step(BRANCH).unwrap();
     assert!(h

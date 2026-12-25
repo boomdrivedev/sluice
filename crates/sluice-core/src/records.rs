@@ -567,15 +567,7 @@ pub enum Beside {
     Behind { behind: u64, why: BesideWhy },
 }
 
-/// Why work no check reads at the branch's revision takes the chain.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum BesideWhy {
-    /// A formed candidate's checks would read it.
-    Read,
-    /// It does not merge cleanly with the work of the entry ahead.
-    Conflict,
-}
+pub use sluice_seams::BesideWhy;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(untagged)]

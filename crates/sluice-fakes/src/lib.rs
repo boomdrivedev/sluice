@@ -16,20 +16,22 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Duration as Span, TimeZone, Utc};
+use sluice_core::machine::{replay, with_kept};
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::{Clock, Seams, Sluice};
+use sluice_events::v8;
 use sluice_seams::NumberedEvent;
 use sluice_seams::{
-    Adopted, Approval, Approvals, AtBound, BaseCheck, Branch, Changes, CheckFigures, CheckedOut,
-    Checkout, ContestingCommit, Cost, DeclaredCost, Deliveries, Delivery, Driver, Enforced, Equip,
-    EquipStep, Equipped, Formed, GoneRelease, Guard, Holder, HostCopy, HostRun, KeptOutTask,
-    Landed, LandingCommit, LastResult, Listed, Listing, Merges, Moved, Network, NotRun,
-    Notification, Outcome, Over, Part, Place, PreviewPlace, Progress, Proof, ReadRefused, Reading,
-    Reads, ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs,
-    RunReport, RunRequest, Running, Session, SessionPlace, Setting, Settings, SettingsRefusal,
-    Snapshot, Source, StartFailed, State, Stopped, StoreEvent, Submitter, Taken, TaskLog,
-    TaskProgress, TaskResult, TaskState, Tests, Tree as SettingsTree, TreeRead, Unanswered,
-    WorkflowsOf, Written, RUN_LOG,
+    Adopted, Approval, Approvals, AtBound, BaseCheck, BesideWhy, Branch, Changes, CheckFigures,
+    CheckedOut, Checkout, ContestingCommit, Cost, DeclaredCost, Deliveries, Delivery, Driver,
+    Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, Holder, HostCopy, HostRun,
+    KeptHere, KeptOutTask, Landed, LandingCommit, LastResult, Listed, Listing, Merges, Moved,
+    Network, NotRun, Notification, Outcome, Over, Part, Place, PreviewPlace, Progress, Proof,
+    ReadRefused, Reading, Reads, ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev,
+    RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Session, SessionPlace, Setting,
+    Settings, SettingsRefusal, Snapshot, Source, StartFailed, State, Stopped, StoreCommit,
+    StoreEvent, Submitter, Taken, TaskLog, TaskProgress, TaskResult, TaskState, Tests,
+    Tree as SettingsTree, TreeRead, Unanswered, WorkflowsOf, Written, RUN_LOG,
 };
 
 /// A lock of the fakes' shared state, which a thread's panic does not
@@ -624,10 +626,14 @@ struct Inner {
     signed_adds: Vec<(String, String, Vec<u8>)>,
     results: Vec<u8>,
     next_id: u64,
+    /// What each host alone keeps of each branch.
+    kept_here: BTreeMap<(String, String), KeptHere>,
+    /// Each decision of each branch, in the order that they were written.
+    events: Vec<v8::Decided>,
     crash_writes: usize,
     interfere: usize,
-    /// What another process does on the host once an id is allocated.
-    after_allocating: Option<Arc<dyn Fn(&World, u64) + Send + Sync>>,
+    /// What another process does before an act waits for a branch's lock.
+    before_waiting: Option<Arc<dyn Fn(&World) + Send + Sync>>,
     // the deliveries of each drive's store
     /// Each drive's store, by the host that keeps it and the drive's id: its
     /// delivery events in the order added. A drive whose store syncs is
@@ -829,6 +835,8 @@ impl World {
     pub fn new() -> Self {
         World(Arc::new(Mutex::new(Inner {
             next_id: 1,
+            kept_here: BTreeMap::new(),
+            events: Vec::new(),
             host: "fake-host".into(),
             platform: ("linux".into(), "x86_64".into()),
             now: Utc.with_ymd_and_hms(2026, 10, 11, 9, 0, 0).unwrap(),
@@ -2251,6 +2259,51 @@ impl World {
         .into()
     }
 
+    /// Writes `changes` into `branch`'s documents: the version they leave.
+    fn put(inner: &mut Inner, branch: &str, changes: Changes) -> u64 {
+        let home = World::kept(inner, branch);
+        let line = inner.lines.entry((home, branch.into())).or_default();
+        for (path, bytes) in changes.put {
+            line.files.insert(path, bytes);
+        }
+        for (path, bytes) in changes.append {
+            line.files.entry(path).or_default().extend(bytes);
+        }
+        for path in changes.remove {
+            line.files.remove(&path);
+        }
+        line.version += 1;
+        let v = line.version;
+        line.files
+            .insert("version".into(), format!("{v}\n").into_bytes());
+        v
+    }
+
+    /// `files`, documents of `branch`'s submissions, with what the host alone
+    /// keeps of them.
+    fn with_kept(inner: &Inner, branch: &str, files: &mut BTreeMap<String, Vec<u8>>) {
+        let key = (inner.host.clone(), branch.to_string());
+        if let Some(kept) = inner.kept_here.get(&key) {
+            with_kept(files, &inner.host, kept);
+        }
+    }
+
+    /// Writes `changes` into `branch`'s documents with no decision, for a
+    /// case that starts from a state which is long to reach. Nothing else
+    /// may have written the branch since `read_at`.
+    pub fn rewrite(&self, branch: &str, read_at: u64, changes: Changes) {
+        let mut inner = self.0.locked();
+        let home = World::kept(&inner, branch);
+        let at = inner.lines.get(&(home, branch.into())).map(|l| l.version);
+        assert_eq!(at.unwrap_or_default(), read_at, "{branch} moved");
+        World::put(&mut inner, branch, changes);
+    }
+
+    /// Each decision written so far, of every branch, in order.
+    pub fn decided(&self) -> Vec<v8::Decided> {
+        self.0.locked().events.clone()
+    }
+
     /// The words this host's reads of `branch`'s records are refused with.
     fn state_refused(inner: &Inner, branch: &str) -> Option<String> {
         let key = (inner.host.clone(), branch.to_string());
@@ -3262,11 +3315,11 @@ impl World {
         self.0.locked().interfere += 1;
     }
 
-    /// Another process does `then` with the world each time an id is
-    /// allocated, before the allocating call goes on: a round run between
-    /// a submit's numbering and its write.
-    pub fn after_allocating(&self, then: impl Fn(&World, u64) + Send + Sync + 'static) {
-        self.0.locked().after_allocating = Some(Arc::new(then));
+    /// Run `then` each time an act that waits for a branch's lock, a submit
+    /// among them, is about to take it: what another process does between
+    /// that act's reading and its write.
+    pub fn before_waiting(&self, then: impl Fn(&World) + Send + Sync + 'static) {
+        self.0.locked().before_waiting = Some(Arc::new(then));
     }
 
     /// The next number the records give is `n`: a branch whose records are
@@ -5867,6 +5920,10 @@ impl State for FakeState {
     }
 
     fn wait_lock<'a>(&'a self, branch: &str) -> Result<Box<dyn Guard + 'a>> {
+        let then = self.0 .0.locked().before_waiting.clone();
+        if let Some(then) = then {
+            then(&self.0);
+        }
         // One thread: a held lock would never be let go.
         self.lock(branch)?
             .ok_or_else(|| anyhow!("{branch}'s lock is held, and nothing here lets it go"))
@@ -5901,15 +5958,17 @@ impl State for FakeState {
             }
         }
         Ok(match inner.lines.get(&key) {
-            Some(l) => Snapshot {
-                version: l.version,
-                files: l
-                    .files
-                    .iter()
-                    .filter(|(p, _)| *p != "version" && finished_name(p).is_none())
-                    .map(|(p, b)| (p.clone(), b.clone()))
-                    .collect(),
-            },
+            Some(l) => {
+                let live =
+                    |(p, _): &(&String, &Vec<u8>)| *p != "version" && finished_name(p).is_none();
+                let files = l.files.iter().filter(live);
+                let mut files = files.map(|(p, b)| (p.clone(), b.clone())).collect();
+                World::with_kept(&inner, branch, &mut files);
+                Snapshot {
+                    version: l.version,
+                    files,
+                }
+            }
             None => Snapshot::default(),
         })
     }
@@ -5924,7 +5983,7 @@ impl State for FakeState {
             bail!("{said}");
         }
         let key = (World::kept(&inner, branch), branch.to_string());
-        Ok(inner
+        let mut files = inner
             .lines
             .get(&key)
             .map(|l| {
@@ -5933,48 +5992,70 @@ impl State for FakeState {
                     .filter_map(|(p, b)| Some((finished_name(p)?.to_string(), b.clone())))
                     .collect()
             })
-            .unwrap_or_default())
+            .unwrap_or_default();
+        World::with_kept(&inner, branch, &mut files);
+        Ok(files)
     }
 
-    fn write(&self, branch: &str, read_at: u64, changes: Changes) -> Result<Written> {
+    /// Every copy of the store that the fakes hold is one, so a commit is
+    /// passed over exactly where the branch, or the count of numbers, moved
+    /// from what it was made on.
+    fn commit(&self, branch: &str, commit: StoreCommit) -> Result<Written> {
+        let read = self.read_held(branch)?;
         let mut inner = self.0 .0.locked();
-        if let Some(said) = World::state_refused(&inner, branch) {
-            bail!("pushing refs/sluice/state/{branch} to origin failed: {said}");
-        }
         if inner.crash_writes > 0 {
             inner.crash_writes -= 1;
             bail!("crashed before writing {branch}'s records");
         }
-        let interfere = inner.interfere > 0;
-        if interfere {
-            inner.interfere -= 1;
-        }
-        // As the real records: a write needs the branch's lock.
+        // As the real store: a write needs the branch's lock.
         if !inner.locks.contains(branch) {
             bail!("writing {branch}'s records without holding its lock");
         }
-        let home = World::kept(&inner, branch);
-        let line = inner.lines.entry((home, branch.into())).or_default();
-        if interfere {
-            line.version += 1;
-        }
-        if line.version != read_at {
+        if inner.interfere > 0 {
+            inner.interfere -= 1;
+            let home = World::kept(&inner, branch);
+            inner
+                .lines
+                .entry((home, branch.into()))
+                .or_default()
+                .version += 1;
             return Ok(Written::Refused);
         }
-        for (path, bytes) in changes.put {
-            line.files.insert(path, bytes);
+        let mut next = inner.next_id;
+        for change in commit.decided.iter().flat_map(|d| &d.changes) {
+            if let v8::Change::Submitted { submission, .. } = change {
+                if u64::try_from(submission.0) != Ok(next) {
+                    return Ok(Written::Refused);
+                }
+                next += 1;
+            }
         }
-        for (path, bytes) in changes.append {
-            line.files.entry(path).or_default().extend(bytes);
+        if read.version != commit.read_at {
+            return Ok(Written::Refused);
         }
-        for path in changes.remove {
-            line.files.remove(&path);
+        let client = inner.host.clone();
+        let changes = replay(branch, read, &commit.decided, &client, &commit.files)?;
+        inner.next_id = next;
+        for kept in commit.submitters {
+            let here = inner.kept_here.entry((client.clone(), branch.into()));
+            here.or_default().submitters.insert(kept.submission, kept);
         }
-        line.version += 1;
-        let v = line.version;
-        line.files
-            .insert("version".into(), format!("{v}\n").into_bytes());
-        Ok(Written::Written(v))
+        inner.events.extend(commit.decided);
+        Ok(Written::Written(World::put(&mut inner, branch, changes)))
+    }
+
+    fn keep_wait_behind(
+        &self,
+        branch: &str,
+        submission: u64,
+        behind: u64,
+        why: BesideWhy,
+    ) -> Result<()> {
+        let mut inner = self.0 .0.locked();
+        let host = inner.host.clone();
+        let here = inner.kept_here.entry((host, branch.into())).or_default();
+        here.waits_behind.insert(submission, (behind, why));
+        Ok(())
     }
 
     fn branches(&self) -> Result<Vec<String>> {
@@ -6168,16 +6249,8 @@ impl State for FakeState {
         Ok(())
     }
 
-    fn allocate_id(&self, _branch: &str) -> Result<u64> {
-        let mut inner = self.0 .0.locked();
-        let id = inner.next_id;
-        inner.next_id += 1;
-        let then = inner.after_allocating.clone();
-        drop(inner);
-        if let Some(then) = then {
-            then(&self.0, id);
-        }
-        Ok(id)
+    fn next_number(&self, _branch: &str) -> Result<u64> {
+        Ok(self.0 .0.locked().next_id)
     }
 
     /// From their own log, the lines `ask` names.
@@ -6599,35 +6672,6 @@ mod tests {
     const SIGNED: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
         [branches.\"bolt/*\"]\nrequire = [\"#gate\"]\nremote = \"origin\"\n\
         trust = [\"box\"]\n\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n";
-    const UNSIGNED: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-        [branches.\"bolt/*\"]\nrequire = [\"#gate\"]\ntrust = [\"open\"]\n";
-
-    /// A submission's document, `id` made on `host` from `worktree`.
-    fn submission(id: u64, worktree: &str, host: &str) -> Vec<u8> {
-        format!(
-            "{{\"schema\":\"sluice/submission@1\",\"id\":{id},\"branch\":\"bolt/x\",\
-             \"head\":\"h{worktree}\",\"from\":{{\"agent\":\"a\",\"worktree\":\"{worktree}\",\
-             \"host\":\"{host}\"}},\"submitted\":\"t\",\"after\":[],\"priority\":0,\
-             \"attempt\":1,\"state\":\"queued\"}}"
-        )
-        .into_bytes()
-    }
-
-    /// Write `files` into `bolt/x`'s records wherever they are routed.
-    fn put(f: &Fakes, files: &[(String, Vec<u8>)]) -> Written {
-        let _lock = f.state.lock("bolt/x").unwrap().unwrap();
-        let read = f.state.read("bolt/x").unwrap();
-        let changes = Changes {
-            put: files.iter().cloned().collect(),
-            ..Changes::default()
-        };
-        f.state.write("bolt/x", read.version, changes).unwrap()
-    }
-
-    fn line(f: &Fakes) -> sluice_core::line::Line {
-        sluice_core::line::Line::load("bolt/x", f.state.read("bolt/x").unwrap()).unwrap()
-    }
-
     /// Two hosts of one remote have one lead ref of a branch and a copy of it
     /// each. A landing of the former lead moves nothing and says who leads,
     /// a lost answer leaves each host to read what stands, and a removed
@@ -6759,18 +6803,15 @@ mod tests {
         ));
     }
 
-    /// The records give the number `numbers_from` sets next, and count on
-    /// from it, so a test can make two branches hold one.
+    /// The next number is the one that `numbers_from` sets, until a commit
+    /// takes it, so a test can make two branches hold one.
     #[test]
     fn numbers_from_gives_the_next_number() {
         let f = Fakes::new();
-        assert_eq!(f.state.allocate_id("main").unwrap(), 1);
-        assert_eq!(f.state.allocate_id("main").unwrap(), 2);
-        f.world.numbers_from(1);
-        assert_eq!(f.state.allocate_id("main").unwrap(), 1);
-        assert_eq!(f.state.allocate_id("main").unwrap(), 2);
+        assert_eq!(f.state.next_number("main").unwrap(), 1);
+        assert_eq!(f.state.next_number("main").unwrap(), 1);
         f.world.numbers_from(26);
-        assert_eq!(f.state.allocate_id("main").unwrap(), 26);
+        assert_eq!(f.state.next_number("main").unwrap(), 26);
     }
 
     /// The driver fake delivers to the session its submitter recorded, or
@@ -7559,11 +7600,10 @@ mod tests {
         f.world.refuse_state_reads("main", None);
         {
             let _g = f.state.lock("main").unwrap().unwrap();
-            f.state.write("main", 0, Changes::default()).unwrap();
+            f.world.rewrite("main", 0, Changes::default());
             f.world.refuse_state_reads("main", Some("HTTP 503"));
             assert_eq!(f.state.read("main").unwrap().version, 1);
             assert_eq!(f.state.stale("main").unwrap().said, "HTTP 503");
-            assert!(f.state.write("main", 1, Changes::default()).is_err());
             let err = f.state.fetch_work("main").unwrap_err();
             assert_eq!(sluice_seams::read_refused(&err).unwrap().said, "HTTP 503");
         }
@@ -7589,7 +7629,7 @@ mod tests {
         f.world.init("main", &[("x", "1")]);
         {
             let _g = f.state.lock("main").unwrap().unwrap();
-            f.state.write("main", 0, Changes::default()).unwrap();
+            f.world.rewrite("main", 0, Changes::default());
         }
         let said = "fatal: unable to read 4b825dc6: Resource temporarily unavailable";
         f.world.fail_state_reads("main", Some(said));

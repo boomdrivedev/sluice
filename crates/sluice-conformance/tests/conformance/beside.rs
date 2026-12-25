@@ -4,7 +4,7 @@
 
 use sluice_conformance::{policy, Crash, Harness, Rig, BRANCH};
 use sluice_core::records::{Beside, BesideWhy, Event, State};
-use sluice_seams::{Changes, Decided, Rev, Written};
+use sluice_seams::{Changes, Decided, Rev};
 
 /// What a landing beside's `Sluice-Result` says before the result that
 /// covers it.
@@ -236,8 +236,7 @@ fn forget_covering(h: &Harness) {
         "branch.json".into(),
         serde_json::to_vec_pretty(&doc).expect("serializes"),
     );
-    let written = s.seams().state.write(BRANCH, snap.version, changes);
-    assert!(matches!(written, Ok(Written::Written(_))), "{written:?}");
+    h.w().rewrite(BRANCH, snap.version, changes);
 }
 
 /// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,

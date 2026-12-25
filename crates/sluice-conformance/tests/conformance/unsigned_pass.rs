@@ -131,10 +131,7 @@ fn forge_passed(h: &Harness) {
         }
     }
     let _g = state.lock(BRANCH).unwrap().unwrap();
-    assert!(matches!(
-        state.write(BRANCH, line.version, line.changes()).unwrap(),
-        sluice_seams::Written::Written(_)
-    ));
+    h.w().rewrite(BRANCH, line.version, line.changes());
 }
 
 /// On a branch a verdict covers, two entries: `unit/a`, whose work

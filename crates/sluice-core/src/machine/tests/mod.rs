@@ -33,6 +33,7 @@ impl Kept {
                 id: format!("e{}", self.turns),
                 host: "one".into(),
                 client: "copy-one".into(),
+                repository: "o/r".into(),
             },
         }
     }

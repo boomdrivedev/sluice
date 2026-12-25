@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 sluice-seams = { path = "../sluice-seams" }
 sluice-core = { path = "../sluice-core" }
+sluice-events = { path = "../sluice-events" }
 sluice-fakes = { path = "../sluice-fakes" }
 anyhow.workspace = true
 chrono.workspace = true

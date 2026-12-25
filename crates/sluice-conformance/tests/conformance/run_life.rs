@@ -12,7 +12,7 @@ use std::time::Duration;
 use sluice_conformance::{policy, Crash, Harness, Rig, BRANCH};
 use sluice_core::records::{Candidate, CheckOutcome, Event, RunState, State, SystemRun};
 use sluice_core::{Peer, Sluice};
-use sluice_seams::{Changes, Written};
+use sluice_seams::Changes;
 
 /// What a combination affects, read before a pool's job starts for it and
 /// again as it lands.
@@ -1380,8 +1380,7 @@ fn a_claim_an_older_sluice_wrote_finds_its_job() {
         changes
             .put
             .insert("branch.json".into(), written.into_bytes());
-        let answer = s.seams().state.write(BRANCH, snap.version, changes);
-        assert!(matches!(answer, Ok(Written::Written(_))), "{answer:?}");
+        h.w().rewrite(BRANCH, snap.version, changes);
     }
     let since = "2026-10-11T09:03:00Z";
     h.w().move_job(

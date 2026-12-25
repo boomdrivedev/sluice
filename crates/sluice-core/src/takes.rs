@@ -492,16 +492,12 @@ impl Sluice<'_> {
         if contained || holds_take(&line, base, head) {
             return Ok(Taken::There);
         }
-        let mut id = self.seams.state.allocate_id(branch)?;
         let now = self.now();
         self.update(branch, |l| {
             if holds_take(l, base, head) {
                 return Ok(Taken::There);
             }
-            // A number that the records hold already is given again.
-            if l.has(id) {
-                id = self.seams.state.allocate_id(branch)?;
-            }
+            let id = self.seams.state.next_number(branch)?;
             let take = Take {
                 number: id,
                 base: base.into(),
@@ -558,11 +554,7 @@ mod tests {
     fn landed_on(f: &Fakes, s: &Sluice<'_>, branch: &str, changes: &[(&str, Option<&str>)]) -> Rev {
         let tip = f.world.hand_commit(branch, changes);
         let _lock = s.seams.state.lock(branch).unwrap().expect("the lock");
-        s.update(branch, |l| {
-            l.doc.landed = Some(tip.clone());
-            Ok(())
-        })
-        .unwrap();
+        crate::rewrite(f, s, branch, |l| l.doc.landed = Some(tip.clone()));
         tip
     }
 

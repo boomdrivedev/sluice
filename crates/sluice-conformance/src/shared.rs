@@ -6,14 +6,15 @@ use sluice_core::line::Line;
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::preview::{PreviewRefusal, PreviewState};
 use sluice_core::records::{
-    parse_lines, to_document, BranchDoc, Event, LogLine, ResultKind, State, Submission,
-    BRANCH_FILE, BRANCH_SCHEMA, SUBMISSION_SCHEMA,
+    parse_lines, BranchDoc, Event, LogLine, ResultKind, State, Submission, BRANCH_SCHEMA,
+    SUBMISSION_SCHEMA,
 };
 use sluice_core::session::Recorded;
 use sluice_core::{Forecast, Lookup, Requester, Sluice, SubmitRefusal};
+use sluice_events::v8;
 use sluice_seams::{
-    Changes, Decided, LastResult, Outcome, Progress, ReleasePolicy, Released, Rev, RunHandle,
-    RunOutcome, SessionPlace, SessionRunKind, Written,
+    Decided, LastResult, Outcome, Progress, ReleasePolicy, Released, Rev, RunHandle, RunOutcome,
+    SessionPlace, SessionRunKind, StoreCommit, Written,
 };
 
 use crate::{Rig, BRANCH};
@@ -1809,20 +1810,36 @@ pub fn records_held_after_an_ask_are_the_records_read(h: &impl Rig) {
 /// policy holds it.
 const CACHE: &str = "\n[[checkout.cache]]\nkey = [\"Cargo.lock\"]\npaths = [\"target\"]\n";
 
-/// The branch's records as a sluice that read `at`'s policy left them: a
-/// round stood on `at` last, and none has run since.
+/// The branch as a sluice that read `at`'s policy left it: a round stood on
+/// `at` last, and none has run since.
 fn last_saw(h: &impl Rig, at: &Rev) {
     let s = h.sluice();
-    let lock = s.seams().state.lock(BRANCH).unwrap().expect("the lock");
+    let _lock = s.seams().state.lock(BRANCH).unwrap().expect("the lock");
     let snapshot = s.seams().state.read(BRANCH).unwrap();
-    let version = snapshot.version;
-    let mut doc = Line::load(BRANCH, snapshot).unwrap().doc;
-    doc.base = Some(at.clone());
-    let mut changes = Changes::default();
-    changes.put.insert(BRANCH_FILE.into(), to_document(&doc));
-    let written = s.seams().state.write(BRANCH, version, changes).unwrap();
+    let read_at = snapshot.version;
+    let from = Line::load(BRANCH, snapshot).unwrap().doc.base;
+    let moved = v8::Decided {
+        at: v8::Time("2026-10-01T00:00:00Z".into()),
+        branch: v8::BranchOrNone(Some(BRANCH.into())),
+        changes: vec![v8::Change::BranchMoved {
+            from: v8::Revision(from.unwrap_or_else(|| at.clone()).0),
+            to: v8::Revision(at.0.clone()),
+        }],
+        computer: v8::Name("here".into()),
+        id: v8::EventId("0190b1c2-0001-8c3e-9e21-4f0d6b7c8a91".into()),
+        owner: v8::IdOrNone(None),
+        read: vec![v8::Read::Queue {
+            event: v8::EventIdOrNone(None),
+        }],
+        repository: v8::Repository("o/r".into()),
+    };
+    let commit = StoreCommit {
+        read_at,
+        decided: vec![moved],
+        ..StoreCommit::default()
+    };
+    let written = s.seams().state.commit(BRANCH, commit).unwrap();
     assert!(matches!(written, Written::Written(_)), "{written:?}");
-    drop(lock);
 }
 
 /// A quiet branch mended outside sluice: one submission landed, a commit

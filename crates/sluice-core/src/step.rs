@@ -8094,7 +8094,7 @@ mod tests {
         let one = submit(&s, "unit/a");
         let now = "2026-10-30T12:00:00Z";
         let lock = s.seams.state.wait_lock("main").unwrap();
-        s.update("main", |l| {
+        crate::rewrite(&f, &s, "main", |l| {
             let sub = l.sub_mut(one);
             sub.state = State::Landed;
             sub.landed_as = Some(head.clone());
@@ -8110,9 +8110,7 @@ mod tests {
                     covered_by: None,
                 },
             });
-            Ok(())
-        })
-        .unwrap();
+        });
         drop(lock);
         // The round recorded #1's delivery and stopped before its push; a
         // later delivery to `unit/a` follows it in the store.
@@ -8820,7 +8818,7 @@ mod tests {
         // Forty runs of it before, each closed and its place released, as
         // the records of a combination tested forty times hold them.
         let lock = s.seams.state.lock("main").unwrap().expect("the lock");
-        s.update("main", |l| {
+        crate::rewrite(&f, &s, "main", |l| {
             let c = l.candidate_mut(&tested.id).expect("the combination");
             let mut closed = c.runs[0].clone();
             closed.state = RunState::Closed;
@@ -8829,9 +8827,7 @@ mod tests {
                 closed.place = Some(format!("sluice/try/main/{n}"));
                 c.runs.push(closed.clone());
             }
-            Ok(())
-        })
-        .unwrap();
+        });
         drop(lock);
         let before = (f.world.version("main"), released_in_log(&s).len());
 
@@ -8918,20 +8914,18 @@ mod tests {
         // The count and the runs that the judging of each such end leaves.
         for (count, runs) in [(1, 2), (2, 3), (3, 3)] {
             let _lock = s.seams.state.lock("main").unwrap().expect("the lock");
-            s.update("main", |l| {
+            crate::rewrite(&f, &s, "main", |l| {
                 let c = &mut l.doc.candidates[0];
                 let id = c.id.clone();
                 let r = c.runs.last_mut().unwrap();
                 r.state = RunState::Closed;
                 r.ended = Some(serde_json::from_str(r#"{"at":"t"}"#).unwrap());
-                let gate = gate_at(l, &rules, None)?;
-                s.judge(l, &id, &gate, "t")?;
+                let gate = gate_at(l, &rules, None).unwrap();
+                s.judge(l, &id, &gate, "t").unwrap();
                 let c = &l.doc.candidates[0];
                 assert_eq!((c.not_run_runs, c.runs.len()), (count, runs));
                 assert_eq!(c.state == CandidateState::Failed, count == 3);
-                Ok(())
-            })
-            .unwrap();
+            });
         }
     }
 
@@ -8939,9 +8933,9 @@ mod tests {
     /// the runs of the first `ended` combinations ended, their checkouts
     /// still made, and the last `listed` combinations dropped, their
     /// checkouts listed for release. The checkouts of each, in order.
-    fn leave(s: &Sluice<'_>, ended: usize, listed: usize) -> (Vec<String>, Vec<String>) {
+    fn leave(f: &Fakes, s: &Sluice<'_>, ended: usize, listed: usize) -> (Vec<String>, Vec<String>) {
         let _lock = s.seams.state.lock("main").unwrap().expect("the lock");
-        s.update("main", |l| {
+        let first = s.update("main", |l| {
             let now = s.now();
             let of = |c: &Candidate| (c.id.clone(), c.runs[0].place.clone().expect("a place"));
             let first: Vec<_> = l.doc.candidates[..ended].iter().map(of).collect();
@@ -8963,18 +8957,16 @@ mod tests {
                 let (changes, _) = s.end_in(l, &now, end)?;
                 assert!(!changes.is_empty(), "{id} was held otherwise");
             }
+            Ok(first.into_iter().map(|(_, p)| p).collect())
+        });
+        let mut last = Vec::new();
+        crate::rewrite(f, s, "main", |l| {
             let from = l.doc.candidates.len() - listed;
-            let last: Vec<String> = l
-                .doc
-                .candidates
-                .split_off(from)
-                .iter()
-                .map(|c| of(c).1)
-                .collect();
+            let dropped = l.doc.candidates.split_off(from);
+            last.extend(dropped.iter().filter_map(|c| c.runs[0].place.clone()));
             l.doc.release.extend(last.clone());
-            Ok((first.into_iter().map(|(_, p)| p).collect(), last))
-        })
-        .unwrap()
+        });
+        (first.unwrap(), last)
     }
 
     /// One round's releases are one step and one write: a round that finds
@@ -8991,7 +8983,7 @@ mod tests {
             submit(&s, &format!("unit/{n}"));
         }
         s.step("main").unwrap();
-        let (ended, listed) = leave(&s, 1, 2);
+        let (ended, listed) = leave(&f, &s, 1, 2);
         let places = [ended, listed].concat();
         let before = f.world.version("main");
 
@@ -9026,7 +9018,7 @@ mod tests {
             submit(&s, &format!("unit/{n}"));
         }
         s.step("main").unwrap();
-        let (ended, listed) = leave(&s, 3, 3);
+        let (ended, listed) = leave(&f, &s, 3, 3);
         let started = f.world.started().len();
         f.world.release_takes(chrono::Duration::seconds(4));
         let before = f.world.version("main");
@@ -10596,7 +10588,7 @@ mod tests {
             assert!(takes_on(&s, "bolt/x").is_empty());
             let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let once = ran.clone();
-            f.world.after_allocating(move |world, _| {
+            f.world.before_waiting(move |world| {
                 if once.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     return;
                 }
