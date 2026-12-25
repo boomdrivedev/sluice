@@ -10,7 +10,7 @@ use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::line::Line;
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{Beside, Event, State, SETTINGS_CHECK};
-use sluice_core::settings::TRUST_RULE;
+use sluice_core::settings::{branch_lacks, mended_by, TRUST_RULE};
 use sluice_core::{Peer, Requester, Sluice, SubmitRefusal, Unsigned};
 use sluice_seams::{SettingsRefusal, Written};
 
@@ -1271,4 +1271,203 @@ fn docs_whose_tree_passes_still_land_beside() {
         "the tree read is the tree listed"
     );
     assert_eq!(listed[0].1.entries, ["#gate", "#old"]);
+}
+
+/// satisfies: settings-check, "Work cut before the workflows were written
+/// again", "Work cut before a gap was mended", "Work cut before a pool's
+/// workflow was mended", "Work cut before, with an edit of its own", "The old
+/// text written back" and "A combination": work cut while the branch held a
+/// fault, which the branch has mended since, is taken with no warning and
+/// lands with the branch's newer text. Work so cut that changes the faulty
+/// file and leaves it refused is refused at the submit, and so is work that
+/// takes the branch in and writes the old text back; and a combination that
+/// holds the old text is blamed.
+#[test]
+fn work_cut_before_a_landing_is_refused_for_nothing_it_left_alone() {
+    struct Case {
+        policy: String,
+        path: &'static str,
+        /// What the branch held, what an edit leaves and what it holds since.
+        old: String,
+        edited: String,
+        new: String,
+        rule: Option<&'static str>,
+    }
+    let workflow = |rule: Option<&'static str>| Case {
+        policy: policy(false, "fail", 4),
+        path: WORKFLOW,
+        old: "an older form".into(),
+        edited: "an older form, edited".into(),
+        new: "this sluice's form".into(),
+        rule,
+    };
+    let gate = |rest: &str| signed() + "\n[branches.main]\nremote = \"origin\"\n" + rest;
+    let gap = Case {
+        policy: gate("require = [\"a:test\"]\n"),
+        path: POLICY_PATH,
+        old: gate("require = [\"a:test\"]\n"),
+        edited: gate("require = [\"a:test\", \"b:test\"]\n"),
+        new: gate("require = [\"a:test\"]\ntrust = [\"box\"]\n"),
+        rule: Some(TRUST_RULE),
+    };
+    // One the check refuses for its form, one that cannot take a run, which
+    // no rule of a release names, and a gap in a gate's trust.
+    for case in [workflow(Some("a-rule")), workflow(None), gap] {
+        let h = Harness::new(&case.policy);
+        for content in [&case.old, &case.edited] {
+            h.w().refuses_workflow(workflow_refusal(case.rule), content);
+        }
+        let refused = |why: &[SettingsRefusal]| {
+            assert_eq!(why.len(), 1, "{why:?}");
+            assert_eq!(why[0].file, case.path);
+            assert_eq!(why[0].rule.as_deref(), case.rule);
+        };
+        let refused_at_submit = |unit: &str| match h.try_submit(unit, &[], 0) {
+            Err(SubmitRefusal::Settings { refusals, behind }) => {
+                refused(&refusals);
+                behind
+            }
+            other => panic!("{unit}: {other:?}"),
+        };
+        h.elsewhere(&[(case.path, Some(&case.old))]);
+        in_worktree(&h, "unit/a", &[("a/lib", Some("a2"))]);
+        in_worktree(&h, "unit/edits", &[(case.path, Some(&case.edited))]);
+        let cut = h.w().work(&h.tip(), &[("b/lib", Some("b2"))]);
+        let tip = h.elsewhere(&[(case.path, Some(&case.new))]);
+
+        let accepted = h.try_submit("unit/a", &[], 0).expect("accepted");
+        assert!(accepted.warnings.is_empty(), "{:?}", accepted.warnings);
+        assert!(refused_at_submit("unit/edits"), "it lacks the landing");
+        // The branch taken in, the old text kept over the branch's.
+        let back = h.w().merge_ours(&cut, &tip, "take the branch in");
+        assert_eq!(h.file(&back, case.path).as_ref(), Some(&case.old));
+        h.w().session("unit/back", "unit/back", &back);
+        h.w().at_path("unit/back", "/work/unit/back");
+        h.w().worktree_at("/work/unit/back", &back);
+        assert!(!refused_at_submit("unit/back"), "it holds the landing");
+
+        settle_signed(&h);
+        let sub = h.sub(accepted.id);
+        assert_eq!(sub.state, State::Landed, "{sub:?}");
+        assert_eq!(h.file(&h.tip(), case.path).as_ref(), Some(&case.new));
+        assert_eq!(h.file(&h.tip(), "a/lib").as_deref(), Some("a2"));
+        assert!(!blames_or_waits(&h));
+
+        let id = queued_unread(&h, "unit/old", &[(case.path, Some(&case.old))]);
+        settle_signed(&h);
+        refused(&blamed(&h, id));
+    }
+}
+
+/// satisfies: settings-check, "Only a fault the branch holds now makes its
+/// work wait", each scenario, for a required check no task gives and a setup
+/// sluice does not know: held by the branch's current revision, the work is
+/// taken with a warning that names the fault and what ends it, and waits,
+/// blamed for nothing; brought by the work, it is refused at the submit and
+/// blamed in the queue; and held only where the head was cut, it is refused,
+/// to take the branch in first. A policy that does not parse is the same
+/// where the work brings it; where the branch holds it, its status is
+/// refused with the fault, and what is queued is blamed for nothing and
+/// tested once a push mends the policy.
+#[test]
+fn only_a_fault_the_branch_holds_now_makes_work_wait() {
+    let pool = |setup: &str| {
+        signed()
+            + "\n[signers.forge]\ngithub = { workflow = \"w.yml\", ref = \"refs/heads/main\" }\n\
+               \n[pools.forge]\ngithub = { workflow = \"w.yml\" }\nsigner = \"forge\"\n\
+               runners = { linux-x64 = \"ubuntu-24.04\" }\n"
+            + setup
+            + "\n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n"
+    };
+    let gone = signed().replace("[\"#gate\"]", "[\"#gate\", \"#gone\"]");
+    let faults = [
+        (
+            signed(),
+            gone,
+            "has the tag gone",
+            "adds the task or stops requiring it",
+        ),
+        (
+            pool(""),
+            pool("setup = \"bun\"\n"),
+            "setup names bun",
+            "names a setup that sluice knows",
+        ),
+    ];
+    let refused = |h: &Harness, unit: &str, says: &str| {
+        let (why, behind) = refused_for(&h.try_submit(unit, &[], 0).unwrap_err());
+        assert_eq!(why.len(), 1, "{why:?}");
+        assert!(why[0].1.contains(says), "{says}: {why:?}");
+        behind
+    };
+    let brought = |sound: &str, fault: &str, says: &str| {
+        let h = Harness::new(sound);
+        let brings = [(POLICY_PATH, Some(fault))];
+        in_worktree(&h, "unit/brings", &brings);
+        assert!(!refused(&h, "unit/brings", says));
+        let id = queued_unread(&h, "unit/queued", &brings);
+        settle_signed(&h);
+        let why = blamed(&h, id);
+        assert_eq!(why.len(), 1, "{why:?}");
+        assert!(why[0].why.contains(says), "{says}: {why:?}");
+        assert!(h.doc().gate_held.is_none());
+    };
+    for (sound, fault, says, ends) in &faults {
+        // The branch holds it.
+        let h = Harness::new(fault);
+        in_worktree(&h, "unit/a", &[("a/lib", Some("a2"))]);
+        let accepted = h.try_submit("unit/a", &[], 0).expect("accepted");
+        let [warning] = &accepted.warnings[..] else {
+            panic!("one warning: {:?}", accepted.warnings);
+        };
+        assert!(warning.contains(says), "{warning}");
+        let until = format!("waits until work lands that {ends}");
+        assert!(warning.contains(&until), "{warning}");
+        settle_signed(&h);
+        assert_eq!(waiting(&h), [accepted.id]);
+        assert!(h.w().delivered().is_empty(), "nobody is told");
+        let held = h.sluice().status(BRANCH).unwrap().gate_held;
+        let held = held.expect("the status says what it waits for");
+        assert_eq!(held.ids, [accepted.id]);
+        let [entry] = &held.entries[..] else {
+            panic!("one fault: {held:?}");
+        };
+        assert!(branch_lacks(BRANCH, entry).contains(says), "{entry:?}");
+        assert_eq!(mended_by(entry), *ends);
+
+        // The work brings it.
+        brought(sound, fault, says);
+
+        // The branch held it when the work was cut.
+        let h = Harness::new(fault);
+        in_worktree(&h, "unit/a", &[("a/lib", Some("a2"))]);
+        h.elsewhere(&[(POLICY_PATH, Some(sound))]);
+        assert!(refused(&h, "unit/a", says), "to take the branch in first");
+        assert_eq!(h.version(), 0, "nothing is queued");
+    }
+
+    let sound = signed();
+    let broken = sound.replace("require = ", "requires = ");
+    brought(&sound, &broken, "requires");
+    // The branch's own policy does not parse.
+    let h = Harness::new(&sound);
+    in_worktree(&h, "unit/7", &[("a/lib", Some("a2"))]);
+    let seven = h.submit("unit/7");
+    h.elsewhere(&[(POLICY_PATH, Some(&broken))]);
+    for _ in 0..3 {
+        let e = signer(&h).step(BRANCH).expect_err("no round runs");
+        assert!(format!("{e:#}").contains("requires"), "{e:#}");
+    }
+    let e = h
+        .sluice()
+        .status(BRANCH)
+        .expect_err("its status is refused");
+    assert!(format!("{e:#}").contains("requires"), "{e:#}");
+    let sub = h.sub(seven);
+    assert!(!sub.state.is_out() && sub.failed.is_empty(), "{sub:?}");
+    assert!(!blames_or_waits(&h) && h.started().is_empty());
+    h.elsewhere(&[(POLICY_PATH, Some(&sound))]);
+    settle_signed(&h);
+    assert_eq!(h.sub(seven).state, State::Landed);
+    assert!(!blames_or_waits(&h));
 }

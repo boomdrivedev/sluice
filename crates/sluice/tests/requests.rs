@@ -2275,6 +2275,48 @@ fn a_tree_that_fails_the_settings_check_opens_no_request() {
     });
 }
 
+/// satisfies: settings-check, "A pull request's submit": work cut while
+/// `main` held a workflow this sluice refuses, which `main` has written
+/// again since, opens its pull request; and work so cut that changes a line
+/// of the old file is refused, with nothing pushed or opened.
+#[test]
+fn work_cut_before_a_landing_opens_its_request() {
+    support::in_kit(|kit| {
+        const WORKFLOW: &str = ".github/workflows/sluice.yml";
+        let g = OnGitHub::new(&kit, "");
+        let refusal = sluice_seams::SettingsRefusal {
+            file: WORKFLOW.into(),
+            why: "it is not what sluice writes".into(),
+            ..Default::default()
+        };
+        for content in ["an older form", "an older form, edited"] {
+            g.f.world.refuses_workflow(refusal.clone(), content);
+        }
+        g.f.world
+            .hand_commit("main", &[(WORKFLOW, Some("an older form"))]);
+        let good = g.session("good", &[("good.txt", "x\n")]);
+        let bad = g.session("bad", &[(WORKFLOW, "an older form, edited")]);
+        g.f.world
+            .hand_commit("main", &[(WORKFLOW, Some("this sluice's form"))]);
+
+        let (code, said) = g.submit(&bad, &[]);
+        assert_eq!(code, 2, "{said}");
+        assert!(
+            said.starts_with("refused: unit/bad fails the settings check:"),
+            "{said}"
+        );
+        assert!(said.contains("it is not what sluice writes"), "{said}");
+        assert_eq!(g.pushed("unit/bad"), None);
+        assert!(g.forge.held().unwrap().pulls.is_empty());
+
+        let said = g.submitted(&good, &["--no-wait"]);
+        assert!(!said.contains("not what sluice writes"), "{said}");
+        let head = g.f.seams().driver.session(&good).unwrap().head;
+        assert_eq!(g.pushed("unit/good"), Some(head.clone()));
+        assert_eq!(g.pull_from("unit/good").head, head.0);
+    });
+}
+
 /// `--no-wait` returns once the pull request is open; `--status` later
 /// reports its state.
 #[test]

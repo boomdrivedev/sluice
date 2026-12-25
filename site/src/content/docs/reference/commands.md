@@ -216,6 +216,10 @@ branch it follows, refuses nothing. sluice refuses only a submission that
 brings the fault, or that changes the file and leaves it wrong. The same
 holds for a pool's workflow that the branch itself already holds broken.
 
+A submit also passes a fault that the branch had where the work was cut
+from it. Work cut before the branch mended a fault, and that leaves the
+faulty file or table alone, needs no take of the branch.
+
 When the head lacks the branch's latest revision, the refusal says
 to take the branch in first, since the table or the task may have landed
 since. Under `--json`, `error.settings` lists each refusal with its
