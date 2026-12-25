@@ -63,10 +63,7 @@ pub struct BranchDoc {
     ///The combinations formed.
     pub candidates: ::std::vec::Vec<Candidate>,
     ///Each instance whose copy of the branch was left behind its landing, by its name.
-    #[serde(
-        default,
-        skip_serializing_if = "::std::collections::BTreeMap::is_empty"
-    )]
+    #[serde(default, skip_serializing_if = "::std::collections::BTreeMap::is_empty")]
     pub copies: ::std::collections::BTreeMap<::std::string::String, CopyBehind>,
     ///The verdict that covers the base.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -365,10 +362,7 @@ pub enum DecidedRecord {
 pub struct Ended {
     pub at: Time,
     ///Each check it was given, by its name, with its outcome.
-    #[serde(
-        default,
-        skip_serializing_if = "::std::collections::BTreeMap::is_empty"
-    )]
+    #[serde(default, skip_serializing_if = "::std::collections::BTreeMap::is_empty")]
     pub outcomes: ::std::collections::BTreeMap<::std::string::String, CheckOutcome>,
     ///Its time limit ended it.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -541,7 +535,10 @@ pub struct HomeDocCameFrom {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct HomeDocClosed {
     ///Each submission carried, by its number here.
-    pub carried: ::std::collections::BTreeMap<::std::string::String, HomeDocClosedCarriedValue>,
+    pub carried: ::std::collections::BTreeMap<
+        ::std::string::String,
+        HomeDocClosedCarriedValue,
+    >,
     pub to: Home,
 }
 ///Its number in the home that took it, and the instance whose own files that is.
@@ -596,7 +593,13 @@ impl ::std::convert::From<::std::string::String> for Host {
     }
 }
 ///sluice host showed a sign of life on a repository whose branches it keeps on their remotes: its name, its signer, its system and the systems it runs, the runs it holds and its bound, as its beat gives them.
-#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
 #[event(name = "v6.HostAlive")]
 pub struct HostAlive {
     ///When it showed it.
@@ -735,13 +738,7 @@ pub enum Line {
     },
     ///A check ran on a combination.
     #[serde(rename = "ran")]
-    Ran {
-        combination: Revision,
-        hash: Key,
-        host: Host,
-        outcome: Outcome,
-        task: Check,
-    },
+    Ran { combination: Revision, hash: Key, host: Host, outcome: Outcome, task: Check },
     ///A check's result was replayed from an earlier run.
     #[serde(rename = "replayed")]
     Replayed {
@@ -919,10 +916,7 @@ pub enum Line {
     },
     ///A submission was blamed for a combination's failure.
     #[serde(rename = "blamed")]
-    Blamed {
-        combination: Revision,
-        id: SubmissionNumber,
-    },
+    Blamed { combination: Revision, id: SubmissionNumber },
     ///A landing was written before the branch moves.
     #[serde(rename = "landing")]
     Landing {
@@ -963,10 +957,7 @@ pub enum Line {
     },
     ///The operator accepted the revision a held branch was read at.
     #[serde(rename = "accepted")]
-    Accepted {
-        lacked: Revision,
-        revision: Revision,
-    },
+    Accepted { lacked: Revision, revision: Revision },
     ///An instance's copy of the branch could not be levelled to the landing.
     #[serde(rename = "copy-behind")]
     CopyBehind {
@@ -1246,7 +1237,13 @@ pub struct Recorded {
     pub outcome: Outcome,
 }
 ///sluice host wrote a shared branch's records: one write, all or nothing, as the store's order takes it. It puts each document it puts, appends each line it appends and removes each document it removes, each in a closed form of its kind, and takes a number from the repository's count or raises the count. No document and no line holds a part of the host's own.
-#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
 #[event(name = "v6.RecordsWritten")]
 pub struct RecordsWritten {
     ///Each line the write appends, in order.
@@ -1392,7 +1389,13 @@ pub enum RunState {
     Closed,
 }
 ///sluice host signed the results of its runs: one or more records, each a DSSE envelope of an in-toto statement of sluice's run predicate, the statement kept in its bytes so that every host verifies its signature from the records alone.
-#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
 #[event(name = "v6.RunsSigned")]
 pub struct RunsSigned {
     ///The signed records, one or more, grouped as the host groups its results.
@@ -1630,11 +1633,11 @@ pub struct SystemRun {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub closed: ::std::option::Option<Time>,
     ///Each instance that turned the run down for what it lacks, by its name, with why.
-    #[serde(
-        default,
-        skip_serializing_if = "::std::collections::BTreeMap::is_empty"
-    )]
-    pub declined: ::std::collections::BTreeMap<::std::string::String, ::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::collections::BTreeMap::is_empty")]
+    pub declined: ::std::collections::BTreeMap<
+        ::std::string::String,
+        ::std::string::String,
+    >,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub ended: ::std::option::Option<Ended>,
     ///The run of the same combination it follows up, by its index.
@@ -1735,10 +1738,7 @@ impl ::livestore_schema::SchemaType for Appended {
             ]),
             ::livestore_schema::value_schema::struct_([
                 ("log", ::livestore_schema::value_schema::literal("finished")),
-                (
-                    "line",
-                    <FinishedLine as ::livestore_schema::SchemaType>::schema(),
-                ),
+                ("line", <FinishedLine as ::livestore_schema::SchemaType>::schema()),
             ]),
         ])
     }
@@ -1748,12 +1748,15 @@ impl ::livestore_schema::SchemaType for Beside {
         ::livestore_schema::value_schema::struct_([
             (
                 "behind",
-                <::std::option::Option<SubmissionNumber> as ::livestore_schema::SchemaType>::schema(
-                ),
+                <::std::option::Option<
+                    SubmissionNumber,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
             (
                 "why",
-                <::std::option::Option<BesideWhy> as ::livestore_schema::SchemaType>::schema(),
+                <::std::option::Option<
+                    BesideWhy,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
         ])
     }
@@ -1928,14 +1931,8 @@ impl ::livestore_schema::SchemaType for BranchDocSchema {
 impl ::livestore_schema::SchemaType for BranchHold {
     fn schema() -> ::livestore_schema::ValueSchema {
         ::livestore_schema::value_schema::struct_([
-            (
-                "lacks",
-                <Revision as ::livestore_schema::SchemaType>::schema(),
-            ),
-            (
-                "read",
-                <Revision as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("lacks", <Revision as ::livestore_schema::SchemaType>::schema()),
+            ("read", <Revision as ::livestore_schema::SchemaType>::schema()),
             ("since", <Time as ::livestore_schema::SchemaType>::schema()),
         ])
     }
@@ -1955,13 +1952,12 @@ impl ::livestore_schema::SchemaType for Candidate {
                 "failed",
                 <::std::vec::Vec<FailedTask> as ::livestore_schema::SchemaType>::schema(),
             ),
-            (
-                "id",
-                <::std::string::String as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("id", <::std::string::String as ::livestore_schema::SchemaType>::schema()),
             (
                 "not_run_runs",
-                <::std::option::Option<Count> as ::livestore_schema::SchemaType>::schema(),
+                <::std::option::Option<
+                    Count,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
             ("on", <Revision as ::livestore_schema::SchemaType>::schema()),
             (
@@ -1973,25 +1969,18 @@ impl ::livestore_schema::SchemaType for Candidate {
                 <::std::option::Option<Time> as ::livestore_schema::SchemaType>::schema(),
             ),
             ("ran", <Count as ::livestore_schema::SchemaType>::schema()),
-            (
-                "replayed",
-                <Count as ::livestore_schema::SchemaType>::schema(),
-            ),
-            (
-                "revision",
-                <Revision as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("replayed", <Count as ::livestore_schema::SchemaType>::schema()),
+            ("revision", <Revision as ::livestore_schema::SchemaType>::schema()),
             (
                 "runs",
                 <::std::vec::Vec<SystemRun> as ::livestore_schema::SchemaType>::schema(),
             ),
-            (
-                "state",
-                <CandidateState as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("state", <CandidateState as ::livestore_schema::SchemaType>::schema()),
             (
                 "submissions",
-                <::std::vec::Vec<SubmissionNumber> as ::livestore_schema::SchemaType>::schema(),
+                <::std::vec::Vec<
+                    SubmissionNumber,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
         ])
     }
@@ -2031,17 +2020,19 @@ impl ::livestore_schema::SchemaType for CheckOutcome {
 }
 impl ::livestore_schema::SchemaType for CheckOutcomeOutcome {
     fn schema() -> ::livestore_schema::ValueSchema {
-        ::livestore_schema::value_schema::literals(["passed", "failed", "unproven", "none"])
+        ::livestore_schema::value_schema::literals([
+            "passed",
+            "failed",
+            "unproven",
+            "none",
+        ])
     }
 }
 impl ::livestore_schema::SchemaType for Claim {
     fn schema() -> ::livestore_schema::ValueSchema {
         ::livestore_schema::value_schema::struct_([
             ("at", <Time as ::livestore_schema::SchemaType>::schema()),
-            (
-                "by",
-                <::std::string::String as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("by", <::std::string::String as ::livestore_schema::SchemaType>::schema()),
             (
                 "dispatched",
                 <::std::option::Option<Time> as ::livestore_schema::SchemaType>::schema(),
@@ -2054,7 +2045,9 @@ impl ::livestore_schema::SchemaType for ConflictRecord {
         ::livestore_schema::value_schema::struct_([
             (
                 "paths",
-                <::std::vec::Vec<RepositoryPath> as ::livestore_schema::SchemaType>::schema(),
+                <::std::vec::Vec<
+                    RepositoryPath,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
             (
                 "with",
@@ -2066,14 +2059,8 @@ impl ::livestore_schema::SchemaType for ConflictRecord {
 impl ::livestore_schema::SchemaType for Contested {
     fn schema() -> ::livestore_schema::ValueSchema {
         ::livestore_schema::value_schema::struct_([
-            (
-                "from",
-                <Submitter as ::livestore_schema::SchemaType>::schema(),
-            ),
-            (
-                "id",
-                <SubmissionNumber as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("from", <Submitter as ::livestore_schema::SchemaType>::schema()),
+            ("id", <SubmissionNumber as ::livestore_schema::SchemaType>::schema()),
         ])
     }
 }
@@ -2102,10 +2089,7 @@ impl ::livestore_schema::SchemaType for CoveringVerdict {
         ::livestore_schema::value_schema::struct_([
             ("at", <Revision as ::livestore_schema::SchemaType>::schema()),
             ("ran", <Count as ::livestore_schema::SchemaType>::schema()),
-            (
-                "replayed",
-                <Count as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("replayed", <Count as ::livestore_schema::SchemaType>::schema()),
             (
                 "result",
                 <::std::string::String as ::livestore_schema::SchemaType>::schema(),
@@ -2314,18 +2298,12 @@ impl ::livestore_schema::SchemaType for FlakyKey {
                 "at",
                 <::std::option::Option<Time> as ::livestore_schema::SchemaType>::schema(),
             ),
-            (
-                "here",
-                <Outcome as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("here", <Outcome as ::livestore_schema::SchemaType>::schema()),
             (
                 "host",
                 <::std::option::Option<Host> as ::livestore_schema::SchemaType>::schema(),
             ),
-            (
-                "other",
-                <Recorded as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("other", <Recorded as ::livestore_schema::SchemaType>::schema()),
         ])
     }
 }
@@ -2339,7 +2317,9 @@ impl ::livestore_schema::SchemaType for Hold {
         ::livestore_schema::value_schema::struct_([
             (
                 "by",
-                <::std::vec::Vec<SubmissionNumber> as ::livestore_schema::SchemaType>::schema(),
+                <::std::vec::Vec<
+                    SubmissionNumber,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
             ("until", <Time as ::livestore_schema::SchemaType>::schema()),
         ])
@@ -2356,29 +2336,30 @@ impl ::livestore_schema::SchemaType for HomeDoc {
             ("at", <Home as ::livestore_schema::SchemaType>::schema()),
             (
                 "came_from",
-                <::std::option::Option<HomeDocCameFrom> as ::livestore_schema::SchemaType>::schema(
-                ),
+                <::std::option::Option<
+                    HomeDocCameFrom,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
             (
                 "chosen_at",
-                <::std::option::Option<Revision> as ::livestore_schema::SchemaType>::schema(),
+                <::std::option::Option<
+                    Revision,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
             (
                 "closed",
-                <::std::option::Option<HomeDocClosed> as ::livestore_schema::SchemaType>::schema(),
+                <::std::option::Option<
+                    HomeDocClosed,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
             (
                 "moving",
-                <::std::option::Option<HomeDocMoving> as ::livestore_schema::SchemaType>::schema(),
+                <::std::option::Option<
+                    HomeDocMoving,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
-            (
-                "schema",
-                <HomeDocSchema as ::livestore_schema::SchemaType>::schema(),
-            ),
-            (
-                "state",
-                <HomeState as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("schema", <HomeDocSchema as ::livestore_schema::SchemaType>::schema()),
+            ("state", <HomeState as ::livestore_schema::SchemaType>::schema()),
         ])
     }
 }
@@ -2421,10 +2402,7 @@ impl ::livestore_schema::SchemaType for HomeDocClosedCarriedValue {
                 "host",
                 <::std::option::Option<Host> as ::livestore_schema::SchemaType>::schema(),
             ),
-            (
-                "number",
-                <SubmissionNumber as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("number", <SubmissionNumber as ::livestore_schema::SchemaType>::schema()),
         ])
     }
 }
@@ -2433,7 +2411,9 @@ impl ::livestore_schema::SchemaType for HomeDocMoving {
         ::livestore_schema::value_schema::struct_([
             (
                 "chosen_at",
-                <::std::option::Option<Revision> as ::livestore_schema::SchemaType>::schema(),
+                <::std::option::Option<
+                    Revision,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
             ("since", <Time as ::livestore_schema::SchemaType>::schema()),
             ("to", <Home as ::livestore_schema::SchemaType>::schema()),
@@ -2458,14 +2438,13 @@ impl ::livestore_schema::SchemaType for Host {
 impl ::livestore_schema::SchemaType for InStep {
     fn schema() -> ::livestore_schema::ValueSchema {
         ::livestore_schema::value_schema::struct_([
-            (
-                "name",
-                <QueueStep as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("name", <QueueStep as ::livestore_schema::SchemaType>::schema()),
             ("since", <Time as ::livestore_schema::SchemaType>::schema()),
             (
                 "ways_back",
-                <::std::vec::Vec<KeptWayBack> as ::livestore_schema::SchemaType>::schema(),
+                <::std::vec::Vec<
+                    KeptWayBack,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
         ])
     }
@@ -2474,10 +2453,7 @@ impl ::livestore_schema::SchemaType for KeptWayBack {
     fn schema() -> ::livestore_schema::ValueSchema {
         ::livestore_schema::value_schema::struct_([
             ("first", <Time as ::livestore_schema::SchemaType>::schema()),
-            (
-                "name",
-                <WayBack as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("name", <WayBack as ::livestore_schema::SchemaType>::schema()),
             ("times", <i64 as ::livestore_schema::SchemaType>::schema()),
         ])
     }
@@ -2492,37 +2468,24 @@ impl ::livestore_schema::SchemaType for KeyHold {
         ::livestore_schema::value_schema::struct_([
             ("at", <Revision as ::livestore_schema::SchemaType>::schema()),
             ("check", <Check as ::livestore_schema::SchemaType>::schema()),
-            (
-                "file",
-                <RepositoryPath as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("file", <RepositoryPath as ::livestore_schema::SchemaType>::schema()),
             (
                 "ids",
-                <::std::vec::Vec<SubmissionNumber> as ::livestore_schema::SchemaType>::schema(),
+                <::std::vec::Vec<
+                    SubmissionNumber,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
             ("since", <Time as ::livestore_schema::SchemaType>::schema()),
-            (
-                "why",
-                <::std::string::String as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("why", <::std::string::String as ::livestore_schema::SchemaType>::schema()),
         ])
     }
 }
 impl ::livestore_schema::SchemaType for LandingCommit {
     fn schema() -> ::livestore_schema::ValueSchema {
         ::livestore_schema::value_schema::struct_([
-            (
-                "commit",
-                <Revision as ::livestore_schema::SchemaType>::schema(),
-            ),
-            (
-                "id",
-                <SubmissionNumber as ::livestore_schema::SchemaType>::schema(),
-            ),
-            (
-                "tested",
-                <Revision as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("commit", <Revision as ::livestore_schema::SchemaType>::schema()),
+            ("id", <SubmissionNumber as ::livestore_schema::SchemaType>::schema()),
+            ("tested", <Revision as ::livestore_schema::SchemaType>::schema()),
         ])
     }
 }
@@ -3132,7 +3095,9 @@ impl ::livestore_schema::SchemaType for LostRun {
             ),
             (
                 "system",
-                <::std::option::Option<System> as ::livestore_schema::SchemaType>::schema(),
+                <::std::option::Option<
+                    System,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
         ])
     }
@@ -3155,18 +3120,12 @@ impl ::livestore_schema::SchemaType for NotRun {
 impl ::livestore_schema::SchemaType for OutboxItem {
     fn schema() -> ::livestore_schema::ValueSchema {
         ::livestore_schema::value_schema::struct_([
-            (
-                "id",
-                <::std::string::String as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("id", <::std::string::String as ::livestore_schema::SchemaType>::schema()),
             (
                 "submission",
                 <SubmissionNumber as ::livestore_schema::SchemaType>::schema(),
             ),
-            (
-                "told",
-                <DecidedRecord as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("told", <DecidedRecord as ::livestore_schema::SchemaType>::schema()),
         ])
     }
 }
@@ -3186,10 +3145,7 @@ impl ::livestore_schema::SchemaType for ProofMissing {
             ("host", <Host as ::livestore_schema::SchemaType>::schema()),
             ("runs", <Count as ::livestore_schema::SchemaType>::schema()),
             ("since", <Time as ::livestore_schema::SchemaType>::schema()),
-            (
-                "why",
-                <::std::string::String as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("why", <::std::string::String as ::livestore_schema::SchemaType>::schema()),
         ])
     }
 }
@@ -3198,37 +3154,19 @@ impl ::livestore_schema::SchemaType for Put {
         ::livestore_schema::value_schema::union([
             ::livestore_schema::value_schema::struct_([
                 ("kind", ::livestore_schema::value_schema::literal("branch")),
-                (
-                    "branch",
-                    <BranchDoc as ::livestore_schema::SchemaType>::schema(),
-                ),
+                ("branch", <BranchDoc as ::livestore_schema::SchemaType>::schema()),
             ]),
             ::livestore_schema::value_schema::struct_([
                 ("kind", ::livestore_schema::value_schema::literal("home")),
-                (
-                    "home",
-                    <HomeDoc as ::livestore_schema::SchemaType>::schema(),
-                ),
+                ("home", <HomeDoc as ::livestore_schema::SchemaType>::schema()),
             ]),
             ::livestore_schema::value_schema::struct_([
-                (
-                    "kind",
-                    ::livestore_schema::value_schema::literal("submission"),
-                ),
-                (
-                    "submission",
-                    <Submission as ::livestore_schema::SchemaType>::schema(),
-                ),
+                ("kind", ::livestore_schema::value_schema::literal("submission")),
+                ("submission", <Submission as ::livestore_schema::SchemaType>::schema()),
             ]),
             ::livestore_schema::value_schema::struct_([
-                (
-                    "kind",
-                    ::livestore_schema::value_schema::literal("finished"),
-                ),
-                (
-                    "submission",
-                    <Submission as ::livestore_schema::SchemaType>::schema(),
-                ),
+                ("kind", ::livestore_schema::value_schema::literal("finished")),
+                ("submission", <Submission as ::livestore_schema::SchemaType>::schema()),
             ]),
         ])
     }
@@ -3242,22 +3180,13 @@ impl ::livestore_schema::SchemaType for Recorded {
     fn schema() -> ::livestore_schema::ValueSchema {
         ::livestore_schema::value_schema::struct_([
             ("at", <Time as ::livestore_schema::SchemaType>::schema()),
-            (
-                "branch",
-                <Branch as ::livestore_schema::SchemaType>::schema(),
-            ),
-            (
-                "combination",
-                <Revision as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("branch", <Branch as ::livestore_schema::SchemaType>::schema()),
+            ("combination", <Revision as ::livestore_schema::SchemaType>::schema()),
             (
                 "host",
                 <::std::option::Option<Host> as ::livestore_schema::SchemaType>::schema(),
             ),
-            (
-                "outcome",
-                <Outcome as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("outcome", <Outcome as ::livestore_schema::SchemaType>::schema()),
         ])
     }
 }
@@ -3286,14 +3215,8 @@ impl ::livestore_schema::SchemaType for RefusedWrite {
 impl ::livestore_schema::SchemaType for Removed {
     fn schema() -> ::livestore_schema::ValueSchema {
         ::livestore_schema::value_schema::struct_([
-            (
-                "id",
-                <SubmissionNumber as ::livestore_schema::SchemaType>::schema(),
-            ),
-            (
-                "kind",
-                <RemovedKind as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("id", <SubmissionNumber as ::livestore_schema::SchemaType>::schema()),
+            ("kind", <RemovedKind as ::livestore_schema::SchemaType>::schema()),
         ])
     }
 }
@@ -3322,15 +3245,21 @@ impl ::livestore_schema::SchemaType for RunDetail {
         ::livestore_schema::value_schema::struct_([
             (
                 "changed",
-                <::std::vec::Vec<RepositoryPath> as ::livestore_schema::SchemaType>::schema(),
+                <::std::vec::Vec<
+                    RepositoryPath,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
             (
                 "estimate_ms",
-                <::std::option::Option<Count> as ::livestore_schema::SchemaType>::schema(),
+                <::std::option::Option<
+                    Count,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
             (
                 "took_ms",
-                <::std::option::Option<Count> as ::livestore_schema::SchemaType>::schema(),
+                <::std::option::Option<
+                    Count,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
         ])
     }
@@ -3338,7 +3267,11 @@ impl ::livestore_schema::SchemaType for RunDetail {
 impl ::livestore_schema::SchemaType for RunState {
     fn schema() -> ::livestore_schema::ValueSchema {
         ::livestore_schema::value_schema::literals([
-            "open", "claimed", "running", "ended", "closed",
+            "open",
+            "claimed",
+            "running",
+            "ended",
+            "closed",
         ])
     }
 }
@@ -3346,10 +3279,7 @@ impl ::livestore_schema::SchemaType for SentBack {
     fn schema() -> ::livestore_schema::ValueSchema {
         ::livestore_schema::value_schema::struct_([
             ("at", <Time as ::livestore_schema::SchemaType>::schema()),
-            (
-                "name",
-                <WayBack as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("name", <WayBack as ::livestore_schema::SchemaType>::schema()),
         ])
     }
 }
@@ -3369,17 +3299,13 @@ impl ::livestore_schema::SchemaType for Signature {
 impl ::livestore_schema::SchemaType for SignedRecord {
     fn schema() -> ::livestore_schema::ValueSchema {
         ::livestore_schema::value_schema::struct_([
-            (
-                "combination",
-                <Revision as ::livestore_schema::SchemaType>::schema(),
-            ),
-            (
-                "envelope",
-                <Envelope as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("combination", <Revision as ::livestore_schema::SchemaType>::schema()),
+            ("envelope", <Envelope as ::livestore_schema::SchemaType>::schema()),
             (
                 "system",
-                <::std::option::Option<System> as ::livestore_schema::SchemaType>::schema(),
+                <::std::option::Option<
+                    System,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
         ])
     }
@@ -3572,7 +3498,9 @@ impl ::livestore_schema::SchemaType for Submitter {
             ),
             (
                 "head",
-                <::std::option::Option<Branch> as ::livestore_schema::SchemaType>::schema(),
+                <::std::option::Option<
+                    Branch,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
             (
                 "host",
@@ -3673,14 +3601,13 @@ impl ::livestore_schema::SchemaType for SystemRun {
 impl ::livestore_schema::SchemaType for Tested {
     fn schema() -> ::livestore_schema::ValueSchema {
         ::livestore_schema::value_schema::struct_([
-            (
-                "combination",
-                <Revision as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("combination", <Revision as ::livestore_schema::SchemaType>::schema()),
             ("on", <Revision as ::livestore_schema::SchemaType>::schema()),
             (
                 "submissions",
-                <::std::vec::Vec<SubmissionNumber> as ::livestore_schema::SchemaType>::schema(),
+                <::std::vec::Vec<
+                    SubmissionNumber,
+                > as ::livestore_schema::SchemaType>::schema(),
             ),
         ])
     }
@@ -3695,10 +3622,7 @@ impl ::livestore_schema::SchemaType for UnprovenKey {
         ::livestore_schema::value_schema::struct_([
             ("key", <Key as ::livestore_schema::SchemaType>::schema()),
             ("task", <Check as ::livestore_schema::SchemaType>::schema()),
-            (
-                "why",
-                <::std::string::String as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("why", <::std::string::String as ::livestore_schema::SchemaType>::schema()),
         ])
     }
 }
@@ -3716,10 +3640,7 @@ impl ::livestore_schema::SchemaType for Withdrawal {
     fn schema() -> ::livestore_schema::ValueSchema {
         ::livestore_schema::value_schema::struct_([
             ("at", <Time as ::livestore_schema::SchemaType>::schema()),
-            (
-                "by",
-                <::std::string::String as ::livestore_schema::SchemaType>::schema(),
-            ),
+            ("by", <::std::string::String as ::livestore_schema::SchemaType>::schema()),
             (
                 "handed_over_to",
                 <::std::option::Option<Host> as ::livestore_schema::SchemaType>::schema(),

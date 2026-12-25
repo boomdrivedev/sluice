@@ -41,7 +41,13 @@ impl ::std::convert::From<::std::string::String> for Path {
     }
 }
 ///A submitter claimed a worktree for its socket: from then on, sluice host takes a submission of the worktree only from the process serving that socket.
-#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
 #[event(name = "v5.WorktreeClaimed")]
 pub struct WorktreeClaimed {
     ///The branch the claim gives, the worktree's branch.
@@ -54,7 +60,13 @@ pub struct WorktreeClaimed {
     pub worktree: Path,
 }
 ///A worktree's claim for a socket ended: its submitter released it, or sluice host found the worktree removed.
-#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
 #[event(name = "v5.WorktreeReleased")]
 pub struct WorktreeReleased {
     ///When the claim ended.

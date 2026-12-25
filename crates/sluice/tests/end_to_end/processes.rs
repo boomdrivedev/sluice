@@ -183,7 +183,8 @@ fn a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result() {
         let handle = tokio::runtime::Handle::current();
         kit.tasks()
             .core(move |_| handle.block_on(host.stop(std::time::Duration::from_secs(60))))
-            .await;
+            .await
+            .expect("each task of the host ends");
         assert!(
             group_gone(pgid),
             "the run's checks outlived the host's stop"

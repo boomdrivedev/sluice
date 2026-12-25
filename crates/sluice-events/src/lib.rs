@@ -6,6 +6,8 @@
 //! It holds no runtime, network client, git binding or database, so the
 //! crate that decides reads and writes the events by their own types.
 
+// As weir writes it, byte for byte.
+#[rustfmt::skip]
 mod generated;
 
 pub use generated::*;
