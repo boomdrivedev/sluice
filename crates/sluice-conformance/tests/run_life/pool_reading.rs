@@ -5,9 +5,11 @@
 //! alone.
 
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
+use sluice_core::line::Line;
+use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{Candidate, CheckOutcome, Ended, Event, RunState, State, SystemRun};
 use sluice_core::{JobRead, JobStart, SignedResult, Unsigned};
-use sluice_seams::{Launch, Outcome, RunReport, RunRequest, StartFailed};
+use sluice_seams::{Launch, Outcome, RunReport, RunRequest, StartFailed, Written};
 
 use super::{candidates, forge_job, lead};
 
@@ -234,6 +236,56 @@ fn an_unaffected_check_lands_with_no_job() {
     assert_eq!(unsigned_reads(&h), 0, "{:?}", h.events());
 }
 
+/// settings-check's "Another branch's gate", where the work changes nothing
+/// its checks read, so no job starts to make the settings check: the
+/// leading host makes it in the job's place, and the work is refused all
+/// the same. Where that host cannot start the runner nobody is blamed, and
+/// the runs wait.
+#[test]
+fn work_that_no_job_starts_for_is_refused_for_its_settings() {
+    let h = pooled(&APART);
+    h.w().task("site:archive", "site/");
+    let gated = h.file(&h.tip(), POLICY_PATH).expect("its policy")
+        + "\n[branches.main]\nrequire = [\"site:archive\"]\n";
+    h.elsewhere(&[(POLICY_PATH, Some(&gated))]);
+    covered(&h);
+    h.w()
+        .drops_when("site:archive", |tree| tree.contains_key("site/gone"));
+    let before = (h.w().launches().len(), h.tip());
+    // Queued as a sluice that makes no settings check at a submit does.
+    h.work("unit/bad", "unit/bad", &[("note", Some("1"))]);
+    let id = h.submit("unit/bad");
+    let head = h.work("unit/bad", "unit/bad", &[("site/gone", Some("1"))]);
+    {
+        let s = h.sluice();
+        let state = s.seams().state;
+        let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
+        line.sub_mut(id).head = head;
+        let _lock = state.lock(BRANCH).unwrap().expect("the branch's lock");
+        let wrote = state.write(BRANCH, line.version, line.changes()).unwrap();
+        assert!(matches!(wrote, Written::Written(_)));
+    }
+
+    h.w().list_fails(Some("no moon on the PATH"));
+    for _ in 0..3 {
+        round(&h);
+    }
+    let sub = h.sub(id);
+    assert!(!sub.state.is_out() && sub.failed.is_empty(), "{sub:?}");
+    h.w().list_fails(None);
+    for _ in 0..4 {
+        round(&h);
+    }
+    let sub = h.sub(id);
+    assert_eq!(sub.state, State::Failed, "{sub:?}");
+    let refused: Vec<_> = sub.failed.iter().flat_map(|f| &f.settings).collect();
+    assert_eq!(refused.len(), 1, "{sub:?}");
+    assert_eq!(refused[0].gate.as_deref(), Some("main"));
+    assert_eq!(refused[0].entry.as_deref(), Some("site:archive"));
+    assert_eq!(h.w().launches().len(), before.0, "no job started for it");
+    assert_eq!(h.tip(), before.1, "nothing lands");
+}
+
 /// satisfies: `a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`,
 /// `every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`:
 /// a combination that affects a check on each system starts a job on each,
@@ -342,6 +394,7 @@ fn write_passed(h: &Harness, id: u64, check: &str) {
         why: Some("its combination changes nothing it reads, so nothing ran".into()),
         untaken: false,
         never_cached: Vec::new(),
+        settings: Vec::new(),
     });
     let _g = state.lock(BRANCH).unwrap().unwrap();
     assert!(matches!(

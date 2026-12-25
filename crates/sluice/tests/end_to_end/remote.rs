@@ -452,6 +452,9 @@ fn the_records_on_a_remote_against_real_git() {
             .arg(bare.as_path())
             .args(["update-ref", "-d", "refs/heads/main"]);
         assert!(a.programs().output("git", gone).unwrap().status.success());
+        // Past the floor, within which an ask gets the last call's answer.
+        tokio::runtime::Handle::current()
+            .block_on(tokio::time::advance(std::time::Duration::from_secs(11)));
         ha.fetch_work("main").unwrap();
         assert_eq!(ha.read_held("main").unwrap().version, 1);
         assert_eq!(ha.stale("main"), None);

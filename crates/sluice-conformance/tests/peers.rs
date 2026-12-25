@@ -40,6 +40,7 @@ fn on<'a>(h: &'a Harness, name: &str) -> Sluice<'a> {
         signer: Some("box".into()),
         systems: None,
         expire_after: sluice_core::EXPIRE_AFTER,
+        version: None,
     })
 }
 
@@ -190,6 +191,7 @@ fn signing(name: &str, signer: Option<&str>) -> Peer {
         signer: signer.map(str::to_string),
         systems: None,
         expire_after: sluice_core::EXPIRE_AFTER,
+        version: None,
     }
 }
 
@@ -546,6 +548,7 @@ fn with_systems<'a>(h: &'a Harness, name: &str, systems: &[&str]) -> Sluice<'a> 
         signer: Some("box".into()),
         systems: Some(systems.iter().map(|s| s.to_string()).collect()),
         expire_after: sluice_core::EXPIRE_AFTER,
+        version: None,
     })
 }
 
@@ -753,6 +756,7 @@ fn a_verdict_the_state_alone_holds_lands_nothing() {
                 why: None,
                 untaken: false,
                 never_cached: Vec::new(),
+                settings: Vec::new(),
             });
             r.place = None;
             r.run = None;
@@ -927,6 +931,7 @@ fn s42_a_replay_no_trusted_signer_proved_runs_again() {
         signer: Some("sessions".into()),
         systems: None,
         expire_after: sluice_core::EXPIRE_AFTER,
+        version: None,
     });
     let y = sessions
         .submit(&sluice_core::SubmitRequest {
@@ -1574,6 +1579,7 @@ fn signer<'a>(h: &'a Harness, name: &str, signer: &str) -> Sluice<'a> {
         signer: Some(signer.into()),
         systems: None,
         expire_after: sluice_core::EXPIRE_AFTER,
+        version: None,
     })
 }
 
@@ -1873,6 +1879,7 @@ fn s18_a_signer_the_gate_does_not_trust_settles_nothing() {
             signer: Some("sessions".into()),
             systems: None,
             expire_after: sluice_core::EXPIRE_AFTER,
+            version: None,
         })
     };
     for _ in 0..4 {

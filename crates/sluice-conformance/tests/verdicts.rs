@@ -637,6 +637,10 @@ fn a_combination_behind_a_landing_that_keeps_the_gate_lands_on_its_own_runs() {
 fn a_report_holding_none_of_the_required_checks_is_no_pass() {
     use sluice_core::records::CheckOutcome;
     let h = Harness::new(&policy(false, "fail", 4).replace("#gate", "#nothing"));
+    // A task gives the check, so the tree passes the settings check, and
+    // the run leaves it out of its report.
+    h.w().tagged_task("a:nothing", "a/", "nothing");
+    h.w().skips("a:nothing");
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     let one = h.submit("unit/a");
     for _ in 0..3 {
@@ -658,7 +662,7 @@ fn a_report_holding_none_of_the_required_checks_is_no_pass() {
         })
     );
     assert_eq!(runs[1].follows, Some(0));
-    assert_eq!(runs[1].checks, ["#nothing"]);
+    assert_eq!(runs[1].checks, ["#nothing", "a:nothing"]);
 }
 
 /// Two bolt branches, each with two submissions, under a bound of two;

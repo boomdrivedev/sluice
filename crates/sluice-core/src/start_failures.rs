@@ -57,6 +57,21 @@ pub struct Unstarted<'a> {
 /// returned: a `start-failed` line where the failure begins or its step
 /// changes, and none otherwise.
 pub fn note(standing: &mut Vec<StartFailure>, run: &Unstarted<'_>, now: &str) -> Vec<Event> {
+    noted(standing, run, true, now)
+}
+
+/// [`note`], of a reading a round could not make, for want of the same
+/// start: no run was tried, so no wait begins, and each round reads again.
+pub fn note_unread(standing: &mut Vec<StartFailure>, run: &Unstarted<'_>, now: &str) -> Vec<Event> {
+    noted(standing, run, false, now)
+}
+
+fn noted(
+    standing: &mut Vec<StartFailure>,
+    run: &Unstarted<'_>,
+    tried: bool,
+    now: &str,
+) -> Vec<Event> {
     let line = Event::StartFailed {
         host: run.host.into(),
         system: run.system.map(str::to_string),
@@ -79,7 +94,9 @@ pub fn note(standing: &mut Vec<StartFailure>, run: &Unstarted<'_>, now: &str) ->
             next_at: None,
             first: None,
         };
-        lengthen(&mut begun, run.first, now);
+        if tried {
+            lengthen(&mut begun, run.first, now);
+        }
         standing.push(begun);
         return vec![line];
     };
@@ -87,7 +104,7 @@ pub fn note(standing: &mut Vec<StartFailure>, run: &Unstarted<'_>, now: &str) ->
     f.runs += 1;
     f.step = run.step.into();
     f.words = run.words.into();
-    if !on_its_way(f, run, now) {
+    if tried && !on_its_way(f, run, now) {
         lengthen(f, run.first, now);
     }
     match changed {
@@ -182,17 +199,34 @@ pub fn end(
         if f.host != host || !(every || f.system.as_deref() == system) {
             return true;
         }
-        events.push(Event::StartedAgain {
-            host: f.host.clone(),
-            system: f.system.clone(),
-            step: f.step.clone(),
-            since: f.since.clone(),
-            stood: crate::proof::stood(&f.since, now),
-            runs: f.runs,
-        });
+        events.push(started_again(f, now));
         false
     });
     events
+}
+
+/// The host `host` made a reading at `now` that [`note_unread`] kept it
+/// failing at: that failure ends, with a `started-again` line, where no run
+/// that could not start began a wait of it.
+pub fn end_unread(standing: &mut Vec<StartFailure>, host: &str, now: &str) -> Vec<Event> {
+    let unread =
+        |f: &StartFailure| f.host == host && f.system.is_none() && !f.asked && f.wait.is_none();
+    let (ended, kept) = std::mem::take(standing).into_iter().partition(unread);
+    *standing = kept;
+    let ended: Vec<StartFailure> = ended;
+    ended.iter().map(|f| started_again(f, now)).collect()
+}
+
+/// The line that says the failure `f` is over at `now`.
+fn started_again(f: &StartFailure, now: &str) -> Event {
+    Event::StartedAgain {
+        host: f.host.clone(),
+        system: f.system.clone(),
+        step: f.step.clone(),
+        since: f.since.clone(),
+        stood: crate::proof::stood(&f.since, now),
+        runs: f.runs,
+    }
 }
 
 /// A failure as a reader is shown it: what stands, and when the host or

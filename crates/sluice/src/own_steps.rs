@@ -401,6 +401,14 @@ pub fn read(had: &str, wants: &str, layout: &Layout<'_>) -> Result<Reading> {
     })
 }
 
+/// `text` with its rooms emptied and its further line taken out: what a
+/// sluice wrote it as, by its own lines alone. `None` where it holds no
+/// room.
+pub fn emptied(text: &str, layout: &Layout<'_>) -> Option<String> {
+    let split = Split::of(text, layout);
+    (!split.rooms.is_empty()).then(|| split.assemble(|_, t| t == Tag::Kept))
+}
+
 /// `wants`, what sluice writes, with each room of `had` carried into its
 /// room of the same key, and the further line where `had` holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]

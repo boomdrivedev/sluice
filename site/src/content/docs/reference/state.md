@@ -679,6 +679,21 @@ submitted `--after` a held one among them, so each is told once. `told`
 is left out while it's empty, and `key_held` while the branch doesn't
 hold.
 
+`gate_held` holds the required checks that nothing gives, while
+submissions wait on them: a gate of the branch's own policy requires
+each, and no task of the branch's own tree gives it.
+`{"entries": [{"gate": "main", "entry": "#gone", "line": 12}], "at":
+"10e4791a2b", "ids": [7, 8], "since": "2026-12-22T09:16:40Z"}`. `gate`
+is the pattern of the `[branches]` table, `line` is the check's line in
+`.config/sluice.toml`, and `at` is the branch's revision a round last
+read them at. `ids` lists the submissions that wait. Nobody is blamed,
+and sluice tests none of them again until a revision of the branch adds
+the task or stops requiring the check. A round that reads a new revision
+keeps only the checks that nothing gives yet. A `setup` of the branch's own
+policy that sluice does not know has an entry too, its `entry` the key,
+its `gate` empty, and `why`. The field is left out when no
+submission waits so, and an older sluice passes over it.
+
 `start_failures` holds each host and pool whose runs of the branch could
 not start, the queue's own fault, while it stands, one for each host or
 pool and system: `[{"host": "pool/forge", "system": "linux-x64", "step":
@@ -718,7 +733,16 @@ is empty, and an older sluice passes over it.
 its `state`: `formed`, `testing`, `passed`, `failed`, `timed-out`, or
 `not-passed`, a combination one of whose runs no host or pool that
 could take it was there to take before its time limit. A `not-passed`
-combination blames no one and is formed again.
+combination blames no one and is formed again. So is one that fails the
+settings check only for what the branch itself already names, once the
+branch no longer does ([`gate_held`](#a-branchs-own-record)).
+
+`not_asked` lists the checks that the branch's gate requires, and that
+the combination's own policy drops with their tasks. sluice asks for no
+result of them. It's left out when there are none.
+
+A combination that fails the settings check before any run opens is
+`failed` with no `runs`.
 
 Each combination's `runs` holds one run for each system it needs, and
 a run's state is written before anything acts on it, so a sluice that
@@ -746,7 +770,11 @@ stops at any point leaves the next one what to do:
   combination, and `sluice check` only from its revision. It is left out
   when there are none, and an end written by an older sluice has none. An
   end with no `outcomes` is a pass only under a runner with tasks, on a branch
-  that requires none; anywhere else its checks are run again.
+  that requires none; anywhere else its checks are run again. A run whose
+  tree requires a check no task gives has `settings`, each refusal the
+  settings check made. Its one outcome is `settings check`, `failed`, or
+  each of its checks undecided where a pool's job read the refusal and
+  the host that runs the queue hasn't yet read the same.
 - `closed`, with `closed`, once its checkout was released.
 
 A run that ended with checks undecided is followed by a run of those
@@ -905,6 +933,23 @@ no `unsigned_pass`:
 
 The log's `unsigned` line names that combination, and its `checks` the
 tests no signed result bears out.
+
+A submission blamed for the settings check has one entry, `settings
+check`, with no `hash` or `log`: no test of its combination ran. Its
+`settings` lists each refusal with its `file`, and with its `line`, its
+`gate` and its `entry` where it has them, `why`, and `sluice`, the version
+of the sluice that judged it. One that breaks a rule of sluice's for a
+release has `rule`, the rule's name. A record written by an older sluice
+has no `settings`:
+
+```json
+"failed": [
+  { "task": "settings check",
+    "settings": [ { "file": ".config/sluice.toml", "line": 12, "gate": "main",
+                    "entry": "#check-openspec",
+                    "why": "no task of the tree has the tag check-openspec" } ] }
+]
+```
 
 `after` lists submissions this one must land after. `attempt` counts how
 many times this worktree has submitted to this branch. `from.worktree`
@@ -1173,6 +1218,26 @@ submissions was left in the queue:
 ```json
 {"schema":"sluice/log@1","event":"key_held","check":"root:format","file":"src/lib.rs","combination":"e20a6f9b48","ids":[12,13]}
 {"schema":"sluice/log@1","event":"key_hold_ended","check":"root:format","revision":"8079db3c55"}
+```
+
+`gate_held` is logged once as a branch begins to wait on required checks
+that nothing gives, with the checks, the combination that failed for
+them and the submissions that wait. `gate_hold_ended` is logged once as
+the wait ends, with the branch's revision that gives them or stops
+requiring them,
+or with no revision when no submission is left to wait:
+
+```json
+{"schema":"sluice/log@1","event":"gate_held","entries":[{"gate":"main","entry":"#gone","line":12}],"combination":"9ab3d07c11","ids":[7]}
+{"schema":"sluice/log@1","event":"gate_hold_ended","entries":[{"gate":"main","entry":"#gone","line":12}],"revision":"8079db3c55"}
+```
+
+`not_asked` names the required checks that a combination's own policy
+drops with their tasks, and so asks for no result of. It's logged when a
+round reads them, and again when it reads others:
+
+```json
+{"schema":"sluice/log@1","event":"not_asked","combination":"9ab3d07c11","checks":["old:test"]}
 ```
 
 `copy-behind` is logged when a round can't set this host's own branch

@@ -1648,8 +1648,10 @@ fn a_landing_is_read_handed_over_and_confirmed_through_the_host() {
 /// queued, which this host has never fetched, `sluice status <id> --json`
 /// starts no host process, says that none runs and exits 3
 /// (`a-read-of-sluice-changes-nothing`). Once a wait holds the host process and
-/// its first reading settled, the status shows the submission as that reading
-/// found it; the status itself reads no record and asks origin nothing. A
+/// its first reading settled, `sluice refresh` makes the one call to origin,
+/// and the status shows the submission as that call brought it; neither the
+/// wait nor the status asks origin anything
+/// (`sluice-host-alone-fetches-and-only-when-an-act-asks@5d623c27eb02`). A
 /// client of another tool that speaks the protocol, starting no sluice command,
 /// gets on the socket what `sluice status main` prints
 /// (`flume-has-a-resident@49876bc5c73c`). In a folder in no repository, a
@@ -1681,10 +1683,14 @@ fn a_status_is_read_from_the_host_process() {
         assert_eq!(answering(&d), None, "a read started a host process");
 
         // The host process held, its first reading settled, while the
-        // status and the client ask.
+        // refresh, the status and the client ask.
         let before = d.git.count();
         let mut held = subscribed(&d, FollowKind::Wait);
         document(&mut held);
+        let waited = d.git.count();
+        let out = sluice_in(&d, d.repo.dir(), &["refresh"]);
+        assert!(out.status.success(), "{}", text(&out));
+        let refreshed = d.git.count();
         let mut c = d.command(d.repo.dir());
         c.args(["status", &id.to_string(), "--json"]);
         let (status, out) = support::run(&kit, "sluice", c);
@@ -1693,7 +1699,8 @@ fn a_status_is_read_from_the_host_process() {
             serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
         assert_eq!(doc["id"].as_u64(), Some(id), "{doc}");
         assert!(doc["state"].is_string(), "{doc}");
-        let starts = d.git.parented()[before..].to_vec();
+        let all = d.git.parented();
+        let starts = &all[refreshed..];
         // The one git the status runs is the branch protection's look
         // at its hook.
         let own: Vec<&String> = starts
@@ -1704,12 +1711,16 @@ fn a_status_is_read_from_the_host_process() {
             .map(|(_, args)| args)
             .collect();
         assert!(own.is_empty(), "the status ran git: {own:?}");
-        assert!(
+        let asked = |starts: &[(u32, String)]| {
             starts
                 .iter()
-                .any(|(pid, args)| *pid != status && asks_a_remote(args)),
-            "no host process read origin: {starts:?}"
-        );
+                .filter(|(_, args)| asks_a_remote(args))
+                .count()
+        };
+        let (wait, refresh) = (&all[before..waited], &all[waited..refreshed]);
+        assert_eq!(asked(wait), 0, "the wait asked origin: {wait:?}");
+        assert_eq!(asked(refresh), 1, "the refresh's one call: {refresh:?}");
+        assert_eq!(asked(starts), 0, "the status asked origin: {starts:?}");
 
         let socket = d.client(d.repo.dir()).paths().socket.clone();
         let stream = UnixStream::connect(&socket).unwrap();

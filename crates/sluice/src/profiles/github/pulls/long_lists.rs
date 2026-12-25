@@ -30,6 +30,7 @@ fn failed(n: usize) -> VerdictView {
         failed_by: Vec::new(),
         unsigned: None,
         unsigned_pass: None,
+        settings: Vec::new(),
         log: None,
         quarantined: Vec::new(),
         figures: Default::default(),

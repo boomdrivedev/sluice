@@ -352,6 +352,7 @@ fn carry_asked(
                 why: Some(why.clone()),
                 untaken: false,
                 never_cached: Vec::new(),
+                settings: Vec::new(),
             });
         }
         // Its checkout is left to the host that made it, which releases

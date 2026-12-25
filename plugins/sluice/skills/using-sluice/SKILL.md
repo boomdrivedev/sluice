@@ -30,6 +30,13 @@ everything queued ahead of it and lands it only if that combination passes.
   in CI in your worktree, or drop it from the branch's policy in the same
   submission, and submit again; if neither is your change to make, tell the
   user.
+- A submission whose own tree fails the settings check is refused (exit 2):
+  its policy doesn't parse, no longer names the branch, or requires a check
+  that no task gives, or it breaks one of sluice's rules for a release, whose
+  name ends the line. Each line names the file and line, the gate, the check
+  and why. Add the task or stop requiring the check, in the same work, and
+  submit again; where it says to take the branch in, merge the branch first.
+  See [references/submit.md](references/submit.md).
 - In a worktree a submitter claimed, the session's note names the
   submitter's socket and the worktree's branch. There you commit your work,
   and the submitter submits it: never submit it yourself, by any command or

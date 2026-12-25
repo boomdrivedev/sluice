@@ -119,7 +119,7 @@ impl Sluice<'_> {
                     }
                     let run = c.placed(i);
                     let may =
-                        self.takeable(&c.runs, &run, home, &rules, listed, &unmet, &pools, &now)?;
+                        self.takeable(&c, &run, home, &rules, listed, &unmet, &pools, &now)?;
                     let x = line.owner_mut(&c.id).expect("the run's owner");
                     x.runs[i].no_executor = !may;
                 }
@@ -282,24 +282,24 @@ impl Sluice<'_> {
         unmet: &Unmet,
         now: &str,
     ) -> Result<Option<(String, Part)>> {
-        let mine = |asked: bool, runs: &[SystemRun], run: &SystemRun| {
-            self.claimable(line, asked, runs, run, home, rules, listed, unmet, now)
+        let mine = |asked: bool, c: &RunOwner, run: &SystemRun| {
+            self.claimable(line, asked, c, run, home, rules, listed, unmet, now)
         };
         if line
             .owners_at_work(false)
             .flat_map(unclaimed)
-            .any(|(c, i)| mine(false, &c.runs, &c.runs[i]))
+            .any(|(c, i)| mine(false, &c, &c.runs[i]))
         {
             return Ok(None);
         }
         let next = line
             .owners_at_work(true)
             .flat_map(unclaimed)
-            .find(|(c, i)| mine(true, &c.runs, &c.placed(*i)));
+            .find(|(c, i)| mine(true, c, &c.placed(*i)));
         let Some((c, i)) = next else {
             return Ok(None);
         };
-        let cost = rules.cost_of(&given_checks(&c.placed(i), rules));
+        let cost = rules.cost_of(&given_checks(&c, &c.placed(i), rules));
         let branch = line.branch.clone();
         let Some(part) = self.seams.tests.hold(RunKind::Asked, &branch, &cost)? else {
             return Ok(None);

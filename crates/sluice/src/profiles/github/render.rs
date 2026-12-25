@@ -193,8 +193,15 @@ fn draw(view: &VerdictView, cx: &Context, fit: Fit) -> String {
         return s;
     }
     if let (Some(c), Some(on)) = (&view.combination, &view.on) {
+        // A tree that failed the settings check had none of its checks run.
+        let unread = view.rows.iter().any(|r| !r.settings.is_empty());
         let mut line = format!(
-            "\nTested `{}` = {} [`{}`]({}/commit/{on})",
+            "\n{} `{}` = {} [`{}`]({}/commit/{on})",
+            if unread {
+                "Read the settings of"
+            } else {
+                "Tested"
+            },
             c.short(),
             view.branch,
             on.short(),
@@ -209,7 +216,7 @@ fn draw(view: &VerdictView, cx: &Context, fit: Fit) -> String {
             .filter(|r| r.key.is_some() && !r.replayed)
             .count();
         let replayed = view.rows.iter().filter(|r| r.replayed).count();
-        if !view.rows.is_empty() {
+        if !view.rows.is_empty() && !unread {
             line.push_str(&format!(" · {ran} ran, {replayed} replayed"));
         }
         s.push_str(&line);
@@ -356,6 +363,7 @@ fn icon(r: &Row) -> &'static str {
         RowResult::Failed => "🟥",
         RowResult::Flaky => "🟨",
         RowResult::NotRun | RowResult::Missing | RowResult::TimedOut => "⬛",
+        RowResult::NotAsked => "⬜",
     }
 }
 
@@ -368,6 +376,7 @@ fn result_word(r: &Row) -> &'static str {
         RowResult::NotRun => "Could not run",
         RowResult::Missing => "Missing",
         RowResult::TimedOut => "Timed out",
+        RowResult::NotAsked => "Not asked for",
     }
 }
 
@@ -413,6 +422,13 @@ fn info(r: &Row, markdown: bool) -> String {
     // why, as `sluice wait` says it.
     if let Some(why) = &r.unsigned_pass {
         parts.push(cell(&crate::words::pass_not_signed(why)));
+    }
+    // What the settings check refused, each with its file, its line, its gate
+    // and its entry, and why a check was not asked for, as `sluice wait`
+    // says them.
+    parts.extend(r.settings.iter().map(|refusal| cell(&refusal.to_string())));
+    if r.result == RowResult::NotAsked {
+        parts.push(crate::words::NOT_ASKED.into());
     }
     // The tasks it depends on that failed it, each with a row of its own;
     // in a check's title, which GitHub shows as it is, unquoted.
@@ -583,10 +599,10 @@ pub fn time(ms: u64) -> String {
 
 /// The check of one row, as posted.
 pub fn row_check(r: &Row, cx: &Context) -> Posting {
-    let status = if passed(r) {
-        Status::Success
-    } else {
-        Status::Failure
+    let status = match r.result {
+        RowResult::Passed => Status::Success,
+        RowResult::NotAsked => Status::Neutral,
+        _ => Status::Failure,
     };
     let mut title = result_word(r).to_lowercase();
     let i = info(r, false);
@@ -651,6 +667,7 @@ mod tests {
             failed_by: Vec::new(),
             unsigned: None,
             unsigned_pass: None,
+            settings: Vec::new(),
             log: None,
             quarantined: Vec::new(),
             figures: Default::default(),

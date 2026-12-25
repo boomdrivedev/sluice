@@ -34,6 +34,7 @@ fn signed() -> Harness {
         signer: Some("box".into()),
         systems: None,
         expire_after: sluice_core::EXPIRE_AFTER,
+        version: None,
     });
     h.w().be_host("a");
     h.w().signs_as("box");
@@ -123,6 +124,7 @@ fn forge_passed(h: &Harness) {
                 why: None,
                 untaken: false,
                 never_cached: Vec::new(),
+                settings: Vec::new(),
             });
             r.place = None;
             r.run = None;

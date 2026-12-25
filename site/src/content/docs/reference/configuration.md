@@ -459,15 +459,19 @@ current revision. So one submission can bring a setup together with the
 work that needs it, and no submission changes the checks that judge it.
 
 Where a tree names a setup sluice does not know, or no pool of that name,
-sluice starts no job on GitHub for its combination. Nobody is blamed, and
-the submission waits. [`sluice status`](/reference/commands/) names the
-pool, the step `setup` and why. Correct the setup, or run a newer sluice
-that knows it.
+sluice starts no job on GitHub for its combination, which fails the
+settings check: the submission that made it so is blamed, and the refusal
+names the setup, why and the version of the sluice that judged it. A
+submit refuses such a setup in the worktree. Correct the setup, or run a
+newer sluice that knows it. Where the branch's own revision names the
+setup already, nobody is blamed, work that doesn't mend it waits, and
+[`sluice status`](/reference/commands/) names it until work that does
+lands.
 
 To rename a pool, add the new table beside the old one and land it. Then
 remove the old table in a later submission. A tree that drops a table
 the branch still uses names no setup for that pool, so its job can't
-start.
+start, and it fails the settings check.
 
 A setup that an earlier one gives is entered, and the action doesn't
 install it again. devenv's install gives Nix, and its shell gives proto.
@@ -580,10 +584,46 @@ every test `suite` requires `#suite`; a slower tag such as `#live` can be
 required on `main` and not on feature branches. With `runner = "command"` the
 command is the only test and `require` is left out.
 
-With `runner = "moon"`, a branch with no `require`, or one whose tags no
-task carries, runs no tests: every submission to it lands untested. The
-[Claude Code plugin](/guides/claude-code/)'s setup skill warns of
-such a branch when it reads the policy back.
+With `runner = "moon"`, a tag that no task carries, or a target that isn't
+a task, fails the settings check, and the submission that made it so is
+blamed. sluice makes the check on every combination before its tests run,
+and `sluice submit` makes it on the worktree
+([refused at submit](/reference/commands/#refused-at-submit)). It reads
+the policy, moon's own list of the tasks, `sluice.yml`, `sluice-pr.yml`
+and each workflow that a pool names, all from the tree about to land. It
+fails a tree when:
+
+- the policy is missing, doesn't parse, or has no `[branches]` table that
+  names the branch;
+- no task gives a check that any `[branches]` table of the policy
+  requires, the tables of other branches among them;
+- moon refuses to list the tasks;
+- a workflow that a pool names is missing, isn't YAML, or [lacks what
+  sluice needs](/guides/pools/#what-sluice-needs-of-the-workflow) to start
+  a run in it;
+- `sluice.yml` or `sluice-pr.yml` isn't what `sluice init actions`
+  [writes](/guides/pools/#what-sluice-needs-of-the-workflow);
+- a branch's table requires a check that no signer in its [`trust`](#trust)
+  can give.
+
+The last three refuse only what a submission brings. When the branch
+already has the fault, a submission that leaves it alone isn't refused,
+and nobody is blamed or warned. For the last two, sluice also passes what
+the branch that yours [follows](#follow_base) already has. A newer sluice
+on a host so refuses no submission for what landed before it.
+
+No setting turns the check off, and no key names it. A submission that
+removes a task and its entry in `require` together passes it. sluice then
+asks for no result of that check, and the report lists it as `not asked
+for`. When the branch itself already requires a check that nothing gives,
+nobody is blamed: the submissions
+[wait](/reference/commands/#a-required-check-that-no-task-gives) until
+work that mends it lands.
+
+A branch with no `require` passes the settings check and runs no tests, so
+every submission to it lands untested. The [Claude Code
+plugin](/guides/claude-code/)'s setup skill warns of such a branch when it
+reads the policy back.
 
 `required` is the old word for `require`. A table that still writes
 `required` is read as if it wrote `require`, and `sluice status` warns
@@ -803,6 +843,23 @@ On a branch whose state is on its remote, in a policy with `[signers]`,
 `trust` lists signer names: a result counts only when one of them signed
 it. Without `trust`, such a branch trusts no signer, and its policy's
 author names them.
+
+The settings check asks one thing of `trust` on such a branch
+([`require`](#require)). For each check that the branch requires, and each
+system the check must pass on, `trust` lists a signer that can give that
+result. Such a signer may claim the system. It signs for a pool with a
+runner of the system, or for your hosts, and `[runs_on]` lets the check
+run there. Under `confined`, it has `confined = true` too.
+
+A submission that brings a check no such signer can give is refused. The
+refusal names the branch's table, the check, its system and the signers
+that could give it. sluice refuses no submission for a check that the
+branch's policy already leaves without a signer.
+
+[`[runs_on]`](#runs_on-where-a-check-may-run) speaks for every branch, so
+its list may name a pool that only some of them trust. sluice starts no run
+of a branch in a pool it doesn't trust, and another place on the list runs
+the check.
 
 On a branch whose state is on this host, `trust` lists `"confined"` (no
 agent could reach the run) and executors (`"open"`, `"sandbox"`,

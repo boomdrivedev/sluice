@@ -41,6 +41,11 @@ pub const WHY: &str = "why";
 /// at, on one line, beside [`WHY`], where the run could not start.
 pub const STEP: &str = "step";
 
+/// The file of a run job's directory holding what its tree's settings check
+/// refused, beside [`WHY`], which says it in words: no signed word, so the
+/// host that leads the branch reads the tree itself before it blames for it.
+pub const SETTINGS: &str = "settings.json";
+
 /// What the words of a start that failed begin with in [`WHY`].
 const COULD_NOT_START: &str = "could not start: ";
 
@@ -185,6 +190,7 @@ pub fn run(
                     let why = "the runner had no room for the run";
                     return no_report(&dir, why, Some(StartFailed::ROOM), out);
                 }
+                Ok(Started::Refused(refused)) => return refused_settings(&dir, &refused, out),
                 Ok(Started::NotRun { why, failed }) => {
                     return no_report(&dir, &why, Some(&failed.step), out)
                 }
@@ -457,8 +463,9 @@ mod entering {
     use anyhow::Result;
     use sluice_seams::{
         DeclaredCost, Equip, Equipped, Found, HostRoom, HostRun, Job, KeptOutTask, Launch, Limits,
-        Part, Platform, Progress, Proof, Reading, Reads, Refusals, Rev, RunHandle, RunKind,
-        RunLogs, RunReport, RunRequest, Running, Setting, Settings, TaskProgress, Tests,
+        Listed, Listing, Part, Platform, Progress, Proof, Reading, Reads, Refusals, Rev, RunHandle,
+        RunKind, RunLogs, RunReport, RunRequest, Running, Setting, Settings, SettingsRefusal,
+        TaskProgress, TasksHeld, TasksOf, Tests, WorkflowsOf,
     };
 
     pub(super) struct Entering<'a> {
@@ -486,12 +493,21 @@ mod entering {
             }
             tests
         }
+
+        /// `listing` with its toolchain this seam's.
+        fn listing(&self, listing: &Listing) -> Listing {
+            Listing {
+                tests: self.entered(&listing.tests),
+                ..listing.clone()
+            }
+        }
     }
 
     impl Tests for Entering<'_> {
         fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle> {
             let request = RunRequest {
                 tests: self.entered(&request.tests),
+                listing: request.listing.as_ref().map(|l| self.listing(l)),
                 ..request.clone()
             };
             self.inner.start(&request, part)
@@ -603,7 +619,30 @@ mod entering {
         }
 
         fn reads(&self, reading: &Reading) -> Result<Vec<Reads>> {
-            self.inner.reads(reading)
+            self.inner.reads(&Reading {
+                tests: self.entered(&reading.tests),
+                listing: reading.listing.as_ref().map(|l| self.listing(l)),
+                ..reading.clone()
+            })
+        }
+
+        fn tasks_of(&self, of: &TasksOf) -> Result<BTreeMap<String, TasksHeld>> {
+            self.inner.tasks_of(&TasksOf {
+                tests: self.entered(&of.tests),
+                ..of.clone()
+            })
+        }
+
+        fn workflows(&self, of: &WorkflowsOf) -> Result<Vec<SettingsRefusal>> {
+            self.inner.workflows(of)
+        }
+
+        fn listed(&self, at: &Rev, listing: &Listing) -> Result<Listed> {
+            self.inner.listed(at, &self.listing(listing))
+        }
+
+        fn listed_in(&self, worktree: &Path, listing: &Listing) -> Result<Listed> {
+            self.inner.listed_in(worktree, &self.listing(listing))
         }
 
         fn one_command(&self, tests: &Settings) -> Result<bool> {
@@ -936,14 +975,17 @@ fn record(
         ),
         None if ran.is_some() => (Vec::new(), NOTHING_SIGNED.to_string(), Unsigned::Uncounted),
         None => {
-            let why = from.map(handed_dir).and_then(|d| handed_why(&d));
-            let unsigned = match why.as_deref() {
-                None => Unsigned::Lost,
-                Some(why) if lost(why) => Unsigned::Lost,
-                Some(_) => Unsigned::Uncounted,
+            let dir = from.map(handed_dir);
+            let why = dir.as_deref().and_then(handed_why);
+            let refused = dir.as_deref().and_then(handed_settings);
+            let unsigned = match (why.as_deref(), refused) {
+                (Some(_), Some(refused)) => Unsigned::Settings(refused),
+                (None, _) => Unsigned::Lost,
+                (Some(why), None) if lost(why) => Unsigned::Lost,
+                (Some(_), None) => Unsigned::Uncounted,
             };
             let why = why.unwrap_or_else(|| KEPT_NO_REPORT.into());
-            let why = match (&handed.at, unsigned) {
+            let why = match (&handed.at, &unsigned) {
                 (Some(at), Unsigned::Lost) => format!("{}; its log is at {at}", why.trim_end()),
                 _ => why,
             };
@@ -1006,7 +1048,8 @@ impl HandedStart {
 /// What the run job that handed over `from`, where it did, says of its
 /// run's start: it started where it reported or its results were signed,
 /// `ran`, or its `why` says that it was lost, and could not start for any
-/// other why. With neither, nothing says.
+/// other why. With neither, nothing says; nor does a tree the settings check
+/// refused, which is no fault of the pool.
 fn handed_start(ran: bool, from: Option<&Path>) -> HandedStart {
     if ran {
         return HandedStart::Started;
@@ -1016,6 +1059,7 @@ fn handed_start(ran: bool, from: Option<&Path>) -> HandedStart {
     };
     match handed_why(&dir) {
         None => HandedStart::Unsaid,
+        Some(_) if handed_settings(&dir).is_some() => HandedStart::Unsaid,
         Some(why) if lost(&why) => HandedStart::Started,
         Some(why) => HandedStart::Failed(failed_start(&dir, &why)),
     }
@@ -1537,6 +1581,29 @@ fn no_report(dir: &Path, why: &str, step: Option<&str>, out: &mut dyn Write) -> 
     Ok(INTERNAL)
 }
 
+/// A run job whose tree fails the settings check hands over what was
+/// `refused` in `dir`, with why, in place of a report: no task of it
+/// started, and nothing of it is signed.
+fn refused_settings(
+    dir: &Path,
+    refused: &[sluice_seams::SettingsRefusal],
+    out: &mut dyn Write,
+) -> Result<i32> {
+    let said: Vec<String> = refused.iter().map(ToString::to_string).collect();
+    let why = format!("the tree fails the settings check: {}", said.join("; "));
+    let status = no_report(dir, &why, None, out)?;
+    std::fs::write(dir.join(SETTINGS), serde_json::to_vec(refused)?)?;
+    Ok(status)
+}
+
+/// The refusals of the settings check a run job handed over in `dir`; none
+/// where it handed over none, or a file that does not read as them.
+fn handed_settings(dir: &Path) -> Option<Vec<sluice_seams::SettingsRefusal>> {
+    let bytes = std::fs::read(dir.join(SETTINGS)).ok()?;
+    let refused: Vec<sluice_seams::SettingsRefusal> = serde_json::from_slice(&bytes).ok()?;
+    (!refused.is_empty()).then_some(refused)
+}
+
 /// The variables a sign job's record names sluice's app by, from the
 /// `sluice` environment: its id, and its private key's text.
 pub const APP_ID_VAR: &str = "SLUICE_APP_ID";
@@ -1861,6 +1928,193 @@ mod tests {
             assert_eq!(read, says, "{ran} {why:?} {step:?}");
         }
         assert_eq!(handed_start(false, None), HandedStart::Unsaid);
+        // A tree its settings check refused: no start of the pool's failed.
+        let dir = tempfile::tempdir().unwrap();
+        let refused = [sluice_seams::SettingsRefusal::default()];
+        refused_settings(dir.path(), &refused, &mut Vec::new()).unwrap();
+        assert_eq!(handed_start(false, Some(dir.path())), HandedStart::Unsaid);
+    }
+
+    /// What the inner seam of [`entering::Entering`] was asked of a tree's
+    /// settings, each with the toolchain it was asked under.
+    #[derive(Default)]
+    struct Asked(std::sync::Mutex<Vec<(&'static str, Option<sluice_seams::Setting>)>>);
+
+    impl Asked {
+        fn ask(&self, what: &'static str, tests: &sluice_seams::Settings) {
+            let under = tests.get("toolchain").cloned();
+            self.0.lock().unwrap().push((what, under));
+        }
+    }
+
+    impl sluice_seams::Tests for Asked {
+        fn one_command(&self, _: &sluice_seams::Settings) -> Result<bool> {
+            unreachable!()
+        }
+        fn start(
+            &self,
+            request: &sluice_seams::RunRequest,
+            _: sluice_seams::Part,
+        ) -> Result<sluice_seams::RunHandle> {
+            self.ask("start", &request.tests);
+            self.ask("start's list", &request.listing.as_ref().unwrap().tests);
+            Ok(sluice_seams::RunHandle("run".into()))
+        }
+        fn workflows(
+            &self,
+            of: &sluice_seams::WorkflowsOf,
+        ) -> Result<Vec<sluice_seams::SettingsRefusal>> {
+            assert!(of.tree.tree.file("ci.yml")?.is_none());
+            assert_eq!(of.landed().count(), 1);
+            Ok(vec![sluice_seams::SettingsRefusal {
+                file: of.tree.pools[0].name.clone(),
+                ..Default::default()
+            }])
+        }
+        fn listed(
+            &self,
+            at: &Rev,
+            listing: &sluice_seams::Listing,
+        ) -> Result<sluice_seams::Listed> {
+            self.ask("listed", &listing.tests);
+            Ok(sluice_seams::Listed::Refused(at.to_string()))
+        }
+        fn listed_in(
+            &self,
+            worktree: &std::path::Path,
+            listing: &sluice_seams::Listing,
+        ) -> Result<sluice_seams::Listed> {
+            self.ask("listed_in", &listing.tests);
+            let at = worktree.display().to_string();
+            Ok(sluice_seams::Listed::Refused(at))
+        }
+        fn tasks_of(
+            &self,
+            of: &sluice_seams::TasksOf,
+        ) -> Result<std::collections::BTreeMap<String, sluice_seams::TasksHeld>> {
+            self.ask("tasks_of", &of.tests);
+            let held = sluice_seams::TasksHeld::itself(&of.required[0]);
+            Ok([(of.required[0].clone(), held)].into())
+        }
+        fn reads(&self, reading: &sluice_seams::Reading) -> Result<Vec<sluice_seams::Reads>> {
+            self.ask("reads", &reading.tests);
+            self.ask("reads' list", &reading.listing.as_ref().unwrap().tests);
+            Ok(vec![sluice_seams::Reads::Every])
+        }
+        fn hold(
+            &self,
+            _: sluice_seams::RunKind,
+            _: &str,
+            _: &sluice_seams::DeclaredCost,
+        ) -> Result<Option<sluice_seams::Part>> {
+            unreachable!()
+        }
+        fn progress(&self, _: &sluice_seams::RunHandle) -> Result<sluice_seams::Progress> {
+            unreachable!()
+        }
+        fn found(&self, _: &str) -> Result<Option<sluice_seams::Found>> {
+            unreachable!()
+        }
+        fn unmet(&self, _: &sluice_seams::Limits) -> Result<Option<String>> {
+            unreachable!()
+        }
+        fn switched(&self, _: &sluice_seams::RunHandle) -> Result<Option<String>> {
+            unreachable!()
+        }
+        fn refused(&self, _: &sluice_seams::RunHandle) -> Result<sluice_seams::Refusals> {
+            unreachable!()
+        }
+        fn bound(&self) -> Result<usize> {
+            unreachable!()
+        }
+        fn platform(&self) -> Result<sluice_seams::Platform> {
+            unreachable!()
+        }
+        fn running(&self) -> Result<sluice_seams::Running> {
+            unreachable!()
+        }
+        fn host_room(&self) -> Result<sluice_seams::HostRoom> {
+            unreachable!()
+        }
+        fn proven(
+            &self,
+            _: &sluice_seams::RunHandle,
+            _: &sluice_seams::RunReport,
+        ) -> Result<sluice_seams::Proof> {
+            unreachable!()
+        }
+        fn session_runs(&self) -> Result<Vec<sluice_seams::HostRun>> {
+            unreachable!()
+        }
+        fn logs(&self, _: &sluice_seams::RunHandle, _: &[String]) -> Result<sluice_seams::RunLogs> {
+            unreachable!()
+        }
+        fn tasks(&self, _: &sluice_seams::RunHandle) -> Result<Vec<sluice_seams::TaskProgress>> {
+            unreachable!()
+        }
+        fn timed(&self, _: &sluice_seams::RunHandle) -> Result<Vec<sluice_seams::TaskProgress>> {
+            unreachable!()
+        }
+    }
+
+    /// A pool's job asks each question of the settings check of the seam it
+    /// wraps, never the trait's own answer, which would pass every tree; and
+    /// each list under the pool's toolchain, in place of the policy's.
+    #[test]
+    fn a_pools_entering_forwards_each_settings_question() {
+        use sluice_seams::{Listed, Listing, Setting, Settings, Tests as _};
+        let toolchain = |argv: &str| Setting::List(vec![argv.to_string()]);
+        let tests = Settings::from([("toolchain".into(), toolchain("devenv"))]);
+        let listing = Listing {
+            entries: vec!["#gate".into()],
+            tests: tests.clone(),
+        };
+        let asked = Asked::default();
+        let pool = entering::Entering::new(&asked, Some(vec!["pool".into()]));
+
+        let pools = [sluice_seams::PoolRead {
+            name: "forge".into(),
+            kind: ("github".into(), Setting::Text(String::new())),
+            runners: Default::default(),
+        }];
+        let files = sluice_fakes::Files::default();
+        let read = sluice_seams::TreeRead {
+            pools: pools.into(),
+            tree: &files,
+        };
+        let of = sluice_seams::WorkflowsOf {
+            tree: read.clone(),
+            own: Some(read),
+            cut_from: None,
+            followed: None,
+        };
+        let refused = pool.workflows(&of).unwrap();
+        assert_eq!(refused[0].file, "forge");
+        let at = Rev::new("abc");
+        let listed = pool.listed(&at, &listing).unwrap();
+        assert_eq!(listed, Listed::Refused("abc".into()));
+        let there = pool.listed_in(std::path::Path::new("/w"), &listing);
+        assert_eq!(there.unwrap(), Listed::Refused("/w".into()));
+        let of = sluice_seams::TasksOf {
+            required: vec!["#gate".into()],
+            tests: tests.clone(),
+            at: at.clone(),
+            run_alone: false,
+        };
+        let held = pool.tasks_of(&of).unwrap();
+        assert_eq!(held["#gate"], sluice_seams::TasksHeld::itself("#gate"));
+        let reading = sluice_seams::Reading {
+            required: Vec::new(),
+            tests: tests.clone(),
+            pairs: vec![(at.clone(), at)],
+            listing: Some(listing),
+        };
+        pool.reads(&reading).unwrap();
+        let names = ["listed", "listed_in", "tasks_of", "reads", "reads' list"];
+        assert_eq!(
+            *asked.0.lock().unwrap(),
+            names.map(|what| (what, Some(toolchain("pool"))))
+        );
     }
 
     /// `sluice job run --own-machine` binds its instance on the run's own

@@ -38,10 +38,10 @@ landed, as it would land now, and that combination with the work.
 
 A submission SHALL take the queue when its work changes the branch's
 `.config/sluice.toml` or a setting the task runner names as its own (its
-configuration, the toolchain), when the branch's revision is covered by
-no result, or by one whose words and revision the branch's state does
-not name, or when the task runner reads every check as affected, as the
-command runner does.
+configuration, the toolchain), when the tree it makes fails the settings
+check, when the branch's revision is covered by no result, or by one
+whose words and revision the branch's state does not name, or when the
+task runner reads every check as affected, as the command runner does.
 
 #### Scenario: The policy
 
@@ -72,6 +72,12 @@ command runner does.
 
 - **WHEN** the task runner cannot answer its affected reading
 - **THEN** the submission takes the queue and the round goes on
+
+#### Scenario: A tree that fails the settings check
+
+- **WHEN** a submission that no required check reads breaks the workflow
+  a pool of the policy names
+- **THEN** it takes the queue
 
 ### Requirement: A landing covers its revision only under the gate its result was judged by
 

@@ -423,6 +423,7 @@ fn led_with_no_room(h: &Harness) -> sluice_core::Sluice<'_> {
         signer: Some("box".into()),
         systems: None,
         expire_after: sluice_core::EXPIRE_AFTER,
+        version: None,
     });
     h.w().no_room();
     s
@@ -490,6 +491,7 @@ fn a_running_runs_time_is_its_own() {
             signer: Some("box".into()),
             systems: None,
             expire_after: sluice_core::EXPIRE_AFTER,
+            version: None,
         })
         .step(BRANCH)
         .unwrap();

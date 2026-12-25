@@ -169,7 +169,7 @@ impl Sluice<'_> {
         let Some(at) = self.seams.branch.held(branch)? else {
             return Ok(None);
         };
-        Ok(followed(doc, self.rules_at(branch, &at)?.as_ref()))
+        Ok(followed(doc, self.rules_in_force(branch, &at)?.as_ref()))
     }
 
     /// The branches a landing on `base` at `revision` is taken into: each

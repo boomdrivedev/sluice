@@ -192,7 +192,7 @@ impl Sluice<'_> {
     /// branch that cannot be read never stops a release.
     fn release_rules(&self, branch: &str) -> (u32, Option<String>) {
         let rules = match self.seams.branch.held(branch) {
-            Ok(Some(tip)) => self.rules_at(branch, &tip).ok().flatten(),
+            Ok(Some(tip)) => self.rules_in_force(branch, &tip).ok().flatten(),
             _ => None,
         };
         match rules {

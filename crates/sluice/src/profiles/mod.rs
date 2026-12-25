@@ -271,6 +271,7 @@ impl Bound {
             signer: instance.signing.as_ref().map(|s| s.signer.clone()),
             systems: instance.systems.clone(),
             expire_after: instance.expire_after,
+            version: crate::version::own().map(ToString::to_string),
         };
         let pulls = Arc::new(github::pulls::Pulls::new(
             Arc::new(
@@ -778,6 +779,7 @@ impl crate::exec::Host for Bound {
             signer: i.signing.as_ref().map(|s| s.signer.clone()),
             systems: i.systems.clone(),
             expire_after: i.expire_after,
+            version: crate::version::own().map(ToString::to_string),
         }
     }
 

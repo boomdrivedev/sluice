@@ -13,6 +13,7 @@ mod support {
 use std::cell::Cell;
 
 use clap::Parser;
+use sluice::profiles::github::workflows;
 use sluice::{run, Cli, Pause, CONFLICT, FAILED, LANDED, STOPPED};
 use sluice_core::records::ResultLine;
 use sluice_fakes::Fakes;
@@ -564,6 +565,11 @@ fn a_hosts_run_keeps_the_toolchain_where_its_pool_names_a_setup() {
                   [systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
                   macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
     let (f, host) = signed_on_origin(policy, "box", ("linux", "x86_64"));
+    let written = workflows::pool_of(policy).unwrap().files();
+    for (name, text) in &written {
+        let path = format!("{}/{name}", workflows::DIR);
+        f.world.hand_commit("main", &[(&path, Some(text))]);
+    }
     let (code, out) = exec_on(&f, &host, &rounds(), "main", &[]);
     assert_eq!(code, LANDED, "{out}");
     let requests = f.world.requests();

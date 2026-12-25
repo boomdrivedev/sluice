@@ -91,6 +91,7 @@ fn signing<'a>(h: &'a Harness, name: &str, signer: &str) -> Sluice<'a> {
         signer: Some(signer.into()),
         systems: None,
         expire_after: sluice_core::EXPIRE_AFTER,
+        version: None,
     })
 }
 
@@ -1202,6 +1203,7 @@ fn another_host_asks_and_another_runs_it() {
             alive: Duration::from_secs(120),
             systems: None,
             expire_after: sluice_core::EXPIRE_AFTER,
+            version: None,
         })
     };
     let asks = read(&h, tip.as_str(), &["a:tools"]).unwrap();
@@ -1460,6 +1462,7 @@ fn a_status_changes_nothing() {
                 alive: Duration::from_secs(120),
                 systems: None,
                 expire_after: sluice_core::EXPIRE_AFTER,
+                version: None,
             })
             .holding()
     };

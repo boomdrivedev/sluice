@@ -1284,6 +1284,7 @@ mod tests {
                 why: none.then(|| "could not start".to_string()),
                 untaken: false,
                 never_cached: Vec::new(),
+                settings: Vec::new(),
             }
         };
         let run = |state: RunState, end: Option<bool>| {

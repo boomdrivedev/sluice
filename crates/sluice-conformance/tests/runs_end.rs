@@ -49,6 +49,7 @@ fn signed_by(trust: &str, signer: &str, more: &str) -> Harness {
         signer: Some(signer.into()),
         systems: None,
         expire_after: sluice_core::EXPIRE_AFTER,
+        version: None,
     });
     h.w().be_host("a");
     h.w().signs_as(signer);

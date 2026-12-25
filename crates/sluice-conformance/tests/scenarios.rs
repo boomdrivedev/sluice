@@ -583,10 +583,13 @@ fn s64_a_levelling_git_holds_the_lock_on_is_tried_again_by_the_next_round() {
 /// `a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`
 #[test]
 fn s58_a_bolts_landing_worktree_submits_the_bolt_as_its_remote_holds_it() {
-    let h = Harness::new(&policy(false, "fail", 4).replace(
+    // A tree submitted to `main` gives it a gate.
+    let main = "[branches.main]\nrequire = [\"#gate\"]\n";
+    let bolts = policy(false, "fail", 4).replace(
         "trust = [\"open\", \"sandbox\", \"container\"]\n",
         "trust = [\"open\", \"sandbox\", \"container\"]\nremote = \"origin\"\n",
-    ));
+    );
+    let h = Harness::new(&format!("{bolts}\n{main}"));
     h.w().on_remote(BRANCH);
     let made = h.tip();
     for (unit, file) in [("unit/1", "a/one"), ("unit/2", "b/two")] {
@@ -600,13 +603,7 @@ fn s58_a_bolts_landing_worktree_submits_the_bolt_as_its_remote_holds_it() {
     // checked out.
     h.w().set_copy(BRANCH, Some(&made));
     h.w().session(BRANCH, "crew-landing", &made);
-    h.w().init(
-        "main",
-        &[(
-            ".config/sluice.toml",
-            "[branches.main]\nrequire = [\"#gate\"]\n",
-        )],
-    );
+    h.w().init("main", &[(".config/sluice.toml", main)]);
     let moves = h.moves();
     let accepted = h
         .sluice()

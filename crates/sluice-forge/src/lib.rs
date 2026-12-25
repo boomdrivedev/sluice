@@ -147,6 +147,8 @@ pub enum Status {
     Failure,
     /// Landed.
     Success,
+    /// Neither passed nor failed: a check no result was asked of.
+    Neutral,
 }
 
 /// sluice's check run on a head: its state, its title and its summary.
