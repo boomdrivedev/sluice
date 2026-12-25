@@ -780,11 +780,13 @@ impl weir_attach::KeyStore for MemoryKeys {
         Ok(())
     }
 
-    fn read(
-        &self,
-        name: &weir_attach::KeyName,
-    ) -> Result<Option<weir_attach::HostKey>, weir_attach::KeyError> {
-        Ok(self.0.lock().unwrap().get(name.account()).cloned())
+    fn read<'a>(
+        &'a self,
+        name: &'a weir_attach::KeyName,
+        _: &'a weir_bounded::Halt,
+    ) -> sluice_store::drive::KeyRead<'a> {
+        let key = self.0.lock().unwrap().get(name.account()).cloned();
+        Box::pin(async move { Ok(key) })
     }
 }
 

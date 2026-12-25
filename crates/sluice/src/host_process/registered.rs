@@ -301,7 +301,7 @@ pub(crate) mod tests {
             let registered = Registered::new(
                 Some(Accounts {
                     folder: accounts.clone(),
-                    keys: Arc::new(sluice_store::drive::HostCredentials),
+                    keys: Arc::new(crate::profiles::github::cloud::tests::MemoryKeys::default()),
                     words: sluice_store::drive::host_calls(),
                 }),
                 settings.clone(),

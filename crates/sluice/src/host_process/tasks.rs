@@ -956,7 +956,7 @@ impl Tasks {
     /// or a state folder gone. It waits [`FINISH_FOR`] at most.
     pub async fn stop_all(&self) {
         let running = locked(&self.0.running).clone();
-        let _ = tokio::time::timeout(FINISH_FOR, running.stop()).await;
+        let _ = running.stop(FINISH_FOR).await;
         locked(&self.0.repos).clear();
     }
 

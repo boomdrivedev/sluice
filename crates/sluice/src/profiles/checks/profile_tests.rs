@@ -403,7 +403,7 @@ fn a_starting_run_keeps_its_room_until_its_supervisor_holds_it() {
                 assert_eq!(crate::host_process::view_of(&room).unwrap().queue, 1);
             })
             .await;
-        runs.stop().await;
+        runs.stop(Duration::from_secs(30)).await.unwrap();
     });
 }
 
@@ -474,7 +474,7 @@ fn a_starting_session_run_stays_in_the_list() {
                 assert!(!dir.path().join("sessions/%2Fwork%2Fa.json").exists());
             })
             .await;
-        runs.stop().await;
+        runs.stop(Duration::from_secs(30)).await.unwrap();
     });
 }
 
@@ -518,6 +518,6 @@ fn a_session_run_whose_start_failed_leaves_the_list() {
                 assert!(!dir.path().join("sessions/%2Fwork%2Fa.json").exists());
             })
             .await;
-        runs.stop().await;
+        runs.stop(Duration::from_secs(30)).await.unwrap();
     });
 }

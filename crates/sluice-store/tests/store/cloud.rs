@@ -24,7 +24,7 @@ use sluice_core::records::State;
 use sluice_core::{Seams, Sluice, SubmitHead, SubmitRequest};
 use sluice_fakes::{FakeState, Fakes};
 use sluice_store::drive::{
-    host_calls, store_folders, Accounts, Drive, Stores, HOST_TOML, SPOKEN, STORE,
+    host_calls, store_folders, Accounts, Drive, KeyRead, Stores, HOST_TOML, SPOKEN, STORE,
 };
 use sluice_store::{tables, Recorded};
 use tokio_util::sync::CancellationToken;
@@ -60,8 +60,9 @@ impl KeyStore for MemoryKeys {
         Ok(())
     }
 
-    fn read(&self, name: &KeyName) -> Result<Option<HostKey>, KeyError> {
-        Ok(self.0.lock().unwrap().get(name.account()).cloned())
+    fn read<'a>(&'a self, name: &'a KeyName, _: &'a Halt) -> KeyRead<'a> {
+        let key = self.0.lock().unwrap().get(name.account()).cloned();
+        Box::pin(async move { Ok(key) })
     }
 }
 

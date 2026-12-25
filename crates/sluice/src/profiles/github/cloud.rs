@@ -150,8 +150,9 @@ pub(crate) mod tests {
 
     use chrono::{DateTime, TimeDelta, Utc};
     use serde_json::{json, Value};
-    use sluice_store::drive::{host_calls, Accounts, HOST_TOML};
+    use sluice_store::drive::{host_calls, Accounts, KeyRead, HOST_TOML};
     use weir_attach::{HostKey, KeyError, KeyName, KeyStore};
+    use weir_bounded::Halt;
 
     use super::*;
     use crate::identity::withheld;
@@ -174,8 +175,9 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        fn read(&self, name: &KeyName) -> Result<Option<HostKey>, KeyError> {
-            Ok(self.0.lock().unwrap().get(name.account()).cloned())
+        fn read<'a>(&'a self, name: &'a KeyName, _: &'a Halt) -> KeyRead<'a> {
+            let key = self.0.lock().unwrap().get(name.account()).cloned();
+            Box::pin(async move { Ok(key) })
         }
     }
 

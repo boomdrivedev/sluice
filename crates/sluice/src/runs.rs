@@ -3991,7 +3991,7 @@ pub(crate) mod edge {
             let dir = kit.state().join("run");
             std::fs::create_dir_all(&dir).unwrap();
             test(edge, dir, &mut told, log, &kit).await;
-            runs.stop().await;
+            runs.stop(Duration::from_secs(30)).await.unwrap();
         })
     }
 
@@ -4062,7 +4062,7 @@ pub(crate) mod edge {
                 .unwrap();
             // The host's stop returns once the edge's task of the start
             // has ended.
-            edge.runs.stop().await;
+            edge.runs.stop(Duration::from_secs(30)).await.unwrap();
             assert!(!edge.starting(&dir));
             assert!(told.try_recv().is_err(), "an outcome was told");
             assert_eq!(read_ended(&dir).unwrap(), None);
@@ -4078,7 +4078,7 @@ pub(crate) mod edge {
                 .unwrap();
             // The host's stop returns once the edge's task of the start
             // has ended.
-            edge.runs.stop().await;
+            edge.runs.stop(Duration::from_secs(30)).await.unwrap();
             assert!(!edge.starting(&dir));
             assert!(told.try_recv().is_err(), "an outcome was told");
             assert_eq!(read_ended(&dir).unwrap(), None);
@@ -4294,7 +4294,7 @@ pub(crate) mod edge {
                     holding,
                 )
                 .unwrap();
-                edge.runs.stop().await;
+                edge.runs.stop(Duration::from_secs(30)).await.unwrap();
                 room.is_free();
             });
         }

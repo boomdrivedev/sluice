@@ -21,6 +21,7 @@ tokio-util.workspace = true
 tracing.workspace = true
 weir-resident.workspace = true
 weir-attach.workspace = true
+weir-bounded.workspace = true
 # The check of an event against its version, which the Rust that weir's
 # generator writes calls.
 weir-instance.workspace = true
@@ -28,10 +29,9 @@ weir-instance.workspace = true
 [dev-dependencies]
 sluice-fakes = { path = "../sluice-fakes" }
 # The proof against the cloud's local stage (tests/store/cloud.rs): the stand-in
-# member's routes, the ids of its messages, and a try's halt.
+# member's routes and the ids of its messages.
 ureq.workspace = true
 rand_core.workspace = true
-weir-bounded.workspace = true
 tempfile.workspace = true
 tracing-subscriber.workspace = true
 weir-schema.workspace = true

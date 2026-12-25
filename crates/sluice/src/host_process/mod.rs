@@ -950,7 +950,7 @@ pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Resul
                 let placed = waiting
                     .core(move || take_place(&paths, &folder, &successor, &stop))
                     .await;
-                waiting.stop().await;
+                let _ = waiting.stop(tasks::FINISH_FOR).await;
                 placed.context("waiting for the host's place")
             })?;
             match placed {
@@ -1380,17 +1380,6 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.clone())
     });
-    let stores = Arc::new(match accounts.clone() {
-        Some(folder) => stores.attached(sluice_store::drive::Accounts {
-            folder,
-            keys: Arc::new(sluice_store::drive::HostCredentials),
-            words: sluice_store::drive::host_calls(),
-        }),
-        None => stores,
-    });
-    // The cloud's asks of the host's previews, read from the store of each
-    // drive a `host.toml` names ([`asks`]).
-    let asks = asks::Asks::new(stores.clone(), move || sluice_core::Clock::now(&host_clock));
     let ending = runtime.block_on(async {
         // Its children, owned on its folder before its first worker, as a
         // scope of its tasks: the sweep of what a stopped host process left
@@ -1412,6 +1401,20 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             weir_resident::children::Children::own(&paths.dir, &owning, BLOCKING_THREADS)
                 .await
                 .with_context(|| format!("owning the children of {}", paths.dir.display()))?;
+        // The stores' reads of the host's key are children of the host process.
+        let stores = Arc::new(match accounts.clone() {
+            Some(folder) => stores.attached(sluice_store::drive::Accounts {
+                folder,
+                keys: Arc::new(sluice_store::drive::HostCredentials::new(Arc::new(
+                    children.clone(),
+                ))),
+                words: sluice_store::drive::host_calls(),
+            }),
+            None => stores,
+        });
+        // The cloud's asks of the host's previews, read from the store of each
+        // drive a `host.toml` names ([`asks`]).
+        let asks = asks::Asks::new(stores.clone(), move || sluice_core::Clock::now(&host_clock));
         // Each run's supervisor is started on its edge, as a task of the
         // runs' scope, and the run's scheduler is told how its start went.
         let told_to: Arc<std::sync::OnceLock<tasks::Tasks>> = Arc::default();
@@ -1619,13 +1622,13 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         let _ = std::fs::remove_file(&hosting.paths.socket);
         // A stop ends its children, each with its grace: a run that ended
         // so has no outcome (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
-        let _ = tokio::time::timeout(tasks::FINISH_FOR, owning.stop()).await;
-        let _ = tokio::time::timeout(Duration::from_secs(1), hosting.connected.stop()).await;
+        let _ = owning.stop(tasks::FINISH_FOR).await;
+        let _ = hosting.connected.stop(Duration::from_secs(1)).await;
         // Every task has had its last round: each drive's store it opened
         // is shut, so the process after it finds every event committed.
         hosting.stores.shut().await;
         // Every task left of the host process is stopped and waited for.
-        let _ = tokio::time::timeout(tasks::FINISH_FOR, hosting.resident.stop()).await;
+        let _ = hosting.resident.stop(tasks::FINISH_FOR).await;
         log(&format!(
             "sluice {} {} ends",
             if hosting.named.daemon {
@@ -4175,7 +4178,7 @@ mod tests {
             )
             .attached(sluice_store::drive::Accounts {
                 folder: accounts.clone(),
-                keys: Arc::new(sluice_store::drive::HostCredentials),
+                keys: Arc::new(crate::profiles::github::cloud::tests::MemoryKeys::default()),
                 words: sluice_store::drive::host_calls(),
             });
             assert!(!attached(&stores), "no accounts folder");

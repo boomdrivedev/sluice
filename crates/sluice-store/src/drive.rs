@@ -45,8 +45,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
 use livestore::live_queries::Decoder;
@@ -55,7 +58,10 @@ use livestore_schema::{EventInput, SqlValue};
 use serde::Deserialize;
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
-use weir_attach::{read_attachment, Attachment, CallLabels, HostKey, KeyError, KeyName, KeyStore};
+use weir_attach::{
+    read_attachment, Attachment, CallLabels, HostKey, KeyError, KeyName, KeyStore, Runs,
+};
+use weir_bounded::Halt;
 use weir_resident::check::Spoken;
 use weir_resident::store::{Build, Folders, OpenStore, Opening};
 use weir_resident::sync::{Attached, AttachedTokens, Backend};
@@ -68,6 +74,9 @@ use crate::written::Event;
 
 /// The name of sluice's store, which each drive's store is named by.
 pub const STORE: &str = "sluice";
+
+/// How long the stores' own tasks get to end, once each store is shut.
+pub const STOPS_WITHIN: Duration = Duration::from_secs(10);
 
 /// The word that sluice's store of the host takes in the place of a
 /// drive's id, so that its name is `sluice_host`. The store of the host
@@ -126,18 +135,43 @@ pub fn host_calls() -> CallLabels {
 /// The host's credential store, reached through
 /// `weir_attach::credential_store` at each ask and at no other time: only
 /// a store's sync that asks for a token reads it, so no opening, and no
-/// store with no backend, does.
-pub struct HostCredentials;
+/// store with no backend, does. It is read through the host process's
+/// children, so a read is one of them and ends with it
+/// (`no-wait-on-another-tool-holds-a-resident-past-its-bounds`).
+pub struct HostCredentials {
+    runs: Arc<dyn Runs>,
+}
 
-impl KeyStore for HostCredentials {
-    fn keep(&self, name: &KeyName, key: &HostKey) -> Result<(), KeyError> {
-        weir_attach::credential_store()?.keep(name, key)
-    }
-
-    fn read(&self, name: &KeyName) -> Result<Option<HostKey>, KeyError> {
-        weir_attach::credential_store()?.read(name)
+impl HostCredentials {
+    /// The host's credential store, each read of which runs its program
+    /// through `runs`.
+    pub fn new(runs: Arc<dyn Runs>) -> HostCredentials {
+        HostCredentials { runs }
     }
 }
+
+impl KeyStore for HostCredentials {
+    /// sluice keeps no host's key: flume does, as it attaches the host.
+    fn keep(&self, _: &KeyName, _: &HostKey) -> Result<(), KeyError> {
+        Err(KeyError::Store {
+            run: "keeping a host's key".into(),
+            why: "sluice reads the key that flume keeps, and keeps none".into(),
+        })
+    }
+
+    fn read<'a>(&'a self, name: &'a KeyName, halt: &'a Halt) -> KeyRead<'a> {
+        Box::pin(async move {
+            weir_attach::credential_store(self.runs.clone(), halt)
+                .await?
+                .read(name, halt)
+                .await
+        })
+    }
+}
+
+/// A read of a host's key.
+pub type KeyRead<'a> =
+    Pin<Box<dyn Future<Output = std::result::Result<Option<HostKey>, KeyError>> + Send + 'a>>;
 
 /// Where the host's attachments lie, and what signs a store's sync tokens
 /// and a repository's forge tokens: flume's accounts folder, each account's
@@ -1028,7 +1062,9 @@ impl Stores {
             &mut *self.scope.lock().expect("no thread panics holding it"),
             self.tasks.scope(),
         );
-        scope.stop().await;
+        if let Err(running) = scope.stop(STOPS_WITHIN).await {
+            (self.say)(&running.to_string());
+        }
     }
 }
 
@@ -1063,8 +1099,9 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        fn read(&self, name: &KeyName) -> Result<Option<HostKey>, KeyError> {
-            Ok(self.0.lock().unwrap().get(name.account()).cloned())
+        fn read<'a>(&'a self, name: &'a KeyName, _: &'a Halt) -> KeyRead<'a> {
+            let key = self.0.lock().unwrap().get(name.account()).cloned();
+            Box::pin(async move { Ok(key) })
         }
     }
 
@@ -1609,7 +1646,7 @@ pub(crate) mod tests {
                 .unwrap();
             earlier.shut().await.unwrap();
             drop(earlier);
-            scope.stop().await;
+            scope.stop(STOPS_WITHIN).await.unwrap();
 
             let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let s = stores.clone();
@@ -1671,7 +1708,7 @@ pub(crate) mod tests {
                 .unwrap();
             earlier.shut().await.unwrap();
             drop(earlier);
-            scope.stop().await;
+            scope.stop(STOPS_WITHIN).await.unwrap();
 
             let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let s = stores.clone();
@@ -1721,7 +1758,7 @@ pub(crate) mod tests {
             earlier.commit(vec![landed("o/r").into()]).await.unwrap();
             earlier.shut().await.unwrap();
             drop(earlier);
-            scope.stop().await;
+            scope.stop(STOPS_WITHIN).await.unwrap();
 
             let delivery = v4::Delivery {
                 format: v4::DeliveryFormat::WeirDelivery3,
@@ -1792,7 +1829,7 @@ pub(crate) mod tests {
                 .unwrap();
             earlier.shut().await.unwrap();
             drop(earlier);
-            scope.stop().await;
+            scope.stop(STOPS_WITHIN).await.unwrap();
 
             let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let s = stores.clone();
@@ -1875,7 +1912,7 @@ pub(crate) mod tests {
                 .unwrap();
             earlier.shut().await.unwrap();
             drop(earlier);
-            scope.stop().await;
+            scope.stop(STOPS_WITHIN).await.unwrap();
 
             let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let s = stores.clone();
