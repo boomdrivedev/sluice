@@ -38,6 +38,7 @@ tasks:
     options: {cache: false, runFromWorkspaceRoot: true}
   lint:
     command: 'cargo clippy --workspace --all-targets -- -D warnings'
+    deps: ['~:fence']
     inputs: ['/crates/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock', '/.prototools', '/rust-toolchain.toml']
     tags: [check-fast, check-static]
     options: {runFromWorkspaceRoot: true}

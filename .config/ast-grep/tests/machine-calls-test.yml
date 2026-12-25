@@ -1,0 +1,19 @@
+# Each way to reach outside the function that decides, and what it may name.
+id: machine-calls
+invalid:
+  - 'use chrono::Utc;'
+  - 'fn f() -> String { chrono::Utc::now().to_rfc3339() }'
+  - 'use std::time::SystemTime;'
+  - 'fn f() { std::process::exit(1); }'
+  - 'use std::{fs, collections::BTreeMap}; fn f() { std::fs::read("x"); }'
+  - 'use std::process::Command;'
+  - 'use sluice_seams::{Branch, Rev};'
+  - 'use sluice_seams::State;'
+  - 'fn f(b: &dyn sluice_seams::Branch) {}'
+  - 'fn f(s: &crate::Seams<''_>) {}'
+  - 'impl crate::Sluice<''_> {}'
+valid:
+  - 'use sluice_seams::{Contested, Rev, Session};'
+  - 'use crate::records::{State, Submission};'
+  - 'fn f(branch: &Branch, state: State) -> Rev { state.head.clone() }'
+  - 'use std::collections::BTreeMap;'

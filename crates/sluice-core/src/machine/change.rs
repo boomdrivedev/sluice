@@ -1,0 +1,347 @@
+//! The closed list of what an event of a branch can change. A decision is
+//! one event with a list of these, each in the words of the branch's facts,
+//! and [`super::record::apply`] is the one place that says what each does.
+
+use sluice_seams::{Contested, CoveringVerdict, Rev, RunHandle, Submitter};
+
+use crate::records::{
+    AskedCheck, CandidateState, Ended, FailedTask, LandingCommitRecord, LandingIntent, LostRun,
+    RunLog, SystemRun,
+};
+use crate::settings::GateEntry;
+
+/// A run of a combination, or of the checks asked for at a landed revision:
+/// what owns it, by its id, and the run's place in the owner's list.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RunRef {
+    /// The combination's id, or the ask's.
+    pub owner: String,
+    /// The run's place among the owner's runs, from 0.
+    pub run: usize,
+}
+
+/// A submission as its submit makes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewSubmission {
+    /// Its number.
+    pub submission: u64,
+    /// The head it submits.
+    pub head: Rev,
+    /// Its work, its agent and where it was submitted.
+    pub from: Submitter,
+    /// How many times its work was submitted, this one with them.
+    pub attempt: u32,
+    /// The submissions that it lands after.
+    pub after: Vec<u64>,
+    /// Its priority, higher first.
+    pub priority: i64,
+    /// Its submitter's words for what lands.
+    pub subject: Option<String>,
+    /// The first number of the submit's heads, where it named several.
+    pub group: Option<u64>,
+    /// The trace context that its submit was started under.
+    pub trace: Option<String>,
+    /// The trace context of its own span.
+    pub span: Option<String>,
+    /// The drive that its work belongs to, where its submit named one.
+    pub drive: Option<String>,
+}
+
+/// Why a landing that was begun does not go on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WhyDropped {
+    /// The forge refused it, and one of its submissions has left the queue.
+    Left,
+    /// The branch was found at another revision than the landing was decided
+    /// on, or gone.
+    Moved {
+        /// What the branch held.
+        found: Option<Rev>,
+    },
+}
+
+/// One thing that an event changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// A head came into the queue.
+    Submitted(Box<NewSubmission>),
+    /// A submission left the queue unlanded.
+    Withdrawn {
+        /// Its number.
+        submission: u64,
+        /// Who withdrew it, or what did.
+        by: String,
+        /// The work that took it over, where a session handed it over.
+        handed_over_to: Option<String>,
+        /// The outcome that this answers for its reader, `<id>:<outcome>`:
+        /// a blame or a conflict that a new submission of the work replaces.
+        answers: Option<String>,
+    },
+    /// What a submission waits for, or its priority, is another.
+    Amended {
+        /// Its number.
+        submission: u64,
+        /// The submissions that it lands after.
+        after: Vec<u64>,
+        /// Its priority.
+        priority: i64,
+    },
+    /// A submission does not merge with what stands before it.
+    Conflicted {
+        /// Its number.
+        submission: u64,
+        /// The files that both changed.
+        paths: Vec<String>,
+        /// The submissions that it meets.
+        with: Vec<Contested>,
+    },
+    /// A combination was formed.
+    Combined {
+        /// Its id.
+        combination: String,
+        /// The branch's revision that it stands on.
+        on: Rev,
+        /// Its own revision.
+        revision: Rev,
+        /// The submissions in it, in order.
+        submissions: Vec<u64>,
+        /// Whether its runs run every check that they hold.
+        every_check: bool,
+    },
+    /// A combination is formed no more, and its runs with it.
+    CombinationDropped {
+        /// Its id.
+        combination: String,
+    },
+    /// A combination or an ask got one more run.
+    RunOpened {
+        /// What owns it.
+        owner: String,
+        /// The run.
+        opened: Box<SystemRun>,
+    },
+    /// A host or a pool's job took a run.
+    RunClaimed {
+        /// The run.
+        run: RunRef,
+        /// The host, or `pool/<pool>/<n>-<revision>`; none on a branch that
+        /// one host's own files hold, whose lead holds every claim.
+        by: Option<String>,
+        /// The place that the run is made in; none for a pool's.
+        place: Option<String>,
+    },
+    /// A pool's job was started for a run.
+    RunDispatched {
+        /// The run.
+        run: RunRef,
+        /// The forge's words, where it gave no answer that could be read.
+        unanswered: Option<String>,
+    },
+    /// The checks of a run began.
+    RunStarted {
+        /// The run.
+        run: RunRef,
+        /// What the runner knows it by, for a run of a host.
+        handle: Option<RunHandle>,
+        /// When they began, by the run's own record.
+        since: String,
+    },
+    /// A run ended.
+    RunEnded {
+        /// The run.
+        run: RunRef,
+        /// Its end.
+        ended: Box<Ended>,
+        /// Its checks that failed, with why.
+        failed: Vec<FailedTask>,
+        /// Where its output is kept, where it failed.
+        log: Option<RunLog>,
+    },
+    /// What a run gave was lost, and with which checks not run.
+    RunLost {
+        /// The run.
+        run: RunRef,
+        /// The host that held it, its system and what it did not run.
+        lost: LostRun,
+    },
+    /// The holder of a run showed no sign of life for the bound.
+    ClaimLapsed {
+        /// The run.
+        run: RunRef,
+        /// The host or the pool's job.
+        host: String,
+    },
+    /// Nothing of an ended run is left to do.
+    RunClosed {
+        /// The run.
+        run: RunRef,
+    },
+    /// Whether a host or a pool that lives may take an open run.
+    RunUnplaceable {
+        /// The run.
+        run: RunRef,
+        /// None may.
+        none: bool,
+    },
+    /// A host turned a run down.
+    RunDeclined {
+        /// The run.
+        run: RunRef,
+        /// The host.
+        host: String,
+        /// What it lacks.
+        why: String,
+    },
+    /// A combination has its verdict.
+    Judged(Box<Judged>),
+    /// A submission is sent back for a failed combination.
+    Blamed {
+        /// Its number.
+        submission: u64,
+        /// The combination's id.
+        combination: String,
+        /// How many combinations are tested at once from here on.
+        window: usize,
+    },
+    /// A landing was decided, before the branch moves.
+    LandingStarted(Box<LandingIntent>),
+    /// The forge refused a landing with the branch where it expected it.
+    LandingRefused {
+        /// The forge's words.
+        words: String,
+    },
+    /// A landing that was decided does not go on.
+    LandingDropped(WhyDropped),
+    /// The branch holds the work of submissions, by a landing of its own.
+    Landed(Box<Landed>),
+    /// The branch held the work of submissions already, by another queue's
+    /// landing or a push by hand
+    /// (`a-landing-stands-once-the-branch-holds-its-work`).
+    FoundLanded {
+        /// The submissions.
+        submissions: Vec<u64>,
+        /// The commit that landed them.
+        to: Rev,
+    },
+    /// The branch was found at a revision that sluice did not move it to.
+    BranchMoved {
+        /// What it held.
+        from: Option<Rev>,
+        /// What it holds.
+        to: Rev,
+    },
+    /// The branch was read at a revision that lacks its last landing.
+    BranchHeld {
+        /// What was read.
+        read: Rev,
+        /// The landing.
+        lacks: Rev,
+    },
+    /// The branch holds its last landing again.
+    BranchReleased,
+    /// A person accepted a revision that lacks the last landing.
+    BranchAccepted {
+        /// The revision.
+        revision: Rev,
+        /// The landing it lacks.
+        lacked: Rev,
+    },
+    /// A check's key names a file that the tree does not hold.
+    KeyHeld {
+        /// The check.
+        check: String,
+        /// The file.
+        file: String,
+        /// Why.
+        why: String,
+        /// The combination that found it.
+        combination: Rev,
+        /// The submissions that wait.
+        submissions: Vec<u64>,
+    },
+    /// That wait ended, at a revision that changes the check's inputs or
+    /// with nobody left to wait.
+    KeyHoldEnded {
+        /// The check.
+        check: String,
+        /// The revision.
+        revision: Option<Rev>,
+    },
+    /// The branch requires checks that no task of its own tree gives.
+    GateHeld {
+        /// The checks and the keys.
+        entries: Vec<GateEntry>,
+        /// The combination that found them.
+        combination: Rev,
+        /// The submissions that wait.
+        submissions: Vec<u64>,
+    },
+    /// That wait ended.
+    GateHoldEnded {
+        /// The checks and the keys.
+        entries: Vec<GateEntry>,
+        /// The revision that mends them, where one does.
+        revision: Option<Rev>,
+    },
+    /// A host leads the branch.
+    LeadTaken {
+        /// The host.
+        host: String,
+    },
+    /// The host that leads the branch still does.
+    LeadKept,
+    /// Places are to be let go.
+    ReleaseDecided {
+        /// The places.
+        places: Vec<String>,
+    },
+    /// Checks were asked for at a landed revision.
+    ChecksAsked {
+        /// The ask's id.
+        ask: String,
+        /// The revision.
+        revision: Rev,
+        /// The checks.
+        checks: Vec<AskedCheck>,
+    },
+    /// An ask could not be answered.
+    AskFailed {
+        /// The ask's id.
+        ask: String,
+        /// Why.
+        error: String,
+    },
+}
+
+/// A landing of the branch's own, as the branch holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Landed {
+    /// The landing as it was decided.
+    pub commits: Vec<LandingCommitRecord>,
+    /// The branch's revision that it moved from.
+    pub from: Rev,
+    /// The branch's revision that holds it.
+    pub to: Rev,
+    /// It landed beside the chain, with nothing run.
+    pub beside: bool,
+    /// The verdict that covers the branch from here on; none where the
+    /// landing changed the gate or the verdict lacks a check that it asks.
+    pub covering: Option<CoveringVerdict>,
+    /// Whether a verdict covers the branch.
+    pub covered: bool,
+    /// Each branch that follows this one, and is owed the landing.
+    pub followed_by: Vec<String>,
+}
+
+/// A combination's verdict.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Judged {
+    /// The combination's id.
+    pub combination: String,
+    /// The verdict.
+    pub result: CandidateState,
+    /// What failed beyond its runs' own checks: the settings check.
+    pub failed: Vec<FailedTask>,
+    /// How many combinations are tested at once from here on.
+    pub window: usize,
+}

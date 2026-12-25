@@ -1,0 +1,311 @@
+//! Submissions: taking them into the queue, changing them and taking them
+//! out of it.
+
+use sluice_seams::{Rev, Session};
+
+use super::{Change, Draft, NewSubmission, Refusal, WhyDropped};
+use crate::line::Line;
+use crate::ops::{AmendRefusal, Requester, SubmitRefusal, SubmittedHead, WithdrawRefusal};
+use crate::records::{State, Submission};
+use crate::takes::OpenTake;
+
+/// Several heads submitted as one act, with what was read of them before
+/// the turn. One head is an act of one
+/// (`several-heads-submitted-as-one-act-are-taken-all-or-none`).
+#[derive(Clone, Debug)]
+pub struct Submit {
+    /// The branch's revision as it was read, and none for no branch.
+    pub at: Option<Rev>,
+    /// Whether the policy at that revision names the branch.
+    pub managed: bool,
+    /// The heads, in the order they land.
+    pub heads: Vec<Head>,
+    /// Each name that gives no head to submit, with why.
+    pub unread: Vec<(String, SubmitRefusal)>,
+    /// The submissions that each of them lands after.
+    pub after: Vec<u64>,
+    /// Their priority.
+    pub priority: i64,
+    /// The trace context that the submit was started under.
+    pub trace: Option<String>,
+    /// The drive that the work belongs to, where the submit names one.
+    pub drive: Option<String>,
+}
+
+/// One head of a [`Submit`], as it was read.
+#[derive(Clone, Debug)]
+pub struct Head {
+    /// The place or the branch, as the submit named it.
+    pub name: String,
+    /// The session that submits it.
+    pub session: Session,
+    /// The head that is submitted.
+    pub submitted: SubmittedHead,
+    /// Its submitter's words for what lands.
+    pub subject: Option<String>,
+    /// The number that it takes.
+    pub number: u64,
+    /// The trace context of the submission's own span.
+    pub span: Option<String>,
+    /// The takes of this branch that its work holds open.
+    pub takes: Vec<OpenTake>,
+}
+
+/// A change of a submission that waits.
+#[derive(Clone, Debug)]
+pub struct Amend {
+    /// Its number.
+    pub submission: u64,
+    /// Who asks.
+    pub by: Requester,
+    /// What it lands after, where that changes.
+    pub after: Option<Vec<u64>>,
+    /// Its priority, where that changes.
+    pub priority: Option<i64>,
+    /// The submission as its own record holds it, where it has left the
+    /// live rows.
+    pub finished: Option<Submission>,
+}
+
+/// A withdrawal.
+#[derive(Clone, Debug)]
+pub struct Withdraw {
+    /// The submission's number.
+    pub submission: u64,
+    /// Who asks.
+    pub by: Requester,
+    /// The submission as its own record holds it, where it has left the
+    /// live rows.
+    pub finished: Option<Submission>,
+}
+
+/// Each head that is refused before anything more is read of it, with why.
+pub fn refused(line: &Line, submit: &Submit) -> Vec<(String, SubmitRefusal)> {
+    let mut refused = submit.unread.clone();
+    for (k, head) in submit.heads.iter().enumerate() {
+        let earlier = submit.heads[..k]
+            .iter()
+            .find(|h| h.name == head.name || h.session.from.worktree == head.session.from.worktree);
+        let why = if let Some(earlier) = earlier {
+            SubmitRefusal::NamedTwice(earlier.name.clone())
+        } else if head.session.detached {
+            SubmitRefusal::Detached
+        } else if !head.session.dirty.is_empty() {
+            SubmitRefusal::Dirty(head.session.dirty.clone())
+        } else {
+            continue;
+        };
+        refused.push((head.name.clone(), why));
+    }
+    // What the branch refuses, it refuses for every head.
+    let unknown: Vec<u64> = submit
+        .after
+        .iter()
+        .copied()
+        .filter(|a| !line.has(*a))
+        .collect();
+    let whole = if submit.at.is_none() {
+        Some(SubmitRefusal::NoBranch)
+    } else if !submit.managed {
+        Some(SubmitRefusal::NotManaged)
+    } else if !unknown.is_empty() {
+        Some(SubmitRefusal::UnknownAfter(unknown))
+    } else {
+        None
+    };
+    if let Some(why) = whole {
+        let names = submit.unread.iter().map(|(name, _)| name);
+        let names: Vec<&String> = names.chain(submit.heads.iter().map(|h| &h.name)).collect();
+        refused.extend(names.into_iter().map(|name| (name.clone(), why.clone())));
+    }
+    if !refused.is_empty() {
+        return refused;
+    }
+    // A head whose work is a branch that follows this one, and holds a take
+    // of it open, is refused, and the act with it
+    // (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
+    submit
+        .heads
+        .iter()
+        .filter(|h| !h.takes.is_empty())
+        .map(|h| {
+            let why = SubmitRefusal::TakeOpen {
+                branch: h.session.from.worktree.clone(),
+                base: line.branch.clone(),
+                takes: h.takes.clone(),
+            };
+            (h.name.clone(), why)
+        })
+        .collect()
+}
+
+/// The live submissions that `submit` gives back as the same ask delivered
+/// again: for each head, the one that the same submitter made at that head
+/// with the same words, which is still in the queue; for several heads, those
+/// of one act and that act's alone. None where a head has no such one, which
+/// is then submitted as any head is
+/// (`a-submit-at-its-live-entrys-head-gives-that-entry-back`).
+pub fn given_back(line: &Line, submit: &Submit) -> Option<Vec<u64>> {
+    let live = submit
+        .heads
+        .iter()
+        .map(|head| {
+            line.subs.values().find(|s| {
+                s.from == head.session.from
+                    && s.head == head.submitted.head
+                    && !s.state.is_out()
+                    && s.after == submit.after
+                    && s.priority == submit.priority
+                    && s.drive == submit.drive
+                    && s.subject == head.subject
+            })
+        })
+        .collect::<Option<Vec<&Submission>>>()?;
+    if live.len() > 1 {
+        let act = live[0].act?;
+        let held = line.subs.values().filter(|s| s.act == Some(act)).count();
+        if live.iter().any(|s| s.act != Some(act)) || held != live.len() {
+            return None;
+        }
+    }
+    Some(live.into_iter().map(|s| s.id).collect())
+}
+
+/// Take the heads of `submit` into the queue as one act, or none of them,
+/// each in place of the earlier submissions of its work
+/// (`a-new-submission-from-a-place-withdraws-its-earlier-entry`).
+pub(super) fn submit(draft: &mut Draft, submit: &Submit) -> Result<(), Refusal> {
+    let refused = refused(&draft.line, submit);
+    if !refused.is_empty() {
+        return Err(Refusal::Submit(refused));
+    }
+    if given_back(&draft.line, submit).is_some() {
+        return Ok(());
+    }
+    let group = (submit.heads.len() > 1).then(|| submit.heads[0].number);
+    for head in &submit.heads {
+        let work = &head.session.from.worktree;
+        let attempt = draft.line.from_worktree(work) as u32 + 1;
+        let earlier: Vec<(u64, Option<String>)> = draft
+            .line
+            .subs
+            .values()
+            .filter(|s| s.from.worktree == *work)
+            .filter(|s| !s.state.is_final() && s.state != State::Landing)
+            // A blame or a conflict submitted again is its reader acting on
+            // it, which answers it.
+            .map(|s| {
+                let back = matches!(s.state, State::Failed | State::Conflict);
+                (s.id, s.notification().filter(|_| back))
+            })
+            .collect();
+        for (submission, answers) in earlier {
+            draft.change(Change::Withdrawn {
+                submission,
+                by: "resubmission".into(),
+                handed_over_to: None,
+                answers,
+            });
+        }
+        draft.change(Change::Submitted(Box::new(NewSubmission {
+            submission: head.number,
+            head: head.submitted.head.clone(),
+            from: head.session.from.clone(),
+            attempt,
+            after: submit.after.clone(),
+            priority: submit.priority,
+            subject: head.subject.clone(),
+            group,
+            trace: submit.trace.clone(),
+            span: head.span.clone(),
+            drive: submit.drive.clone(),
+        })));
+    }
+    drop_left_landing(draft);
+    Ok(())
+}
+
+/// Change what a submission waits for or its priority, until it is under
+/// test.
+pub(super) fn amend(draft: &mut Draft, amend: &Amend) -> Result<(), Refusal> {
+    let id = amend.submission;
+    let refuse = |why| Err(Refusal::Amend(id, why));
+    let live = draft.line.subs.get(&id);
+    let Some(s) = live.or(amend.finished.as_ref()) else {
+        return refuse(AmendRefusal::NoSuchSubmission(Vec::new()));
+    };
+    if !amend.by.may_change(s) {
+        return refuse(AmendRefusal::NotYours);
+    }
+    if live.is_none() || s.state.is_out() || s.state == State::Landing {
+        return refuse(AmendRefusal::NotQueued(s.state));
+    }
+    if under_test(&draft.line, id) {
+        return refuse(AmendRefusal::UnderTest);
+    }
+    let after = amend.after.clone().unwrap_or_else(|| s.after.clone());
+    let priority = amend.priority.unwrap_or(s.priority);
+    let unknown: Vec<u64> = amend
+        .after
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|a| !draft.line.has(*a) || *a == id)
+        .collect();
+    if !unknown.is_empty() {
+        return refuse(AmendRefusal::UnknownAfter(unknown));
+    }
+    draft.change(Change::Amended {
+        submission: id,
+        after,
+        priority,
+    });
+    Ok(())
+}
+
+/// Take a submission out of the queue. One that was withdrawn already is
+/// left as it is: asking again changes nothing
+/// (`an-entry-leaves-only-by-landing-withdrawal-or-a-bound-the-policy-states`).
+pub(super) fn withdraw(draft: &mut Draft, withdraw: &Withdraw) -> Result<(), Refusal> {
+    let id = withdraw.submission;
+    let refuse = |why| Err(Refusal::Withdraw(id, why));
+    let live = draft.line.subs.get(&id);
+    let Some(s) = live.or(withdraw.finished.as_ref()) else {
+        return refuse(WithdrawRefusal::NoSuchSubmission(Vec::new()));
+    };
+    if !withdraw.by.may_change(s) {
+        return refuse(WithdrawRefusal::NotYours);
+    }
+    if s.state == State::Withdrawn {
+        return Ok(());
+    }
+    if live.is_none() || s.state.is_final() || s.state == State::Landing {
+        return refuse(WithdrawRefusal::Final(s.state));
+    }
+    draft.change(Change::Withdrawn {
+        submission: id,
+        by: withdraw.by.word(),
+        handed_over_to: None,
+        answers: None,
+    });
+    drop_left_landing(draft);
+    Ok(())
+}
+
+/// A landing that the forge refused goes with the first of its submissions
+/// that left the queue, so that nothing pushes it, and the rest are formed
+/// again
+/// (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
+pub(super) fn drop_left_landing(draft: &mut Draft) {
+    if draft.line.left_landing().is_some() {
+        draft.change(Change::LandingDropped(WhyDropped::Left));
+    }
+}
+
+/// Whether a combination under test or judged on the branch's revision holds
+/// the submission `id`, which fixes its order.
+fn under_test(line: &Line, id: u64) -> bool {
+    line.doc.candidates.iter().any(|c| {
+        Some(&c.on) == line.doc.base.as_ref() && c.state.pins() && c.submissions.contains(&id)
+    })
+}

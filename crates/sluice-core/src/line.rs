@@ -583,17 +583,8 @@ impl Line {
     /// formed again. The submissions that left, where it was dropped;
     /// `None` where no held landing has lost one, and nothing changes.
     pub fn drop_left_landing(&mut self) -> Option<Vec<u64>> {
-        let landing = self.doc.landing.clone().filter(|l| l.refused.is_some())?;
-        let left: Vec<u64> = landing
-            .ids
-            .iter()
-            .copied()
-            .filter(|id| self.subs.get(id).is_none_or(|s| s.state.is_out()))
-            .collect();
-        if left.is_empty() {
-            return None;
-        }
-        self.doc.landing = None;
+        let left = self.left_landing()?;
+        let landing = self.doc.landing.take()?;
         for id in &landing.ids {
             if let Some(s) = self.subs.get_mut(id).filter(|s| s.state == State::Refused) {
                 s.state = State::Queued;
@@ -603,6 +594,19 @@ impl Line {
             }
         }
         Some(left)
+    }
+
+    /// The submissions of the landing that the forge refused which have left
+    /// the queue; `None` where no such landing stands, or none has left.
+    pub fn left_landing(&self) -> Option<Vec<u64>> {
+        let landing = self.doc.landing.as_ref().filter(|l| l.refused.is_some())?;
+        let left: Vec<u64> = landing
+            .ids
+            .iter()
+            .copied()
+            .filter(|id| self.subs.get(id).is_none_or(|s| s.state.is_out()))
+            .collect();
+        (!left.is_empty()).then_some(left)
     }
 
     pub fn sub_mut(&mut self, id: u64) -> &mut Submission {

@@ -16,6 +16,7 @@ pub mod home;
 pub mod life;
 pub mod line;
 pub mod links;
+pub mod machine;
 pub mod notice;
 pub mod ops;
 pub mod order;
@@ -35,6 +36,7 @@ pub mod start_failures;
 pub mod step;
 pub mod takes;
 pub mod text;
+mod turns;
 pub mod verdict;
 pub mod verdict_view;
 

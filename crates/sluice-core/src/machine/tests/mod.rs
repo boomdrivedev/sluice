@@ -1,0 +1,103 @@
+//! The function alone, over records made in memory: no seam, no clock and no
+//! process. Each file holds the cases of one family of messages.
+
+mod submissions;
+
+use sluice_seams::{Rev, Session, Submitter};
+use weir_decide::{Act, Decide, Message};
+
+use super::*;
+use crate::line::Line;
+use crate::ops::SubmittedHead;
+
+/// A branch at the revision `b0`, with what is decided on it written into it.
+pub(super) struct Kept {
+    pub line: Line,
+    turns: u64,
+}
+
+impl Kept {
+    pub fn new() -> Kept {
+        let mut line = Line::load("main", sluice_seams::Snapshot::default()).unwrap();
+        line.doc.base = Some(Rev::new("b0"));
+        Kept { line, turns: 0 }
+    }
+
+    /// The branch as the next turn reads it.
+    pub fn read(&self) -> Branch {
+        Branch {
+            line: self.line.clone(),
+            turn: Turn {
+                at: format!("2026-12-25T12:{:02}:00Z", self.turns),
+                id: format!("e{}", self.turns),
+                host: "one".into(),
+            },
+        }
+    }
+
+    /// What the function answers to `message` as the branch stands, with
+    /// nothing written.
+    pub fn ask(
+        &self,
+        message: &Message<Machine>,
+    ) -> Result<(Vec<Decided>, Vec<Act<Job>>), Refusal> {
+        let name = BranchName("main".into());
+        let decision = Machine.decide(&name, &self.read(), message)?;
+        Ok((
+            decision.events().cloned().collect(),
+            decision.acts().cloned().collect(),
+        ))
+    }
+
+    /// Decide `request` and write what it changes; those changes.
+    pub fn make(&mut self, request: Request) -> Result<Vec<Change>, Refusal> {
+        let (events, _) = self.ask(&Message::Request(request))?;
+        self.turns += 1;
+        let mut changes = Vec::new();
+        for event in events {
+            event.apply(&mut self.line);
+            changes.extend(event.changes);
+        }
+        Ok(changes)
+    }
+}
+
+/// A submit of the head of the place `work` as number `number`.
+pub(super) fn submit(work: &str, number: u64) -> queue::Submit {
+    let from = Submitter {
+        agent: format!("agent-{work}"),
+        worktree: work.into(),
+        path: None,
+        head: None,
+        host: Some("one".into()),
+        session: None,
+    };
+    let head = Rev::new(format!("{work}-{number}"));
+    queue::Submit {
+        at: Some(Rev::new("b0")),
+        managed: true,
+        heads: vec![queue::Head {
+            name: work.into(),
+            session: Session {
+                head: head.clone(),
+                from,
+                dirty: Vec::new(),
+                detached: false,
+            },
+            submitted: SubmittedHead {
+                head,
+                from_remote: false,
+                copy: None,
+            },
+            subject: Some(format!("The work of {work}")),
+            number,
+            span: None,
+            takes: Vec::new(),
+        }],
+        unread: Vec::new(),
+        after: Vec::new(),
+        priority: 0,
+        trace: None,
+        drive: None,
+    }
+}
