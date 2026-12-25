@@ -3756,6 +3756,12 @@ mod tests {
             serde_json::from_str::<SettingsRefusal>(&written).unwrap(),
             refusal
         );
+        // The version that judged it stands before the rule.
+        refusal.sluice = Some("0.9.1".into());
+        assert_eq!(
+            refusal.to_string(),
+            "ci.yml line 3: it is not YAML (judged by sluice 0.9.1) (a-rule)"
+        );
         let nowhere = SettingsRefusal {
             why: "refused".into(),
             rule: Some("a-rule".into()),

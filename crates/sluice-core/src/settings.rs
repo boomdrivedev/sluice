@@ -46,6 +46,25 @@ impl SettingsRead {
         }
         self
     }
+
+    /// This reading of a tree whose policy is `policy`, as a pool's job
+    /// takes it: past each refusal of a release rule. The hosts judged
+    /// those before the job started, and the job's sluice, which its action
+    /// installs, may be of another version and write the workflows
+    /// otherwise.
+    pub(crate) fn past_rules(self, policy: Option<Policy>) -> SettingsRead {
+        let SettingsRead::Refused(mut why) = self else {
+            return self;
+        };
+        let sluice = why.first().and_then(|r| r.sluice.clone());
+        let all = why.clone();
+        why.retain(|r| r.rule.is_none());
+        match (why.is_empty(), policy) {
+            (true, Some(policy)) => SettingsRead::Read(TreeSettings { policy, sluice }),
+            (true, None) => SettingsRead::Refused(all),
+            (false, _) => SettingsRead::Refused(why),
+        }
+    }
 }
 
 /// One check a gate of a policy requires, and where; or one key of the
@@ -354,7 +373,12 @@ fn could_give<'p>(
         let started = |p: &&Pool| p.signer == name && p.starts_jobs();
         let mut pools = policy.pools.iter().filter(started).peekable();
         match pools.peek() {
-            None => rules.admits(places.as_ref(), name),
+            // A signer of jobs that no pool names signs nothing.
+            None => {
+                let stands = rules.stands.get(name);
+                stands.is_some_and(|s| s.contains(&CheckPlace::Hosts))
+                    && rules.admits(places.as_ref(), name)
+            }
             Some(_) => pools.any(|p| {
                 rules.may_run_in_pool(&check, &p.name)
                     && match system {
@@ -653,6 +677,14 @@ mod tests {
             "no signer it lists can give a:t on macos-arm64; nor can any other signer the policy \
              names"
         );
+
+        // A signer of jobs that no pool names, as one whose pool was removed.
+        let poolless = signed(&format!(
+            "[signers.left]\ngithub = {{ workflow = \"v.yml\", ref = \"refs/heads/main\" }}\n\
+             {MAIN}require = [\"#suite\"]\ntrust = [\"left\"]\n"
+        ));
+        let r = refused("main", Some(&poolless));
+        assert!(r.len() == 1 && r[0].why.ends_with("ci, sessions"), "{r:?}");
 
         // A signer that may claim no system gives nothing.
         let idle = signed(&format!(

@@ -448,6 +448,36 @@ fn a_pools_refusal_blames_only_once_the_leading_host_reads_it() {
     assert!(h.w().delivered().is_empty(), "nobody is told");
 }
 
+/// A pool's job whose sluice refuses a release rule in a tree the hosts
+/// passed, as an older one that writes the workflows otherwise, starts its
+/// run: the hosts alone judge those rules. A refusal of any other kind
+/// still ends it.
+#[test]
+fn a_pools_job_leaves_the_release_rules_to_the_hosts() {
+    use sluice_core::Started;
+    for rule in [Some("a-rule".to_string()), None] {
+        let h = Harness::new(&on_a_pool());
+        h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        h.submit("unit/a");
+        lead(&h).step(BRANCH).unwrap();
+        let claim = h.w().launches().last().expect("a launch").claim.clone();
+        let refusal = SettingsRefusal {
+            file: "a/lib".into(),
+            why: "it is not as this sluice writes it".into(),
+            rule: rule.clone(),
+            ..SettingsRefusal::default()
+        };
+        h.w().refuses_workflow(refusal, "a2");
+        h.w().be_host("runner");
+        let started = h.sluice().start_claimed(BRANCH, &claim, &mut Vec::new());
+        match (rule, started.unwrap()) {
+            (Some(_), Some(Started::Running(_))) => {}
+            (None, Some(Started::Refused(why))) => assert_eq!(why.len(), 1, "{why:?}"),
+            (rule, other) => panic!("{rule:?}: {other:?}"),
+        }
+    }
+}
+
 /// `a-run-whose-gate-never-started-blames-no-one`, of the leading host's
 /// own reading: where it cannot start the runner to read what a pool's job
 /// refused, the run counts toward nothing and nobody is blamed, however
