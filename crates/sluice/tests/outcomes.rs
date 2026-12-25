@@ -2114,23 +2114,23 @@ fn a_blamed_settings_check_is_reported_with_its_entries() {
 /// their JSON.
 #[test]
 fn a_blamed_release_rule_is_reported_with_its_name() {
-    const CI: &str = ".github/workflows/ci.yml";
-    const RUNS: &str = "jobs: { test: { steps: [{ run: moon run app:test }] } }";
+    const PR: &str = ".github/workflows/sluice-pr.yml";
+    const OURS: &str = "jobs: { checks: { runs-on: ours } }";
     let f = setup();
     let refusal = sluice_seams::SettingsRefusal {
-        file: CI.into(),
-        entry: Some("jobs.test.steps[0]".into()),
-        why: "it runs moon run, a check by a step of its own".into(),
-        rule: Some(sluice::profiles::github::steps::RULE.into()),
+        file: PR.into(),
+        line: Some(1),
+        why: "it is not as sluice writes it".into(),
+        rule: Some(sluice::profiles::github::readable::FORM.into()),
         ..Default::default()
     };
-    let head = f.world.work(&f.world.tip(BRANCH), &[(CI, Some(RUNS))]);
+    let head = f.world.work(&f.world.tip(BRANCH), &[(PR, Some(OURS))]);
     f.world.session("unit/a", "unit/a", &head);
     // Queued by a sluice that did not know the rule.
     assert_eq!(submit(&f, "unit/a"), 1);
-    f.world.refuses_workflow(refusal.clone(), RUNS);
+    f.world.refuses_workflow(refusal.clone(), OURS);
     let fault = refusal.to_string();
-    let rule = "(a-workflow-runs-the-repositorys-tasks-with-the-tools-the-tree-pins)";
+    let rule = "(sluice-runs-in-a-workflow-by-its-own-action)";
     assert!(fault.ends_with(rule), "{fault}");
 
     let (code, waited) = sluice(&f, &["wait", "1"]);

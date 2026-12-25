@@ -40,18 +40,16 @@ on the words:
   `.config/sluice.toml` where the refusal points.
 - A line that ends with a rule's name in parentheses breaks that rule, one of
   sluice's for a release:
-  - `(a-workflow-runs-the-repositorys-tasks-with-the-tools-the-tree-pins)`: a
-    step of a workflow runs a check, such as `moon run` or `cargo test`. Take
-    the step out. Where no task that the branch requires runs the same check,
-    add one in the same work, or tell the user what would go unchecked.
-  - `(sluice-runs-in-a-workflow-by-its-own-action)`: `sluice.yml` or
-    `sluice-pr.yml` isn't what sluice writes from the policy. Run
+  - `(sluice-runs-in-a-workflow-by-its-own-action)`: your work
+    changed `sluice.yml` or `sluice-pr.yml`, or the settings they're written
+    from, and the file isn't what sluice writes. Run
     `sluice init actions --force`, which keeps your own steps between the
     `# sluice:` lines, and commit both files. Where one of your steps
     `leaves the checks job's steps`, move it between those lines yourself.
-  - `(a-run-counts-only-through-a-signer-the-gate-trusts)`: the gate's `trust`
-    leaves out the signer of a pool its checks are sent to, or every signer
-    that can give a check it requires. The line names them. `trust` says whose
+    If you didn't mean to change the file, put it back as the branch has it.
+  - `(a-run-counts-only-through-a-signer-the-gate-trusts)`: your work
+    has a gate require a check that no signer in its `trust` can give. The
+    line names the check, its system and the signers that could. `trust` says whose
     results count, so tell the user which signer is missing, unless changing
     it is your work.
 - `[pools.github] setup names bun, which sluice does not know`: name a setup

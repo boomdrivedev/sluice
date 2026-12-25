@@ -1068,7 +1068,7 @@ impl Sluice<'_> {
                  requires has a task was not read: {e:#}"
             )]
         };
-        let settings = match self.settings_at(branch, head)? {
+        let settings = match self.settings_at(branch, head, Some(tip))? {
             SettingsRead::Refused(why) => {
                 return match self.part_refusals(tip, &why) {
                     Ok((own, held)) if own.is_empty() => Ok(Ok(waits(held))),
@@ -2593,10 +2593,6 @@ mod tests {
 
         fn read_file(&self, _: &Rev, path: &str) -> Result<Option<Vec<u8>>> {
             Ok((path == POLICY_PATH).then(|| self.policy.borrow().clone().into_bytes()))
-        }
-
-        fn names_in(&self, _: &Rev, _: &str) -> Result<Vec<String>> {
-            Ok(Vec::new())
         }
 
         fn form(&self, _: &Rev, _: &Rev) -> Result<Formed> {

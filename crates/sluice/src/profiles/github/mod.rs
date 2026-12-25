@@ -22,7 +22,6 @@ pub mod readable;
 pub mod render;
 pub mod request_refs;
 mod rest;
-pub mod steps;
 #[cfg(test)]
 mod tests;
 pub mod workflows;

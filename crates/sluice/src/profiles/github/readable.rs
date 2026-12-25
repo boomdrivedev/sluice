@@ -1,129 +1,241 @@
-//! What the settings check reads of a tree's workflows: whether each can be
-//! read, and runs no check by a step of its own ([`steps`]); whether the
-//! workflow a pool names can take a run and hand its result back; and
+//! What the settings check reads of a tree's workflows: whether the
+//! workflow a pool names can take a run and hand its result back, and
 //! whether the two that sluice writes are what `sluice init actions` writes
-//! ([`workflows::pool_of`]). Every name comes from the code that dispatches
-//! a run and reads it back, so a change to one changes both. It needs the
-//! tree's files alone: no key, no network, and no app.
+//! ([`workflows::pool_of`]). It opens no other workflow. Every name comes
+//! from the code that dispatches a run and reads it back, so a change to one
+//! changes both. It needs the tree's files alone: no key, no network, and no
+//! app.
 
 use std::collections::BTreeMap;
 
 use anyhow::Result;
 use sluice_core::policy::POLICY_PATH;
-use sluice_seams::{SettingsRefusal, WorkflowsOf};
+use sluice_seams::{PoolRead, SettingsRefusal, TreeRead, WorkflowsOf};
 use yaml_rust2::{Yaml, YamlLoader};
 
 use super::actions;
-use super::steps::{self, Start};
-use super::workflows::{self, DIR, SLUICE, SLUICE_PR};
-use crate::own_steps::Reading;
+use super::workflows::{self, Beside, DIR, SLUICE, SLUICE_PR};
+use crate::own_steps::{Leaves, Reading};
 
 /// The rule a workflow of sluice's breaks where it is not what
 /// `sluice init actions` writes, by its claim's name.
 pub const FORM: &str = "sluice-runs-in-a-workflow-by-its-own-action";
 
-/// What sluice refuses of the workflows of the tree `of.tree`, each `.yml`
-/// and `.yaml` directly in [`DIR`]: one that is not YAML; one a GitHub pool
-/// names that lacks what a round needs of it to start a run there and find
-/// its result; `sluice.yml` or `sluice-pr.yml` where it is not what
-/// `sluice init actions` writes from the tree's policy; and each step that
-/// runs a check, those of the policy's runner started by `starts`.
-pub fn refusals(of: &WorkflowsOf, starts: &[Start]) -> Result<Vec<SettingsRefusal>> {
-    let mut refused = Vec::new();
-    // Each workflow the tree holds, by its path: its text, and its parse,
-    // none where it is not YAML.
-    let mut held: BTreeMap<String, (String, Option<Yaml>)> = BTreeMap::new();
-    for name in of.tree.names(DIR)? {
-        if !(name.ends_with(".yml") || name.ends_with(".yaml")) {
-            continue;
-        }
-        let path = format!("{DIR}/{name}");
-        let Some(bytes) = of.tree.file(&path)? else {
-            continue;
-        };
-        let doc = match parsed(&bytes) {
-            Ok(doc) => Some(doc),
-            Err(why) => {
-                refused.push(why.in_file(&path));
-                None
-            }
-        };
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        held.insert(path, (text, doc));
-    }
+/// What mends a workflow of sluice's that is not as it writes it.
+const WRITES_IT: &str = "sluice init actions --force writes it again and keeps your own steps";
+
+/// What sluice refuses of the workflows of the tree `of.tree`: one a GitHub
+/// pool names that is missing, is not YAML, or lacks what a round needs of
+/// it to start a run there and find its result; and `sluice.yml` or
+/// `sluice-pr.yml` where it is not what `sluice init actions` writes from
+/// the tree's policy. What the branch's own revision holds so already is
+/// refused in no tree that leaves it, and neither is a file of sluice's that
+/// the followed branch holds so.
+pub fn refusals(of: &WorkflowsOf) -> Result<Vec<SettingsRefusal>> {
+    let tree = Held::of(&of.tree)?;
+    let own = of.own.as_ref().map(Held::of).transpose()?;
+    let landed: Vec<Held> = of.followed.iter().map(Held::of).collect::<Result<_>>()?;
+    let landed: Vec<&Held> = own.iter().chain(&landed).collect();
 
     let paths = [SLUICE, SLUICE_PR].map(|name| format!("{DIR}/{name}"));
-    let mut pooled = false;
-    for pool in of.pools.iter().filter(|p| p.kind.0 == "github") {
+    let mut off_form = Vec::new();
+    if paths.iter().any(|path| tree.holds_to_form(path)) {
+        let written = tree.written()?;
+        for (n, path) in paths.iter().enumerate() {
+            if tree.holds_to_form(path) {
+                let why = form_of(&tree, &landed, (n, path), &written)?;
+                off_form.extend(why.map(|why| SettingsRefusal {
+                    rule: Some(FORM.into()),
+                    ..why.in_file(path)
+                }));
+            }
+        }
+    }
+
+    let mut refused = Vec::new();
+    for pool in tree.github() {
         let table = format!("[pools.{}]", pool.name);
-        let named = match actions::workflow(&pool.kind) {
-            Ok(w) => w,
+        let path = match path_of(pool) {
+            Ok(path) => path,
             Err(e) => {
-                refused.push(SettingsRefusal {
-                    file: POLICY_PATH.into(),
-                    entry: Some("workflow".into()),
-                    why: format!("{table}: {e:#}"),
-                    ..SettingsRefusal::default()
-                });
+                let same = |p: &PoolRead| p.name == pool.name && p.kind == pool.kind;
+                if !own.as_ref().is_some_and(|own| own.github().any(same)) {
+                    refused.push(SettingsRefusal {
+                        file: POLICY_PATH.into(),
+                        entry: Some("workflow".into()),
+                        why: format!("{table}: {e:#}"),
+                        ..SettingsRefusal::default()
+                    });
+                }
                 continue;
             }
         };
-        let path = format!("{DIR}/{named}");
-        pooled |= path == paths[0];
-        let whys = match held.get(&path) {
+        let stands = own.as_ref().is_some_and(|own| {
+            let names = |p: &PoolRead| path_of(p).is_ok_and(|p| p == path);
+            own.github().any(names) && tree.beside(own, &path) == Beside::Same
+        });
+        if stands {
+            continue;
+        }
+        let whys = match tree.files.get(&path).map(|bytes| parsed(bytes)) {
             None => vec![Why::of(format!(
                 "{table} names this workflow, which the tree does not hold"
             ))],
-            // Told above.
-            Some((_, None)) => Vec::new(),
-            Some((_, Some(doc))) => of_a_pool(doc, &table),
+            // Told once, by its form.
+            Some(Err(_)) if off_form.iter().any(|r| r.file == path) => Vec::new(),
+            Some(Err(why)) => vec![why],
+            Some(Ok(doc)) => of_a_pool(&doc, &table),
         };
         refused.extend(whys.into_iter().map(|w| w.in_file(&path)));
     }
-
-    // sluice's own two, where a pool runs in them; else each that names its
-    // action, since a file of its name alone may be another tool's.
-    let own = |path: &&String| {
-        pooled
-            || held
-                .get(*path)
-                .is_some_and(|(text, _)| text.contains(workflows::ACTION))
-    };
-    if paths.iter().any(|path| own(&path)) {
-        let policy = of.tree.file(POLICY_PATH)?.unwrap_or_default();
-        let written = workflows::pool_of(&String::from_utf8_lossy(&policy));
-        for (n, path) in paths.iter().enumerate().filter(|(_, path)| own(path)) {
-            let why = match (held.get(path), &written) {
-                (Some((_, None)), _) => None,
-                (_, Err(e)) => Some(Why::of(format!("{e:#}"))),
-                (None, Ok(_)) => Some(Why::of(
-                    "the tree does not hold it; sluice init actions writes it".into(),
-                )),
-                (Some((text, _)), Ok(pool)) => off_form(text, &pool.files()[n].1),
-            };
-            refused.extend(why.map(|why| SettingsRefusal {
-                rule: Some(FORM.into()),
-                ..why.in_file(path)
-            }));
-        }
-    }
-
-    for (path, (_, doc)) in &held {
-        for step in doc.iter().flat_map(|doc| steps::of(doc, starts)) {
-            refused.push(SettingsRefusal {
-                file: path.clone(),
-                why: format!(
-                    "it runs {}, a check by a step of its own; a check runs in the gate, on the \
-                     hosts or in a pool",
-                    step.runs.join(" and ")
-                ),
-                entry: Some(step.at),
-                rule: Some(steps::RULE.into()),
-                ..SettingsRefusal::default()
-            });
-        }
-    }
+    refused.extend(off_form);
     Ok(refused)
+}
+
+/// The path of the workflow that `pool`, one on GitHub, names.
+fn path_of(pool: &PoolRead) -> Result<String> {
+    Ok(format!("{DIR}/{}", actions::workflow(&pool.kind)?))
+}
+
+/// What a tree holds of the workflows sluice reads: its own two and those
+/// its pools on GitHub name, by their paths.
+struct Held<'a> {
+    read: &'a TreeRead<'a>,
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+impl<'a> Held<'a> {
+    fn of(read: &'a TreeRead<'a>) -> Result<Held<'a>> {
+        let mut held = Held {
+            read,
+            files: BTreeMap::new(),
+        };
+        let own = [SLUICE, SLUICE_PR].map(|name| format!("{DIR}/{name}"));
+        let named: Vec<String> = held.github().filter_map(|p| path_of(p).ok()).collect();
+        for path in own.into_iter().chain(named) {
+            if !held.files.contains_key(&path) {
+                if let Some(bytes) = read.tree.file(&path)? {
+                    held.files.insert(path, bytes);
+                }
+            }
+        }
+        Ok(held)
+    }
+
+    /// The pools on GitHub of the tree's policy.
+    fn github(&self) -> impl Iterator<Item = &'a PoolRead> {
+        self.read.pools.iter().filter(|p| p.kind.0 == "github")
+    }
+
+    /// Whether `path`, one of sluice's own two, is held to what sluice
+    /// writes: both where a pool runs in `sluice.yml`; else each that names
+    /// sluice's action, since a file of its name alone may be another
+    /// tool's.
+    fn holds_to_form(&self, path: &str) -> bool {
+        let sluice = format!("{DIR}/{SLUICE}");
+        self.github().any(|p| path_of(p).is_ok_and(|p| p == sluice))
+            || self
+                .files
+                .get(path)
+                .is_some_and(|bytes| String::from_utf8_lossy(bytes).contains(workflows::ACTION))
+    }
+
+    /// The two workflows as this sluice writes them from the tree's policy,
+    /// or its words where it refuses to.
+    fn written(&self) -> Result<Written> {
+        let policy = self.read.tree.file(POLICY_PATH)?.unwrap_or_default();
+        Ok(
+            match workflows::pool_of(&String::from_utf8_lossy(&policy)) {
+                Ok(pool) => pool.files().map(|(_, text)| Ok(text)),
+                Err(e) => [(); 2].map(|()| Err(format!("{e:#}"))),
+            },
+        )
+    }
+
+    /// How the workflow this tree holds at `path` stands to the one that
+    /// `landed` holds there; one that neither holds is the same.
+    fn beside(&self, landed: &Held<'_>, path: &str) -> Beside {
+        match (self.files.get(path), landed.files.get(path)) {
+            (had, landed) if had == landed => Beside::Same,
+            (Some(had), Some(landed)) => {
+                match (std::str::from_utf8(had), std::str::from_utf8(landed)) {
+                    (Ok(had), Ok(landed)) => workflows::beside(had, landed),
+                    _ => Beside::Other,
+                }
+            }
+            _ => Beside::Other,
+        }
+    }
+}
+
+/// `sluice.yml` and `sluice-pr.yml` as sluice writes each, or the words it
+/// refuses the policy with.
+type Written = [std::result::Result<String, String>; 2];
+
+/// Why `tree`'s file at `path`, the `n`th of sluice's own two, is not as
+/// sluice writes it, `written`; `None` where it is, and where some landed
+/// tree that holds it to the form has the same file, for which sluice writes
+/// the same.
+fn form_of(
+    tree: &Held<'_>,
+    landed: &[&Held<'_>],
+    (n, path): (usize, &str),
+    written: &Written,
+) -> Result<Option<Why>> {
+    let mut leaves = None;
+    for landed in landed.iter().filter(|l| l.holds_to_form(path)) {
+        if landed.written()?[n] != written[n] {
+            continue;
+        }
+        match tree.beside(landed, path) {
+            Beside::Same => return Ok(None),
+            Beside::Leaves(l) => leaves = Some(l),
+            Beside::Other => {}
+        }
+    }
+    let Some(bytes) = tree.files.get(path) else {
+        return Ok(Some(Why::of(match &written[n] {
+            Ok(_) => "the tree does not hold it; sluice init actions writes it".into(),
+            Err(words) => refuses(words),
+        })));
+    };
+    // Steps that leave their job in a file an older sluice wrote are told by
+    // their line, as in one that this sluice writes, and before the YAML they
+    // may break by it.
+    if let (Some(l), Ok(_)) = (&leaves, &written[n]) {
+        return Ok(Some(left(l)));
+    }
+    if let Err(why) = parsed(bytes) {
+        return Ok(Some(Why {
+            why: format!("{}; {WRITES_IT}", why.why),
+            ..why
+        }));
+    }
+    Ok(match &written[n] {
+        Ok(wants) => off_form(&String::from_utf8_lossy(bytes), wants),
+        Err(words) => Some(Why::of(refuses(words))),
+    })
+}
+
+/// Why a file of sluice's is refused where sluice refuses to write it, in
+/// its `words`.
+fn refuses(words: &str) -> String {
+    format!("{words}; once that is mended, sluice init actions --force writes it again")
+}
+
+/// Why a file of sluice's is refused for a step of the repository's own that
+/// leaves its job.
+fn left(l: &Leaves) -> Why {
+    Why {
+        line: Some(l.line),
+        entry: None,
+        why: format!(
+            "{:?} leaves the {} job's steps, where your own steps go; move it between that job's \
+             `# sluice:` lines; sluice init actions --force then writes the rest again",
+            l.text.trim(),
+            l.key
+        ),
+    }
 }
 
 /// Why `had`, a workflow of sluice's, is not `wants`, what sluice writes it
@@ -140,24 +252,14 @@ fn off_form(had: &str, wants: &str) -> Option<Why> {
             line: Some(d.line),
             entry: None,
             why: format!(
-                "it holds {}, where sluice writes {}; sluice init actions --force writes it \
-                 again and keeps your own steps",
+                "it holds {}, where sluice writes {}; {WRITES_IT}",
                 shown(&d.had),
                 shown(&d.wants)
             ),
         }),
-        Ok(Reading::Leaves(l)) => Some(Why {
-            line: Some(l.line),
-            entry: None,
-            why: format!(
-                "{:?} leaves the {} job's steps, where your own steps go; move it between that \
-                 job's `# sluice:` lines",
-                l.text.trim(),
-                l.key
-            ),
-        }),
+        Ok(Reading::Leaves(l)) => Some(left(&l)),
         // The policy names what no workflow can hold.
-        Err(e) => Some(Why::of(format!("{e:#}"))),
+        Err(e) => Some(Why::of(refuses(&format!("{e:#}")))),
     }
 }
 
@@ -299,7 +401,7 @@ fn titled(doc: &Yaml) -> bool {
 }
 
 /// Each job of `doc`, by its key.
-pub(super) fn jobs(doc: &Yaml) -> impl Iterator<Item = (&str, &Yaml)> {
+fn jobs(doc: &Yaml) -> impl Iterator<Item = (&str, &Yaml)> {
     doc["jobs"]
         .as_hash()
         .into_iter()
@@ -317,8 +419,9 @@ fn runs_the_action(doc: &Yaml) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use sluice_core::settings::Landed;
     use sluice_fakes::Files;
-    use sluice_seams::{PoolRead, Setting, Settings};
+    use sluice_seams::{Setting, Settings};
 
     use super::*;
 
@@ -345,13 +448,37 @@ mod tests {
     /// What a tree of `files`, its policy among them, is refused for, its
     /// policy's `pools` read.
     fn refused(pools: &[PoolRead], files: &[(&str, &str)]) -> Vec<SettingsRefusal> {
-        let tree: Files = files.iter().copied().collect();
-        let of = WorkflowsOf {
-            pools,
-            tests: &Settings::new(),
-            tree: &tree,
+        beside((pools, files), None, None)
+    }
+
+    /// A tree, by the pools of its policy and its files.
+    type Holds<'a> = (&'a [PoolRead], &'a [(&'a str, &'a str)]);
+
+    /// What `tree` is refused for beside what has landed: the branch's `own`
+    /// revision, and the `followed` branch's.
+    fn beside(
+        tree: Holds<'_>,
+        own: Option<Holds<'_>>,
+        followed: Option<Holds<'_>>,
+    ) -> Vec<SettingsRefusal> {
+        let files = |of: Option<Holds<'_>>| -> Files {
+            let files = of.map(|(_, files)| files).unwrap_or_default();
+            files.iter().copied().collect()
         };
-        refusals(&of, &crate::profiles::moon::Moon.starts()).unwrap()
+        let held = (files(Some(tree)), files(own), files(followed));
+        let of = WorkflowsOf {
+            tree: read(tree, &held.0),
+            own: own.map(|own| read(own, &held.1)),
+            followed: followed.map(|followed| read(followed, &held.2)),
+        };
+        refusals(&of).unwrap()
+    }
+
+    fn read<'a>((pools, _): Holds<'_>, tree: &'a Files) -> TreeRead<'a> {
+        TreeRead {
+            pools: pools.to_vec(),
+            tree,
+        }
     }
 
     /// `sluice-pr.yml` as sluice writes it for `pool`.
@@ -371,6 +498,12 @@ mod tests {
         let written = workflows::sluice();
         let pools = [pool(AT)];
         let (policy, pr) = (policy(""), pr());
+        // A submission that leaves `text`, on a branch that holds the file
+        // as sluice writes it.
+        let had = [(POLICY_PATH, policy.as_str()), (PR, &pr), (AT, &written)];
+        let refused = |pools: &[PoolRead], files: &[(&str, &str)]| {
+            beside((pools, files), Some((pools, &had)), None)
+        };
         let of = |text: &str| {
             let files = [(POLICY_PATH, policy.as_str()), (PR, &pr), (AT, text)];
             refused(&pools, &files)
@@ -513,7 +646,11 @@ mod tests {
         let left = format!("{open}{own}    environment: production\n");
         let left = written.replacen(&open, &left, 1);
         let line = line_of(&left, "environment: production");
-        let words = ["environment: production", "leaves the checks job's steps"];
+        let words = [
+            "environment: production",
+            "leaves the checks job's steps",
+            FORCE,
+        ];
         one(of(&policy, &left, &pr), AT, Some(line), &words);
 
         // Runners that no longer match.
@@ -536,6 +673,22 @@ mod tests {
         let r = of(&short, &written, &pr);
         assert_eq!(r.len(), 2, "{r:?}");
         assert!(r.iter().all(|r| r.why.contains("full hash")), "{r:?}");
+        assert!(r.iter().all(|r| r.why.contains(FORCE)), "{r:?}");
+
+        // One that is not YAML is refused once, at the line it breaks at,
+        // the pool that names it told nothing more; and so is one that no
+        // pool names, where it names sluice's action.
+        let broken = written.replace("jobs:\n", "jobs: [\n");
+        let r = of(&policy, &broken, &pr);
+        let line = r[0].line;
+        assert!(line.is_some_and(|l| l > 1), "{r:?}");
+        one(r, AT, line, &["not YAML", FORCE]);
+        let broken = pr.replace("jobs:\n", "jobs: [\n");
+        let files = [(POLICY_PATH, policy.as_str()), (PR, &broken)];
+        let r = refused(&[], &files);
+        let line = r[0].line;
+        assert!(line.is_some_and(|l| l > 1), "{r:?}");
+        one(r, PR, line, &["not YAML", FORCE]);
 
         // The repository's own steps, and `packages: write`.
         let steps = format!("{open}      - uses: ours/push@v1\n        with: {{ to: here }}\n");
@@ -568,95 +721,274 @@ mod tests {
         assert_eq!(of(&[(AT, other)]), []);
     }
 
-    /// Each `.yml` and `.yaml` directly in the folder is read, and refused
-    /// at the line its YAML breaks at; each step of any that runs a check is
-    /// refused with its job, its place, the command and the rule, the
-    /// repository's own steps in sluice's workflow among them; and nothing
-    /// else of the tree is read.
+    const EARLIER: &str = include_str!("../../../tests/profiles/github/earlier-sluice.yml");
+    const EARLIER_PR: &str = include_str!("../../../tests/profiles/github/earlier-sluice-pr.yml");
+
+    /// satisfies: settings-check, "A workflow of sluice's is refused only
+    /// where a change touches it", each scenario over the files an earlier
+    /// sluice wrote, landed at the branch's own revision and at that of the
+    /// branch it follows.
     #[test]
-    fn each_workflow_is_read_for_a_check_of_its_own() {
-        const DOCS: &str = ".github/workflows/docs.yml";
-        const CI: &str = ".github/workflows/ci.yaml";
-        let (policy, pr) = (policy(""), pr());
-        let broken = refused(&[], &[(DOCS, "on: push\njobs: [\n")]);
-        assert_eq!(broken.len(), 1, "{broken:?}");
-        assert_eq!((broken[0].file.as_str(), &broken[0].rule), (DOCS, &None));
-        assert!(broken[0].line.is_some_and(|l| l > 1), "{broken:?}");
-        assert!(broken[0].why.contains("not YAML"), "{broken:?}");
-        let broken = pr.replace("jobs:\n", "jobs: [\n");
-        let files = [(POLICY_PATH, policy.as_str()), (PR, broken.as_str())];
-        let r = refused(&[], &files);
-        assert_eq!(r.len(), 1, "{r:?}");
-        assert!(r[0].file == PR && r[0].line.is_some(), "{r:?}");
-
-        let passed = [
-            (".github/workflows/README.md", "jobs: ["),
-            (".github/workflows/old/ci.yml", "jobs: ["),
-            (".github/workflows/empty.yml", "# nothing yet\n"),
-            (".github/workflows/none.yml", "on: push\n"),
+    fn a_workflow_is_refused_only_where_a_change_touches_it() {
+        let pools = [pool(AT)];
+        let policy = policy("");
+        let old = [
+            (POLICY_PATH, policy.as_str()),
+            (AT, EARLIER),
+            (PR, EARLIER_PR),
         ];
-        assert_eq!(refused(&[], &passed), []);
-
-        // The refusals of a workflow whose job `test` has the steps `steps`,
-        // each by its place and what it runs.
-        let of = |starts: &[Start], steps: &str| -> Vec<(String, String)> {
-            let text = format!("on: push\njobs:\n  test:\n    steps:\n{steps}");
-            let tree = Files::from([(CI, text.as_str())]);
-            let of = WorkflowsOf {
-                pools: &[],
-                tests: &Settings::new(),
-                tree: &tree,
-            };
-            let refused = refusals(&of, starts).unwrap();
-            refused
-                .into_iter()
-                .map(|r| {
-                    assert_eq!((r.file.as_str(), r.gate, r.line), (CI, None, None));
-                    assert_eq!(r.rule.as_deref(), Some(steps::RULE));
-                    let runs = r.why.split(", a check by a step").next().unwrap();
-                    (r.entry.unwrap(), runs.replace("it runs ", ""))
+        let new = [
+            (POLICY_PATH, policy.as_str()),
+            (AT, &*workflows::sluice()),
+            (PR, &*pr()),
+        ]
+        .map(|(path, text)| (path, text.to_string()));
+        let new = [0, 1, 2].map(|n| (new[n].0, new[n].1.as_str()));
+        // What a tree of `files` is refused for by its form, beside `had`.
+        let of_form = |r: Vec<SettingsRefusal>| -> Vec<SettingsRefusal> {
+            r.into_iter().filter(|r| r.rule.is_some()).collect()
+        };
+        let with = |path: &str, text: &str| -> Vec<(String, String)> {
+            old.iter()
+                .map(|(p, t)| {
+                    let t = if *p == path { text } else { t };
+                    (p.to_string(), t.to_string())
                 })
                 .collect()
         };
-        let moon = crate::profiles::moon::Moon.starts();
-        let found = |at: usize, runs: &str| vec![(format!("jobs.test.steps[{at}]"), runs.into())];
-        assert_eq!(
-            of(&moon, "      - run: moon run app:test\n"),
-            found(0, "moon run")
-        );
-        let lines = "      - uses: a/b@v1\n      - run: |\n          set -eu\n          \
-                     cargo test --workspace\n";
-        assert_eq!(of(&moon, lines), found(1, "cargo test"));
-        assert_eq!(
-            of(&moon, "      - run: devenv shell -- moon ci\n"),
-            found(0, "moon ci")
-        );
-        let command = [Start::of_command("sh run-tests.sh")];
-        assert_eq!(
-            of(&command, "      - run: sh run-tests.sh\n"),
-            found(0, "sh run-tests.sh")
-        );
-        assert_eq!(
-            of(&moon, "      - uses: pre-commit/action@v3.0.1\n"),
-            found(0, "pre-commit/action")
-        );
-        let nothing = "      - run: |\n          # cargo test\n          \
-                       echo \"moon run app:test\"\n      - run: npm install eslint\n      \
-                       - run: nix build .#app\n";
-        assert_eq!(of(&moon, nothing), []);
+        let one = |r: Vec<SettingsRefusal>, file: &str, words: &[&str]| {
+            assert_eq!(r.len(), 1, "{r:?}");
+            assert_eq!(r[0].file, file, "{r:?}");
+            for word in words {
+                assert!(r[0].why.contains(word), "{word}: {}", r[0].why);
+            }
+            r[0].line
+        };
+        let room = format!("      {}\n", workflows::ROOM_OPEN);
+        let own = |lines: &str| EARLIER.replacen(&room, &format!("{room}{lines}"), 1);
 
-        // Among the repository's own steps of sluice's workflow.
+        for follows in [false, true] {
+            // Landed at the branch's own revision, or, on a branch that
+            // holds this sluice's files, at the followed one's.
+            let judged = |pools: &[PoolRead], files: &[(String, String)]| {
+                let files: Vec<(&str, &str)> = files
+                    .iter()
+                    .map(|(p, t)| (p.as_str(), t.as_str()))
+                    .collect();
+                let old: Holds<'_> = (&[pool(AT)], &old);
+                let new: Holds<'_> = (&[pool(AT)], &new);
+                of_form(match follows {
+                    false => beside((pools, &files), Some(old), None),
+                    true => beside((pools, &files), Some(new), Some(old)),
+                })
+            };
+            // A host takes a newer sluice, and an older file is written again.
+            assert_eq!(judged(&pools, &with("", "")), []);
+            let again: Vec<_> = new.map(|(p, t)| (p.into(), t.into())).into();
+            assert_eq!(judged(&pools, &again), []);
+
+            // A line changed by hand.
+            let changed = EARLIER.replacen("runs-on: ubuntu-latest", "runs-on: ours", 1);
+            let words = ["sluice init actions --force"];
+            one(judged(&pools, &with(AT, &changed)), AT, &words);
+
+            // The repository's own steps, edited, and leaving their job.
+            let step = "      - run: echo mine\n";
+            assert_eq!(judged(&pools, &with(AT, &own(step))), []);
+            let left = own(&format!("{step}    environment: production\n"));
+            let line = left
+                .lines()
+                .position(|l| l == "    environment: production");
+            let words = [
+                "environment: production",
+                "leaves the run job's steps",
+                "sluice init actions --force",
+            ];
+            let at = one(judged(&pools, &with(AT, &left)), AT, &words);
+            assert_eq!(at, line.map(|l| l + 1));
+
+            // New runners change what sluice writes one file from alone.
+            let more = policy.replace(
+                "linux-x64 =",
+                "linux-arm64 = \"ubuntu-24.04-arm\", linux-x64 =",
+            );
+            one(judged(&pools, &with(POLICY_PATH, &more)), PR, &[]);
+
+            // One that breaks the YAML.
+            let broken = EARLIER_PR.replace("jobs:\n", "jobs: [\n");
+            let files = with(PR, &broken);
+            one(judged(&pools, &files), PR, &["not YAML"]);
+        }
+
+        // A bolt takes main: its own is older, and `main`'s is not what this
+        // sluice writes.
+        let mains = workflows::sluice().replace("# Written by", "# As written by");
+        let main = [(POLICY_PATH, policy.as_str()), (AT, &mains), (PR, new[2].1)];
+        let landed = |files| Some((&pools[..], files));
+        assert_eq!(
+            beside((&pools, &main), landed(&old[..]), landed(&main[..])),
+            []
+        );
+        let r = beside((&pools, &main), landed(&old[..]), None);
+        one(r, AT, &["sluice init actions --force"]);
+
+        // A pool added beside a file that sluice did not hold.
+        let none = "[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n";
+        let bare = [(POLICY_PATH, none)];
+        let r = beside((&pools, &new[..2]), Some((&[], &bare)), None);
+        one(r, PR, &["the tree does not hold it"]);
+
+        // A policy sluice writes no workflow from: the same words.
+        let short = super::tests::policy(", action = \"1d8f0b5\"");
+        let refused = [(POLICY_PATH, short.as_str()), new[1], new[2]];
+        assert_eq!(beside((&pools, &refused), landed(&refused), None), []);
+        let other = super::tests::policy(", action = \"2d8f0b5\"");
+        let other = [(POLICY_PATH, other.as_str()), new[1], new[2]];
+        assert_eq!(beside((&pools, &other), landed(&refused), None).len(), 2);
+    }
+
+    /// satisfies: settings-check, "A pool's workflow the branch holds broken
+    /// blames no one", each scenario: what a pool's workflow lacks is passed
+    /// where the branch's own revision has a pool that names the same file as
+    /// it was, and nowhere else.
+    #[test]
+    fn a_pools_workflow_the_branch_holds_broken_blames_no_one() {
+        const OURS: &str = ".github/workflows/ours.yml";
+        let pools = [pool(OURS)];
+        let works = workflows::sluice();
+        let broken = works.replace("jobs:\n", "jobs: [\n");
+        let lacks = works.replace("      claim:\n", "      claims:\n");
+        // Work that leaves `text` in the pool's file, on a branch that holds
+        // `own` there.
+        let judged = |text: Option<&str>, own: Option<&str>, followed: Option<&str>| {
+            let files = |text: Option<&str>| -> Vec<(&str, String)> {
+                text.map(|t| (OURS, t.to_string())).into_iter().collect()
+            };
+            let (tree, own) = (files(text), files(own));
+            let followed = followed.map(|f| files(Some(f)));
+            let of = |files: &[(&'static str, String)]| -> Vec<(&'static str, &'static str)> {
+                files
+                    .iter()
+                    .map(|(p, t)| (*p, &*t.clone().leak()))
+                    .collect()
+            };
+            let followed = followed.map(|f| of(&f));
+            beside(
+                (&pools, &of(&tree)),
+                Some((&pools, &of(&own))),
+                followed.as_deref().map(|f| (&pools[..], f)),
+            )
+        };
+        let one = |r: Vec<SettingsRefusal>, word: &str| {
+            assert!(!r.is_empty(), "{word}");
+            assert!(
+                r.iter().all(|r| r.file == OURS && r.rule.is_none()),
+                "{r:?}"
+            );
+            assert!(r.iter().any(|r| r.why.contains(word)), "{word}: {r:?}");
+        };
+
+        // Another file is changed, the repository's own steps among them.
+        for held in [&broken, &lacks] {
+            assert_eq!(judged(Some(held), Some(held), None), []);
+        }
+        let room = format!("      {}\n", workflows::ROOM_OPEN);
+        let own = lacks.replacen(&room, &format!("{room}      - run: echo mine\n"), 1);
+        assert_eq!(judged(Some(&own), Some(&lacks), None), []);
+        // Missing in both.
+        assert_eq!(judged(None, None, None), []);
+
+        // A change breaks it, takes it away, or leaves it broken.
+        one(judged(Some(&broken), Some(&works), None), "not YAML");
+        one(judged(None, Some(&works), None), "does not hold");
+        let more = lacks.replace("name: sluice\n", "name: ours\n");
+        one(judged(Some(&more), Some(&lacks), None), "the input claim,");
+        // A change mends it.
+        assert_eq!(judged(Some(&works), Some(&broken), None), []);
+        assert_eq!(judged(Some(&works), None, None), []);
+        // Only the followed branch holds it so.
+        let take = judged(Some(&broken), Some(&works), Some(&broken));
+        one(take, "not YAML");
+
+        // A pool turned to such a file.
+        let files = [(OURS, broken.as_str())];
+        let turned = beside((&pools, &files), Some((&[], &files)), None);
+        one(turned, "not YAML");
+
+        // sluice's own file, which the form passes and the pool's does not.
+        let policy = policy("");
+        let files = |sluice| [(POLICY_PATH, policy.as_str()), (AT, sluice)];
+        let (bad, good) = (files(&broken), files(&works));
+        let at = [pool(AT)];
+        let r = beside((&at, &bad), Some((&at, &good)), Some((&at, &bad)));
+        let of_at: Vec<_> = r.iter().filter(|r| r.file == AT).collect();
+        assert_eq!(of_at.len(), 1, "{r:?}");
+        assert!(of_at[0].rule.is_none() && of_at[0].why.contains("not YAML"));
+
+        // A pool whose table names no workflow.
+        let unnamed = |name: &str| PoolRead {
+            name: name.into(),
+            kind: ("github".into(), Setting::Tables(vec![Settings::new()])),
+            runners: BTreeMap::new(),
+        };
+        let (forge, other) = ([unnamed("forge")], [unnamed("other")]);
+        assert_eq!(beside((&forge, &[]), Some((&forge, &[])), None), []);
+        for own in [&other[..], &pools, &[]] {
+            let r = beside((&forge, &[]), Some((own, &[])), Some((&forge, &[])));
+            assert_eq!(r.len(), 1, "{r:?}");
+            assert_eq!(r[0].file, POLICY_PATH);
+        }
+    }
+
+    /// sluice's two workflows and the one a pool names are opened, and no
+    /// other, with a pool and with none: one of the repository's own that
+    /// runs a check, and one that is not YAML, are refused for nothing, and
+    /// so is a check among the repository's own steps of sluice's workflow.
+    #[test]
+    fn only_the_workflows_sluice_writes_are_read() {
+        const CI: &str = ".github/workflows/ci.yml";
+        const DOCS: &str = ".github/workflows/docs.yml";
+        const OURS: &str = ".github/workflows/ours.yml";
+        let ci = "on: push\njobs:\n  test:\n    steps:\n      - run: moon run app:test\n";
+        let (policy, pr) = (policy(""), pr());
         let open = format!("      {}\n", workflows::ROOM_OPEN);
         let own = format!("{open}      - run: moon run app:lint\n");
         let own = workflows::sluice().replacen(&open, &own, 1);
-        let files = [(POLICY_PATH, policy.as_str()), (AT, &own), (PR, &pr)];
-        let r = refused(&[pool(AT)], &files);
-        assert_eq!(r.len(), 1, "{r:?}");
-        assert_eq!(r[0].entry.as_deref(), Some("jobs.checks.steps[1]"));
-        assert!(r[0].why.contains("moon run"), "{r:?}");
+        let files = [
+            (POLICY_PATH, policy.as_str()),
+            (AT, &own),
+            (PR, &pr),
+            (CI, ci),
+            (DOCS, "jobs: ["),
+            (OURS, &own),
+        ];
+        let asked = |pools: &[PoolRead], files: &[(&str, &str)]| {
+            let tree: Files = files.iter().copied().collect();
+            let of = WorkflowsOf {
+                tree: TreeRead {
+                    pools: pools.to_vec(),
+                    tree: &tree,
+                },
+                own: None,
+                followed: None,
+            };
+            assert_eq!(refusals(&of).unwrap(), []);
+            tree.asked()
+        };
+        for pools in [&[][..], &[pool(AT)]] {
+            assert_eq!(asked(pools, &files), [POLICY_PATH, PR, AT]);
+        }
+        // Another that a pool names is read too.
+        assert_eq!(asked(&[pool(OURS)], &files), [POLICY_PATH, OURS, PR, AT]);
+        // With no file of sluice's, nothing but whether they are there.
+        assert_eq!(asked(&[], &files[3..]), [PR, AT]);
+
+        // A file of sluice's name that names no action of sluice's is
+        // another tool's, whatever it holds.
+        assert_eq!(asked(&[], &[(PR, "jobs: [")]), [PR, AT]);
     }
 
-    /// This repository's own policy and each of its workflows are read as the
+    /// This repository's own policy and sluice's two workflows are read as the
     /// check reads any tree's, and nothing of them is refused.
     #[test]
     fn this_repositorys_own_workflows_are_read() {
@@ -680,25 +1012,22 @@ mod tests {
                     PR,
                     include_str!("../../../../../.github/workflows/sluice-pr.yml"),
                 ),
-                (
-                    ".github/workflows/timber.yml",
-                    include_str!("../../../../../.github/workflows/timber.yml"),
-                ),
             ]);
             for branch in ["main", "bolt/x"] {
-                let read = sluice_core::settings::read(branch, &own, &checks).unwrap();
+                let read =
+                    sluice_core::settings::read(branch, &own, Landed::default(), &checks).unwrap();
                 assert!(
                     matches!(read, sluice_core::settings::SettingsRead::Read(_)),
                     "{read:?}"
                 );
             }
-            assert_eq!(own.asked().len(), 4);
+            assert_eq!(own.asked(), [POLICY_PATH, PR, AT]);
         })
     }
 
     /// The settings check judges sluice's own rules alone: it opens the
-    /// policy and the workflows and no other file, a policy of timber's that
-    /// does not parse among them, and refuses no gate for the layers of
+    /// policy and sluice's two workflows and no other file, a policy of
+    /// timber's that does not parse and another workflow among them, and refuses no gate for the layers of
     /// tests it leaves out.
     #[test]
     fn the_settings_check_opens_sluices_files_alone() {
@@ -717,15 +1046,16 @@ mod tests {
                 ),
                 (".config/timber.toml", "[components\n"),
                 (".github/workflows/README.md", "jobs: ["),
-                (CI, "jobs: { publish: { steps: [{ uses: a/publish@v1 }] } }"),
+                (CI, "jobs: ["),
                 ("app/moon.yml", "tasks: { test: { tags: [check-fast] } }"),
             ]);
-            let read = sluice_core::settings::read("main", &tree, &checks).unwrap();
+            let read =
+                sluice_core::settings::read("main", &tree, Landed::default(), &checks).unwrap();
             assert!(
                 matches!(read, sluice_core::settings::SettingsRead::Read(_)),
                 "{read:?}"
             );
-            assert_eq!(tree.asked(), [POLICY_PATH, CI]);
+            assert_eq!(tree.asked(), [POLICY_PATH, PR, AT]);
         })
     }
 }

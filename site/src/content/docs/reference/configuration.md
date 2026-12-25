@@ -589,24 +589,28 @@ a task, fails the settings check, and the submission that made it so is
 blamed. sluice makes the check on every combination before its tests run,
 and `sluice submit` makes it on the worktree
 ([refused at submit](/reference/commands/#refused-at-submit)). It reads
-the policy, moon's own list of the tasks and each workflow in
-`.github/workflows`, all from the tree about to land. It fails a tree when:
+the policy, moon's own list of the tasks, `sluice.yml`, `sluice-pr.yml`
+and each workflow that a pool names, all from the tree about to land. It
+fails a tree when:
 
 - the policy is missing, doesn't parse, or has no `[branches]` table that
   names the branch;
 - no task gives a check that any `[branches]` table of the policy
   requires, the tables of other branches among them;
 - moon refuses to list the tasks;
-- a workflow that sluice starts is missing, or doesn't take the inputs
-  sluice sends it;
-- a workflow in `.github/workflows` isn't YAML;
+- a workflow that a pool names is missing, isn't YAML, or [lacks what
+  sluice needs](/guides/pools/#what-sluice-needs-of-the-workflow) to start
+  a run in it;
 - `sluice.yml` or `sluice-pr.yml` isn't what `sluice init actions`
   [writes](/guides/pools/#what-sluice-needs-of-the-workflow);
-- a step of a workflow [runs a
-  check](/guides/pools/#no-workflow-runs-a-check-of-its-own);
-- a gate's [`trust`](#trust) leaves out the signer of a pool its checks are
-  sent to;
-- a gate requires a check that no signer in its `trust` can give.
+- a branch's table requires a check that no signer in its [`trust`](#trust)
+  can give.
+
+The last three refuse only what a submission brings. When the branch
+already has the fault, a submission that leaves it alone isn't refused,
+and nobody is blamed or warned. For the last two, sluice also passes what
+the branch that yours [follows](#follow_base) already has. A newer sluice
+on a host so refuses no submission for what landed before it.
 
 No setting turns the check off, and no key names it. A submission that
 removes a task and its entry in `require` together passes it. sluice then
@@ -840,20 +844,22 @@ On a branch whose state is on its remote, in a policy with `[signers]`,
 it. Without `trust`, such a branch trusts no signer, and its policy's
 author names them.
 
-The settings check asks two things of `trust` on such a branch, and
-fails a tree whose policy breaks either ([`require`](#require)):
+The settings check asks one thing of `trust` on such a branch
+([`require`](#require)). For each check that the branch requires, and each
+system the check must pass on, `trust` lists a signer that can give that
+result. Such a signer may claim the system. It signs for a pool with a
+runner of the system, or for your hosts, and `[runs_on]` lets the check
+run there. Under `confined`, it has `confined = true` too.
 
-- Where [`[runs_on]`](#runs_on-where-a-check-may-run) names a pool for a check
-  that the branch requires, `trust` lists that pool's `signer`.
-  sluice starts no run of the branch in a pool it doesn't trust.
-- For each check that the branch requires, and each system the check must
-  pass on, `trust` lists a signer that can give that result. Such a signer
-  may claim the system. It signs for a pool with a runner of the system,
-  or for your hosts, and `[runs_on]` lets the check run there. Under
-  `confined`, it has `confined = true` too.
+A submission that brings a check no such signer can give is refused. The
+refusal names the branch's table, the check, its system and the signers
+that could give it. sluice refuses no submission for a check that the
+branch's policy already leaves without a signer.
 
-The refusal names the branch's table, the checks, and the pool or the
-signers that `trust` leaves out.
+[`[runs_on]`](#runs_on-where-a-check-may-run) speaks for every branch, so
+its list may name a pool that only some of them trust. sluice starts no run
+of a branch in a pool it doesn't trust, and another place on the list runs
+the check.
 
 On a branch whose state is on this host, `trust` lists `"confined"` (no
 agent could reach the run) and executors (`"open"`, `"sandbox"`,

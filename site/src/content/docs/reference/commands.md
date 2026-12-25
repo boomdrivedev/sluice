@@ -179,10 +179,10 @@ runner can't be asked, its toolchain failing for one, the submission is
 taken with a warning saying why, and `--json --no-wait` carries it as
 `warnings`.
 
-Before that, `sluice submit` makes the settings check. It reads the
-policy at the worktree's head, and each workflow in
-`.github/workflows`. It then asks the task runner, in the worktree, for a task for
-each check that the policy requires. It exits `2` when the policy
+Before that, `sluice submit` makes the settings check. At the worktree's
+head it reads the policy, `sluice.yml`, `sluice-pr.yml` and each workflow
+that a pool names, and no other workflow. It then asks the task runner, in
+the worktree, for a task for each check that the policy requires. It exits `2` when the policy
 doesn't parse, when no `[branches]` table names the branch, when a pool
 names a setup this sluice does not know, or when no task gives a required
 check:
@@ -196,20 +196,25 @@ the agent working in export adds the task or stops requiring it, in the same wor
 
 Each line names the file and its line, the gate, the required check, why,
 and the version of the sluice that judged it. A line that ends with a rule's
-name in parentheses breaks that rule, one of sluice's for a release. A
-workflow breaks one when a step of it [runs a
-check](/guides/pools/#no-workflow-runs-a-check-of-its-own), or when it
-isn't what `sluice init actions` writes. A gate breaks one when its
-[`trust`](/reference/configuration/#trust) leaves out who gives its
-checks:
+name in parentheses breaks that rule, one of sluice's for a release.
+`sluice.yml` or `sluice-pr.yml` breaks one when it isn't what
+`sluice init actions`
+[writes](/guides/pools/#what-sluice-needs-of-the-workflow). A branch's
+table breaks one when its [`trust`](/reference/configuration/#trust)
+lists no signer that can give a check it requires:
 
 ```console
 $ sluice submit main
 refused: export fails the settings check:
-  .config/sluice.toml, the gate of bolt/*, trust: it lists no forge, the signer of the pool forge, where [runs_on] sends cli:dist-x86_64-linux (judged by sluice 0.138.0) (a-run-counts-only-through-a-signer-the-gate-trusts)
-  .github/workflows/ci.yml, jobs.test.steps[2]: it runs moon run, a check by a step of its own; a check runs in the gate, on the hosts or in a pool (judged by sluice 0.138.0) (a-workflow-runs-the-repositorys-tasks-with-the-tools-the-tree-pins)
+  .config/sluice.toml, the gate of bolt/*, trust: no signer it lists can give cli:dist-x86_64-linux on linux-x64; the policy's signers that can: forge (judged by sluice 0.138.0) (a-run-counts-only-through-a-signer-the-gate-trusts)
+  .github/workflows/sluice.yml line 51: it holds "runs-on: ours", where sluice writes "runs-on: ubuntu-latest"; sluice init actions --force writes it again and keeps your own steps (judged by sluice 0.138.0) (sluice-runs-in-a-workflow-by-its-own-action)
 the agent working in export mends the settings and submits again
 ```
+
+A fault of either kind that has already landed on the branch, or on the
+branch it follows, refuses nothing. sluice refuses only a submission that
+brings the fault, or that changes the file and leaves it wrong. The same
+holds for a pool's workflow that the branch itself already holds broken.
 
 When the head lacks the branch's latest revision, the refusal says
 to take the branch in first, since the table or the task may have landed

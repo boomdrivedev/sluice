@@ -44,7 +44,6 @@ use sluice_seams::{
 };
 
 use super::checks::{cold_tests, failed, judged, not_run_reason, printed, Context, Plan};
-use super::github::steps::Start;
 
 /// The run report, relative to the place.
 const REPORT: &str = ".moon/cache/runReport.json";
@@ -204,15 +203,6 @@ impl Exited {
 }
 
 impl Moon {
-    /// What starts a task of the repository's: each moon command that runs
-    /// one, and the short name moon gives it.
-    pub fn starts(&self) -> Vec<Start> {
-        ["run", "r", "check", "c", "ci", "exec", "x"]
-            .iter()
-            .map(|command| Start::of(&["moon", command]))
-            .collect()
-    }
-
     /// Which of `entries` no task gives, by moon's list of every task: a tag
     /// is given where some task carries it, a task where it is in the list,
     /// one moon keeps out of its CI mode among them. moon refusing to list

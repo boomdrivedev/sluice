@@ -1579,7 +1579,7 @@ pub trait Tests {
 
     /// What sluice refuses of the workflows of the tree `of.tree`: what a
     /// round relies on and cannot read, and each rule of a release they
-    /// break. It needs no checkout, runner, key or network. A profile that
+    /// break, but for what has landed already, as `of` gives it. It needs no checkout, runner, key or network. A profile that
     /// relies on no file of the tree refuses nothing.
     fn workflows(&self, _of: &WorkflowsOf) -> Result<Vec<SettingsRefusal>> {
         Ok(Vec::new())
@@ -1729,12 +1729,29 @@ pub struct PoolRead {
     pub runners: BTreeMap<String, String>,
 }
 
-/// What [`Tests::workflows`] is asked: the pools of a tree's policy, the
-/// policy's `[tests]` table, and the tree.
-#[derive(Clone, Copy)]
+/// What [`Tests::workflows`] is asked: the tree, beside what has landed
+/// where it is to land.
+#[derive(Clone)]
 pub struct WorkflowsOf<'a> {
-    pub pools: &'a [PoolRead],
-    pub tests: &'a Settings,
+    pub tree: TreeRead<'a>,
+    /// The branch's own current revision, where it has one.
+    pub own: Option<TreeRead<'a>>,
+    /// That of the branch it follows, where the host can read it.
+    pub followed: Option<TreeRead<'a>>,
+}
+
+impl<'a> WorkflowsOf<'a> {
+    /// What has landed: the branch's own tree, then the followed branch's.
+    pub fn landed(&self) -> impl Iterator<Item = &TreeRead<'a>> {
+        self.own.iter().chain(&self.followed)
+    }
+}
+
+/// A tree and the pools of its policy: none where it holds no policy, or
+/// one sluice cannot read.
+#[derive(Clone)]
+pub struct TreeRead<'a> {
+    pub pools: Vec<PoolRead>,
     pub tree: &'a dyn Tree,
 }
 
@@ -1743,10 +1760,6 @@ pub struct WorkflowsOf<'a> {
 pub trait Tree {
     /// The file at `path`, or `None` where the tree lacks it.
     fn file(&self, path: &str) -> Result<Option<Vec<u8>>>;
-
-    /// The names of the files directly in `dir`, sorted; none where the
-    /// tree has no such folder.
-    fn names(&self, dir: &str) -> Result<Vec<String>>;
 }
 
 /// What [`Tests::tasks_of`] is asked: checks, as a policy names them, and
@@ -2240,11 +2253,6 @@ pub trait Branch {
     /// A file of a revision's tree, for the policy read from the
     /// branch's revision.
     fn read_file(&self, rev: &Rev, path: &str) -> Result<Option<Vec<u8>>>;
-
-    /// The names of the files directly in the folder `dir` at `rev`,
-    /// sorted: no folder below it is named, and none where `rev` holds no
-    /// such folder.
-    fn names_in(&self, rev: &Rev, dir: &str) -> Result<Vec<String>>;
 
     /// `head` merged onto `onto`, or the conflict
     /// (`a-candidate-is-its-head-merged-onto-its-revision`).
@@ -3701,14 +3709,14 @@ mod tests {
             fn file(&self, _: &str) -> Result<Option<Vec<u8>>> {
                 panic!("a file was read")
             }
-            fn names(&self, _: &str) -> Result<Vec<String>> {
-                panic!("a folder was listed")
-            }
         }
         let of = WorkflowsOf {
-            pools: &pools,
-            tests: &Settings::new(),
-            tree: &Unread,
+            tree: TreeRead {
+                pools: pools.into(),
+                tree: &Unread,
+            },
+            own: None,
+            followed: None,
         };
         assert_eq!(Silent.workflows(&of).unwrap(), []);
         let listing = Listing {

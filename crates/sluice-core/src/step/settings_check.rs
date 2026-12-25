@@ -75,7 +75,7 @@ impl Sluice<'_> {
         rules: &Rules,
         now: &str,
     ) -> Result<GateRead> {
-        let settings = match self.settings_at(&line.branch, rev)? {
+        let settings = match self.settings_at(&line.branch, rev, line.doc.base.as_ref())? {
             SettingsRead::Refused(why) => return Ok(GateRead::Refused(why)),
             SettingsRead::Read(settings) => settings,
         };
@@ -286,7 +286,7 @@ impl Sluice<'_> {
         i: usize,
         now: &str,
     ) -> Result<bool> {
-        match self.refusals_at(&line.branch, &c.revision) {
+        match self.refusals_at(&line.branch, &c.revision, line.doc.base.as_ref()) {
             Ok(why) if why.is_empty() => {
                 self.read_again(line, now);
                 Ok(true)
@@ -325,14 +325,15 @@ impl Sluice<'_> {
         rules: &Rules,
     ) -> Result<()> {
         let base = self.read_line(branch)?.doc.base.clone();
-        let unusable = match (&base, self.settings_at(branch, &c.revision)?) {
+        let read = self.settings_at(branch, &c.revision, base.as_ref())?;
+        let unusable = match (&base, &read) {
             (Some(base), SettingsRead::Read(_)) => match self.policy_at(base)? {
                 Some(policy) => self.unusable_pools(branch, &policy, c)?.contains(pool),
                 None => false,
             },
             _ => false,
         };
-        let refused = match self.settings_at(branch, &c.revision)? {
+        let refused = match read {
             SettingsRead::Refused(refused) => refused,
             SettingsRead::Read(_) => vec![SettingsRefusal {
                 file: crate::policy::POLICY_PATH.into(),
@@ -447,7 +448,7 @@ impl Sluice<'_> {
             let Some(ended) = r.ended.as_ref().filter(|e| unconfirmed(e)) else {
                 continue;
             };
-            let read = match self.refusals_at(&line.branch, &c.revision) {
+            let read = match self.refusals_at(&line.branch, &c.revision, line.doc.base.as_ref()) {
                 Ok(read) => read,
                 Err(e) if passes_through(&e) => return Err(e),
                 Err(e) => {
@@ -475,10 +476,15 @@ impl Sluice<'_> {
     }
 
     /// What the settings check refuses in the tree `rev` holds, by both of
-    /// its readings; empty where it passes. An error where the runner could
-    /// not be started.
-    fn refusals_at(&self, branch: &str, rev: &Rev) -> Result<Vec<SettingsRefusal>> {
-        let settings = match self.settings_at(branch, rev)? {
+    /// its readings, on a branch whose current revision is `own`; empty
+    /// where it passes. An error where the runner could not be started.
+    fn refusals_at(
+        &self,
+        branch: &str,
+        rev: &Rev,
+        own: Option<&Rev>,
+    ) -> Result<Vec<SettingsRefusal>> {
+        let settings = match self.settings_at(branch, rev, own)? {
             SettingsRead::Refused(why) => return Ok(why),
             SettingsRead::Read(settings) => settings,
         };
@@ -600,7 +606,7 @@ impl Sluice<'_> {
     /// the branch at `tip` names already; `None` where it passes or fails
     /// for more.
     fn held_at(&self, branch: &str, tip: &Rev, rev: &Rev) -> Result<Option<Vec<GateEntry>>> {
-        let refused = self.refusals_at(branch, rev)?;
+        let refused = self.refusals_at(branch, rev, Some(tip))?;
         if refused.is_empty() {
             return Ok(None);
         }

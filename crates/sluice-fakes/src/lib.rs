@@ -30,7 +30,8 @@ use sluice_seams::{
     ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs,
     RunReport, RunRequest, Running, Session, SessionPlace, Setting, Settings, SettingsRefusal,
     Snapshot, Source, StartFailed, State, Stopped, StoreEvent, Submitter, TaskLog, TaskProgress,
-    TaskResult, TaskState, Tests, Tree as SettingsTree, Unanswered, WorkflowsOf, Written, RUN_LOG,
+    TaskResult, TaskState, Tests, Tree as SettingsTree, TreeRead, Unanswered, WorkflowsOf, Written,
+    RUN_LOG,
 };
 
 /// A lock of the fakes' shared state, which a thread's panic does not
@@ -297,8 +298,10 @@ struct Inner {
     /// What the check seam's reading of a tree's workflows refuses, each
     /// where the file it names holds this text.
     refused_workflows: Vec<(SettingsRefusal, String)>,
-    /// How often the check seam read a tree's workflows.
-    workflow_reads: usize,
+    /// Each time the check seam read a tree's workflows, the names of the
+    /// pools it was given: the tree's, then the branch's own landed tree's
+    /// and the followed branch's, `None` for one it was not given.
+    workflow_asks: Vec<[Option<Vec<String>>; 3]>,
     /// Every tree the runner was asked to list the tasks of, in order: a
     /// revision, or a worktree's path, with what was asked of it.
     asked_lists: Vec<(String, Listing)>,
@@ -677,20 +680,6 @@ impl SettingsTree for Files {
         self.asked.locked().insert(path.into());
         Ok(self.files.get(path).map(|t| t.clone().into_bytes()))
     }
-
-    fn names(&self, dir: &str) -> Result<Vec<String>> {
-        Ok(names_in(self.files.keys(), dir))
-    }
-}
-
-/// The names of the files directly in `dir`, of a tree's `paths`.
-fn names_in<'p>(paths: impl Iterator<Item = &'p String>, dir: &str) -> Vec<String> {
-    let within = format!("{dir}/");
-    paths
-        .filter_map(|path| path.strip_prefix(&within))
-        .filter(|name| !name.contains('/'))
-        .map(String::from)
-        .collect()
 }
 
 /// The five fakes, the deliveries of the host's stores, the approvals it
@@ -1410,9 +1399,11 @@ impl World {
         inner.refused_workflows.push((refusal, content.into()));
     }
 
-    /// How often the check seam was asked of a tree's workflows.
-    pub fn workflow_reads(&self) -> usize {
-        self.0.locked().workflow_reads
+    /// Each ask of a tree's workflows, in order, as the names of the pools
+    /// it gave: the tree's, then the branch's own landed tree's and the
+    /// followed branch's, `None` for a tree it did not give.
+    pub fn workflow_asks(&self) -> Vec<[Option<Vec<String>>; 3]> {
+        self.0.locked().workflow_asks.clone()
     }
 
     /// Every tree the runner was asked to list the tasks of, in order: a
@@ -3849,15 +3840,6 @@ impl Branch for FakeBranch {
         Ok(c.tree.get(path).map(|s| s.as_bytes().to_vec()))
     }
 
-    fn names_in(&self, rev: &Rev, dir: &str) -> Result<Vec<String>> {
-        let inner = self.0 .0.locked();
-        let c = inner
-            .commits
-            .get(rev)
-            .ok_or_else(|| anyhow!("no revision {rev}"))?;
-        Ok(names_in(c.tree.keys(), dir))
-    }
-
     /// A three-way merge per path, on the merge base of the two.
     fn form(&self, onto: &Rev, head: &Rev) -> Result<Formed> {
         let mut inner = self.0 .0.locked();
@@ -4821,12 +4803,21 @@ impl Tests for FakeTests {
     fn workflows(&self, of: &WorkflowsOf) -> Result<Vec<SettingsRefusal>> {
         let rules = {
             let mut inner = self.0 .0.locked();
-            inner.workflow_reads += 1;
+            let names = |t: &TreeRead| t.pools.iter().map(|p| p.name.clone()).collect();
+            inner.workflow_asks.push([
+                Some(names(&of.tree)),
+                of.own.as_ref().map(names),
+                of.followed.as_ref().map(names),
+            ]);
             inner.refused_workflows.clone()
         };
         let mut refusals = Vec::new();
         for (refusal, content) in rules {
-            if of.tree.file(&refusal.file)?.as_deref() == Some(content.as_bytes()) {
+            let holds = |read: &TreeRead| -> Result<bool> {
+                Ok(read.tree.file(&refusal.file)?.as_deref() == Some(content.as_bytes()))
+            };
+            let landed = of.landed().map(holds).collect::<Result<Vec<bool>>>()?;
+            if holds(&of.tree)? && !landed.contains(&true) {
                 refusals.push(refusal);
             }
         }
@@ -6284,17 +6275,23 @@ mod tests {
             ..SettingsRefusal::default()
         };
         w.refuses_workflow(refusal.clone(), "jobs: [");
-        let read = |text: &str| {
+        let read = |text: &str, landed: bool| {
+            let tree = Files::from([("ci.yml", text)]);
+            let read = |tree| TreeRead {
+                pools: Vec::new(),
+                tree,
+            };
             let of = WorkflowsOf {
-                pools: &[],
-                tests: &Settings::new(),
-                tree: &Files::from([("ci.yml", text)]),
+                tree: read(&tree),
+                own: None,
+                followed: landed.then(|| read(&tree)),
             };
             f.tests.workflows(&of).unwrap()
         };
-        assert_eq!(read("jobs: ["), [refusal]);
-        assert_eq!(read("jobs: {}"), []);
-        assert_eq!(w.workflow_reads(), 2);
+        assert_eq!(read("jobs: [", false), [refusal]);
+        assert_eq!(read("jobs: {}", false), []);
+        assert_eq!(read("jobs: [", true), []);
+        assert_eq!(w.workflow_asks().len(), 3);
     }
 
     /// Of three commits on `main` past a head, two that change

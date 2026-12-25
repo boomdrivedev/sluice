@@ -1245,23 +1245,19 @@ fn a_run_no_executor_takes_reads_as_not_passed_at_the_time_limit() {
 /// `macos-arm64`, and this host, on macOS and signing as a signer the gate
 /// trusts, may not run them. The run stays open, and at the branch's
 /// `timeout` ends with no outcome, the combination not passed and nobody
-/// blamed. With no `[runs_on]`, the host runs it. The settings check refuses
-/// a tree with such a gate, so the branch holds one from before the check
-/// asked for a signer, and the submission is what takes it away.
+/// blamed. With no `[runs_on]`, the host runs it.
 #[test]
 fn a_run_no_pool_of_its_places_runs_reads_as_not_passed_at_the_time_limit() {
-    let policy = |place: &str| {
-        systems_policy(
+    let signed = |place: &str| {
+        let p = systems_policy(
             "systems = [\"macos-arm64\"]\ntrust = [\"box\", \"forge\"]\nremote = \"origin\"\n",
         ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
              \n[signers.forge]\n\
              github = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
              \n[pools.github]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\n\
              signer = \"forge\"\nrunners = { linux-x64 = \"ubuntu-24.04\" }\n"
-            + place
-    };
-    let signed = |place: &str| {
-        let h = Harness::new(&policy(place)).as_peer(sluice_core::Peer {
+            + place;
+        let h = Harness::new(&p).as_peer(sluice_core::Peer {
             name: "box".into(),
             signer: Some("box".into()),
             ..sluice_core::Peer::default()
@@ -1271,12 +1267,7 @@ fn a_run_no_pool_of_its_places_runs_reads_as_not_passed_at_the_time_limit() {
         h
     };
     let h = signed("\n[runs_on]\n\"a:test\" = [\"github\"]\n\"b:test\" = [\"github\"]\n");
-    let mended = policy("");
-    let changes = [
-        ("a/lib", Some("a2")),
-        (".config/sluice.toml", Some(mended.as_str())),
-    ];
-    h.work("unit/a", "agent-a", &changes);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     let one = h.submit("unit/a");
     h.settle();
     let runs = runs_of(&h);
