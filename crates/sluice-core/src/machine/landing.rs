@@ -489,8 +489,6 @@ pub enum Came {
         gate: Option<Box<Rules>>,
         /// It is the gate of the revision that it landed on.
         same_gate: bool,
-        /// Each branch that follows this one, and is owed the landing.
-        followed_by: Vec<String>,
     },
     /// The forge refused it, with the branch where it was expected.
     Refused(String),
@@ -510,11 +508,7 @@ pub(super) fn pushed(draft: &mut Draft, pushed: &Pushed) {
         return;
     };
     match &pushed.came {
-        Came::Holds {
-            gate,
-            same_gate,
-            followed_by,
-        } => {
+        Came::Holds { gate, same_gate } => {
             // The branch is covered by the landing's verdict only where that
             // was judged under the gate that the landed revision carries: the
             // revision it landed onto carries the same gate, and the
@@ -532,7 +526,6 @@ pub(super) fn pushed(draft: &mut Draft, pushed: &Pushed) {
                 from: landing.from,
                 to: landing.to,
                 beside: landing.beside,
-                followed_by: followed_by.clone(),
             })));
         }
         Came::Refused(words) => draft.change(Change::LandingRefused {

@@ -632,7 +632,7 @@ pub fn a_submission_names_its_after_priority_and_submitter_and_does_nothing_more
         ("agent-b", "unit/b")
     );
     assert_eq!(h.sub(one).head, head);
-    assert_eq!(s.state, State::Queued);
+    assert_eq!(s.state, State::Waiting, "for the one it lands after");
     // Nothing formed, run, committed or moved.
     assert_eq!(h.tip(), base);
     assert_eq!(h.moves(), 0);

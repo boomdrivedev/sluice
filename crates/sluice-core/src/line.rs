@@ -8,9 +8,14 @@ use sluice_seams::{Changes, Rev, Snapshot};
 
 use crate::records::{
     finished_file, parse_lines, submission_file, to_document, to_line, AskedChecks, BranchDoc,
-    Candidate, Ended, Event, FailedTask, FinishedLine, InStep, LogLine, OutboxItem, QueueStep,
-    RunLog, RunState, State, Submission, SystemRun, WayBack, BRANCH_FILE, FINISHED_INDEX, LOG_FILE,
+    Candidate, CandidateState, Ended, Event, FailedTask, FinishedLine, InStep, LogLine, OutboxItem,
+    QueueStep, RunLog, RunState, State, Submission, SystemRun, WayBack, BRANCH_FILE,
+    FINISHED_INDEX, LOG_FILE,
 };
+
+/// How many of the last outcomes that it decided a branch's records hold,
+/// for its lead to deliver. One that a store holds stays delivered there.
+const OUTCOMES: usize = 200;
 
 #[derive(Clone, Debug)]
 pub struct Line {
@@ -240,6 +245,72 @@ impl Line {
         self.taken_in.extend(intake);
     }
 
+    /// How many combinations are tested at once under a gate that allows
+    /// `parallel`. A branch that has judged none starts at its widest.
+    pub fn window(&self, parallel: usize) -> usize {
+        match self.doc.window {
+            0 => parallel,
+            window => window.clamp(1, parallel),
+        }
+    }
+
+    /// The branch's combinations on its revision, in the queue's order.
+    pub fn chain(&self) -> Vec<String> {
+        let on = |c: &&Candidate| Some(&c.on) == self.doc.base.as_ref();
+        let mut chain: Vec<&Candidate> = self.doc.candidates.iter().filter(on).collect();
+        chain.sort_by_key(|c| c.submissions.len());
+        chain.into_iter().map(|c| c.id.clone()).collect()
+    }
+
+    /// Read each queued submission's state from the combinations and the
+    /// holds. One whose own combination passed is passed, though a deeper
+    /// one that holds it is under test. One that no combination holds waits
+    /// where a hold keeps it, where what it lands after has not landed, or
+    /// while the forge refuses the landing that stands; otherwise it is
+    /// queued, to be formed.
+    pub fn derive_states(&mut self) {
+        let mut under_test: BTreeSet<u64> = BTreeSet::new();
+        let mut own: BTreeMap<u64, CandidateState> = BTreeMap::new();
+        // One that holds a submission that left says nothing of the others.
+        let live = |id: &u64| self.subs.get(id).is_some_and(|s| !s.state.is_out());
+        let base = self.doc.base.as_ref();
+        let on = self.doc.candidates.iter().filter(|c| Some(&c.on) == base);
+        for c in on.filter(|c| c.submissions.iter().all(live)) {
+            if c.state.under_test() {
+                under_test.extend(c.submissions.iter().copied());
+            }
+            own.insert(c.newest(), c.state);
+        }
+        let refused = self
+            .doc
+            .landing
+            .as_ref()
+            .is_some_and(|l| l.refused.is_some());
+        let mut held = self.kept_by_hold();
+        held.extend(
+            self.doc
+                .gate_held
+                .iter()
+                .flat_map(|h| h.ids.iter().copied()),
+        );
+        let landed = self.landed();
+        for s in self.subs.values_mut() {
+            if s.state.is_out() || matches!(s.state, State::Landing | State::Refused) {
+                continue;
+            }
+            let waits =
+                || refused || held.contains(&s.id) || s.after.iter().any(|a| !landed.contains(a));
+            s.state = match own.get(&s.id) {
+                Some(CandidateState::Passed) => State::Passed,
+                _ if under_test.contains(&s.id) => State::Testing,
+                Some(state) if state.failed() => State::Testing,
+                Some(_) => State::Queued,
+                None if waits() => State::Waiting,
+                None => State::Queued,
+            };
+        }
+    }
+
     /// The step submission `s` stands in once this write is kept: intake
     /// while no round took it in and its state reads `combine`, else the
     /// one its state reads, none once it is sent back or ends.
@@ -301,6 +372,7 @@ impl Line {
             s.step = step.map(|name| InStep::new(name, now));
         }
         self.steps_ended.extend(ended);
+        self.taken_in.clear();
     }
 
     /// Each step this write ended, as [`Line::ended`] names each life: each
@@ -438,11 +510,9 @@ impl Line {
     }
 
     /// Whether submission `s` is done with: landed or withdrawn, with no
-    /// outcome still to tell, no landing under way and no combination
-    /// that names it. Its records then move to the finished ones.
+    /// landing under way and no combination that names it. Its records then move to the finished ones.
     fn done_with(&self, s: &Submission) -> bool {
         s.state.is_final()
-            && !self.doc.outbox.iter().any(|o| o.submission == s.id)
             && !self
                 .doc
                 .landing
@@ -532,8 +602,10 @@ impl Line {
         {
             return;
         }
-        if !self.doc.outbox.iter().any(|o| o.id == item.id) {
-            self.doc.outbox.push(item);
+        let outbox = &mut self.doc.outbox;
+        if !outbox.iter().any(|o| o.id == item.id) {
+            outbox.push(item);
+            outbox.drain(..outbox.len().saturating_sub(OUTCOMES));
         }
     }
 
@@ -1105,14 +1177,17 @@ mod tests {
     /// `sluices-outcomes-are-events-of-its-store`: a decided outcome is
     /// queued for the round's outbox and nothing of its delivery is
     /// written: no `deliveries.jsonl`, live or finished, and no `handed` or
-    /// `confirmed` line, whether its submission stays live or moves to the
-    /// finished records once its item goes.
+    /// `confirmed` line. Its submission moves to the finished records while
+    /// its item stands.
     #[test]
     fn a_branchs_records_hold_no_delivery() {
         let mut line = reading(&[(12, "landed")], &[]);
         line.push_outcome(OutboxItem {
             id: "12:landed".into(),
             submission: 12,
+            host: None,
+            drive: None,
+            refused: false,
             outcome: crate::records::DecidedRecord::Landed {
                 landed_as: Rev::new("abc1234"),
                 beside: false,
@@ -1122,15 +1197,10 @@ mod tests {
         let queued = line.changes();
         assert_eq!(line.doc.outbox.len(), 1);
         assert!(
-            !queued.remove.contains(&submission_file(12)),
-            "live while its item stands"
+            queued.remove.contains(&submission_file(12)),
+            "moved while its item stands"
         );
-        // The queued write stands; the round's next write lets the item go.
-        line.original.extend(queued.put.clone());
-        line.doc.outbox.clear();
-        let moved = line.changes();
-        assert!(moved.remove.contains(&submission_file(12)), "moved");
-        for changes in [queued, moved] {
+        for changes in [queued] {
             assert!(
                 paths(&changes)
                     .iter()

@@ -12,7 +12,7 @@ use sha2::{Digest as _, Sha256};
 use sluice_events::v8;
 use sluice_seams::{Enforced, Network, NotRun, Outcome, Rev, Source, StartFailed, TaskTests};
 
-use super::record::{Brought, Writer};
+use super::record::{Brought, Printed, Writer};
 use super::{Change, Judged, RunRead, RunRef, WhyDropped};
 use crate::line::Line;
 use crate::policy::POLICY_PATH;
@@ -210,7 +210,9 @@ fn outcome(outcome: Outcome) -> v8::Outcome {
 fn failed_check(f: &FailedTask) -> v8::FailedCheck {
     v8::FailedCheck {
         failed_by: checks(&f.failed_by[..f.failed_by.len().min(FAILED_BY)]),
-        failed_by_left_out: count(f.failed_by.len().saturating_sub(FAILED_BY)),
+        failed_by_left_out: count(
+            f.failed_by_left_out + f.failed_by.len().saturating_sub(FAILED_BY),
+        ),
         flaky: v8::FlakyOrNone(f.flaky.as_ref().map(flaky)),
         hash: v8::KeyOrNone((!f.hash.is_empty()).then(|| f.hash.clone())),
         not_run: short_or_none(f.not_run.as_deref()),
@@ -266,7 +268,13 @@ fn opened(line: &Line, run: &RunRef, r: &SystemRun) -> v8::Change {
     }
 }
 
-fn check_end(check: &str, end: &CheckOutcome, why: Option<&str>, by: &[String]) -> v8::CheckEnd {
+/// The end of `check`, failed by the tasks `by` and as many more.
+fn check_end(
+    check: &str,
+    end: &CheckOutcome,
+    why: Option<&str>,
+    (by, more): (&[String], usize),
+) -> v8::CheckEnd {
     let (outcome, own) = match end {
         CheckOutcome::Passed => (v8::EndOutcome::Passed, None),
         CheckOutcome::Failed => (v8::EndOutcome::Failed, None),
@@ -276,10 +284,16 @@ fn check_end(check: &str, end: &CheckOutcome, why: Option<&str>, by: &[String]) 
     v8::CheckEnd {
         check: v8::Check(check.into()),
         failed_by: v8::CheckOrNone(by.first().cloned()),
-        failed_by_left_out: count(by.len().saturating_sub(1)),
+        failed_by_left_out: count(more + by.len().saturating_sub(1)),
         outcome,
         why: short_or_none(own.or(why)),
     }
+}
+
+/// What the settings check refused, each in its words.
+fn refusals<'r>(refused: impl IntoIterator<Item = &'r sluice_seams::SettingsRefusal>) -> String {
+    let words: Vec<String> = refused.into_iter().map(ToString::to_string).collect();
+    words.join("; ")
 }
 
 /// Words that a person reads beside what failed in a run, each on a line of
@@ -362,9 +376,14 @@ impl Said {
         }
     }
 
-    fn file_or_none(&mut self, bytes: Vec<u8>, host: &str) -> v8::FileOrNone {
-        let v8::File { digest, host } = self.file(bytes, host);
-        v8::FileOrNone(Some(v8::FileOrNoneInner { digest, host }))
+    /// Keeps what a run `printed`, one object, on `host`'s disk.
+    fn printed(&mut self, printed: Printed, host: &str) -> v8::FileOrNone {
+        let digest = digest(&crate::records::to_document(&printed));
+        self.files.outputs.insert(digest.clone(), printed);
+        v8::FileOrNone(Some(v8::FileOrNoneInner {
+            digest: v8::Digest(digest),
+            host: name_or_none(Some(host)),
+        }))
     }
 
     /// Says `change`, which `by` makes of `line`.
@@ -492,7 +511,7 @@ impl Said {
                     never_cached: Vec::new(),
                     outcomes: dropped
                         .iter()
-                        .map(|c| check_end(c, &none, None, &[]))
+                        .map(|c| check_end(c, &none, None, (&[], 0)))
                         .collect(),
                     output: v8::FileOrNone(None),
                     page: page(None),
@@ -528,7 +547,13 @@ impl Said {
                     return;
                 };
                 let failed = c.failed.iter().chain(failed);
-                self.judged(line, c, CandidateState::Failed, failed, line.doc.window);
+                self.judged(
+                    line,
+                    c,
+                    CandidateState::Failed,
+                    failed,
+                    line.doc.window.max(1),
+                );
             }
             _ => {}
         }
@@ -544,12 +569,25 @@ impl Said {
         if refused.is_empty() || refused == of_runs {
             return;
         }
-        let output = self.file_or_none(crate::records::to_document(&refused), host);
+        let why = refusals(refused.iter().copied());
+        let settings = refused.into_iter().cloned().collect();
+        let output = self.printed(
+            Printed {
+                settings,
+                ..Printed::default()
+            },
+            host,
+        );
         self.changes.push(v8::Change::RunEnded {
             detail: v8::DetailOrNone(None),
             kept_out: Vec::new(),
             never_cached: Vec::new(),
-            outcomes: vec![check_end(SETTINGS_CHECK, &CheckOutcome::Failed, None, &[])],
+            outcomes: vec![check_end(
+                SETTINGS_CHECK,
+                &CheckOutcome::Failed,
+                Some(&why),
+                (&[], 0),
+            )],
             output,
             page: page(None),
             run: v8::Id(format!("{}/{SETTINGS}", c.id)),
@@ -685,21 +723,11 @@ impl Said {
                 read,
                 page,
             } => {
-                let output = output.as_ref().map(|output| {
-                    let digest = output.digest.clone();
-                    self.files
-                        .outputs
-                        .insert(digest.clone(), output.kept.clone());
-                    v8::FileOrNoneInner {
-                        digest: v8::Digest(digest),
-                        host: name_or_none(Some(by.host)),
-                    }
-                });
                 self.ended(
                     run,
                     ended,
                     failed,
-                    (output, page.as_deref()),
+                    (output.as_ref(), page.as_deref()),
                     read.as_deref(),
                     by.host,
                 );
@@ -724,10 +752,9 @@ impl Said {
                 };
                 let ran = host.is_some();
                 let tests = r.tests.as_ref().filter(|_| ran).map(|tests: &TaskTests| {
-                    self.file_or_none(
-                        crate::records::to_document(&RecordedTests::of(tests)),
-                        by.host,
-                    )
+                    let tests = crate::records::to_document(&RecordedTests::of(tests));
+                    let v8::File { digest, host } = self.file(tests, by.host);
+                    v8::FileOrNone(Some(v8::FileOrNoneInner { digest, host }))
                 });
                 let figures = v8::FiguresOrNoneInner {
                     cpu_ms: count_or_none(r.figures.cpu_ms),
@@ -797,17 +824,20 @@ impl Said {
         run: &RunRef,
         ended: &crate::records::Ended,
         failed: &[FailedTask],
-        (output, at): (Option<v8::FileOrNoneInner>, Option<&str>),
+        (output, at): (Option<&Printed>, Option<&str>),
         read: Option<&RunRead>,
         host: &str,
     ) {
         let why_of = |check: &str| {
+            if check == SETTINGS_CHECK && !ended.settings.is_empty() {
+                return Some(refusals(&ended.settings));
+            }
             let f = failed.iter().find(|f| f.task == check)?;
             f.unsigned.clone().or(f.not_run.clone())
         };
         let by_of = |check: &str| {
             let f = failed.iter().find(|f| f.task == check);
-            f.map_or(&[][..], |f| &f.failed_by[..])
+            f.map_or((&[][..], 0), |f| (&f.failed_by[..], f.failed_by_left_out))
         };
         let unproven = |check: &str| {
             let u = read?.unproven.iter().find(|u| u.task == check)?;
@@ -824,22 +854,27 @@ impl Said {
                     &f.task,
                     &CheckOutcome::Failed,
                     why_of(&f.task).as_deref(),
-                    &f.failed_by,
+                    (&f.failed_by, f.failed_by_left_out),
                 ));
             }
         }
-        let output = match ended.settings.is_empty() {
-            true => v8::FileOrNone(output),
-            false => {
-                // Refused by a pool's job alone, its tree is read again.
-                if !ended.outcomes.contains_key(SETTINGS_CHECK) {
-                    let unread = CheckOutcome::None {
-                        why: "a pool's job refused the tree, and no computer read it yet".into(),
-                    };
-                    outcomes.push(check_end(SETTINGS_CHECK, &unread, None, &[]));
-                }
-                self.file_or_none(crate::records::to_document(&ended.settings), host)
-            }
+        // Refused by a pool's job alone, its tree is read again.
+        let refused = !ended.settings.is_empty();
+        if refused && !ended.outcomes.contains_key(SETTINGS_CHECK) {
+            let unread = CheckOutcome::None {
+                why: "a pool's job refused the tree, and no computer read it yet".into(),
+            };
+            outcomes.push(check_end(SETTINGS_CHECK, &unread, None, (&[], 0)));
+        }
+        let output = match output.cloned().or(refused.then(Printed::default)) {
+            Some(printed) => self.printed(
+                Printed {
+                    settings: ended.settings.clone(),
+                    ..printed
+                },
+                host,
+            ),
+            None => v8::FileOrNone(None),
         };
         let detail = read.and_then(|r| r.detail.as_deref());
         let of_runner = detail.filter(|d| !d.said.is_empty()).map(|d| {
@@ -1259,6 +1294,15 @@ impl Said {
             } => self.changes.push(v8::Change::AskFailed {
                 ask: id(ask),
                 error: words(why),
+            }),
+            Change::OutcomeNotDelivered {
+                submission: n,
+                key,
+                why,
+            } => self.changes.push(v8::Change::OutcomeNotDelivered {
+                key: id(key),
+                submission: submission(*n),
+                why: words(why),
             }),
             _ => {}
         }

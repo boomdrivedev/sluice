@@ -351,6 +351,7 @@ pub(crate) fn unsigned_checks(
                     system: system.clone(),
                     not_run: None,
                     failed_by: Vec::new(),
+                    failed_by_left_out: 0,
                     unsigned: None,
                     unsigned_pass: Some(why),
                     settings: Vec::new(),

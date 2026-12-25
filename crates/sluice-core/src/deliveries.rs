@@ -182,24 +182,40 @@ impl<D: Deliveries> DriveStore<D> {
 
     /// Every delivery event of the store, in its order, with its number.
     pub fn events(&self) -> Result<Vec<Numbered>> {
+        Ok(self.settling()?.0)
+    }
+
+    /// Every delivery event of the store, in its order, with its number, and
+    /// how many of them are settled. An event after those may take another
+    /// number yet, as another computer's reaches the store.
+    pub fn settling(&self) -> Result<(Vec<Numbered>, usize)> {
         let store = store_name(&self.drive);
-        self.deliveries
-            .read(&self.drive)?
-            .into_iter()
-            .map(|numbered| {
-                let number = Number::new(numbered.number)
-                    .map_err(|refused| anyhow!("{store} gives an event {refused}"))?;
-                let event = weir_delivery::json::read(&numbered.event.args.to_string()).map_err(
-                    |refused| {
-                        anyhow!(
-                            "{store}'s event {} numbered {number} does not read: {refused}",
-                            numbered.event.name
-                        )
-                    },
-                )?;
-                Ok(Numbered { number, event })
-            })
-            .collect()
+        let read = self.deliveries.read(&self.drive)?;
+        let settled = read.iter().take_while(|e| e.settled).count();
+        let events =
+            read.into_iter()
+                .map(|numbered| {
+                    let number = Number::new(numbered.number)
+                        .map_err(|refused| anyhow!("{store} gives an event {refused}"))?;
+                    let event = weir_delivery::json::read(&numbered.event.args.to_string())
+                        .map_err(|refused| {
+                            anyhow!(
+                                "{store}'s event {} numbered {number} does not read: {refused}",
+                                numbered.event.name
+                            )
+                        })?;
+                    Ok(Numbered { number, event })
+                })
+                .collect::<Result<Vec<_>>>()?;
+        Ok((events, settled))
+    }
+
+    /// How many of the store's delivery events are settled: those after them
+    /// may take another place in its order.
+    pub fn settled(&self) -> Result<Option<u64>> {
+        let events = self.deliveries.read(&self.drive)?;
+        let settled = events.iter().take_while(|e| e.settled).last();
+        Ok(settled.map(|e| e.number))
     }
 
     /// Commit `events` after every event the store holds, all or none.

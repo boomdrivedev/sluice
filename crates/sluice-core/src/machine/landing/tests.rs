@@ -118,7 +118,6 @@ fn holds_it() -> Came {
     Came::Holds {
         gate: None,
         same_gate: true,
-        followed_by: vec!["bolt/x".into()],
     }
 }
 
@@ -145,7 +144,6 @@ fn what_passed_lands_in_order_and_what_did_not_stays() {
         (c.on.clone(), c.submissions.clone()),
         (Rev::new("l2"), vec![3])
     );
-    assert_eq!(kept.line.doc.owed_takes[0].branch, "bolt/x");
 }
 
 #[test]
@@ -170,7 +168,6 @@ fn a_landing_that_changes_the_gate_leaves_the_branch_covered_by_nothing() {
     let came = Came::Holds {
         gate: None,
         same_gate: false,
-        followed_by: Vec::new(),
     };
     pushed(&mut kept, "l1", came);
     assert!(!kept.line.doc.verified);
@@ -198,7 +195,9 @@ fn a_landing_that_found_the_branch_elsewhere_goes_back_into_the_queue() {
     let (mut kept, chain) = passed(&["a"], 1);
     land(&mut kept, &chain, &[(1, "l1")]).unwrap();
     pushed(&mut kept, "l1", Came::Elsewhere(Some(Rev::new("x"))));
-    assert_eq!(state(&kept, 1), State::Queued);
+    assert!(kept.line.doc.landing.is_none());
+    // Its combination stands until the branch is read where it moved.
+    assert_eq!(state(&kept, 1), State::Passed);
     // What the push of a landing that no longer stands came to says nothing.
     assert_eq!(pushed(&mut kept, "l1", holds_it()), []);
 }
@@ -367,9 +366,11 @@ fn a_key_that_names_a_file_the_tree_lacks_holds_the_branch_and_tells_once() {
             submissions: vec![2]
         }]
     );
-    assert_eq!(kept.make(Request::Tell).unwrap().len(), 1);
-    assert_eq!(kept.make(Request::Tell), Ok(Vec::new()));
-    assert_eq!(kept.line.doc.outbox.len(), 2);
+    // Each of the two is told once, by the change that put it behind the hold.
+    let hold = kept.line.doc.key_held.clone().unwrap();
+    assert_eq!(hold.told, [1, 2]);
+    let told: Vec<String> = kept.line.doc.outbox.iter().map(|o| o.id.clone()).collect();
+    assert_eq!(told, [hold.notice_key(1), hold.notice_key(2)]);
     // It ends where the branch changes what the check reads.
     kept.line.doc.base = Some(Rev::new("b1"));
     let weigh = |key_changed| {
@@ -380,6 +381,7 @@ fn a_key_that_names_a_file_the_tree_lacks_holds_the_branch_and_tells_once() {
         })
     };
     assert_eq!(kept.make(weigh(false)), Ok(Vec::new()));
+    assert_eq!(kept.line.doc.outbox.len(), 2);
     kept.make(weigh(true)).unwrap();
     assert!(kept.line.doc.key_held.is_none());
 }
@@ -422,7 +424,7 @@ fn a_landing_whose_commit_is_elsewhere_goes_back_to_the_queue() {
     assert_eq!(state(&kept, 1), State::Landing);
     let changes = pushed(&mut kept, "l1", Came::Lost);
     assert_eq!(changes, [Change::LandingDropped(WhyDropped::Lost)]);
-    assert_eq!(state(&kept, 1), State::Queued);
+    assert_eq!(state(&kept, 1), State::Passed);
     assert!(kept.line.doc.landing.is_none());
     assert!(kept.line.doc.outbox.is_empty(), "nobody is told");
 }

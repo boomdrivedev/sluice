@@ -211,6 +211,9 @@ pub struct FailedTask {
     /// its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed_by: Vec<String>,
+    /// How many more tasks failed it than `failed_by` names.
+    #[serde(default, skip_serializing_if = "none_more")]
+    pub failed_by_left_out: usize,
     /// The check profile's words for why the combination's tree does not
     /// bear this check's key out, for a cause other than a missing record,
     /// on a branch that reads a key only where the tree bears it out;
@@ -251,6 +254,7 @@ impl FailedTask {
             system: None,
             not_run: None,
             failed_by: Vec::new(),
+            failed_by_left_out: 0,
             unsigned: None,
             unsigned_pass: None,
             settings: refusals,
@@ -451,6 +455,11 @@ pub struct Submission {
     /// waiting stops there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_back: Option<SentBack>,
+}
+
+/// Whether a list leaves none out.
+pub(crate) fn none_more(n: &usize) -> bool {
+    *n == 0
 }
 
 fn is_zero_ms(n: &u64) -> bool {
@@ -1165,9 +1174,6 @@ pub struct AskedChecks {
     /// combination counts them.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub not_run_runs: u32,
-    /// Its revision is published for every host that may take a run of it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub published: bool,
     /// What stopped the last round's step of it, until a round takes the
     /// step whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1290,11 +1296,22 @@ pub struct LandingRefused {
     pub at: String,
 }
 
-/// An outcome decided and not yet pushed to its session.
+/// An outcome that was decided. Whether it is delivered, the store of its
+/// drive alone says.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutboxItem {
     pub id: String,
     pub submission: u64,
+    /// The host that its submission was made on, whose own store holds its
+    /// delivery where the submission names no drive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// The drive that its submission names, whose store holds its delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive: Option<String>,
+    /// The carrier refused its push, so no round pushes it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
     /// Kept under the key `told` on disk, which an older sluice on another
     /// host reads to run its rounds.
     #[serde(rename = "told")]
@@ -1435,13 +1452,6 @@ pub struct BranchDoc {
     /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_from: Option<String>,
-    /// Each take a landing on this branch owes a branch that follows it,
-    /// written in the write that records the landing and taken out once
-    /// the take is in that branch's records, so a round that stops between
-    /// the two loses none
-    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub owed_takes: Vec<OwedTake>,
     /// The branch was last read at a revision lacking `landed`, and nothing
     /// is formed or landed on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1505,14 +1515,6 @@ pub struct BranchDoc {
 
 /// How many of a pool's starts a branch's records keep.
 pub const POOL_STARTS: usize = 20;
-
-/// A take a landing owes a branch that follows the branch it landed on:
-/// the branch, and the revision the landing made, the take's head.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OwedTake {
-    pub branch: String,
-    pub head: Rev,
-}
 
 /// A cause of passes `host`'s runs kept no proof of, in the check profile's
 /// words `why`, since the run that first met it, and how many of that
@@ -1761,7 +1763,6 @@ impl BranchDoc {
             made_from: None,
             take: 0,
             clients: Vec::new(),
-            owed_takes: Vec::new(),
             held: None,
             key_held: None,
             gate_held: None,
@@ -2817,7 +2818,6 @@ mod tests {
             failed: BTreeMap::new(),
             run_logs: BTreeMap::new(),
             not_run_runs: 0,
-            published: false,
             error: None,
         };
         doc.asked.push(entry(0, true));
@@ -3408,6 +3408,9 @@ mod tests {
         let item = OutboxItem {
             id: "5:landed".into(),
             submission: 5,
+            host: None,
+            drive: None,
+            refused: false,
             outcome: DecidedRecord::Landed {
                 landed_as: Rev::new("abc1234"),
                 beside: false,
@@ -3575,6 +3578,7 @@ mod tests {
                     system: None,
                     not_run: None,
                     failed_by: Vec::new(),
+                    failed_by_left_out: 0,
                     unsigned: None,
                     unsigned_pass: None,
                     settings: Vec::new(),
@@ -3587,6 +3591,7 @@ mod tests {
                     system: None,
                     not_run: None,
                     failed_by: Vec::new(),
+                    failed_by_left_out: 0,
                     unsigned: None,
                     unsigned_pass: None,
                     settings: Vec::new(),
@@ -3915,6 +3920,7 @@ mod tests {
             system: None,
             not_run: None,
             failed_by: Vec::new(),
+            failed_by_left_out: 0,
             unsigned: Some("a:test: a/x is not in the tree".into()),
             unsigned_pass: None,
             settings: Vec::new(),
@@ -4146,6 +4152,7 @@ mod tests {
             system: None,
             not_run: None,
             failed_by: vec!["api:integration".into()],
+            failed_by_left_out: 0,
             unsigned: None,
             unsigned_pass: None,
             settings: Vec::new(),
@@ -4189,6 +4196,9 @@ mod tests {
         let item = OutboxItem {
             id: key,
             submission: 12,
+            host: None,
+            drive: None,
+            refused: false,
             outcome: hold.told_as(),
         };
         let doc = serde_json::to_value(&item).unwrap();

@@ -876,14 +876,16 @@ impl Sluice<'_> {
             unread: Vec::new(),
             unread_stores: Vec::new(),
         };
-        let events = match DriveStore::new(self.seams.deliveries, drive).events() {
-            Ok(events) => events,
+        let (events, settled) = match DriveStore::new(self.seams.deliveries, drive).settling() {
+            Ok(read) => read,
             Err(e) => {
                 read.unread_stores.push(UnreadStore::of(drive, &e));
                 return Ok(read);
             }
         };
-        let past = weir_delivery::read_after(&events, after, None)
+        // A number that is not settled may be another outcome's yet, which a
+        // reader that saved it would miss.
+        let past = weir_delivery::read_after(&events[..settled], after, None)
             .map_err(|refused| anyhow!("reading {}: {refused}", store_name(drive)))?;
         let pending = weir_delivery::pending(&events, &self.now())
             .map_err(|refused| anyhow!("reading {}: {refused}", store_name(drive)))?;

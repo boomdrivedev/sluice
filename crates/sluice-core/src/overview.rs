@@ -563,7 +563,9 @@ pub fn branch_view(read: BranchRead) -> Result<BranchView> {
         revision: None,
         gone: false,
         version: line.version,
-        window: line.doc.window,
+        window: rules
+            .as_ref()
+            .map_or(line.doc.window, |r| line.window(r.parallel)),
         parallel: rules.as_ref().map(|r| r.parallel),
         remote: rules.as_ref().and_then(|r| r.remote.clone()),
         depth: submissions.len(),
@@ -761,6 +763,8 @@ impl Sluice<'_> {
             Some(p) => p.rules_for(branch)?.cloned(),
             None => None,
         };
+        let line = Line::load(branch, snapshot.clone())?;
+        let shown = rules.clone();
         let mut view = branch_view(BranchRead {
             executor: policy.and_then(|p| p.limits.executor),
             progress: self.seams.state.progress(branch)?,
@@ -769,6 +773,7 @@ impl Sluice<'_> {
             rules,
             now: self.now(),
         })?;
+        self.show_waits(&line, shown.as_ref(), &mut view.submissions);
         let stale = self.seams.state.stale(branch);
         view.revision = match &stale {
             Some(_) => None,

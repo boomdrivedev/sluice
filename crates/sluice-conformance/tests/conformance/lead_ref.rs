@@ -300,5 +300,10 @@ fn a_push_with_no_read_answer_is_settled_by_reading_the_branch() {
     assert_eq!(h.w().pushes().len(), 1);
     assert_eq!(h.w().moves().len(), 1);
     assert!(!blames(&h));
+    // The host that it was submitted on tells its session, once.
+    assert!(h.w().delivered_to("agent-a").is_empty());
+    for _ in 0..2 {
+        on(&h, "b").step(BRANCH).unwrap();
+    }
     assert_eq!(h.w().delivered_to("agent-a").len(), 1);
 }

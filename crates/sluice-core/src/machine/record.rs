@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
 use sluice_events::v8;
 use sluice_seams::{CoveringVerdict, NotRun, Rev, RunDetail, RunHandle, Submitter, TaskLog};
 
@@ -46,16 +47,27 @@ pub trait Files {
     fn output(&self, digest: &str, host: Option<&str>) -> Option<Printed>;
 }
 
-/// Where what a run printed is read.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What a run printed, as the one file of its end holds it, and where each
+/// part of it is read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Printed {
     /// What the run printed itself; none where nothing of it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
     /// What each check printed of its own, by the check.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub checks: BTreeMap<String, String>,
+    /// What the settings check refused of the run's tree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<sluice_seams::SettingsRefusal>,
 }
 
 impl Printed {
+    /// Whether the run printed nothing that is kept.
+    fn nothing(&self) -> bool {
+        self.run.is_none() && self.checks.is_empty()
+    }
+
     /// Where what `check` printed is read: its own, or else the run's, which
     /// names it.
     fn of(&self, check: &str) -> Option<String> {
@@ -129,6 +141,27 @@ pub(super) struct Reading {
     gate_said: bool,
     /// It ended that wait.
     gate_ended: bool,
+    /// It moves the queue, so what was submitted before it is taken in.
+    took_in: bool,
+}
+
+/// Whether `change` moves the queue, as the lead alone does once it has read
+/// what was submitted.
+fn moves_queue(change: &v8::Change) -> bool {
+    use v8::Change as C;
+    matches!(
+        change,
+        C::Conflicted { .. }
+            | C::Combined { .. }
+            | C::CombinationDropped { .. }
+            | C::RunOpened { .. }
+            | C::Judged { .. }
+            | C::Blamed { .. }
+            | C::LandingStarted { .. }
+            | C::Landed { .. }
+            | C::BranchMoved { .. }
+            | C::KeyHeld { .. }
+    )
 }
 
 fn rev(r: &v8::Revision) -> Rev {
@@ -170,6 +203,7 @@ impl Reading {
     ) {
         use v8::Change as C;
         let now = by.at;
+        self.took_in |= moves_queue(change);
         match change {
             C::Submitted { .. } => submitted(line, now, change),
             C::Withdrawn {
@@ -221,7 +255,7 @@ impl Reading {
                 paths,
                 with,
                 ..
-            } => conflicted(line, now, number(submission), paths, &numbers(with)),
+            } => conflicted(line, by, number(submission), paths, &numbers(with)),
             C::Combined {
                 combination,
                 every_check,
@@ -375,7 +409,8 @@ impl Reading {
                 if let Some(combination) = wire::dropped_of(&run.0) {
                     not_asked(line, now, combination, outcomes);
                 } else if let Some(combination) = wire::settings_of(&run.0) {
-                    let refused = refused_of(output.0.as_ref(), files);
+                    let why = outcomes.iter().find_map(|e| e.why.0.as_deref());
+                    let refused = refused_of(printed_of(output, files).as_ref(), why);
                     self.refused = Some((combination.into(), refused));
                 } else if let Some(run) = wire::run_ref(&run.0) {
                     self.ended(line, by, files, &run, change);
@@ -470,7 +505,7 @@ impl Reading {
                 combination,
                 submission,
             } => {
-                blamed(line, now, number(submission), &combination.0);
+                blamed(line, by, number(submission), &combination.0);
                 line.doc.window = (line.doc.window / 2).max(1);
             }
             C::LandingStarted {
@@ -517,10 +552,10 @@ impl Reading {
                 );
                 line.doc.landing = Some(intent);
             }
-            C::LandingRefused { words, .. } => landing_refused(line, now, &words.0),
+            C::LandingRefused { words, .. } => landing_refused(line, by, &words.0),
             C::LandingDropped { found, .. } => landing_dropped(line, now, rev_or_none(found)),
             C::Landed { commits, how } => match how {
-                v8::LandedHow::Elsewhere => found_landed(line, now, commits),
+                v8::LandedHow::Elsewhere => found_landed(line, by, commits),
                 v8::LandedHow::Tested | v8::LandedHow::Beside => landed(line, by),
             },
             C::BranchMoved { from, to } => self.moved(line, now, rev(from), rev(to)),
@@ -635,9 +670,26 @@ impl Reading {
     }
 
     /// The end of the decision: what no later change of it said more of.
-    pub(super) fn finish(&mut self, line: &mut Line, now: &str) {
+    /// Then the state of each submission is read from what the branch holds,
+    /// and what waits for a hold is told of it.
+    pub(super) fn finish(&mut self, line: &mut Line, by: Writer<'_>) {
+        let now = by.at;
         self.say_unstarted(line, now, None);
         self.say_began(line, now, None);
+        let leads = line.doc.lead.as_deref().is_none_or(|lead| lead == by.host);
+        if self.took_in && leads {
+            line.take_in();
+        }
+        line.derive_states();
+        tell_held(line);
+        line.keep_under_test(now);
+        line.keep_steps(now);
+        line.doc.prune_asked();
+        // Each decision that the lead makes keeps it the lead
+        // (`a-lead-keeps-a-branch-only-by-writing-its-records`).
+        if line.doc.lead.is_some() && leads {
+            line.doc.kept = Some(now.into());
+        }
         *self = Reading::default();
     }
 
@@ -896,12 +948,14 @@ impl Reading {
             .iter()
             .map(|e| (e.check.0.clone(), outcome_of(e)))
             .collect();
-        let file = output.0.as_ref();
-        // What the settings check refused is what such a run printed. A
-        // pool's job that refused the tree decides nothing by it.
+        let printed = printed_of(output, files);
+        // A pool's job that refused the tree decides nothing by it.
         let mut settings = Vec::new();
         if let Some(read) = outcomes.get(SETTINGS_CHECK) {
-            settings = refused_of(file, files);
+            let end = ends.iter().find(|e| e.check.0 == SETTINGS_CHECK);
+            let why = end.and_then(|e| e.why.0.as_deref());
+            let why = why.filter(|_| *read == CheckOutcome::Failed);
+            settings = refused_of(printed.as_ref(), why);
             if *read != CheckOutcome::Failed {
                 outcomes.remove(SETTINGS_CHECK);
             }
@@ -928,9 +982,8 @@ impl Reading {
             }
             return;
         }
-        let log = file
-            .filter(|_| ended.settings.is_empty())
-            .and_then(|f| files.output(&f.digest.0, f.host.0.as_deref()))
+        let log = printed
+            .filter(|printed| !printed.nothing())
             // A pool's job says what it printed on its own page.
             .or_else(|| {
                 let run = page.0.clone().filter(|_| any_failed)?;
@@ -964,8 +1017,8 @@ impl Reading {
         // What a run read failed printed is kept, or was gone before it was
         // read; a pool's own log alone says what its job printed.
         let of_host = r_of_host && !self.lapsed.contains_key(run);
-        let printed = log.is_some() || (of_host && (any_failed || ended.timed_out));
-        if printed && ended.settings.is_empty() {
+        let gone = of_host && (any_failed || ended.timed_out) && ended.settings.is_empty();
+        if log.is_some() || gone {
             let of = RunLog {
                 system: system.clone(),
                 log: log.and_then(|l| l.run),
@@ -1107,27 +1160,32 @@ fn left_not_run(ended: &Ended) -> Vec<NotRun> {
     none.collect()
 }
 
-/// What the settings check refused, as `file` holds it.
-fn refused_of(
-    file: Option<&v8::FileOrNoneInner>,
-    files: &dyn Files,
-) -> Vec<sluice_seams::SettingsRefusal> {
-    let bytes = file.and_then(|f| files.read(&f.digest.0));
-    bytes
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_else(|| vec![unread_refusal()])
+/// What the settings check refused, as what the run `printed` holds it. A
+/// computer that does not hold that reads the words `why` of the run's end.
+fn refused_of(printed: Option<&Printed>, why: Option<&str>) -> Vec<sluice_seams::SettingsRefusal> {
+    match printed {
+        Some(printed) if !printed.settings.is_empty() => printed.settings.clone(),
+        _ => vec![sluice_seams::SettingsRefusal {
+            file: match why {
+                Some(_) => String::new(),
+                None => POLICY_PATH.into(),
+            },
+            line: None,
+            gate: None,
+            entry: None,
+            why: why
+                .unwrap_or("what the check refused is kept on the computer that ran it")
+                .into(),
+            rule: None,
+            sluice: None,
+        }],
+    }
 }
 
-fn unread_refusal() -> sluice_seams::SettingsRefusal {
-    sluice_seams::SettingsRefusal {
-        file: POLICY_PATH.into(),
-        line: None,
-        gate: None,
-        entry: None,
-        why: "what the check refused is kept on the computer that ran it".into(),
-        rule: None,
-        sluice: None,
-    }
+/// What the end of a run says that it printed, where this computer holds it.
+fn printed_of(output: &v8::FileOrNone, files: &dyn Files) -> Option<Printed> {
+    let file = output.0.as_ref()?;
+    files.output(&file.digest.0, file.host.0.as_deref())
 }
 
 fn outcome_of(e: &v8::CheckEnd) -> CheckOutcome {
@@ -1174,6 +1232,8 @@ fn failed_of(
             },
             _ => Vec::new(),
         };
+        let more = counted(&e.failed_by_left_out);
+        let left_out = if failed_by.is_empty() { 0 } else { more };
         let own = |r: &Heard| r.system.clone();
         all.push(FailedTask {
             task: e.check.0.clone(),
@@ -1185,6 +1245,7 @@ fn failed_of(
             system: result.and_then(own).or(system.map(str::to_string)),
             not_run: why.clone().filter(|_| result.is_none()),
             failed_by,
+            failed_by_left_out: left_out,
             unsigned: why.filter(|_| result.is_some()),
             unsigned_pass: None,
             settings: Vec::new(),
@@ -1351,11 +1412,41 @@ fn run_of<'l>(line: &'l mut Line, run: &RunRef) -> Option<(Rev, &'l mut SystemRu
 
 /// Queue the word of `outcome` for the reader of submission `id`.
 fn owe(line: &mut Line, id: u64, outcome: DecidedRecord) {
+    owe_as(line, id, format!("{id}:{}", outcome.word()), outcome);
+}
+
+/// `outcome` of submission `id` is owed to whoever asked for it, under
+/// `key`.
+fn owe_as(line: &mut Line, id: u64, key: String, outcome: DecidedRecord) {
+    let sub = line.subs.get(&id);
+    let host = sub.and_then(|s| s.from.host.clone());
+    let drive = sub.and_then(|s| s.drive.clone());
     line.push_outcome(OutboxItem {
-        id: format!("{id}:{}", outcome.word()),
+        id: key,
         submission: id,
+        host,
+        drive,
+        refused: false,
         outcome,
     });
+}
+
+/// Each submission that the hold on a key keeps waiting is told of it once
+/// (`a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`).
+fn tell_held(line: &mut Line) {
+    let kept = line.kept_by_hold();
+    let Some(hold) = &mut line.doc.key_held else {
+        return;
+    };
+    let untold: Vec<u64> = kept
+        .into_iter()
+        .filter(|id| !hold.told.contains(id))
+        .collect();
+    hold.told.extend(&untold);
+    let hold = hold.clone();
+    for id in untold {
+        owe_as(line, id, hold.notice_key(id), hold.told_as());
+    }
 }
 
 /// The places that runs of `c` on `host` hold and have not let go.
@@ -1464,13 +1555,18 @@ fn submitted(line: &mut Line, now: &str, change: &v8::Change) {
     );
 }
 
-fn conflicted(line: &mut Line, now: &str, id: u64, paths: &[v8::Path], with: &[u64]) {
+fn conflicted(line: &mut Line, by: Writer<'_>, id: u64, paths: &[v8::Path], with: &[u64]) {
+    let now = by.at;
     let paths: Vec<String> = paths.iter().map(|p| p.0.clone()).collect();
     let met = with.iter().filter_map(|id| line.subs.get(id));
     let contested: Vec<sluice_seams::Contested> = met
         .map(|s| sluice_seams::Contested {
             id: s.id,
-            from: s.from.clone(),
+            from: Submitter {
+                path: None,
+                session: None,
+                ..s.from.clone()
+            },
         })
         .collect();
     let Some(s) = line.subs.get_mut(&id) else {
@@ -1663,6 +1759,7 @@ fn failed_task(f: &v8::FailedCheck) -> FailedTask {
         system: f.system.0.clone(),
         not_run: f.not_run.0.clone(),
         failed_by: names(&f.failed_by),
+        failed_by_left_out: counted(&f.failed_by_left_out),
         unsigned: f.unsigned.0.clone(),
         unsigned_pass: f.unsigned_pass.0.clone(),
         settings: Vec::new(),
@@ -1707,7 +1804,8 @@ fn landing_dropped(line: &mut Line, now: &str, found: Option<Rev>) {
 }
 
 /// The branch held the work of `commits` already.
-fn found_landed(line: &mut Line, now: &str, commits: &[v8::Commit]) {
+fn found_landed(line: &mut Line, by: Writer<'_>, commits: &[v8::Commit]) {
+    let now = by.at;
     let ids = commits.iter().map(|c| number(&c.submission)).collect();
     let Some(to) = commits.last().map(|c| rev(&c.commit)) else {
         return;
@@ -1820,7 +1918,6 @@ fn asked(line: &mut Line, now: &str, id: &str, checks: &[v8::AskedCheck], revisi
                 failed: BTreeMap::new(),
                 run_logs: BTreeMap::new(),
                 not_run_runs: 0,
-                published: false,
                 error: None,
             }
         }
@@ -2039,6 +2136,24 @@ fn told(line: &mut Line, now: &str, change: &v8::Change) {
                 },
             );
         }
+        C::OutcomeNotDelivered {
+            key,
+            submission,
+            why,
+        } => {
+            let refused = line.doc.outbox.iter_mut().find(|o| o.id == key.0);
+            if let Some(item) = refused {
+                item.refused = true;
+            }
+            line.log(
+                now,
+                Event::Pending {
+                    id: number(submission),
+                    notification: key.0.clone(),
+                    why: why.0.clone(),
+                },
+            );
+        }
         C::ProofKept {
             host,
             runs,
@@ -2086,37 +2201,12 @@ pub(super) fn note(line: &mut Line, change: &super::Change) {
                 });
             }
         }
-        super::Change::HoldTold { submissions } => {
-            let Some(hold) = &mut line.doc.key_held else {
-                return;
-            };
-            hold.told.extend(submissions);
-            let hold = hold.clone();
-            for id in submissions {
-                line.push_outcome(OutboxItem {
-                    id: hold.notice_key(*id),
-                    submission: *id,
-                    outcome: hold.told_as(),
-                });
-            }
-        }
-        super::Change::Landed(landed) => {
-            for taker in &landed.followed_by {
-                line.doc.owed_takes.retain(|o| o.branch != *taker);
-                line.doc.owed_takes.push(crate::records::OwedTake {
-                    branch: taker.clone(),
-                    head: landed.to.clone(),
-                });
-            }
-        }
-        super::Change::TakesGiven { given } => {
-            line.doc.owed_takes.retain(|o| !given.contains(o));
-        }
         _ => {}
     }
 }
 
-fn blamed(line: &mut Line, now: &str, id: u64, combination: &str) {
+fn blamed(line: &mut Line, by: Writer<'_>, id: u64, combination: &str) {
+    let now = by.at;
     let Some(c) = line.candidate(combination).cloned() else {
         return;
     };
@@ -2199,7 +2289,8 @@ fn landing_started(line: &mut Line, intent: &LandingIntent) {
 
 /// The forge refused the landing that stands: held with its words, which are
 /// logged and told once for each of them, and counted each time.
-fn landing_refused(line: &mut Line, now: &str, words: &str) {
+fn landing_refused(line: &mut Line, by: Writer<'_>, words: &str) {
+    let now = by.at;
     let Some(landing) = line.doc.landing.as_mut() else {
         return;
     };

@@ -237,13 +237,23 @@ pub(super) fn release_kept(draft: &mut Draft, place: &str, kept: &ReleaseFailure
     });
 }
 
-/// The takes that a landing owed and that are written, or owed no more.
-pub(super) fn takes_given(draft: &mut Draft, given: &[crate::records::OwedTake]) {
-    let owed = &draft.line.doc.owed_takes;
-    let given: Vec<_> = given.iter().filter(|g| owed.contains(g)).cloned().collect();
-    if !given.is_empty() {
-        draft.change(Change::TakesGiven { given });
-    }
+/// An outcome that no carrier took. It stays owed in its store.
+#[derive(Clone, Debug)]
+pub struct NotDelivered {
+    /// The submission.
+    pub submission: u64,
+    /// The outcome's key, `<n>:<outcome>`.
+    pub key: String,
+    /// The carrier's words.
+    pub why: String,
+}
+
+pub(super) fn not_delivered(draft: &mut Draft, outcome: &NotDelivered) {
+    draft.change(Change::OutcomeNotDelivered {
+        submission: outcome.submission,
+        key: outcome.key.clone(),
+        why: outcome.why.clone(),
+    });
 }
 
 /// How many tries of the release of `place` failed so far.

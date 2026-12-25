@@ -39,7 +39,7 @@ impl Sluice<'_> {
         releases: &mut Releases,
     ) -> Result<()> {
         let line = self.read_line(branch)?;
-        let left = |a: &AskedChecks| !a.ended() || a.published;
+        let left = |a: &AskedChecks| !a.ended();
         if !line.doc.asked.iter().any(left) {
             return Ok(());
         }
@@ -97,12 +97,11 @@ impl Sluice<'_> {
             self.open_asked(line, &rules, home, &now)?;
             // Open to claims only once every host can fetch it
             // (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
-            for a in &mut line.doc.asked {
+            for a in &line.doc.asked {
                 let going = a.runs.iter().any(|r| !r.state.done());
-                if rules.signed && going && !a.published {
+                if rules.signed && going {
                     let state = &self.seams.state;
                     state.publish_candidate(branch, &a.id, &a.revision)?;
-                    a.published = true;
                 }
             }
             // Marked by whether a machine may take it, for its answer and
@@ -138,16 +137,14 @@ impl Sluice<'_> {
             let open = line.owners_at_work(true).flat_map(unclaimed).collect();
             self.launch_on_pools(line, &rules, home, listed, &unmet, open, &now)?;
             // What no run is left to be made of is published no more.
-            for a in &mut line.doc.asked {
+            for a in line.doc.asked.iter().filter(|_| rules.signed) {
                 let done = a.runs.iter().all(|r| r.state.done())
                     && !a.checks.iter().any(|c| c.wanted)
                     && chains(&a.runs).iter().all(|chain| a.left(chain).is_empty());
-                if a.published && done {
+                if done {
                     self.seams.state.unpublish_candidate(branch, &a.id)?;
-                    a.published = false;
                 }
             }
-            line.doc.prune_asked();
             self.keep_lead(line, &now)?;
             Ok(())
         })?;

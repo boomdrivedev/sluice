@@ -237,12 +237,16 @@ fn an_outcome_collected_is_not_pushed_by_the_next_round() {
     });
     assert!(landed, "the landing's push failed");
     assert_eq!(h.sub(one).state, State::Landed);
-    assert_eq!(h.doc().outbox.len(), 1, "its outcome is still to be pushed");
+    assert_eq!(
+        h.undelivered().len(),
+        1,
+        "its outcome is still to be pushed"
+    );
 
     h.w().in_session("unit/a", "pane-2");
     assert_eq!(collect(&h, "unit/a"), [(BRANCH.to_string(), one)]);
     h.settle();
-    assert!(h.doc().outbox.is_empty(), "the round let it go");
+    assert!(h.undelivered().is_empty(), "the round let it go");
     assert!(
         h.w().delivered_to("agent-a").is_empty(),
         "no round pushed it"
@@ -386,7 +390,7 @@ fn a_submitter_with_no_session_is_notified_once_and_collects_until_it_confirms()
         })
         .collect();
     assert_eq!(pending, [(one, "no session recorded".to_string())]);
-    assert!(h.doc().outbox.is_empty(), "no round tries again");
+    assert!(h.undelivered().is_empty(), "no round tries again");
 
     // No session to name, so it is handed over to its place, each time
     // until it is confirmed.

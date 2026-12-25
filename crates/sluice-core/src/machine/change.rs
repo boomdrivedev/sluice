@@ -9,7 +9,7 @@ use sluice_seams::{
 
 use crate::records::{
     AskedCheck, BesideWhy, CandidateState, Ended, FailedTask, HeldEntry, LandingCommitRecord,
-    LandingIntent, LostRun, OwedTake, RefusedWrite, SystemRun, UnprovenKey,
+    LandingIntent, LostRun, RefusedWrite, SystemRun, UnprovenKey,
 };
 
 /// A run of a combination, or of the checks asked for at a landed revision:
@@ -83,15 +83,6 @@ pub struct RunRead {
     pub unproven: Vec<UnprovenKey>,
     /// Each check whose result the gate does not count.
     pub uncounted: Vec<String>,
-}
-
-/// What a run printed, kept.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Output {
-    /// The digest of its bytes.
-    pub digest: String,
-    /// Where they are read.
-    pub kept: super::Printed,
 }
 
 /// What a runner said of a run, and what its executor refused it.
@@ -255,7 +246,7 @@ pub enum Change {
         /// Its checks that failed, with why.
         failed: Vec<FailedTask>,
         /// What it printed, where it failed.
-        output: Option<Output>,
+        output: Option<super::Printed>,
         /// Its place is still to be let go. A run with none left closes as
         /// it ends.
         left: bool,
@@ -463,11 +454,6 @@ pub enum Change {
         /// The submissions.
         submissions: Vec<u64>,
     },
-    /// Submissions that the hold on a key keeps waiting are told of it.
-    HoldTold {
-        /// The submissions.
-        submissions: Vec<u64>,
-    },
     /// The branch requires checks that no task of its own tree gives.
     GateHeld {
         /// The checks and the keys.
@@ -567,10 +553,14 @@ pub enum Change {
         /// It is tried no more, and held.
         stopped: bool,
     },
-    /// Takes of a landing here that are owed no more.
-    TakesGiven {
-        /// The takes.
-        given: Vec<OwedTake>,
+    /// No carrier took the notice of an outcome.
+    OutcomeNotDelivered {
+        /// The submission.
+        submission: u64,
+        /// The outcome's key, `<n>:<outcome>`.
+        key: String,
+        /// The carrier's words.
+        why: String,
     },
     /// Places are to be let go.
     ReleaseDecided {
@@ -616,8 +606,6 @@ pub struct Landed {
     pub covering: Option<CoveringVerdict>,
     /// Whether a verdict covers the branch.
     pub covered: bool,
-    /// Each branch that follows this one, and is owed the landing.
-    pub followed_by: Vec<String>,
 }
 
 /// A combination's verdict.

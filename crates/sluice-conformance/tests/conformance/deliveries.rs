@@ -247,6 +247,40 @@ fn a_blame_stays_owed_while_later_rounds_run() {
     assert_eq!(inbox(&h, "unit/a"), [blamed]);
 }
 
+/// An outcome whose place in its store's order can still change is given to
+/// no reader that keeps its position itself: another computer's outcome that
+/// arrives takes its number, and both are given once the order is settled.
+///
+/// satisfies: `a-reader-keeps-its-own-position@a8917cf2f18c`
+#[test]
+fn an_outcome_is_given_after_a_position_once_its_number_is_settled() {
+    let h = Harness::bolt();
+    h.w().keep_store("local");
+    h.w().store_cloud_away("local", true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    let one = h.submit("unit/a");
+    h.settle();
+    assert_eq!(h.sub(one).state, State::Landed);
+    let given = |after| {
+        let read = h.sluice().outcomes_after("local", after).unwrap();
+        let of: Vec<u64> = read.outcomes.iter().map(|o| o.submission.id).collect();
+        (of, read.position)
+    };
+    assert_eq!(given(0), (vec![], 0), "nothing is settled yet");
+
+    // The outcome of another computer goes before it.
+    let mut theirs = h.w().store_events("local")[0].event.clone();
+    let two = h.submit("unit/b");
+    let key = theirs.args["key"].as_str().unwrap();
+    let key = key.replace(&format!(":{one}:"), &format!(":{two}:"));
+    theirs.args["key"] = key.into();
+    h.w().store_event_arrives("local", "elsewhere", theirs);
+    assert_eq!(given(0), (vec![two], 1));
+    h.w().store_cloud_away("local", false);
+    assert_eq!(given(1).0, [one]);
+}
+
 /// A store that cannot be written leaves the outcome's outbox item, and
 /// the host's log names the store and the submission; once it can be
 /// written, the branch's next round records the delivery, and `sluice
@@ -265,8 +299,7 @@ fn a_store_that_cannot_be_written_then_can_records_the_delivery() {
     let key = format!("{one}:landed");
     assert!(under(&h, &key).is_empty());
     assert_eq!(
-        h.doc()
-            .outbox
+        h.undelivered()
             .iter()
             .map(|o| o.id.clone())
             .collect::<Vec<_>>(),
@@ -281,7 +314,7 @@ fn a_store_that_cannot_be_written_then_can_records_the_delivery() {
     h.w().fail_store_adds("local", None);
     h.step();
     assert_eq!(under(&h, &key).len(), 1);
-    assert!(h.doc().outbox.is_empty());
+    assert!(h.undelivered().is_empty());
     assert_eq!(inbox(&h, "unit/a"), [one]);
 }
 

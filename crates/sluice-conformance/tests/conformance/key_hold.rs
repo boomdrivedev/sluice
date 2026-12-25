@@ -551,7 +551,7 @@ fn a_hold_is_told_once_to_each_waiting_session() {
     let mut told = h.doc().key_held.expect("the branch holds").told;
     told.sort();
     assert_eq!(told, ids);
-    assert!(h.doc().outbox.is_empty());
+    assert!(h.undelivered().is_empty());
 }
 
 /// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:

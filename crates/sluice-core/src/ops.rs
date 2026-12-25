@@ -17,6 +17,7 @@ use crate::deliveries::{confirmed_line, store_name, DriveStore, StoreReader};
 use crate::line::Line;
 use crate::machine::checks::placed_checks;
 use crate::machine::facts::Protected;
+use crate::machine::landing::{self, Ready};
 use crate::machine::reading::{ReadAt, READINGS};
 use crate::machine::{queue, Change, Refusal, Request};
 use crate::order::{self, Entry};
@@ -1594,7 +1595,58 @@ impl Sluice<'_> {
 
     /// Submission `id` as `branch`'s records hold it, live or finished.
     fn held_on(&self, branch: &str, id: u64) -> Result<Option<Submission>> {
-        self.reach(branch, id)
+        let Some(mut found) = self.reach(branch, id)? else {
+            return Ok(None);
+        };
+        if !found.state.is_out() {
+            let line = self.read_line(branch)?;
+            let at = match self.seams.branch.held(branch)? {
+                Some(at) => Some(at),
+                None => line.doc.base.clone(),
+            };
+            // A policy that cannot be read says nothing of its waits.
+            let rules = at.and_then(|at| self.rules_in_force(branch, &at).ok().flatten());
+            self.show_waits(&line, rules.as_ref(), [&mut found]);
+        }
+        Ok(Some(found))
+    }
+
+    /// Say of each of `subs`, live submissions of `line`, what it waits for
+    /// that no event of the branch says: an approval, the end of its branch's
+    /// own submission to its base, or the hold that a passed one lands after.
+    pub(crate) fn show_waits<'s>(
+        &self,
+        line: &Line,
+        rules: Option<&crate::Rules>,
+        subs: impl IntoIterator<Item = &'s mut Submission>,
+    ) {
+        let Some(rules) = rules else {
+            return;
+        };
+        let live = line.subs.values();
+        let mut waiting: BTreeSet<u64> =
+            match crate::approvals::awaiting_approval(rules, live, self.seams.approvals) {
+                Ok(awaiting) => awaiting.into_keys().collect(),
+                // None that is not read counts, so each waits.
+                Err(_) => line.subs.keys().copied().collect(),
+            };
+        if let Some(base) = crate::takes::followed(&line.doc, Some(rules)) {
+            let takes = crate::takes::open_takes(line, &base);
+            let all = !takes.is_empty() && self.takes_wait(&line.branch, &base);
+            let waits = |take: &&crate::takes::OpenTake| all || take.state == State::Waiting;
+            waiting.extend(takes.iter().filter(waits).map(|take| take.id));
+        }
+        let ready = landing::ready(line, rules, &line.chain(), &self.now());
+        let (held_back, held) = match ready {
+            Ready::Waits { submissions, held } => (submissions, Some(held)),
+            _ => (Vec::new(), None),
+        };
+        for s in subs {
+            if s.state == State::Queued && waiting.contains(&s.id) {
+                s.state = State::Waiting;
+            }
+            s.held = held.clone().filter(|_| held_back.contains(&s.id));
+        }
     }
 
     /// Submission `id` as `sluice wait <n>` and `sluice status <n>` look it
@@ -1795,8 +1847,8 @@ impl Sluice<'_> {
 
     /// Whether `branch`'s records hold a submission not out, a combination
     /// under test, a check asked for that a machine may take, a checkout to
-    /// release, one a round left untried among them, or a take owed to a
-    /// branch that follows it, the question `sluice run` asks
+    /// release, one a round left untried among them, or a landing of the
+    /// base it follows to take in, the question `sluice run` asks
     /// of each branch on every pass, read from the records alone: no
     /// revision of the branch and no policy, so a branch with nothing in
     /// play costs its pass the records' read. A run goes on after its queue
@@ -1804,10 +1856,9 @@ impl Sluice<'_> {
     /// next pass.
     pub fn in_play(&self, branch: &str) -> Result<bool> {
         let line = Line::load(branch, self.seams.state.read_held(branch)?)?;
-        // A take a landing here still owes a branch that follows this one
-        // is written by the branch's next round
+        // A landing of its base that it lacks is taken in by its next round
         // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
-        if !line.doc.owed_takes.is_empty() {
+        if matches!(self.owed_take(&line), Ok(Some(_))) {
             return Ok(true);
         }
         // A landing the forge refused holds the branch: nothing of it
@@ -1992,6 +2043,8 @@ impl Sluice<'_> {
             false => crate::takes::followed(&line.doc, rules.as_ref()),
         };
         let waits_for_head = self.waits_for_head(&line)?;
+        let mut submissions: Vec<Submission> = line.subs.values().cloned().collect();
+        self.show_waits(&line, rules.as_ref(), &mut submissions);
         Ok(Status {
             quarantine,
             follows,
@@ -2009,7 +2062,9 @@ impl Sluice<'_> {
                 .iter()
                 .filter(|c| c.state.under_test())
                 .count(),
-            window: line.doc.window,
+            window: rules
+                .as_ref()
+                .map_or(line.doc.window, |r| line.window(r.parallel)),
             parallel,
             held: line.doc.held.clone(),
             key_held: line.doc.key_held.clone().map(|mut hold| {
@@ -2035,7 +2090,7 @@ impl Sluice<'_> {
             refused_writes,
             on_remote,
             chain,
-            submissions: line.subs.into_values().collect(),
+            submissions,
             warnings,
             stale: self.seams.state.stale(branch).map(|r| r.remote),
             refused,
@@ -3139,6 +3194,9 @@ mod tests {
         doc.outbox.push(crate::records::OutboxItem {
             id: "4:failed".into(),
             submission: 4,
+            host: None,
+            drive: None,
+            refused: false,
             outcome: crate::records::DecidedRecord::Failed {
                 failed: vec!["cli:test".into()],
                 combination: Rev::new("c4"),
@@ -3187,6 +3245,9 @@ mod tests {
         doc.outbox.push(crate::records::OutboxItem {
             id: "4:failed".into(),
             submission: 4,
+            host: None,
+            drive: None,
+            refused: false,
             outcome: crate::records::DecidedRecord::Failed {
                 failed: vec!["cli:test".into()],
                 combination: Rev::new("c4"),
@@ -3552,7 +3613,7 @@ mod tests {
         for (id, w) in ids.iter().zip(["b1", "b2", "b3"]) {
             let s = &l.subs[id];
             assert_eq!(s.from.worktree, w);
-            assert_eq!(s.state, State::Queued);
+            assert_eq!(s.state, State::Waiting, "for the one it lands after");
             assert_eq!(s.after, vec![earlier], "none names another of the act");
             assert_eq!(s.priority, 3);
         }

@@ -40,6 +40,7 @@ pub mod verdict;
 pub mod verdict_view;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -233,6 +234,37 @@ pub struct Policies {
     /// the runner's own list there. A list refused, or a runner that could
     /// not be started, is asked again.
     missing: Used<(Rev, Vec<String>), Vec<String>>,
+    /// The outcomes whose delivery is known to be done with.
+    delivered: Delivered,
+}
+
+/// The outcomes, by their branch and key, whose deliveries a round found
+/// done with, so none reads a store for them again. What it forgets, a
+/// round reads anew.
+#[derive(Default)]
+struct Delivered(Mutex<BTreeMap<String, BTreeSet<String>>>);
+
+impl Delivered {
+    fn of(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, BTreeSet<String>>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn holds(&self, branch: &str, key: &str) -> bool {
+        self.of().get(branch).is_some_and(|keys| keys.contains(key))
+    }
+
+    fn add(&self, branch: &str, key: &str) {
+        let mut of = self.of();
+        of.entry(branch.into()).or_default().insert(key.into());
+    }
+
+    fn keep_only(&self, branch: &str, kept: impl Fn(&str) -> bool) {
+        if let Some(keys) = self.of().get_mut(branch) {
+            keys.retain(|key| kept(key));
+        }
+    }
 }
 
 /// What a reading of a tree's settings is a function of: the tree's
@@ -446,6 +478,11 @@ impl<'a> Sluice<'a> {
         Line::load(branch, self.state_read(branch)?)
     }
 
+    /// The branch as the host holds it since its last ask, asking no remote.
+    pub(crate) fn held_line(&self, branch: &str) -> Result<Line> {
+        Line::load(branch, self.seams.state.read_held(branch)?)
+    }
+
     /// The branch's live records: as the host holds them since the last
     /// ask where this sluice reads held, and read afresh otherwise.
     fn state_read(&self, branch: &str) -> Result<sluice_seams::Snapshot> {
@@ -494,29 +531,6 @@ impl<'a> Sluice<'a> {
         // write needs one.
         let at = std::cell::OnceCell::new();
         let now = || at.get_or_init(|| self.now()).clone();
-        let mut kept: Option<Line> = None;
-        // Every write keeps each submission's time under test and the step
-        // it stands in, where either moved, before the line's changes are
-        // read (the design of `sluice-traces-each-submission`, decision 3).
-        if line.under_test_moved() || line.steps_moved() {
-            let mut l = line.clone();
-            let at = now();
-            l.keep_under_test(&at);
-            l.keep_steps(&at);
-            kept = Some(l);
-        }
-        // Every write the lead makes sets `kept`, its own time of its last
-        // write (`a-lead-keeps-a-branch-only-by-writing-its-records`).
-        let leads = {
-            let read = kept.as_ref().unwrap_or(line);
-            read.doc.lead.as_deref() == Some(self.peer.name.as_str()) && !read.changes().is_empty()
-        };
-        if leads {
-            let mut l = kept.take().unwrap_or_else(|| line.clone());
-            l.doc.kept = Some(now());
-            kept = Some(l);
-        }
-        let line = kept.as_ref().unwrap_or(line);
         let own = line.changes();
         if own.is_empty() && !always {
             return Ok(Written::Written(line.version));

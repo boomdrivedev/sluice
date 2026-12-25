@@ -13,7 +13,7 @@ use super::checks::{
 use super::forming::Gate;
 use super::holds::Tree;
 use super::report::{JobEnd, Kept, Report};
-use super::{Change, Draft, Judged, Output, Refusal, RunRead, RunRef};
+use super::{Change, Draft, Judged, Refusal, RunRead, RunRef};
 use crate::asked::chains;
 use crate::line::{HoldsRuns, RunOwner};
 use crate::policy::Rules;
@@ -538,7 +538,7 @@ pub(super) fn end(draft: &mut Draft, end: &End) {
         page: ending.page,
     });
     if let Some(result) = verdict {
-        draft.judge_failed(&run.owner, result, failed);
+        draft.judge_failed(&run.owner, result, failed, end.rules.parallel);
     }
 }
 
@@ -558,7 +558,7 @@ fn failure_of(ended: &Ended) -> Option<CandidateState> {
 pub(super) struct Ending {
     pub ended: Ended,
     pub failed: Vec<FailedTask>,
-    pub output: Option<Output>,
+    pub output: Option<super::Printed>,
     pub read: Option<RunRead>,
     /// The page of the pool's job.
     pub page: Option<String>,
@@ -583,7 +583,13 @@ impl Draft {
     /// with all that the run's end read of each failed check, where the host
     /// that decides leads the branch. Another host's run is judged by the
     /// lead.
-    fn judge_failed(&mut self, id: &str, result: CandidateState, failed: Vec<FailedTask>) {
+    fn judge_failed(
+        &mut self,
+        id: &str,
+        result: CandidateState,
+        failed: Vec<FailedTask>,
+        parallel: usize,
+    ) {
         let lead = self.line.doc.lead.as_ref();
         if lead.is_some_and(|lead| *lead != self.turn.host) {
             return;
@@ -596,7 +602,7 @@ impl Draft {
             combination: id.into(),
             result,
             failed,
-            window: self.line.doc.window,
+            window: self.line.window(parallel),
         })));
     }
 
@@ -732,6 +738,7 @@ fn read_failed(not_run: &[NotRun], system: Option<&str>) -> Vec<FailedTask> {
         system: system.map(str::to_string),
         not_run: Some(n.reason.clone()),
         failed_by: Vec::new(),
+        failed_by_left_out: 0,
         unsigned: None,
         unsigned_pass: None,
         settings: Vec::new(),
@@ -832,7 +839,7 @@ pub(super) fn judge(draft: &mut Draft, judge: &Judge) -> Result<(), Refusal> {
     } else {
         CandidateState::Passed
     };
-    let window = draft.line.doc.window;
+    let window = draft.line.window(rules.parallel);
     let widens = result == CandidateState::Passed && c.on == judge.gate.at;
     draft.change(Change::Judged(Box::new(Judged {
         combination: c.id,

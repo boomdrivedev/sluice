@@ -47,14 +47,13 @@ use weir_decide::{Act, Decide, Decision, End, Message};
 
 pub use act::{Job, Merge, Outcome};
 pub use change::{
-    Change, Detail, Judged, Landed, NewSubmission, Output, RunRead, RunRef, Taken, WhyDropped,
+    Change, Detail, Judged, Landed, NewSubmission, RunRead, RunRef, Taken, WhyDropped,
 };
 pub use record::{Brought, Files, Printed};
-pub(crate) use wire::digest;
 
 use crate::line::Line;
 use crate::ops::{AmendRefusal, SubmitRefusal, WithdrawRefusal};
-use crate::records::{OwedTake, SystemRun};
+use crate::records::SystemRun;
 
 /// A branch that sluice lands on, by its name in Git.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -138,8 +137,6 @@ pub enum Request {
     Lacks(holds::Lacks),
     /// To weigh the branch's holds against its revision.
     Weigh(holds::Weigh),
-    /// To tell the submissions that wait for the hold on a key.
-    Tell,
     /// To drop what a submission that left the queue stood in.
     Clear(landing::Clear),
     /// To say what the branch holds.
@@ -165,8 +162,8 @@ pub enum Request {
     /// To drop the waiting takes of the base named, which holds the branch's
     /// work.
     DropTakes(String),
-    /// To say which takes of a landing here are owed no more.
-    TakesGiven(Vec<OwedTake>),
+    /// To say that no carrier took an outcome.
+    NotDelivered(facts::NotDelivered),
     /// To lead the branch from here on.
     TakeLead {
         /// What the branch's lead ref counts already, 0 where it names no
@@ -319,7 +316,6 @@ impl Decide for Machine {
             Message::Request(Request::Listing(listing)) => holds::listing(&mut draft, listing),
             Message::Request(Request::Lacks(lacks)) => holds::lacks(&mut draft, lacks),
             Message::Request(Request::Weigh(weigh)) => holds::weigh(&mut draft, weigh)?,
-            Message::Request(Request::Tell) => holds::tell(&mut draft),
             Message::Request(Request::Clear(clear)) => landing::clear(&mut draft, clear),
             Message::Request(Request::BranchRead(read)) => landing::branch_read(&mut draft, read),
             Message::Request(Request::FoundLanded(found)) => {
@@ -336,7 +332,9 @@ impl Decide for Machine {
             }
             Message::Request(Request::Take(take)) => takes::take(&mut draft, take),
             Message::Request(Request::DropTakes(base)) => takes::drop_takes(&mut draft, base),
-            Message::Request(Request::TakesGiven(given)) => facts::takes_given(&mut draft, given),
+            Message::Request(Request::NotDelivered(outcome)) => {
+                facts::not_delivered(&mut draft, outcome);
+            }
             Message::Request(Request::TakeLead { above }) => {
                 facts::take_lead(&mut draft, *above);
             }
@@ -464,7 +462,7 @@ impl Decided {
         for said in &self.said {
             reading.apply(line, by, &self.brought, said);
         }
-        reading.finish(line, by.at);
+        reading.finish(line, by);
         for change in &self.changes {
             record::note(line, change);
         }

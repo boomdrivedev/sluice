@@ -13,7 +13,9 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use sluice_core::line::Line;
-use sluice_core::records::{parse_lines, BranchDoc, Event, LogLine, ResultLine, Submission};
+use sluice_core::records::{
+    parse_lines, BranchDoc, Event, LogLine, OutboxItem, ResultLine, Submission,
+};
 use sluice_core::session::Recorded;
 use sluice_core::{
     Accepted, GroupRequest, Peer, Requester, Sluice, Step, SubmitHead, SubmitRefusal, SubmitRequest,
@@ -419,6 +421,13 @@ pub trait Rig {
         let s = self.sluice();
         let snap = s.seams().state.read(BRANCH).expect("records read");
         Line::load(BRANCH, snap).expect("the records parse").doc
+    }
+
+    /// The outcomes of the branch whose delivery stands in no store.
+    fn undelivered(&self) -> Vec<OutboxItem> {
+        let s = self.sluice();
+        let snap = s.seams().state.read(BRANCH).expect("records read");
+        s.undelivered(&Line::load(BRANCH, snap).expect("the records parse"))
     }
 
     fn log(&self) -> Vec<LogLine> {

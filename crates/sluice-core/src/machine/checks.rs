@@ -577,7 +577,7 @@ pub(crate) fn to_open(line: &Line, rules: &Rules, chain: &[String]) -> Vec<Strin
         .iter()
         .filter(|c| c.state.under_test())
         .count();
-    let window = line.doc.window.saturating_sub(running);
+    let window = line.window(rules.parallel).saturating_sub(running);
     if window == 0 || chain.is_empty() {
         return Vec::new();
     }
@@ -607,7 +607,7 @@ pub(crate) fn to_open(line: &Line, rules: &Rules, chain: &[String]) -> Vec<Strin
         formed(&cands[..f])
     } else {
         // Deepest first, as deep as the window reaches.
-        let d = line.doc.window.min(cands.len());
+        let d = line.window(rules.parallel).min(cands.len());
         formed(&cands[d - 1..d])
     }
 }

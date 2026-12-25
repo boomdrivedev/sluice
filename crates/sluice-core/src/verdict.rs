@@ -299,6 +299,7 @@ pub fn read(
         system: system.map(str::to_string),
         not_run: None,
         failed_by: Vec::new(),
+        failed_by_left_out: 0,
         unsigned: None,
         unsigned_pass: None,
         settings: Vec::new(),
@@ -433,6 +434,7 @@ pub fn read(
         if !by.is_empty() {
             failed.push(FailedTask {
                 failed_by: by,
+                failed_by_left_out: 0,
                 ..failed_task(&skipped.task, "", None)
             });
         } else if skipped.by.iter().any(|b| missing.contains(b)) {

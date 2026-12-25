@@ -113,7 +113,7 @@ fn a_refused_push_records_nothing_and_is_not_pushed_again() {
         [(one, "agent-a takes nothing".to_string())]
     );
     assert!(handed_lines(&h).is_empty());
-    assert!(h.doc().outbox.is_empty());
+    assert!(h.undelivered().is_empty());
 
     // No later round tries again.
     for _ in 0..3 {
@@ -142,7 +142,7 @@ fn an_outcome_already_handed_over_is_not_pushed() {
         }
     }
     assert_eq!(h.delivered_to("agent-a").len(), 1);
-    assert_eq!(h.doc().outbox.len(), 1);
+    assert_eq!(h.undelivered().len(), 1);
 
     // `sluice inbox` hands it over first.
     let key = format!("{one}:landed");
@@ -156,7 +156,7 @@ fn an_outcome_already_handed_over_is_not_pushed() {
     h.settle();
     assert_eq!(h.delivered_to("agent-a").len(), 1, "pushed no more");
     assert_eq!(h.handed(&key), ["inbox"]);
-    assert!(h.doc().outbox.is_empty());
+    assert!(h.undelivered().is_empty());
     assert!(pending_lines(&h).is_empty());
 }
 
@@ -299,7 +299,7 @@ mod by_name {
             "no pending, handed or confirmed line"
         );
         assert!(no_delivery(&h, id));
-        assert!(h.doc().outbox.is_empty());
+        assert!(h.undelivered().is_empty());
 
         // No later round pushes it either.
         for _ in 0..3 {
@@ -331,7 +331,7 @@ mod by_name {
 
         // No outbox item names it, so it is among the finished records and
         // their index, and out of the live ones.
-        assert!(h.doc().outbox.is_empty());
+        assert!(h.undelivered().is_empty());
         let files = h.files();
         assert!(
             !files.contains_key(&submission_file(id)),

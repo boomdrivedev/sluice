@@ -670,7 +670,17 @@ struct Inner {
 }
 
 /// One drive's store of delivery events, in the order added.
-type FakeStore = Arc<Mutex<Vec<StoreEvent>>>;
+type FakeStore = Arc<Mutex<Stored>>;
+
+/// The delivery events of one drive's store.
+#[derive(Default)]
+struct Stored {
+    /// Each event with the host that wrote it, in the store's order.
+    events: Vec<(String, StoreEvent)>,
+    /// How many of them are settled, while the cloud is away; `None` where
+    /// each is.
+    settled: Option<usize>,
+}
 
 impl Inner {
     /// Where `drive`'s store is kept for the host this world is now: under
@@ -3184,6 +3194,28 @@ impl World {
         theirs.stores.insert((String::new(), drive.into()), store);
     }
 
+    /// The cloud is `away` for `drive`'s store from now, so an event that a
+    /// host adds is not settled, or it is back, and each is.
+    pub fn store_cloud_away(&self, drive: &str, away: bool) {
+        let inner = self.0.locked();
+        let store = inner.stores[&inner.store_key(drive)].clone();
+        drop(inner);
+        let mut store = store.locked();
+        store.settled = away.then_some(store.events.len());
+    }
+
+    /// `event` of the host `from` reaches `drive`'s store, before each event
+    /// that is not settled yet, as a copy's rebase puts it.
+    pub fn store_event_arrives(&self, drive: &str, from: &str, event: StoreEvent) {
+        let inner = self.0.locked();
+        let store = inner.stores[&inner.store_key(drive)].clone();
+        drop(inner);
+        let mut store = store.locked();
+        let at = store.settled.unwrap_or(store.events.len());
+        store.events.insert(at, (from.into(), event));
+        store.settled = store.settled.map(|n| n + 1);
+    }
+
     /// Each read of `drive`'s store fails from now with `words`, or, with
     /// `None`, reads again.
     pub fn fail_store_reads(&self, drive: &str, words: Option<&str>) {
@@ -3626,12 +3658,16 @@ impl Approvals for FakeApprovals {
 }
 
 /// `events` numbered from 1 in their order.
-fn numbered(events: &[StoreEvent]) -> Vec<NumberedEvent> {
-    events
+fn numbered(store: &Stored) -> Vec<NumberedEvent> {
+    let settled = store.settled.unwrap_or(store.events.len()) as u64;
+    store
+        .events
         .iter()
         .zip(1..)
-        .map(|(event, number)| NumberedEvent {
+        .map(|((host, event), number)| NumberedEvent {
             number,
+            client: host.clone(),
+            settled: number <= settled,
             event: event.clone(),
         })
         .collect()
@@ -3682,8 +3718,10 @@ impl Deliveries for FakeDeliveries {
         }
         let key = inner.store_key(drive);
         let store = inner.stores.entry(key).or_default().clone();
+        let host = inner.host.clone();
         drop(inner);
-        store.locked().extend(events.iter().cloned());
+        let events = events.iter().map(|e| (host.clone(), e.clone()));
+        store.locked().events.extend(events);
         Ok(())
     }
 

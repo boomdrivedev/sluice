@@ -557,7 +557,7 @@ fn a_held_landing_is_collected_by_its_worktrees_inbox() {
         h.step();
     }
     assert_eq!(h.w().delivered_to("agent-a").len(), 1, "the notice pushed");
-    assert!(h.doc().outbox.is_empty(), "its outbox item gone");
+    assert!(h.undelivered().is_empty(), "its outbox item gone");
     let s = h.sluice();
     let me = s.seams().driver.session("unit/a").unwrap().from;
     let owed = s.owed(&me, sluice_core::Collect::All).unwrap();

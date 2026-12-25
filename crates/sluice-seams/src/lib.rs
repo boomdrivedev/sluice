@@ -2643,6 +2643,10 @@ pub struct RunShown {
     pub detail: RunDetail,
 }
 
+fn none_more(n: &usize) -> bool {
+    *n == 0
+}
+
 /// One required check on one system.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Row {
@@ -2679,6 +2683,9 @@ pub struct Row {
     /// check that ran, or was left without a result, on its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed_by: Vec<String>,
+    /// How many more tasks failed it than `failed_by` names.
+    #[serde(default, skip_serializing_if = "none_more")]
+    pub failed_by_left_out: usize,
     /// For a check failed under a key the combination's tree does not
     /// bear out, the check profile's words for why, as its record
     /// keeps them under `unsigned`; `None` for any other row.
@@ -2724,6 +2731,7 @@ impl Row {
             flaky: None,
             not_run: None,
             failed_by: Vec::new(),
+            failed_by_left_out: 0,
             unsigned: None,
             unsigned_pass: None,
             settings: Vec::new(),
@@ -2839,6 +2847,11 @@ pub struct StoreEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NumberedEvent {
     pub number: u64,
+    /// The computer's copy of the store that wrote it, by its client id.
+    pub client: String,
+    /// The store's order up to it is settled: no event of another computer
+    /// takes a place before it any more.
+    pub settled: bool,
     pub event: StoreEvent,
 }
 
@@ -2857,6 +2870,7 @@ pub trait Deliveries {
 
     /// The delivery events of `drive`'s store, in its order, each with its
     /// number there; none for a drive whose store the host does not keep.
+    /// Those that are not settled come last.
     /// It fails naming the store where the store cannot be read.
     fn read(&self, drive: &str) -> Result<Vec<NumberedEvent>>;
 

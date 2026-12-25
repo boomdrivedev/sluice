@@ -13,7 +13,7 @@ use super::checks::{
 };
 use super::runs::{Counted, Ending};
 use super::signed::SignedResults;
-use super::{Change, Detail, Draft, Output, RunRead, RunRef};
+use super::{Change, Detail, Draft, RunRead, RunRef};
 use crate::line::RunOwner;
 use crate::policy::Rules;
 use crate::records::{
@@ -26,7 +26,7 @@ use crate::verdict;
 pub struct Kept {
     /// What the run printed, what each failed task printed of its own first;
     /// none where that was gone before it was read.
-    pub output: Option<Output>,
+    pub output: Option<super::Printed>,
     /// Where the output of the other run of a flaky task is kept, by the
     /// task.
     pub other: BTreeMap<String, String>,
@@ -604,6 +604,7 @@ fn failed_by(
         system: system.map(str::to_string),
         not_run: None,
         failed_by,
+        failed_by_left_out: 0,
         unsigned: None,
         unsigned_pass: None,
         settings: Vec::new(),

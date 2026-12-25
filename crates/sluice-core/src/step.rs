@@ -49,8 +49,8 @@ use crate::machine::{self, Change, Request, RunRead, RunRef};
 use crate::overview::Room;
 use crate::policy::{Policy, Rules, POLICY_PATH};
 use crate::records::{
-    BesideWhy, BranchHold, Candidate, CandidateState, Ended, Event, FailedTask, LandingIntent,
-    OutboxItem, Recorded, ResultLine, RunState, State, Submission, SystemRun,
+    BesideWhy, BranchHold, Candidate, Ended, Event, FailedTask, LandingIntent, OutboxItem,
+    Recorded, ResultLine, RunState, Submission, SystemRun,
 };
 use crate::refused::Refusal;
 use crate::turns::not_its_own;
@@ -556,6 +556,7 @@ impl Sluice<'_> {
             // reports runs of its own.
             releases.by = ReleasedBy::Instance;
             info_span!("sluice.claim").in_scope(|| self.execute(branch, releases))?;
+            self.perform_outbox(branch)?;
             round.record("sluice.step", "elsewhere");
             return Ok(Step::Led);
         }
@@ -570,11 +571,11 @@ impl Sluice<'_> {
             round.record("sluice.step", "releasing");
             return Ok(Step::Stepped);
         }
-        // What a landing here still owes the branches that follow this one,
-        // as a round that stopped after the landing's write leaves it, is
-        // written before anything is decided
+        // A landing of the base that this branch follows, which the round
+        // that made it could not write a take of here, is taken in before
+        // anything is decided
         // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
-        info_span!("sluice.takes").in_scope(|| self.write_owed_takes(branch))?;
+        info_span!("sluice.takes").in_scope(|| self.take_base(branch))?;
         let decided = loop {
             match info_span!("sluice.decide")
                 .in_scope(|| self.decide(branch, &mut asks, releases))?
@@ -770,7 +771,7 @@ impl Sluice<'_> {
                 }
             };
             let waited = seconds_between(&since, &now).unwrap_or(0.0);
-            if waited < self.peer.lease.as_secs_f64() || !has_work(&line) {
+            if waited < self.peer.lease.as_secs_f64() || !self.has_work(&line)? {
                 return Ok(false);
             }
         }
@@ -1345,21 +1346,15 @@ impl Sluice<'_> {
                 let confirmed = write(Came::Holds {
                     same_gate: from == gate,
                     gate: gate.map(Box::new),
-                    // Each branch that follows this one is owed a take of
-                    // the landing, listed from what the host holds and
-                    // written in the write that confirms the landing, so a
-                    // round that stops before writing the takes loses none
-                    // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
-                    followed_by: self.following(branch, &intent.to)?,
                 })?;
                 span.record("sluice.outcome", "landed");
                 if !confirmed {
                     return Ok(true);
                 }
-                // Then each take owed is written into its branch's records,
-                // and the takes of each branch whose work landed here, which
-                // this branch now holds, are withdrawn.
-                self.write_owed_takes(branch)?;
+                // Then a take of the landing is written into each branch that
+                // follows this one, and the takes of each branch whose work
+                // landed here, which this branch now holds, are withdrawn.
+                self.write_takes(branch, &intent.to)?;
                 let landed: Vec<&Submission> = intent
                     .ids
                     .iter()
@@ -1458,11 +1453,96 @@ impl Sluice<'_> {
     /// tried again by the branch's next round, and the round goes on.
     fn perform_outbox(&self, branch: &str) -> Result<()> {
         let line = self.read_line(branch)?;
-        for item in line.doc.outbox.clone() {
-            let sub = line.sub(item.submission)?.clone();
-            self.deliver_outcome(branch, &item, &sub)?;
+        for item in self.undelivered(&line) {
+            // One that this branch no longer knows was submitted to a branch
+            // that had its name before.
+            let sub = match line.subs.get(&item.submission) {
+                Some(sub) => Some(sub.clone()),
+                None => self.finished_sub(branch, item.submission)?,
+            };
+            if let Some(sub) = sub {
+                self.deliver_outcome(branch, &item, &sub)?;
+            }
         }
         Ok(())
+    }
+
+    /// The outcomes of `line` that this host is to deliver and that nobody
+    /// was handed, but for one whose push the carrier refused. An outcome of
+    /// a submission that names a drive is the lead's to deliver, into the
+    /// store of that drive. Any other is delivered on the host that the
+    /// submission was made on, whose own store and sessions alone reach
+    /// whoever asked.
+    pub fn undelivered(&self, line: &Line) -> Vec<OutboxItem> {
+        let me = self.peer.name.as_str();
+        let leads = line.doc.lead.as_deref().is_none_or(|lead| lead == me);
+        let here = |o: &&OutboxItem| match (&o.drive, &o.host) {
+            (None, Some(host)) => host == me,
+            _ => leads,
+        };
+        let branch = line.branch.as_str();
+        let delivered = &self.policies.delivered;
+        delivered.keep_only(branch, |key| line.doc.outbox.iter().any(|o| o.id == key));
+        let mut read = BTreeMap::new();
+        let mut left = Vec::new();
+        for item in line.doc.outbox.iter().filter(here) {
+            if delivered.holds(branch, &item.id) {
+                continue;
+            }
+            let drive = item.drive.as_deref().unwrap_or(crate::deliveries::LOCAL);
+            let store = read
+                .entry(drive)
+                .or_insert_with(|| self.handed_in(drive).ok());
+            let key = StoreKey::of(&self.peer.repository, branch, &item.id);
+            // A store that cannot be read says so as its outcome is recorded.
+            let done = match (store, key.map(|k| k.to_string())) {
+                (Some(store), Some(key)) => match store.get(&key) {
+                    Some(handed) => *handed || item.refused,
+                    None => false,
+                },
+                _ => false,
+            };
+            match done {
+                true => delivered.add(branch, &item.id),
+                false => left.push(item.clone()),
+            }
+        }
+        left
+    }
+
+    /// Each delivery that `drive`'s store holds, by its key, and whether its
+    /// reader was handed it or confirmed it.
+    fn handed_in(&self, drive: &str) -> Result<BTreeMap<String, bool>> {
+        let events = DriveStore::new(self.seams.deliveries, drive).events()?;
+        let mut handed: BTreeMap<String, bool> = events
+            .iter()
+            .filter_map(|n| match &n.event {
+                weir_delivery::Event::Delivery(d) => Some((d.key().to_string(), true)),
+                _ => None,
+            })
+            .collect();
+        let owed = weir_delivery::pending(&events, &self.now())
+            .map_err(|refused| anyhow!("reading {}: {refused}", store_name(drive)))?;
+        for d in owed.readers.into_iter().flat_map(|r| r.deliveries) {
+            if d.handovers.is_empty() {
+                handed.insert(d.delivery.key().to_string(), false);
+            }
+        }
+        Ok(handed)
+    }
+
+    /// Whether a branch has anything a lead would do: a submission in the
+    /// queue, a run under test, a landing, an outcome to deliver, a place to
+    /// release or a landing of its base to take in.
+    fn has_work(&self, line: &Line) -> Result<bool> {
+        let doc = &line.doc;
+        Ok(line.subs.values().any(|s| !s.state.is_out())
+            || doc.candidates.iter().any(|c| c.state.under_test())
+            || doc.asked.iter().any(|a| !a.ended())
+            || doc.landing.is_some()
+            || !doc.release.is_empty()
+            || !self.undelivered(line).is_empty()
+            || self.owed_take(line)?.is_some())
     }
 
     /// The delivery of `item`, `sub`'s outcome on `branch`: recorded with
@@ -1606,24 +1686,18 @@ impl Sluice<'_> {
                 )),
             }
         }
+        let Some(Delivery::Undelivered { why }) = delivery else {
+            return Ok(());
+        };
         self.update(branch, |l| {
-            let Some(n) = l.doc.outbox.iter().position(|o| o.id == item.id) else {
-                return Ok(());
+            let outcome = machine::facts::NotDelivered {
+                submission: item.submission,
+                key: item.id.clone(),
+                why: why.clone(),
             };
-            l.doc.outbox.remove(n);
-            if let Some(Delivery::Undelivered { why }) = &delivery {
-                l.log(
-                    &now,
-                    Event::Pending {
-                        id: item.submission,
-                        notification: item.id.clone(),
-                        why: why.clone(),
-                    },
-                );
-            }
+            self.settle(l, &now, Request::NotDelivered(outcome))?;
             Ok(())
-        })?;
-        Ok(())
+        })
     }
 
     /// Make each claimed run's place and start its checks
@@ -2547,6 +2621,12 @@ impl Sluice<'_> {
         // Before any run is read, and before a round that holds the branch
         // returns; a landing the forge refused goes once one of its
         // submissions has left.
+        // A hold that this round first tells of is said in the host's log.
+        let told = |line: &Line| {
+            let hold = line.doc.key_held.as_ref().filter(|h| !h.told.is_empty());
+            hold.map(|h| (h.check.clone(), h.since.clone()))
+        };
+        let told_before = told(&line);
         self.drop_withdrawn(&mut line, &awaiting, &now)?;
         if let Some(landing) = &line.doc.landing {
             if landing.refused.is_none() {
@@ -2613,11 +2693,6 @@ impl Sluice<'_> {
         // The room held for each run marked starting, from this count to
         // its start; given back where the write fails.
         let mut parts = Parts::new();
-        // A new branch starts at its widest window.
-        if line.doc.window == 0 {
-            line.doc.window = rules.parallel;
-        }
-        line.doc.window = line.doc.window.clamp(1, rules.parallel);
         // Heads submitted from other hosts, fetched to be formed here, and a
         // candidate another lead formed, to be tested here: an act's ask,
         // made only where one is lacking here. The heads of submissions out
@@ -2661,8 +2736,6 @@ impl Sluice<'_> {
         // Work no required check reads lands beside the chain, before
         // anything is formed; a round that lands so does nothing else, and
         // the next forms on the revision it made.
-        // What the host's log says of a hold this round first tells of.
-        let mut hold_said = None;
         let beside = info_span!("sluice.beside").in_scope(|| {
             let gate = gate_at(&line, &rules, home.as_deref())?;
             self.choose_beside(&mut line, gate, &awaiting, &waiting_takes, &now)
@@ -2672,7 +2745,7 @@ impl Sluice<'_> {
                 let home = home.as_deref();
                 self.arrange(line, &rules, home, &awaiting, takes_wait, &now)
             };
-            let (mut chain, mut unformed) = arranged(&mut line)?;
+            let mut chain = arranged(&mut line)?;
             // A pass read unsigned is read failed: its entry is blamed and
             // the chain formed again without it, in this round.
             // So is a candidate whose tree fails the settings check, read
@@ -2681,13 +2754,13 @@ impl Sluice<'_> {
             let gate = gate_at(&line, &rules, home.as_deref())?;
             let chose = loop {
                 match self.choose_landing(&mut line, &gate, &chain, &now)? {
-                    Chose::Unsigned => (chain, unformed) = arranged(&mut line)?,
+                    Chose::Unsigned => chain = arranged(&mut line)?,
                     Chose::Nothing => {
                         let open = to_open(&line, &rules, &chain);
                         if !self.read_opening(&mut line, &gate, &open, &mut waits, &now)? {
                             break Chose::Nothing;
                         }
-                        (chain, unformed) = arranged(&mut line)?;
+                        chain = arranged(&mut line)?;
                     }
                     Chose::Landing => break Chose::Landing,
                 }
@@ -2724,18 +2797,14 @@ impl Sluice<'_> {
                 )?;
                 self.note_declined(&mut line, &rules, home.as_deref(), listed, &unmet, &now)?;
             }
-            derive_states(&mut line, &chain, &unformed);
-            // The first told of a hold say it to the branch's operator too.
-            let untold = line
-                .doc
-                .key_held
-                .as_ref()
-                .is_some_and(|h| h.told.is_empty());
-            let told = self.settle(&mut line, &now, Request::Tell)?;
-            if untold && !told.is_empty() {
-                hold_said = said_of_hold(&line, &self.peer.repository);
-            }
         }
+        // The first told of a hold say it to the branch's operator too.
+        let hold_said = match told(&line) {
+            now if now.is_some() && now != told_before => {
+                said_of_hold(&line, &self.peer.repository)
+            }
+            _ => None,
+        };
         // A combination under test with a run still open is pushed once
         // another host that may take it shows a sign of life, before the
         // write that keeps the run open to its claim.
@@ -2789,7 +2858,7 @@ impl Sluice<'_> {
                 sluice.branch = branch
             );
             info!(
-                gauge.sluice.window = line.doc.window as u64,
+                gauge.sluice.window = line.window(rules.parallel) as u64,
                 sluice.repository = self.peer.repository.as_str(),
                 sluice.branch = branch
             );
@@ -3302,12 +3371,10 @@ impl Sluice<'_> {
             );
         }
         Ok(Kept {
-            output: text.map(|text| machine::Output {
-                digest: machine::digest(text.as_bytes()),
-                kept: machine::Printed {
-                    run: kept.run,
-                    checks: kept.tasks.into_iter().map(|l| (l.task, l.text)).collect(),
-                },
+            output: text.map(|_| machine::Printed {
+                run: kept.run,
+                checks: kept.tasks.into_iter().map(|l| (l.task, l.text)).collect(),
+                ..machine::Printed::default()
             }),
             other: self.other_logs(line, c, failed),
         })
@@ -3876,8 +3943,7 @@ impl Sluice<'_> {
 
     /// The queue in order, with each combination of it formed, what it no
     /// longer holds dropped, and a failure's submission sent back
-    /// ([`forming::arrange`]): the combinations, in order, and the
-    /// submissions left unformed behind a head that this host lacks.
+    /// ([`forming::arrange`]): the combinations, in order.
     /// `awaiting` names what waits for an approval. Where
     /// `takes_wait`, no take of the base the branch follows is formed.
     #[allow(clippy::too_many_arguments)]
@@ -3889,7 +3955,7 @@ impl Sluice<'_> {
         awaiting: &BTreeSet<u64>,
         takes_wait: bool,
         now: &str,
-    ) -> Result<(Vec<String>, BTreeSet<u64>)> {
+    ) -> Result<Vec<String>> {
         let gate = gate_at(line, rules, home)?;
         // One whose carried work no longer forms on it is formed again, and
         // never landed without that work. So is one that only a lost lead's
@@ -3969,8 +4035,7 @@ impl Sluice<'_> {
                 },
                 None if blamed => {}
                 None => {
-                    let chain = forming::chain(line, &read, now);
-                    return Ok((chain.ids, chain.unformed));
+                    return Ok(forming::chain(line, &read, now).ids);
                 }
             }
         }
@@ -4343,18 +4408,9 @@ impl Sluice<'_> {
         now: &str,
     ) -> Result<Chose> {
         let (base, rules) = (&gate.at, &gate.rules);
-        // What each passed submission waits for is what the queue says now.
-        for s in line.subs.values_mut() {
-            s.held = None;
-        }
         let combinations = match landing::ready(line, rules, chain, now) {
             Ready::Nothing => return Ok(Chose::Nothing),
-            Ready::Waits { submissions, held } => {
-                for id in submissions {
-                    line.sub_mut(id).held = Some(held.clone());
-                }
-                return Ok(Chose::Nothing);
-            }
+            Ready::Waits { .. } => return Ok(Chose::Nothing),
             Ready::Lands(combinations) => combinations,
         };
         // On a branch whose records any host may write, a landing reads its
@@ -6246,19 +6302,6 @@ fn never_tried(line: &Line, place: &str, releases: &Releases) -> bool {
     !releases.tried.contains(place) && !line.doc.failed_releases.iter().any(|f| f.place == place)
 }
 
-/// Whether a branch has anything a lead would do: a submission in the
-/// queue, a run under test, a landing, an outcome, a place to release or a
-/// take owed to a branch that follows it.
-fn has_work(line: &Line) -> bool {
-    line.subs.values().any(|s| !s.state.is_out())
-        || line.doc.candidates.iter().any(|c| c.state.under_test())
-        || line.doc.asked.iter().any(|a| !a.ended())
-        || line.doc.landing.is_some()
-        || !line.doc.outbox.is_empty()
-        || !line.doc.release.is_empty()
-        || !line.doc.owed_takes.is_empty()
-}
-
 /// Seconds from one record time to another, for a reader.
 pub(crate) fn seconds_since(from: &str, to: &str) -> Option<f64> {
     seconds_between(from, to)
@@ -6282,55 +6325,6 @@ fn pool_claim(pool: &str, n: u64, combination: &Rev) -> String {
     format!("pool/{pool}/{n}-{revision}")
 }
 
-/// Each queued submission's state, read from the chain. While the queue's
-/// move is written, a submission no combination holds is queued, never
-/// waiting: the chain stops at what is under test, not at what it
-/// waits on. So is one the chain left `unformed` behind a head the lead
-/// lacks: it waits for that head, not on an entry it names. The round
-/// reads every live submission, so it takes each in intake in
-/// ([`Line::take_in`]).
-fn derive_states(line: &mut Line, chain: &[String], unformed: &BTreeSet<u64>) {
-    line.take_in();
-    let base = line.doc.base.clone();
-    let mut under_test: BTreeSet<u64> = BTreeSet::new();
-    let mut own: BTreeMap<u64, CandidateState> = BTreeMap::new();
-    for c in &line.doc.candidates {
-        if Some(&c.on) != base.as_ref() {
-            continue;
-        }
-        if c.state.under_test() {
-            under_test.extend(c.submissions.iter().copied());
-        }
-        own.insert(c.newest(), c.state);
-    }
-    let in_chain: BTreeSet<u64> = chain
-        .iter()
-        .filter_map(|cid| line.candidate(cid).map(|c| c.newest()))
-        .collect();
-    for s in line.subs.values_mut() {
-        if s.state.is_out() || s.state == State::Landing {
-            continue;
-        }
-        // Its own candidate passed: passed, though a deeper one holding it
-        // is under test, as when a hold keeps it.
-        s.state = if !in_chain.contains(&s.id) {
-            match unformed.contains(&s.id) {
-                true => State::Queued,
-                false => State::Waiting,
-            }
-        } else if own.get(&s.id) == Some(&CandidateState::Passed) {
-            State::Passed
-        } else if under_test.contains(&s.id) {
-            State::Testing
-        } else {
-            match own.get(&s.id) {
-                Some(st) if st.failed() => State::Testing,
-                _ => State::Queued,
-            }
-        };
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use chrono::{TimeZone, Utc};
@@ -6340,8 +6334,8 @@ mod tests {
     use crate::machine::checks::{judged_under, lacking_runs, read_runs, with_none, LOST};
     use crate::machine::signed::unsigned_checks;
     use crate::records::{
-        Beside, CheckOutcome, DecidedRecord, LandingCommitRecord, LandingIntent, OwedTake,
-        ResultKind, SentBack, WayBack,
+        Beside, CandidateState, CheckOutcome, DecidedRecord, LandingCommitRecord, LandingIntent,
+        ResultKind, SentBack, State, WayBack,
     };
     use crate::{Clock, Requester, Seams, SubmitHead, SubmitRequest};
 
@@ -7893,10 +7887,7 @@ mod tests {
         assert_eq!(settle(&s, one), State::Landed);
         let landing = format!("{one}:landed");
         let outbox = |s: &Sluice<'_>| -> Vec<String> {
-            s.read_line("main")
-                .unwrap()
-                .doc
-                .outbox
+            s.undelivered(&s.read_line("main").unwrap())
                 .iter()
                 .map(|o| o.id.clone())
                 .collect()
@@ -8110,6 +8101,9 @@ mod tests {
             l.push_outcome(OutboxItem {
                 id: format!("{one}:landed"),
                 submission: one,
+                host: None,
+                drive: None,
+                refused: false,
                 outcome: DecidedRecord::Landed {
                     landed_as: head.clone(),
                     beside: false,
@@ -8163,7 +8157,7 @@ mod tests {
                 .all(|n| n.id != format!("{one}:landed")),
             "no pane prompted for #{one}"
         );
-        assert!(s.read_line("main").unwrap().doc.outbox.is_empty());
+        assert!(s.undelivered(&s.read_line("main").unwrap()).is_empty());
         assert_eq!(
             deliveries_in(&f, "local").len(),
             2,
@@ -8230,7 +8224,7 @@ mod tests {
         );
         let one = submit(&s, "unit/a");
         assert_eq!(settle(&s, one), State::Landed);
-        assert!(s.read_line("main").unwrap().doc.outbox.is_empty());
+        assert!(s.undelivered(&s.read_line("main").unwrap()).is_empty());
         let ended = driver.ended.lock().unwrap().clone();
         (one, ended)
     }
@@ -9651,6 +9645,11 @@ mod tests {
             panic!("#{id} did not land on {branch} in ten rounds");
         }
 
+        /// The state of `bolt/x`'s submission `id`, as a reader is told it.
+        fn state(s: &Sluice<'_>, id: u64) -> State {
+            s.state_on("bolt/x", id).unwrap().unwrap().state
+        }
+
         /// The takes of `main` still in `branch`'s queue.
         fn takes_on(s: &Sluice<'_>, branch: &str) -> Vec<Submission> {
             s.read_line(branch)
@@ -9688,7 +9687,7 @@ mod tests {
                 assert_eq!(takes[0].head, to, "{bolt}");
                 assert_eq!(takes[0].state, State::Queued, "{bolt}");
             }
-            assert!(s.read_line("main").unwrap().doc.owed_takes.is_empty());
+            assert_eq!(s.owed_take(&s.read_line("bolt/x").unwrap()).unwrap(), None);
             assert_eq!(
                 s.read_line("bolt/w").unwrap().version,
                 removed,
@@ -9698,10 +9697,10 @@ mod tests {
 
         /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
         /// another step holds `bolt/x` while a submission lands on `main`,
-        /// so `main`'s records owe `bolt/x` the take, as a round that
-        /// stopped after the landing's write leaves them. The next round of
-        /// `main` writes it, and `bolt/x` holds exactly one take of the
-        /// landing, however many rounds follow.
+        /// so no round of `main` can write `bolt/x` the take, as none
+        /// can that stopped after the landing's write. The next round of
+        /// `bolt/x` writes it, and `bolt/x` takes the landing in exactly
+        /// once, however many rounds follow.
         #[test]
         fn a_take_owed_by_a_round_that_stopped_is_written_once() {
             let (f, main) = world(BOLTS);
@@ -9715,22 +9714,20 @@ mod tests {
                 land(&s, "main", id);
             }
             let to = f.world.tip("main");
-            assert_eq!(
-                s.read_line("main").unwrap().doc.owed_takes,
-                [OwedTake {
-                    branch: "bolt/x".into(),
-                    head: to.clone(),
-                }]
-            );
+            let owed = |s: &Sluice<'_>| s.owed_take(&s.read_line("bolt/x").unwrap()).unwrap();
+            assert_eq!(owed(&s), Some(("main".to_string(), to.clone())));
             assert!(takes_on(&s, "bolt/x").is_empty());
-            assert!(s.in_play("main").unwrap(), "an owed take is work");
-            for _ in 0..3 {
-                s.step("main").unwrap();
-            }
+            assert!(s.in_play("bolt/x").unwrap(), "an owed take is work");
+            s.step("bolt/x").unwrap();
             let takes = takes_on(&s, "bolt/x");
             assert_eq!(takes.len(), 1, "{takes:?}");
             assert_eq!(takes[0].head, to);
-            assert!(s.read_line("main").unwrap().doc.owed_takes.is_empty());
+            assert_eq!(owed(&s), None);
+            land(&s, "bolt/x", takes[0].id);
+            for branch in ["main", "bolt/x", "main", "bolt/x"] {
+                s.step(branch).unwrap();
+            }
+            assert!(takes_on(&s, "bolt/x").is_empty(), "taken in twice");
         }
 
         /// `head` submitted to `to` by name: its number, or the refusal.
@@ -9777,7 +9774,7 @@ mod tests {
             for bolt in ["bolt/x", "bolt/v"] {
                 assert!(takes_on(&s, bolt).is_empty(), "{bolt} took");
             }
-            assert!(s.read_line("main").unwrap().doc.owed_takes.is_empty());
+            assert_eq!(s.owed_take(&s.read_line("bolt/x").unwrap()).unwrap(), None);
             let bolt = f.world.tip("bolt/x");
             assert_eq!(s.remove_branch("bolt/x", "main").unwrap(), Ok(bolt));
         }
@@ -9847,7 +9844,7 @@ mod tests {
                 land(&s, "main", id);
                 assert!(takes_on(&s, "bolt/x").is_empty(), "took {path}'s landing");
             }
-            assert!(s.read_line("main").unwrap().doc.owed_takes.is_empty());
+            assert_eq!(s.owed_take(&s.read_line("bolt/x").unwrap()).unwrap(), None);
             assert_eq!(f.world.tip("bolt/x"), tip);
             let (fetches, calls) = (f.world.fetches(), f.world.calls());
             let main = f.world.tip("main");
@@ -10053,9 +10050,11 @@ mod tests {
             s.round("bolt/x").unwrap();
             assert_eq!(f.world.calls(), calls + 1, "one ask on the refused lease");
             assert_eq!(f.world.moves().len(), moves, "the refused push moved");
+            // Its combination stands, passed, until a round has read that
+            // the branch moved.
             assert_eq!(
                 s.state_on("bolt/x", take).unwrap().unwrap().state,
-                State::Queued
+                State::Passed
             );
             assert_eq!(s.seams.branch.held("bolt/x").unwrap(), Some(pushed.clone()));
             f.world.advance(sluice_fakes::FLOOR);
@@ -10107,6 +10106,7 @@ mod tests {
             let takes = takes_on(&s, "bolt/x");
             assert_eq!(takes.len(), 2, "{takes:?}");
             let three = takes.iter().find(|t| t.head == r3).expect("the take of R3");
+            let three = s.state_on("bolt/x", three.id).unwrap().unwrap();
             assert_eq!(three.state, State::Waiting);
             let line = s.read_line("bolt/x").unwrap();
             assert!(
@@ -10175,7 +10175,7 @@ mod tests {
                 let bolt = f.world.tip("bolt/x");
                 s.round("bolt/x").unwrap();
                 let line = s.read_line("bolt/x").unwrap();
-                assert_eq!(line.sub(take).unwrap().state, State::Waiting, "busy {busy}");
+                assert_eq!(state(&s, take), State::Waiting, "busy {busy}");
                 assert!(
                     line.doc.candidates.is_empty(),
                     "busy {busy}: {:?}",
@@ -10215,7 +10215,7 @@ mod tests {
             }
             assert_eq!(f.world.tip("bolt/x"), bolt, "bolt/x moved");
             let line = s.read_line("bolt/x").unwrap();
-            assert_eq!(line.sub(take).unwrap().state, State::Waiting);
+            assert_eq!(state(&s, take), State::Waiting);
             assert!(line.doc.candidates.is_empty(), "{:?}", line.doc.candidates);
         }
 
@@ -10502,7 +10502,7 @@ mod tests {
             assert_eq!(withdrawn.withdrawn.unwrap().by, "resubmission");
             s.round("bolt/x").unwrap();
             let line = s.read_line("bolt/x").unwrap();
-            assert_eq!(line.sub(take).unwrap().state, State::Waiting);
+            assert_eq!(state(&s, take), State::Waiting);
             assert!(
                 holding(&line, &[take]).is_none()
                     && !line

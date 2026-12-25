@@ -95,7 +95,7 @@ pub(super) fn read(draft: &mut Draft, read: &Read) -> Result<(), Refusal> {
         Tree::Held { .. } => CandidateState::NotPassed,
     };
     draft.held_by(&c.id, tree);
-    let window = draft.line.doc.window;
+    let window = draft.line.window(read.gate.rules.parallel);
     draft.change(Change::Judged(Box::new(Judged {
         combination: c.id,
         result,
@@ -388,20 +388,6 @@ pub(super) fn weigh(draft: &mut Draft, weigh: &Weigh) -> Result<(), Refusal> {
         });
     }
     Ok(())
-}
-
-/// Each submission that the hold on a key keeps waiting, and that was not
-/// told of it, is told once
-/// (`a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`).
-pub(super) fn tell(draft: &mut Draft) {
-    let Some(hold) = &draft.line.doc.key_held else {
-        return;
-    };
-    let kept = draft.line.kept_by_hold().into_iter();
-    let submissions: Vec<u64> = kept.filter(|id| !hold.told.contains(id)).collect();
-    if !submissions.is_empty() {
-        draft.change(Change::HoldTold { submissions });
-    }
 }
 
 /// The runs of `owner` that a pool's job ended for a refusal that no host
