@@ -670,7 +670,7 @@ impl Sluice<'_> {
         }
         self.answer_asked(branch)?;
         if self.seams.quarantine.default_branch().as_deref() == Some(branch) {
-            self.decide_list(&self.now());
+            self.decide_list();
         }
         // A landing of the base that this branch follows is taken in before
         // anything is decided
@@ -4307,13 +4307,13 @@ impl Sluice<'_> {
                 combination.id
             ));
         }
-        self.decide_list(now);
+        self.decide_list();
     }
 
     /// What this host decides on the list, where it leads the default branch:
     /// from the list as the store has it, so from each request and each end of
     /// a run that stands. A list that is not read is decided at a later round.
-    fn decide_list(&self, now: &str) {
+    fn decide_list(&self) {
         let list = self.seams.quarantine;
         let Some(gate) = self.list_gate().0 else {
             return;
@@ -4321,12 +4321,16 @@ impl Sluice<'_> {
         let (Ok(true), Ok(rows)) = (list.leads(), list.list()) else {
             return;
         };
+        if rows.is_empty() {
+            return;
+        }
         let approvals = |entry: &str| -> Result<Vec<sluice_seams::Approval>> {
             self.seams.approvals.approvals(&list.drive()?, entry)
         };
         let repository = list.repository();
         // One by one, so that one that the store refuses holds up no other.
-        for event in crate::quarantine::decided(&repository, &gate, &rows, &approvals, now) {
+        let now = self.now();
+        for event in crate::quarantine::decided(&repository, &gate, &rows, &approvals, &now) {
             if let Err(e) = list.add(&[event]) {
                 self.seams.deliveries.say(&format!(
                     "the list of quarantined tests of {repository} took no decision: {e:#}"
