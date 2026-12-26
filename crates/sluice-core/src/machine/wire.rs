@@ -749,7 +749,11 @@ impl Said {
         let failed: Vec<v8::FailedCheck> = failed.map(failed_check).collect();
         let unsigned = failed.iter().filter(|f| f.unsigned_pass.0.is_some());
         let unsigned = unsigned.map(|f| f.task.clone()).collect();
-        let quarantined = c.quarantined.iter().map(|(check, tests)| {
+        // A check that passed by quarantine on one system and fails on another
+        // failed: a verdict names a check in one list alone.
+        let passed =
+            |(check, _): &&(String, Vec<String>)| failed.iter().all(|f| f.task.0 != *check);
+        let quarantined = c.quarantined.iter().filter(passed).map(|(check, tests)| {
             let tests = RecordedTests::Read {
                 failed: tests.clone(),
                 flaky: Vec::new(),
