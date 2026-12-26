@@ -38,24 +38,61 @@ pub const NAMES: &[&str] = &[
     "v7.TestFlaky",
     "v7.TestQuarantined",
     "v7.TestReleased",
+    "v8.AgentRunFinished",
+    "v8.BranchArchived",
+    "v8.BranchCreated",
+    "v8.BranchDeleted",
+    "v8.BranchGatesChanged",
+    "v8.BranchMoved",
+    "v8.BranchProblemFixed",
+    "v8.BranchProblemFound",
+    "v8.CheckRequestDelayed",
+    "v8.CheckRequested",
+    "v8.CheckResultsRecorded",
+    "v8.ChecksSkipped",
+    "v8.CombinationDiscarded",
     "v8.CombinationFailed",
     "v8.CombinationFormed",
     "v8.Decided",
+    "v8.ExternalCallFinished",
+    "v8.ExternalCallStarted",
+    "v8.FlakyTestFound",
     "v8.LandingCancelled",
     "v8.LandingCompleted",
+    "v8.LandingMissing",
     "v8.LandingPushRejected",
     "v8.LandingStarted",
     "v8.LeadAcquired",
     "v8.MergeConflictFound",
+    "v8.MissingLandingAcceptRequested",
+    "v8.MissingLandingAccepted",
+    "v8.MissingLandingRestored",
+    "v8.PreviewDeclined",
+    "v8.PreviewEnded",
+    "v8.PreviewReady",
+    "v8.PreviewRequested",
+    "v8.PreviewStarted",
+    "v8.PreviewStopRequested",
+    "v8.ReorderRefused",
+    "v8.ReorderRequested",
+    "v8.RequiredChecksRemoved",
     "v8.RunClaimed",
+    "v8.RunDeclined",
     "v8.RunFinished",
     "v8.RunLost",
     "v8.RunPlanned",
     "v8.RunResultSigned",
+    "v8.RunStarted",
+    "v8.SettingsErrorFound",
+    "v8.SubmissionAlreadyLanded",
     "v8.SubmissionNumberingStarted",
     "v8.SubmissionRejected",
+    "v8.SubmissionReordered",
     "v8.SubmissionWithdrawn",
     "v8.SubmitterKept",
+    "v8.TestQuarantineRequested",
+    "v8.TestQuarantined",
+    "v8.TestReleased",
     "v8.WithdrawalRequested",
     "v8.WorkSubmitted",
 ];
@@ -113,24 +150,61 @@ pub enum Event {
     TestFlaky(v7::TestFlaky),
     TestQuarantined(v7::TestQuarantined),
     TestReleased(v7::TestReleased),
+    AgentRunFinished(v8::AgentRunFinished),
+    BranchArchived(v8::BranchArchived),
+    BranchCreated(v8::BranchCreated),
+    BranchDeleted(v8::BranchDeleted),
+    BranchGatesChanged(v8::BranchGatesChanged),
+    BranchMoved(v8::BranchMoved),
+    BranchProblemFixed(v8::BranchProblemFixed),
+    BranchProblemFound(v8::BranchProblemFound),
+    CheckRequestDelayed(v8::CheckRequestDelayed),
+    CheckRequested(v8::CheckRequested),
+    CheckResultsRecorded(v8::CheckResultsRecorded),
+    ChecksSkipped(v8::ChecksSkipped),
+    CombinationDiscarded(v8::CombinationDiscarded),
     CombinationFailed(v8::CombinationFailed),
     CombinationFormed(v8::CombinationFormed),
     Decided(v8::Decided),
+    ExternalCallFinished(v8::ExternalCallFinished),
+    ExternalCallStarted(v8::ExternalCallStarted),
+    FlakyTestFound(v8::FlakyTestFound),
     LandingCancelled(v8::LandingCancelled),
     LandingCompleted(v8::LandingCompleted),
+    LandingMissing(v8::LandingMissing),
     LandingPushRejected(v8::LandingPushRejected),
     LandingStarted(v8::LandingStarted),
     LeadAcquired(v8::LeadAcquired),
     MergeConflictFound(v8::MergeConflictFound),
+    MissingLandingAcceptRequested(v8::MissingLandingAcceptRequested),
+    MissingLandingAccepted(v8::MissingLandingAccepted),
+    MissingLandingRestored(v8::MissingLandingRestored),
+    V8PreviewDeclined(v8::PreviewDeclined),
+    V8PreviewEnded(v8::PreviewEnded),
+    PreviewReady(v8::PreviewReady),
+    PreviewRequested(v8::PreviewRequested),
+    V8PreviewStarted(v8::PreviewStarted),
+    PreviewStopRequested(v8::PreviewStopRequested),
+    ReorderRefused(v8::ReorderRefused),
+    ReorderRequested(v8::ReorderRequested),
+    RequiredChecksRemoved(v8::RequiredChecksRemoved),
     RunClaimed(v8::RunClaimed),
+    RunDeclined(v8::RunDeclined),
     RunFinished(v8::RunFinished),
     RunLost(v8::RunLost),
     RunPlanned(v8::RunPlanned),
     RunResultSigned(v8::RunResultSigned),
+    RunStarted(v8::RunStarted),
+    SettingsErrorFound(v8::SettingsErrorFound),
+    SubmissionAlreadyLanded(v8::SubmissionAlreadyLanded),
     SubmissionNumberingStarted(v8::SubmissionNumberingStarted),
     SubmissionRejected(v8::SubmissionRejected),
+    SubmissionReordered(v8::SubmissionReordered),
     SubmissionWithdrawn(v8::SubmissionWithdrawn),
     SubmitterKept(v8::SubmitterKept),
+    TestQuarantineRequested(v8::TestQuarantineRequested),
+    V8TestQuarantined(v8::TestQuarantined),
+    V8TestReleased(v8::TestReleased),
     WithdrawalRequested(v8::WithdrawalRequested),
     WorkSubmitted(v8::WorkSubmitted),
 }
@@ -259,6 +333,71 @@ impl ::std::convert::From<v7::TestReleased> for Event {
         Event::TestReleased(event)
     }
 }
+impl ::std::convert::From<v8::AgentRunFinished> for Event {
+    fn from(event: v8::AgentRunFinished) -> Self {
+        Event::AgentRunFinished(event)
+    }
+}
+impl ::std::convert::From<v8::BranchArchived> for Event {
+    fn from(event: v8::BranchArchived) -> Self {
+        Event::BranchArchived(event)
+    }
+}
+impl ::std::convert::From<v8::BranchCreated> for Event {
+    fn from(event: v8::BranchCreated) -> Self {
+        Event::BranchCreated(event)
+    }
+}
+impl ::std::convert::From<v8::BranchDeleted> for Event {
+    fn from(event: v8::BranchDeleted) -> Self {
+        Event::BranchDeleted(event)
+    }
+}
+impl ::std::convert::From<v8::BranchGatesChanged> for Event {
+    fn from(event: v8::BranchGatesChanged) -> Self {
+        Event::BranchGatesChanged(event)
+    }
+}
+impl ::std::convert::From<v8::BranchMoved> for Event {
+    fn from(event: v8::BranchMoved) -> Self {
+        Event::BranchMoved(event)
+    }
+}
+impl ::std::convert::From<v8::BranchProblemFixed> for Event {
+    fn from(event: v8::BranchProblemFixed) -> Self {
+        Event::BranchProblemFixed(event)
+    }
+}
+impl ::std::convert::From<v8::BranchProblemFound> for Event {
+    fn from(event: v8::BranchProblemFound) -> Self {
+        Event::BranchProblemFound(event)
+    }
+}
+impl ::std::convert::From<v8::CheckRequestDelayed> for Event {
+    fn from(event: v8::CheckRequestDelayed) -> Self {
+        Event::CheckRequestDelayed(event)
+    }
+}
+impl ::std::convert::From<v8::CheckRequested> for Event {
+    fn from(event: v8::CheckRequested) -> Self {
+        Event::CheckRequested(event)
+    }
+}
+impl ::std::convert::From<v8::CheckResultsRecorded> for Event {
+    fn from(event: v8::CheckResultsRecorded) -> Self {
+        Event::CheckResultsRecorded(event)
+    }
+}
+impl ::std::convert::From<v8::ChecksSkipped> for Event {
+    fn from(event: v8::ChecksSkipped) -> Self {
+        Event::ChecksSkipped(event)
+    }
+}
+impl ::std::convert::From<v8::CombinationDiscarded> for Event {
+    fn from(event: v8::CombinationDiscarded) -> Self {
+        Event::CombinationDiscarded(event)
+    }
+}
 impl ::std::convert::From<v8::CombinationFailed> for Event {
     fn from(event: v8::CombinationFailed) -> Self {
         Event::CombinationFailed(event)
@@ -274,6 +413,21 @@ impl ::std::convert::From<v8::Decided> for Event {
         Event::Decided(event)
     }
 }
+impl ::std::convert::From<v8::ExternalCallFinished> for Event {
+    fn from(event: v8::ExternalCallFinished) -> Self {
+        Event::ExternalCallFinished(event)
+    }
+}
+impl ::std::convert::From<v8::ExternalCallStarted> for Event {
+    fn from(event: v8::ExternalCallStarted) -> Self {
+        Event::ExternalCallStarted(event)
+    }
+}
+impl ::std::convert::From<v8::FlakyTestFound> for Event {
+    fn from(event: v8::FlakyTestFound) -> Self {
+        Event::FlakyTestFound(event)
+    }
+}
 impl ::std::convert::From<v8::LandingCancelled> for Event {
     fn from(event: v8::LandingCancelled) -> Self {
         Event::LandingCancelled(event)
@@ -282,6 +436,11 @@ impl ::std::convert::From<v8::LandingCancelled> for Event {
 impl ::std::convert::From<v8::LandingCompleted> for Event {
     fn from(event: v8::LandingCompleted) -> Self {
         Event::LandingCompleted(event)
+    }
+}
+impl ::std::convert::From<v8::LandingMissing> for Event {
+    fn from(event: v8::LandingMissing) -> Self {
+        Event::LandingMissing(event)
     }
 }
 impl ::std::convert::From<v8::LandingPushRejected> for Event {
@@ -304,9 +463,74 @@ impl ::std::convert::From<v8::MergeConflictFound> for Event {
         Event::MergeConflictFound(event)
     }
 }
+impl ::std::convert::From<v8::MissingLandingAcceptRequested> for Event {
+    fn from(event: v8::MissingLandingAcceptRequested) -> Self {
+        Event::MissingLandingAcceptRequested(event)
+    }
+}
+impl ::std::convert::From<v8::MissingLandingAccepted> for Event {
+    fn from(event: v8::MissingLandingAccepted) -> Self {
+        Event::MissingLandingAccepted(event)
+    }
+}
+impl ::std::convert::From<v8::MissingLandingRestored> for Event {
+    fn from(event: v8::MissingLandingRestored) -> Self {
+        Event::MissingLandingRestored(event)
+    }
+}
+impl ::std::convert::From<v8::PreviewDeclined> for Event {
+    fn from(event: v8::PreviewDeclined) -> Self {
+        Event::V8PreviewDeclined(event)
+    }
+}
+impl ::std::convert::From<v8::PreviewEnded> for Event {
+    fn from(event: v8::PreviewEnded) -> Self {
+        Event::V8PreviewEnded(event)
+    }
+}
+impl ::std::convert::From<v8::PreviewReady> for Event {
+    fn from(event: v8::PreviewReady) -> Self {
+        Event::PreviewReady(event)
+    }
+}
+impl ::std::convert::From<v8::PreviewRequested> for Event {
+    fn from(event: v8::PreviewRequested) -> Self {
+        Event::PreviewRequested(event)
+    }
+}
+impl ::std::convert::From<v8::PreviewStarted> for Event {
+    fn from(event: v8::PreviewStarted) -> Self {
+        Event::V8PreviewStarted(event)
+    }
+}
+impl ::std::convert::From<v8::PreviewStopRequested> for Event {
+    fn from(event: v8::PreviewStopRequested) -> Self {
+        Event::PreviewStopRequested(event)
+    }
+}
+impl ::std::convert::From<v8::ReorderRefused> for Event {
+    fn from(event: v8::ReorderRefused) -> Self {
+        Event::ReorderRefused(event)
+    }
+}
+impl ::std::convert::From<v8::ReorderRequested> for Event {
+    fn from(event: v8::ReorderRequested) -> Self {
+        Event::ReorderRequested(event)
+    }
+}
+impl ::std::convert::From<v8::RequiredChecksRemoved> for Event {
+    fn from(event: v8::RequiredChecksRemoved) -> Self {
+        Event::RequiredChecksRemoved(event)
+    }
+}
 impl ::std::convert::From<v8::RunClaimed> for Event {
     fn from(event: v8::RunClaimed) -> Self {
         Event::RunClaimed(event)
+    }
+}
+impl ::std::convert::From<v8::RunDeclined> for Event {
+    fn from(event: v8::RunDeclined) -> Self {
+        Event::RunDeclined(event)
     }
 }
 impl ::std::convert::From<v8::RunFinished> for Event {
@@ -329,6 +553,21 @@ impl ::std::convert::From<v8::RunResultSigned> for Event {
         Event::RunResultSigned(event)
     }
 }
+impl ::std::convert::From<v8::RunStarted> for Event {
+    fn from(event: v8::RunStarted) -> Self {
+        Event::RunStarted(event)
+    }
+}
+impl ::std::convert::From<v8::SettingsErrorFound> for Event {
+    fn from(event: v8::SettingsErrorFound) -> Self {
+        Event::SettingsErrorFound(event)
+    }
+}
+impl ::std::convert::From<v8::SubmissionAlreadyLanded> for Event {
+    fn from(event: v8::SubmissionAlreadyLanded) -> Self {
+        Event::SubmissionAlreadyLanded(event)
+    }
+}
 impl ::std::convert::From<v8::SubmissionNumberingStarted> for Event {
     fn from(event: v8::SubmissionNumberingStarted) -> Self {
         Event::SubmissionNumberingStarted(event)
@@ -339,6 +578,11 @@ impl ::std::convert::From<v8::SubmissionRejected> for Event {
         Event::SubmissionRejected(event)
     }
 }
+impl ::std::convert::From<v8::SubmissionReordered> for Event {
+    fn from(event: v8::SubmissionReordered) -> Self {
+        Event::SubmissionReordered(event)
+    }
+}
 impl ::std::convert::From<v8::SubmissionWithdrawn> for Event {
     fn from(event: v8::SubmissionWithdrawn) -> Self {
         Event::SubmissionWithdrawn(event)
@@ -347,6 +591,21 @@ impl ::std::convert::From<v8::SubmissionWithdrawn> for Event {
 impl ::std::convert::From<v8::SubmitterKept> for Event {
     fn from(event: v8::SubmitterKept) -> Self {
         Event::SubmitterKept(event)
+    }
+}
+impl ::std::convert::From<v8::TestQuarantineRequested> for Event {
+    fn from(event: v8::TestQuarantineRequested) -> Self {
+        Event::TestQuarantineRequested(event)
+    }
+}
+impl ::std::convert::From<v8::TestQuarantined> for Event {
+    fn from(event: v8::TestQuarantined) -> Self {
+        Event::V8TestQuarantined(event)
+    }
+}
+impl ::std::convert::From<v8::TestReleased> for Event {
+    fn from(event: v8::TestReleased) -> Self {
+        Event::V8TestReleased(event)
     }
 }
 impl ::std::convert::From<v8::WithdrawalRequested> for Event {
@@ -391,24 +650,61 @@ impl Event {
             Event::TestFlaky(_) => "v7.TestFlaky",
             Event::TestQuarantined(_) => "v7.TestQuarantined",
             Event::TestReleased(_) => "v7.TestReleased",
+            Event::AgentRunFinished(_) => "v8.AgentRunFinished",
+            Event::BranchArchived(_) => "v8.BranchArchived",
+            Event::BranchCreated(_) => "v8.BranchCreated",
+            Event::BranchDeleted(_) => "v8.BranchDeleted",
+            Event::BranchGatesChanged(_) => "v8.BranchGatesChanged",
+            Event::BranchMoved(_) => "v8.BranchMoved",
+            Event::BranchProblemFixed(_) => "v8.BranchProblemFixed",
+            Event::BranchProblemFound(_) => "v8.BranchProblemFound",
+            Event::CheckRequestDelayed(_) => "v8.CheckRequestDelayed",
+            Event::CheckRequested(_) => "v8.CheckRequested",
+            Event::CheckResultsRecorded(_) => "v8.CheckResultsRecorded",
+            Event::ChecksSkipped(_) => "v8.ChecksSkipped",
+            Event::CombinationDiscarded(_) => "v8.CombinationDiscarded",
             Event::CombinationFailed(_) => "v8.CombinationFailed",
             Event::CombinationFormed(_) => "v8.CombinationFormed",
             Event::Decided(_) => "v8.Decided",
+            Event::ExternalCallFinished(_) => "v8.ExternalCallFinished",
+            Event::ExternalCallStarted(_) => "v8.ExternalCallStarted",
+            Event::FlakyTestFound(_) => "v8.FlakyTestFound",
             Event::LandingCancelled(_) => "v8.LandingCancelled",
             Event::LandingCompleted(_) => "v8.LandingCompleted",
+            Event::LandingMissing(_) => "v8.LandingMissing",
             Event::LandingPushRejected(_) => "v8.LandingPushRejected",
             Event::LandingStarted(_) => "v8.LandingStarted",
             Event::LeadAcquired(_) => "v8.LeadAcquired",
             Event::MergeConflictFound(_) => "v8.MergeConflictFound",
+            Event::MissingLandingAcceptRequested(_) => "v8.MissingLandingAcceptRequested",
+            Event::MissingLandingAccepted(_) => "v8.MissingLandingAccepted",
+            Event::MissingLandingRestored(_) => "v8.MissingLandingRestored",
+            Event::V8PreviewDeclined(_) => "v8.PreviewDeclined",
+            Event::V8PreviewEnded(_) => "v8.PreviewEnded",
+            Event::PreviewReady(_) => "v8.PreviewReady",
+            Event::PreviewRequested(_) => "v8.PreviewRequested",
+            Event::V8PreviewStarted(_) => "v8.PreviewStarted",
+            Event::PreviewStopRequested(_) => "v8.PreviewStopRequested",
+            Event::ReorderRefused(_) => "v8.ReorderRefused",
+            Event::ReorderRequested(_) => "v8.ReorderRequested",
+            Event::RequiredChecksRemoved(_) => "v8.RequiredChecksRemoved",
             Event::RunClaimed(_) => "v8.RunClaimed",
+            Event::RunDeclined(_) => "v8.RunDeclined",
             Event::RunFinished(_) => "v8.RunFinished",
             Event::RunLost(_) => "v8.RunLost",
             Event::RunPlanned(_) => "v8.RunPlanned",
             Event::RunResultSigned(_) => "v8.RunResultSigned",
+            Event::RunStarted(_) => "v8.RunStarted",
+            Event::SettingsErrorFound(_) => "v8.SettingsErrorFound",
+            Event::SubmissionAlreadyLanded(_) => "v8.SubmissionAlreadyLanded",
             Event::SubmissionNumberingStarted(_) => "v8.SubmissionNumberingStarted",
             Event::SubmissionRejected(_) => "v8.SubmissionRejected",
+            Event::SubmissionReordered(_) => "v8.SubmissionReordered",
             Event::SubmissionWithdrawn(_) => "v8.SubmissionWithdrawn",
             Event::SubmitterKept(_) => "v8.SubmitterKept",
+            Event::TestQuarantineRequested(_) => "v8.TestQuarantineRequested",
+            Event::V8TestQuarantined(_) => "v8.TestQuarantined",
+            Event::V8TestReleased(_) => "v8.TestReleased",
             Event::WithdrawalRequested(_) => "v8.WithdrawalRequested",
             Event::WorkSubmitted(_) => "v8.WorkSubmitted",
         }
@@ -441,24 +737,61 @@ impl Event {
             Event::TestFlaky(_) => 7,
             Event::TestQuarantined(_) => 7,
             Event::TestReleased(_) => 7,
+            Event::AgentRunFinished(_) => 8,
+            Event::BranchArchived(_) => 8,
+            Event::BranchCreated(_) => 8,
+            Event::BranchDeleted(_) => 8,
+            Event::BranchGatesChanged(_) => 8,
+            Event::BranchMoved(_) => 8,
+            Event::BranchProblemFixed(_) => 8,
+            Event::BranchProblemFound(_) => 8,
+            Event::CheckRequestDelayed(_) => 8,
+            Event::CheckRequested(_) => 8,
+            Event::CheckResultsRecorded(_) => 8,
+            Event::ChecksSkipped(_) => 8,
+            Event::CombinationDiscarded(_) => 8,
             Event::CombinationFailed(_) => 8,
             Event::CombinationFormed(_) => 8,
             Event::Decided(_) => 8,
+            Event::ExternalCallFinished(_) => 8,
+            Event::ExternalCallStarted(_) => 8,
+            Event::FlakyTestFound(_) => 8,
             Event::LandingCancelled(_) => 8,
             Event::LandingCompleted(_) => 8,
+            Event::LandingMissing(_) => 8,
             Event::LandingPushRejected(_) => 8,
             Event::LandingStarted(_) => 8,
             Event::LeadAcquired(_) => 8,
             Event::MergeConflictFound(_) => 8,
+            Event::MissingLandingAcceptRequested(_) => 8,
+            Event::MissingLandingAccepted(_) => 8,
+            Event::MissingLandingRestored(_) => 8,
+            Event::V8PreviewDeclined(_) => 8,
+            Event::V8PreviewEnded(_) => 8,
+            Event::PreviewReady(_) => 8,
+            Event::PreviewRequested(_) => 8,
+            Event::V8PreviewStarted(_) => 8,
+            Event::PreviewStopRequested(_) => 8,
+            Event::ReorderRefused(_) => 8,
+            Event::ReorderRequested(_) => 8,
+            Event::RequiredChecksRemoved(_) => 8,
             Event::RunClaimed(_) => 8,
+            Event::RunDeclined(_) => 8,
             Event::RunFinished(_) => 8,
             Event::RunLost(_) => 8,
             Event::RunPlanned(_) => 8,
             Event::RunResultSigned(_) => 8,
+            Event::RunStarted(_) => 8,
+            Event::SettingsErrorFound(_) => 8,
+            Event::SubmissionAlreadyLanded(_) => 8,
             Event::SubmissionNumberingStarted(_) => 8,
             Event::SubmissionRejected(_) => 8,
+            Event::SubmissionReordered(_) => 8,
             Event::SubmissionWithdrawn(_) => 8,
             Event::SubmitterKept(_) => 8,
+            Event::TestQuarantineRequested(_) => 8,
+            Event::V8TestQuarantined(_) => 8,
+            Event::V8TestReleased(_) => 8,
             Event::WithdrawalRequested(_) => 8,
             Event::WorkSubmitted(_) => 8,
         }
@@ -492,24 +825,61 @@ impl Event {
             Event::TestFlaky(event) => ::serde_json::to_value(event),
             Event::TestQuarantined(event) => ::serde_json::to_value(event),
             Event::TestReleased(event) => ::serde_json::to_value(event),
+            Event::AgentRunFinished(event) => ::serde_json::to_value(event),
+            Event::BranchArchived(event) => ::serde_json::to_value(event),
+            Event::BranchCreated(event) => ::serde_json::to_value(event),
+            Event::BranchDeleted(event) => ::serde_json::to_value(event),
+            Event::BranchGatesChanged(event) => ::serde_json::to_value(event),
+            Event::BranchMoved(event) => ::serde_json::to_value(event),
+            Event::BranchProblemFixed(event) => ::serde_json::to_value(event),
+            Event::BranchProblemFound(event) => ::serde_json::to_value(event),
+            Event::CheckRequestDelayed(event) => ::serde_json::to_value(event),
+            Event::CheckRequested(event) => ::serde_json::to_value(event),
+            Event::CheckResultsRecorded(event) => ::serde_json::to_value(event),
+            Event::ChecksSkipped(event) => ::serde_json::to_value(event),
+            Event::CombinationDiscarded(event) => ::serde_json::to_value(event),
             Event::CombinationFailed(event) => ::serde_json::to_value(event),
             Event::CombinationFormed(event) => ::serde_json::to_value(event),
             Event::Decided(event) => ::serde_json::to_value(event),
+            Event::ExternalCallFinished(event) => ::serde_json::to_value(event),
+            Event::ExternalCallStarted(event) => ::serde_json::to_value(event),
+            Event::FlakyTestFound(event) => ::serde_json::to_value(event),
             Event::LandingCancelled(event) => ::serde_json::to_value(event),
             Event::LandingCompleted(event) => ::serde_json::to_value(event),
+            Event::LandingMissing(event) => ::serde_json::to_value(event),
             Event::LandingPushRejected(event) => ::serde_json::to_value(event),
             Event::LandingStarted(event) => ::serde_json::to_value(event),
             Event::LeadAcquired(event) => ::serde_json::to_value(event),
             Event::MergeConflictFound(event) => ::serde_json::to_value(event),
+            Event::MissingLandingAcceptRequested(event) => ::serde_json::to_value(event),
+            Event::MissingLandingAccepted(event) => ::serde_json::to_value(event),
+            Event::MissingLandingRestored(event) => ::serde_json::to_value(event),
+            Event::V8PreviewDeclined(event) => ::serde_json::to_value(event),
+            Event::V8PreviewEnded(event) => ::serde_json::to_value(event),
+            Event::PreviewReady(event) => ::serde_json::to_value(event),
+            Event::PreviewRequested(event) => ::serde_json::to_value(event),
+            Event::V8PreviewStarted(event) => ::serde_json::to_value(event),
+            Event::PreviewStopRequested(event) => ::serde_json::to_value(event),
+            Event::ReorderRefused(event) => ::serde_json::to_value(event),
+            Event::ReorderRequested(event) => ::serde_json::to_value(event),
+            Event::RequiredChecksRemoved(event) => ::serde_json::to_value(event),
             Event::RunClaimed(event) => ::serde_json::to_value(event),
+            Event::RunDeclined(event) => ::serde_json::to_value(event),
             Event::RunFinished(event) => ::serde_json::to_value(event),
             Event::RunLost(event) => ::serde_json::to_value(event),
             Event::RunPlanned(event) => ::serde_json::to_value(event),
             Event::RunResultSigned(event) => ::serde_json::to_value(event),
+            Event::RunStarted(event) => ::serde_json::to_value(event),
+            Event::SettingsErrorFound(event) => ::serde_json::to_value(event),
+            Event::SubmissionAlreadyLanded(event) => ::serde_json::to_value(event),
             Event::SubmissionNumberingStarted(event) => ::serde_json::to_value(event),
             Event::SubmissionRejected(event) => ::serde_json::to_value(event),
+            Event::SubmissionReordered(event) => ::serde_json::to_value(event),
             Event::SubmissionWithdrawn(event) => ::serde_json::to_value(event),
             Event::SubmitterKept(event) => ::serde_json::to_value(event),
+            Event::TestQuarantineRequested(event) => ::serde_json::to_value(event),
+            Event::V8TestQuarantined(event) => ::serde_json::to_value(event),
+            Event::V8TestReleased(event) => ::serde_json::to_value(event),
             Event::WithdrawalRequested(event) => ::serde_json::to_value(event),
             Event::WorkSubmitted(event) => ::serde_json::to_value(event),
         };
@@ -666,6 +1036,71 @@ impl Event {
                     .map(Event::TestReleased)
                     .map_err(|_| unread())
             }
+            "v8.AgentRunFinished" => {
+                ::serde_json::from_value(args)
+                    .map(Event::AgentRunFinished)
+                    .map_err(|_| unread())
+            }
+            "v8.BranchArchived" => {
+                ::serde_json::from_value(args)
+                    .map(Event::BranchArchived)
+                    .map_err(|_| unread())
+            }
+            "v8.BranchCreated" => {
+                ::serde_json::from_value(args)
+                    .map(Event::BranchCreated)
+                    .map_err(|_| unread())
+            }
+            "v8.BranchDeleted" => {
+                ::serde_json::from_value(args)
+                    .map(Event::BranchDeleted)
+                    .map_err(|_| unread())
+            }
+            "v8.BranchGatesChanged" => {
+                ::serde_json::from_value(args)
+                    .map(Event::BranchGatesChanged)
+                    .map_err(|_| unread())
+            }
+            "v8.BranchMoved" => {
+                ::serde_json::from_value(args)
+                    .map(Event::BranchMoved)
+                    .map_err(|_| unread())
+            }
+            "v8.BranchProblemFixed" => {
+                ::serde_json::from_value(args)
+                    .map(Event::BranchProblemFixed)
+                    .map_err(|_| unread())
+            }
+            "v8.BranchProblemFound" => {
+                ::serde_json::from_value(args)
+                    .map(Event::BranchProblemFound)
+                    .map_err(|_| unread())
+            }
+            "v8.CheckRequestDelayed" => {
+                ::serde_json::from_value(args)
+                    .map(Event::CheckRequestDelayed)
+                    .map_err(|_| unread())
+            }
+            "v8.CheckRequested" => {
+                ::serde_json::from_value(args)
+                    .map(Event::CheckRequested)
+                    .map_err(|_| unread())
+            }
+            "v8.CheckResultsRecorded" => {
+                ::serde_json::from_value(args)
+                    .map(Event::CheckResultsRecorded)
+                    .map_err(|_| unread())
+            }
+            "v8.ChecksSkipped" => {
+                ::serde_json::from_value(args)
+                    .map(Event::ChecksSkipped)
+                    .map_err(|_| unread())
+            }
+            "v8.CombinationDiscarded" => {
+                ::serde_json::from_value(args)
+                    .map(Event::CombinationDiscarded)
+                    .map_err(|_| unread())
+            }
             "v8.CombinationFailed" => {
                 ::serde_json::from_value(args)
                     .map(Event::CombinationFailed)
@@ -679,6 +1114,21 @@ impl Event {
             "v8.Decided" => {
                 ::serde_json::from_value(args).map(Event::Decided).map_err(|_| unread())
             }
+            "v8.ExternalCallFinished" => {
+                ::serde_json::from_value(args)
+                    .map(Event::ExternalCallFinished)
+                    .map_err(|_| unread())
+            }
+            "v8.ExternalCallStarted" => {
+                ::serde_json::from_value(args)
+                    .map(Event::ExternalCallStarted)
+                    .map_err(|_| unread())
+            }
+            "v8.FlakyTestFound" => {
+                ::serde_json::from_value(args)
+                    .map(Event::FlakyTestFound)
+                    .map_err(|_| unread())
+            }
             "v8.LandingCancelled" => {
                 ::serde_json::from_value(args)
                     .map(Event::LandingCancelled)
@@ -687,6 +1137,11 @@ impl Event {
             "v8.LandingCompleted" => {
                 ::serde_json::from_value(args)
                     .map(Event::LandingCompleted)
+                    .map_err(|_| unread())
+            }
+            "v8.LandingMissing" => {
+                ::serde_json::from_value(args)
+                    .map(Event::LandingMissing)
                     .map_err(|_| unread())
             }
             "v8.LandingPushRejected" => {
@@ -709,9 +1164,74 @@ impl Event {
                     .map(Event::MergeConflictFound)
                     .map_err(|_| unread())
             }
+            "v8.MissingLandingAcceptRequested" => {
+                ::serde_json::from_value(args)
+                    .map(Event::MissingLandingAcceptRequested)
+                    .map_err(|_| unread())
+            }
+            "v8.MissingLandingAccepted" => {
+                ::serde_json::from_value(args)
+                    .map(Event::MissingLandingAccepted)
+                    .map_err(|_| unread())
+            }
+            "v8.MissingLandingRestored" => {
+                ::serde_json::from_value(args)
+                    .map(Event::MissingLandingRestored)
+                    .map_err(|_| unread())
+            }
+            "v8.PreviewDeclined" => {
+                ::serde_json::from_value(args)
+                    .map(Event::V8PreviewDeclined)
+                    .map_err(|_| unread())
+            }
+            "v8.PreviewEnded" => {
+                ::serde_json::from_value(args)
+                    .map(Event::V8PreviewEnded)
+                    .map_err(|_| unread())
+            }
+            "v8.PreviewReady" => {
+                ::serde_json::from_value(args)
+                    .map(Event::PreviewReady)
+                    .map_err(|_| unread())
+            }
+            "v8.PreviewRequested" => {
+                ::serde_json::from_value(args)
+                    .map(Event::PreviewRequested)
+                    .map_err(|_| unread())
+            }
+            "v8.PreviewStarted" => {
+                ::serde_json::from_value(args)
+                    .map(Event::V8PreviewStarted)
+                    .map_err(|_| unread())
+            }
+            "v8.PreviewStopRequested" => {
+                ::serde_json::from_value(args)
+                    .map(Event::PreviewStopRequested)
+                    .map_err(|_| unread())
+            }
+            "v8.ReorderRefused" => {
+                ::serde_json::from_value(args)
+                    .map(Event::ReorderRefused)
+                    .map_err(|_| unread())
+            }
+            "v8.ReorderRequested" => {
+                ::serde_json::from_value(args)
+                    .map(Event::ReorderRequested)
+                    .map_err(|_| unread())
+            }
+            "v8.RequiredChecksRemoved" => {
+                ::serde_json::from_value(args)
+                    .map(Event::RequiredChecksRemoved)
+                    .map_err(|_| unread())
+            }
             "v8.RunClaimed" => {
                 ::serde_json::from_value(args)
                     .map(Event::RunClaimed)
+                    .map_err(|_| unread())
+            }
+            "v8.RunDeclined" => {
+                ::serde_json::from_value(args)
+                    .map(Event::RunDeclined)
                     .map_err(|_| unread())
             }
             "v8.RunFinished" => {
@@ -732,6 +1252,21 @@ impl Event {
                     .map(Event::RunResultSigned)
                     .map_err(|_| unread())
             }
+            "v8.RunStarted" => {
+                ::serde_json::from_value(args)
+                    .map(Event::RunStarted)
+                    .map_err(|_| unread())
+            }
+            "v8.SettingsErrorFound" => {
+                ::serde_json::from_value(args)
+                    .map(Event::SettingsErrorFound)
+                    .map_err(|_| unread())
+            }
+            "v8.SubmissionAlreadyLanded" => {
+                ::serde_json::from_value(args)
+                    .map(Event::SubmissionAlreadyLanded)
+                    .map_err(|_| unread())
+            }
             "v8.SubmissionNumberingStarted" => {
                 ::serde_json::from_value(args)
                     .map(Event::SubmissionNumberingStarted)
@@ -742,6 +1277,11 @@ impl Event {
                     .map(Event::SubmissionRejected)
                     .map_err(|_| unread())
             }
+            "v8.SubmissionReordered" => {
+                ::serde_json::from_value(args)
+                    .map(Event::SubmissionReordered)
+                    .map_err(|_| unread())
+            }
             "v8.SubmissionWithdrawn" => {
                 ::serde_json::from_value(args)
                     .map(Event::SubmissionWithdrawn)
@@ -750,6 +1290,21 @@ impl Event {
             "v8.SubmitterKept" => {
                 ::serde_json::from_value(args)
                     .map(Event::SubmitterKept)
+                    .map_err(|_| unread())
+            }
+            "v8.TestQuarantineRequested" => {
+                ::serde_json::from_value(args)
+                    .map(Event::TestQuarantineRequested)
+                    .map_err(|_| unread())
+            }
+            "v8.TestQuarantined" => {
+                ::serde_json::from_value(args)
+                    .map(Event::V8TestQuarantined)
+                    .map_err(|_| unread())
+            }
+            "v8.TestReleased" => {
+                ::serde_json::from_value(args)
+                    .map(Event::V8TestReleased)
                     .map_err(|_| unread())
             }
             "v8.WithdrawalRequested" => {
@@ -854,6 +1409,45 @@ impl Event {
                 Event::TestReleased(event) => {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
+                Event::AgentRunFinished(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::BranchArchived(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::BranchCreated(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::BranchDeleted(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::BranchGatesChanged(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::BranchMoved(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::BranchProblemFixed(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::BranchProblemFound(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::CheckRequestDelayed(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::CheckRequested(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::CheckResultsRecorded(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::ChecksSkipped(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::CombinationDiscarded(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
                 Event::CombinationFailed(event) => {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
@@ -863,10 +1457,22 @@ impl Event {
                 Event::Decided(event) => {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
+                Event::ExternalCallFinished(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::ExternalCallStarted(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::FlakyTestFound(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
                 Event::LandingCancelled(event) => {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
                 Event::LandingCompleted(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::LandingMissing(event) => {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
                 Event::LandingPushRejected(event) => {
@@ -881,7 +1487,46 @@ impl Event {
                 Event::MergeConflictFound(event) => {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
+                Event::MissingLandingAcceptRequested(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::MissingLandingAccepted(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::MissingLandingRestored(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::V8PreviewDeclined(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::V8PreviewEnded(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::PreviewReady(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::PreviewRequested(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::V8PreviewStarted(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::PreviewStopRequested(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::ReorderRefused(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::ReorderRequested(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::RequiredChecksRemoved(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
                 Event::RunClaimed(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::RunDeclined(event) => {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
                 Event::RunFinished(event) => {
@@ -896,16 +1541,37 @@ impl Event {
                 Event::RunResultSigned(event) => {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
+                Event::RunStarted(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::SettingsErrorFound(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::SubmissionAlreadyLanded(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
                 Event::SubmissionNumberingStarted(event) => {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
                 Event::SubmissionRejected(event) => {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
+                Event::SubmissionReordered(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
                 Event::SubmissionWithdrawn(event) => {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
                 Event::SubmitterKept(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::TestQuarantineRequested(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::V8TestQuarantined(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::V8TestReleased(event) => {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
                 Event::WithdrawalRequested(event) => {

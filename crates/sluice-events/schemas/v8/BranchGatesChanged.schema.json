@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BranchGatesChanged",
+  "description": "A landing on main changed what must pass before work lands on each branch. Only the Teams page reads it: every decision reads the file itself.",
+  "x-permission": "boomdrive.host.report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_id",
+    "repository",
+    "branch",
+    "branch_has_remote",
+    "host",
+    "cause",
+    "at",
+    "revision",
+    "gates"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "branch": {
+      "type": "string"
+    },
+    "branch_has_remote": {
+      "type": "boolean",
+      "description": "False for a branch that only this computer has."
+    },
+    "host": {
+      "type": "string",
+      "description": "The computer that wrote the event."
+    },
+    "cause": {
+      "type": "string",
+      "description": "The request or the event that made Sluice write this one, by its id."
+    },
+    "at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "revision": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+      "description": "The commit of main that changed it."
+    },
+    "gates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "branch_pattern": {
+            "type": "string"
+          },
+          "required_checks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "promotion_policy": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "manual"
+            ],
+            "description": "Manual also needs an approval."
+          },
+          "approvers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Teams that may approve."
+          }
+        },
+        "required": [
+          "branch_pattern",
+          "required_checks",
+          "promotion_policy",
+          "approvers"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Every branch pattern, in the order that Sluice matches them."
+    }
+  },
+  "examples": [
+    {
+      "event_id": "0190b1c2-005e-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "acme/shop",
+      "branch": "main",
+      "branch_has_remote": true,
+      "host": "studio",
+      "cause": "0190b1c2-005f-7c3e-9e21-4f0d6b7c8a91",
+      "at": "2026-12-25T09:20:00Z",
+      "revision": "9b2d7c1e0f3a4b5c6d7e8f901a2b3c4d5e6f7a8b",
+      "gates": [
+        {
+          "branch_pattern": "bolt/*",
+          "required_checks": [
+            "#check-static"
+          ],
+          "promotion_policy": "auto",
+          "approvers": []
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ReorderRequested",
+  "description": "Someone asked to change a submission's priority or order.",
+  "x-permission": "boomdrive.host.report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_id",
+    "repository",
+    "branch",
+    "branch_has_remote",
+    "host",
+    "cause",
+    "at",
+    "submission_id",
+    "requested_by",
+    "land_after_submission_ids",
+    "priority"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "branch": {
+      "type": "string"
+    },
+    "branch_has_remote": {
+      "type": "boolean",
+      "description": "False for a branch that only this computer has."
+    },
+    "host": {
+      "type": "string",
+      "description": "The computer that wrote the event."
+    },
+    "cause": {
+      "type": "string",
+      "description": "The request or the event that made Sluice write this one, by its id."
+    },
+    "at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "submission_id": {
+      "type": "string"
+    },
+    "requested_by": {
+      "type": "string",
+      "description": "The program or person that asked."
+    },
+    "land_after_submission_ids": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "description": "Null leaves the order as it is."
+    },
+    "priority": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "Null leaves the priority as it is.",
+      "maximum": 9007199254740991,
+      "minimum": -9007199254740991
+    }
+  },
+  "examples": [
+    {
+      "event_id": "0190b1c2-0009-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "acme/shop",
+      "branch": "main",
+      "branch_has_remote": true,
+      "host": "studio",
+      "cause": "0190b1c2-000a-7c3e-9e21-4f0d6b7c8a91",
+      "at": "2026-12-25T09:20:00Z",
+      "submission_id": "s8f3k",
+      "requested_by": "flume",
+      "land_after_submission_ids": [
+        "s2c9d"
+      ],
+      "priority": 5
+    }
+  ]
+}

@@ -1,0 +1,246 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CheckResultsRecorded",
+  "description": "Results of a run with more than 200 checks, in parts, before the run's end.",
+  "x-permission": "boomdrive.host.report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_id",
+    "repository",
+    "branch",
+    "branch_has_remote",
+    "host",
+    "cause",
+    "at",
+    "run_id",
+    "claim_event_id",
+    "check_results"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "branch": {
+      "type": "string"
+    },
+    "branch_has_remote": {
+      "type": "boolean",
+      "description": "False for a branch that only this computer has."
+    },
+    "host": {
+      "type": "string",
+      "description": "The computer that wrote the event."
+    },
+    "cause": {
+      "type": "string",
+      "description": "The request or the event that made Sluice write this one, by its id."
+    },
+    "at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "claim_event_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Null for an agent's own run.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "check_results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "check": {
+            "type": "string"
+          },
+          "cache_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "passed",
+              "failed",
+              "no_result"
+            ],
+            "description": "What happened."
+          },
+          "outcome_for_gate": {
+            "type": "string",
+            "enum": [
+              "passed",
+              "failed",
+              "no_result"
+            ],
+            "description": "Differs from outcome when only quarantined tests failed."
+          },
+          "not_counted_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why a pass does not count. One of: unverified_cache_entry, untrusted_signer, record_not_saved; or null.",
+            "pattern": "^(unverified_cache_entry|untrusted_signer|record_not_saved)$"
+          },
+          "from_cache": {
+            "type": "boolean"
+          },
+          "never_cached": {
+            "type": "boolean"
+          },
+          "failed_dependencies": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tasks it needed that failed."
+          },
+          "missing_input_file": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A file the check reads that is not on the branch."
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "maximum": 9007199254740991,
+            "minimum": 0
+          },
+          "attempt_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "maximum": 9007199254740991,
+            "minimum": 0
+          },
+          "cpu_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "maximum": 9007199254740991,
+            "minimum": 0
+          },
+          "peak_memory_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "maximum": 9007199254740991,
+            "minimum": 0
+          },
+          "failed_tests": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The first 50."
+          },
+          "quarantined_tests_passed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "quarantined_tests_failed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "These do not fail the check."
+          },
+          "test_report_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "required": [
+          "check",
+          "cache_key",
+          "outcome",
+          "outcome_for_gate",
+          "not_counted_reason",
+          "from_cache",
+          "never_cached",
+          "failed_dependencies",
+          "missing_input_file",
+          "error_message",
+          "duration_ms",
+          "attempt_count",
+          "cpu_ms",
+          "peak_memory_bytes",
+          "failed_tests",
+          "quarantined_tests_passed",
+          "quarantined_tests_failed",
+          "test_report_sha256"
+        ],
+        "additionalProperties": false
+      },
+      "description": "One plain record per check, 200 at most."
+    }
+  },
+  "examples": [
+    {
+      "event_id": "0190b1c2-002a-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "acme/shop",
+      "branch": "main",
+      "branch_has_remote": true,
+      "host": "studio",
+      "cause": "0190b1c2-002b-7c3e-9e21-4f0d6b7c8a91",
+      "at": "2026-12-25T09:20:00Z",
+      "run_id": "c17/0",
+      "claim_event_id": "0190b1c2-002c-7c3e-9e21-4f0d6b7c8a91",
+      "check_results": [
+        {
+          "check": "cli:test",
+          "cache_key": "c4ca4238a0b92382",
+          "outcome": "failed",
+          "outcome_for_gate": "failed",
+          "not_counted_reason": null,
+          "from_cache": false,
+          "never_cached": false,
+          "failed_dependencies": [],
+          "missing_input_file": null,
+          "error_message": null,
+          "duration_ms": 81200,
+          "attempt_count": 1,
+          "cpu_ms": 240100,
+          "peak_memory_bytes": 734003200,
+          "failed_tests": [
+            "cli::a_refund_is_refused"
+          ],
+          "quarantined_tests_passed": [],
+          "quarantined_tests_failed": [],
+          "test_report_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+        }
+      ]
+    }
+  ]
+}

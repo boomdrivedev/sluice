@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RequiredChecksRemoved",
+  "description": "A combination's own changes delete required checks, so those need no result.",
+  "x-permission": "boomdrive.host.report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_id",
+    "repository",
+    "branch",
+    "branch_has_remote",
+    "host",
+    "cause",
+    "at",
+    "combination_id",
+    "removed_checks",
+    "lead_term"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "branch": {
+      "type": "string"
+    },
+    "branch_has_remote": {
+      "type": "boolean",
+      "description": "False for a branch that only this computer has."
+    },
+    "host": {
+      "type": "string",
+      "description": "The computer that wrote the event."
+    },
+    "cause": {
+      "type": "string",
+      "description": "The request or the event that made Sluice write this one, by its id."
+    },
+    "at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "combination_id": {
+      "type": "string"
+    },
+    "removed_checks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "lead_term": {
+      "type": "integer",
+      "description": "How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.",
+      "maximum": 9007199254740991,
+      "minimum": 0
+    }
+  },
+  "examples": [
+    {
+      "event_id": "0190b1c2-0019-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "acme/shop",
+      "branch": "main",
+      "branch_has_remote": true,
+      "host": "studio",
+      "cause": "0190b1c2-001a-7c3e-9e21-4f0d6b7c8a91",
+      "at": "2026-12-25T09:20:00Z",
+      "combination_id": "c17",
+      "removed_checks": [
+        "cli:old-test"
+      ],
+      "lead_term": 7
+    }
+  ]
+}
