@@ -521,8 +521,7 @@ impl BranchQueues {
                     true => run_waits(&line, host),
                     false => {
                         let another = lead.is_some_and(|lead| lead != host);
-                        work_waits(&line)
-                            || (another && locked(&self.waiting).contains(&branch))
+                        work_waits(&line) || (another && locked(&self.waiting).contains(&branch))
                     }
                 };
             }

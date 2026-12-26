@@ -10,7 +10,7 @@ use super::*;
 use crate::drive::tests::{attach, build, run, MemoryKeys};
 use crate::drive::{host_calls, Accounts, SPOKEN};
 use crate::live::tests::{alive_of, facts, pass, unpushable, Cloud, Door, SETTLED};
-use crate::live::Link;
+use crate::live::{Link, Links};
 
 const LEASE: Duration = Duration::from_secs(300);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -115,11 +115,14 @@ impl Computer {
                 keys: Arc::new(MemoryKeys::default()),
                 words: host_calls(),
             })
-            .linked(Box::new(move |drive, _| {
-                let door = of[drive].door(HOST);
-                locked(&made).push((drive.to_string(), door.clone()));
-                Some(door as Arc<dyn Link>)
-            }));
+            .linked(Links {
+                of: Box::new(move |drive, _| {
+                    let door = of[drive].door(HOST);
+                    locked(&made).push((drive.to_string(), door.clone()));
+                    Some(door as Arc<dyn Link>)
+                }),
+                every: live::EVERY,
+            });
         Computer {
             kit: kit.clone(),
             stores: Arc::new(stores),
@@ -415,7 +418,9 @@ fn the_list_is_read_while_a_run_waits_on_another_host() {
             "run_id": "c1/0", "claim_event_id": "0190b1c2-0007-7c3e-9e21-4f0d6b7c8a91",
             "lead_term": 1, "host": HOST,
         });
-        deneb.hears("d1", vec![event(8, "RunLost", SHOP, lost)]).await;
+        deneb
+            .hears("d1", vec![event(8, "RunLost", SHOP, lost)])
+            .await;
         deneb.ask(&state, show).await;
         pass(10 * MINUTE).await;
         assert!(cloud.reads(HOST) <= held + 1);
@@ -437,14 +442,18 @@ fn what_a_gone_lead_still_owes_is_watched_for() {
         deneb.ask(&state, |s| s.shows(alive_of(HOST))).await;
         pass(10 * MINUTE).await;
         assert_eq!(cloud.reads(HOST), 0);
-        deneb.ask(&state, |s| s.waits_for_a_lead("main", true)).await;
+        deneb
+            .ask(&state, |s| s.waits_for_a_lead("main", true))
+            .await;
         pass(6 * MINUTE).await;
         let now = deneb.ask(&state, connected).await;
         let Presence::NotConnected { unseen } = now.of("vega") else {
             panic!("{now:?}")
         };
         assert!(unseen >= LEASE, "{unseen:?}");
-        deneb.ask(&state, |s| s.waits_for_a_lead("main", false)).await;
+        deneb
+            .ask(&state, |s| s.waits_for_a_lead("main", false))
+            .await;
         let reads = cloud.reads(HOST);
         pass(10 * MINUTE).await;
         assert!(cloud.reads(HOST) <= reads + 1);

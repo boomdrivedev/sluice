@@ -72,7 +72,7 @@ use crate::{host_events, identifiers, tables};
 use weir_resident::queues::Tables;
 
 use crate::files::HostFiles;
-use crate::live::{Links, Live, Tells};
+use crate::live::{self, Links, Live, Tells};
 use crate::previewed::{lacking, reason, say, Act, OfPreview, Says};
 use crate::queues::{BranchQueues, Clock};
 use crate::state::{locked, Memory};
@@ -1437,10 +1437,12 @@ impl Stores {
         };
         let synced = queues.as_ref().filter(|_| backend != Backend::None);
         let live = synced.map(|queues| {
-            let link = self.links.as_ref().and_then(|links| links(of.id(), &store));
+            let links = self.links.as_ref();
+            let link = links.and_then(|links| (links.of)(of.id(), &store));
+            let every = links.map_or(live::EVERY, |links| links.every);
             // What it spawns runs on the resident's runtime.
             let _entered = self.runtime.enter();
-            let live = Arc::new(Live::new(link, self.tells.clone()));
+            let live = Arc::new(Live::new(link, every, self.tells.clone()));
             queues.follow(&live);
             live
         });

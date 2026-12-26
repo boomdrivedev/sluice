@@ -351,9 +351,7 @@ impl StoreState {
         };
         Ok(match remote {
             true => on_remote,
-            false => {
-                BranchKey::with_no_remote(&held.repository, held.store.client_id(), branch)
-            }
+            false => BranchKey::with_no_remote(&held.repository, held.store.client_id(), branch),
         })
     }
 

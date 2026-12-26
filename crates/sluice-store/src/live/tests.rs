@@ -269,7 +269,10 @@ impl Link for Door {
         let answer = match inside.fails {
             _ if inside.old => Err("404 not found".to_string()),
             Some(fails) if fails(number) => Err("503".to_string()),
-            _ => Ok(serde_json::from_value(inside.hosts()).unwrap()),
+            _ => Ok(Heard {
+                asked: Instant::now(),
+                hosts: serde_json::from_value(inside.hosts()).unwrap(),
+            }),
         };
         Box::pin(std::future::ready(answer))
     }
@@ -327,7 +330,7 @@ fn quiet(kit: &Kit, door: Arc<Door>, host: &'static str, counts: bool) -> Watchi
         more.fetch_add(1, Ordering::Relaxed);
     });
     let tells = Arc::new(Mutex::new(vec![tell]));
-    let live = Arc::new(Live::new(Some(door.clone() as Arc<dyn Link>), tells));
+    let live = Arc::new(Live::new(Some(door.clone() as Arc<dyn Link>), EVERY, tells));
     let look = Arc::new(Mutex::new(Look {
         counts,
         host: Some(host.into()),

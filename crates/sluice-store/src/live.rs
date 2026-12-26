@@ -26,7 +26,7 @@ use weir_resident::tasks::Tasks;
 use crate::state::locked;
 
 /// How often the list is asked for while there is something to count.
-const EVERY: Duration = Duration::from_secs(30);
+pub const EVERY: Duration = Duration::from_secs(30);
 
 /// How long one read may take. The last ask that can still keep the counts
 /// goes out so long before the list grows past [`OLDEST`].
@@ -79,10 +79,17 @@ pub enum Line {
     Refused(String),
 }
 
+/// The cloud's list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Heard {
+    /// The moment before the ask went out, which its age counts from.
+    pub asked: Instant,
+    pub hosts: Vec<ConnectedHost>,
+}
+
 /// A read of the connected hosts, or in words why there is none: the cloud
 /// was not reached, or does not know the question.
-pub type Reading<'a> =
-    Pin<Box<dyn Future<Output = Result<Vec<ConnectedHost>, String>> + Send + 'a>>;
+pub type Reading<'a> = Pin<Box<dyn Future<Output = Result<Heard, String>> + Send + 'a>>;
 
 /// What the connection of one open store gives.
 pub trait Link: Send + Sync {
@@ -102,8 +109,16 @@ pub trait Link: Send + Sync {
 
 /// Gives the link of a drive's store at its opening, by the drive's id. None
 /// where nothing gives one: then nobody is known to be there or gone.
-pub type Links =
+pub type LinkOf =
     Box<dyn Fn(&str, &weir_resident::store::OpenStore) -> Option<Arc<dyn Link>> + Send + Sync>;
+
+/// The links of the stores.
+pub struct Links {
+    pub of: LinkOf,
+    /// How often each list is asked for while there is something to count:
+    /// [`EVERY`], but for a test on a real clock.
+    pub every: Duration,
+}
 
 /// Whoever is told of a change.
 type Tell = Arc<dyn Fn() + Send + Sync>;
@@ -130,6 +145,7 @@ pub(crate) struct Look {
 /// The connection of one open store, as this computer counts it.
 pub(crate) struct Live {
     link: Option<Arc<dyn Link>>,
+    every: Duration,
     state: Mutex<State>,
     tells: Tells,
     /// This computer's facts may have changed.
@@ -172,9 +188,10 @@ struct There {
 }
 
 impl Live {
-    pub(crate) fn new(link: Option<Arc<dyn Link>>, tells: Tells) -> Live {
+    pub(crate) fn new(link: Option<Arc<dyn Link>>, every: Duration, tells: Tells) -> Live {
         let live = Live {
             link,
+            every,
             state: Mutex::default(),
             tells,
             woken: Notify::new(),
@@ -232,7 +249,7 @@ impl Live {
         self.heed();
         let due = {
             let state = locked(&self.state);
-            let again = |asked: Instant| asked.elapsed() >= EVERY;
+            let again = |asked: Instant| asked.elapsed() >= self.every;
             matches!(state.line, Line::Up(_))
                 && state.list.is_none()
                 && state.asked.is_none_or(again)
@@ -251,7 +268,7 @@ impl Live {
         let called = Instant::now();
         let _one = self.asking.lock().await;
         self.heed();
-        let (line, asked) = {
+        let line = {
             let mut state = locked(&self.state);
             if state.list.as_ref().is_some_and(|list| list.asked > called) {
                 return true;
@@ -259,14 +276,13 @@ impl Live {
             if !matches!(state.line, Line::Up(_)) {
                 return false;
             }
-            let asked = Instant::now();
-            state.asked = Some(asked);
-            (state.line.clone(), asked)
+            state.asked = Some(Instant::now());
+            state.line.clone()
         };
         let read = timeout(WITHIN, link.read()).await;
         self.heed();
-        let hosts = match read {
-            Ok(Ok(hosts)) => hosts,
+        let Heard { asked, hosts } = match read {
+            Ok(Ok(heard)) => heard,
             Ok(Err(why)) => {
                 tracing::debug!("who is connected was not read: {why}");
                 return false;
@@ -371,7 +387,7 @@ impl Live {
         let now = Instant::now();
         let asks = state.asked.map_or(now, |asked| {
             let last = list.map(|list| list.asked + OLDEST - WITHIN);
-            let next = asked + EVERY;
+            let next = asked + self.every;
             last.filter(|last| asked < *last)
                 .map_or(next, |last| next.min(last))
         });
