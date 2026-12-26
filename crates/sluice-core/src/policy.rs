@@ -901,6 +901,13 @@ impl Policy {
     fn parse_whole(text: &str) -> Result<Policy> {
         let form: FileForm = toml::from_str(text).context("reading .config/sluice.toml")?;
         let tests = settings(form.tests, "[tests]")?;
+        // The suite's command, which `require` may name as its check.
+        let suite = match (tests.get("runner"), tests.get("command")) {
+            (Some(Setting::Text(runner)), Some(Setting::Text(command))) if runner == "command" => {
+                Some(command)
+            }
+            _ => None,
+        };
         // The checkout cache was once sluice's own, not a profile's, and
         // the host's shared caches replaced it
         // (`shared-caches-are-the-hosts-and-change-no-outcome`), so the
@@ -1288,7 +1295,13 @@ impl Policy {
             branches.push((
                 pattern,
                 Rules {
-                    require: require.into_iter().map(|e| e.into_inner()).collect(),
+                    require: require
+                        .into_iter()
+                        .map(|e| match suite == Some(e.get_ref()) {
+                            true => command_check(e.get_ref()),
+                            false => e.into_inner(),
+                        })
+                        .collect(),
                     require_lines,
                     policy,
                     approvers,
@@ -2118,10 +2131,35 @@ fn no_check_left_no_place(
 
 /// Whether the key `key`, of `[costs]` or of any table that names checks
 /// by task, pattern or tag, names the check `check` as a run holds it: the
-/// same task or tag, or a pattern that matches it. The one matcher of a
-/// key to a check.
+/// same task or tag, a pattern that matches it, or the command that the
+/// check is named by ([`command_check`]). The one matcher of a key to a
+/// check.
 pub fn names(key: &str, check: &str) -> bool {
-    key == check || (key.contains('*') && glob(key, check))
+    key == check || (key.contains('*') && glob(key, check)) || command_check(key) == check
+}
+
+/// The most characters of a check's name in the store.
+const CHECK_NAME: usize = 128;
+
+/// The name of the one check that the suite `command` is, under `[tests]
+/// runner = "command"`: the command, where the store takes it as a name. The
+/// store takes one line of [`CHECK_NAME`] characters at most, with no path of
+/// the computer and no secret. Any other command is named by its words with a
+/// stand-in for each of those, on one line, cut where they are too long, and
+/// by the start of their digest, so two long commands have two names.
+pub fn command_check(command: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let words = weir_words::clean(command, &weir_words::Known::default()).words;
+    let fits = !words.is_empty() && !words.contains(['\n', '\r']);
+    if fits && words.chars().count() <= CHECK_NAME {
+        return words;
+    }
+    let digest = Sha256::digest(words.as_bytes());
+    let digest: String = digest[..6].iter().map(|b| format!("{b:02x}")).collect();
+    let line = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let room = CHECK_NAME - digest.len() - "… ()".chars().count();
+    let kept: String = line.chars().take(room).collect();
+    format!("{kept}… ({digest})")
 }
 
 /// `"512M"`, `"8G"`: bytes, in powers of 1024.
@@ -2365,6 +2403,8 @@ hold = "5m"
         assert!(names("cli:build", "cli:build"));
         assert!(!names("cli:dist-*", "#check-static"));
         assert!(!names("cli:build", "cli:build-docs"));
+        let long = format!("cargo test {}", "--exclude a ".repeat(20));
+        assert!(names(&long, &command_check(&long)));
     }
 
     /// A policy with a pool on GitHub of each name in `pools`, `main`
@@ -2767,6 +2807,34 @@ hold = "5m"
             both.contains("[place]") && both.contains("[runs_on]"),
             "{both}"
         );
+    }
+
+    /// The store takes a check's name of one line and 128 characters at most,
+    /// with no path of the computer: a command that is none is named within
+    /// that, as the check of its run and as a branch's `require` names it.
+    #[test]
+    fn a_command_the_store_takes_as_no_name_gets_one_it_takes() {
+        assert_eq!(command_check("cargo test"), "cargo test");
+        let long = |last: &str| format!("cargo test {} {last}", "--exclude a".repeat(20));
+        for command in [
+            long("b"),
+            "set -e\ncargo test".to_string(),
+            "sh /Users/someone/run.sh".to_string(),
+            String::new(),
+        ] {
+            let name = command_check(&command);
+            assert!((1..=128).contains(&name.chars().count()), "{name}");
+            assert!(!name.contains(['\n', '\r']), "{name}");
+            assert_eq!(weir_words::find(&name), None, "{name}");
+        }
+        assert_ne!(command_check(&long("b")), command_check(&long("c")));
+        let text = format!(
+            "[tests]\nrunner = \"command\"\ncommand = {0:?}\n\n[branches.main]\nrequire = [{0:?}]\n",
+            long("b")
+        );
+        let policy = Policy::parse(&text).unwrap();
+        let rules = policy.rules_for("main").unwrap().unwrap();
+        assert_eq!(rules.require, [command_check(&long("b"))]);
     }
 
     /// A policy whose `main` keeps its records on its remote, requires

@@ -35,8 +35,8 @@
 //! (`a-branchs-gate-is-read-from-its-current-revision`):
 //!
 //! - `"moon"`: the affected tasks the gate requires ([`super::moon`]);
-//! - `"command"`: `sh -c <command>`, one check named by the command,
-//!   never replayed.
+//! - `"command"`: `sh -c <command>`, one check named by the command
+//!   ([`sluice_core::policy::command_check`]), never replayed.
 //!
 //! A run's own command, a session's or a preview's, runs as the command
 //! runner runs its command, in a working copy equipped by the runner
@@ -2402,17 +2402,26 @@ impl Tests for Checks {
                 .plan_by(&cx, &asks)
                 .map_err(|e| StartFailed::at(StartFailed::RUNNER, e))?,
             (Some(command), _) => {
+                // The suite's results go to the store, which takes no name
+                // that a command of any length would be; those of a run's
+                // own command stay here.
+                let check = match request.command {
+                    None => sluice_core::policy::command_check(command),
+                    Some(_) => command.to_string(),
+                };
                 Plan {
                     argv: Some(cx.argv(&["/bin/sh", "-c", command])),
-                    targets: vec![command.to_string()],
+                    targets: vec![check.clone()],
                     holds_processors: false,
                     kept_out: Vec::new(),
                     // Its key is the commit, and it is never replayed.
-                    never_cached: vec![command.to_string()],
+                    never_cached: vec![check.clone()],
                     deps: BTreeMap::new(),
                     reports: BTreeMap::new(),
                     // The command is the runner's one test.
-                    cold: cold_tests(&request.tests)?.iter().any(|c| c == command),
+                    cold: cold_tests(&request.tests)?
+                        .iter()
+                        .any(|c| c == command || *c == check),
                     // A command in a checkout that lists proto's tools may
                     // run them, moon among them, and proto stamps each
                     // toolchain it runs as used, as a moon run's does.
