@@ -269,10 +269,8 @@ With `--wait`, `sluice check` SHALL follow its checks and exit `0` once every
 one passed, and `1` once every one ended and one or more failed. With
 `--timeout` it SHALL exit `5` when the time runs out, the checks going on. A
 check that fails while it waits SHALL not run again for that ask. While a check
-waits for a machine it SHALL say so and why. A check with no result on a system
-that no ask runs it on any more, since it passed on each system that it ran on,
-SHALL not wait: it SHALL be shown as failed there, with no result, saying that a
-submission runs it. `--timeout` without `--wait` SHALL exit `64`.
+waits for a machine it SHALL say so and why. `--timeout` without `--wait` SHALL
+exit `64`.
 
 #### Scenario: Both pass
 
@@ -283,11 +281,6 @@ submission runs it. `--timeout` without `--wait` SHALL exit `64`.
 
 - **WHEN** `app:tools` fails while `#check-e2e` still runs, and `#check-e2e` then passes
 - **THEN** the command exits `1` once both ended, and `app:tools` ran once
-
-#### Scenario: The policy adds a system since
-
-- **WHEN** `app:tools` passed at the commit on `linux-x64`, the policy asks it on `macos-arm64` too since, and it is asked for again with `--wait`
-- **THEN** no run is opened for it, the answer says that it has no result on `macos-arm64` and that a submission runs it, with the cause `no_result`, and the command exits `1`
 
 #### Scenario: Waiting for a machine
 
