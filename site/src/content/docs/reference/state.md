@@ -543,7 +543,7 @@ whether it was confined, and its system. It also holds what the
 executor held the run to, its memory, network and container engine,
 and its grant, each left out where it held none.
 
-A host's statement holds at most 600,000 bytes. sluice signs a run whose
+A host's statement holds at most 400,000 bytes. sluice signs a run whose
 results need more in several statements, and counts them as one run. Where
 one of them is missing or doesn't verify, its tests alone stay unsigned. A
 single result that needs more by itself is not signed: its run ends with

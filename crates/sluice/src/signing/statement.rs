@@ -20,8 +20,9 @@ pub const STATEMENT_TYPE: &str = "https://in-toto.io/Statement/v1";
 pub const RUN_PREDICATE: &str = "https://agentplot.github.io/sluice/run/v1";
 
 /// The most bytes that a statement's JSON holds, so that its base64 fits in
-/// one event of the store, of 900,000.
-pub const MOST_BYTES: usize = 600_000;
+/// one event of the store, of 900,000, beside what a publish that carries it
+/// adds.
+pub const MOST_BYTES: usize = 400_000;
 
 /// The most flaky tests that a result names. Their names tell a reader and
 /// decide nothing. The failed ones are named whole: whether each is on the
@@ -443,12 +444,12 @@ pub(crate) mod tests {
         let bytes = |s: &Statement| serde_json::to_vec(s).unwrap().len();
         let fits = MOST_BYTES - bytes(&sized(0));
         let most = sized(fits);
-        assert_eq!(bytes(&most), 600_000);
+        assert_eq!(bytes(&most), 400_000);
         let envelope = most.envelope().unwrap();
-        assert_eq!(envelope.payload.len(), 800_000);
+        assert_eq!(envelope.payload.len(), 533_336);
 
         let said = sized(fits + 1).envelope().unwrap_err().to_string();
-        for named in ["cli:test", "600001 bytes", "more than 600000"] {
+        for named in ["cli:test", "400001 bytes", "more than 400000"] {
             assert!(said.contains(named), "{named}: {said}");
         }
         assert!(!said.contains("cli:build"), "{said}");
