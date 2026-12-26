@@ -18,6 +18,7 @@ pub mod costs;
 pub mod earlier;
 pub mod equip;
 pub mod exec;
+pub mod failed_output;
 pub mod guard;
 pub mod hand_over;
 pub mod home;
@@ -5455,6 +5456,15 @@ fn document(
     Ok(doc)
 }
 
+/// `doc`, a submission's document as it is handed over: its `notice` ends
+/// with what each failed check of `decided` printed last, where this
+/// computer keeps it.
+fn with_printed(doc: &mut serde_json::Value, decided: Option<&Decided>) {
+    if let (Some(notice), Some(decided)) = (doc["notice"].as_str(), decided) {
+        doc["notice"] = failed_output::after(notice.to_string(), decided).into();
+    }
+}
+
 /// `doc`, `sub`'s record, with `checks`, a row for
 /// each required check of the combination it was last tested in, as its
 /// report gives them, read from the results of that combination alone. It
@@ -6007,6 +6017,7 @@ fn report(
         // its notice and its refusal among it.
         let doc = document(sub, None, refusal.as_ref())?;
         let mut doc = with_carried(with_copy(doc, copy)?, by);
+        with_printed(&mut doc, sub.decided().as_ref());
         // A decided submission's delivery, where it has one.
         if let Some(delivery) = delivery {
             doc["delivery"] = delivery;
@@ -6212,6 +6223,9 @@ fn report(
             }
             for w in ways_on(s, sub, branch)? {
                 writeln!(out, "{w}")?;
+            }
+            if let Some(printed) = sub.decided().as_ref().and_then(failed_output::of) {
+                writeln!(out, "{printed}")?;
             }
         }
         State::Conflict => {
@@ -6564,6 +6578,7 @@ fn inbox(
             .iter()
             .map(|o| {
                 let mut doc = decided_document(s, &o.submission, Some(&o.decided))?;
+                with_printed(&mut doc, Some(&o.decided));
                 doc["delivery"] = o.left("inbox", &owed.at, confirms).to_json();
                 Ok(doc)
             })

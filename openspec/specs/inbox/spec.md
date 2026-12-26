@@ -116,7 +116,8 @@ With `--json`, `sluice inbox` SHALL print one document holding
 `outcomes`, a list, `[]` when nothing is owed, and `unread` only when a
 branch could not be read. Each element SHALL be the submission's record
 as `sluice wait <id> --json` prints it, with its `delivery` as this run
-leaves it, and `notice`, the one line.
+leaves it, and `notice`, the one line, which for a failure what its
+checks printed last follows, where this computer keeps it.
 
 #### Scenario: Nothing pending
 

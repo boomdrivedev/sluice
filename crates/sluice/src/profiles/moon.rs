@@ -1578,9 +1578,9 @@ fn checkpoints(output: &[u8]) -> BTreeMap<String, Mark> {
     out
 }
 
-/// A line with its colour codes taken out: an escape, `[`, and
+/// A text with its colour codes taken out: an escape, `[`, and
 /// everything up to its final letter.
-fn plain(line: &str) -> String {
+pub(crate) fn plain(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut chars = line.chars();
     while let Some(c) = chars.next() {

@@ -688,6 +688,9 @@ struct Inner {
     session_release_failed: BTreeMap<String, ReleaseFailure>,
     // the records' kept logs, by where
     logs: BTreeMap<String, String>,
+    /// The folder the records seam names each kept log in; `outputs` for
+    /// none.
+    outputs: Option<String>,
     // the driver
     worktrees: BTreeMap<String, Session>,
     /// The agent the session's harness names for a submit by name,
@@ -3486,6 +3489,12 @@ impl World {
             _ => {}
         }
         true
+    }
+
+    /// Each log kept from here on is named in `folder`, where a test writes
+    /// the file a reader opens.
+    pub fn keeps_outputs_in(&self, folder: &str) {
+        self.0.locked().outputs = Some(folder.into());
     }
 
     /// A kept log's text, by where the records seam said it is.
@@ -7431,7 +7440,8 @@ impl State for FakeState {
     }
 
     fn outputs(&self) -> String {
-        "outputs".into()
+        let folder = self.0 .0.locked().outputs.clone();
+        folder.unwrap_or_else(|| "outputs".into())
     }
 
     fn progress(&self, branch: &str) -> Result<BTreeMap<String, Vec<TaskProgress>>> {

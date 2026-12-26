@@ -2818,12 +2818,18 @@ failed: cli:test
   log of cli:test: ~/.local/state/sluice/host/files/5c0e97aa…d1.d/cli:test.log
   log of the run: ~/.local/state/sluice/host/files/5c0e97aa…d1.d/run.out
 the agent working in cards fixes it there and submits again
+The end of what cli:test printed:
+greeting: no name given
 Confirm it once you have acted on it: sluice confirm 13:failed
 ```
 
-Each outcome opens with its notice, the one line a round types into the
+Each outcome opens with its notice, the line a round types into the
 pane, then what `sluice wait <id>` prints for it, then a last sentence
-naming its key. An outcome nobody confirmed within the host's
+naming its key. Where a check failed on this computer, the words hold
+the newest lines it printed, at most 20 lines and 2 KB for all of the
+submission's failed checks, with each secret sluice knows replaced by
+`[redacted]`. The round types them into the pane after its notice too.
+A check that ran elsewhere, as in a pool, adds none. An outcome nobody confirmed within the host's
 [`[deliveries] expire_after`](/reference/configuration/#deliveries),
 a week where unset, has expired, and is still owed: its last line opens
 `Expired at 2026-11-15T10:02:00Z, still owed.` A blank line comes
@@ -2845,8 +2851,9 @@ it over again in the same words.
 
 Under `--json`, it prints one document. `outcomes` holds each outcome
 as the submission's record that `sluice wait <id> --json` prints, with
-`delivery` as this run leaves it, and `notice`, the one line. It is `[]`
-when nothing is owed:
+`delivery` as this run leaves it, and `notice`, the one line, followed
+for a failure by what its checks printed last. It is `[]` when nothing
+is owed:
 
 ```json
 {
