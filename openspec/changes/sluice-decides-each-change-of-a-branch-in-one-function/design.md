@@ -153,7 +153,7 @@ sluice host leaves a mark that an earlier sluice refuses, and names the record t
 | Timing of one test program, on the Mac Studio with another run beside it | An edit in sluice-core: 53.5 to 67.5 s before, 29.6 to 36.2 s after, three times each. A whole build: 334 s before, 314 s after, once each. An edit of one test file: 1.3 to 2.4 s before, 2.2 to 4.0 s after. The target folder: 21 GB before, 16 GB after. |
 | Beside Flume: the differences and their reasons | both take weir's queues, its writer, its feed and its restart cases. A round of sluice reads much of the outside, so its events come to the queue as one message that is refused where the branch moved; Flume's messages are decided in the queue. A branch with a remote waits for the store's order; no thing of Flume's does. |
 | Asks at a settle, counted | on sluice's side alone; Flume's half is Flume's change |
-| Counts of the old form, by `rebuild.py` | COUNTS |
+| Counts of the old form, by `rebuild.py` | The queue in Git refs: 6 lines. Two in `earlier.rs` find the record of an earlier sluice, which is named and never read (D20). Four name the copies that a fetch brings of the refs that stay: heads, combinations and the lead. Signs of life and signed runs in Git refs: 0. The queue in files: 3 lines. Two are in `earlier.rs`, and one is the text of the published schema of version 6. Writes of a whole state file: 12, all in `runs.rs`, the small files by which a run and its supervisor speak on one computer, which hold no state of a branch. The two old homes of the queue: 0. The branch that this change starts from has 10, 6, 11, 23 and 58. |
 
 ## The points and their tests
 

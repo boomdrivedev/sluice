@@ -123,7 +123,7 @@ This part is a later piece of its own, as proposal.md says.
 - [ ] 14.4 Write the version's notes: the reset by hand in its order, the mark, the first gate that runs every check once, and that several hosts share a queue only through a drive that syncs. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- moon run root:release-cases`.
 - [ ] 14.5 Say in README.md, CLAUDE.md, the help and the pages `guides/new-to-sluice`, `guides/pools` and `reference/state` what a team with its own hosts needs. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- moon run site:build`.
 - [ ] 14.6 Remove or change each requirement that no part changed and that names a record in a file or a ref, `queue-home` and `remote-records` whole among them. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- moon run root:changes`.
-- [ ] 14.7 Run the counts of `rebuild.py` over the branch, and write them in design.md: each of Sluice's rows is 0. Check: `grep -n 'Counts of the old form' openspec/changes/sluice-decides-each-change-of-a-branch-in-one-function/design.md`.
+- [ ] 14.7 Run the counts of `rebuild.py` over the branch, and write them in design.md, with what each line that is left is for: none reads or writes the state of a branch. Check: `grep -n 'Counts of the old form' openspec/changes/sluice-decides-each-change-of-a-branch-in-one-function/design.md`.
 
 ## 15. Part V: proven for real
 
