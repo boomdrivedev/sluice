@@ -6,6 +6,9 @@
 use std::collections::BTreeMap;
 
 use anyhow::{anyhow, bail, Context, Result};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use sluice_core::machine::report::PROOF_TOO_LARGE;
 use sluice_core::records::{ResultKind, ResultLine, RESULT_SCHEMA};
 use sluice_seams::{Enforced, Rev, SignedRun};
 
@@ -14,6 +17,12 @@ use super::ssh;
 use super::statement::{Claims, Held, Run, RunResult, Statement};
 use crate::profiles::github::keyless;
 use crate::signing::sha256_hex;
+
+/// The part of a bundle that holds the statement and its signature.
+const ENVELOPE: &str = "dsseEnvelope";
+
+/// The most characters that a record holds of the rest of a bundle.
+pub const PROOF_MOST: usize = 64_000;
 
 /// A signer the branch's policy names, as its runs are verified.
 #[derive(Clone, Debug)]
@@ -84,14 +93,9 @@ impl SignerKey {
 /// held the run to and its grant are read from the statement's `held`
 /// alone, and a statement with none reads with no limits and no grant.
 ///
-/// A forge's signature is in a bundle beside the statement, which `bundle`
-/// gives by its digest, or none where it cannot be had.
-pub fn verify(
-    signer: &str,
-    key: &SignerKey,
-    run: &SignedRun,
-    bundle: impl Fn(&str) -> Result<Option<Vec<u8>>>,
-) -> Result<Vec<ResultLine>> {
+/// A forge's signature is proven by the rest of its bundle, which stands
+/// beside the statement ([`bundle_of`]).
+pub fn verify(signer: &str, key: &SignerKey, run: &SignedRun) -> Result<Vec<ResultLine>> {
     let (s, who) = match key {
         SignerKey::Ssh { allowed, .. } => {
             let envelope = envelope(run);
@@ -107,20 +111,7 @@ pub fn verify(
             let identity = identity.as_ref().ok_or_else(|| {
                 anyhow!("[signers.{signer}] github names no workflow and ref this host can verify")
             })?;
-            let digest = run
-                .bundle
-                .as_deref()
-                .context("the record names no bundle, so no signature bears it out")?;
-            let bytes = bundle(digest)?
-                .with_context(|| format!("the bundle {digest} of the record is not to be had"))?;
-            if sha256_hex(&bytes) != digest {
-                bail!("the bundle is not the one that the record names");
-            }
-            let text = std::str::from_utf8(&bytes).context("not a Sigstore bundle")?;
-            let statement = keyless::verify(text, identity)?;
-            if crate::pool_hand_over::statement_in(&bytes)? != envelope(run).body()? {
-                bail!("the signature is over another statement than the one recorded");
-            }
+            let statement = keyless::verify(&bundle_of(run)?, identity)?;
             let s: Statement = serde_json::from_value(statement)
                 .context("the bundle's statement is no run's")
                 .and_then(Statement::checked)?;
@@ -214,8 +205,8 @@ fn sign_each(
     Ok(runs)
 }
 
-/// `envelope` by `signer`, as the event of the results holds it, with the
-/// digest of the bundle that signs it where a forge does.
+/// `envelope` by `signer`, as the event of the results holds it, with what
+/// proves its signature where a forge signed it.
 pub fn signed_run(signer: &str, envelope: Envelope, bundle: Option<String>) -> SignedRun {
     let signatures = envelope.signatures.into_iter();
     SignedRun {
@@ -230,19 +221,53 @@ pub fn signed_run(signer: &str, envelope: Envelope, bundle: Option<String>) -> S
 }
 
 /// The signed results that `bundle` holds, a forge's signature by `signer`
-/// of a run, as the event of the results records them: the
-/// statement as it was signed, and the digest that the bundle is read by
-/// when they are verified again ([`verify`]).
+/// of a run, as the event of the results records them: the envelope in its
+/// parts, and the rest of the bundle whole beside it, which [`bundle_of`]
+/// puts together again. Refused where that rest is larger than an event holds.
 pub fn bundled_run(signer: &str, bundle: &[u8]) -> Result<SignedRun> {
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Bundle {
-        dsse_envelope: Envelope,
+    let mut held: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(bundle).context("the signed result is no bundle")?;
+    let envelope = held
+        .remove(ENVELOPE)
+        .context("the signed result holds no statement")?;
+    let envelope: Envelope =
+        serde_json::from_value(envelope).context("the statement of the signed result")?;
+    let proof = STANDARD.encode(serde_json::to_vec(&held)?);
+    if proof.len() > PROOF_MOST {
+        bail!(
+            "{PROOF_TOO_LARGE}{} characters, more than 64,000",
+            thousands(proof.len())
+        );
     }
-    let held: Bundle =
-        serde_json::from_slice(bundle).context("the signed result holds no statement")?;
-    let digest = sha256_hex(bundle);
-    Ok(signed_run(signer, held.dsse_envelope, Some(digest)))
+    Ok(signed_run(signer, envelope, Some(proof)))
+}
+
+/// The bundle of `run`, a forge's signature, from what its record holds alone.
+pub fn bundle_of(run: &SignedRun) -> Result<String> {
+    let proof = run
+        .bundle
+        .as_deref()
+        .context("the record holds no bundle, so no signature bears it out")?;
+    let proof = STANDARD
+        .decode(proof)
+        .context("the bundle of the record is no base64")?;
+    let mut bundle: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(&proof).context("the bundle of the record is no JSON")?;
+    bundle.insert(ENVELOPE.into(), serde_json::to_value(envelope(run))?);
+    Ok(serde_json::to_string(&bundle)?)
+}
+
+/// `n` with a comma between its thousands.
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// The envelope that `run` was signed in.
@@ -367,7 +392,6 @@ fn held_key(e: &Enforced) -> Option<HeldKey> {
 mod tests {
     use super::*;
     use crate::profiles::github::keyless::Identity;
-    use base64::Engine as _;
     use sluice_core::records::RecordedTests;
     use sluice_seams::too_large::result_too_large;
     use sluice_seams::Outcome;
@@ -379,13 +403,9 @@ mod tests {
     fn verify(signer: &str, key: &SignerKey, bytes: &[u8]) -> Result<Vec<ResultLine>> {
         let run = match serde_json::from_slice::<Envelope>(bytes) {
             Ok(envelope) => signed_run(signer, envelope, None),
-            Err(_) => {
-                let payload = crate::pool_hand_over::statement_in(bytes)?;
-                let envelope = Envelope::new(crate::signing::dsse::IN_TOTO, &payload);
-                signed_run(signer, envelope, Some(sha256_hex(bytes)))
-            }
+            Err(_) => bundled_run(signer, bytes)?,
         };
-        super::verify(signer, key, &run, |_| Ok(Some(bytes.to_vec())))
+        super::verify(signer, key, &run)
     }
 
     /// A result of `task` on `main`'s combination `c0ffee`, run by a
@@ -448,7 +468,7 @@ mod tests {
     fn read(runs: &[SignedRun], key: &SignerKey) -> Result<Vec<ResultLine>> {
         let mut out = Vec::new();
         for run in runs {
-            out.extend(super::verify("box", key, run, |_| Ok(None))?);
+            out.extend(super::verify("box", key, run)?);
         }
         out.sort_by(|a, b| a.task.cmp(&b.task));
         Ok(out)
@@ -815,70 +835,64 @@ mod tests {
         assert!(read(&runs, &listed("a", &ka)).is_err());
     }
 
-    /// A forge's bundle is recorded with the statement and the signature
-    /// that it holds, under its own digest, so a later read verifies the
-    /// record with that bundle; this one is refused as no run's alone.
+    /// A forge's bundle is recorded whole, its envelope in parts and the rest
+    /// beside it, and is put together again from that record alone. A record
+    /// with none, and one whose statement is not the one that was signed, count
+    /// for nothing.
     #[test]
-    fn a_recorded_bundle_verifies_again_by_its_digest() {
+    fn a_recorded_bundle_verifies_again_from_its_record() {
         let theirs = SignerKey::Keyless(Some(Identity::workflow(
             "prefix-dev",
             "sigstore-example",
             ".github/workflows/action.yaml",
             "refs/heads/main",
         )));
-        let bytes = PUBLIC_GOOD.as_bytes();
-        let run = bundled_run("forge", bytes).unwrap();
-        assert_eq!(run.signer, "forge");
-        assert_eq!(run.bundle, Some(sha256_hex(bytes)));
-        assert_eq!(run.signatures.len(), 1);
-        let held = crate::pool_hand_over::statement_in(bytes).unwrap();
-        assert_eq!(envelope(&run).body().unwrap(), held);
-        let asked = std::cell::RefCell::new(Vec::new());
-        let read = super::verify("forge", &theirs, &run, |digest| {
-            asked.borrow_mut().push(digest.to_string());
-            Ok(Some(bytes.to_vec()))
-        });
-        let said = format!("{:#}", read.unwrap_err());
+        let run = bundled_run("forge", PUBLIC_GOOD.as_bytes()).unwrap();
+        assert_eq!((run.signer.as_str(), run.signatures.len()), ("forge", 1));
+        let whole = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        assert_eq!(whole(&bundle_of(&run).unwrap()), whole(PUBLIC_GOOD));
+        let said = |run: &SignedRun| {
+            let read = super::verify("forge", &theirs, run);
+            format!("{:#}", read.unwrap_err())
+        };
+        // The signature holds, and what is left to refuse is the statement.
+        let read = said(&run);
         assert!(
-            said.contains("the bundle's statement is no run's"),
-            "{said}"
+            read.contains("the bundle's statement is no run's"),
+            "{read}"
         );
-        assert_eq!(asked.into_inner(), [sha256_hex(bytes)]);
+        let none = said(&SignedRun {
+            bundle: None,
+            ..run.clone()
+        });
+        assert!(none.contains("holds no bundle"), "{none}");
+        let body = envelope(&run).body().unwrap();
+        let body = String::from_utf8(body)
+            .unwrap()
+            .replacen("2.1.0", "2.1.1", 1);
+        let forged = said(&SignedRun {
+            payload: STANDARD.encode(body),
+            ..run
+        });
+        assert!(forged.contains("does not verify"), "{forged}");
         assert!(bundled_run("forge", b"{}").is_err());
     }
 
-    /// A bundle counts only as the one that the record names, over the
-    /// statement that the record holds, and a record with none counts for
-    /// nothing.
+    /// A bundle is recorded where what is left of it without its envelope is
+    /// at most 64,000 characters, and a larger one is refused with its size.
     #[test]
-    fn a_record_counts_only_with_its_own_bundle() {
-        let theirs = SignerKey::Keyless(Some(Identity::workflow(
-            "prefix-dev",
-            "sigstore-example",
-            ".github/workflows/action.yaml",
-            "refs/heads/main",
-        )));
-        let bytes = PUBLIC_GOOD.as_bytes();
-        let payload = crate::pool_hand_over::statement_in(bytes).unwrap();
-        let of = |payload: &[u8], bundle: Option<String>| {
-            let envelope = Envelope::new(crate::signing::dsse::IN_TOTO, payload);
-            signed_run("forge", envelope, bundle)
+    fn a_proof_larger_than_an_event_holds_is_refused() {
+        let with = |pad: usize| {
+            let mut bundle: serde_json::Value = serde_json::from_str(PUBLIC_GOOD).unwrap();
+            bundle["pad"] = "x".repeat(pad).into();
+            bundled_run("forge", bundle.to_string().as_bytes())
         };
-        let said = |run: &SignedRun, held: Option<&[u8]>| {
-            let read = super::verify("forge", &theirs, run, |_| Ok(held.map(<[u8]>::to_vec)));
-            format!("{:#}", read.unwrap_err())
-        };
-        let named = Some(sha256_hex(bytes));
-        let none = said(&of(&payload, None), Some(bytes));
-        assert!(none.contains("names no bundle"), "{none}");
-        let gone = said(&of(&payload, named.clone()), None);
-        assert!(gone.contains("is not to be had"), "{gone}");
-        let other = said(&of(&payload, Some(sha256_hex(b"other"))), Some(bytes));
-        assert!(
-            other.contains("not the one that the record names"),
-            "{other}"
+        let own = STANDARD.decode(with(0).unwrap().bundle.unwrap()).unwrap();
+        let most = PROOF_MOST / 4 * 3 - own.len();
+        assert_eq!(with(most).unwrap().bundle.unwrap().len(), 64_000);
+        assert_eq!(
+            with(most + 1).unwrap_err().to_string(),
+            "the proof of its signature has 64,004 characters, more than 64,000"
         );
-        let forged = said(&of(b"{}", named), Some(bytes));
-        assert!(forged.contains("over another statement"), "{forged}");
     }
 }

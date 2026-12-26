@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::checks::{RESULT_REFUSED, UNCOUNTED};
+use super::super::report::says_refused;
 use super::super::{
     wire, Change, Discard, GateOf, GatesChanged, Judged, Refusal, RunRead, RunRef, Turn, WhyDropped,
 };
@@ -1413,7 +1414,8 @@ impl<'a> End<'a> {
                 Change::ResultSigned { run, signed } if run == of => end.signed.push(signed),
                 Change::RunLost { run, counts, lost } if run == of => {
                     end.counts |= counts;
-                    let refused = |n: &NotRun| n.reason == RESULT_REFUSED;
+                    let refused =
+                        |n: &NotRun| n.reason == RESULT_REFUSED || says_refused(&n.reason);
                     if *counts {
                         end.lost = match lost.not_run.iter().any(refused) {
                             true => v8::RunLostReason::ResultRefused,

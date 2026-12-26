@@ -283,6 +283,8 @@ struct Reply {
     v: Value,
     text: String,
     heard: Heard,
+    /// Where a redirect names.
+    location: Option<String>,
 }
 
 impl App {
@@ -959,6 +961,87 @@ impl App {
         self.send("POST", call, path, bearer, Some(body))
     }
 
+    /// The bytes an API path of `repo` answers with past GitHub's redirect,
+    /// such as a workflow run's artifact's archive. The first call is a
+    /// `GET` of the path with the installation's token, under the retry
+    /// policy and the pause a spent allowance keeps
+    /// (`a-spent-forge-allowance-pauses-every-process-on-the-host`); its
+    /// answer names in its `Location` a signed address that takes no
+    /// token, which the second call asks with none, never with the token.
+    /// Neither answer is kept, since an archive's bytes never change and
+    /// each is asked once a run. Any other answer is [`Refused`], naming its
+    /// status.
+    pub fn download(&self, path: &str, repo: &Repo) -> Result<Vec<u8>> {
+        let bearer = Bearer::Repo(repo);
+        let mut tried: Option<String> = None;
+        let location = self
+            .policy
+            .run(Call::Read.kind(), |t| {
+                let allowance = self.allowance(bearer, path);
+                let paused = allowance
+                    .as_ref()
+                    .and_then(|a| self.kept.as_ref()?.pause(a));
+                if let Some(p) = paused.as_ref().filter(|p| p.until > self.policy.wall()) {
+                    return Err(self.limited(p.until, &p.words));
+                }
+                let token = match t.renew() {
+                    true => {
+                        let refused = tried.take();
+                        self.issue(repo, refused.as_deref()).map(|i| i.secret)
+                    }
+                    false => self.token(repo),
+                };
+                let token = token.map_err(|e| Failed::new(Judged::Answered, e))?;
+                tried = Some(token.clone());
+                let r = self.call("GET", path, &token, None, None)?;
+                if let Some(words) = spent(path, &r) {
+                    return Err(self.pause(allowance.as_ref(), paused, &r.heard, words));
+                }
+                let e = || failed("GET", path, r.status, &r.v, &r.text);
+                match r.status {
+                    500..=599 => return Err(Failed::new(Judged::Never, e())),
+                    401 => return Err(Failed::new(Judged::Credential, e())),
+                    _ => self.heard(allowance.as_ref(), paused, &r.heard),
+                }
+                match (r.status, &r.location) {
+                    (301 | 302 | 303 | 307 | 308, Some(at)) => Ok(at.clone()),
+                    _ => Err(Failed::new(Judged::Answered, e())),
+                }
+            })
+            .map_err(|s| s.into_error())?;
+        let said = |status: u16| {
+            format!("GET {path}: the address GitHub's redirect named answered {status}")
+        };
+        let raw = self
+            .policy
+            .run(Call::Read.kind(), |_| {
+                let req = http::Request::builder()
+                    .method(http::Method::GET)
+                    .uri(&location)
+                    .header("User-Agent", "sluice")
+                    .body(String::new())
+                    .map_err(|e| Failed::new(Judged::Never, e.into()))?;
+                let raw = self.client()?.send(req)?;
+                match raw.status {
+                    429 | 500..=599 => Err(Failed::new(
+                        Judged::Never,
+                        Unanswered(said(raw.status)).into(),
+                    )),
+                    _ => Ok(raw),
+                }
+            })
+            .map_err(|s| s.into_error())?;
+        match raw.status {
+            200..=299 => Ok(raw.bytes),
+            status => Err(Refused {
+                status,
+                said: said(status),
+                note: None,
+            }
+            .into()),
+        }
+    }
+
     /// `PATCH` an API path as `bearer`: every `PATCH` sluice makes sets a
     /// state.
     pub(super) fn patch_api(&self, path: &str, bearer: Bearer, body: &str) -> Result<Value> {
@@ -1323,6 +1406,7 @@ impl App {
             etag: header("etag"),
             last_modified: header("last-modified"),
         };
+        let location = header("location");
         let (status, text) = (raw.status, raw.text);
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         Ok(Reply {
@@ -1330,6 +1414,7 @@ impl App {
             v,
             text,
             heard,
+            location,
         })
     }
 }

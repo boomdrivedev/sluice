@@ -119,10 +119,10 @@ fn a_branch_with_no_remote_asks_no_key() {
 
 /// signer-trust's "A drive with no account": a branch with signers, a remote
 /// and a pool on GitHub takes pull requests, and a host starts its jobs, with
-/// the pool's registry named by the policy and no account to give one.
+/// no account.
 #[test]
 fn pull_requests_and_a_pool_need_no_account() {
-    let runs = "registry = \"ghcr.io\"\nrunners = { linux-x64 = \"ubuntu-24.04\" }\n";
+    let runs = "runners = { linux-x64 = \"ubuntu-24.04\" }\n";
     let more = format!(
         "{SIGNERS}{}\n[branches.\"bolt/*\".pull_requests]\n",
         pool("forge", runs)
@@ -131,7 +131,6 @@ fn pull_requests_and_a_pool_need_no_account() {
     let read = Policy::parse(&text).unwrap();
     let rules = read.rules_for(BRANCH).unwrap().expect("a gate");
     assert!(rules.signed && rules.pull_requests.is_some());
-    assert_eq!(read.pools[0].registry(None).unwrap(), "ghcr.io");
 
     let h = Harness::new(&text);
     h.w().signs_as("box");

@@ -1,26 +1,22 @@
 //! How the run of a pool that starts a job for each run comes back to the
 //! host that leads the branch
-//! (`a-pools-run-hands-over-through-the-drives-registry@002bfd75f72e`,
-//! `the-leading-host-records-a-pools-signed-result@493f8781b50e`):
+//! (`the-leading-host-records-a-pools-signed-result@493f8781b50e`):
 //!
 //! 1. the call that starts the run job gives it its inputs, [`Start`];
 //! 2. the run job leaves its [`HandOver`], and the files its checks made,
 //!    as one artifact of its workflow run, which the sign job takes apart
 //!    with [`unpack`] and reads as data;
-//! 3. the sign job signs a [`SignedRun`], and leaves the bundle in the
-//!    registry under its [`ResultName`];
-//! 4. the leading host pulls the bundle by that name and reads it with
-//!    [`verified`];
-//! 5. a landing verifies the recorded result again with the bundle that
-//!    [`bundles()`] reads by its digest.
+//! 3. the sign job signs a [`SignedRun`], and leaves the bundle as an
+//!    artifact of its own of the same workflow run;
+//! 4. the leading host reads that artifact with [`verified`], and records
+//!    the signed result whole with the run's end;
+//! 5. a landing verifies the recorded result again from that record alone.
 //!
 //! `docs/pool-hand-over.md` is the form of each document, which sluice's
 //! action reads too. A change of a form is a change of that page, and the
 //! tests here parse its examples.
 
-pub mod bundles;
 pub mod documents;
-pub mod registry;
 
 use anyhow::{bail, Context, Result};
 use base64::engine::general_purpose::STANDARD;
@@ -29,12 +25,10 @@ use serde_json::Value;
 
 use crate::profiles::github::keyless::{self, Identity};
 
-pub use bundles::bundles;
 pub use documents::{
     keep_files, results_of, unpack, FailedStart, HandOver, Of, RunEnd, RunInputs, SignedRun, Start,
     ToSign, Unstarted, FILES, PROOF,
 };
-pub use registry::{Https, Login, Pulled, Registry, Repository, ResultName};
 
 /// The bytes of the statement that `bundle` holds, as they were signed. Its
 /// signature is not checked here: [`verified`] does.
@@ -53,9 +47,7 @@ pub fn statement_in(bundle: &[u8]) -> Result<Vec<u8>> {
 /// the signature alone, and never from where the bundle lay or from a name
 /// in it.
 ///
-/// The leading host reads both from the bundle that [`Registry::pull`]
-/// gave. A landing reads the statement from the record of the result, and
-/// the bundle from the registry by its digest ([`Registry::bundle`]).
+/// The leading host reads both from the bundle that the sign job left.
 pub fn verified(
     bundle: &[u8],
     statement: &[u8],
@@ -135,12 +127,9 @@ mod tests {
             signed.is_of(&of).unwrap();
             assert_eq!(signed.statement().unwrap(), value(name), "{name}");
         }
-
-        let manifest: registry::Manifest = serde_json::from_value(value("manifest")).unwrap();
-        manifest.layer().unwrap();
-        assert_eq!(serde_json::to_value(&manifest).unwrap(), value("manifest"));
-        let name = ResultName::new(17_600_000_001, 2, start.run.system.as_deref()).unwrap();
-        assert!(PAGE.contains(&format!("runs:{name}")), "{name}");
+        use crate::profiles::github::actions::{BUNDLE, SIGNED_ARTIFACT};
+        let named = format!("`{BUNDLE}` of the artifact `{SIGNED_ARTIFACT}`");
+        assert!(PAGE.contains(&named), "{named}");
     }
 
     /// A bundle that no signature bears out is no result, whatever its

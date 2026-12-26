@@ -856,7 +856,7 @@ fn a_hosts_run_keeps_the_toolchain_where_its_pool_names_a_setup() {
                   systems = [\"linux-x64\"]\n\n[signers.github]\n\
                   github = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\n\
                   [pools.github]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\n\
-                  signer = \"github\"\nregistry = \"ghcr.io\"\nrunners = { macos-arm64 = \"macos-15\" }\nsetup = \"proto\"\n\n\
+                  signer = \"github\"\nrunners = { macos-arm64 = \"macos-15\" }\nsetup = \"proto\"\n\n\
                   [systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
                   macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
     let (f, host) = signed_on_origin(policy, "box", ("linux", "x86_64"));

@@ -108,6 +108,9 @@ pub trait Clock {
     fn now(&self) -> DateTime<Utc>;
 }
 
+/// What the claim of a pool's run begins with.
+const CLAIM: &str = "pool/";
+
 pub struct SystemClock;
 
 impl Clock for SystemClock {
@@ -802,6 +805,9 @@ impl<'a> Sluice<'a> {
             let remote = policy.as_ref().map(|p| p.remote_of(&branch)).transpose()?;
             let remote = remote.flatten();
             let pools = |name: &str| {
+                // A run's result is asked for by its claim, `pool/<name>/<n>`.
+                let of_claim = name.strip_prefix(CLAIM).and_then(|c| c.rsplit_once('/'));
+                let name = of_claim.map_or(name, |(pool, _)| pool);
                 policy
                     .as_ref()
                     .is_some_and(|p| p.pools.iter().any(|p| p.name == name))
@@ -944,29 +950,64 @@ impl<'a> Sluice<'a> {
     /// pools' reads, where one stands, ends, its `read-again` line marked
     /// `pool` owed as the refusal's are.
     pub(crate) fn note_pool_read(&self, branch: &str) {
-        self.pool_read(branch, None);
+        self.pool_read(branch, |c| !c.remote.starts_with(CLAIM));
     }
 
     /// [`Sluice::note_pool_read`] of `pool` alone: what stands of another pool
     /// goes on, since each pool is a problem of its own.
     pub fn note_read_of_pool(&self, branch: &str, pool: &str) {
-        self.pool_read(branch, Some(pool));
+        self.pool_read(branch, |c| c.remote == pool);
     }
 
-    fn pool_read(&self, branch: &str, pool: Option<&str>) {
+    /// The signed result of the run of `branch` under `claim` could not be
+    /// read from its pool, `said` why: kept and shown as a refused read of the
+    /// pool's jobs is ([`Sluice::note_pool_refused`]), as a problem of the
+    /// claim's own, which no read of a job ends. `gone` says that the pool
+    /// answered that it has none any more. Whether it has said nothing else for
+    /// `limit`.
+    pub fn note_result_unread(
+        &self,
+        branch: &str,
+        claim: &str,
+        said: &str,
+        gone: bool,
+        limit: std::time::Duration,
+    ) -> Result<bool> {
+        let asked = match gone {
+            true => format!("the signed result of {claim}, which is gone"),
+            false => format!("the signed result of {claim}"),
+        };
+        let now = self.now();
+        let of_this = |c: &refused::Cause| c.remote == claim && c.asked == asked;
+        let standing = self.pool_refusal(branch)?.map(|r| match r.ended {
+            None => r.ends(|c| c.remote == claim && c.asked != asked, &now),
+            Some(_) => r,
+        });
+        let read = ReadRefused {
+            remote: claim.into(),
+            asked: asked.clone(),
+            said: said.trim_end().into(),
+            note: None,
+        };
+        let r = Refusal::refused(standing, &read, &now);
+        self.keep_pool_refusal(branch, Some(&r))?;
+        let since = r.causes.iter().filter(|c| of_this(c)).map(|c| &c.at).min();
+        Ok(gone && since.is_some_and(|at| machine::checks::is_over(at, limit.as_secs_f64(), &now)))
+    }
+
+    /// What stands of the signed results of `branch`'s runs ends, but for
+    /// those of the claims that `waits` picks.
+    pub fn note_results_read(&self, branch: &str, waits: impl Fn(&str) -> bool) {
+        self.pool_read(branch, |c| c.remote.starts_with(CLAIM) && !waits(&c.remote));
+    }
+
+    fn pool_read(&self, branch: &str, which: impl Fn(&refused::Cause) -> bool) {
         let noted = (|| -> Result<()> {
             let Some(r) = self.pool_refusal(branch)? else {
                 return Ok(());
             };
-            if r.ended.is_none() {
-                let r = match pool {
-                    Some(pool) => r.read_again_of(pool, &self.now()),
-                    None => {
-                        let mut r = r;
-                        r.read_again(&self.now());
-                        r
-                    }
-                };
+            if r.ended.is_none() && r.causes.iter().any(&which) {
+                let r = r.ends(which, &self.now());
                 self.keep_pool_refusal(branch, Some(&r))?;
             }
             Ok(())

@@ -31,10 +31,6 @@ use crate::Locked as _;
 /// A branch's signers and the keys its runs are verified with.
 type Signers = Arc<BTreeMap<String, SignerKey>>;
 
-/// What reads the bundle of a forge's signature by its digest, for the
-/// results of a branch; none where it is to be had no more.
-pub type Bundles = Box<dyn Fn(&str, &str) -> Result<Option<Vec<u8>>> + Send + Sync>;
-
 /// A statement already read, by the SHA-256 of what was signed and of its
 /// signatures, the signer and the digest of the key.
 type Verified = BTreeMap<(String, String, String), Option<Vec<ResultLine>>>;
@@ -47,7 +43,6 @@ pub struct BranchGit {
     /// Whether it is bound for branch protection, which verifies and
     /// signs no run.
     guarding: bool,
-    bundles: Bundles,
     /// Each branch's signers and their keys, as its own policy names
     /// them, with the revision they were read at, or none where no
     /// revision was there to read; read again only once the branch's
@@ -69,18 +64,12 @@ pub struct BranchGit {
 impl BranchGit {
     /// The clone whose common folder is `common`, its refs and policies
     /// read through `branches`, its results signed as `signing` says.
-    pub fn new(
-        common: &Path,
-        branches: Branches,
-        signing: Option<instance::Signing>,
-        bundles: Bundles,
-    ) -> BranchGit {
+    pub fn new(common: &Path, branches: Branches, signing: Option<instance::Signing>) -> BranchGit {
         BranchGit {
             branches,
             common: common.to_path_buf(),
             signing,
             guarding: false,
-            bundles,
             lists: Mutex::default(),
             lists_read: AtomicU64::new(0),
             own_key: Mutex::default(),
@@ -250,8 +239,7 @@ impl BranchGit {
     }
 
     /// The results of `run` as `signer` listed as `key` signed it; none, and
-    /// why in the log, where it does not verify. A bundle that could not be
-    /// read this time is read again the next.
+    /// why in the log, where it does not verify.
     fn verified_once(
         &self,
         branch: &str,
@@ -272,13 +260,7 @@ impl BranchGit {
         if let Some(read) = self.verified.locked().get(&of) {
             return Ok(read.clone());
         }
-        // Read ahead of the check, so that a registry that does not answer
-        // is told from a signature that does not hold.
-        let bundle = match (&run.bundle, key) {
-            (Some(digest), SignerKey::Keyless(Some(_))) => (self.bundles)(branch, digest)?,
-            _ => None,
-        };
-        let read = match runs::verify(&run.signer, key, run, |_| Ok(bundle.clone())) {
+        let read = match runs::verify(&run.signer, key, run) {
             Ok(lines) => Some(lines),
             Err(why) => {
                 tracing::warn!(

@@ -102,7 +102,7 @@ pub fn run_job() -> &'static str {
 }
 
 /// The name `sluice.yml`'s template gives its sign job, the job that needs
-/// the run job, signs its keys and leaves the signed result in the registry.
+/// the run job, signs its keys and leaves the signed result with the workflow run.
 pub fn sign_job() -> &'static str {
     &template_jobs().1
 }

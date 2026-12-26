@@ -5,19 +5,18 @@ the run job runs the checks, and the sign job signs what they came to. The
 host that leads the branch then records it. This page is the form of what
 passes between them. sluice and sluice's action both read it, and the
 action names the commit it read it at. Boom's claims
-`a-pools-run-hands-over-through-the-drives-registry`,
 `a-launched-run-runs-in-one-job-and-is-signed-in-another` and
 `the-leading-host-records-a-pools-signed-result` say why it is so.
 
 sluice's types of these documents are in
 `crates/sluice/src/pool_hand_over/`, and a test there parses each example
-below. All the examples but the manifest's layer are of one run.
+below. All the examples are of one run.
 
 | Step | Who writes | What | Who reads |
 |---|---|---|---|
 | 1 | the leading host | the inputs of the start | both jobs |
 | 2 | the run job | the artifact `sluice-run` | the sign job |
-| 3 | the sign job | the signed result, in the registry | the leading host |
+| 3 | the sign job | the artifact `sluice-signed` | the leading host |
 
 No job reads or writes a record of the branch.
 
@@ -197,7 +196,8 @@ failed, the repository's own steps among them.
 The sign job starts only once the run job ended with success. It runs on a
 machine of its own, runs no file of the combination's tree, and has the
 rights `actions: read`, `contents: read`, `id-token: write`,
-`attestations: write` and `packages: write`. The artifact is data from a
+`attestations: write` and `packages: write`, the last for a push of the
+files to the repository's own packages. The artifact is data from a
 job that ran the combination's code. The action downloads its zip, and
 sluice takes it apart.
 
@@ -219,7 +219,9 @@ sluice takes it apart.
    the result names no file.
 4. `actions/attest` signs the statement below, from the files `subjects`,
    `predicate.json` and `predicate-type` that sluice writes.
-5. sluice leaves the bundle in the registry.
+5. sluice reads the bundle that `actions/attest` made, and fails the job where
+   it is of another run, or too large for a record of the store.
+6. The action leaves the bundle as the artifact `sluice-signed`.
 
 It always signs the result of its own attempt, whatever else is known of the
 combination. The leading host alone leaves out a result that came late.
@@ -365,65 +367,50 @@ claim's text:
 }
 ```
 
-## 5. The registry
+## 5. The artifact of the sign job
 
-The signed result lies in the drive's registry. A drive with no account
-names an OCI registry in its pool's policy, by its host alone. The sign job
-takes the registry from the account's sign-in or from the policy at
-`GITHUB_SHA`.
+The sign job leaves the bundle that `actions/attest` made, as it made it, in
+the one file `bundle.json` of the artifact `sluice-signed` of the same
+workflow run. The action names no retention, so the artifact stays for as long
+as the repository keeps its artifacts. An attempt that was started again
+leaves one of its own.
 
-- The repository is `<registry>/<owner>/<name>/runs`, in lower case.
-- The tag is `<id>-<attempt>-<system>`: the id and the attempt of the
-  workflow run, `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT` of the sign job,
-  and the run's system, or `any` where it is null. A tag holds at most 128
-  letters, digits, `.`, `_` and `-`.
+A record of the store holds the bundle without its `dsseEnvelope`, as JSON in
+base64, in at most 64,000 characters. The sign job fails, with the number,
+where there are more. Nothing of a bundle is cleaned or cut.
 
-So the second attempt of the run above leaves
-`ghcr.io/owner/name/runs:17600000001-2-linux-x64`. Its manifest is:
+The leading host learns from GitHub that the workflow run ended with its sign
+job done. It reads the artifacts of that name as sluice's app, with the right
+`actions: read`, the newest first, and takes the first bundle of which all of
+this holds:
 
-```json manifest
-{
-  "schemaVersion": 2,
-  "mediaType": "application/vnd.oci.image.manifest.v1+json",
-  "artifactType": "application/vnd.sluice.run.v1",
-  "config": {
-    "mediaType": "application/vnd.oci.empty.v1+json",
-    "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-    "size": 2
-  },
-  "layers": [
-    {
-      "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
-      "digest": "sha256:1e6ed65d77d6364eeaed5a745ba5c4985ae2b700dd85d7cf7f027bdf294a33fc",
-      "size": 9412
-    }
-  ]
-}
-```
-
-Its one layer is the bundle that `actions/attest` made, at most 1 MiB. A
-name is written once. A push that finds its own bundle there has nothing to
-do, and one that finds another fails.
-
-The leading host learns from GitHub that the workflow run ended, its id and
-its attempt. It pulls that name and takes the bundle only where:
-
-1. its bytes are those that the manifest names;
-2. its signature is that of the pool's signer in the policy;
-3. its claim, branch, revision and system are those of the run that its own
+1. its signature is that of the pool's signer in the policy;
+2. its claim, branch, revision and system are those of the run that its own
    store holds under that claim;
-4. its `checks` hold each check that the leading host gives that run, and its
+3. its `checks` hold each check that the leading host gives that run, and its
    `since` is null or the revision that the leading host takes the affected
    checks against.
 
-Nothing else says who signed it: neither where it lay nor a name in it.
-Where the sign job did not end with success, there is nothing to pull, and
-the claim lapses. Where it did, and the registry holds no result that counts
-by these four, the run ends with no outcome, and its record says why.
+Any job of a workflow run can leave an artifact of that name, and nothing but
+this says who signed it. Where the sign job did not end with success, there is
+nothing to read, and the claim lapses. Where it did, and none of the bundles
+counts, the run ends with no outcome, and its record says why the newest does
+not.
 
-The leading host keeps the digest of the layer with the run's record. So a
-landing pulls the same bundle again by that digest, and checks its signature
-again.
+The leading host records the signed result whole with the run's end: the
+envelope in its parts, and the rest of the bundle beside them. So every
+computer checks the signature again from the store alone, and asks nobody.
+
+What GitHub answers in place of the artifact is in the branch's status from the
+first time, with its words:
+
+- 404 or 410, or an artifact past its days: the leading host asks again after
+  a minute. Where it is gone then too, the run is lost, and its record says that
+  its result was refused, with those words. It counts as one of the three runs
+  in a row with no outcome.
+- 401, or a 403 that is no rate limit: the run waits, and nobody is blamed,
+  until the app has the right or somebody withdraws the work.
+- No answer, a 5xx or a rate limit: the leading host waits it out.
 
 ## 6. The commands
 
@@ -436,7 +423,7 @@ sluice's action runs these, each with the file at `GITHUB_EVENT_PATH`:
 | run | `sluice job release --checkout <file>` | releases the checkout, after the repository's own steps |
 | sign | `sluice job setup --event <file> --sign --json` | names the setup that the action installs in this job, from the commit at `GITHUB_SHA` |
 | sign | `sluice job sign --event <file> --from <zip> --out <folder>` | steps 1 to 3, and the files that `actions/attest` reads |
-| sign | `sluice job push --event <file> --bundle <file>` | step 5, with the job's token as `GITHUB_TOKEN` |
+| sign | `sluice job bundle --event <file> --bundle <file>` | step 5 |
 
 `sluice job run` exits 0 where a check failed and where the run could not
 start, since the sign job signs that too. It exits with another status only

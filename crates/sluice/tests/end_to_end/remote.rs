@@ -494,7 +494,7 @@ fn host(repo: &Repo) -> BranchGit {
     let programs = repo.programs().clone();
     let branches = Branches::open_as(repo.dir(), None, recorded(), programs).unwrap();
     let common = repo.dir().join(".git");
-    BranchGit::new(&common, branches, None, Box::new(|_, _| Ok(None)))
+    BranchGit::new(&common, branches, None)
 }
 
 /// Count each fetch `repo` makes from `origin` in a file, one line a

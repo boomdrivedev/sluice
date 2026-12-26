@@ -242,14 +242,13 @@ github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }
 [pools.github]
 github = { workflow = ".github/workflows/sluice.yml" }
 signer = "github"
-registry = "ghcr.io"
 runners = { linux-x64 = "ubuntu-24.04", macos-arm64 = "macos-15" }
 setup = "proto"
 ```
 
-The pool leaves each signed result in its `registry`, in the package
-`<owner>/<name>/runs` of your repository, and the host that leads the
-branch reads it back. A pool without one can take no run.
+Each workflow run keeps its own signed result, as the artifact
+`sluice-signed`, and the host that leads the branch reads it from there with
+sluice's app, which needs Actions, read and write.
 
 The signer is the workflow itself, at the branch it runs from: a result
 counts only when that workflow on that branch signed it. The pool names
@@ -343,7 +342,7 @@ jobs:
   where
   [`[cache]`](/reference/configuration/#cache-the-push-of-a-runs-files)
   names a push at the commit the workflow runs from, signs the results with the workflow's own identity through
-  GitHub's attestations, and leaves them in the pool's registry. It holds
+  GitHub's attestations, and leaves them as the run's artifact `sluice-signed`. It holds
   no key of the app's and names no environment.
 
 The host that runs the branch's queue reads the tree's setup before it
@@ -357,10 +356,16 @@ the step `setup`, and the host reads the tree again only once the pool's
 wait is over.
 
 That host records the run. Once the workflow run has ended, it takes the
-signed result from the registry, checks it against the pool's signer and
-against the run it started, and writes the run's end in the store. A
-signed result that doesn't verify ends the run with no outcome, saying
-why. A landing checks the same result again.
+signed result from the run's artifact, checks it against the pool's signer
+and against the run it started, and writes it whole with the run's end in the
+store. A signed result that doesn't verify ends the run with no outcome,
+saying why. A landing checks the same result again from the store alone.
+
+Where GitHub gives no result, `sluice status` says so with GitHub's words. A
+result that is gone, also a minute later, loses the run, and its checks run
+again. Where sluice's app may not read it, the run waits until the app has the
+right, or until you withdraw the work. Where GitHub gives no answer, the host
+waits.
 
 A signed result is checked on every host that reads it against the
 roots sluice carries, with nothing fetched, by the workflow and the

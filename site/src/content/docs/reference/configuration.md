@@ -370,7 +370,6 @@ github = { workflow = ".github/workflows/sluice.yml" }
 signer = "github"
 runners = { linux-x64 = "ubuntu-24.04", macos-arm64 = "macos-15" }
 setup = "proto"
-registry = "ghcr.io"
 ```
 
 | key | meaning |
@@ -380,7 +379,6 @@ registry = "ghcr.io"
 | `signer` | The signer its results are signed as, one `[signers]` names, of the pool's kind. |
 | `runners` | For a pool that starts machines, and for each system it takes runs of, by `[systems]`'s names, the runner it asks for. A run of a system it names no runner for waits for a host. |
 | `setup` | For a pool on GitHub, the [setup](#setup-the-tools-on-a-pools-machine) of its machines: `proto`, `nix` or `devenv`, or a list of them. With none, its checks run in the job's own environment. |
-| `registry` | For a pool on GitHub, the OCI registry its signed results are left in and read from, by its host alone, such as `"ghcr.io"`: no scheme, no path and no user. A pool with none can hand no run over. |
 
 [Running checks on a pool](/guides/pools/) sets one up.
 
@@ -409,9 +407,8 @@ trust = ["sessions", "studio"]
 Each machine of the pool runs `sluice host`, signs with a key the signer
 lists, and takes runs itself, as any host does. sluice starts no job for
 the pool. The pool names no `runners`, since a machine runs the systems
-its signer may claim, no `setup`, since its tools are its own, and no
-`registry`, since its results go to the store. sluice refuses each of
-them, and any key in `hosts`.
+its signer may claim, and no `setup`, since its tools are its own. sluice
+refuses each of them, and any key in `hosts`.
 
 Give a pool a signer of its own. Every host that signs as the pool's
 signer is one of its machines, so a pool that signs as `sessions`, the

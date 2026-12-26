@@ -459,6 +459,19 @@ pub struct SignedResult {
     pub replayed: bool,
 }
 
+/// What the words begin with of a run whose pool has what its job left no
+/// more ([`Unsigned::Refused`]).
+pub const GONE: &str = "its signed result is gone: ";
+
+/// What the words begin with of a run whose signature's proof is larger than
+/// an event holds ([`Unsigned::Refused`]).
+pub const PROOF_TOO_LARGE: &str = "the proof of its signature has ";
+
+/// Whether `why` is of a pool's run whose result was refused.
+pub(super) fn says_refused(why: &str) -> bool {
+    [GONE, PROOF_TOO_LARGE].iter().any(|w| why.starts_with(w))
+}
+
 /// What a pool's run that its record ends with nothing signed came to, as
 /// the record reads what its run job handed over.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -470,6 +483,10 @@ pub enum Unsigned {
     /// does (`a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
     /// `a-run-whose-executor-stopped-has-no-outcome`).
     Lost,
+    /// What its job left is no result that can be recorded, since the pool
+    /// has it no more or its proof is too large: the run was lost, and its
+    /// record says that its result was refused.
+    Refused,
     /// Nothing of its own says that it was lost: it counts toward the runs in
     /// a row only by the report that its job handed over, and one whose tests
     /// never began has none, so it counts toward nothing
@@ -604,6 +621,7 @@ pub(super) fn job_ended(
     }
     let mut failed = Vec::new();
     let began = !draft.named() || job.unstarted.is_none();
+    let gone = matches!(job.unsigned, Unsigned::Lost | Unsigned::Refused);
     let lapsed = job.unsigned == Unsigned::Lost && !job.started && job.report.is_none();
     if draft.named() && lapsed && began && !none.is_empty() {
         // The job handed over nothing, so nobody knows that its run started.
@@ -611,7 +629,7 @@ pub(super) fn job_ended(
             run: run.clone(),
             host: job.claim.clone(),
         });
-    } else if (job.unsigned == Unsigned::Lost || reported) && began && !none.is_empty() {
+    } else if (gone || reported) && began && !none.is_empty() {
         match draft.count(run, &none, judged, r.system.as_deref(), &job.claim) {
             Counted::Lost(lost) => {
                 draft.change(Change::RunLost {
@@ -630,9 +648,7 @@ pub(super) fn job_ended(
     }
     failed.extend(failed_by(job, r.system.as_deref(), &outcomes));
     // A job that kept nothing of its run is a run that was lost.
-    let told = draft.named()
-        && job.unstarted.is_none()
-        && (job.report.is_some() || job.unsigned != Unsigned::Lost);
+    let told = draft.named() && job.unstarted.is_none() && (job.report.is_some() || !gone);
     let undecided = outcomes
         .values()
         .any(|o| matches!(o, CheckOutcome::None { .. }));
@@ -644,7 +660,10 @@ pub(super) fn job_ended(
             never_cached: job.report.as_ref().map(never_cached).unwrap_or_default(),
             settings: match &job.unsigned {
                 Unsigned::Settings(refused) => refused.clone(),
-                Unsigned::Lost | Unsigned::Uncounted | Unsigned::PlannedNone => Vec::new(),
+                Unsigned::Lost
+                | Unsigned::Refused
+                | Unsigned::Uncounted
+                | Unsigned::PlannedNone => Vec::new(),
             },
             ..with_none(&[], &now)
         },

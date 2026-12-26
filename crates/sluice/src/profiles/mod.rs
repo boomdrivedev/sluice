@@ -302,12 +302,7 @@ impl Bound {
         ));
         // The host a session's submit is recorded on, as its peers name it.
         let host = instance.peers.name.clone().unwrap_or_else(checks::hostname);
-        let git = branch_git::BranchGit::new(
-            &common,
-            branch.again(),
-            instance.signing.clone(),
-            crate::pool_hand_over::bundles(&common, branch.again(), app_for_pool.clone()),
-        );
+        let git = branch_git::BranchGit::new(&common, branch.again(), instance.signing.clone());
         let git = Arc::new(if guarding { git.guarding() } else { git });
         let state: Box<dyn sluice_seams::State + Send + Sync> = match stores {
             Some(stores) => Box::new(StoreState::new(

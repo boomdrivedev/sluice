@@ -1896,16 +1896,15 @@ pub enum JobCommand {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Leave the bundle that `actions/attest` made of the run's result in
-    /// the registry that the pool's policy names, under the workflow run's
-    /// id, its attempt and the run's system, where the host that leads the
-    /// branch takes it. Reaches the registry with the job's own token,
-    /// `GITHUB_TOKEN`. Refused where the bundle is of another run than the
-    /// one that the inputs state, or the name holds another bundle.
+    /// Say whether the bundle that `actions/attest` made of the run's result is
+    /// one that the host that leads the branch can record, before the job
+    /// leaves it as the artifact `sluice-signed`. It fails where the bundle is
+    /// of another run than the one that the inputs state, and where the proof of
+    /// its signature has more than 64,000 characters.
     #[command(
-        after_help = "Examples:\n  $ sluice job push --event \"$GITHUB_EVENT_PATH\" --bundle attestation.json"
+        after_help = "Examples:\n  $ sluice job bundle --event \"$GITHUB_EVENT_PATH\" --bundle attestation.json"
     )]
-    Push {
+    Bundle {
         /// The event that started the workflow run, whose inputs state the
         /// run: the file at `GITHUB_EVENT_PATH`.
         #[arg(long)]
@@ -1941,7 +1940,7 @@ impl JobCommand {
             JobCommand::Run { machine, .. } | JobCommand::Release { machine, .. } => {
                 machine.own_machine
             }
-            JobCommand::Setup { .. } | JobCommand::Sign { .. } | JobCommand::Push { .. } => false,
+            JobCommand::Setup { .. } | JobCommand::Sign { .. } | JobCommand::Bundle { .. } => false,
         }
     }
 }
@@ -2168,7 +2167,7 @@ impl Cli {
                     JobCommand::Run { .. } => "job run",
                     JobCommand::Setup { .. } => "job setup",
                     JobCommand::Sign { .. } => "job sign",
-                    JobCommand::Push { .. } => "job push",
+                    JobCommand::Bundle { .. } => "job bundle",
                     JobCommand::Release { .. } => "job release",
                 },
                 Command::Credential { .. } => "credential",

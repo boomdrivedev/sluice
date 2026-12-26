@@ -285,10 +285,27 @@ answer no setup, push nothing and sign the run
 
 Before a branch's round, the host that leads it SHALL record each run
 of a pool on GitHub whose workflow run completed with its sign job done,
-from the artifacts `sluice-run` and `sluice-signed`, its bundle verified
-against the pool's signer, as `sluice job record` writes it. A bundle
-that does not verify SHALL end the run with no outcome, saying why
-(`the-leading-host-records-a-pools-signed-result`). The statement SHALL name
+from the newest artifact `sluice-signed` of that workflow run whose bundle
+the pool's signer signed of that very run. It SHALL record the signed result
+whole with the run's end: the parts of the envelope, and beside them the
+bundle without its `dsseEnvelope`, as JSON in base64. A landing SHALL verify
+it again from that record alone, on any computer. Where no bundle counts, the
+run SHALL end with no outcome, saying why
+(`the-leading-host-records-a-pools-signed-result`).
+
+A bundle whose rest has more than 64,000 characters SHALL be refused by the
+sign job, which fails with the number, and by the host, which ends the run as
+`RunLost` with the reason `result_refused`. It SHALL never be cleaned or cut.
+
+What GitHub answers in place of an artifact SHALL be in the branch's status
+with its words from the first time. An artifact that is gone, 404 or 410,
+also when it is asked for again a minute later, SHALL end the run as `RunLost`
+with the reason `result_refused`, counting among the three runs in a row with
+no outcome. An answer that refuses the app, 401 or a 403 that is no rate limit,
+SHALL leave the run waiting, with nobody blamed, until the right is there or
+the work is withdrawn. No answer, a 5xx and a rate limit SHALL be waited out.
+
+The statement SHALL name
 the checks that the run was given and the revision that the affected ones
 were taken against. A result SHALL count only where those checks hold each
 one that the host gives the run, and that revision is none or the host's own
@@ -303,22 +320,37 @@ another runner for that system in the run's pool
 #### Scenario: A run that ended signed
 
 - **WHEN** `pool/forge/10`'s workflow run completed, its sign job done,
-  and it keeps `sluice-run` and `sluice-signed`
-- **THEN** the pool hands over the report and the bundle, verified
-  against the signer's workflow, each archive asked with the token and
-  then at its signed address with none; a run still going, and one
+  and it keeps `sluice-signed`
+- **THEN** its bundle is read from that artifact, the archive asked with the
+  token and then at its signed address with none; a run still going, and one
   whose sign job failed, hand over nothing
-  (`a_run_that_ended_signed_hands_over_its_report_and_its_signed_result`
-  in `crates/sluice/src/profiles/github/actions.rs`)
+  (`a_signed_result_is_read_from_the_runs_artifact_and_verified` in
+  `crates/sluice/src/profiles/github/actions.rs`)
 
 #### Scenario: A bundle another identity signed
 
 - **WHEN** the bundle the run keeps was signed by a workflow other than
   the pool's signer's
-- **THEN** it is handed over as refused, saying its signed result counts
-  for nothing, and the run ends with no outcome
-  (`a_run_that_ended_signed_hands_over_its_report_and_its_signed_result`
-  in `crates/sluice/src/profiles/github/actions.rs`)
+- **THEN** its signed result counts for nothing, and the run ends with no
+  outcome (`a_signed_result_is_read_from_the_runs_artifact_and_verified` in
+  `crates/sluice/src/profiles/github/actions.rs`)
+
+#### Scenario: A landing on another computer
+
+- **WHEN** a computer that never saw the artifact reads a signed result from
+  the store's events, and then the same with one character of its proof changed
+- **THEN** the first verifies as the bundle itself does, and the second counts
+  for nothing
+  (`a_workflows_signature_is_verified_again_from_the_events_alone` in
+  `crates/sluice/src/profiles/branch_git/tests.rs`)
+
+#### Scenario: A signed result that is not to be had
+
+- **WHEN** GitHub answers for its artifact with 403, then with nothing, and
+  then twice with 410, more than a minute apart
+- **THEN** the run waits through the first two, and is lost as refused at the
+  last (`a_run_whose_signed_result_is_gone_is_lost_and_any_other_waits` in
+  `crates/sluice/tests/in_process/pool_hand_over.rs`)
 
 ### Requirement: sluice job run records nothing
 

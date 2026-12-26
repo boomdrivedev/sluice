@@ -181,7 +181,7 @@ mod tests {
         crate::in_kit(|kit, programs| {
             let repo = ScratchRepo::new(kit.state(), "no-records");
             let branches = Branches::open(repo.path(), programs).unwrap();
-            let git = BranchGit::new(&repo.git_dir(), branches, None, Box::new(|_, _| Ok(None)));
+            let git = BranchGit::new(&repo.git_dir(), branches, None);
             let state = NoRecords::new(Arc::new(git));
             assert_eq!(state.read("main").unwrap(), Snapshot::default());
             assert!(state.branches().unwrap().is_empty());

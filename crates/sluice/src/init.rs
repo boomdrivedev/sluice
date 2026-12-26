@@ -25,8 +25,7 @@ const PROTOTOOLS: &str = ".prototools";
 
 /// The tables `sluice init actions` appends for the `github` signer and
 /// pool to a policy that names no pool on GitHub: the signer's workflow at
-/// `git_ref`, the pool's `registry`, which its signed results lie in, its
-/// `runners`, `setup = "proto"` where the repository's
+/// `git_ref`, the pool's `runners`, `setup = "proto"` where the repository's
 /// root holds `.prototools` (`pinned`), and, where the policy names no
 /// `systems`, a `linux-x64` system with them, since a run's result is its
 /// system's (`a-result-belongs-to-its-key-and-its-system`).
@@ -48,7 +47,7 @@ fn appended(
     text.push_str(&format!(
         "\n[signers.github]\ngithub = {{ workflow = \"{workflow}\", ref = \"{git_ref}\" }}\n\
          \n[pools.github]\ngithub = {{ workflow = \"{workflow}\" }}\nsigner = \"github\"\n\
-         registry = \"ghcr.io\"\nrunners = {{ {} }}\n",
+         runners = {{ {} }}\n",
         listed.join(", ")
     ));
     if pinned {

@@ -2269,9 +2269,6 @@ Then, on GitHub:
   - land these files on main, where the workflow runs from
 ```
 
-It names no registry: add `registry = "ghcr.io"` to `[pools.github]`
-yourself, since a pool with none can hand no run over.
-
 [Running checks on a pool](/guides/pools/#github-actions) walks
 through it.
 
@@ -2429,12 +2426,11 @@ the fetch fails the command, with exit `3`.
   that could not start is signed too, with why. A push that fails, a
   hand-over it can't read, or a revision that isn't on the branch fails
   the job, and nothing is signed.
-- `sluice job push --event <event> --bundle <file>` leaves the signed
-  bundle in the pool's
-  [`registry`](/reference/configuration/#poolsname-machines-for-a-run-no-host-takes),
-  as `<registry>/<owner>/<name>/runs:<workflow run>-<attempt>-<system>`,
-  with the job's `GITHUB_TOKEN`. The host that leads the branch takes it
-  from there. It fails where that name already holds another bundle.
+- `sluice job bundle --event <event> --bundle <file>`, in the sign job, reads
+  the bundle that `actions/attest` made before the job leaves it as the
+  artifact `sluice-signed`. It fails where the bundle is of another run, or
+  where the proof of its signature has more than 64,000 characters, the most
+  that the store records.
 
 Only `run` and `release` take `--own-machine`, since the others run no
 check and no release command.

@@ -12011,7 +12011,7 @@ const POOLED: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
     \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
     \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
     \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
-    registry = \"ghcr.io\"\nrunners = { macos-arm64 = \"macos-15\" }\n\
+    runners = { macos-arm64 = \"macos-15\" }\n\
     \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
     macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
 
@@ -13228,7 +13228,7 @@ fn recorded_by_the_lead(
     said
 }
 
-/// `run` as the store holds it: what `forge` signed, with the digest of its
+/// `run` as the store holds it: what `forge` signed, with the rest of its
 /// bundle.
 fn as_stored(run: &sluice::pool_hand_over::SignedRun) -> sluice_seams::SignedRun {
     let bundle = crate::pool_hand_over::bundle(run);

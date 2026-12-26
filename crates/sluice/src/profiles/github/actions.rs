@@ -6,35 +6,27 @@
 //! does not declare. A job is named by its claim in the run's title,
 //! `sluice <claim>`, which the workflow sets, so where it stands is read
 //! from the workflow's runs and their jobs. Its signed result is read from
-//! the drive's registry, where its sign job left it
-//! (`a-pools-run-hands-over-through-the-drives-registry@002bfd75f72e`). The
-//! workflow runs no round, so a wake dispatches nothing.
+//! the artifact [`SIGNED_ARTIFACT`] of the workflow run, where its sign job
+//! left it. The workflow runs no round, so a wake dispatches nothing.
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use sluice_seams::{Job, Launch, Setting};
 
 use super::app::{App, Bearer, Call, Repo};
 use super::keyless::Identity;
 use super::workflows;
-use crate::pool_hand_over::bundles::INSTALLATION;
-use crate::pool_hand_over::registry::Wire;
-use crate::pool_hand_over::{
-    statement_in, verified, Https, Login, Registry, Repository, ResultName, RunInputs, Start,
-};
-use crate::profiles::checks::{Asked, Handed, Launcher, Signed};
+use crate::pool_hand_over::{statement_in, verified, RunInputs, Start};
+use crate::profiles::checks::{Asked, Gone, Handed, Launcher, Signed};
 use crate::profiles::pushed_refs::remote_url;
-use crate::retry::Policy;
 
 pub struct Actions {
     app: Arc<App>,
     dir: PathBuf,
-    /// How the calls to a pool's registry are made: over HTTPS, or a unit
-    /// test's fake.
-    wire: Arc<dyn Wire>,
 }
 
 impl Actions {
@@ -43,15 +35,7 @@ impl Actions {
         Actions {
             app,
             dir: dir.to_path_buf(),
-            wire: Arc::new(Https),
         }
-    }
-
-    /// `self`, its calls to a registry answered by `wire`.
-    #[cfg(test)]
-    fn answered_by(mut self, wire: Arc<dyn Wire>) -> Actions {
-        self.wire = wire;
-        self
     }
 
     fn repo(&self, remote: Option<&str>) -> Result<Repo> {
@@ -103,6 +87,66 @@ impl Actions {
         );
         self.app.get(&path, Bearer::Repo(repo))
     }
+}
+
+/// The artifact that the sign job leaves its signed result in.
+pub const SIGNED_ARTIFACT: &str = "sluice-signed";
+
+/// The one file of that artifact: the bundle that `actions/attest` made.
+pub const BUNDLE: &str = "bundle.json";
+
+/// The most bytes read of a bundle, and of the archive that holds it.
+const BUNDLE_MOST: u64 = 4 * 1024 * 1024;
+
+/// The bundles that the workflow run `id` of `repo` keeps in its artifacts
+/// named [`SIGNED_ARTIFACT`], the newest first, each read as it is asked for:
+/// each attempt of the run leaves one, and any job of it can. An artifact past
+/// its days, or larger than a bundle, is none.
+fn signed_bundles<'a>(
+    app: &'a App,
+    repo: &'a Repo,
+    id: u64,
+) -> Result<impl Iterator<Item = Result<Vec<u8>>> + 'a> {
+    let at = format!("/repos/{}/{}/actions", repo.owner, repo.name);
+    let path = format!("{at}/runs/{id}/artifacts?per_page=100&name={SIGNED_ARTIFACT}");
+    let listed = app.get(&path, Bearer::Repo(repo))?;
+    let mut kept: Vec<u64> = listed["artifacts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["name"] == SIGNED_ARTIFACT && a["expired"] != true)
+        .filter(|a| a["size_in_bytes"].as_u64().unwrap_or(0) <= BUNDLE_MOST)
+        .filter_map(|a| a["id"].as_u64())
+        .collect();
+    kept.sort_unstable();
+    Ok(kept.into_iter().rev().map(move |artifact| {
+        let zip = app.download(&format!("{at}/artifacts/{artifact}/zip"), repo)?;
+        Ok(bundle_in(&zip).unwrap_or_default())
+    }))
+}
+
+/// `e`, a read of an artifact of a workflow run that was just read: [`Gone`]
+/// where GitHub answered that it has it no more.
+fn gone(e: anyhow::Error) -> anyhow::Error {
+    match super::app::refused(&e).map(|r| r.status) {
+        Some(404 | 410) => Gone(format!("{e:#}")).into(),
+        _ => e,
+    }
+}
+
+/// The bundle in `zip`, the archive of a sign job's artifact.
+fn bundle_in(zip: &[u8]) -> Result<Vec<u8>> {
+    let mut archive =
+        zip::ZipArchive::new(std::io::Cursor::new(zip)).context("the artifact is no zip")?;
+    let file = archive
+        .by_name(BUNDLE)
+        .with_context(|| format!("the artifact holds no {BUNDLE}"))?;
+    let mut bytes = Vec::new();
+    file.take(BUNDLE_MOST + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > BUNDLE_MOST {
+        bail!("{BUNDLE} holds more than {BUNDLE_MOST} bytes");
+    }
+    Ok(bytes)
 }
 
 /// The id of the workflow run `run`, one of `workflow`'s.
@@ -243,13 +287,14 @@ impl Launcher for Actions {
     }
 
     /// The signed result of the newest run bearing `sluice <claim>`, once
-    /// that run is completed with its sign job done: pulled from the pool's
-    /// registry by the run's id, its attempt and its system, and verified
-    /// against the signer's workflow in this repository. `None` while it
+    /// that run is completed with its sign job done: the newest of its
+    /// artifacts [`SIGNED_ARTIFACT`] that the signer's workflow in this
+    /// repository signed of this very run, so that nothing rests on which job
+    /// or attempt left it. `None` while it
     /// runs and where its sign job did not succeed, which
-    /// [`Launcher::job`] reads as a job ended with no record. A result that
-    /// the registry lacks, or that is not this run's by that signer, counts
-    /// for nothing, with why
+    /// [`Launcher::job`] reads as a job ended with no record. A run that
+    /// keeps no such artifact any more is [`Gone`], and one that keeps none of
+    /// this run by that signer has a result that counts for nothing, with why
     /// (`the-leading-host-records-a-pools-signed-result@493f8781b50e`).
     fn handed(&self, asked: &Asked<'_>) -> Result<Option<Handed>> {
         let repo = self.repo(asked.remote)?;
@@ -264,35 +309,27 @@ impl Launcher for Actions {
         if !signed(&self.jobs_of(&repo, id)?) {
             return Ok(None);
         }
-        let attempt = run["run_attempt"]
-            .as_u64()
-            .and_then(|a| u32::try_from(a).ok())
-            .ok_or_else(|| anyhow!("the workflow run {id} names no attempt"))?;
-        let name = ResultName::new(id, attempt, asked.of.system)?;
-        let login = Login::of_github(asked.registry, INSTALLATION, || self.app.token(&repo))?;
-        let results = Repository::runs(asked.registry, &repo.owner, &repo.name)?;
-        let from = format!("{results}:{name}");
-        let wire = Box::new(self.wire.clone());
-        let registry = Registry::new(results, login, wire, Arc::new(Policy::round()));
-        let signed = match registry.pull(&name)? {
-            None => Err(format!(
-                "its sign job ended with success, and {from} holds no result"
-            )),
-            Some(pulled) => {
-                let by = field(asked.signer, "workflow")?;
-                let on = field(asked.signer, "ref").unwrap_or_else(|_| "refs/heads/main".into());
-                let identity = Identity::workflow(&repo.owner, &repo.name, &by, &on);
-                statement_in(&pulled.bundle)
-                    .and_then(|s| verified(&pulled.bundle, &s, &identity, &asked.of))
-                    .map(|run| {
-                        Box::new(Signed {
-                            run,
-                            bundle: pulled.bundle,
-                            digest: pulled.digest,
-                        })
-                    })
-                    .map_err(|e| format!("its signed result counts for nothing: {e:#}"))
+        let by = field(asked.signer, "workflow")?;
+        let on = field(asked.signer, "ref").unwrap_or_else(|_| "refs/heads/main".into());
+        let identity = Identity::workflow(&repo.owner, &repo.name, &by, &on);
+        let mut signed = None;
+        for bundle in signed_bundles(&self.app, &repo, id).map_err(gone)? {
+            let bundle = bundle.map_err(gone)?;
+            let read = statement_in(&bundle)
+                .and_then(|s| verified(&bundle, &s, &identity, &asked.of))
+                .map(|run| Box::new(Signed { run, bundle }))
+                .map_err(|e| format!("its signed result counts for nothing: {e:#}"));
+            let counts = read.is_ok();
+            // Where none counts, why the newest does not.
+            if counts || signed.is_none() {
+                signed = Some(read);
             }
+            if counts {
+                break;
+            }
+        }
+        let Some(signed) = signed else {
+            return Err(Gone(format!("the workflow run {id} keeps no {SIGNED_ARTIFACT}")).into());
         };
         Ok(Some(Handed {
             signed,
@@ -559,81 +596,53 @@ mod tests {
         })
     }
 
-    /// A registry that asks for no sign-in and holds one result, the bundle
-    /// `bundle` under `tag`.
-    struct Holds {
-        tag: &'static str,
-        bundle: Vec<u8>,
-        asked: std::sync::Mutex<Vec<String>>,
-    }
-
-    impl Wire for Holds {
-        fn call(
-            &self,
-            ask: &crate::pool_hand_over::registry::Ask<'_>,
-            _: std::time::Duration,
-        ) -> Result<crate::pool_hand_over::registry::Answer, crate::retry::Failed<anyhow::Error>>
-        {
-            use crate::pool_hand_over::registry::{Answer, Manifest, ARTIFACT_TYPE, BUNDLE_TYPE};
-            use crate::Locked as _;
-            self.asked.locked().push(ask.url.clone());
-            let digest = |bytes: &[u8]| format!("sha256:{}", crate::signing::sha256_hex(bytes));
-            let blob = digest(&self.bundle);
-            let body = match ask.url.rsplit('/').next() {
-                Some(name) if name == self.tag => {
-                    let manifest: Manifest = serde_json::from_value(json!({
-                        "schemaVersion": 2,
-                        "mediaType": "application/vnd.oci.image.manifest.v1+json",
-                        "artifactType": ARTIFACT_TYPE,
-                        "config": {
-                            "mediaType": "application/vnd.oci.empty.v1+json",
-                            "digest": digest(b"{}"),
-                            "size": 2,
-                        },
-                        "layers": [
-                            { "mediaType": BUNDLE_TYPE, "digest": blob, "size": self.bundle.len() },
-                        ],
-                    }))
-                    .unwrap();
-                    serde_json::to_vec(&manifest).unwrap()
-                }
-                Some(name) if name == blob => self.bundle.clone(),
-                _ => {
-                    return Ok(Answer {
-                        status: 404,
-                        ..Answer::default()
-                    })
-                }
-            };
-            Ok(Answer {
-                status: 200,
-                body,
-                ..Answer::default()
-            })
+    /// A zip of the one file `name` holding `body`, stored, made text: the
+    /// fake GitHub answers in text, so the body is padded with spaces,
+    /// which JSON reads past, until the archive's every byte is text. Its
+    /// mode, 0o704, makes the bytes of its regular file's attributes one
+    /// character, 0xC4 0x81.
+    pub(crate) fn text_zip(name: &str, body: &str) -> String {
+        use std::io::Write;
+        for pad in 0..20_000 {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let stored = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored)
+                .unix_permissions(0o704);
+            zip.start_file(name, stored).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+            zip.write_all(" ".repeat(pad).as_bytes()).unwrap();
+            let bytes = zip.finish().unwrap().into_inner();
+            if let Ok(text) = String::from_utf8(bytes) {
+                return text;
+            }
         }
+        panic!("no padding of {name} makes its archive text");
     }
 
     /// satisfies: `the-leading-host-records-a-pools-signed-result@493f8781b50e`:
     /// the result of a run that ended with its sign job done is read from
-    /// the registry, by the workflow run's id, the attempt that ended and
-    /// the run's system. One that the registry lacks, one that another
-    /// identity signed and one that is no pool's run count for nothing, each
-    /// with why. A run still going, one whose sign job did not succeed and a
-    /// claim that no run bears ask the registry nothing.
+    /// the newest artifact `sluice-signed` that its workflow run keeps, the
+    /// archive asked with the installation's token and then at the address
+    /// that GitHub's redirect names with none. One that the run does not
+    /// keep any more is gone. One that another identity signed and one that is
+    /// no pool's run count for nothing, each with why. A run still going, one
+    /// whose sign job did not succeed and a claim that no run bears ask for no
+    /// artifact. An answer that refuses the app is an error, and none that says
+    /// that the result is gone.
     #[test]
-    fn a_signed_result_is_read_from_the_registry_and_verified() {
+    fn a_signed_result_is_read_from_the_runs_artifact_and_verified() {
         crate::in_kit(|kit, _| {
             use crate::pool_hand_over::Of;
             use crate::profiles::github::fake::api::testing::{skipping, KEY};
             use crate::profiles::github::fake::api::{json as answer, Answering, Api};
             use crate::scratch_repo::ScratchRepo;
-            use crate::Locked as _;
             let now = crate::kit_clock(&kit);
-            let bundle = std::fs::read(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            let bundle = std::fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("tests/profiles/forge/public-good.sigstore.json"),
             )
             .unwrap();
+            let zip = text_zip(BUNDLE, &bundle);
             let repo = "/repos/prefix-dev/sigstore-example";
             let api = Api::start(move |r| {
                 let path = r.path.as_str();
@@ -647,15 +656,21 @@ mod tests {
                         json!({ "token": "token-1", "expires_at": ends.to_rfc3339() }),
                     );
                 }
+                let run = |id: u64, n: u64, status: &str| {
+                    json!({ "id": id, "display_title": format!("sluice pool/forge/{n}"),
+                            "status": status,
+                            "html_url": format!("https://github.com/o/r/actions/runs/{id}") })
+                };
                 if path.starts_with(&format!("{repo}/actions/workflows/sluice.yml/runs")) {
                     return answer(
                         200,
                         json!({ "workflow_runs": [
-                            { "id": 2, "display_title": "sluice pool/forge/9", "status": "in_progress" },
-                            { "id": 3, "display_title": "sluice pool/forge/10", "status": "completed",
-                              "run_attempt": 2, "html_url": "https://github.com/o/r/actions/runs/3" },
-                            { "id": 4, "display_title": "sluice pool/forge/11", "status": "completed",
-                              "run_attempt": 1 },
+                            run(2, 9, "in_progress"),
+                            run(3, 10, "completed"),
+                            run(4, 11, "completed"),
+                            run(5, 12, "completed"),
+                            run(6, 13, "completed"),
+                            run(7, 14, "completed"),
                         ] }),
                     );
                 }
@@ -665,13 +680,42 @@ mod tests {
                         { "name": workflows::sign_job(), "status": "completed", "conclusion": sign },
                     ] })
                 };
-                match path.split('?').next().unwrap_or_default() {
-                    p if p == format!("{repo}/actions/runs/3/jobs") => {
+                let artifact = |id: u64, name: &str, expired: bool| json!({ "id": id, "name": name, "expired": expired, "size_in_bytes": 9000 });
+                let to = |at: &str| {
+                    let at = format!("https://blob.example{at}?sig=s");
+                    (302, vec![("Location".into(), at)], String::new())
+                };
+                let of = path.split('?').next().unwrap_or_default();
+                match of.strip_prefix(&format!("{repo}/actions/")).unwrap_or(of) {
+                    "runs/4/jobs" => answer(200, ended("failure", "skipped")),
+                    "runs/3/jobs" | "runs/5/jobs" | "runs/6/jobs" | "runs/7/jobs" => {
                         answer(200, ended("success", "success"))
                     }
-                    p if p == format!("{repo}/actions/runs/4/jobs") => {
-                        answer(200, ended("failure", "skipped"))
+                    "runs/3/artifacts" => answer(
+                        200,
+                        json!({ "artifacts": [
+                            artifact(50, "sluice-run", false),
+                            artifact(60, SIGNED_ARTIFACT, false),
+                            artifact(59, SIGNED_ARTIFACT, false),
+                            artifact(61, "sluice-signed-linux-x64", false),
+                        ] }),
+                    ),
+                    "runs/5/artifacts" => answer(
+                        200,
+                        json!({ "artifacts": [artifact(70, SIGNED_ARTIFACT, true)] }),
+                    ),
+                    "runs/6/artifacts" => {
+                        answer(403, json!({ "message": "Resource not accessible" }))
                     }
+                    "runs/7/artifacts" => answer(
+                        200,
+                        json!({ "artifacts": [artifact(80, SIGNED_ARTIFACT, false)] }),
+                    ),
+                    "artifacts/60/zip" => to("/a/60"),
+                    "artifacts/59/zip" => to("/a/60"),
+                    "artifacts/80/zip" => to("/a/80"),
+                    "/a/60" => (200, vec![], zip.clone()),
+                    "/a/80" => (410, vec![], "gone".into()),
                     _ => answer(404, json!({ "message": "Not Found" })),
                 }
             });
@@ -682,29 +726,23 @@ mod tests {
             let app = App::new(4242, KEY, api.url(), Box::new(now), skipping())
                 .unwrap()
                 .answered_by(api.answerer());
-            let held = Arc::new(Holds {
-                tag: "3-2-linux-x64",
-                bundle,
-                asked: Default::default(),
-            });
-            let pool = Actions::new(Arc::new(app), dir.path()).answered_by(held.clone());
+            let app = Arc::new(app);
+            let pool = Actions::new(app.clone(), dir.path());
             let kind = github(&[("workflow", ".github/workflows/sluice.yml")]);
-            let handed = |signer: &(String, Setting), claim: &str, system: &str| {
+            let handed = |signer: &(String, Setting), claim: &str| {
                 pool.handed(&Asked {
                     kind: &kind,
                     signer,
-                    registry: "oci.example",
                     remote: Some("origin"),
                     of: Of {
                         claim,
                         branch: "main",
                         revision: &rev('b'),
-                        system: Some(system),
+                        system: Some("linux-x64"),
                         checks: &[],
                         since: None,
                     },
                 })
-                .unwrap()
             };
             // The workflow that signed the recorded bundle, on its ref.
             let signer = github(&[
@@ -712,37 +750,48 @@ mod tests {
                 ("ref", "refs/heads/main"),
             ]);
             for claim in ["pool/forge/9", "pool/forge/11", "pool/forge/8"] {
-                assert_eq!(handed(&signer, claim, "linux-x64"), None, "{claim}");
+                assert_eq!(handed(&signer, claim).unwrap(), None, "{claim}");
             }
-            assert!(held.asked.locked().is_empty());
+            let asked = api.requests();
+            assert!(!asked.iter().any(|r| r.path.contains("artifacts")));
 
-            let refused = |signer: &(String, Setting), system: &str| {
-                let got = handed(signer, "pool/forge/10", system).expect("a run that ended signed");
-                assert_eq!(
-                    got.at.as_deref(),
-                    Some("https://github.com/o/r/actions/runs/3")
-                );
+            let why = |signer: &(String, Setting), claim: &str| {
+                let got = handed(signer, claim).unwrap().expect("a run that ended");
+                assert!(got.at.unwrap().contains("/actions/runs/"));
                 got.signed.expect_err("no result of this run")
             };
-            let why = refused(&signer, "linux-x64");
+            let said = why(&signer, "pool/forge/10");
             assert!(
-                why.contains("counts for nothing") && why.contains("no pool's run"),
-                "{why}"
+                said.contains("counts for nothing") && said.contains("no pool's run"),
+                "{said}"
             );
-            assert_eq!(
-                held.asked.locked()[0],
-                "https://oci.example/v2/prefix-dev/sigstore-example/runs/manifests/3-2-linux-x64"
-            );
+            // The archive asked with the token, and its signed address with
+            // none.
+            let asked = api.requests();
+            let of = |path: &str| {
+                let found = asked.iter().find(|r| r.path.starts_with(path));
+                found.unwrap_or_else(|| panic!("{path} is asked"))
+            };
+            let zip = format!("{repo}/actions/artifacts/60/zip");
+            assert!(of(&zip).header("authorization").is_some());
+            assert_eq!(of("/a/60").header("authorization"), None);
+
             // Signed by another identity.
             let other = github(&[
                 ("workflow", ".github/workflows/sluice.yml"),
                 ("ref", "refs/heads/main"),
             ]);
-            let why = refused(&other, "linux-x64");
-            assert!(why.contains("does not verify"), "{why}");
-            // The registry holds none for that system.
-            let why = refused(&signer, "macos-arm64");
-            assert!(why.contains("holds no result"), "{why}");
+            let said = why(&other, "pool/forge/10");
+            assert!(said.contains("does not verify"), "{said}");
+            for (claim, is_gone) in [
+                // Past its days, refused to the app, and taken away.
+                ("pool/forge/12", true),
+                ("pool/forge/13", false),
+                ("pool/forge/14", true),
+            ] {
+                let e = handed(&signer, claim).unwrap_err();
+                assert_eq!(e.is::<Gone>(), is_gone, "{claim}: {e:#}");
+            }
         })
     }
 

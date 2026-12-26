@@ -257,32 +257,40 @@ struct Meta {
 /// (`the-leading-host-records-a-pools-signed-result@493f8781b50e`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Handed {
-    /// The run's signed result, or why it counts for nothing: the registry
-    /// holds none, or what it holds is not one that the pool's signer signed
+    /// The run's signed result, or why it counts for nothing: its workflow run
+    /// keeps none, or what it keeps is not one that the pool's signer signed
     /// of this run.
     pub signed: std::result::Result<Box<Signed>, String>,
     /// Where the pool keeps the log of the run.
     pub at: Option<String>,
 }
 
+/// The pool has what the sign job left no more, in its words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gone(pub String);
+
+impl std::fmt::Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Gone {}
+
 /// A signed result whose signature is verified.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Signed {
     pub run: crate::pool_hand_over::SignedRun,
-    /// The bundle, as the registry holds it, and its digest there.
+    /// The bundle, as the sign job left it.
     pub bundle: Vec<u8>,
-    pub digest: String,
 }
 
-/// The run whose result the leading host asks a pool for, and where the
-/// policy says that it lies.
+/// The run whose result the leading host asks a pool for.
 #[derive(Clone, Copy, Debug)]
 pub struct Asked<'a> {
     pub kind: &'a (String, Setting),
     /// The identity of the pool's signer, which alone may have signed it.
     pub signer: &'a (String, Setting),
-    /// The host of the registry that the pool's results lie in.
-    pub registry: &'a str,
     pub remote: Option<&'a str>,
     /// The run, as the branch's records hold it.
     pub of: crate::pool_hand_over::Of<'a>,
@@ -301,8 +309,8 @@ pub trait Launcher: Send + Sync {
     fn wake(&self, kind: &(String, Setting), branch: &str, remote: Option<&str>) -> Result<()>;
     /// What the sign job of the run `asked` left, once that job ended with
     /// success; `None` while the run goes, and where its sign job did not end
-    /// so. A pool or a registry that could not be read is an error, and is
-    /// asked again.
+    /// so. A pool that could not be read is an error, and is asked again; one that
+    /// has it no more is [`Gone`].
     fn handed(&self, _asked: &Asked<'_>) -> Result<Option<Handed>> {
         Ok(None)
     }

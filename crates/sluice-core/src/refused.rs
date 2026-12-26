@@ -140,15 +140,19 @@ impl Refusal {
 
     /// A round read `pool` again at `now`: its causes end there, and those of
     /// another pool go on.
-    pub fn read_again_of(mut self, pool: &str, now: &str) -> Refusal {
-        let (its, others): (Vec<Cause>, Vec<Cause>) =
-            self.causes.into_iter().partition(|c| c.remote == pool);
+    pub fn read_again_of(self, pool: &str, now: &str) -> Refusal {
+        self.ends(|c| c.remote == pool, now)
+    }
+
+    /// The causes that `which` picks end at `now`, and the others go on.
+    pub fn ends(mut self, which: impl Fn(&Cause) -> bool, now: &str) -> Refusal {
+        let (its, others): (Vec<Cause>, Vec<Cause>) = self.causes.into_iter().partition(which);
         self.causes = others;
-        if its.is_empty() {
+        let Some(first) = its.first() else {
             return self;
-        }
+        };
         let ended = Refusal {
-            remote: pool.into(),
+            remote: first.remote.clone(),
             since: its.iter().map(|c| c.at.clone()).min().unwrap_or_default(),
             rounds: its.iter().map(|c| c.times).sum(),
             causes: its,

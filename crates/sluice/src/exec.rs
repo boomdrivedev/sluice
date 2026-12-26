@@ -43,7 +43,7 @@ pub trait Host {
     fn host_process(&self) -> &dyn crate::host_process::HostProcess;
     /// Each run of `branch` a pool's job holds whose run ended with its
     /// sign job done, recorded by this host from the signed result that the
-    /// job left in its pool's registry, before the branch's round reads its
+    /// job left with its workflow run, before the branch's round reads its
     /// claims
     /// (`the-leading-host-records-a-pools-signed-result@493f8781b50e`): what
     /// it said, one line each. A host with no pool it can ask records none.

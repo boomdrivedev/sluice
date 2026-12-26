@@ -10,7 +10,7 @@ use clap::Parser;
 use sluice::pool_hand_over::{
     HandOver, Of, RunEnd, RunInputs, SignedRun, Start, Unstarted, FILES, PROOF,
 };
-use sluice::profiles::checks::{Asked, Checks, Handed, Launcher, Signed};
+use sluice::profiles::checks::{Asked, Checks, Gone, Handed, Launcher, Signed};
 use sluice::{run, Cli, Pause, FAILED, INTERNAL, STOPPED};
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{CheckOutcome, RunState, SystemRun};
@@ -25,7 +25,7 @@ const POLICY: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
     \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
     \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
     \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
-    registry = \"ghcr.io\"\nrunners = { macos-arm64 = \"macos-15\" }\n\
+    runners = { macos-arm64 = \"macos-15\" }\n\
     \n[systems]\nmacos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
 
 /// The log of the run, as the pool's fake names it.
@@ -413,13 +413,18 @@ pub(crate) fn stored(f: &Fakes) -> Vec<sluice_seams::SignedRun> {
 /// What the host that leads `main` says as it records the pool's runs, whose
 /// workflow run at `at` left `signed`.
 pub(crate) fn recorded(f: &Fakes, signed: Result<SignedRun, String>, at: &str) -> Vec<String> {
+    recorded_from(f, Box::new(LeftBy(signed, at.into())))
+}
+
+/// What the host that leads `main` says as it records the runs of `pool`.
+fn recorded_from(f: &Fakes, pool: Box<dyn Launcher>) -> Vec<String> {
     let checks = Checks::new(
         Path::new("/nonexistent/repo.git"),
         "sluice".into(),
         sluice::instance::Instance::from_file(None, 4).unwrap(),
         sluice::programs::Programs::of_command().unwrap(),
     )
-    .with_pool("github", Box::new(LeftBy(signed, at.into())));
+    .with_pool("github", pool);
     sluice::job::record_ended(&lead(f), &checks, "main").unwrap()
 }
 
@@ -458,14 +463,8 @@ pub(crate) fn bundle(run: &SignedRun) -> Vec<u8> {
     serde_json::to_vec(&bundle).unwrap()
 }
 
-/// The SHA-256 of `bytes`, as hexadecimal digits.
-fn digest(bytes: &[u8]) -> String {
-    let hash = <sha2::Sha256 as sha2::Digest>::digest(bytes);
-    hash.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// A pool on GitHub whose sign job ended with success and left this in the
-/// registry, its signature checked, or why it counts for nothing; and where
+/// A pool on GitHub whose sign job ended with success and left this with
+/// its workflow run, its signature checked, or why it counts for nothing; and where
 /// that workflow run is. It left nothing for a run under another claim.
 struct LeftBy(Result<SignedRun, String>, String);
 
@@ -489,7 +488,6 @@ impl Launcher for LeftBy {
     }
 
     fn handed(&self, asked: &Asked<'_>) -> anyhow::Result<Option<Handed>> {
-        assert_eq!(asked.registry, "ghcr.io", "the pool's own registry");
         // Of a run under another claim it has nothing.
         let own = |run: &SignedRun| run.run.claim.as_deref() == Some(asked.of.claim);
         if self.0.as_ref().is_ok_and(|run| !own(run)) {
@@ -501,7 +499,6 @@ impl Launcher for LeftBy {
         });
         let signed = signed.map(|run| {
             Box::new(Signed {
-                digest: format!("sha256:{}", digest(&bundle(&run))),
                 bundle: bundle(&run),
                 run,
             })
@@ -937,8 +934,8 @@ fn a_sign_job_signs_no_run_of_another_runner() {
 fn a_sign_job_installs_the_setup_of_the_commit_its_workflow_runs_from() {
     support::in_kit(|kit| {
         let of = |setup: &str| {
-            let named = format!("signer = \"forge\"\nsetup = \"{setup}\"\nregistry");
-            POLICY.replace("signer = \"forge\"\nregistry", &named)
+            let named = format!("signer = \"forge\"\nsetup = \"{setup}\"\nrunners");
+            POLICY.replace("signer = \"forge\"\nrunners", &named)
         };
         let p = Pooled::for_a_branch(&kit, "setup-of-main", &of("proto"), &of("nix"));
         let setup = |sign: bool| {
@@ -966,10 +963,11 @@ fn a_sign_job_installs_the_setup_of_the_commit_its_workflow_runs_from() {
 
 /// satisfies: `the-leading-host-records-a-pools-signed-result@493f8781b50e`:
 /// the lead ends the run from the signed result alone, and keeps in the
-/// store what was signed, with the digest that its bundle is read again by. A sign job that ended with success and left none
+/// store the signed result whole, so that its bundle is there again from the
+/// record alone. A sign job that ended with success and left none
 /// that counts ends the run with no outcome, saying why.
 #[test]
-fn the_lead_records_a_signed_result_from_the_registry() {
+fn the_lead_records_a_signed_result_whole() {
     support::in_kit(|kit| {
         let p = Pooled::new(&kit, "lead-records");
         assert_eq!(p.job_run(true).0, 0);
@@ -991,9 +989,10 @@ fn the_lead_records_a_signed_result_from_the_registry() {
             panic!("one run's signed results are kept: {}", stored.len());
         };
         let left = bundle(&signed);
-        let named = digest(&left);
         assert_eq!(run.signer, "forge");
-        assert_eq!(run.bundle.as_deref(), Some(named.as_str()));
+        let whole = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).unwrap();
+        let again = sluice::signing::runs::bundle_of(run).unwrap();
+        assert_eq!(whole(again.as_bytes()), whole(&left));
         assert_eq!(run.signatures, [(None, "c2lnbmVk".to_string())]);
         let statement = sluice::pool_hand_over::statement_in(&left).unwrap();
         let payload = base64::engine::general_purpose::STANDARD.decode(&run.payload);
@@ -1010,6 +1009,175 @@ fn the_lead_records_a_signed_result_from_the_registry() {
         let ended = run.ended.expect("ended");
         let none = CheckOutcome::None { why: why.into() };
         assert_eq!(ended.outcomes["#gate"], none);
+        assert!(p.stored().is_empty());
+    });
+}
+
+/// A pool on GitHub whose sign job left this run, its signature checked, in
+/// this bundle.
+struct Leaves(SignedRun, Vec<u8>);
+
+impl Launcher for Leaves {
+    fn launch(&self, _: &sluice_seams::Launch) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn job(
+        &self,
+        _: &(String, Setting),
+        _: &std::collections::BTreeMap<String, String>,
+        _: &str,
+        _: Option<&str>,
+    ) -> anyhow::Result<sluice_seams::Job> {
+        Ok(sluice_seams::Job::None)
+    }
+
+    fn wake(&self, _: &(String, Setting), _: &str, _: Option<&str>) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn handed(&self, _: &Asked<'_>) -> anyhow::Result<Option<Handed>> {
+        Ok(Some(Handed {
+            signed: Ok(Box::new(Signed {
+                run: self.0.clone(),
+                bundle: self.1.clone(),
+            })),
+            at: Some(LOG.into()),
+        }))
+    }
+}
+
+/// A pool on GitHub that answers each read of a signed result in place of it.
+#[derive(Clone, Copy)]
+enum Answers {
+    /// It has it no more.
+    Gone,
+    /// The app may not read it.
+    Forbidden,
+    /// Nothing.
+    Nothing,
+}
+
+impl Launcher for Answers {
+    fn launch(&self, _: &sluice_seams::Launch) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn job(
+        &self,
+        _: &(String, Setting),
+        _: &std::collections::BTreeMap<String, String>,
+        _: &str,
+        _: Option<&str>,
+    ) -> anyhow::Result<sluice_seams::Job> {
+        Ok(sluice_seams::Job::Queued)
+    }
+
+    fn wake(&self, _: &(String, Setting), _: &str, _: Option<&str>) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn handed(&self, _: &Asked<'_>) -> anyhow::Result<Option<Handed>> {
+        match self {
+            Answers::Gone => Err(Gone(GONE.into()).into()),
+            Answers::Forbidden => anyhow::bail!(FORBIDDEN),
+            Answers::Nothing => anyhow::bail!(NOTHING),
+        }
+    }
+}
+
+const GONE: &str = "GET /artifacts: 410 Gone";
+const FORBIDDEN: &str = "GET /artifacts: 403 Resource not accessible by integration";
+const NOTHING: &str = "no connection was made";
+
+/// What a pool answers in place of a signed result is in the branch's status
+/// from the first time, whatever a read of the job says. A result that is
+/// gone, also when it is asked for a minute later, loses its run, whose end
+/// says that its result was refused, in the pool's words, and its checks run
+/// again. One that the app may not read, and one whose pool gives no answer,
+/// waits however long that lasts.
+#[test]
+fn a_run_whose_signed_result_is_gone_is_lost_and_any_other_waits() {
+    support::in_kit(|kit| {
+        let p = Pooled::new(&kit, "lead-gone");
+        let asks = |answer: Answers| {
+            let said = recorded_from(&p.f, Box::new(answer));
+            lead(&p.f).step("main").unwrap();
+            said
+        };
+        let shown = || {
+            let r = lead(&p.f).pool_refusal("main").unwrap();
+            let r = r.filter(|r| r.ended.is_none());
+            r.and_then(|r| Some(r.latest()?.said.clone()))
+        };
+        let lost = || {
+            let events = p.f.world.events().into_iter();
+            let lost = events.filter_map(|e| match e {
+                sluice_events::Event::RunLost(e) => Some(e),
+                _ => None,
+            });
+            lost.collect::<Vec<_>>()
+        };
+        let waits = |seconds: i64| p.f.world.advance(chrono::TimeDelta::seconds(seconds));
+        for (answer, words) in [(Answers::Forbidden, FORBIDDEN), (Answers::Nothing, NOTHING)] {
+            for _ in 0..40 {
+                asks(answer);
+                assert_eq!(shown().as_deref(), Some(words));
+                waits(60);
+            }
+            assert_eq!(p.first_run().holder(), Some(p.start.claim.as_str()));
+            assert!(lost().is_empty(), "{words}");
+        }
+        asks(Answers::Gone);
+        assert_eq!(shown().as_deref(), Some(GONE));
+        waits(30);
+        asks(Answers::Gone);
+        // An answer of another kind between them starts the minute again.
+        asks(Answers::Nothing);
+        waits(40);
+        asks(Answers::Gone);
+        assert!(lost().is_empty());
+        waits(61);
+        let said = asks(Answers::Gone);
+        assert!(said.iter().any(|l| l.contains("is lost")), "{said:?}");
+        let lost = lost();
+        let [end] = &lost[..] else {
+            panic!("one run is lost: {lost:?}");
+        };
+        let refused = sluice_events::v8::RunLostReason::ResultRefused;
+        assert_eq!(format!("{:?}", end.reason), format!("{refused:?}"));
+        let why = end.error_message.as_deref().unwrap();
+        assert!(why.contains(": 410 Gone"), "{why}");
+        assert_eq!(p.f.world.launches().len(), 2, "its checks run again");
+        assert_eq!(p.f.world.tip("main"), p.start.run.base, "nothing lands");
+    });
+}
+
+/// A signed result whose proof no record can hold loses its run, whose end
+/// says so with the size.
+#[test]
+fn a_signed_result_with_too_large_a_proof_loses_its_run() {
+    support::in_kit(|kit| {
+        let p = Pooled::new(&kit, "lead-too-large");
+        assert_eq!(p.job_run(true).0, 0);
+        assert_eq!(p.job_sign().unwrap().0, 0);
+        let signed = p.signed();
+        let mut left: serde_json::Value = serde_json::from_slice(&bundle(&signed)).unwrap();
+        left["verificationMaterial"] = "x".repeat(60_000).into();
+        let left = serde_json::to_vec(&left).unwrap();
+        let said = recorded_from(&p.f, Box::new(Leaves(signed, left)));
+        assert!(said[0].contains("is lost"), "{said:?}");
+        let events = p.f.world.events().into_iter();
+        let why = events.filter_map(|e| match e {
+            sluice_events::Event::RunLost(e) => Some((format!("{:?}", e.reason), e.error_message)),
+            _ => None,
+        });
+        let [(reason, Some(why))] = &why.collect::<Vec<_>>()[..] else {
+            panic!("one run is lost");
+        };
+        assert_eq!(reason, "ResultRefused");
+        assert!(why.starts_with("the proof of its signature has "), "{why}");
+        assert!(why.ends_with(" characters, more than 64,000"), "{why}");
         assert!(p.stored().is_empty());
     });
 }

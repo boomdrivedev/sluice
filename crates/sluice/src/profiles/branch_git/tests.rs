@@ -1,10 +1,10 @@
 //! The Git side of a branch's state over repositories built in the test's
 //! own process, each remote reached through the tests' fake way.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use sluice_core::records::{to_line, ResultKind, ResultLine, RESULT_SCHEMA};
 use sluice_seams::connected::Signs;
@@ -17,7 +17,7 @@ use sluice_store::Git as _;
 use ssh_key::{Algorithm, PrivateKey};
 use weir_resident::kit::Kit;
 
-use super::{BranchGit, Bundles};
+use super::BranchGit;
 use crate::identity::Author;
 use crate::instance::Signing;
 use crate::profiles::branches::Branches;
@@ -26,9 +26,7 @@ use crate::profiles::github::keyless::Identity;
 use crate::profiles::local_refs::LocalRefs;
 use crate::profiles::pushed_refs::fake::{commit_over, World, TRACKING};
 use crate::scratch_repo::ScratchRepo;
-use crate::signing::runs::{bundled_run, SignerKey};
-use crate::signing::sha256_hex;
-use crate::Locked as _;
+use crate::signing::runs::{bundle_of, bundled_run, SignerKey};
 
 const POLICY: &str = ".config/sluice.toml";
 
@@ -98,19 +96,13 @@ fn two_hosts(kit: &Kit, name: &str) -> (World, ScratchRepo, ScratchRepo) {
 }
 
 /// The Git side of `repo`'s branches, as a binding gives it, reaching
-/// `origin` through the world's way, signing as `signing` says and reading
-/// each bundle through `bundles`.
-fn bound(
-    world: &World,
-    repo: &ScratchRepo,
-    signing: Option<Signing>,
-    bundles: Bundles,
-) -> BranchGit {
+/// `origin` through the world's way, signing as `signing` says.
+fn host_signing(world: &World, repo: &ScratchRepo, signing: Option<Signing>) -> BranchGit {
     let policy = Arc::new(crate::retry::Policy::command().recording());
     let branches = Branches::open_as(repo.path(), None, policy, world.programs())
         .unwrap()
         .through(world.remotes.clone());
-    BranchGit::new(&repo.git_dir(), branches, signing, bundles)
+    BranchGit::new(&repo.git_dir(), branches, signing)
 }
 
 impl BranchGit {
@@ -132,41 +124,9 @@ impl BranchGit {
     }
 }
 
-/// As [`bound`], of a host that signs nothing and reads no bundle.
+/// As [`host_signing`], of a host that signs nothing.
 fn host(world: &World, repo: &ScratchRepo) -> BranchGit {
     host_signing(world, repo, None)
-}
-
-/// As [`bound`], of a host that reads no bundle.
-fn host_signing(world: &World, repo: &ScratchRepo, signing: Option<Signing>) -> BranchGit {
-    let none: Bundles = Box::new(|_, _| panic!("no bundle is read"));
-    bound(world, repo, signing, none)
-}
-
-/// Each read of a bundle: the branch it was for and the digest.
-type Asked = Arc<Mutex<Vec<(String, String)>>>;
-
-/// A registry that answers each read of a bundle with the next of
-/// `answers`, an `Err` one that cannot be read this time, and the reads
-/// made of it.
-fn registry(answers: Vec<Result<Option<&str>, &str>>) -> (Asked, Bundles) {
-    let asked = Asked::default();
-    let reads = asked.clone();
-    let answers: VecDeque<Result<Option<Vec<u8>>, String>> = answers
-        .into_iter()
-        .map(|a| match a {
-            Ok(bundle) => Ok(bundle.map(|b| b.as_bytes().to_vec())),
-            Err(why) => Err(why.to_string()),
-        })
-        .collect();
-    let answers = Mutex::new(answers);
-    let bundles: Bundles = Box::new(move |branch: &str, digest: &str| {
-        reads.locked().push((branch.into(), digest.into()));
-        let next = answers.locked().pop_front();
-        next.expect("a read that the test answers")
-            .map_err(|why| anyhow::anyhow!(why))
-    });
-    (asked, bundles)
 }
 
 /// What a host signs as: `signer`, with `k` in a key file of its own under
@@ -634,13 +594,10 @@ fn clone_at(world: &World, address: &str) -> ScratchRepo {
     a
 }
 
-/// A `github` signer is its workflow at its ref in the repository that the
-/// branch's remote names on GitHub. Its run is verified with the bundle
-/// that the run names, read by its digest for the branch; another bundle
-/// counts for nothing, one that is to be had no more counts for nothing,
-/// and each is read once. A run that names no bundle counts for nothing
-/// with none read, and so does every run where the remote is no repository
-/// on GitHub.
+/// A run that a `github` signer's workflow signed is verified from its record
+/// alone, by the identity that the branch's policy and remote name. One that
+/// holds no bundle counts for nothing, and so does every run where the remote
+/// is no repository on GitHub.
 #[test]
 fn a_github_signers_run_counts_only_with_its_own_bundle() {
     crate::in_kit(|kit, _| {
@@ -648,17 +605,8 @@ fn a_github_signers_run_counts_only_with_its_own_bundle() {
         let world = under(&kit, "bg-forge", &forge_policy(workflow));
         let a = clone_at(&world, "https://github.com/prefix-dev/sigstore-example.git");
         let run = bundled_run("forge", PUBLIC_GOOD.as_bytes()).unwrap();
-        let digest = sha256_hex(PUBLIC_GOOD.as_bytes());
-        let runs = [run.clone()];
-        for answer in [Some("{}"), None] {
-            let (asked, bundles) = registry(vec![Ok(answer)]);
-            let git = bound(&world, &a, None, bundles);
-            assert!(counted(&git, "main", &runs).is_empty(), "{answer:?}");
-            assert!(counted(&git, "main", &runs).is_empty(), "{answer:?}");
-            assert_eq!(*asked.locked(), [("main".to_string(), digest.clone())]);
-        }
-
         let git = host(&world, &a);
+        assert!(counted(&git, "main", std::slice::from_ref(&run)).is_empty());
         let signers = git.signers_of("main").unwrap();
         let SignerKey::Keyless(Some(identity)) = &signers["forge"] else {
             panic!("{signers:?}");
@@ -670,21 +618,17 @@ fn a_github_signers_run_counts_only_with_its_own_bundle() {
             "refs/heads/main",
         );
         assert_eq!(*identity, ours);
-        // With its own bundle the signature holds, and what is left to
-        // refuse is that the recorded statement is of a package.
-        let read = crate::signing::runs::verify("forge", &signers["forge"], &run, |named| {
-            assert_eq!(named, digest);
-            Ok(Some(PUBLIC_GOOD.as_bytes().to_vec()))
-        });
+        // The signature holds, and what is left to refuse is that the
+        // recorded statement is of a package.
+        let read = crate::signing::runs::verify("forge", &signers["forge"], &run);
         let said = format!("{:#}", read.unwrap_err());
         assert!(
             said.contains("the bundle's statement is no run's"),
             "{said}"
         );
-
         let unnamed = SignedRun {
             bundle: None,
-            ..run
+            ..run.clone()
         };
         assert!(counted(&git, "main", &[unnamed]).is_empty());
 
@@ -696,62 +640,103 @@ fn a_github_signers_run_counts_only_with_its_own_bundle() {
             matches!(signers["forge"], SignerKey::Keyless(None)),
             "{signers:?}"
         );
-        assert!(counted(&git, "main", &runs).is_empty());
+        assert!(counted(&git, "main", &[run]).is_empty());
     })
 }
 
-/// A bundle that cannot be read this time fails the read of the results in
-/// the registry's words, and decides nothing: it is read again at the next,
-/// and no more once it was read.
+/// Each bundle that the forge tests hold goes into the store with the results
+/// of a run, and is verified again from the events that the store gives
+/// alone, as a computer that never saw its artifact does: it says what the
+/// bundle itself says. With one character of it changed it counts for nothing.
 #[test]
-fn a_bundle_that_cannot_be_read_is_read_again_at_the_next() {
-    crate::in_kit(|kit, _| {
-        let policy = forge_policy(".github/workflows/action.yaml");
-        let world = under(&kit, "bg-forge-away", &policy);
-        let a = clone_at(&world, "https://github.com/prefix-dev/sigstore-example.git");
-        let runs = [bundled_run("forge", PUBLIC_GOOD.as_bytes()).unwrap()];
-        let away = "the registry does not answer";
-        let (asked, bundles) = registry(vec![Err(away), Err(away), Ok(Some(PUBLIC_GOOD))]);
-        let git = bound(&world, &a, None, bundles);
-        for n in 1..=2 {
-            let said = format!("{:#}", git.verified("main", &runs).unwrap_err());
-            assert!(said.contains(away), "{said}");
-            assert_eq!(asked.locked().len(), n);
-        }
-        for _ in 0..2 {
+fn a_workflows_signature_is_verified_again_from_the_events_alone() {
+    use crate::profiles::github::keyless::verify;
+    use sluice_core::machine::log::results::{agent_run, signed_of, AgentRun};
+    let public_good = Identity::workflow(
+        "prefix-dev",
+        "sigstore-example",
+        ".github/workflows/action.yaml",
+        "refs/heads/main",
+    );
+    let issued_to = |uri: &str| Identity {
+        uri: uri.into(),
+        issuer: None,
+    };
+    // Sluice carries no root of the staging instance, so its bundle is
+    // refused before it goes in as well as after.
+    let bundles = [
+        ("public-good", public_good, true),
+        ("github", issued_to("https://dotcom.releases.github.com"), true),
+        (
+            "staging",
+            issued_to(
+                "https://github.com/sigstore-conformance/extremely-dangerous-public-oidc-beacon/.github/workflows/extremely-dangerous-oidc-beacon.yml@refs/heads/main",
+            ),
+            false,
+        ),
+    ];
+    over_a_store("bg-proof", move |_, a, run| {
+        for (name, identity, counts) in &bundles {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/profiles/forge")
+                .join(format!("{name}.sigstore.json"));
+            let bundle = std::fs::read_to_string(path).unwrap();
+            run(a, &|s, _| {
+                let signed = bundled_run("forge", bundle.as_bytes()).unwrap();
+                let at = ref_at(a, "refs/heads/main").unwrap();
+                let line = ResultLine {
+                    combination: at,
+                    ..passed_on("a:test", "bolt/x")
+                };
+                let executor = line.executor.clone().unwrap();
+                let of = AgentRun {
+                    repository: "o/r",
+                    branch: "bolt/x",
+                    has_remote: true,
+                    host: "one",
+                    id: name,
+                    executor: &executor,
+                    never_cached: &[],
+                };
+                let (events, files) = agent_run(of, &[line], &[signed]);
+                s.seams().state.note(events, files).unwrap();
+            });
+            let held = std::cell::RefCell::new(None);
+            run(a, &|_, stores| {
+                let events = stores.events(&Drive::local()).unwrap();
+                let signed = events
+                    .into_iter()
+                    .filter(|(n, _)| n == "v8.RunResultSigned");
+                let (_, newest) = signed.last().expect("the signature is in the store");
+                let event = serde_json::from_value(newest).unwrap();
+                *held.borrow_mut() = Some(signed_of(&event));
+            });
+            let read = held.into_inner().unwrap();
+            let whole = verify(&bundle, identity).map_err(|e| format!("{e:#}"));
+            assert_eq!(whole.is_ok(), *counts, "{name}: {whole:?}");
+            let again = verify(&bundle_of(&read).unwrap(), identity);
+            assert_eq!(again.map_err(|e| format!("{e:#}")), whole, "{name}");
+
+            let proof = read.bundle.clone().unwrap();
+            let middle = proof.len() / 2;
+            let other = match proof.as_bytes()[middle] {
+                b'A' => "B",
+                _ => "A",
+            };
+            let mut changed = proof;
+            changed.replace_range(middle..=middle, other);
+            let changed = SignedRun {
+                bundle: Some(changed),
+                ..read
+            };
+            let key = SignerKey::Keyless(Some(identity.clone()));
+            let said = crate::signing::runs::verify("forge", &key, &changed).unwrap_err();
             assert!(
-                counted(&git, "main", &runs).is_empty(),
-                "no run's statement"
+                !format!("{said:#}").contains("is no run's"),
+                "{name}: the signature is refused, and not what it signs: {said:#}"
             );
-            assert_eq!(asked.locked().len(), 3);
         }
-    })
-}
-
-/// `main` and `release` name two workflows for one signer: what was read of
-/// a run for the first is never taken as read for the second, whose own
-/// identity it is verified with.
-#[test]
-fn a_run_read_for_one_workflow_is_read_again_for_another() {
-    crate::in_kit(|kit, _| {
-        let policy = forge_policy(".github/workflows/other.yaml");
-        let world = under(&kit, "bg-forge-two", &policy);
-        let a = clone_at(&world, "https://github.com/prefix-dev/sigstore-example.git");
-        let own = forge_policy(".github/workflows/action.yaml");
-        let base = ref_at(&a, "refs/heads/main").unwrap();
-        let release = commit_over(&a, &base, &[(POLICY, &own)]);
-        a.set_ref("refs/heads/release", &release);
-        a.set_ref("refs/remotes/origin/release", &release);
-        let runs = [bundled_run("forge", PUBLIC_GOOD.as_bytes()).unwrap()];
-        let (asked, bundles) = registry(vec![Ok(Some(PUBLIC_GOOD)); 2]);
-        let git = bound(&world, &a, None, bundles);
-        for _ in 0..2 {
-            assert!(counted(&git, "main", &runs).is_empty());
-            assert!(counted(&git, "release", &runs).is_empty());
-        }
-        let of: Vec<String> = asked.locked().iter().map(|(b, _)| b.clone()).collect();
-        assert_eq!(of, ["main", "release"]);
-    })
+    });
 }
 
 /// `each-host-reads-a-shared-branchs-records-while-another-is-unreachable`:

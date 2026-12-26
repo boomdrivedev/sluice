@@ -12,8 +12,8 @@
 //!   combination bears out, running nothing of it, pushes the files of the
 //!   checks that passed by the push of its workflow's own commit, and writes what `actions/attest` signs
 //!   (`a-launched-run-runs-in-one-job-and-is-signed-in-another@021fb0b865e3`).
-//! - `push` leaves the signed result in the registry
-//!   (`a-pools-run-hands-over-through-the-drives-registry@002bfd75f72e`).
+//! - `bundle` says whether the bundle that `actions/attest` made is one that
+//!   the host that leads the branch can record, before the job leaves it.
 //!
 //! The host that leads the branch records it from there, [`record_ended`].
 //! `docs/pool-hand-over.md` states each document.
@@ -21,9 +21,9 @@
 use std::cell::RefCell;
 use std::io::{Read as _, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
+use sluice_core::machine::report::GONE;
 use sluice_core::policy::{Policy, Pool};
 use sluice_core::step::GivenRun;
 use sluice_core::{Clock, JobRead, JobStart, Seams, Sluice, Started, Unsigned};
@@ -32,10 +32,10 @@ use sluice_seams::{
 };
 
 use crate::pool_hand_over::{
-    self as documents, FailedStart, HandOver, Https, Login, Of, Registry, Repository, ResultName,
-    RunEnd, RunInputs, SignedRun, Start, Unstarted, FILES, PROOF,
+    self as documents, FailedStart, HandOver, Of, RunEnd, RunInputs, SignedRun, Start, Unstarted,
+    FILES, PROOF,
 };
-use crate::profiles::checks::{Asked, Handed};
+use crate::profiles::checks::{Asked, Gone, Handed};
 use crate::signing::runs::bundled_run;
 use crate::signing::statement::{Claims, Held, Run, RunResult};
 use crate::{JobCommand, Pause, FAILED, INTERNAL, STOPPED};
@@ -58,8 +58,12 @@ const NOTHING_SIGNED: &str = "the sign job signed no key the combination's tree 
 /// Why a check that a signed result says nothing of has no result.
 const UNSIGNED: &str = "the sign job signed no outcome for it";
 
-/// The most bytes read of a bundle that `actions/attest` made: more than the
-/// registry takes of one.
+/// How long a pool says that a run's signed result is gone before the run is
+/// lost: it is asked again once this is over.
+const GONE_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The most bytes read of a bundle that `actions/attest` made: more than a
+/// record holds of one.
 const BUNDLE_MOST: u64 = 4 * 1024 * 1024;
 
 /// The files of a sign job's directory `actions/attest` reads: the
@@ -148,10 +152,9 @@ pub fn run(
             let given = Given::of_event(&s, &event)?;
             sign(&s, host, &given, &Own::here(&s)?, &from, &dir, clock, out)
         }
-        JobCommand::Push { event, bundle } => {
+        JobCommand::Bundle { event, bundle } => {
             let given = Given::of_event(&s, &event)?;
-            let (registry, name) = results_here(&given, &Own::here(&s)?)?;
-            push(&given, &registry, &name, &bundle, out)
+            check_bundle(&given, &bundle, out)
         }
     }
 }
@@ -772,50 +775,11 @@ fn shell_word(path: &Path) -> String {
     }
 }
 
-/// The registry that the signed results of this repository's runs lie in,
-/// as the policy of the job's `own` commit names it, reached with the job's own
-/// token (`an-outside-registry-is-reached-with-the-callers-own-credential@14d68377cccb`),
-/// and the name of this workflow run's result there.
-fn results_here(given: &Given, own: &Own) -> Result<(Registry, ResultName)> {
-    let var = github;
-    let pool = own
-        .policy_of(&given.pool.name)
-        .and_then(|p| p.pools.iter().find(|p| p.name == given.pool.name))
-        .with_context(|| format!("the policy at {} names no such pool", own.at))?;
-    let host = pool.registry(None)?;
-    let repository = var("GITHUB_REPOSITORY")?;
-    let (owner, name) = repository
-        .split_once('/')
-        .context("GITHUB_REPOSITORY is no owner/name")?;
-    let run = var("GITHUB_RUN_ID")?
-        .parse()
-        .context("GITHUB_RUN_ID is no run's id")?;
-    let attempt = var("GITHUB_RUN_ATTEMPT")?
-        .parse()
-        .context("GITHUB_RUN_ATTEMPT is no attempt")?;
-    let result = ResultName::new(run, attempt, given.start.run.system.as_deref())?;
-    let actor = var("GITHUB_ACTOR")?;
-    let login = Login::of_github(&host, &actor, || var("GITHUB_TOKEN"))?;
-    let registry = Registry::new(
-        Repository::runs(&host, owner, name)?,
-        login,
-        Box::new(Https),
-        Arc::new(crate::retry::Policy::command().recording_where_set()),
-    );
-    Ok((registry, result))
-}
-
-/// `sluice job push --event <file> --bundle <file>`: the bundle that
-/// `actions/attest` made, left in `registry` under `name`, where the host
-/// that leads the branch takes it. Refused where it is of another run than
-/// the one this job was given.
-fn push(
-    given: &Given,
-    registry: &Registry,
-    name: &ResultName,
-    bundle: &Path,
-    out: &mut dyn Write,
-) -> Result<i32> {
+/// `sluice job bundle --event <file> --bundle <file>`: whether the bundle that
+/// `actions/attest` made is one that the host that leads the branch can record.
+/// Refused where it is of another run than the one this job was given, and
+/// where its proof is larger than a record holds, with its size.
+fn check_bundle(given: &Given, bundle: &Path, out: &mut dyn Write) -> Result<i32> {
     let mut bytes = Vec::new();
     std::fs::File::open(bundle)
         .and_then(|f| f.take(BUNDLE_MOST).read_to_end(&mut bytes))
@@ -823,10 +787,10 @@ fn push(
     let statement = serde_json::from_slice(&documents::statement_in(&bytes)?)
         .context("the statement of the signed result")?;
     SignedRun::of_statement(statement)?.is_of(&given.of())?;
-    let digest = registry.push(name, &bytes)?;
+    bundled_run(&given.pool.signer, &bytes)?;
     writeln!(
         out,
-        "left the signed result of {}'s run in the registry, {name} at {digest}",
+        "the signed result of {}'s run can be recorded",
         given.start.claim
     )?;
     Ok(0)
@@ -1227,7 +1191,7 @@ fn setup(
 
 /// The host that leads `branch` records each run of it that a pool's job
 /// holds whose run ended with its sign job done, from the signed result that
-/// the job left in the pool's registry
+/// the job left with its workflow run
 /// (`the-leading-host-records-a-pools-signed-result@493f8781b50e`): no
 /// repository keeps a key of sluice's App for it. Each run is asked of its
 /// pool through
@@ -1236,7 +1200,11 @@ fn setup(
 /// lapses as a job ended with no record, and a pool of hosts, whose machines
 /// record their own runs, are passed over. What it said, each run's end or why it could not be
 /// recorded this time, one line each; a run that could not be recorded is
-/// asked again at the next round.
+/// asked again at the next round. What a pool answered in place of a result
+/// is in the branch's status from the first time. A run whose result is gone,
+/// also when it is asked for again [`GONE_FOR`] later, is lost. One that the
+/// pool refuses to this host waits, blaming nobody, until the right is there or
+/// the work is withdrawn, and so does one whose pool gives no answer.
 pub fn record_ended(
     s: &Sluice<'_>,
     checks: &crate::profiles::checks::Checks,
@@ -1257,6 +1225,7 @@ pub fn record_ended(
         .filter(|h| h.starts_with("pool/"))
         .map(String::from)
         .collect();
+    s.note_results_read(branch, |claim| claims.iter().any(|c| c == claim));
     let Some(base) = line.doc.base.clone().filter(|_| !claims.is_empty()) else {
         return Ok(Vec::new());
     };
@@ -1285,29 +1254,39 @@ pub fn record_ended(
             continue;
         };
         let (checks_given, since) = s.gives(&line, &owner, &held)?;
-        let read = pool.registry(None).and_then(|registry| {
-            checks.handed(&Asked {
-                kind: &pool.kind,
-                signer: &signer.identity,
-                registry: &registry,
-                remote: remote.as_deref(),
-                of: Of {
-                    claim: &claim,
-                    branch,
-                    revision: &owner.revision,
-                    system: held.system.as_deref(),
-                    checks: &checks_given,
-                    since: since.as_ref(),
-                },
-            })
+        let read = checks.handed(&Asked {
+            kind: &pool.kind,
+            signer: &signer.identity,
+            remote: remote.as_deref(),
+            of: Of {
+                claim: &claim,
+                branch,
+                revision: &owner.revision,
+                system: held.system.as_deref(),
+                checks: &checks_given,
+                since: since.as_ref(),
+            },
         });
         let handed = match read {
-            Ok(Some(handed)) => handed,
-            Ok(None) => continue,
+            Ok(handed) => {
+                s.note_results_read(branch, |c| c != claim);
+                match handed {
+                    Some(handed) => handed,
+                    None => continue,
+                }
+            }
             Err(e) => {
+                let why = format!("{e:#}");
                 said.push(format!(
-                    "{claim}'s run of {branch} could not be read from its pool: {e:#}"
+                    "{claim}'s run of {branch} could not be read from its pool: {why}"
                 ));
+                if s.note_result_unread(branch, &claim, &why, e.is::<Gone>(), GONE_FOR)? {
+                    let why = format!("{GONE}{why}");
+                    let read = JobRead::default();
+                    if s.end_read(branch, &claim, &[], &[], &why, Unsigned::Refused, read)? {
+                        said.push(format!("{claim}'s run of {branch} is lost: {why}"));
+                    }
+                }
                 continue;
             }
         };
@@ -1355,10 +1334,21 @@ fn record(s: &Sluice<'_>, to: &Recorded<'_>, handed: &Handed) -> Result<Vec<Stri
         revision,
     } = to;
     let mut said = Vec::new();
-    // What a landing verifies again, with the bundle that the registry holds
-    // under its digest.
+    // What a landing verifies again, whole. One that no record can hold ends
+    // the run, since no later read of it would be smaller.
     let signature = match &handed.signed {
-        Ok(got) if !got.run.run.results.is_empty() => Some(bundled_run(signer, &got.bundle)?),
+        Ok(got) if !got.run.run.results.is_empty() => match bundled_run(signer, &got.bundle) {
+            Ok(signature) => Some(signature),
+            Err(e) => {
+                let why = format!("{e:#}");
+                let read = JobRead {
+                    at: handed.at.as_deref(),
+                    ..JobRead::default()
+                };
+                s.end_read(branch, claim, &[], &[], &why, Unsigned::Refused, read)?;
+                return Ok(vec![format!("{claim}'s run of {revision} is lost: {why}")]);
+            }
+        },
         Ok(_) | Err(_) => None,
     };
     let (signed, left, why, unsigned, report, failed) = match &handed.signed {
@@ -1557,27 +1547,16 @@ mod tests {
         }
     }
 
-    /// `sluice job push` leaves no bundle but one of the run its job was
-    /// given: another's is refused before the registry is asked anything.
+    /// A sign job leaves no bundle but one of the run it was given, and none
+    /// whose proof is larger than a record holds: it fails with the size.
     #[test]
-    fn a_bundle_of_another_run_is_not_pushed() {
-        use crate::pool_hand_over::registry::{Answer, Ask, Wire};
+    fn a_bundle_of_another_run_or_too_large_a_one_is_refused() {
         use base64::Engine as _;
-        struct NoCall;
-        impl Wire for NoCall {
-            fn call(
-                &self,
-                ask: &Ask<'_>,
-                _: std::time::Duration,
-            ) -> std::result::Result<Answer, crate::retry::Failed<anyhow::Error>> {
-                panic!("the registry is asked {}", ask.url)
-            }
-        }
         let policy = Policy::parse(
             "[branches.main]\nremote = \"origin\"\n\
              \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\n\
              \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\n\
-             signer = \"forge\"\nregistry = \"oci.example\"\n\
+             signer = \"forge\"\n\
              runners = { linux-x64 = \"ubuntu-24.04\" }\n\
              \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n",
         )
@@ -1610,33 +1589,38 @@ mod tests {
             docker: false,
             grant: None,
         };
-        let other = Ran {
-            claim: "pool/forge/9-bbbbbbbbbbbb",
-            ..given.ran(&none)
-        };
-        let why = Unstarted::Failed(FailedStart {
-            step: StartFailed::ROOM.into(),
-            words: NO_ROOM.into(),
-        });
-        let run = run_of(other, Vec::new(), None, &sluice_core::SystemClock);
-        let statement = SignedRun::unstarted(run, &given.start.run, why)
-            .statement()
-            .unwrap();
-        let payload = base64::engine::general_purpose::STANDARD.encode(statement.to_string());
+        let own = given.start.claim.as_str();
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().join("bundle.json");
-        let held = serde_json::json!({ "dsseEnvelope": { "payload": payload } });
-        std::fs::write(&bundle, held.to_string()).unwrap();
-        let registry = Registry::new(
-            Repository::runs("oci.example", "o", "r").unwrap(),
-            None,
-            Box::new(NoCall),
-            Arc::new(crate::retry::Policy::command().recording()),
-        );
-        let name = ResultName::new(7, 1, Some("linux-x64")).unwrap();
-        let why = push(&given, &registry, &name, &bundle, &mut Vec::new())
-            .expect_err("the bundle is of another run");
-        assert!(format!("{why:#}").contains("pool/forge/9"), "{why:#}");
+        let checked = |claim: &str, proof: usize| {
+            let why = Unstarted::Failed(FailedStart {
+                step: StartFailed::ROOM.into(),
+                words: NO_ROOM.into(),
+            });
+            let ran = Ran {
+                claim,
+                ..given.ran(&none)
+            };
+            let run = run_of(ran, Vec::new(), None, &sluice_core::SystemClock);
+            let signed = SignedRun::unstarted(run, &given.start.run, why);
+            let payload = base64::engine::general_purpose::STANDARD
+                .encode(signed.statement().unwrap().to_string());
+            let held = serde_json::json!({
+                "dsseEnvelope": {
+                    "payload": payload,
+                    "payloadType": "application/vnd.in-toto+json",
+                    "signatures": [{ "sig": "c2ln" }],
+                },
+                "verificationMaterial": "x".repeat(proof),
+            });
+            std::fs::write(&bundle, held.to_string()).unwrap();
+            check_bundle(&given, &bundle, &mut Vec::new()).map_err(|e| format!("{e:#}"))
+        };
+        assert_eq!(checked(own, 9_000), Ok(0));
+        let why = checked("pool/forge/9-bbbbbbbbbbbb", 9_000).unwrap_err();
+        assert!(why.contains("pool/forge/9"), "{why}");
+        let why = checked(own, 60_000).unwrap_err();
+        assert!(why.contains("characters, more than 64,000"), "{why}");
     }
 
     /// A claim's pool is all that stands before its last `/`, whether its
@@ -1975,7 +1959,7 @@ mod tests {
             ],
             &[
                 "job",
-                "push",
+                "bundle",
                 "--event",
                 "event.json",
                 "--bundle",

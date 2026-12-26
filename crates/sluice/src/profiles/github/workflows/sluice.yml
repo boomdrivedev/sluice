@@ -7,9 +7,9 @@
 # the checks ran in, $SLUICE_CHECKOUT, before the action's post step
 # releases it. The sign job starts only once every step of the checks job
 # succeeded. It runs none of the combination's code, signs what its tree
-# bears out with the job's own identity, and leaves the signed result in
-# the registry, where the host that leads the branch takes it. `sluice init
-# actions --force` writes it again, keeping your own steps.
+# bears out with the job's own identity, and leaves the signed result as
+# an artifact of this run, where the host that leads the branch takes it.
+# `sluice init actions --force` writes it again, keeping your own steps.
 name: sluice
 run-name: sluice ${{ inputs.claim }}
 on:
