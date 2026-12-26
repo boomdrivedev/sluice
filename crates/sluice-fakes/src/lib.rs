@@ -6962,10 +6962,11 @@ impl State for FakeState {
     /// Pushed where the remote lacks it at `rev`.
     fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<bool> {
         let mut inner = self.0 .0.locked();
+        let asked = |e: &Event| matches!(e, Event::CheckRequested(e) if e.check_request_id == id);
         if let Some(why) = inner
             .asked_unpublished
             .as_ref()
-            .filter(|_| id.starts_with('a'))
+            .filter(|_| inner.events.iter().any(asked))
         {
             bail!("pushing refs/sluice/combinations/{branch}/{id}: {why}");
         }

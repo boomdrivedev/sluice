@@ -1080,7 +1080,18 @@ fn another_host_asks_and_another_runs_it() {
     lead(&h).step(BRANCH).unwrap();
     let asks = read(&h, tip.as_str(), &["a:tools"]).unwrap();
     on(&h, "c").ask_checks(&asks).unwrap();
-    assert_eq!(asked(&h)[0].checks[0].by, "c");
+    // The request names who asked, and its event the host that it came from.
+    assert_eq!(asked(&h)[0].checks[0].by, "operator");
+    let from: Vec<String> = h
+        .w()
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            sluice_events::Event::CheckRequested(e) => Some(e.host),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(from, ["c"]);
     assert_eq!(h.doc().lead.as_deref(), Some("a"), "asking takes no lead");
     h.work("unit/1", "agent-1", &[("a/one", Some("1"))]);
     h.submit("unit/1");
@@ -1469,9 +1480,9 @@ mod walks {
         assert_eq!((run.state, run.follows), (RunState::Running, None));
         assert_eq!(h.w().started(), std::slice::from_ref(&tip));
         assert_eq!(run.checks, ["a:tools"]);
+        // Its end closes it for every reader of the branch: its checkout is
+        // this host's alone, and no event says it.
         h.w().complete_all();
-        h.step();
-        assert_eq!(only(&h).state, RunState::Ended, "read last in the round");
         h.step();
         let run = only(&h);
         assert_eq!(run.state, RunState::Closed);
@@ -1518,9 +1529,9 @@ mod walks {
         assert_eq!(only(&h).state, RunState::Running);
     }
 
-    /// `release_round`, `untried` and `left_in_play`: an ended asked run
-    /// whose step stopped at its release keeps the branch in play until a
-    /// round closes it, and its checkout is released once.
+    /// `release_round` and `untried`: an ended asked run whose step stopped at
+    /// its release is closed for every reader, since no event says a checkout,
+    /// and its checkout is released once, whatever rounds follow.
     #[test]
     fn an_ended_asked_runs_checkout_is_released_and_the_run_closed() {
         let (h, _) = held();
@@ -1532,8 +1543,7 @@ mod walks {
             (0..3).any(|_| h.sluice().step(BRANCH).is_err()),
             "the step stopped"
         );
-        assert_eq!(only(&h).state, RunState::Ended);
-        assert!(h.sluice().in_play(BRANCH).unwrap());
+        assert_eq!(only(&h).state, RunState::Closed);
         h.step();
         assert_eq!(only(&h).state, RunState::Closed);
         assert_eq!(h.releases_of(&place), 1);
