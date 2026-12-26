@@ -190,6 +190,10 @@ impl Tests for Roomed<'_> {
         self.inner.keep_proof(run, report, dir)
     }
 
+    fn keep_files(&self, run: &RunHandle, report: &RunReport, dir: &Path) -> Result<()> {
+        self.inner.keep_files(run, report, dir)
+    }
+
     fn proven_from(
         &self,
         dir: &Path,

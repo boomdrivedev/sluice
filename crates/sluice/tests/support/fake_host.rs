@@ -68,11 +68,6 @@ impl sluice::Pushers for FakeHost {
 }
 
 thread_local! {
-    /// The chain the tests' host on this thread reaches AWS through, where
-    /// a test points it at the fake of AWS, which answers each call in the
-    /// test's own process (`FakeAws::point_here`, in `aws_here`).
-    pub static AWS_AT: RefCell<Option<sluice::profiles::codebuild::sdk::Chain>> =
-        const { RefCell::new(None) };
     /// A document the fakes' host process on this thread sends its
     /// subscribers in place of its own reading's, as a test sets it.
     pub static SENDS: RefCell<Option<serde_json::Value>> = const { RefCell::new(None) };
@@ -515,16 +510,6 @@ impl sluice::exec::Host for FakeHost {
     /// runs them.
     fn programs(&self) -> anyhow::Result<sluice::programs::Programs> {
         sluice::programs::Programs::of_command()
-    }
-
-    /// The chain to the fake of AWS a test on this thread pointed its
-    /// host at, else the host's settings, as sluice's own host reaches AWS.
-    fn aws(&self, settings: &sluice::instance::Aws) -> sluice::profiles::codebuild::sdk::Chain {
-        use sluice::profiles::codebuild::sdk::Chain;
-        match AWS_AT.with(|a| a.borrow().clone()) {
-            Some(chain) => chain,
-            None => Chain::of(settings),
-        }
     }
 
     fn peer(&self) -> sluice_core::Peer {

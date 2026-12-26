@@ -13,9 +13,8 @@
 //!
 //! The tests that need a real tool beyond `sh` (git, moon, wt, a
 //! container engine) are in the check-tools tier, under `--features
-//! tools`; the AWS seam's, in `aws`, run in the fast tier too, in their
-//! own task. Each test whose name holds `sandbox` starts a sandbox and runs
-//! in the `sandbox` task alone; each whose name holds `speed` runs in the
+//! tools`. Each test whose name holds `sandbox` starts a sandbox and runs in
+//! the `sandbox` task alone; each whose name holds `speed` runs in the
 //! `speed` task alone.
 
 #[path = "../support/mod.rs"]
@@ -30,9 +29,13 @@ mod resident;
 /// client over its sockets.
 mod processes;
 
-/// The records and refs on a remote against real git, and the commands
+/// The branches and refs on a remote against real git, and the commands
 /// that make and land branches on it.
 mod remote;
+
+/// The ref that names a branch's lead, and the push that moves it with the
+/// branch, against real git.
+mod lead_ref;
 
 /// The local refs, the branch protection and its hook, the git worktree
 /// places and worktrunk against real git.
@@ -40,9 +43,6 @@ mod git;
 
 /// The forge over GitHub's fake on HTTP, and the commands that read it.
 mod forge;
-
-/// The AWS SDK's calls over the fake of AWS on HTTP.
-mod aws;
 
 /// moon, and the main paths of the commands that run checks, previews,
 /// equip and the overview.

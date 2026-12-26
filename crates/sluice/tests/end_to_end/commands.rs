@@ -826,7 +826,7 @@ mod previews {
 
     use sluice_events::v3;
     use sluice_store::drive::{Drive, Stores};
-    use sluice_store::written::Event;
+    use sluice_store::Event;
 
     use super::workers::{a_worker_of_sluice_host, fifo, text};
     use crate::support::{self, Engine, OnDisk};

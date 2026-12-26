@@ -11,7 +11,6 @@
 //! through a command, has its stop command given to the kit, which runs it
 //! at its end, so that no process the test started outlives it.
 
-pub mod aws;
 pub mod fake_host;
 pub mod fake_http;
 pub mod folders;
@@ -1309,7 +1308,6 @@ pub fn moon_checks(kit: &Kit, common: &Path) -> sluice::profiles::checks::Checks
             caches: Vec::new(),
             expire_after: sluice_core::EXPIRE_AFTER,
             telemetry: None,
-            aws: Default::default(),
             managed: false,
             clones: Default::default(),
             early_check: None,
@@ -1471,13 +1469,4 @@ pub fn tls_containers_engine(dir: &Path) -> Engine {
         }
     });
     engine
-}
-
-impl aws::FakeAws {
-    /// The fake served on HTTP at an address the system picks, as the
-    /// SDK's calls reach it over a connection: the end-to-end set's.
-    pub fn serve(&self) -> fake_http::Fake {
-        let aws = self.clone();
-        fake_http::Fake::start(move |r| aws.take(r))
-    }
 }
