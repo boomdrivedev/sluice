@@ -1490,10 +1490,16 @@ impl Sluice<'_> {
         }
         let due = match intent.refused {
             None => true,
+            // Its push writes no event that would wait for the cloud, so while
+            // that is away nobody knows whether its work was withdrawn.
             Some(_) => {
                 let last = self.seams.state.held_pushed(branch)?;
                 let now = self.now();
                 last.is_none_or(|at| !still_waits(&at, MINUTE.as_secs_f64(), &now))
+                    && !matches!(
+                        self.seams.state.connected(branch)?,
+                        Connected::Refused(_) | Connected::Unknown
+                    )
             }
         };
         // One that this process did not read the branch for is read at once:
@@ -1621,7 +1627,7 @@ impl Sluice<'_> {
         };
         match moved {
             Landed::Moved => {
-                let from = self.rules_in_force(branch, &intent.from)?;
+                let from = self.rules_left(branch, &intent.from)?;
                 let gate = self.rules_in_force(branch, &intent.to)?;
                 let confirmed = write(Came::Holds {
                     same_gate: from == gate,
@@ -4595,6 +4601,7 @@ impl Sluice<'_> {
         now: &str,
     ) -> Result<Vec<String>> {
         let gate = self.gate_at(line, rules, home)?;
+        self.merge_again(line, &gate.at, now)?;
         // One whose carried work no longer forms on it is formed again, and
         // never landed without that work. So is one that only a lost lead's
         // clone holds: the same heads on the same revision.
@@ -4648,7 +4655,7 @@ impl Sluice<'_> {
                 _ => None,
             });
             match merge {
-                Some((merge, act)) => match self.merge(line, &merge)? {
+                Some((merge, act)) => match self.merge(line, &merge, now)? {
                     Some(outcome) => {
                         if matches!(outcome, machine::Outcome::Conflict { .. }) {
                             info!(
@@ -4667,6 +4674,7 @@ impl Sluice<'_> {
                             read.lacking.insert(merge.submission);
                         }
                     }
+                    None if line.own.unmerged.contains_key(&merge.submission) => {}
                     None => {
                         read.lacking.insert(merge.submission);
                     }
@@ -4679,14 +4687,75 @@ impl Sluice<'_> {
         }
     }
 
+    /// `head` merged onto `onto`; `None` where git can not merge the two at
+    /// all, as where they share no commit, which is said on the log and holds
+    /// nobody else.
+    pub(crate) fn merged(&self, onto: &Rev, head: &Rev) -> Result<Option<Formed>> {
+        match self.seams.branch.form(onto, head) {
+            Ok(formed) => Ok(Some(formed)),
+            Err(e) if passes_through(&e) => Err(e),
+            Err(e) => {
+                warn!("{} could not be merged, so it waits: {e:#}", head.short());
+                Ok(None)
+            }
+        }
+    }
+
+    /// Try each submission again that git could not merge, on `tip`, a while
+    /// after the last time: one that it merges is in the queue again.
+    fn merge_again(&self, line: &mut Line, tip: &Rev, now: &str) -> Result<()> {
+        let of = |line: &Line, id: &u64| {
+            let sub = line.subs.get(id).filter(|s| !s.state.is_out());
+            sub.map(|s| s.head.clone())
+        };
+        for (id, at) in line.own.unmerged.clone() {
+            let still = match of(line, &id) {
+                None => false,
+                Some(_) if still_waits(&at, UNMERGED_FOR, now) => continue,
+                Some(head) => self.merged(tip, &head)?.is_none(),
+            };
+            self.set_unmerged(line, id, still.then_some(now))?;
+        }
+        Ok(())
+    }
+
+    /// Git could not merge `submission` at `at`, or, with none, it can.
+    fn set_unmerged(&self, line: &mut Line, submission: u64, at: Option<&str>) -> Result<()> {
+        let mut set = |own: &mut Own| {
+            match at {
+                Some(at) => own.unmerged.insert(submission, at.into()),
+                None => own.unmerged.remove(&submission),
+            };
+        };
+        set(&mut line.own);
+        self.seams.state.change_own(&line.branch, &mut set)
+    }
+
     /// What `merge` comes to in this host's clone; `None` where the clone
-    /// lacks the head.
-    fn merge(&self, line: &Line, merge: &machine::Merge) -> Result<Option<machine::Outcome>> {
+    /// lacks the head, and where git can not merge it.
+    fn merge(
+        &self,
+        line: &mut Line,
+        merge: &machine::Merge,
+        now: &str,
+    ) -> Result<Option<machine::Outcome>> {
         if !self.seams.branch.holds(&merge.head)? {
             return Ok(None);
         }
         let _span = info_span!("sluice.form", sluice.submission = merge.submission).entered();
-        let formed = self.seams.branch.form(merge.onto(), &merge.head)?;
+        let formed = self
+            .merged(merge.onto(), &merge.head)
+            .with_context(|| format!("merging #{}", merge.submission))?;
+        let Some(formed) = formed else {
+            warn!(
+                sluice.branch = %line.branch,
+                sluice.submission = merge.submission,
+                "#{} waits until git can merge it or it is withdrawn",
+                merge.submission
+            );
+            self.set_unmerged(line, merge.submission, Some(now))?;
+            return Ok(None);
+        };
         Ok(Some(match formed {
             Formed::Revision(rev) => machine::Outcome::Merged(rev),
             Formed::Conflict { paths } => {
@@ -4978,7 +5047,7 @@ impl Sluice<'_> {
     ) -> Result<Read> {
         let branch = &self.seams.branch;
         // A conflict on the branch itself is found at forming.
-        let Formed::Revision(on_tip) = branch.form(tip, &sub.head)? else {
+        let Some(Formed::Revision(on_tip)) = self.merged(tip, &sub.head)? else {
             return Ok(Read::Chain);
         };
         // Work that changes the policy changes the gate; it takes the chain.
@@ -4994,7 +5063,7 @@ impl Sluice<'_> {
             return Ok(Read::Chain);
         };
         for a in ahead {
-            if let Formed::Revision(alone) = branch.form(tip, &a.head)? {
+            if let Some(Formed::Revision(alone)) = self.merged(tip, &a.head)? {
                 if let Formed::Conflict { .. } = branch.form(&alone, &sub.head)? {
                     return Ok(Read::Behind(a.id, BesideWhy::Conflict));
                 }
@@ -5767,12 +5836,25 @@ impl Sluice<'_> {
         Ok(())
     }
 
+    /// The gate that `branch` had at `rev`, a revision that it left behind. A
+    /// policy there that this sluice refuses asked for no check: nobody can
+    /// change it any more, and no verdict under it covers a gate of now.
+    fn rules_left(&self, branch: &str, rev: &Rev) -> Result<Option<Rules>> {
+        self.rules_in_force(branch, rev).or_else(|e| {
+            // It was read, so what it says is refused.
+            match self.seams.branch.read_file(rev, crate::policy::POLICY_PATH) {
+                Ok(_) => Ok(None),
+                Err(_) => Err(e),
+            }
+        })
+    }
+
     /// `rules` as the gate in force at the revision that `line` stands on,
     /// with the gate of the revision that the last landing landed on.
     fn gate_at(&self, line: &Line, rules: &Rules, home: Option<&str>) -> Result<Gate> {
         let at = line.doc.base.clone();
         let before = line.doc.named.before.as_ref().map(Rev::new);
-        let before = before.map(|at| self.rules_in_force(&line.branch, &at));
+        let before = before.map(|at| self.rules_left(&line.branch, &at));
         Ok(Gate {
             at: at.with_context(|| format!("{} was never read", line.branch))?,
             rules: rules.clone(),
@@ -6848,6 +6930,10 @@ impl Sluice<'_> {
 pub(crate) fn passes_through(e: &anyhow::Error) -> bool {
     sluice_seams::unanswered(e) || read_refused(e).is_some() || sluice_seams::stopped(e)
 }
+
+/// How long a submission that git could not merge waits until it is tried
+/// again, in seconds.
+const UNMERGED_FOR: f64 = 600.0;
 
 /// How much of what a failing program printed a start's reason keeps,
 /// from its end.

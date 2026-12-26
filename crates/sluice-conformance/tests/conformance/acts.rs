@@ -141,3 +141,78 @@ fn work_that_is_to_leave_begins_no_landing_beside_the_queue() {
     assert_eq!(h.sub(d).state, State::Withdrawn);
     assert_eq!(landings(&h).len(), before, "nothing began");
 }
+
+/// Work that Git can not merge waits by itself, and the work beside it lands.
+#[test]
+fn work_that_git_can_not_merge_holds_nobody_else() {
+    let h = Harness::bolt();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    let anew = h.w().orphan(&h.tip(), &[("b/lib", "b2")]);
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    h.w().submits_unread(&anew);
+    let two = h.submit("unit/b");
+    h.work("unit/c", "agent-c", &[("c/lib", Some("c2"))]);
+    let three = h.submit("unit/c");
+    for _ in 0..20 {
+        h.step();
+    }
+    assert_eq!(h.sub(one).state, State::Landed);
+    assert_eq!(h.sub(three).state, State::Landed);
+    assert!(!h.sub(two).state.is_out(), "{:?}", h.sub(two).state);
+
+    // A submit of such work is refused.
+    h.w().session(&h.place("unit/b"), "agent-b", &anew);
+    let request = SubmitRequest {
+        head: SubmitHead::Worktree(h.place("unit/b")),
+        branch: BRANCH.into(),
+        after: Vec::new(),
+        priority: 0,
+        subject: None,
+        trace: None,
+        drive: None,
+    };
+    let refused = h.sluice().submit(&request).unwrap().unwrap_err();
+    let SubmitRefusal::Unfit(why) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(why.contains("shares no commit with bolt/"), "{why}");
+}
+
+/// A policy that the branch has left behind and that this sluice refuses
+/// stops nothing: no verdict under it covers a gate of now, so each check is
+/// run, and a landing from it that was pushed is told as landed.
+#[test]
+fn a_refused_policy_that_the_branch_left_behind_stops_nothing() {
+    use sluice_core::policy::POLICY_PATH;
+    let (h, one) = ready();
+    let first = h.tip();
+    h.settle();
+    assert_eq!(h.sub(one).state, State::Landed);
+    let second = h.tip();
+    h.w().reads_as(&first, POLICY_PATH, "no = \"policy\"");
+    let updated = |h: &Harness| {
+        for _ in 0..20 {
+            let _ = Fakes::of(h.w().clone()).sluice().step(BRANCH);
+        }
+    };
+    let runs = h.w().requests().len();
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    let two = h.submit("unit/b");
+    updated(&h);
+    assert_eq!(h.sub(two).state, State::Landed);
+    assert!(h.w().requests().len() > runs, "its checks ran");
+
+    // The next one stops between its push and what it writes of it.
+    h.work("unit/c", "agent-c", &[("c/lib", Some("c2"))]);
+    let three = h.submit("unit/c");
+    let from = h.tip();
+    assert_ne!(from, second);
+    h.w().crash(Crash::AfterMove);
+    while h.sluice().step(BRANCH).is_ok() {}
+    assert_ne!(h.tip(), from);
+    assert_eq!(h.sub(three).state, State::Landing);
+    h.w().reads_as(&from, POLICY_PATH, "no = \"policy\"");
+    updated(&h);
+    assert_eq!(h.sub(three).state, State::Landed);
+}

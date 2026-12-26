@@ -156,6 +156,7 @@ fn standing(line: &Line, read: &Arrange, now: &str) -> Vec<u64> {
     let mut left_out = line.kept_by_hold();
     left_out.extend(line.doc.named.kept_out());
     left_out.extend(super::log::held::withheld(line, now));
+    left_out.extend(line.own.unmerged.keys());
     if let Some(h) = &line.doc.gate_held {
         left_out.extend(&h.ids);
     }

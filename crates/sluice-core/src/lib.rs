@@ -1648,7 +1648,7 @@ mod tests {
         // No commit in common.
         let apart = f
             .world
-            .init("other", &[(POLICY_PATH, &naming("work")), (AT, "old")]);
+            .orphan(&tip, &[(POLICY_PATH, &naming("work")), (AT, "old")]);
         assert_eq!(submit(&apart), (false, given(alone)));
         // A merge base that cannot be read.
         f.world.merge_base_fails(Some("the history is cut short"));

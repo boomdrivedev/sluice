@@ -569,6 +569,8 @@ struct Inner {
     /// The signers that hosts say on their connections, where another than
     /// [`Inner::signer`].
     said_signers: BTreeMap<String, String>,
+    /// The hosts that have no connection to the cloud.
+    cloud_away: BTreeSet<String>,
     /// The task whose result is too large to be signed.
     too_large: Option<String>,
     /// The hosts whose signing key no branch's policy lists for the signer
@@ -1010,7 +1012,9 @@ impl World {
             .iter()
             .map(|(p, c)| (p.to_string(), c.to_string()))
             .collect();
-        let rev = Self::put_commit(&mut inner, tree, vec![], &format!("init {branch}"));
+        // Every branch goes back to one first commit, which holds nothing.
+        let first = Self::put_commit(&mut inner, Tree::default(), vec![], "the first commit");
+        let rev = Self::put_commit(&mut inner, tree, vec![first], &format!("init {branch}"));
         inner.refs.insert(branch.into(), rev.clone());
         inner.head.get_or_insert_with(|| branch.into());
         rev
@@ -1048,6 +1052,26 @@ impl World {
         let rev = Self::put_commit(&mut inner, tree, vec![on.clone()], message);
         Self::made_here(&mut inner, &rev);
         rev
+    }
+
+    /// A commit of `on`'s files that shares no commit with any other, as a
+    /// history made anew has.
+    pub fn orphan(&self, on: &Rev, changes: &[(&str, &str)]) -> Rev {
+        let mut inner = self.0.locked();
+        let mut tree = inner.commits[on].tree.clone();
+        let changes = changes.iter().map(|(p, c)| (p.to_string(), c.to_string()));
+        tree.extend(changes);
+        let rev = Self::put_commit(&mut inner, tree, Vec::new(), "made anew");
+        Self::made_here(&mut inner, &rev);
+        rev
+    }
+
+    /// From now, the file `path` of the commit `rev` reads as `text`: what it
+    /// holds means that to a sluice of another version.
+    pub fn reads_as(&self, rev: &Rev, path: &str, text: &str) {
+        let mut inner = self.0.locked();
+        let commit = inner.commits.get_mut(rev).expect("a commit");
+        commit.tree.insert(path.into(), text.into());
     }
 
     /// A merge of `other` into `on` keeping `on`'s files, as `git merge
@@ -2198,6 +2222,16 @@ impl World {
     /// only one that is asked for anew shows it.
     pub fn is_back(&self, host: &str) {
         self.0.locked().back.insert(host.into());
+    }
+
+    /// The cloud is `away` from `host` from now, so it knows of nobody whether
+    /// they are connected.
+    pub fn cloud_away(&self, host: &str, away: bool) {
+        let mut inner = self.0.locked();
+        match away {
+            true => inner.cloud_away.insert(host.into()),
+            false => inner.cloud_away.remove(host),
+        };
     }
 
     /// From now, `host` says on its connection that it signs as `signer`.
@@ -4488,6 +4522,9 @@ impl Branch for FakeBranch {
             }
         }
         inner.forms += 1;
+        if World::merge_base(&inner, onto, head).is_none() {
+            bail!("merging {head} onto {onto}: refusing to merge unrelated histories");
+        }
         let tree = match World::merge_trees(&inner, onto, head) {
             Ok(tree) => tree,
             Err(paths) => return Ok(Formed::Conflict { paths }),
@@ -6555,6 +6592,9 @@ impl State for FakeState {
         let mut inner = self.0 .0.locked();
         if World::kept(&inner, branch).starts_with("here@") {
             return Ok(Connected::Alone);
+        }
+        if inner.cloud_away.contains(&inner.host) {
+            return Ok(Connected::Unknown);
         }
         World::acts(&mut inner);
         let since = inner.acted[&inner.host].0;

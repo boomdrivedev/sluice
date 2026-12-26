@@ -911,7 +911,20 @@ impl Sluice<'_> {
                     }
                 },
             };
-            if let Err(why) = told::asked("the branch submitted", &session.from.worktree) {
+            let unrelated = || {
+                let tip = self.seams.branch.held(&req.branch).ok()??;
+                let base = self.seams.branch.merge_base(&session.head, &tip);
+                base.ok()?.is_none().then(|| {
+                    format!(
+                        "its head {} shares no commit with {}, so git can not merge it: make the \
+                         work again on a branch cut from it",
+                        &session.head.short(),
+                        req.branch
+                    )
+                })
+            };
+            let fit = told::asked("the branch submitted", &session.from.worktree);
+            if let Some(why) = fit.err().or_else(unrelated) {
                 let refused = SubmitRefusal::Unfit(why);
                 submit.unread.push((name.to_string(), refused));
                 continue;
@@ -1608,12 +1621,12 @@ impl Sluice<'_> {
                 }
             }
             // An entry ahead that conflicts itself would leave the chain.
-            match self.seams.branch.form(&prev, &queue.sub(id)?.head)? {
-                Formed::Revision(r) => {
+            match self.merged(&prev, &queue.sub(id)?.head)? {
+                Some(Formed::Revision(r)) => {
                     prev = r.clone();
                     ahead.push((id, r));
                 }
-                Formed::Conflict { .. } => {
+                Some(Formed::Conflict { .. }) | None => {
                     prefix.pop();
                 }
             }
@@ -2810,8 +2823,8 @@ mod tests {
         }
 
         /// No head here shares a commit with a branch.
-        fn merge_base(&self, _: &Rev, _: &Rev) -> Result<Option<Rev>> {
-            Ok(None)
+        fn merge_base(&self, _: &Rev, tip: &Rev) -> Result<Option<Rev>> {
+            Ok(Some(tip.clone()))
         }
 
         fn remote(&self, _: &str) -> Result<Option<String>> {

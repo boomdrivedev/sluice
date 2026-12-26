@@ -1,7 +1,7 @@
 //! What one process knows of its own lead of a branch. No event says any of
 //! it, and it ends with the process.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -99,6 +99,9 @@ pub struct Own {
     /// The keys of the outcomes whose push to a session its carrier refused:
     /// each waits in its inbox, and is pushed no more.
     pub unhanded: BTreeSet<String>,
+    /// The submissions that git could not merge at all, each with when it was
+    /// last tried: they wait outside the queue, and hold nobody else.
+    pub unmerged: BTreeMap<u64, String>,
     /// The policy does not let the lead lead, though it is connected.
     pub unfit: Option<Unfit>,
     /// The branch's own events that wait for their place in the store's order.

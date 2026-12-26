@@ -3426,3 +3426,66 @@ fn a_refused_claim_ends_the_round_and_is_over_once_another_host_claims() {
     assert_eq!(claims(&h), ["c"]);
     assert!(refused().is_empty(), "{:?}", refused());
 }
+
+/// A landing that the forge refused is pushed again only while this host knows
+/// what the others asked for: with the cloud away from it, a withdrawal can
+/// have its place without reaching it.
+#[test]
+fn a_refused_landing_is_not_pushed_again_while_the_cloud_is_away() {
+    let h = peers();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    let tip = h.tip();
+    h.w().forge_refuses(BRANCH, Some("the branch is frozen"));
+    for _ in 0..4 {
+        on(&h, "a").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.sub(one).state, State::Refused);
+    h.w().cloud_away("a", true);
+    h.w().forge_refuses(BRANCH, None);
+    for _ in 0..3 {
+        h.w().advance(chrono::Duration::minutes(2));
+        on(&h, "a").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.tip(), tip);
+    h.w().cloud_away("a", false);
+    on(&h, "a").step(BRANCH).unwrap();
+    assert_eq!(h.sub(one).state, State::Landed);
+}
+
+/// A computer whose lead another one took, since the remote could not be
+/// reached from it, still tells how its run ended, on a branch that names no
+/// signers too.
+#[test]
+fn a_host_that_lost_the_lead_ends_its_run_on_a_branch_with_no_signers() {
+    let p = policy(false, "fail", 4).replace(
+        "trust = [\"open\", \"sandbox\", \"container\"]\n",
+        "trust = [\"open\", \"sandbox\", \"container\"]\nremote = \"origin\"\n",
+    );
+    let h = Harness::new(&p);
+    h.w().on_remote(BRANCH);
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    on(&h, "a").step(BRANCH).unwrap();
+    let run = || h.doc().candidates[0].runs[0].clone();
+    assert_eq!(run().holder(), Some("a"));
+    on(&h, "a")
+        .seams()
+        .state
+        .remote_said(BRANCH, sluice_seams::RemoteSaid::Unreached)
+        .unwrap();
+    for _ in 0..8 {
+        h.w().advance(chrono::Duration::minutes(1));
+        h.w().shows(sluice_seams::Alive {
+            host: "a".into(),
+            ..sluice_seams::Alive::default()
+        });
+        on(&h, "b").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.doc().lead.as_deref(), Some("b"));
+    assert!(run().ended.is_none());
+    h.w().complete_all();
+    on(&h, "a").step(BRANCH).unwrap();
+    assert!(run().ended.is_some(), "{:?}", run());
+}
