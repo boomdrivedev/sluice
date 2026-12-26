@@ -88,9 +88,13 @@ The list is read without that pool, never with a place that it does not name. A 
 
 sluice-action reads it at a named commit. The file holds the start's inputs, the artifact's layout, the signed result's name and media type, and what the sign job drops.
 
-### D13. The store's form is version 8 of the published set
+### D13. Each event of the store is named for what happened
 
-Until that version is published, the build names a set of the cloud's commit `ee04035d698182faa14dbc00e2376d242bd51c9b` by the environment variable `SLUICE_PUBLISHED_SCHEMAS`. No copy of a schema is committed.
+An event is one whole decision, and it names what the decision was based on: RunEnded, Landed and HostAlive are examples (`each-decision-of-a-branch-is-one-event@034eacc11e84`, `a-decision-stands-only-if-nothing-that-it-read-has-changed@9321e3199972`). The function's own `Change` type stays as it is, apart from the form of the store.
+
+**Open:** the list of these events comes from boomdrive-design, once the person has agreed it. Until then nothing more is written on `v8.Decided`, which the code still writes: `machine/wire.rs`, `machine/record.rs`, and sluice-store's `decided/`, `queues` and `state`. The spec `drive-store`, the requirement "One event holds a whole decision", the page `reference/state` and tasks 9.1, 9.2, 9.5, 9.8 and 16.1 wait for the list too.
+
+The build names a set of schemas that is not yet published by the environment variable `SLUICE_PUBLISHED_SCHEMAS`. No copy of a schema is committed.
 
 ### D14. An old branch moves to `ended/<name>`, with a number where that is taken
 
