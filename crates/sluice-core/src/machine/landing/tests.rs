@@ -32,6 +32,7 @@ fn gate(kept: &Kept) -> Gate {
         at: kept.line.doc.base.clone().unwrap(),
         rules: rules(POLICY),
         home: None,
+        before: None,
     }
 }
 

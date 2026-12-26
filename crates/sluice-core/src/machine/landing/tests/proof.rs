@@ -56,6 +56,7 @@ fn passed_by_box(rules: Rules, at: &str) -> (Kept, Prove) {
             at: Rev::new(at),
             rules,
             home: None,
+            before: None,
         },
         chain,
         results: vec![result],
@@ -101,6 +102,7 @@ fn a_landing_reads_the_gate_of_the_current_revision() {
             at: Rev::new("b1"),
             rules: signed("trust = [\"new\"]\n"),
             home: None,
+            before: None,
         },
         policy: "main's policy at b1".into(),
         ..prove

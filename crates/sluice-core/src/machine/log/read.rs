@@ -5,18 +5,18 @@ use std::collections::BTreeMap;
 
 use sluice_events::{v8, Event};
 use sluice_seams::{
-    CheckFigures, Contested, CoveringVerdict, Enforced, Network, NotRun, Outcome, Rev, Source,
-    StartFailed, Submitter, TaskResult,
+    ActCame, ActKind, ActResult, CheckFigures, Contested, CoveringVerdict, Enforced, Network,
+    NotRun, OpenAct, Outcome, Rev, SettingsRefusal, Source, StartFailed, Submitter, TaskResult,
 };
 
 use super::super::checks::read_runs;
 use super::super::record::{Files, Reading, Writer};
 use super::super::{wire, Change, Judged, Landed, NewSubmission, RunRef, WhyDropped};
-use super::{of_work, Claimed, Lead, Planned};
+use super::{Accepts, Came, Claimed, Lead, Planned, Problem, Reorder};
 use crate::line::Line;
 use crate::records::{
-    CandidateState, CheckOutcome, Ended, FailedTask, LandingCommitRecord, LandingIntent, LostRun,
-    RunState, State, SystemRun, SETTINGS_CHECK,
+    CandidateState, CheckOutcome, Ended, FailedTask, HeldEntry, LandingCommitRecord, LandingIntent,
+    LostRun, RunState, State, SystemRun, GROUP_BROKEN, NOT_NEEDED, NO_SUCH_ORDER, SETTINGS_CHECK,
 };
 
 /// The step that a run which did not start is said to have failed at.
@@ -28,9 +28,9 @@ const START: &str = "start";
 pub struct Place<'a> {
     /// The copy that wrote the event.
     pub client: &'a str,
-    /// The number that the event's submission has already; none for a new
-    /// one.
-    pub known: Option<u64>,
+    /// The number of a submission by its id, one that waits no more with
+    /// them; none for one that no event before brought.
+    pub number: &'a dyn Fn(&str) -> Option<u64>,
     /// The number that a new submission gets here.
     pub next: u64,
     /// What the files that it names hold.
@@ -93,7 +93,29 @@ fn said_by(event: &Event) -> Option<(&str, &str)> {
         LandingStarted,
         LandingPushRejected,
         LandingCompleted,
-        LandingCancelled
+        LandingCancelled,
+        ReorderRequested,
+        ReorderRefused,
+        SubmissionReordered,
+        SubmissionAlreadyLanded,
+        CombinationDiscarded,
+        RequiredChecksRemoved,
+        SettingsErrorFound,
+        ChecksSkipped,
+        RunDeclined,
+        RunStarted,
+        BranchProblemFound,
+        BranchProblemFixed,
+        BranchMoved,
+        LandingMissing,
+        MissingLandingRestored,
+        MissingLandingAcceptRequested,
+        MissingLandingAccepted,
+        BranchCreated,
+        BranchArchived,
+        BranchDeleted,
+        ExternalCallStarted,
+        ExternalCallFinished
     )
 }
 
@@ -132,6 +154,7 @@ impl Reads<'_> {
         if line.doc.base.as_ref() != Some(&to) {
             let from = line.doc.base.clone();
             self.make(line, &Change::BranchMoved { from, to });
+            line.doc.named.before = None;
         }
     }
 
@@ -179,16 +202,332 @@ impl Reads<'_> {
             }
             Event::LandingCompleted(e) => self.landed(line, e),
             Event::LandingCancelled(e) => self.cancelled(line, e),
-            _ => None,
+            _ => self.feature(line, event),
         }
     }
 
+    /// What an event changes that is of no landing's straight way.
+    fn feature(&mut self, line: &mut Line, event: &Event) -> Option<()> {
+        match event {
+            Event::ReorderRequested(e) => {
+                let number = line.doc.named.number(&e.submission_id)?;
+                let mut unknown = Vec::new();
+                let after = e.land_after_submission_ids.as_ref();
+                let after = after.map(|ids| self.after(ids, &mut unknown));
+                let waiting = line.doc.named.waiting.get_mut(&number)?;
+                waiting.reorder.push(Reorder {
+                    after,
+                    priority: e.priority,
+                    unknown,
+                });
+            }
+            Event::ReorderRefused(e) => {
+                self.leads(line, e.lead_term)?;
+                let submission = line.doc.named.number(&e.submission_id)?;
+                let why = e.error_message.clone();
+                self.make(line, &Change::ReorderRefused { submission, why });
+                answered(line, submission);
+            }
+            Event::SubmissionReordered(e) => {
+                self.leads(line, e.lead_term)?;
+                let submission = line.doc.named.number(&e.submission_id)?;
+                let after = self.after(&e.land_after_submission_ids, &mut Vec::new());
+                let change = Change::Amended {
+                    submission,
+                    after,
+                    priority: e.priority,
+                };
+                self.make(line, &change);
+                answered(line, submission);
+            }
+            Event::SubmissionAlreadyLanded(e) => {
+                self.leads(line, e.lead_term)?;
+                let submission = line.doc.named.number(&e.submission_id)?;
+                if lands(line, submission) {
+                    return None;
+                }
+                let change = Change::FoundLanded {
+                    submissions: vec![submission],
+                    to: Rev::new(&e.landed_revision),
+                };
+                self.make(line, &change);
+            }
+            Event::CombinationDiscarded(e) => {
+                self.leads(line, e.lead_term)?;
+                let combination = line.candidate(&e.combination_id)?.id.clone();
+                self.make(line, &Change::CombinationDropped { combination });
+            }
+            Event::RequiredChecksRemoved(e) => {
+                self.leads(line, e.lead_term)?;
+                let change = Change::NotAsked {
+                    combination: line.candidate(&e.combination_id)?.id.clone(),
+                    checks: e.removed_checks.clone(),
+                };
+                self.make(line, &change);
+            }
+            Event::SettingsErrorFound(e) => {
+                self.leads(line, e.lead_term)?;
+                line.candidate(&e.combination_id)?;
+                let settings = &mut line.doc.named.settings;
+                let faults = settings.entry(e.combination_id.clone()).or_default();
+                faults.push(SettingsRefusal {
+                    file: e.file.clone(),
+                    line: e.line.and_then(|n| usize::try_from(n).ok()),
+                    entry: e.check.clone(),
+                    why: e.error_message.clone(),
+                    ..SettingsRefusal::default()
+                });
+            }
+            Event::ChecksSkipped(e) => self.skipped(line, e)?,
+            Event::RunDeclined(e) => {
+                let run = run_of(line.doc.named.runs.get(&e.run_id)?);
+                let change = Change::RunDeclined {
+                    run,
+                    host: e.host.clone(),
+                    why: e.error_message.clone(),
+                };
+                self.make(line, &change);
+            }
+            Event::RunStarted(e) => {
+                let (run, _) = self.ends(line, &e.run_id, &e.claim_event_id)?;
+                let claimed = |r: &SystemRun| r.state == RunState::Claimed;
+                run_in(line, &run).filter(|r| claimed(r))?;
+                let change = Change::RunStarted {
+                    run,
+                    handle: None,
+                    since: e.checks_began_at.clone(),
+                };
+                self.make(line, &change);
+            }
+            Event::BranchProblemFound(e) => self.problem(line, e)?,
+            Event::BranchProblemFixed(e) => self.fixed(line, e)?,
+            _ => return self.branch(line, event),
+        }
+        Some(())
+    }
+
+    /// What an event says of the branch itself, or of a call to the outside.
+    fn branch(&mut self, line: &mut Line, event: &Event) -> Option<()> {
+        match event {
+            Event::BranchMoved(e) => {
+                self.leads(line, e.lead_term)?;
+                self.stands_at(line, &e.to_revision);
+            }
+            Event::LandingMissing(e) => {
+                self.leads(line, e.lead_term)?;
+                let change = Change::BranchHeld {
+                    read: Rev::new(&e.branch_revision),
+                    lacks: Rev::new(&e.missing_revision),
+                };
+                self.make(line, &change);
+            }
+            Event::MissingLandingRestored(e) => {
+                self.leads(line, e.lead_term)?;
+                line.doc.held.as_ref()?;
+                self.make(line, &Change::BranchReleased);
+                line.doc.named.accepts = None;
+            }
+            Event::MissingLandingAcceptRequested(e) => {
+                line.doc.named.accepts = Some(Accepts {
+                    revision: e.branch_revision.clone(),
+                    lacked: e.missing_revision.clone(),
+                });
+            }
+            Event::MissingLandingAccepted(e) => {
+                self.leads(line, e.lead_term)?;
+                line.doc.held.as_ref()?;
+                let change = Change::BranchAccepted {
+                    revision: Rev::new(&e.branch_revision),
+                    lacked: Rev::new(&e.missing_revision),
+                };
+                self.make(line, &change);
+                line.doc.named.accepts = None;
+            }
+            Event::BranchCreated(e) => {
+                self.leads(line, e.lead_term)?;
+                let change = Change::BranchCreated {
+                    from: e.base_branch.clone(),
+                    at: Rev::new(&e.revision),
+                };
+                self.make(line, &change);
+            }
+            Event::BranchArchived(e) => {
+                self.leads(line, e.lead_term)?;
+                self.gone(line, &e.archive_ref);
+            }
+            Event::BranchDeleted(e) => {
+                self.leads(line, e.lead_term)?;
+                self.gone(line, "");
+            }
+            Event::ExternalCallStarted(e) => {
+                use v8::ExternalCallStartedCallType as Type;
+                self.leads(line, e.lead_term)?;
+                let act = OpenAct {
+                    id: e.call_id.clone(),
+                    kind: match e.call_type {
+                        Type::PushRef => ActKind::PushRef,
+                        Type::StartWorkflow => ActKind::Dispatch,
+                        Type::ReportCheck => ActKind::CheckRun,
+                        Type::Comment => ActKind::Comment,
+                        Type::SendReport => ActKind::Report,
+                    },
+                    target: e.target.clone(),
+                };
+                self.make(line, &Change::ActStarted(act));
+            }
+            Event::ExternalCallFinished(e) => {
+                use v8::ExternalCallFinishedOutcome as Came;
+                self.leads(line, e.lead_term)?;
+                let open = &line.doc.open_acts;
+                open.iter().find(|act| act.id == e.call_id)?;
+                let came = ActCame {
+                    result: match e.outcome {
+                        Came::Done => ActResult::Done,
+                        Came::Failed => ActResult::Failed,
+                        Came::TimedOut => ActResult::TimedOut,
+                        Came::Unknown => ActResult::Unknown,
+                    },
+                    why: e.error_message.clone(),
+                    forge_id: e.created_id.clone(),
+                };
+                let act = e.call_id.clone();
+                self.make(line, &Change::ActEnded { act, came });
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    /// The branch is gone from its name, with all that waited there. Its
+    /// numbers and its terms go on.
+    fn gone(&mut self, line: &mut Line, to: &str) {
+        for submission in line.doc.named.waiting.keys().copied().collect::<Vec<_>>() {
+            let change = Change::Withdrawn {
+                submission,
+                by: crate::records::NOT_NEEDED.into(),
+                handed_over_to: None,
+            };
+            self.make(line, &change);
+        }
+        self.make(line, &Change::BranchSetAside { to: to.into() });
+        let lead = line.doc.named.lead.take();
+        line.doc.named = super::Named {
+            lead,
+            ..super::Named::default()
+        };
+    }
+
+    /// The numbers of the submissions `ids`; those that no event brought go
+    /// to `unknown`.
+    fn after(&self, ids: &[String], unknown: &mut Vec<String>) -> Vec<u64> {
+        let mut after = Vec::new();
+        for id in ids {
+            match (self.place.number)(id) {
+                Some(number) => after.push(number),
+                None => unknown.push(id.clone()),
+            }
+        }
+        after
+    }
+
+    /// Checks of a run pass with nothing run, where nobody claimed it yet.
+    fn skipped(&mut self, line: &mut Line, e: &v8::ChecksSkipped) -> Option<()> {
+        self.leads(line, e.lead_term)?;
+        let run = run_of(line.doc.named.runs.get(&e.run_id)?);
+        let r = run_in(line, &run)?.clone();
+        for change in super::super::runs::spared(line, &run, &r, &e.skipped_checks, self.by.at)? {
+            self.make(line, &change);
+        }
+        Some(())
+    }
+
+    fn problem(&mut self, line: &mut Line, e: &v8::BranchProblemFound) -> Option<()> {
+        self.leads(line, e.lead_term)?;
+        let waits = e.waiting_submission_ids.iter();
+        let submissions: Vec<u64> = waits.filter_map(|id| line.doc.named.number(id)).collect();
+        let at = Rev::new(&e.branch_revision);
+        let settings = matches!(e.reason, v8::BranchProblemFoundReason::SettingsInvalid);
+        let check = e.check.clone().unwrap_or_default();
+        let problems = &mut line.doc.named.problems;
+        let stands = problems.iter().any(|p| p.id == e.problem_id);
+        if !stands {
+            problems.push(Problem {
+                id: e.problem_id.clone(),
+                settings,
+                check: check.clone(),
+                why: e.error_message.clone(),
+            });
+        }
+        let change = match (settings, &line.doc.gate_held) {
+            (true, None) => Change::GateHeld {
+                entries: entries(line),
+                combination: at,
+                submissions,
+            },
+            (true, Some(_)) => Change::GateHoldChanged {
+                at,
+                entries: entries(line),
+                submissions,
+            },
+            (false, _) if stands => {
+                line.doc.key_held.as_mut()?.ids = submissions;
+                return Some(());
+            }
+            (false, _) => Change::KeyHeld {
+                check,
+                file: e.file.clone().unwrap_or_default(),
+                why: e.error_message.clone(),
+                combination: at.clone(),
+                on: at,
+                submissions,
+            },
+        };
+        self.make(line, &change);
+        Some(())
+    }
+
+    fn fixed(&mut self, line: &mut Line, e: &v8::BranchProblemFixed) -> Option<()> {
+        self.leads(line, e.lead_term)?;
+        let problems = &mut line.doc.named.problems;
+        let at = problems.iter().position(|p| p.id == e.problem_id)?;
+        let gone = problems.remove(at);
+        let revision = e.fixed_revision.as_ref().map(Rev::new);
+        let left = entries(line);
+        let change = match (gone.settings, &line.doc.gate_held) {
+            (false, _) => Change::KeyHoldEnded {
+                check: gone.check,
+                revision,
+            },
+            (true, Some(hold)) if !left.is_empty() => Change::GateHoldChanged {
+                at: hold.at.clone(),
+                entries: left,
+                submissions: hold.ids.clone(),
+            },
+            (true, _) => Change::GateHoldEnded {
+                entries: vec![HeldEntry {
+                    check: gone.check,
+                    why: gone.why,
+                }],
+                revision,
+            },
+        };
+        self.make(line, &change);
+        Some(())
+    }
+
     fn submitted(&mut self, line: &mut Line, e: &v8::WorkSubmitted) -> Option<()> {
-        if self.place.known.is_some() {
+        if (self.place.number)(&e.submission_id).is_some() {
             return None;
         }
         let submission = self.place.next;
-        let earlier = of_work(line, &e.source_branch);
+        let mut unknown = Vec::new();
+        let after = self.after(&e.land_after_submission_ids, &mut unknown);
+        let size = usize::try_from(e.group_size).unwrap_or_default();
+        let group = e.group_id.as_deref().filter(|_| size > 1);
+        let first = group.map(|id| match line.doc.named.groups.get(id) {
+            Some(group) => group.here.first().copied().unwrap_or(submission),
+            None => submission,
+        });
         let new = NewSubmission {
             submission,
             id: e.submission_id.clone(),
@@ -203,19 +542,25 @@ impl Reads<'_> {
                 session: None,
             },
             attempt: u32::try_from(line.from_worktree(&e.source_branch)).unwrap_or(u32::MAX) + 1,
-            after: Vec::new(),
-            priority: 0,
+            after,
+            priority: e.priority,
             subject: e.title.clone(),
-            group: None,
+            group: first,
             trace: None,
             span: None,
             drive: None,
-            takes: None,
+            takes: e.merges_base_branch.clone(),
         };
-        let (id, lease) = (new.id.clone(), new.lease);
+        let lease = new.lease;
         self.make(line, &Change::Submitted(Box::new(new)));
-        let named = &mut line.doc.named;
-        named.submitted(submission, &id, lease, &earlier);
+        let came = Came {
+            number: submission,
+            id: &e.submission_id,
+            lease,
+            group: group.map(|id| (id, size)),
+            unknown,
+        };
+        super::came(line, came);
         Some(())
     }
 
@@ -230,7 +575,9 @@ impl Reads<'_> {
         let by = match e.reason {
             v8::SubmissionWithdrawnReason::Requested => asked.map(|a| a.by.clone()),
             v8::SubmissionWithdrawnReason::Replaced => None,
-            _ => e.error_message.clone(),
+            v8::SubmissionWithdrawnReason::InvalidOrder => Some(NO_SUCH_ORDER.into()),
+            v8::SubmissionWithdrawnReason::GroupIncomplete => Some(GROUP_BROKEN.into()),
+            v8::SubmissionWithdrawnReason::NoLongerNeeded => Some(NOT_NEEDED.into()),
         };
         let change = Change::Withdrawn {
             submission,
@@ -385,6 +732,13 @@ impl Reads<'_> {
             }
             outcomes.insert(c.check.clone(), outcome);
         }
+        // A check that it was planned with, and that it says nothing of, has
+        // no result.
+        for check in &r.checks {
+            let why = || "its run's end gives no result of it".to_string();
+            let none = || CheckOutcome::None { why: why() };
+            outcomes.entry(check.clone()).or_insert_with(none);
+        }
         if !whole && outcomes.is_empty() {
             let why = "its run's results are missing".to_string();
             let every = super::super::checks::EVERY_CHECK.to_string();
@@ -509,6 +863,11 @@ impl Reads<'_> {
                 ..bare(check)
             })
             .collect();
+        let settings = line.doc.named.settings.get(&e.combination_id);
+        if let Some(faults) = settings {
+            failed.retain(|f| f.task != SETTINGS_CHECK);
+            failed.push(FailedTask::settings_check(faults.clone()));
+        }
         failed.extend(e.unsigned_checks.iter().map(|check| FailedTask {
             unsigned_pass: Some("no signature bears its pass out".into()),
             ..bare(check)
@@ -554,6 +913,10 @@ impl Reads<'_> {
         if line.doc.landing.is_some() || line.doc.base.as_ref() != Some(&from) {
             return None;
         }
+        let beside = e.commits.iter().all(|c| c.combination_id.is_none());
+        if beside && !line.doc.verified {
+            return None;
+        }
         let mut commits = Vec::new();
         let mut deepest = None;
         for c in &e.commits {
@@ -561,6 +924,14 @@ impl Reads<'_> {
             // A request, or newer work, that came before it goes first.
             if line.doc.named.waiting.get(&id)?.owed() {
                 return None;
+            }
+            if beside {
+                commits.push(LandingCommitRecord {
+                    id,
+                    commit: Rev::new(&c.landed_revision),
+                    tested: Rev::new(&c.landed_revision),
+                });
+                continue;
             }
             let tested = line.candidate(c.combination_id.as_ref()?)?;
             if tested.on != from || tested.state.failed() {
@@ -573,25 +944,32 @@ impl Reads<'_> {
                 tested: tested.revision.clone(),
             });
         }
-        // What lands last is what was tested whole.
-        let last = line.candidate(e.commits.last()?.combination_id.as_ref()?)?;
-        if last.state != CandidateState::Passed {
-            return None;
-        }
-        let (ran, replayed) = deepest?;
         let to = Rev::new(&e.to_revision);
+        // What lands last is what was tested whole. What no check reads is
+        // covered by the verdict that covers the branch.
+        let covering = match beside {
+            true => line.doc.covered_by.clone()?,
+            false => {
+                let last = line.candidate(e.commits.last()?.combination_id.as_ref()?)?;
+                if last.state != CandidateState::Passed {
+                    return None;
+                }
+                let (ran, replayed) = deepest?;
+                CoveringVerdict {
+                    at: to.clone(),
+                    result: "passed".into(),
+                    ran,
+                    replayed,
+                }
+            }
+        };
         let intent = LandingIntent {
             ids: commits.iter().map(|c| c.id).collect(),
             from,
-            covering: Some(CoveringVerdict {
-                at: to.clone(),
-                result: "passed".into(),
-                ran,
-                replayed,
-            }),
+            covering: Some(covering),
             to,
             commits,
-            beside: false,
+            beside,
             refused: None,
         };
         self.make(line, &Change::LandingStarted(Box::new(intent)));
@@ -602,6 +980,7 @@ impl Reads<'_> {
     fn landed(&mut self, line: &mut Line, e: &v8::LandingCompleted) -> Option<()> {
         self.leads(line, e.lead_term)?;
         let landing = open_landing(line, &e.landing_id)?;
+        line.doc.named.before = Some(landing.from.0.clone());
         let change = Change::Landed(Box::new(Landed {
             commits: landing.commits,
             from: landing.from,
@@ -640,9 +1019,10 @@ impl Reads<'_> {
         let named = &line.doc.named;
         let passed = line.doc.candidates.iter().filter(|c| {
             let planned = named.planned.get(&c.id).copied().unwrap_or_default();
+            let here = named.runs.values().filter(|p| p.combination == c.id);
             let read = read_runs(&c.runs, true);
             let ended = !read.waiting && !read.failed && !read.timed_out && !read.untaken;
-            c.state.under_test() && planned > 0 && c.runs.len() >= planned && ended
+            c.state.under_test() && planned > 0 && here.count() >= planned && ended
         });
         let passed: Vec<String> = passed.map(|c| c.id.clone()).collect();
         for combination in passed {
@@ -680,6 +1060,26 @@ fn forget(line: &mut Line) {
     let stands = |id: &str| candidates.iter().any(|c| c.id == id);
     named.runs.retain(|_, p| stands(&p.combination));
     named.planned.retain(|id, _| stands(id));
+    named.settings.retain(|id, _| stands(id));
+}
+
+/// The first request to change the order of `submission` has its answer.
+fn answered(line: &mut Line, submission: u64) {
+    if let Some(waiting) = line.doc.named.waiting.get_mut(&submission) {
+        if !waiting.reorder.is_empty() {
+            waiting.reorder.remove(0);
+        }
+    }
+}
+
+/// What the branch waits for of its own settings.
+fn entries(line: &Line) -> Vec<HeldEntry> {
+    let problems = line.doc.named.problems.iter().filter(|p| p.settings);
+    let entry = |p: &Problem| HeldEntry {
+        check: p.check.clone(),
+        why: p.why.clone(),
+    };
+    problems.map(entry).collect()
 }
 
 /// The landing of `line` where it is `id` and has no end.

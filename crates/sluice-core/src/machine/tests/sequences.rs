@@ -11,11 +11,11 @@ use sluice_seams::{
 use weir_decide::{Act, Decide, End as Ends, Message};
 
 use super::super::forming::{Arrange, Chain, Gate, Open};
-use super::super::landing::{Came, Land, Pushed};
+use super::super::landing::{BranchRead, Came, Land, Pushed};
 use super::super::log::{read, write, Numbers};
 use super::super::queue::Withdraw;
 use super::super::report::Report;
-use super::super::runs::{By, Claim, Claimer, End, Hold, How, Judge};
+use super::super::runs::{By, Claim, Claimer, End, Hold, How, Judge, Spare};
 use super::super::{
     forming, BranchKey, Job, Machine, Outcome, Refusal, Request, RunRef, Stood, Turn,
 };
@@ -31,12 +31,13 @@ const POLICY: &str = r#"
 runner = "fake"
 
 [branches.main]
-require = ["a:test"]
+require = ["CHECKS"]
 parallel = 4
 "#;
 
-fn rules() -> Rules {
-    let policy = Policy::parse(POLICY).unwrap();
+/// The gate that requires `checks`.
+fn rules(checks: &str) -> Rules {
+    let policy = Policy::parse(&POLICY.replace("CHECKS", checks)).unwrap();
     policy.rules_for("main").unwrap().unwrap().clone()
 }
 
@@ -66,6 +67,8 @@ struct World {
     /// The host and the term that the lead ref names.
     lead: Option<(&'static str, u64)>,
     turns: u64,
+    /// The checks that the gate requires.
+    require: &'static str,
 }
 
 const A: usize = 0;
@@ -85,6 +88,7 @@ impl World {
             been: vec![commit("b0")],
             lead: None,
             turns: 0,
+            require: "a:test",
         }
     }
 
@@ -98,17 +102,12 @@ impl World {
     /// The branch as `events` give it, and whether each of them counted.
     fn read<'e>(&self, events: impl Iterator<Item = (&'e Event, &'e str)>) -> (Line, Vec<bool>) {
         let mut line = Line::load("main", sluice_seams::Snapshot::default()).unwrap();
-        line.doc.base = Some(commit("b0"));
         let mut numbers = Numbers::default();
         let mut counted = Vec::new();
         for (event, client) in events {
-            let known = match event {
-                Event::WorkSubmitted(e) => numbers.known(&e.submission_id),
-                _ => None,
-            };
             let place = read::Place {
                 client,
-                known,
+                number: &|id| numbers.known(id),
                 next: numbers.next(),
                 files: &sluice_seams::Brought::default(),
             };
@@ -116,6 +115,15 @@ impl World {
             numbers.read(event);
         }
         (line, counted)
+    }
+
+    /// The numbers of the submissions in the order.
+    fn numbers(&self) -> Numbers {
+        let mut numbers = Numbers::default();
+        for (event, _) in &self.log {
+            numbers.read(event);
+        }
+        numbers
     }
 
     /// The branch as the order gives it.
@@ -169,6 +177,7 @@ impl World {
             turn: &branch.turn,
             cause: &cause,
             has_remote: true,
+            id_of: &|n| self.numbers().id(n),
         };
         let events = write::events(&branch.line, of, &changes);
         for event in &events {
@@ -203,8 +212,8 @@ impl World {
 
     fn submit(&mut self, host: usize, work: &str, n: u64) {
         let mut request = submit(work, n);
-        request.read.tip = self.seen(host).doc.base;
-        request.read.recorded.clone_from(&request.read.tip);
+        request.read.tip = Some(self.tip.clone());
+        request.read.recorded = self.seen(host).doc.base;
         request.heads[0].submitted.head = commit(&format!("{work}-{n}"));
         self.ask(host, Request::Submit(request)).unwrap();
     }
@@ -235,13 +244,28 @@ impl World {
         let own = &self.hosts[host];
         self.lead = Some((own.name, own.term.unwrap()));
         let landing = self.line().doc.landing;
-        match landing {
-            Some(landing) => {
-                let came = self.found(&landing);
-                self.pushed(host, &landing, came);
-            }
-            None => self.make(host, Request::Answer),
+        if let Some(landing) = landing {
+            let came = self.found(&landing);
+            self.pushed(host, &landing, came);
         }
+        self.read_branch(host);
+        self.make(host, Request::Answer);
+    }
+
+    /// `host` reads the branch on the remote.
+    fn read_branch(&mut self, host: usize) {
+        let landed = self.seen(host).doc.landed;
+        let read = BranchRead {
+            tip: self.tip.clone(),
+            holds_last: landed.is_none_or(|landed| self.been.contains(&landed)),
+        };
+        self.make(host, Request::BranchRead(read));
+    }
+
+    /// Somebody pushes to the branch.
+    fn push_by_hand(&mut self, of: &str) {
+        self.tip = commit(of);
+        self.been.push(self.tip.clone());
     }
 
     /// What the branch says of `landing`.
@@ -282,10 +306,12 @@ impl World {
     }
 
     fn gate(&self, host: usize) -> Gate {
+        let line = self.seen(host);
         Gate {
-            at: self.seen(host).doc.base.unwrap(),
-            rules: rules(),
+            at: line.doc.base.unwrap(),
+            rules: rules(self.require),
             home: None,
+            before: line.doc.named.before.map(|_| rules("a:test")),
         }
     }
 
@@ -360,7 +386,7 @@ impl World {
             listed: false,
         });
         let place = format!("place-{name}");
-        let rules = rules();
+        let rules = rules(self.require);
         self.ask(
             host,
             Request::Claim(Claim {
@@ -378,7 +404,7 @@ impl World {
         let end = End {
             run,
             hold: Hold::Held(holder.into()),
-            rules: rules(),
+            rules: rules(self.require),
             left: true,
             how,
         };
@@ -794,8 +820,7 @@ fn newer_work_during_a_landing_is_answered_as_the_landing_ends() {
         let landing = w.begun(A).unwrap();
         if !lands {
             // Somebody else pushed to the branch first.
-            w.tip = commit("theirs");
-            w.been.push(w.tip.clone());
+            w.push_by_hand("theirs");
         }
         let came = w.push(A, &landing);
         w.pushed(A, &landing, came);
@@ -951,4 +976,97 @@ fn a_run_with_a_part_of_its_results_missing_has_not_passed() {
     }
     w.order(A);
     assert_eq!(w.state(1), State::Testing);
+}
+
+/// The branch moves by a push that no queue made. The lead says so once, and
+/// what it formed before is formed again there.
+#[test]
+fn a_branch_that_somebody_moved_goes_on_from_there() {
+    let mut w = passed(&["a"], &["x"]);
+    w.push_by_hand("theirs");
+    w.read_branch(A);
+    w.read_branch(A);
+    let moved = w.log.iter();
+    let moved = moved.filter(|(e, _)| matches!(e, Event::BranchMoved(_)));
+    assert_eq!(moved.count(), 2, "where it began, and the push");
+    assert_eq!(w.line().doc.base, Some(commit("theirs")));
+    w.form(A);
+    w.test(A, &[1], Outcomes::Pass);
+    w.land(A).unwrap();
+    w.order(A);
+    let landing = w.begun(A).unwrap();
+    let came = w.push(A, &landing);
+    w.pushed(A, &landing, came);
+    assert_eq!((w.state(1), w.landings(1)), (State::Landed, 1));
+}
+
+/// A check that a run was planned with, and of which its end says nothing,
+/// has not passed, whatever the end counts.
+#[test]
+fn a_planned_check_that_an_end_leaves_out_has_not_passed() {
+    let mut w = World::new(&["a"]);
+    w.take_lead(A);
+    w.submit(A, "x", 1);
+    w.order(A);
+    w.form(A);
+    for (event, _) in &mut w.log {
+        if let Event::RunPlanned(e) = event {
+            e.checks.push("b:test".into());
+        }
+    }
+    w.test(A, &[1], Outcomes::Pass);
+    let ends = w.log.iter_mut().filter_map(|(event, _)| match event {
+        Event::RunFinished(e) => Some(e),
+        _ => None,
+    });
+    for e in ends {
+        e.check_results.retain(|c| c.check == "a:test");
+        e.check_result_count = 1;
+    }
+    assert_eq!(w.state(1), State::Testing);
+}
+
+/// A landing covers the branch for the checks that its combination ran. A
+/// check that the gate asks for from then on has no verdict there, so the
+/// next combination runs every check.
+#[test]
+fn a_check_that_a_landing_did_not_run_is_not_covered() {
+    for asks_more in [false, true] {
+        let mut w = passed(&["a"], &["x"]);
+        w.land(A).unwrap();
+        w.order(A);
+        let landing = w.begun(A).unwrap();
+        let came = w.push(A, &landing);
+        w.pushed(A, &landing, came);
+        if asks_more {
+            w.require = "a:test\", \"b:test";
+        }
+        w.submit(A, "y", 2);
+        w.order(A);
+        w.form(A);
+        let spare = Spare {
+            gate: w.gate(A),
+            run: w.last_run(A, &[2]),
+            checks: Some(vec!["a:test".into()]),
+        };
+        w.make(A, Request::Spare(spare));
+        let skipped = w.log.iter();
+        let skipped = skipped.filter(|(e, _)| matches!(e, Event::ChecksSkipped(_)));
+        assert_eq!(skipped.count(), usize::from(!asks_more));
+    }
+}
+
+/// The same refusal again writes nothing.
+#[test]
+fn a_refusal_in_the_same_words_is_written_once() {
+    let mut w = passed(&["a"], &["x"]);
+    w.land(A).unwrap();
+    w.order(A);
+    let landing = w.begun(A).unwrap();
+    for words in ["it is protected", "it is protected", "it is locked"] {
+        w.pushed(A, &landing, Came::Refused(words.into()));
+    }
+    let refused = w.log.iter();
+    let refused = refused.filter(|(e, _)| matches!(e, Event::LandingPushRejected(_)));
+    assert_eq!(refused.count(), 2);
 }

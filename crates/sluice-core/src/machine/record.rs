@@ -2237,6 +2237,41 @@ pub(super) fn note(line: &mut Line, change: &super::Change) {
         super::Change::WithdrawalAsked { submission, by } => {
             line.doc.named.asked_out(*submission, "", by);
         }
+        super::Change::ReorderAsked {
+            submission,
+            after,
+            priority,
+            ..
+        } => {
+            if let Some(waiting) = line.doc.named.waiting.get_mut(submission) {
+                waiting.reorder.push(super::log::Reorder {
+                    after: after.clone(),
+                    priority: *priority,
+                    unknown: Vec::new(),
+                });
+            }
+        }
+        super::Change::ReorderRefused { submission, .. }
+        | super::Change::Amended { submission, .. } => {
+            if let Some(waiting) = line.doc.named.waiting.get_mut(submission) {
+                if !waiting.reorder.is_empty() {
+                    waiting.reorder.remove(0);
+                }
+            }
+        }
+        super::Change::AcceptAsked {
+            revision, lacked, ..
+        } => {
+            line.doc.named.accepts = Some(super::log::Accepts {
+                revision: revision.0.clone(),
+                lacked: lacked.0.clone(),
+            });
+        }
+        super::Change::BranchAccepted { .. } => line.doc.named.accepts = None,
+        super::Change::Landed(landed) if line.doc.named.lead.is_some() => {
+            line.doc.named.before = Some(landed.from.0.clone());
+        }
+        super::Change::BranchMoved { .. } => line.doc.named.before = None,
         super::Change::Submitted(new) => {
             line.submitters.extend(submitter_kept(new));
             if let Some(s) = line.subs.get_mut(&new.submission) {

@@ -893,6 +893,8 @@ impl Sluice<'_> {
                     at: line.doc.base.clone().unwrap_or(tip),
                     rules,
                     home,
+                    // What it asks for has landed, and is read whole.
+                    before: None,
                 },
                 revision: asked.revision.clone(),
                 checks: asked.checks.clone(),

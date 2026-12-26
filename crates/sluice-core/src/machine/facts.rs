@@ -17,6 +17,8 @@ pub struct Accept {
     pub revision: Rev,
     /// The landing that this lacks.
     pub lacked: Rev,
+    /// The operator.
+    pub by: String,
 }
 
 /// A branch that sluice made.
@@ -95,6 +97,15 @@ pub(super) fn accept(draft: &mut Draft, accept: &Accept) -> Result<(), Refusal> 
     if hold.is_none_or(|h| h.read != accept.revision || h.lacks != accept.lacked) {
         return Err(Refusal::ReadAgain);
     }
+    if draft.named() {
+        draft.change(Change::AcceptAsked {
+            revision: accept.revision.clone(),
+            lacked: accept.lacked.clone(),
+            by: accept.by.clone(),
+        });
+        super::landing::answer_if_leads(draft);
+        return Ok(());
+    }
     draft.change(Change::BranchAccepted {
         revision: accept.revision.clone(),
         lacked: accept.lacked.clone(),
@@ -116,6 +127,10 @@ pub(super) fn set_aside(draft: &mut Draft, to: &str) {
 
 /// No reader sees a hold on a branch that is gone.
 pub(super) fn removed(draft: &mut Draft) {
+    if draft.named() {
+        draft.change(Change::BranchDeleted);
+        return;
+    }
     if draft.line.doc.held.is_some() {
         draft.change(Change::BranchReleased);
     }

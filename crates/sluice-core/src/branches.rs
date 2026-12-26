@@ -178,6 +178,7 @@ impl Sluice<'_> {
             let accept = Accept {
                 revision: read.clone(),
                 lacked: hold.lacks.clone(),
+                by: crate::ops::Requester::Operator.word(),
             };
             self.settle(l, &now, Request::Accept(accept))?;
             Ok(())

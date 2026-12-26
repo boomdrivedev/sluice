@@ -118,7 +118,7 @@ impl Sluice<'_> {
                     }
                 }
                 let look = runs::Look {
-                    gate: gate_at(line, &rules, home)?,
+                    gate: self.gate_at(line, &rules, home)?,
                     owner: c.id.clone(),
                     takeable: open,
                 };
@@ -172,7 +172,7 @@ impl Sluice<'_> {
             .collect();
         for (ask, revision) in wanted {
             let open = asks::OpenAsked {
-                gate: gate_at(line, rules, home)?,
+                gate: self.gate_at(line, rules, home)?,
                 ask,
                 results: self.asked_results(&line.branch, &revision)?,
             };

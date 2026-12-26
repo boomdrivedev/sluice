@@ -31,11 +31,14 @@ pub(super) fn take(draft: &mut Draft, take: &Take) {
     if holds_take(&draft.line, &take.base, &take.head) {
         return;
     }
-    withdraw_waiting(draft, &take.base, "resubmission");
+    // Where the events are named, the lead answers that a newer take came.
+    if !draft.named() {
+        withdraw_waiting(draft, &take.base, crate::records::RESUBMISSION);
+    }
     let attempt = draft.line.from_worktree(&take.base) as u32 + 1;
     draft.change(Change::Submitted(Box::new(NewSubmission {
         submission: take.number,
-        id: super::event_id(&[draft.turn.id.as_bytes(), b"submission"]),
+        id: id_of(draft, take),
         lease: None,
         head: take.head.clone(),
         from: Submitter {
@@ -56,12 +59,25 @@ pub(super) fn take(draft: &mut Draft, take: &Take) {
         drive: None,
         takes: Some(take.base.clone()),
     })));
+    draft.came(take.number);
+    super::landing::answer_if_leads(draft);
+}
+
+/// The id of a take is of the base's landed commit, so two hosts that take
+/// one landing make one submission.
+fn id_of(draft: &Draft, take: &Take) -> String {
+    if !draft.named() {
+        return super::event_id(&[draft.turn.id.as_bytes(), b"submission"]);
+    }
+    let of = [&draft.turn.repository, &draft.line.branch, &take.base];
+    let of = of.map(|part| part.as_bytes());
+    super::event_id(&[b"take", of[0], of[1], of[2], take.head.0.as_bytes()])
 }
 
 /// The base holds the branch's work, so that no take moves the branch past
 /// it.
 pub(super) fn drop_takes(draft: &mut Draft, base: &str) {
-    withdraw_waiting(draft, base, "landing");
+    withdraw_waiting(draft, base, crate::records::NOT_NEEDED);
 }
 
 /// The takes of `base` that wait and that no combination holds.

@@ -14,7 +14,7 @@ use crate::line::Line;
 use crate::policy::Rules;
 use crate::records::{
     BesideWhy, Candidate, CandidateState, Held, LandingCommitRecord, LandingIntent, ResultLine,
-    State, Submission,
+    State, Submission, GROUP_BROKEN, NO_SUCH_ORDER, RESUBMISSION,
 };
 use crate::verdict;
 
@@ -72,14 +72,38 @@ pub(super) fn answer(draft: &mut Draft) {
     let landing = draft.line.doc.landing.as_ref();
     let lands = landing.map(|l| l.ids.clone()).unwrap_or_default();
     for submission in owed.into_iter().filter(|id| !lands.contains(id)) {
-        let waiting = draft.line.doc.named.waiting.get(&submission);
-        let asked = waiting.and_then(|w| w.asked_out.as_ref());
-        let by = asked.map_or(crate::records::RESUBMISSION.into(), |a| a.by.clone());
-        draft.change(Change::Withdrawn {
-            submission,
-            by,
-            handed_over_to: None,
-        });
+        let named = &draft.line.doc.named;
+        let Some(waiting) = named.waiting.get(&submission) else {
+            continue;
+        };
+        // A group that one leaves before it is whole goes out whole.
+        let group = waiting.group.as_ref().and_then(|id| named.groups.get(id));
+        let (by, leave) = match (group, &waiting.asked_out) {
+            (Some(group), _) => (GROUP_BROKEN.to_string(), group.here.clone()),
+            (None, Some(asked)) => (asked.by.clone(), vec![submission]),
+            (None, None) if waiting.replaced_by.is_some() => {
+                (RESUBMISSION.to_string(), vec![submission])
+            }
+            (None, None) => (NO_SUCH_ORDER.to_string(), vec![submission]),
+        };
+        for submission in leave {
+            draft.change(Change::Withdrawn {
+                submission,
+                by: by.clone(),
+                handed_over_to: None,
+            });
+        }
+    }
+    let asked: Vec<u64> = draft.line.doc.named.waiting.keys().copied().collect();
+    for submission in asked {
+        draft.reorder(submission);
+    }
+    if let Some(accepts) = draft.line.doc.named.accepts.clone() {
+        let (revision, lacked) = (Rev(accepts.revision), Rev(accepts.lacked));
+        let hold = draft.line.doc.held.as_ref();
+        if hold.is_some_and(|h| h.read == revision && h.lacks == lacked) {
+            draft.change(Change::BranchAccepted { revision, lacked });
+        }
     }
     let line = &draft.line;
     let waits = |id: &u64| line.subs.get(id).is_some_and(|s| !s.state.is_out());
@@ -246,7 +270,7 @@ pub struct NextBeside {
 /// (`a-landing-beside-names-its-own-verdict-passed-with-nothing-run`).
 pub fn next_beside(line: &Line, read: &BesideRead) -> Option<NextBeside> {
     let at = &read.gate.at;
-    if !line.doc.verified || line.doc.covered_by.is_none() {
+    if !read.gate.covered(line) || line.doc.covered_by.is_none() {
         return None;
     }
     let landed = line.landed();
@@ -263,6 +287,7 @@ pub fn next_beside(line: &Line, read: &BesideRead) -> Option<NextBeside> {
         .map(|(id, _)| *id)
         .collect();
     let after = read.read.last().map_or(0, |(id, _)| *id);
+    let incomplete = line.doc.named.incomplete();
     let next = live.iter().find(|s| {
         // An entry whose after-entries have not landed waits; and of an
         // act's heads only the leading ones land beside, each after the one
@@ -275,6 +300,7 @@ pub fn next_beside(line: &Line, read: &BesideRead) -> Option<NextBeside> {
         let clear = |id: u64| landed.contains(&id) || lands.contains(&id);
         s.id > after
             && s.beside.is_none()
+            && !incomplete.contains(&s.id)
             && !formed(line, at, s.id)
             && s.after.iter().copied().chain(act).all(clear)
     })?;
@@ -585,7 +611,9 @@ pub(super) fn pushed(draft: &mut Draft, pushed: &Pushed) {
             // A landing beside keeps the policy and runs nothing: the
             // verdict it names covered the revision it landed on.
             let judged = || judged_under(&draft.line.doc.candidates, &landing, gate.as_deref());
-            let covered = *same_gate && (landing.beside || judged());
+            // Where the events are named, whoever reads the branch next
+            // reads both gates, and judges that itself.
+            let covered = draft.named() || *same_gate && (landing.beside || judged());
             draft.change(Change::Landed(Box::new(Landed {
                 covering: landing.covering.filter(|_| covered),
                 covered,
@@ -595,9 +623,15 @@ pub(super) fn pushed(draft: &mut Draft, pushed: &Pushed) {
                 beside: landing.beside,
             })));
         }
-        Came::Refused(words) => draft.change(Change::LandingRefused {
-            words: words.clone(),
-        }),
+        Came::Refused(words) => {
+            let held = landing.refused.as_ref();
+            let again = held.is_some_and(|r| r.words == *words);
+            if !(draft.named() && again) {
+                draft.change(Change::LandingRefused {
+                    words: words.clone(),
+                });
+            }
+        }
         Came::Elsewhere(found) => {
             draft.change(Change::LandingDropped(WhyDropped::Moved {
                 found: found.clone(),

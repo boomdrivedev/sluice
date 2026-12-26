@@ -15,7 +15,7 @@ use super::holds::Tree;
 use super::report::{JobEnd, Kept, Report};
 use super::{wire, Change, Draft, Judged, Refusal, RunRead, RunRef};
 use crate::asked::chains;
-use crate::line::{HoldsRuns, RunOwner};
+use crate::line::{HoldsRuns, Line, RunOwner};
 use crate::policy::Rules;
 use crate::records::{
     CandidateState, CheckOutcome, Ended, FailedTask, LostRun, RunState, SystemRun, SETTINGS_CHECK,
@@ -142,6 +142,8 @@ pub(super) fn claim(draft: &mut Draft, claim: &Claim) -> Result<(), Refusal> {
 /// change: they pass with nothing run, and no job starts for them.
 #[derive(Clone, Debug)]
 pub struct Spare {
+    /// The gate in force.
+    pub gate: Gate,
     /// The run.
     pub run: RunRef,
     /// The checks; `None` where what the combination changes could not be
@@ -151,6 +153,10 @@ pub struct Spare {
 
 pub(super) fn spare(draft: &mut Draft, spare: &Spare) {
     let run = &spare.run;
+    // On a revision that no verdict covers, every check runs.
+    if draft.named() && !spare.gate.covered(&draft.line) {
+        return;
+    }
     let Some(checks) = &spare.checks else {
         draft.change(Change::EveryCheck {
             combination: run.owner.clone(),
@@ -160,10 +166,27 @@ pub(super) fn spare(draft: &mut Draft, spare: &Spare) {
     let Some(r) = draft.run(run).filter(|r| r.state == RunState::Open) else {
         return;
     };
+    let (line, at) = (&draft.line, &draft.turn.at);
+    for change in spared(line, run, &r, checks, at).unwrap_or_default() {
+        draft.change(change);
+    }
+}
+
+/// What it changes that those of `checks` which the open run `r`, `run`,
+/// holds pass with nothing run; none where it is open no more, or holds none
+/// of them. Where they are not all that it holds, they end in a run of their
+/// own, of the same system.
+pub(super) fn spared(
+    line: &Line,
+    run: &RunRef,
+    r: &SystemRun,
+    checks: &[String],
+    now: &str,
+) -> Option<Vec<Change>> {
     let (kept, spared): (Vec<String>, Vec<String>) =
         r.checks.iter().cloned().partition(|c| !checks.contains(c));
-    if spared.is_empty() {
-        return;
+    if spared.is_empty() || r.state != RunState::Open {
+        return None;
     }
     let ended = Ended {
         outcomes: spared
@@ -171,37 +194,32 @@ pub(super) fn spare(draft: &mut Draft, spare: &Spare) {
             .map(|check| (check.clone(), CheckOutcome::Passed))
             .collect(),
         why: Some(super::checks::NOTHING_READ.into()),
-        ..with_none(&[], &draft.turn.at)
+        ..with_none(&[], now)
     };
-    // Where they are not all that it holds, they end in a run of their own,
-    // of the same system.
-    let whole = kept.is_empty();
-    let at = match whole {
-        true => run.clone(),
-        false => {
-            let own = SystemRun {
-                checks: spared,
-                opened: Some(draft.turn.at.clone()),
-                declined: BTreeMap::new(),
-                lost: None,
-                ..r
-            };
-            draft.change(Change::RunNarrowed {
-                run: run.clone(),
-                checks: kept,
-            });
-            let run = draft.line.owner(&run.owner).map_or(0, |x| x.runs.len());
-            draft.change(Change::RunOpened {
-                owner: spare.run.owner.clone(),
-                opened: Box::new(own),
-            });
-            RunRef {
-                owner: spare.run.owner.clone(),
-                run,
-            }
-        }
-    };
-    draft.change(Change::RunEnded {
+    let mut changes = vec![Change::ChecksSkipped {
+        run: run.clone(),
+        checks: spared.clone(),
+    }];
+    let mut at = run.clone();
+    if !kept.is_empty() {
+        at.run = line.owner(&run.owner)?.runs.len();
+        let own = SystemRun {
+            checks: spared,
+            opened: Some(now.into()),
+            declined: BTreeMap::new(),
+            lost: None,
+            ..r.clone()
+        };
+        changes.push(Change::RunNarrowed {
+            run: run.clone(),
+            checks: kept,
+        });
+        changes.push(Change::RunOpened {
+            owner: run.owner.clone(),
+            opened: Box::new(own),
+        });
+    }
+    changes.push(Change::RunEnded {
         run: at,
         ended: Box::new(ended),
         failed: Vec::new(),
@@ -210,6 +228,7 @@ pub(super) fn spare(draft: &mut Draft, spare: &Spare) {
         read: None,
         page: None,
     });
+    Some(changes)
 }
 
 /// Which open runs of a combination a live executor may take, whatever room

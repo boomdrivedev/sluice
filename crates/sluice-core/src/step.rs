@@ -295,16 +295,6 @@ fn running(run: &SystemRun) -> Hold {
     Hold::Running(run.holder().unwrap_or_default().to_string())
 }
 
-/// `rules` as the gate in force at the revision that `line` stands on.
-fn gate_at(line: &Line, rules: &Rules, home: Option<&str>) -> Result<Gate> {
-    let at = line.doc.base.clone();
-    Ok(Gate {
-        at: at.with_context(|| format!("{} was never read", line.branch))?,
-        rules: rules.clone(),
-        home: home.map(str::to_string),
-    })
-}
-
 /// The name of the place that a run of `line`'s branch is made in, `ahead`
 /// places after the next one.
 fn place_after(line: &Line, ahead: usize) -> String {
@@ -3016,7 +3006,7 @@ impl Sluice<'_> {
         // anything is formed; a round that lands so does nothing else, and
         // the next forms on the revision it made.
         let beside = info_span!("sluice.beside").in_scope(|| {
-            let gate = gate_at(&line, &rules, home.as_deref())?;
+            let gate = self.gate_at(&line, &rules, home.as_deref())?;
             self.choose_beside(&mut line, gate, &awaiting, &waiting_takes, &now)
         })?;
         if !beside {
@@ -3030,7 +3020,7 @@ impl Sluice<'_> {
             // So is a candidate whose tree fails the settings check, read
             // here before any run of it opens.
             let mut waits = BTreeSet::new();
-            let gate = gate_at(&line, &rules, home.as_deref())?;
+            let gate = self.gate_at(&line, &rules, home.as_deref())?;
             let chose = loop {
                 match self.choose_landing(&mut line, &gate, &chain, &now)? {
                     Chose::Unsigned => chain = arranged(&mut line)?,
@@ -3315,7 +3305,7 @@ impl Sluice<'_> {
         };
         let pools = policy.as_ref().map(|p| p.pools.clone());
         let pools = pools.unwrap_or_default();
-        let gate = gate_at(line, rules, home)?;
+        let gate = self.gate_at(line, rules, home)?;
         let waits = self.open_lacking_runs(line, &gate, now)?;
         let testing: Vec<RunOwner> = line.owners_at_work(false).collect();
         for c in testing {
@@ -4232,7 +4222,7 @@ impl Sluice<'_> {
         takes_wait: bool,
         now: &str,
     ) -> Result<Vec<String>> {
-        let gate = gate_at(line, rules, home)?;
+        let gate = self.gate_at(line, rules, home)?;
         // One whose carried work no longer forms on it is formed again, and
         // never landed without that work. So is one that only a lost lead's
         // clone holds: the same heads on the same revision.
@@ -4935,7 +4925,7 @@ impl Sluice<'_> {
             self.offer(&line.branch, &opening, rules, now)?;
         }
         let open = forming::Open {
-            gate: gate_at(line, rules, home)?,
+            gate: self.gate_at(line, rules, home)?,
             chain: chain.to_vec(),
             waits: held_back,
             taken,
@@ -5272,6 +5262,7 @@ impl Sluice<'_> {
                     continue;
                 }
                 let spare = runs::Spare {
+                    gate: self.gate_at(line, rules, None)?,
                     run: run_ref(id, i),
                     checks: Some(spared),
                 };
@@ -5339,12 +5330,28 @@ impl Sluice<'_> {
                 continue;
             }
             let spare = runs::Spare {
+                gate: self.gate_at(line, rules, None)?,
                 run: run_ref(&c.id, i),
                 checks: Some(spared),
             };
             self.settle(line, now, Request::Spare(spare))?;
         }
         Ok(())
+    }
+
+    /// `rules` as the gate in force at the revision that `line` stands on,
+    /// with the gate of the revision that the last landing landed on.
+    fn gate_at(&self, line: &Line, rules: &Rules, home: Option<&str>) -> Result<Gate> {
+        let at = line.doc.base.clone();
+        let before = line.doc.named.before.as_ref().map(Rev::new);
+        let before = before.map(|at| self.rules_in_force(&line.branch, &at));
+        Ok(Gate {
+            at: at.with_context(|| format!("{} was never read", line.branch))?,
+            rules: rules.clone(),
+            home: home.map(str::to_string),
+            // Where it had no gate, it asked for no check.
+            before: before.transpose()?.map(Option::unwrap_or_default),
+        })
     }
 
     /// The checks of run `i` of `id`, bound for a pool, that no job need
@@ -5388,6 +5395,7 @@ impl Sluice<'_> {
                         "the affected reading failed; a pool's job runs every check: {e:#}"
                     );
                     let spare = runs::Spare {
+                        gate: self.gate_at(line, rules, None)?,
                         run: run_ref(id, i),
                         checks: None,
                     };
@@ -9254,7 +9262,7 @@ mod tests {
                 let r = c.runs.last_mut().unwrap();
                 r.state = RunState::Closed;
                 r.ended = Some(serde_json::from_str(r#"{"at":"t"}"#).unwrap());
-                let gate = gate_at(l, &rules, None).unwrap();
+                let gate = s.gate_at(l, &rules, None).unwrap();
                 s.judge(l, &id, &gate, "t").unwrap();
                 let c = &l.doc.candidates[0];
                 assert_eq!((c.not_run_runs, c.runs.len()), (count, runs));

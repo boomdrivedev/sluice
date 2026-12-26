@@ -202,7 +202,6 @@ pub(super) fn submit(draft: &mut Draft, submit: &Submit) -> Result<(), Refusal> 
             .collect();
         // Where the events are named, the lead answers that newer work came.
         let withdrawn = if draft.named() { Vec::new() } else { earlier };
-        let waiting = super::log::of_work(&draft.line, work);
         for submission in withdrawn {
             draft.change(Change::Withdrawn {
                 submission,
@@ -226,10 +225,7 @@ pub(super) fn submit(draft: &mut Draft, submit: &Submit) -> Result<(), Refusal> 
             drive: submit.drive.clone(),
             takes: takes_in(&draft.line, &head.session.from),
         })));
-        if draft.named() {
-            let named = &mut draft.line.doc.named;
-            named.submitted(head.number, &head.id, head.lease, &waiting);
-        }
+        draft.came(head.number);
     }
     if draft.named() {
         super::landing::answer_if_leads(draft);
@@ -276,12 +272,78 @@ pub(super) fn amend(draft: &mut Draft, amend: &Amend) -> Result<(), Refusal> {
     if !unknown.is_empty() {
         return refuse(AmendRefusal::UnknownAfter(unknown));
     }
+    if draft.named() {
+        draft.change(Change::ReorderAsked {
+            submission: id,
+            by: amend.by.word(),
+            after: amend.after.clone(),
+            priority: amend.priority,
+        });
+        super::landing::answer_if_leads(draft);
+        return Ok(());
+    }
     draft.change(Change::Amended {
         submission: id,
         after,
         priority,
     });
     Ok(())
+}
+
+impl Draft {
+    /// The submission `number`, which this decision made, waits as the
+    /// others of the log do.
+    pub(super) fn came(&mut self, number: u64) {
+        if !self.named() {
+            return;
+        }
+        let new = self.changes.iter().rev().find_map(|change| match change {
+            Change::Submitted(new) if new.submission == number => Some(new.clone()),
+            _ => None,
+        });
+        let Some(new) = new else {
+            return;
+        };
+        let group = new.group.map(|first| first.to_string());
+        let came = super::log::Came {
+            number,
+            id: &new.id,
+            lease: new.lease,
+            // One decision brings each of them.
+            group: group.as_deref().map(|group| (group, 1)),
+            unknown: Vec::new(),
+        };
+        super::log::came(&mut self.line, came);
+    }
+
+    /// The answer to each request to change the order of `submission`: what
+    /// is under test keeps its place.
+    pub(super) fn reorder(&mut self, submission: u64) {
+        let waiting = self.line.doc.named.waiting.get(&submission);
+        let asked = waiting.map(|w| w.reorder.clone()).unwrap_or_default();
+        for asked in asked {
+            let Some(s) = self.line.subs.get(&submission) else {
+                return;
+            };
+            let why = if under_test(&self.line, submission) {
+                Some("it is under test".to_string())
+            } else if !asked.unknown.is_empty() {
+                let unknown = asked.unknown.join(", ");
+                Some(format!("this branch never had {unknown}"))
+            } else {
+                None
+            };
+            let change = match why {
+                Some(why) => Change::ReorderRefused { submission, why },
+                None => Change::Amended {
+                    submission,
+                    after: asked.after.clone().unwrap_or_else(|| s.after.clone()),
+                    priority: asked.priority.unwrap_or(s.priority),
+                },
+            };
+            self.change(change);
+        }
+    }
 }
 
 /// Take a submission out of the queue. One that was withdrawn already is

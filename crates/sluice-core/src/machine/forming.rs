@@ -22,9 +22,29 @@ pub struct Gate {
     pub rules: Rules,
     /// The policy's name for the system of the host that read it.
     pub home: Option<String>,
+    /// The gate of the revision that the last landing landed on, where the
+    /// branch is at what sluice landed.
+    pub before: Option<Rules>,
 }
 
 impl Gate {
+    /// Whether a verdict covers the branch: it stands on what sluice landed,
+    /// whose tree asks for no check that the tree before it did not
+    /// (`an-uncovered-revision-runs-every-required-check`).
+    pub(super) fn covered(&self, line: &Line) -> bool {
+        let Some(before) = &self.before else {
+            return line.doc.verified;
+        };
+        let asked = |check: &String| {
+            let systems = self.rules.systems_of(check);
+            let on = |s: &String| before.asks_of(check, Some(s));
+            before.require.contains(check)
+                && (before.systems_of(check).is_empty() || !systems.is_empty())
+                && systems.iter().all(on)
+        };
+        line.doc.verified && self.rules.require.iter().all(asked)
+    }
+
     /// Refuses a gate that was read at another revision than the branch
     /// holds.
     pub(super) fn check(&self, line: &Line) -> Result<(), Refusal> {
@@ -121,6 +141,7 @@ fn stands(c: &Candidate, now: &str, unfit: &BTreeSet<String>) -> bool {
 fn standing(line: &Line, read: &Arrange) -> Vec<u64> {
     let order = line.order(Some(&read.gate.at), false, &read.awaiting);
     let mut left_out = line.kept_by_hold();
+    left_out.extend(line.doc.named.incomplete());
     if let Some(h) = &line.doc.gate_held {
         left_out.extend(&h.ids);
     }
@@ -252,7 +273,7 @@ pub(super) fn open(draft: &mut Draft, open: &Open) -> Result<(), Refusal> {
     let rules = &open.gate.rules;
     // On a revision that no verdict covers, every check runs
     // (`an-uncovered-revision-runs-every-required-check`).
-    let every_check = !draft.line.doc.verified;
+    let every_check = !open.gate.covered(&draft.line);
     let chain: Vec<String> = open
         .chain
         .iter()

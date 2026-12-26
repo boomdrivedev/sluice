@@ -36,6 +36,7 @@ fn gate() -> Gate {
         at: Rev::new("b0"),
         rules: rules(),
         home: None,
+        before: None,
     }
 }
 
@@ -476,6 +477,7 @@ fn a_key_that_the_tree_does_not_bear_out_leaves_its_check_with_no_outcome() {
 fn checks_that_a_combination_cannot_change_pass_in_a_run_of_their_own() {
     let (mut kept, chain) = testing(&["a"]);
     kept.make(Request::Spare(Spare {
+        gate: gate(),
         run: at(&chain[0], 0),
         checks: Some(vec!["b:test".into()]),
     }))

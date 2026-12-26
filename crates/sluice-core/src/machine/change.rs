@@ -154,6 +154,25 @@ pub enum Change {
         /// Its priority.
         priority: i64,
     },
+    /// Somebody asked to change what a submission waits for, or its priority,
+    /// which the lead answers.
+    ReorderAsked {
+        /// Its number.
+        submission: u64,
+        /// Who asked.
+        by: String,
+        /// The submissions that it is to land after, where that changes.
+        after: Option<Vec<u64>>,
+        /// Its priority, where that changes.
+        priority: Option<i64>,
+    },
+    /// The first of those requests was refused.
+    ReorderRefused {
+        /// Its number.
+        submission: u64,
+        /// Why.
+        why: String,
+    },
     /// A submission does not merge with what stands before it.
     Conflicted {
         /// Its number.
@@ -218,6 +237,15 @@ pub enum Change {
         owner: String,
         /// The run.
         opened: Box<SystemRun>,
+    },
+    /// Checks of an open run pass with nothing run, since the combination
+    /// changes nothing that they read. The changes after this one say it of
+    /// the run.
+    ChecksSkipped {
+        /// The run.
+        run: RunRef,
+        /// The checks.
+        checks: Vec<String>,
     },
     /// An open run holds fewer checks: the rest are another run's.
     RunNarrowed {
@@ -445,6 +473,18 @@ pub enum Change {
     },
     /// The branch holds its last landing again.
     BranchReleased,
+    /// A person asked to go on without the last landing, which the lead
+    /// answers.
+    AcceptAsked {
+        /// The revision.
+        revision: Rev,
+        /// The landing it lacks.
+        lacked: Rev,
+        /// Who asked.
+        by: String,
+    },
+    /// Sluice deleted the branch.
+    BranchDeleted,
     /// A person accepted a revision that lacks the last landing.
     BranchAccepted {
         /// The revision.

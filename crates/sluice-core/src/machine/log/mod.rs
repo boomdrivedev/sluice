@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use sluice_events::Event;
+use sluice_seams::SettingsRefusal;
 
 use super::RunRef;
 use crate::line::Line;
@@ -48,6 +49,62 @@ pub struct Waiting {
     /// The submission from the same branch that replaces it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced_by: Option<u64>,
+    /// Its group, where it is one of several that come together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// What it is to land after and that this branch never had.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown: Vec<String>,
+    /// The requests to change its order that have no answer, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reorder: Vec<Reorder>,
+}
+
+/// A request to change what a submission lands after, or its priority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reorder {
+    /// The submissions that it lands after, where that changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<Vec<u64>>,
+    /// Its priority, where that changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i64>,
+    /// What it names and that this branch never had.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown: Vec<String>,
+}
+
+/// Submissions that come together, while some of them are not here yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Group {
+    /// How many it has.
+    pub size: usize,
+    /// Those that are here.
+    pub here: Vec<u64>,
+}
+
+/// A problem of the branch itself, which stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Problem {
+    /// Its id.
+    pub id: String,
+    /// It is of the branch's own settings, and not of a file that a check
+    /// reads.
+    pub settings: bool,
+    /// The check or the key that it names.
+    pub check: String,
+    /// The words of it.
+    pub why: String,
+}
+
+/// A person's word that the branch may go on without the landing that it
+/// lost.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Accepts {
+    /// What the branch holds.
+    pub revision: String,
+    /// The landing that it lost.
+    pub lacked: String,
 }
 
 /// A request to take a submission out of the queue.
@@ -60,10 +117,11 @@ pub struct AskedOut {
 }
 
 impl Waiting {
-    /// The lead owes it an answer: somebody asked it out, or newer work of
-    /// its branch came.
+    /// The lead is to take it out of the queue: somebody asked for that,
+    /// newer work of its branch came, or it is to land after one that the
+    /// branch never had.
     pub fn owed(&self) -> bool {
-        self.asked_out.is_some() || self.replaced_by.is_some()
+        self.asked_out.is_some() || self.replaced_by.is_some() || !self.unknown.is_empty()
     }
 }
 
@@ -102,6 +160,24 @@ pub struct Named {
     pub planned: BTreeMap<String, usize>,
     /// The landing that began and has no end.
     pub landing: Option<String>,
+    /// The revision that the last landing landed on, while the branch is at
+    /// what that landed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    /// The groups that are not whole yet, by their ids.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups: BTreeMap<String, Group>,
+    /// The problems of the branch that stand, in the order that they were
+    /// found.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<Problem>,
+    /// What was found wrong in the settings of a combination that has not
+    /// failed for it yet, by the combination.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, Vec<SettingsRefusal>>,
+    /// The person's word that has no answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accepts: Option<Accepts>,
 }
 
 impl Named {
@@ -135,28 +211,30 @@ impl Named {
         owed.map(|(number, _)| *number).collect()
     }
 
-    /// The submission `number` came as `id`, from the branch that the
-    /// submissions `earlier` came from. It replaces each of them, but for one
-    /// of a higher lease, which replaces it.
-    pub(super) fn submitted(&mut self, number: u64, id: &str, lease: Option<u64>, earlier: &[u64]) {
-        let mut replaced_by = None;
-        for n in earlier {
+    /// The submissions of the groups that are not whole.
+    pub fn incomplete(&self) -> BTreeSet<u64> {
+        let here = self.groups.values().flat_map(|g| &g.here);
+        here.copied().collect()
+    }
+
+    /// The submission `number` replaces each of `earlier`, but for one of a
+    /// higher lease, which replaces it.
+    fn replaces(&mut self, number: u64, earlier: &[u64]) {
+        let lease = self.waiting.get(&number).and_then(|w| w.lease);
+        for n in earlier.iter().filter(|n| **n != number) {
             let Some(before) = self.waiting.get_mut(n) else {
                 continue;
             };
             let lower = lease.zip(before.lease).is_some_and(|(new, old)| new < old);
             match lower {
-                true => replaced_by = Some(*n),
+                true => {
+                    if let Some(new) = self.waiting.get_mut(&number) {
+                        new.replaced_by = Some(*n);
+                    }
+                }
                 false => before.replaced_by = Some(number),
             }
         }
-        let waiting = Waiting {
-            id: id.into(),
-            lease,
-            asked_out: None,
-            replaced_by,
-        };
-        self.waiting.insert(number, waiting);
     }
 
     /// The first request to take the submission `number` out is the one that
@@ -171,11 +249,69 @@ impl Named {
     }
 }
 
-/// The submissions of the branch `work` that wait in `line`.
-pub(super) fn of_work(line: &Line, work: &str) -> Vec<u64> {
-    let named = &line.doc.named;
-    let same = |n: &&u64| line.subs.get(n).is_some_and(|s| s.from.worktree == work);
-    named.waiting.keys().filter(same).copied().collect()
+/// A submission as it comes, by what the events name it with.
+pub(super) struct Came<'a> {
+    pub number: u64,
+    pub id: &'a str,
+    pub lease: Option<u64>,
+    /// Its group and how many that has, where it is one of several.
+    pub group: Option<(&'a str, usize)>,
+    /// What it is to land after and that this branch never had.
+    pub unknown: Vec<String>,
+}
+
+/// `came` waits in `line` from here on, which holds it as submitted, and
+/// takes the place of the earlier work of its branch. One of a group does so
+/// once the group is whole.
+pub(super) fn came(line: &mut Line, came: Came<'_>) {
+    let waiting = Waiting {
+        id: came.id.into(),
+        lease: came.lease,
+        asked_out: None,
+        replaced_by: None,
+        group: came.group.map(|(id, _)| id.into()),
+        unknown: came.unknown,
+        reorder: Vec::new(),
+    };
+    let named = &mut line.doc.named;
+    named.waiting.insert(came.number, waiting);
+    let mut here = vec![came.number];
+    if let Some((id, size)) = came.group {
+        let group = named.groups.entry(id.into()).or_default();
+        group.size = size;
+        group.here.push(came.number);
+        if group.here.len() < size {
+            return;
+        }
+        here = named.groups.remove(id).unwrap_or_default().here;
+    }
+    for number in here {
+        let earlier = earlier(line, number);
+        line.doc.named.replaces(number, &earlier);
+    }
+}
+
+/// The submissions that wait in `line` from the same branch as `number` and
+/// came before it. A take of the base leaves one that is under test.
+fn earlier(line: &Line, number: u64) -> Vec<u64> {
+    let Some(new) = line.subs.get(&number) else {
+        return Vec::new();
+    };
+    let tested = |n: u64| {
+        let mut all = line.doc.candidates.iter();
+        new.takes.is_some() && all.any(|c| c.submissions.contains(&n))
+    };
+    let same = |n: &&u64| {
+        let of = line.subs.get(n);
+        **n < number && of.is_some_and(|s| s.from.worktree == new.from.worktree) && !tested(**n)
+    };
+    let incomplete = line.doc.named.incomplete();
+    let named = line.doc.named.waiting.keys();
+    named
+        .filter(same)
+        .filter(|n| !incomplete.contains(n))
+        .copied()
+        .collect()
 }
 
 /// The numbers of the submissions of one repository, which the store counts
@@ -190,6 +326,12 @@ impl Numbers {
     /// The number that the submission `id` has; none for one that is new.
     pub fn known(&self, id: &str) -> Option<u64> {
         self.by_id.get(id).copied()
+    }
+
+    /// The id of the submission `number`.
+    pub fn id(&self, number: u64) -> Option<String> {
+        let found = self.by_id.iter().find(|(_, n)| **n == number);
+        found.map(|(id, _)| id.clone())
     }
 
     /// The number that the next submission gets.

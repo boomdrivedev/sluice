@@ -242,6 +242,17 @@ pub const SETTINGS_CHECK: &str = "settings check";
 /// What withdraws a submission that newer work of its branch replaces.
 pub const RESUBMISSION: &str = "resubmission";
 
+/// What withdraws a take that the branch does not need any more.
+pub const NOT_NEEDED: &str = "landing";
+
+/// What withdraws a submission that is to land after one that the branch
+/// never had.
+pub const NO_SUCH_ORDER: &str = "order";
+
+/// What withdraws the submissions of a group that one of them left before it
+/// was whole.
+pub const GROUP_BROKEN: &str = "group";
+
 impl FailedTask {
     /// The settings check, failed for `refusals`: under no key, so nothing
     /// replays it and no run again of unchanged work is offered.

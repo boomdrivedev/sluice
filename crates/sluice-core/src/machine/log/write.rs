@@ -5,12 +5,16 @@
 use std::collections::BTreeMap;
 
 use sluice_events::{v8, Event};
-use sluice_seams::{Enforced, Network, Outcome, SignedRun, Source, TaskResult};
+use sluice_seams::{
+    ActKind, ActResult, Enforced, Network, Outcome, Rev, SignedRun, Source, TaskResult,
+};
 
 use super::super::{wire, Change, Judged, RunRef, Turn, WhyDropped};
+use super::Problem;
 use crate::line::Line;
 use crate::records::{
-    CandidateState, CheckOutcome, Ended, FailedTask, LandingIntent, SystemRun, SETTINGS_CHECK,
+    CandidateState, CheckOutcome, Ended, FailedTask, LandingIntent, SystemRun, GROUP_BROKEN,
+    NOT_NEEDED, NO_SUCH_ORDER, RESUBMISSION, SETTINGS_CHECK,
 };
 
 /// The decision that `changes` are of.
@@ -22,6 +26,9 @@ pub struct Decision<'a> {
     pub cause: &'a str,
     /// The branch is on a remote, and not on this computer alone.
     pub has_remote: bool,
+    /// The id of a submission by its number, one that waits no more with
+    /// them.
+    pub id_of: &'a dyn Fn(u64) -> Option<String>,
 }
 
 /// Each event of the decision that makes `changes` of `line`, in order.
@@ -34,6 +41,10 @@ pub fn events(line: &Line, decision: Decision<'_>, changes: &[Change]) -> Vec<Ev
         opened: BTreeMap::new(),
         ids: BTreeMap::new(),
         landing: line.doc.named.landing.clone(),
+        problems: line.doc.named.problems.clone(),
+        skips: changes
+            .iter()
+            .any(|c| matches!(c, Change::ChecksSkipped { .. })),
         term: decision.turn.term.unwrap_or_default(),
         events: Vec::new(),
     };
@@ -60,6 +71,11 @@ struct Says<'a> {
     ids: BTreeMap<u64, String>,
     /// The landing that is open.
     landing: Option<String>,
+    /// The problems of the branch that stand.
+    problems: Vec<Problem>,
+    /// The decision has checks of a run pass with nothing run, so a run that
+    /// it opens is that part of the run, and none that is planned.
+    skips: bool,
     /// The term that it is made in.
     term: u64,
     events: Vec<Event>,
@@ -98,7 +114,10 @@ impl Says<'_> {
     fn submission(&self, n: u64) -> String {
         let made = self.ids.get(&n).cloned();
         let waits = || self.line.doc.named.waiting.get(&n).map(|w| w.id.clone());
-        made.or_else(waits).unwrap_or_else(|| n.to_string())
+        let left = || (self.decision.id_of)(n);
+        made.or_else(waits)
+            .or_else(left)
+            .unwrap_or_else(|| n.to_string())
     }
 
     fn run(&self, run: &RunRef) -> Option<String> {
@@ -116,6 +135,15 @@ impl Says<'_> {
             Change::Submitted(new) => {
                 let id = new.id.clone();
                 self.ids.insert(new.submission, id.clone());
+                let after = new.after.iter().map(|n| self.submission(*n));
+                let after = after.collect();
+                let group = new.group.map(|first| self.submission(first));
+                let of_group =
+                    |c: &&Change| matches!(c, Change::Submitted(o) if o.group == new.group);
+                let size = match new.group {
+                    Some(_) => self.changes.iter().filter(of_group).count(),
+                    None => 1,
+                };
                 say!(
                     self,
                     WorkSubmitted {
@@ -126,11 +154,11 @@ impl Says<'_> {
                         title: new.subject.clone(),
                         submitted_by: new.from.agent.clone(),
                         lease: new.lease.map(number),
-                        land_after_submission_ids: Vec::new(),
-                        priority: 0,
-                        merges_base_branch: None,
-                        group_id: None,
-                        group_size: 1,
+                        land_after_submission_ids: after,
+                        priority: new.priority,
+                        merges_base_branch: new.takes.clone(),
+                        group_id: group,
+                        group_size: number(size),
                     }
                 );
             }
@@ -146,16 +174,29 @@ impl Says<'_> {
             }
             Change::Withdrawn { submission, by, .. } => {
                 let submission_id = self.submission(*submission);
-                let reason = match by == crate::records::RESUBMISSION {
-                    true => v8::SubmissionWithdrawnReason::Replaced,
-                    false => v8::SubmissionWithdrawnReason::Requested,
+                use v8::SubmissionWithdrawnReason as Why;
+                let waiting = self.line.doc.named.waiting.get(submission);
+                let (reason, error_message) = match by.as_str() {
+                    RESUBMISSION => (Why::Replaced, None),
+                    NOT_NEEDED => (Why::NoLongerNeeded, None),
+                    NO_SUCH_ORDER => {
+                        let unknown = waiting.map(|w| w.unknown.join(", "));
+                        let unknown = unknown.unwrap_or_default();
+                        let why = format!("it lands after {unknown}, which this branch never had");
+                        (Why::InvalidOrder, Some(why))
+                    }
+                    GROUP_BROKEN => {
+                        let why = "one of its group left before all of them were here";
+                        (Why::GroupIncomplete, Some(why.into()))
+                    }
+                    _ => (Why::Requested, None),
                 };
                 say!(
                     self,
                     SubmissionWithdrawn {
                         submission_id,
                         reason,
-                        error_message: None,
+                        error_message,
                         lead_term: self.term(),
                     }
                 );
@@ -216,7 +257,7 @@ impl Says<'_> {
                     self.claimed(&run);
                 }
             }
-            Change::RunOpened { owner, opened } => self.plan(owner, opened),
+            Change::RunOpened { owner, opened } if !self.skips => self.plan(owner, opened),
             Change::RunClaimed { run, .. } => self.claimed(run),
             Change::RunEnded { run, ended, .. } => self.ended(run, ended),
             Change::Judged(judged) => self.judged(judged),
@@ -279,10 +320,383 @@ impl Says<'_> {
                 );
             }
             Change::LandingDropped(why) => self.cancelled(why),
+            Change::ReorderAsked {
+                submission,
+                by,
+                after,
+                priority,
+            } => {
+                let submission_id = self.submission(*submission);
+                let after = after.as_ref().map(|all| self.submissions(all));
+                say!(
+                    self,
+                    ReorderRequested {
+                        submission_id,
+                        requested_by: by.clone(),
+                        land_after_submission_ids: after,
+                        priority: *priority,
+                    }
+                );
+            }
+            Change::ReorderRefused { submission, why } => {
+                let submission_id = self.submission(*submission);
+                say!(
+                    self,
+                    ReorderRefused {
+                        submission_id,
+                        error_message: why.clone(),
+                        lead_term: self.term(),
+                    }
+                );
+            }
+            Change::Amended {
+                submission,
+                after,
+                priority,
+            } => {
+                let submission_id = self.submission(*submission);
+                let after = self.submissions(after);
+                say!(
+                    self,
+                    SubmissionReordered {
+                        submission_id,
+                        land_after_submission_ids: after,
+                        priority: *priority,
+                        lead_term: self.term(),
+                    }
+                );
+            }
+            Change::FoundLanded { submissions, to } => {
+                for submission in submissions {
+                    let submission_id = self.submission(*submission);
+                    say!(
+                        self,
+                        SubmissionAlreadyLanded {
+                            submission_id,
+                            landed_revision: to.0.clone(),
+                            lead_term: self.term(),
+                        }
+                    );
+                }
+            }
+            Change::CombinationDropped { combination } => {
+                say!(
+                    self,
+                    CombinationDiscarded {
+                        combination_id: combination.clone(),
+                        lead_term: self.term(),
+                    }
+                );
+            }
+            Change::NotAsked {
+                combination,
+                checks,
+            } => {
+                say!(
+                    self,
+                    RequiredChecksRemoved {
+                        combination_id: combination.clone(),
+                        removed_checks: checks.clone(),
+                        lead_term: self.term(),
+                    }
+                );
+            }
+            Change::ChecksSkipped { run, checks } => {
+                let Some(run_id) = self.run(run) else {
+                    return;
+                };
+                say!(
+                    self,
+                    ChecksSkipped {
+                        run_id,
+                        skipped_checks: checks.clone(),
+                        lead_term: self.term(),
+                    }
+                );
+            }
+            Change::RunDeclined { run, why, .. } => {
+                let Some(run_id) = self.run(run) else {
+                    return;
+                };
+                say!(
+                    self,
+                    RunDeclined {
+                        run_id,
+                        error_message: why.clone(),
+                    }
+                );
+            }
+            Change::RunStarted { run, since, .. } => {
+                let Some(run_id) = self.run(run) else {
+                    return;
+                };
+                let Some(claim) = self.claim(&run_id).cloned() else {
+                    return;
+                };
+                say!(
+                    self,
+                    RunStarted {
+                        run_id,
+                        claim_event_id: claim.event,
+                        checks_began_at: since.clone(),
+                    }
+                );
+            }
+            Change::ActStarted(_) | Change::ActEnded { .. } => self.call(change),
+            Change::KeyHeld { .. }
+            | Change::KeyHoldJoined { .. }
+            | Change::KeyHoldEnded { .. }
+            | Change::GateHeld { .. }
+            | Change::GateHoldChanged { .. }
+            | Change::GateHoldEnded { .. } => self.problem(change),
+            _ => self.branch(change),
+        }
+    }
+
+    fn submissions(&self, all: &[u64]) -> Vec<String> {
+        all.iter().map(|n| self.submission(*n)).collect()
+    }
+
+    /// What is said of the branch itself.
+    fn branch(&mut self, change: &Change) {
+        match change {
+            Change::BranchHeld { read, lacks } => say!(
+                self,
+                LandingMissing {
+                    branch_revision: read.0.clone(),
+                    missing_revision: lacks.0.clone(),
+                    lead_term: self.term(),
+                }
+            ),
+            Change::BranchMoved { from, to } => say!(
+                self,
+                BranchMoved {
+                    from_revision: from.as_ref().map(|r| r.0.clone()),
+                    to_revision: to.0.clone(),
+                    lead_term: self.term(),
+                }
+            ),
+            Change::BranchReleased => {
+                let base = self.line.doc.base.as_ref();
+                let lacked = self.line.doc.held.as_ref().map(|h| &h.lacks);
+                let Some(at) = base.or(lacked).map(|r| r.0.clone()) else {
+                    return;
+                };
+                say!(
+                    self,
+                    MissingLandingRestored {
+                        branch_revision: at,
+                        lead_term: self.term(),
+                    }
+                );
+            }
+            Change::AcceptAsked {
+                revision,
+                lacked,
+                by,
+            } => say!(
+                self,
+                MissingLandingAcceptRequested {
+                    branch_revision: revision.0.clone(),
+                    missing_revision: lacked.0.clone(),
+                    requested_by: by.clone(),
+                }
+            ),
+            Change::BranchAccepted { revision, lacked } => say!(
+                self,
+                MissingLandingAccepted {
+                    branch_revision: revision.0.clone(),
+                    missing_revision: lacked.0.clone(),
+                    lead_term: self.term(),
+                }
+            ),
+            Change::BranchCreated { from, at } => say!(
+                self,
+                BranchCreated {
+                    base_branch: from.clone(),
+                    revision: at.0.clone(),
+                    lead_term: self.term(),
+                }
+            ),
+            Change::BranchSetAside { to } => say!(
+                self,
+                BranchArchived {
+                    archive_ref: to.clone(),
+                    lead_term: self.term(),
+                }
+            ),
+            Change::BranchDeleted => say!(
+                self,
+                BranchDeleted {
+                    lead_term: self.term(),
+                }
+            ),
             // What follows from the events, such as a combination that is
-            // the queue's no more, is said by none; and each other change is
-            // of a feature whose events come after these.
+            // the queue's no more, is said by none; and what only one
+            // computer can use is none of the shared log's.
             _ => {}
+        }
+    }
+
+    /// The start or the end of a call to the outside.
+    fn call(&mut self, change: &Change) {
+        match change {
+            Change::ActStarted(act) => {
+                use v8::ExternalCallStartedCallType as Type;
+                let call_type = match act.kind {
+                    ActKind::PushRef => Type::PushRef,
+                    ActKind::Dispatch => Type::StartWorkflow,
+                    ActKind::CheckRun => Type::ReportCheck,
+                    ActKind::Comment => Type::Comment,
+                    ActKind::Report => Type::SendReport,
+                };
+                say!(
+                    self,
+                    ExternalCallStarted {
+                        call_id: act.id.clone(),
+                        call_type,
+                        target: act.target.clone(),
+                        lead_term: self.term(),
+                    }
+                );
+            }
+            Change::ActEnded { act, came } => {
+                use v8::ExternalCallFinishedOutcome as Outcome;
+                let outcome = match came.result {
+                    ActResult::Done => Outcome::Done,
+                    ActResult::Failed => Outcome::Failed,
+                    ActResult::TimedOut => Outcome::TimedOut,
+                    ActResult::Unknown => Outcome::Unknown,
+                };
+                say!(
+                    self,
+                    ExternalCallFinished {
+                        call_id: act.clone(),
+                        outcome,
+                        error_message: came.why.clone(),
+                        created_id: came.forge_id.clone(),
+                        lead_term: self.term(),
+                    }
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// What the branch waits for of its own: one problem for each file that
+    /// a check lacks, and for each check or key of its settings.
+    fn problem(&mut self, change: &Change) {
+        let base = || self.line.doc.base.clone().unwrap_or_else(|| Rev::new(""));
+        match change {
+            Change::KeyHeld {
+                check,
+                file,
+                why,
+                on,
+                submissions,
+                ..
+            } => {
+                let of = (false, check.as_str(), why.as_str());
+                self.found(of, Some(file), on, submissions);
+            }
+            Change::KeyHoldJoined { submissions } => {
+                let Some(hold) = self.line.doc.key_held.clone() else {
+                    return;
+                };
+                let all: Vec<u64> = hold.ids.iter().chain(submissions).copied().collect();
+                let of = (false, hold.check.as_str(), hold.why.as_str());
+                self.found(of, Some(&hold.file), &hold.at, &all);
+            }
+            Change::KeyHoldEnded { check, revision } => {
+                self.fixed(|p| !p.settings && p.check == *check, revision.as_ref());
+            }
+            Change::GateHeld {
+                entries,
+                submissions,
+                ..
+            } => {
+                let at = base();
+                for e in entries {
+                    self.found((true, &e.check, &e.why), None, &at, submissions);
+                }
+            }
+            Change::GateHoldChanged {
+                at,
+                entries,
+                submissions,
+            } => {
+                let stands =
+                    |p: &Problem| entries.iter().any(|e| e.check == p.check && e.why == p.why);
+                self.fixed(|p| p.settings && !stands(p), Some(at));
+                for e in entries {
+                    self.found((true, &e.check, &e.why), None, at, submissions);
+                }
+            }
+            Change::GateHoldEnded { revision, .. } => {
+                self.fixed(|p| p.settings, revision.as_ref());
+            }
+            _ => {}
+        }
+    }
+
+    /// The problem `(settings, check, why)` stands at `at`, and `waits` wait
+    /// for its end.
+    fn found(
+        &mut self,
+        (settings, check, why): (bool, &str, &str),
+        file: Option<&str>,
+        at: &Rev,
+        waits: &[u64],
+    ) {
+        let new = Problem {
+            id: self.id("problem"),
+            settings,
+            check: check.into(),
+            why: why.into(),
+        };
+        let same =
+            |p: &&Problem| (p.settings, &p.check, &p.why) == (settings, &new.check, &new.why);
+        let problem_id = match self.problems.iter().find(same) {
+            Some(standing) => standing.id.clone(),
+            None => {
+                let id = new.id.clone();
+                self.problems.push(new);
+                id
+            }
+        };
+        let waiting_submission_ids = self.submissions(waits);
+        say!(
+            self,
+            BranchProblemFound {
+                problem_id,
+                reason: match settings {
+                    true => v8::BranchProblemFoundReason::SettingsInvalid,
+                    false => v8::BranchProblemFoundReason::InputFileMissing,
+                },
+                check: Some(check.into()),
+                file: Some(file.unwrap_or(crate::policy::POLICY_PATH).into()),
+                error_message: why.into(),
+                branch_revision: at.0.clone(),
+                waiting_submission_ids,
+                lead_term: self.term(),
+            }
+        );
+    }
+
+    /// Each problem that `gone` names is there no more, since `at`.
+    fn fixed(&mut self, gone: impl Fn(&Problem) -> bool, at: Option<&Rev>) {
+        let all = std::mem::take(&mut self.problems);
+        let (gone, stand): (Vec<Problem>, Vec<Problem>) = all.into_iter().partition(gone);
+        self.problems = stand;
+        for problem in gone {
+            say!(
+                self,
+                BranchProblemFixed {
+                    problem_id: problem.id,
+                    fixed_revision: at.map(|r| r.0.clone()),
+                    lead_term: self.term(),
+                }
+            );
         }
     }
 
@@ -442,6 +856,9 @@ impl Says<'_> {
             _ if unread => v8::CombinationFailedReason::NoResult,
             _ => v8::CombinationFailedReason::ChecksFailed,
         };
+        if of_settings {
+            self.settings(judged);
+        }
         let mut checks: Vec<String> = Vec::new();
         for f in failed() {
             if !checks.contains(&f.task) {
@@ -457,6 +874,24 @@ impl Says<'_> {
             blames,
             most,
         );
+    }
+
+    /// Each fault that the settings check found in the tree of a combination.
+    fn settings(&mut self, judged: &Judged) {
+        let faults = judged.failed.iter().flat_map(|f| &f.settings);
+        for fault in faults {
+            say!(
+                self,
+                SettingsErrorFound {
+                    combination_id: judged.combination.clone(),
+                    file: fault.file.clone(),
+                    line: fault.line.map(number),
+                    check: fault.entry.clone(),
+                    error_message: fault.why.clone(),
+                    lead_term: self.term(),
+                }
+            );
+        }
     }
 
     fn failed(
@@ -487,7 +922,8 @@ impl Says<'_> {
         self.landing = Some(landing_id.clone());
         let tested = |c: &crate::records::LandingCommitRecord| {
             let mut all = self.line.doc.candidates.iter();
-            all.find(|x| x.revision == c.tested).map(|x| x.id.clone())
+            let found = all.find(|x| x.revision == c.tested && !intent.beside);
+            found.map(|x| x.id.clone())
         };
         let commits = intent
             .commits
