@@ -524,8 +524,9 @@ fn a_run_whose_end_the_store_refuses_ends_with_no_result() {
 }
 
 /// The store refuses an event of the lead: nothing that rests on it is done,
-/// the branch's status says the store's words and since when, and the lead
-/// tries again after a wait that grows.
+/// while the rest goes on. The branch's status names the event with the
+/// store's words and since when, and the lead tries again after a wait that
+/// grows.
 #[test]
 fn a_decision_that_the_store_refuses_waits_and_is_told() {
     let h = Harness::bolt();
@@ -537,13 +538,24 @@ fn a_decision_that_the_store_refuses_waits_and_is_told() {
         h.step();
     }
     assert_eq!(h.sub(id).state, State::Passed);
+    // What does not rest on it goes on.
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    let behind = h.submit("unit/b");
+    for _ in 0..10 {
+        h.step();
+    }
+    assert_eq!(h.sub(behind).state, State::Passed);
     let view = h.sluice().status(BRANCH).unwrap();
-    let refused = view.store_refused.expect("said in the status");
+    let [refused] = &view.store_refused[..] else {
+        panic!("{:?}", view.store_refused);
+    };
+    assert_eq!(refused.event, "LandingStarted");
     assert_eq!(refused.words, "it is too large");
     assert!((2..8).contains(&refused.tries.times), "{refused:?}");
     h.w().refuses_events(None);
     h.w().advance(chrono::Duration::minutes(11));
     h.settle();
     assert_eq!(h.sub(id).state, State::Landed);
-    assert_eq!(h.sluice().status(BRANCH).unwrap().store_refused, None);
+    let view = h.sluice().status(BRANCH).unwrap();
+    assert!(view.store_refused.is_empty());
 }

@@ -318,6 +318,8 @@ fn an_archived_branch_begins_anew_and_counts_on() {
         }
         assert_eq!(w.state(1), State::Withdrawn, "nor is it sent back there");
         assert!(w.line().doc.base.is_none());
+        let last = w.line().doc.named.deleted_at;
+        assert_eq!(last, deleted.then(|| commit("b0")));
         let made = Made {
             from: "trunk".into(),
             at: commit("b0"),
@@ -610,47 +612,47 @@ fn a_file_that_the_branch_lacks_holds_the_work_that_needs_it() {
 }
 
 /// A failure under a key that the tree does not bear out proves nothing, so it
-/// keeps no work from the hold that a missing file beside it brings.
+/// keeps no work from the hold that a file missing for another check of the
+/// same run brings, whichever computer ran it.
 #[test]
 fn a_failure_that_nothing_proves_leaves_the_hold_for_a_missing_file() {
-    let mut w = waiting(&["a"], &["x"]);
-    w.form(A);
-    w.claim(A, &[1]).unwrap();
-    w.order(A);
-    let How::Reported(mut read) = w.report(A, &[1], Outcomes::Fail) else {
-        panic!("a report");
-    };
-    let why = "its key is not what the tree gives";
-    read.refused = vec![Refused {
-        task: "a:test".into(),
-        key: read.report.tasks[0].hash.clone(),
-        why: why.into(),
-        file: None,
-    }];
-    w.end(A, &[1], "a", How::Reported(read));
-    w.order(A);
-    let c = w.combination(A, &[1]);
-    let failed = w.line().candidate(&c).unwrap().failed.clone();
-    let [failed] = &failed[..] else {
-        panic!("{failed:?}");
-    };
-    assert!(failed.unsigned.as_deref().unwrap().contains(why));
-    let lacking = vec![Refused {
-        task: "b:test".into(),
-        key: "k".into(),
-        why: "its key names a file".into(),
-        file: Some("file".into()),
-    }];
-    let lacking = vec![(0, lacking)];
-    let combination = c;
-    w.make(
-        A,
-        Request::Lacks(Lacks {
-            combination,
-            lacking,
-        }),
-    );
-    assert_eq!(w.line().doc.key_held.unwrap().check, "b:test");
+    for host in [A, B] {
+        let mut w = waiting(&["a", "b"], &["x"]);
+        w.form(A);
+        w.claim(host, &[1]).unwrap();
+        w.order(host);
+        let How::Reported(mut read) = w.report(host, &[1], Outcomes::Fail) else {
+            panic!("a report");
+        };
+        let why = "its key is not what the tree gives";
+        let refused = |task: &str, why: &str, file: Option<&str>| Refused {
+            task: task.into(),
+            key: read.report.tasks[0].hash.clone(),
+            why: why.into(),
+            file: file.map(str::to_string),
+        };
+        let lacks = refused("b:test", "its key names a file", Some("file"));
+        read.refused = vec![refused("a:test", why, None)];
+        read.lacking = vec![lacks.clone()];
+        read.report.tasks.retain(|t| t.task != "b:test");
+        let name = w.hosts[host].name;
+        w.end(host, &[1], name, How::Reported(read));
+        w.order(host);
+        let c = w.combination(A, &[1]);
+        let failed = w.line().candidate(&c).unwrap().failed.clone();
+        let [failed] = &failed[..] else {
+            panic!("{failed:?}");
+        };
+        assert!(failed.unsigned.as_deref().unwrap().contains(why));
+        let lacks = Lacks {
+            combination: c,
+            lacking: vec![(0, vec![lacks])],
+        };
+        w.make(A, Request::Lacks(lacks));
+        assert_eq!(w.line().doc.key_held.unwrap().check, "b:test");
+        assert!(!w.state(1).is_out());
+        assert_ne!(w.state(1), State::Failed);
+    }
 }
 
 /// Newer work of a pull request ends the work of that pull request that was
@@ -1141,9 +1143,9 @@ fn a_calls_event_tells_the_call_whole() {
     }
 }
 
-/// The store refused an event of the lead: it decides nothing and takes no
-/// term until its wait is over, and tells the store's words. A clock that went
-/// back ends the wait.
+/// The store refused an event of the lead: it does not say that again until
+/// its wait is over, and tells the store's words. What does not rest on it
+/// goes on. A clock that went back ends the wait.
 #[test]
 fn a_lead_whose_event_was_refused_waits_before_it_tries_again() {
     let mut w = waiting(&["a"], &["x"]);
@@ -1153,9 +1155,11 @@ fn a_lead_whose_event_was_refused_waits_before_it_tries_again() {
     w.make(A, Request::Answer);
     let refused = Refusal::Refused("it is too large".into());
     assert_eq!(w.ask(A, Request::Answer).unwrap_err(), refused);
-    let above = w.hosts[A].term.unwrap();
-    let take = Request::TakeLead { above };
-    assert_eq!(w.ask(A, take).unwrap_err(), refused);
+    // Work that comes meanwhile is taken in.
+    w.submit(A, "y", 2);
+    w.order(A);
+    assert_eq!(w.state(2), State::Queued);
+    assert_eq!(w.ask(A, Request::Answer).unwrap_err(), refused);
     w.turns += 5;
     w.make(A, Request::Answer);
     // The second time in a row it waits longer.

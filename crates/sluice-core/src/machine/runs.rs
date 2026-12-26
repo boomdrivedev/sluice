@@ -715,7 +715,7 @@ impl Draft {
             return Ending {
                 ended: with_none(none, &now),
                 failed: Vec::new(),
-                output: None,
+                output: kept.and_then(|k| k.output.clone()),
                 read: None,
                 page: None,
             };

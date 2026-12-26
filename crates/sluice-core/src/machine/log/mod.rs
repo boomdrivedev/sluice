@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use sluice_events::Event;
-use sluice_seams::SettingsRefusal;
+use sluice_seams::{Rev, SettingsRefusal};
 
 use super::RunRef;
 use crate::line::Line;
@@ -225,6 +225,9 @@ pub struct Planned {
     /// Its claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim: Option<Claimed>,
+    /// What the combination changes could not be read, so every check runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub every_check: bool,
 }
 
 /// What the events name by ids of their own, for what still waits.
@@ -278,6 +281,10 @@ pub struct Named {
     /// The person's word that has no answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accepts: Option<Accepts>,
+    /// The revision that the branch was at as it was deleted, until one of its
+    /// name is made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<Rev>,
 }
 
 impl Named {

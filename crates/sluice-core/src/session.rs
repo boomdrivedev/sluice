@@ -855,6 +855,8 @@ impl Sluice<'_> {
                 has_remote: self.seams.branch.remote(&plan.branch)?.is_some(),
                 host: &self.peer.name,
                 id: &crate::turns::new_id(&self.peer.name, &plan.branch),
+                executor: &report.executor,
+                never_cached: &report.never_cached,
             };
             let (events, brought) = results::agent_run(of, &lines, &signed);
             facts.extend(events);

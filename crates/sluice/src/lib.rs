@@ -3541,11 +3541,11 @@ pub(crate) fn refused_landing_line(
     )
 }
 
-/// An event of the lead that the store refused, as a status says it.
+/// An event that the store refused, as a status says it.
 fn store_refused_line(refused: &sluice_seams::StoreRefused) -> String {
     format!(
-        "the store refuses a decision since {}: {}; it is tried again later",
-        refused.tries.since, refused.words
+        "the store refuses the event {} since {}: {}; it is tried again later",
+        refused.event, refused.tries.since, refused.words
     )
 }
 
@@ -8468,7 +8468,7 @@ fn write_status(
     if let Some(waits) = &status.waits {
         writeln!(out, "{}", waits_line(waits))?;
     }
-    if let Some(refused) = &status.store_refused {
+    for refused in &status.store_refused {
         writeln!(out, "{}", store_refused_line(refused))?;
     }
     if let Some(pushes) = &status.pushes_unanswered {

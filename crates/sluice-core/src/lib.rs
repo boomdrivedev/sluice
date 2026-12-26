@@ -47,6 +47,7 @@ use std::sync::Mutex;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
 use sluice_seams::event_refused::event_refused;
+use sluice_seams::is_asked;
 use sluice_seams::{
     Approvals, Branch, Checkout, Deliveries, Driver, Listed, Listing, Pushing, Quarantine,
     ReadRefused, Rev, State, StoreCommit, Tests, Written,
@@ -574,13 +575,20 @@ impl<'a> Sluice<'a> {
         let written = match written {
             Ok(written) => written,
             Err(e) => {
-                if let Some(refused) = event_refused(&e) {
-                    let (event, now) = (&with.pending[refused.at], self.now());
-                    state.change_own(branch, &mut |own| {
-                        own.refuses(event, &refused.words, &now);
-                    })?;
+                let Some(refused) = event_refused(&e) else {
+                    return Err(e);
+                };
+                // Whoever asked for it is told. Any other is held from now on,
+                // and what does not rest on it is decided again.
+                let (event, now) = (&with.pending[refused.at], self.now());
+                if is_asked(event) {
+                    return Err(e);
                 }
-                return Err(e);
+                state.change_own(branch, &mut |own| {
+                    own.refuses(event, &refused.words, &now);
+                })?;
+                tracing::warn!(sluice.branch = branch, "{branch}: {e:#}");
+                return Ok(Written::Refused);
             }
         };
         if let Written::Written(_) = written {

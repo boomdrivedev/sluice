@@ -82,6 +82,8 @@ pub struct RunRead {
     pub replayed: usize,
     /// What its replays saved, in milliseconds.
     pub saved_ms: u64,
+    /// What ran it, where that is known.
+    pub executor: Option<Box<Enforced>>,
     /// What its runner said of it.
     pub detail: Option<Box<Detail>>,
     /// Each check that passed by passing over quarantined tests, with them.

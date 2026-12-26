@@ -123,6 +123,7 @@ impl Causes {
         match event {
             // What somebody asked for.
             Event::WorkSubmitted(_)
+            | Event::SubmissionNumberingStarted(_)
             | Event::WithdrawalRequested(_)
             | Event::ReorderRequested(_)
             | Event::MissingLandingAcceptRequested(_)
@@ -176,6 +177,12 @@ impl Causes {
                 ends.or_else(|| last(Thing::Combination(&e.combination_id)))
             }
             Event::SubmissionRejected(e) => last(Thing::Combination(&e.combination_id)),
+            Event::CombinationDiscarded(e) => last(Thing::Combination(&e.combination_id)),
+            // The work that is held for it came with the newest of these.
+            Event::BranchProblemFound(e) => {
+                let mut held = e.waiting_submission_ids.iter().rev();
+                held.find_map(|id| last(Thing::Work(id)))
+            }
             Event::LandingStarted(e) => {
                 let last_one = e.commits.last()?;
                 match &last_one.combination_id {

@@ -69,8 +69,9 @@ struct Host {
     out: Option<Act<Job>>,
     /// Its pushes in a row with no known end.
     unanswered: Option<Tries>,
-    /// The store refused an event of it.
-    refused: Option<StoreRefused>,
+    /// The store refused these events of it, and the ends of these runs.
+    refused: Vec<StoreRefused>,
+    ends_refused: BTreeSet<String>,
     /// It stopped, and says nothing any more.
     stopped: bool,
     /// The commits that it alone has.
@@ -134,7 +135,8 @@ impl World {
             push: Pushing::Unread,
             out: None,
             unanswered: None,
-            refused: None,
+            refused: Vec::new(),
+            ends_refused: BTreeSet::new(),
             stopped: false,
             holds: BTreeSet::new(),
         };
@@ -252,7 +254,7 @@ impl World {
             push: own.push,
             unanswered: own.unanswered.clone(),
             refused: own.refused.clone(),
-            ends_refused: Default::default(),
+            ends_refused: own.ends_refused.clone(),
             waiting: own.waiting.clone(),
         };
         let branch = super::super::Branch {
@@ -335,14 +337,18 @@ impl World {
                 // What rests on it goes with it.
                 let now = self.now();
                 let own = &mut self.hosts[host];
-                let before = own.refused.take().map(|r| r.tries);
-                own.refused = Some(StoreRefused {
-                    words: "it is too large".into(),
-                    tries: Tries::again(before, &now),
-                });
+                let mut told = Own {
+                    refused: std::mem::take(&mut own.refused),
+                    ends_refused: std::mem::take(&mut own.ends_refused),
+                    ..Own::default()
+                };
+                told.refuses(&event, "it is too large", &now);
+                (own.refused, own.ends_refused) = (told.refused, told.ends_refused);
                 return;
             }
-            self.hosts[host].refused = None;
+            self.hosts[host]
+                .refused
+                .retain(|refused| !refused.is(&event));
             self.log.push((event, name));
             if self.stop == Some(self.log.len()) {
                 self.stops();

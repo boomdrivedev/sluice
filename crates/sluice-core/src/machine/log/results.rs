@@ -18,6 +18,9 @@ fn form<T: DeserializeOwned>(of: impl Serialize) -> Option<T> {
     same_form(of)
 }
 
+/// The kind of an executor that no event names. No policy trusts it.
+pub(super) const UNKNOWN: &str = "unknown";
+
 /// The word of an event for the executor `kind`.
 pub(super) fn confinement(kind: &str) -> &str {
     match kind {
@@ -37,7 +40,8 @@ pub(super) fn executor_of(
 ) -> Enforced {
     Enforced {
         kind: match confinement {
-            None | Some("none") => "open".into(),
+            None => UNKNOWN.into(),
+            Some("none") => "open".into(),
             Some(kind) => kind.into(),
         },
         confined: confined.unwrap_or_default(),
@@ -102,8 +106,8 @@ pub fn of_run(line: &Line, end: &v8::RunFinished, files: &dyn Files) -> Option<O
     let run = Run {
         at: &end.at,
         branch: &end.branch,
-        host: &end.host,
-        revision: owner.revision,
+        host: owner.runs.get(planned.run)?.holder().unwrap_or(&end.host),
+        revision: owner.revision.clone(),
         system: end.platform.as_deref(),
         executor: executor_of(
             end.confinement.as_deref(),
@@ -155,6 +159,9 @@ impl Run<'_> {
     /// The line of `c`; none where it gave no result under a key.
     fn line(&self, c: &Item, files: &dyn Files) -> Option<ResultLine> {
         use v8::RunFinishedCheckResultsItemOutcome as Said;
+        if super::read::is_unkept(c) {
+            return None;
+        }
         let number = |n: Option<i64>| n.and_then(|n| u64::try_from(n).ok());
         let ran = !c.from_cache;
         Some(ResultLine {
@@ -234,6 +241,10 @@ pub struct AgentRun<'a> {
     pub host: &'a str,
     /// The id that the ids of its events come from.
     pub id: &'a str,
+    /// What ran it.
+    pub executor: &'a Enforced,
+    /// The checks whose passes are never saved for another commit.
+    pub never_cached: &'a [String],
 }
 
 /// The parts of `lines`, what an agent's own run found at one commit, that
@@ -292,9 +303,12 @@ pub fn agent_run(
             }));
         }
     }
-    let executor = first.executor.as_ref();
-    let kind = executor.map_or("open", |e| e.kind.as_str());
-    let results: Vec<_> = lines.iter().filter_map(|l| form(item(l))).collect();
+    let executor = of.executor;
+    let results = lines.iter().map(|line| Item {
+        never_cached: of.never_cached.contains(&line.task),
+        ..item(line)
+    });
+    let results: Vec<_> = results.filter_map(form).collect();
     events.push(sluice_events::Event::AgentRunFinished(
         v8::AgentRunFinished {
             at: first.at.clone(),
@@ -307,19 +321,19 @@ pub fn agent_run(
             run_id,
             revision: first.combination.0.clone(),
             platform: first.system.clone(),
-            confinement: match confinement(kind) {
+            confinement: match confinement(&executor.kind) {
                 "sandbox" => v8::AgentRunFinishedConfinement::Sandbox,
                 "container" => v8::AgentRunFinishedConfinement::Container,
                 "virtual_machine" => v8::AgentRunFinishedConfinement::VirtualMachine,
                 _ => v8::AgentRunFinishedConfinement::None,
             },
-            isolated_from_agents: executor.is_some_and(|e| e.confined),
-            network_access: executor.and_then(|e| e.network).map(reach),
-            docker_access: executor.is_some_and(|e| e.docker),
-            cpu_limit: executor.and_then(|e| e.processors).map(number),
-            memory_limit_bytes: executor.and_then(|e| e.memory).map(number),
-            executor_grant: executor.and_then(|e| e.grant.clone()),
-            check_result_count: results.len().try_into().unwrap_or(i64::MAX),
+            isolated_from_agents: executor.confined,
+            network_access: executor.network.map(reach),
+            docker_access: executor.docker,
+            cpu_limit: executor.processors.map(number),
+            memory_limit_bytes: executor.memory.map(number),
+            executor_grant: executor.grant.clone(),
+            check_result_count: number(results.len()),
             check_results: results,
             signature_event_ids,
         },
@@ -331,7 +345,6 @@ pub fn agent_run(
 fn item(line: &ResultLine) -> Item {
     use v8::RunFinishedCheckResultsItemOutcome as Said;
     use v8::RunFinishedCheckResultsItemOutcomeForGate as Gate;
-    let number = |n: Option<u64>| n.map(|n| n.try_into().unwrap_or(i64::MAX));
     let failed = line.tests.iter().flat_map(RecordedTests::failed);
     let failed: Vec<&String> = failed.collect();
     Item {
@@ -351,13 +364,13 @@ fn item(line: &ResultLine) -> Item {
         failed_dependencies: Vec::new(),
         missing_input_file: None,
         error_message: None,
-        duration_ms: number(line.took_ms),
+        duration_ms: line.took_ms.map(number),
         attempt_count: line.attempts.map(i64::from),
-        cpu_ms: number(line.figures.cpu_ms),
-        peak_memory_bytes: number(line.figures.peak_memory),
+        cpu_ms: line.figures.cpu_ms.map(number),
+        peak_memory_bytes: line.figures.peak_memory.map(number),
         failed_test_count: match line.tests {
-            Some(RecordedTests::Unread { .. }) => None,
-            _ => Some(failed.len().try_into().unwrap_or(i64::MAX)),
+            Some(RecordedTests::Read { .. }) => Some(number(failed.len())),
+            Some(RecordedTests::Unread { .. }) | None => None,
         },
         failed_tests: named(failed),
         test_report_sha256: line.tests.as_ref().map(wire::tests_digest),
@@ -370,6 +383,18 @@ fn item(line: &ResultLine) -> Item {
 mod tests {
     use super::*;
 
+    fn enforced() -> Enforced {
+        Enforced {
+            kind: "open".into(),
+            confined: false,
+            processors: Some(4),
+            memory: Some(8 << 30),
+            network: Some(Network::Allowed),
+            docker: true,
+            grant: Some("sandbox:5c5c".into()),
+        }
+    }
+
     fn line() -> ResultLine {
         ResultLine {
             schema: RESULT_SCHEMA.into(),
@@ -379,15 +404,7 @@ mod tests {
             hash: "k1".into(),
             outcome: Outcome::Fail,
             host: Some("studio".into()),
-            executor: Some(Enforced {
-                kind: "open".into(),
-                confined: false,
-                processors: Some(4),
-                memory: Some(8 << 30),
-                network: Some(Network::Allowed),
-                docker: true,
-                grant: Some("sandbox:5c5c".into()),
-            }),
+            executor: Some(enforced()),
             branch: "main".into(),
             combination: Rev::new("b".repeat(40)),
             worktree: Some(String::new()),
@@ -426,6 +443,8 @@ mod tests {
             has_remote: true,
             host: "studio",
             id: "1",
+            executor: &enforced(),
+            never_cached: &["c0:test".into()],
         };
         let found: Vec<ResultLine> = (0..201)
             .map(|n| ResultLine {
@@ -449,8 +468,29 @@ mod tests {
             assert_eq!(signed_of(by), signed);
             assert_eq!(end.signature_event_ids, std::slice::from_ref(&by.event_id));
             assert_eq!(end.run_id, by.run_id);
+            let never = end.check_results.iter().filter(|c| c.never_cached);
+            let never: Vec<&str> = never.map(|c| c.check.as_str()).collect();
+            let first = end.check_results[0].check == "c0:test";
+            assert_eq!(never, ["c0:test"][..usize::from(first)]);
             read.extend(of_agent(end, &files).lines);
         }
         assert_eq!(read, found);
+    }
+
+    /// What is not known is said as that: no count of failed tests with no
+    /// report, no executor that the policy trusts, and no figure that the
+    /// store does not take.
+    #[test]
+    fn what_is_not_known_is_not_made_up() {
+        let said = item(&ResultLine {
+            tests: None,
+            took_ms: Some(u64::MAX),
+            ..line()
+        });
+        assert_eq!(said.failed_test_count, None);
+        assert_eq!(said.duration_ms, Some((1 << 53) - 1));
+        let unknown = executor_of(None, None, (None, None), None, None, None);
+        assert_eq!(unknown.kind, UNKNOWN);
+        assert!(!unknown.confined);
     }
 }

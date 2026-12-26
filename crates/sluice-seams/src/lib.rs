@@ -41,7 +41,7 @@ use sluice_events::{v8, Event};
 
 mod own;
 
-pub use own::{Own, Pushing, StoreRefused, Tries};
+pub use own::{is_asked, Own, Pushing, StoreRefused, Tries};
 
 /// A remote's or a forge's 5xx answer to a call, in the profile's words:
 /// its server could not answer just then, which says nothing of what it

@@ -25,7 +25,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{anyhow, bail, Context as _, Result};
 use sluice_events::Event as NamedEvent;
 use sluice_seams::connected::{Connected, Presence};
-use sluice_seams::event_refused::event_refused;
 use sluice_seams::too_large::result_too_large;
 use sluice_seams::{
     read_refused, ActCame, ActKind, AtBound, Contested, Delivery, FailedBy, Formed, Holder,
@@ -530,12 +529,6 @@ impl Sluice<'_> {
         };
         let mut met = None;
         let stepped = match self.step_held(branch, asked, round, releases, &mut met) {
-            // The store's words are kept for the branch's status.
-            Err(e) if event_refused(&e).is_some() => {
-                warn!(sluice.branch = branch, "{branch}: {e:#}");
-                round.record("sluice.step", "contended");
-                Ok(Step::Contended)
-            }
             Err(e) if e.is::<Unsettled>() => {
                 round.record("sluice.step", "contended");
                 Ok(Step::Contended)
@@ -4838,8 +4831,12 @@ impl Sluice<'_> {
             chain: chain.to_vec(),
             commits,
         };
-        self.settle(line, now, Request::Land(land))?;
-        Ok(Chose::Landing)
+        let changes = self.settle(line, now, Request::Land(land))?;
+        // The store refused to take it, and it waits.
+        Ok(match changes.is_empty() {
+            true => Chose::Nothing,
+            false => Chose::Landing,
+        })
     }
 
     /// The signed results on `landing`, the combinations of `chain` that may

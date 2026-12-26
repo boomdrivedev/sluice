@@ -137,6 +137,7 @@ pub(super) fn reported(
         }
     }
     let mut said = RunRead {
+        executor: Some(Box::new(report.executor.clone())),
         detail: detail(read),
         quarantined: v
             .quarantined
@@ -638,7 +639,10 @@ pub(super) fn job_ended(
         },
         failed,
         output: None,
-        read: told.then(RunRead::default),
+        read: told.then(|| RunRead {
+            executor: job.report.as_ref().map(|r| Box::new(r.executor.clone())),
+            ..RunRead::default()
+        }),
         page: job.at.clone(),
     }
 }

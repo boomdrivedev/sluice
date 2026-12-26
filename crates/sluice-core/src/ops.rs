@@ -509,9 +509,9 @@ pub struct Status {
     /// A decision of the branch that waits for the store's order, of which
     /// nothing is shown yet.
     pub waits: Option<sluice_seams::Waits>,
-    /// The store refused an event of this host's lead, which decides nothing
-    /// until it tries again.
-    pub store_refused: Option<sluice_seams::StoreRefused>,
+    /// The events of this host that the store refused, each of which waits
+    /// until it is tried again.
+    pub store_refused: Vec<sluice_seams::StoreRefused>,
     /// This host's last pushes of the branch's landing, none of which had an
     /// answer.
     pub pushes_unanswered: Option<sluice_seams::Tries>,
@@ -1996,7 +1996,8 @@ impl Sluice<'_> {
             None => {
                 let read = self.branch_read(branch)?;
                 let gone = read.is_none();
-                (read, self.seams.branch.held(branch)?, gone)
+                let last = read.or_else(|| line.doc.named.deleted_at.clone());
+                (last, self.seams.branch.held(branch)?, gone)
             }
         };
         let recorded = found || (gone && self.seams.state.branches()?.iter().any(|b| b == branch));

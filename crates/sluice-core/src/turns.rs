@@ -171,12 +171,13 @@ impl Sluice<'_> {
                 Ok(answer) => return Ok(answer),
                 Err(Refusal::Unordered) if !line.pending.is_empty() => self.stands(line)?,
                 Err(Refusal::Unordered) => return Err(Unsettled::Waits.into()),
-                // What was decided so far rests on nothing that was refused.
+                // It says again what the store refused, and waits. The rest
+                // goes on.
                 Err(Refusal::Refused(_)) => {
-                    if !line.pending.is_empty() {
-                        self.stands(line)?;
-                    }
-                    return Err(Unsettled::Refused.into());
+                    return Ok(Answer {
+                        changes: Vec::new(),
+                        acts: Vec::new(),
+                    })
                 }
                 Err(refusal) => {
                     return not_its_own(&line.branch, &refusal);
@@ -237,8 +238,6 @@ pub(crate) enum Unsettled {
     Moved,
     /// An event that it rests on waits for its place in the store's order.
     Waits,
-    /// The store refused an event of the lead, which tries again later.
-    Refused,
 }
 
 impl std::fmt::Display for Unsettled {
@@ -246,7 +245,6 @@ impl std::fmt::Display for Unsettled {
         f.write_str(match self {
             Unsettled::Moved => "the branch's records were written since they were read",
             Unsettled::Waits => "an event that this rests on waits for the store's order",
-            Unsettled::Refused => "the store refused an event of the branch's lead",
         })
     }
 }

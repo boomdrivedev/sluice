@@ -46,7 +46,7 @@ mod wire;
 use std::fmt;
 
 use sluice_events::Event;
-use sluice_seams::ReleaseFailure;
+use sluice_seams::{is_asked, ReleaseFailure};
 use weir_decide::{Act, Decide, Decision, End, Message};
 
 pub use crate::turns::new_id;
@@ -445,7 +445,6 @@ impl Decide for Machine {
                     Request::Commit(_) => {}
                     Request::Begin(begin) => act::begin(&mut draft, begin),
                     Request::TakeLead { above } => {
-                        draft.not_refused()?;
                         facts::take_lead(&mut draft, *above);
                     }
                     Request::Accept(accept) => facts::accept(&mut draft, accept)?,
@@ -479,7 +478,7 @@ impl Decide for Machine {
             // reads nothing of the remote again for it.
             Message::Unfinished(_) | Message::Stored(_) | Message::EventsConfirmed => {}
         }
-        Ok(draft.decision())
+        draft.decision()
     }
 
     fn unfinished(&self, branch: &Branch) -> Vec<Act<Job>> {
@@ -611,23 +610,12 @@ impl Draft {
         if !self.leads() {
             return Err(Refusal::NotLead);
         }
-        self.not_refused()?;
         let own = &self.line.own;
         let took = |event: &Event| matches!(event, Event::LeadAcquired(_));
         match own.waiting.iter().any(took) {
             true => Err(Refusal::Unordered),
             false if !own.moved => Err(Refusal::NotMoved),
             false => Ok(()),
-        }
-    }
-
-    /// Refuses a decision of the lead while it waits, since the store refused
-    /// an event of it.
-    fn not_refused(&self) -> Result<(), Refusal> {
-        let refused = self.line.own.refused.as_ref();
-        match refused.filter(|r| log::still_waits(&r.tries, 0, &self.turn.at)) {
-            Some(refused) => Err(Refusal::Refused(refused.words.clone())),
-            None => Ok(()),
         }
     }
 
@@ -684,14 +672,28 @@ impl Draft {
 
     /// The decision: an event for each thing that happened, or none where
     /// nothing changed, and the acts it asks for.
-    fn decision(self) -> Decision<Machine> {
+    /// A decision that says again what the store refused waits.
+    fn decision(self) -> Result<Decision<Machine>, Refusal> {
         let of = log::write::Decision {
             turn: &self.turn,
             cause: self.cause.as_deref(),
             has_remote: self.on_remote,
             id_of: &|number| self.before.id_of(number),
         };
-        let events = log::write::events(&self.before, of, &self.changes);
+        let mut events = log::write::events(&self.before, of, &self.changes);
+        let mut refused = self.before.own.refused.iter();
+        let waits = refused.find(|refused| {
+            log::still_waits(&refused.tries, 0, &self.turn.at)
+                && events.iter().any(|event| refused.is(event))
+        });
+        if let Some(refused) = waits {
+            // What somebody asked for stands without what the lead decides
+            // beside it.
+            events.retain(is_asked);
+            if events.is_empty() {
+                return Err(Refusal::Refused(refused.words.clone()));
+            }
+        }
         let of = Of {
             client: &self.turn.client,
             cause: self.cause.as_deref(),
@@ -699,6 +701,6 @@ impl Draft {
             brought: self.said.files,
         };
         let decision = decision_of(&self.before, of, events);
-        self.reads.into_iter().fold(decision, Decision::read)
+        Ok(self.reads.into_iter().fold(decision, Decision::read))
     }
 }

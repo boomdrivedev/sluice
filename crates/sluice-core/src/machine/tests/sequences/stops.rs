@@ -143,8 +143,8 @@ impl Rounds {
     /// `host` stopped, or it waits since the store refused an event of it.
     fn quiet(&self, host: usize) -> bool {
         let own = &self.w.hosts[host];
-        let refused = own.refused.as_ref();
-        own.stopped || refused.is_some_and(|r| still_waits(&r.tries, 0, &self.w.now()))
+        let mut refused = own.refused.iter();
+        own.stopped || refused.any(|r| still_waits(&r.tries, 0, &self.w.now()))
     }
 
     /// What `host` sees of the lead.

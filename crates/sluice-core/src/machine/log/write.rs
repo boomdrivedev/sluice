@@ -102,6 +102,7 @@ fn names_cause(event: &mut Event, because: Option<String>) {
         CombinationFailed,
         SubmissionRejected,
         LeadAcquired,
+        SubmissionNumberingStarted,
         LandingStarted,
         LandingPushRejected,
         LandingCompleted,
@@ -203,14 +204,13 @@ impl Says<'_> {
         s.is_some_and(|s| s.state.is_sent_back())
     }
 
-    /// The id of the submission `n`; its number for one that no event names.
-    fn submission(&self, n: u64) -> String {
+    /// The id of the submission `n`. None for one that no event names, and then
+    /// no event is made of it.
+    fn submission(&self, n: u64) -> Option<String> {
         let made = self.ids.get(&n).cloned();
         let waits = || self.line.doc.named.waiting.get(&n).map(|w| w.id.clone());
         let left = || (self.decision.id_of)(n);
-        made.or_else(waits)
-            .or_else(left)
-            .unwrap_or_else(|| n.to_string())
+        made.or_else(waits).or_else(left)
     }
 
     fn run(&self, run: &RunRef) -> Option<String> {
@@ -234,9 +234,9 @@ impl Says<'_> {
             Change::Submitted(new) => {
                 let id = new.id.clone();
                 self.ids.insert(new.submission, id.clone());
-                let after = new.after.iter().map(|n| self.submission(*n));
+                let after = new.after.iter().filter_map(|n| self.submission(*n));
                 let after = after.collect();
-                let group = new.group.map(|first| self.submission(first));
+                let group = new.group.and_then(|first| self.submission(first));
                 let of_group =
                     |c: &&Change| matches!(c, Change::Submitted(o) if o.group == new.group);
                 let size = match new.group {
@@ -272,7 +272,9 @@ impl Says<'_> {
                 );
             }
             Change::WithdrawalAsked { submission, by } => {
-                let submission_id = self.submission(*submission);
+                let Some(submission_id) = self.submission(*submission) else {
+                    return;
+                };
                 say!(
                     self,
                     WithdrawalRequested {
@@ -284,7 +286,9 @@ impl Says<'_> {
             Change::Withdrawn { submission, .. } if self.was_sent_back(*submission) => {}
             Change::Withdrawn { submission, by, .. } => {
                 self.given_up(Discard::Left, |c| c.submissions.contains(submission));
-                let submission_id = self.submission(*submission);
+                let Some(submission_id) = self.submission(*submission) else {
+                    return;
+                };
                 use v8::SubmissionWithdrawnReason as Why;
                 let waiting = self.line.doc.named.waiting.get(submission);
                 let (reason, error_message) = match by.as_str() {
@@ -326,8 +330,10 @@ impl Says<'_> {
                 with,
             } => {
                 let base = self.line.doc.base.clone();
-                let submission_id = self.submission(*submission);
-                let with = with.iter().map(|c| self.submission(c.id)).collect();
+                let Some(submission_id) = self.submission(*submission) else {
+                    return;
+                };
+                let with = with.iter().filter_map(|c| self.submission(c.id)).collect();
                 say!(
                     self,
                     MergeConflictFound {
@@ -350,7 +356,10 @@ impl Says<'_> {
                 // They are combined anew only where the work that landed beside
                 // it no longer merges with it, or where it had its end.
                 self.given_up(Discard::Unfit, |c| c.submissions == *submissions);
-                let submission_ids = submissions.iter().map(|n| self.submission(*n)).collect();
+                let ids = submissions.iter().map(|n| self.submission(*n));
+                let Some(submission_ids) = ids.collect() else {
+                    return;
+                };
                 say!(
                     self,
                     CombinationFormed {
@@ -398,7 +407,9 @@ impl Says<'_> {
             } => {
                 let other = |c: &Candidate| c.submissions.contains(submission);
                 self.given_up(Discard::Left, |c| c.id != *combination && other(c));
-                let submission_id = self.submission(*submission);
+                let Some(submission_id) = self.submission(*submission) else {
+                    return;
+                };
                 say!(
                     self,
                     SubmissionRejected {
@@ -450,7 +461,9 @@ impl Says<'_> {
                 after,
                 priority,
             } => {
-                let submission_id = self.submission(*submission);
+                let Some(submission_id) = self.submission(*submission) else {
+                    return;
+                };
                 let after = after.as_ref().map(|all| self.submissions(all));
                 say!(
                     self,
@@ -463,7 +476,9 @@ impl Says<'_> {
                 );
             }
             Change::ReorderRefused { submission, why } => {
-                let submission_id = self.submission(*submission);
+                let Some(submission_id) = self.submission(*submission) else {
+                    return;
+                };
                 say!(
                     self,
                     ReorderRefused {
@@ -478,7 +493,9 @@ impl Says<'_> {
                 after,
                 priority,
             } => {
-                let submission_id = self.submission(*submission);
+                let Some(submission_id) = self.submission(*submission) else {
+                    return;
+                };
                 let after = self.submissions(after);
                 say!(
                     self,
@@ -492,7 +509,9 @@ impl Says<'_> {
             }
             Change::FoundLanded { submissions, to } => {
                 for submission in submissions {
-                    let submission_id = self.submission(*submission);
+                    let Some(submission_id) = self.submission(*submission) else {
+                        continue;
+                    };
                     say!(
                         self,
                         SubmissionAlreadyLanded {
@@ -573,7 +592,7 @@ impl Says<'_> {
     }
 
     fn submissions(&self, all: &[u64]) -> Vec<String> {
-        all.iter().map(|n| self.submission(*n)).collect()
+        all.iter().filter_map(|n| self.submission(*n)).collect()
     }
 
     /// What is said of the branch itself.
@@ -945,9 +964,10 @@ impl Says<'_> {
     fn runs_every_check(&self, combination: &str) -> bool {
         let now =
             |c: &Change| matches!(c, Change::EveryCheck { combination: of } if of == combination);
-        let before = self.line.candidate(combination);
-        let before = before.is_some_and(|c| c.every_check && c.state != CandidateState::Formed);
-        self.changes.iter().any(now) || before && self.line.doc.verified
+        // The first run of the combination says it for those that follow it.
+        let mut before = self.line.doc.named.runs.values();
+        let before = before.any(|p| p.combination == combination && p.every_check);
+        self.changes.iter().any(now) || before
     }
 
     /// Checks are asked for at a landed revision, or their runs can not be
@@ -1020,8 +1040,8 @@ impl Says<'_> {
                     claim_event_id: claim.event,
                     reason: end.lost,
                     error_message: end.words.or(settings).or(why).as_deref().map(wire::kept),
-                    output_sha256: None,
-                    file_host: None,
+                    output_sha256: end.printed.map(wire::output_digest),
+                    file_host: end.printed.map(|_| self.decision.turn.host.clone()),
                     pool_job_url: end.page.map(str::to_string),
                     failed_step: end.step,
                     settings_refused: refused,
@@ -1064,7 +1084,11 @@ impl Says<'_> {
                 }
             );
         }
-        let executor = end.executor;
+        let reported = end.read.and_then(|read| read.executor.as_deref());
+        let executor = end
+            .executor
+            .or(reported)
+            .filter(|e| e.kind != super::results::UNKNOWN);
         let kind = executor.map(|e| super::results::confinement(&e.kind).to_string());
         let printed = end.printed;
         let detail = end.read.and_then(|read| read.detail.as_ref());
@@ -1189,15 +1213,16 @@ impl Says<'_> {
             let found = all.find(|x| x.revision == c.tested && !intent.beside);
             found.map(|x| x.id.clone())
         };
-        let commits = intent
-            .commits
-            .iter()
-            .map(|c| v8::LandingStartedCommitsItem {
-                submission_id: self.submission(c.id),
+        let commits = intent.commits.iter().map(|c| {
+            Some(v8::LandingStartedCommitsItem {
+                submission_id: self.submission(c.id)?,
                 landed_revision: c.commit.0.clone(),
                 combination_id: tested(c),
-            });
-        let commits = commits.collect();
+            })
+        });
+        let Some(commits) = commits.collect() else {
+            return;
+        };
         say!(
             self,
             LandingStarted {
@@ -1310,6 +1335,10 @@ impl<'a> End<'a> {
                             true => v8::RunLostReason::ResultRefused,
                             false => v8::RunLostReason::ExecutorStopped,
                         };
+                    } else {
+                        // Its checkout could not be made, or its start failed
+                        // at a step that is said beside this.
+                        end.step.get_or_insert_with(|| "checkout".into());
                     }
                 }
                 Change::ClaimLapsed { run, .. } if run == of => {
@@ -1431,6 +1460,8 @@ fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem>
         };
         let outcome = match (gave, &gate) {
             (Some(Outcome::Pass), _) | (None, Gate::Passed) => Said::Passed,
+            // It passed, and its host kept no record of that.
+            (None, Gate::NoResult) if beside.unkept.is_some() => Said::Passed,
             (Some(Outcome::Fail), _) | (None, Gate::Failed) => Said::Failed,
             (None, Gate::NoResult) => Said::NoResult,
         };
@@ -1456,8 +1487,8 @@ fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem>
             cpu_ms: result.and_then(|r| r.figures.cpu_ms).map(number),
             peak_memory_bytes: result.and_then(|r| r.figures.peak_memory).map(number),
             failed_test_count: match tests {
-                Some(RecordedTests::Unread { .. }) => None,
-                _ => Some(number(failed_tests.len())),
+                Some(RecordedTests::Read { .. }) => Some(number(failed_tests.len())),
+                Some(RecordedTests::Unread { .. }) | None => None,
             },
             failed_tests: named(failed_tests),
             test_report_sha256: tests.as_ref().map(wire::tests_digest),

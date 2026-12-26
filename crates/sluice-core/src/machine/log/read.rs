@@ -28,6 +28,9 @@ use crate::records::{
 /// The step that a run which did not start is said to have failed at.
 const START: &str = "start";
 
+/// What is said before the words of a start that failed.
+const NOT_STARTED: &str = "could not start: ";
+
 /// Where an event stands in the log, as the copy of the store that reads it
 /// has it.
 #[derive(Clone, Copy)]
@@ -423,6 +426,7 @@ impl Reads<'_> {
                     at: Rev::new(&e.revision),
                 };
                 self.make(line, &change);
+                line.doc.named.deleted_at = None;
             }
             Event::BranchArchived(e) => {
                 self.leads(line, e.lead_term)?;
@@ -430,7 +434,11 @@ impl Reads<'_> {
             }
             Event::BranchDeleted(e) => {
                 self.leads(line, e.lead_term)?;
+                // One whose revision nobody read had nothing of its own.
+                let read = line.doc.base.is_some();
                 self.gone(line, "");
+                let at = e.revision.as_deref().filter(|_| read);
+                line.doc.named.deleted_at = at.map(Rev::new);
             }
             Event::ExternalCallStarted(e) => {
                 use v8::ExternalCallStartedCallType as Type;
@@ -844,6 +852,7 @@ impl Reads<'_> {
             combination: owner.clone(),
             run,
             claim: None,
+            every_check: e.runs_every_check,
         };
         named.runs.insert(e.run_id.clone(), planned);
         let most = named.planned.entry(owner.clone()).or_default();
@@ -930,6 +939,7 @@ impl Reads<'_> {
             self.every_check(line, &of);
         }
         let planned = line.doc.named.runs.get_mut(&e.run_id)?;
+        planned.every_check |= e.runs_every_check;
         planned.claim = Some(Claimed {
             event: e.event_id.clone(),
             client: self.place.client.into(),
@@ -1024,8 +1034,11 @@ impl Reads<'_> {
             let every = super::super::checks::EVERY_CHECK.to_string();
             outcomes.insert(every, CheckOutcome::None { why });
         }
+        // The job of a pool ran it where a job claimed it, and not the lead,
+        // which says its end.
+        let holder = r.holder().unwrap_or(&e.host);
         for c in results.iter() {
-            if let Some(change) = result_of(e, c, &run.owner, self.place.files) {
+            if let Some(change) = result_of(e, holder, c, &run.owner, self.place.files) {
                 self.make(line, &change);
             }
         }
@@ -1051,7 +1064,8 @@ impl Reads<'_> {
         let missing = |check: &String| {
             let said = results.iter().find(|c| c.check == *check);
             said.is_none_or(|c| {
-                matches!(c.outcome, v8::RunFinishedCheckResultsItemOutcome::NoResult)
+                let none = v8::RunFinishedCheckResultsItemOutcome::NoResult;
+                std::mem::discriminant(&c.outcome) == std::mem::discriminant(&none) || is_unkept(c)
             })
         };
         let missing = !whole || r.checks.iter().any(missing);
@@ -1114,10 +1128,7 @@ impl Reads<'_> {
             })),
             page: e.pool_job_url.clone(),
         };
-        let printed = e.output_sha256.as_ref().map(|d| v8::FileOrNoneInner {
-            digest: v8::Digest(d.clone()),
-            host: v8::NameOrNone(e.file_host.clone()),
-        });
+        let printed = printed(&e.output_sha256, &e.file_host);
         self.make_printing(line, &change, printed);
         let said = failed;
         // What its end says of each check that failed.
@@ -1156,8 +1167,8 @@ impl Reads<'_> {
         let why = why.unwrap_or_else(|| super::super::checks::LOST.into());
         // A step of its start that failed is no fault of its checks.
         let said = match &e.failed_step {
-            Some(_) => format!("could not start: {why}"),
-            None => why.clone(),
+            Some(_) if !why.starts_with(NOT_STARTED) => format!("{NOT_STARTED}{why}"),
+            _ => why.clone(),
         };
         let not_run = super::super::checks::lost(&r.checks, &said);
         let holder = r.holder().unwrap_or(&e.host).to_string();
@@ -1173,17 +1184,19 @@ impl Reads<'_> {
         match e.reason {
             v8::RunLostReason::NotStarted => {
                 self.make(line, &lost(false));
-                // Whose fault it is, the lead's own reading says.
-                let refused = e.settings_refused;
-                let change = Change::StartFailed {
-                    run: run.clone(),
-                    host: starter(&holder),
-                    failed: StartFailed {
-                        step: e.failed_step.clone().unwrap_or_else(|| START.into()),
-                        words: why.clone(),
-                    },
-                };
-                if !refused {
+                // Whose fault a refusal of the settings is, the lead's own
+                // reading says. Where no step failed, as where the host had no
+                // room, it is nobody's.
+                let step = e.failed_step.clone().filter(|_| !e.settings_refused);
+                if let Some(step) = step {
+                    let change = Change::StartFailed {
+                        run: run.clone(),
+                        host: starter(&holder),
+                        failed: StartFailed {
+                            step,
+                            words: why.clone(),
+                        },
+                    };
                     self.make(line, &change);
                 }
             }
@@ -1221,7 +1234,7 @@ impl Reads<'_> {
         if let Change::RunEnded { page, .. } = &mut change {
             page.clone_from(&e.pool_job_url);
         }
-        self.make(line, &change);
+        self.make_printing(line, &change, printed(&e.output_sha256, &e.file_host));
         Some(())
     }
 
@@ -1703,9 +1716,25 @@ fn tests_of(c: &v8::RunFinishedCheckResultsItem, files: &dyn Files) -> Option<Ta
     })
 }
 
-/// The result of `c` under its key, for a check that has one.
+/// The file of what a run printed, `digest`, which `host` keeps.
+fn printed(digest: &Option<String>, host: &Option<String>) -> Option<v8::FileOrNoneInner> {
+    digest.as_ref().map(|digest| v8::FileOrNoneInner {
+        digest: v8::Digest(digest.clone()),
+        host: v8::NameOrNone(host.clone()),
+    })
+}
+
+/// It passed, and its host kept no record of that, so nothing is recorded
+/// under its key.
+pub(super) fn is_unkept(c: &v8::RunFinishedCheckResultsItem) -> bool {
+    !c.from_cache && c.not_counted_reason.as_deref() == Some("record_not_saved")
+}
+
+/// The result of `c`, which `holder` ran, under its key, for a check that has
+/// one.
 fn result_of(
     e: &v8::RunFinished,
+    holder: &str,
     c: &v8::RunFinishedCheckResultsItem,
     owner: &str,
     files: &dyn Files,
@@ -1718,7 +1747,8 @@ fn result_of(
     };
     // Its key is not borne out, which its words say, so nothing is recorded
     // under it.
-    if matches!(gate_outcome(c), CheckOutcome::Failed) && c.error_message.is_some() {
+    if is_unkept(c) || matches!(gate_outcome(c), CheckOutcome::Failed) && c.error_message.is_some()
+    {
         return None;
     }
     let number = |n: Option<i64>| n.map(count);
@@ -1729,7 +1759,7 @@ fn result_of(
         source: match c.from_cache {
             true => Source::Replayed { from_run_at: None },
             false => Source::Ran {
-                host: e.host.clone(),
+                host: holder.into(),
             },
         },
         took_ms: number(c.duration_ms),

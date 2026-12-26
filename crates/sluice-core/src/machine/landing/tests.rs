@@ -101,6 +101,7 @@ fn passed(works: &[&str], n: usize) -> (Kept, Vec<String>) {
             combination: id.clone(),
             run: 0,
             claim: None,
+            every_check: false,
         };
         kept.line
             .doc

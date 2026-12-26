@@ -208,6 +208,10 @@ pub fn set_aside_to(act: &OpenAct) -> Option<String> {
 pub fn end_of(thing: &BranchKey, branch: &Branch, act: &OpenAct, came: ActCame) -> Vec<Event> {
     let mut draft = Draft::of(thing, branch);
     ended(&mut draft, act, &End::Done(Outcome::Came(came)));
-    let decision = draft.decision();
-    decision.events().map(|event| event.event.clone()).collect()
+    let decision = draft.decision().into_iter();
+    let events = decision.flat_map(|decision| {
+        let events = decision.events().map(|event| event.event.clone());
+        events.collect::<Vec<_>>()
+    });
+    events.collect()
 }
