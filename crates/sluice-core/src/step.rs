@@ -7643,8 +7643,7 @@ mod tests {
     use crate::machine::checks::{lacking_runs, read_runs, with_none, LOST};
     use crate::machine::signed::unsigned_checks;
     use crate::records::{
-        Beside, CandidateState, CheckOutcome, DecidedRecord, LandingCommitRecord, LandingIntent,
-        ResultKind, SentBack, State, WayBack,
+        Beside, CandidateState, CheckOutcome, DecidedRecord, ResultKind, SentBack, State, WayBack,
     };
     use crate::{Clock, Requester, Seams, SubmitHead, SubmitRequest};
 

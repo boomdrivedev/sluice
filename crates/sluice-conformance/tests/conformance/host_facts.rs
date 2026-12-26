@@ -112,10 +112,10 @@ fn a_problem_that_nothing_tries_any_more_is_ended() {
 #[test]
 fn a_refused_policy_keeps_no_other_branch_from_ending_its_problems() {
     let (h, _) = queued();
-    h.w().refuse_reads(BRANCH, Some(NOT_FOUND));
-    h.sluice().step(BRANCH).unwrap_err();
     let first = "bolt/a";
     let refused = h.w().work(&h.tip(), &[("a/lib", Some("a3"))]);
+    h.w().refuse_reads(BRANCH, Some(NOT_FOUND));
+    h.sluice().step(BRANCH).unwrap_err();
     h.w().reads_as(&refused, POLICY_PATH, "no = \"policy\"");
     h.w().set_branch(first, &refused);
     let Some((_, HostEvent::HostProblemFound(found))) = h.w().host_events().pop() else {
