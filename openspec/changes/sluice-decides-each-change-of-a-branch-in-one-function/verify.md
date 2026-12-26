@@ -67,7 +67,9 @@ The first gate of each branch then runs every check once. The commands are in
   and at the end of the list above.
 - **The later pieces** that `proposal.md` names under "Out of scope".
 
-Sluice's main now takes the published forms from the schemas' main, marked beta, though an accepted rule asks for the stable branch: no such branch exists yet, and it is made with the first deploy to production that speaks version 8.
+Main will write records in a new form that production can't read yet. No computer gets this version before the switch, because each one names its version by hand. One of your rules says main should wait for production; that starts to hold with the first production deploy that reads the new form.
+
+The tool's site will describe the new tool while every computer still runs the old one.
 
 ## What is open
 
