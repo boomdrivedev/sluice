@@ -10,8 +10,10 @@
 Where LiveStore shuts a store by itself, a drive's or the host's, the host
 process SHALL say so with the cause, and SHALL open the store again from its
 log at the next call that needs it. It looks at the store of each drive that
-a `host.toml` names once a minute. Where the store does not open, the call
-SHALL fail with the cause, and the other stores SHALL go on.
+a `host.toml` names once a minute, and follows its asks again. A store that
+closes again SHALL wait longer each time, up to ten minutes. Meanwhile each
+call to it SHALL fail at once with the cause, and one cause SHALL be said
+once.
 
 #### Scenario: The leader of a store stops
 

@@ -637,19 +637,69 @@ pub struct PreviewAsk {
     pub started_at: Option<String>,
 }
 
-/// How long a store that refused a preview's event twice in a row is left, in
-/// seconds; each further refusal waits twice as long.
+/// How long a store that refused a preview's event, or that LiveStore shut by
+/// itself, twice in a row is left, in seconds; each further time waits twice
+/// as long.
 const FIRST_WAIT: i64 = 5;
 
 /// The longest such wait, in seconds.
 const LONGEST_WAIT: i64 = 600;
 
-/// The refusals in a row of a preview's events, and when the last was.
+/// The refusals in a row of a preview's events, or a store's ends by itself,
+/// and when the last was.
 #[derive(Clone, Copy, Default)]
 struct Refused {
     times: u32,
     at: chrono::DateTime<chrono::Utc>,
 }
+
+impl Refused {
+    /// One more, at `now`.
+    fn again(self, now: chrono::DateTime<chrono::Utc>) -> Refused {
+        Refused {
+            times: self.times.saturating_add(1),
+            at: now,
+        }
+    }
+
+    /// Whether nothing is tried again yet at `now`: it is at once after the
+    /// first in a row, and then after a wait that doubles up to
+    /// [`LONGEST_WAIT`]. A clock that goes back ends the wait.
+    fn waits(self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        if self.times < 2 {
+            return false;
+        }
+        let doubled = FIRST_WAIT.saturating_mul(1 << (self.times - 2).min(16));
+        let until = self.at + chrono::TimeDelta::seconds(doubled.min(LONGEST_WAIT));
+        (self.at..until).contains(&now)
+    }
+}
+
+/// A store that LiveStore shut by itself, or that did not open again since.
+#[derive(Clone, Default)]
+struct Closes {
+    ends: Refused,
+    why: String,
+}
+
+/// A store that LiveStore shut by itself, and that is not opened again yet.
+#[derive(Debug)]
+struct StillClosed {
+    store: String,
+    why: String,
+}
+
+impl fmt::Display for StillClosed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "LiveStore shut the store {} by itself, and it is opened again in a while: {}",
+            self.store, self.why
+        )
+    }
+}
+
+impl std::error::Error for StillClosed {}
 
 /// A release that goes on, until dropped.
 pub(crate) struct Releases<'a> {
@@ -763,6 +813,8 @@ pub struct Stores {
     /// The scope the stores open under now.
     scope: Mutex<Tasks>,
     open: Mutex<BTreeMap<Of, Opened>>,
+    /// The stores that LiveStore shut by itself.
+    closes: Mutex<BTreeMap<Of, Closes>>,
     /// The versions every store opens speaking, one list for every store,
     /// against which weir checks each event before it commits it: the
     /// host process gives [`SPOKEN`].
@@ -815,6 +867,7 @@ impl Stores {
             tasks: tasks.clone(),
             scope: Mutex::new(tasks.scope()),
             open: Mutex::default(),
+            closes: Mutex::default(),
             spoken,
             build,
             say: Box::new(|line| tracing::warn!("{line}")),
@@ -991,6 +1044,8 @@ impl Stores {
             .filter(
                 |served| match self.store(&Of::Drive(served.drive.clone())) {
                     Ok(_) => true,
+                    // Said once, as it closed.
+                    Err(error) if error.is::<StillClosed>() => false,
                     Err(error) => {
                         (self.say)(&format!(
                             "sluice host does not serve the store {}: {error:#}",
@@ -1111,10 +1166,7 @@ impl Stores {
             return;
         }
         let row = refused.entry(preview.into()).or_default();
-        *row = Refused {
-            times: row.times.saturating_add(1),
-            at: (self.clock)(),
-        };
+        *row = row.again((self.clock)());
     }
 
     /// Whether a store refused what was last asked of it for the preview
@@ -1124,17 +1176,10 @@ impl Stores {
     }
 
     /// Whether the store that refused the preview `preview` is not asked
-    /// again yet: at once after the first refusal in a row, and then after a
-    /// wait that doubles up to [`LONGEST_WAIT`]. A clock that goes back ends
-    /// the wait.
+    /// again yet ([`Refused::waits`]).
     pub fn waits(&self, preview: &str) -> bool {
         let refused = locked(&self.refused).get(preview).copied();
-        let Some(Refused { times, at }) = refused.filter(|refused| refused.times > 1) else {
-            return false;
-        };
-        let doubled = FIRST_WAIT.saturating_mul(1 << (times - 2).min(16));
-        let until = at + chrono::TimeDelta::seconds(doubled.min(LONGEST_WAIT));
-        (at..until).contains(&(self.clock)())
+        refused.is_some_and(|refused| refused.waits((self.clock)()))
     }
 
     /// Notes that this process releases the preview `preview`, until what it
@@ -1468,7 +1513,9 @@ impl Stores {
     /// A store that LiveStore shut by itself, the store of the host too, is
     /// said with its cause, and opened again at the next call; the host
     /// process looks at each drive's store once a minute ([`Stores::serve`]).
-    /// Where it does not open, the call fails with why. `weir-resident` fixes a
+    /// Where it closes again, or does not open, each call fails at once with
+    /// the cause until a wait that grows is over, so that it holds no other
+    /// store's calls, and one cause is said once. `weir-resident` fixes a
     /// store's backend while it is open, so this check is sluice's; flume
     /// meets the same need, and where it does, the check moves into
     /// `weir-resident`, one owner that both call.
@@ -1505,17 +1552,23 @@ impl Stores {
             .as_ref()
             .map_or(Backend::None, |(_, backend)| backend.clone());
         if let Some(opened) = open.get(of) {
-            // LiveStore shut it by itself: it is opened again, from its log,
-            // since it answers nothing more.
+            // LiveStore shut it by itself, so it answers nothing more.
             let closed = opened.store.closed();
             if let Some(closed) = closed {
-                (self.say)(&format!("{closed}; it is opened again"));
+                self.closes_by_itself(of, &closed.cause);
             }
             if closed.is_none() && *opened.store.backend() == backend {
                 return Ok(opened.clone());
             }
             let opened = open.remove(of).expect("just found");
             self.runtime.block_on(opened.shut())?;
+        }
+        let closes = locked(&self.closes).get(of).cloned();
+        if let Some(closes) = closes.filter(|closes| closes.ends.waits((self.clock)())) {
+            bail!(StillClosed {
+                store: of.store(),
+                why: closes.why,
+            });
         }
         let schema = crate::branch::branches(tables::schema(), self.files());
         let (schema, spoken) = match of {
@@ -1545,11 +1598,16 @@ impl Stores {
             .lock()
             .expect("no thread panics holding it")
             .clone();
-        let store = Arc::new(self.runtime.block_on(weir_resident::store::open(
+        let store = self.runtime.block_on(weir_resident::store::open(
             opening,
             scope.tracker(),
             scope.token().child_token(),
-        ))?);
+        ));
+        let store = Arc::new(store.inspect_err(|why| {
+            if locked(&self.closes).contains_key(of) {
+                self.closes_by_itself(of, &why.to_string());
+            }
+        })?);
         let queues = match of {
             Of::Host => None,
             Of::Drive(_) => {
@@ -1585,6 +1643,27 @@ impl Stores {
         };
         open.insert(of.clone(), opened.clone());
         Ok(opened)
+    }
+
+    /// Notes that LiveStore shut the store of `of` by itself, or that it did
+    /// not open since, for `why`, and says it where the cause is new. After
+    /// a long time open, it is a first time again.
+    fn closes_by_itself(&self, of: &Of, why: &str) {
+        let now = (self.clock)();
+        let mut closes = locked(&self.closes);
+        let long = chrono::TimeDelta::seconds(2 * LONGEST_WAIT);
+        let last = closes.get(of).filter(|last| now - last.ends.at < long);
+        if last.is_none_or(|last| last.why != why) {
+            (self.say)(&format!(
+                "LiveStore shut the store {} by itself, and it is opened again: {why}",
+                of.store()
+            ));
+        }
+        let next = Closes {
+            ends: last.map(|last| last.ends).unwrap_or_default().again(now),
+            why: why.into(),
+        };
+        closes.insert(of.clone(), next);
     }
 
     /// The rows `sql` reads from `drive`'s store, opened where it is not:
@@ -1862,67 +1941,83 @@ pub(crate) mod tests {
         });
     }
 
+    /// `stores` with a store of `of` open that LiveStore shut by itself.
+    async fn broken(kit: &Kit, stores: &Arc<Stores>, of: &Of) {
+        let opened = locked(&stores.open).remove(of);
+        if let Some(opened) = opened {
+            opened.shut().await.unwrap();
+        }
+        let opening = Opening::new(
+            &store_folders(&stores.host),
+            STORE,
+            of.id(),
+            tables::schema().materialize::<v1::Landed, _>(|e, _| {
+                let breaks = livestore_schema::MaterializeError::Other("it breaks".into());
+                match e.repository.0.as_str() {
+                    "o/b" => Err(breaks),
+                    _ => Ok(Vec::<livestore_schema::SqlStatement>::new()),
+                }
+            }),
+            SPOKEN,
+            build(),
+        );
+        let scope = kit.tasks().scope();
+        let token = scope.token().child_token();
+        let store = weir_resident::store::open(opening, scope.tracker(), token).await;
+        let store = Arc::new(store.unwrap());
+        let breaks = Opened {
+            store: store.clone(),
+            queues: None,
+            live: None,
+        };
+        locked(&stores.open).insert(of.clone(), breaks);
+        let event = landed("o/b").input().unwrap();
+        store.commit(vec![event]).await.unwrap_err();
+        let closes = move |_: &Halt| while store.closed().is_none() {};
+        kit.tasks().core(closes).await;
+    }
+
     /// A store that LiveStore shuts by itself, a drive's or the host's, is said
     /// with its cause and opened again at the next call, and holds what was
-    /// committed before.
+    /// committed before. One that closes again waits longer each time, with
+    /// its cause said once.
     #[test]
     fn a_store_that_livestore_shut_by_itself_is_opened_again() {
         run(|kit| async move {
             let (host, _) = folders(&kit);
             let said: Arc<Mutex<Vec<String>>> = Arc::default();
             let lines = said.clone();
-            let stores = Stores::new(&host, kit.tasks(), SPOKEN, build());
-            let stores = Arc::new(stores.saying(move |line| locked(&lines).push(line.into())));
+            let now = Arc::new(Mutex::new(chrono::Utc::now()));
+            let at = now.clone();
+            let stores = Stores::new(&host, kit.tasks(), SPOKEN, build())
+                .clocked(move || *locked(&at))
+                .saying(move |line| locked(&lines).push(line.into()));
+            let stores = Arc::new(stores);
+            let commit = |of: &Of, event: Event| {
+                let (s, of) = (stores.clone(), of.clone());
+                kit.tasks().core(move |_| s.commit_of(&of, vec![event]))
+            };
             for of in [Of::Drive(Drive::named("d1")), Of::Host] {
+                commit(&of, landed("o/a")).await.unwrap();
+                broken(&kit, &stores, &of).await;
+                commit(&of, landed("o/c")).await.unwrap();
                 let (s, at) = (stores.clone(), of.clone());
-                kit.tasks()
-                    .core(move |_| s.commit_of(&at, vec![landed("o/a")]))
-                    .await
-                    .unwrap();
-                let opened = locked(&stores.open).remove(&of).unwrap();
-                opened.shut().await.unwrap();
-                let opening = Opening::new(
-                    &store_folders(&host),
-                    STORE,
-                    of.id(),
-                    tables::schema().materialize::<v1::Landed, _>(|e, _| {
-                        let breaks = livestore_schema::MaterializeError::Other("it breaks".into());
-                        match e.repository.0.as_str() {
-                            "o/b" => Err(breaks),
-                            _ => Ok(Vec::<livestore_schema::SqlStatement>::new()),
-                        }
-                    }),
-                    SPOKEN,
-                    build(),
-                );
-                let scope = kit.tasks().scope();
-                let token = scope.token().child_token();
-                let store = weir_resident::store::open(opening, scope.tracker(), token).await;
-                let store = Arc::new(store.unwrap());
-                let breaks = Opened {
-                    store: store.clone(),
-                    queues: None,
-                    live: None,
-                };
-                locked(&stores.open).insert(of.clone(), breaks);
-                store
-                    .commit(vec![landed("o/b").input().unwrap()])
-                    .await
-                    .unwrap_err();
-                kit.tasks()
-                    .core(move |_| while store.closed().is_none() {})
-                    .await;
+                let held = kit.tasks().core(move |_| s.events_of(&at));
+                assert!(held.await.unwrap().len() >= 2);
+                assert_eq!(locked(&said).len(), 1);
 
-                let (s, at) = (stores.clone(), of.clone());
-                let held = kit.tasks().core(move |_| {
-                    s.commit_of(&at, vec![landed("o/c")])?;
-                    s.events_of(&at)
-                });
-                let names = held.await.unwrap().len();
-                assert!(names >= 2, "{names}");
-                let last = locked(&said).pop().unwrap_or_default();
-                assert!(last.contains("it breaks"), "{last}");
-                assert!(last.ends_with("it is opened again"), "{last}");
+                for wait in [5, 10] {
+                    broken(&kit, &stores, &of).await;
+                    let refused = commit(&of, landed("o/c")).await.unwrap_err();
+                    assert!(refused.to_string().contains("it breaks"), "{refused}");
+                    *locked(&now) += chrono::TimeDelta::seconds(wait - 1);
+                    commit(&of, landed("o/c")).await.unwrap_err();
+                    *locked(&now) += chrono::TimeDelta::seconds(1);
+                    commit(&of, landed("o/c")).await.unwrap();
+                }
+                let said = std::mem::take(&mut *locked(&said));
+                assert_eq!(said.len(), 1, "{said:?}");
+                assert!(said[0].contains("it breaks"), "{said:?}");
             }
             stores.shut().await;
         });

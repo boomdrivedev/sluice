@@ -645,8 +645,9 @@ impl Asks {
 
     /// Follows the store of each drive of `served` that no task follows
     /// yet, on a task of `tasks` each: what `sluice host` does as it starts,
-    /// and again at each change of the accounts folder. A drive no longer
-    /// served is followed on.
+    /// at each change of the accounts folder, and each minute. A drive no
+    /// longer served is followed on, and one whose store shut is followed
+    /// again once it opened.
     pub fn serve(self: &Arc<Self>, served: Vec<Served>, find: Find, wake: Wake, tasks: &Resident) {
         let mut following = locked(&self.following);
         for served in served {
@@ -662,7 +663,11 @@ impl Asks {
             following.insert(served.drive.clone(), stop.clone());
             let (asks, find, wake, scope) =
                 (self.clone(), find.clone(), wake.clone(), tasks.clone());
-            tasks.spawn(move |_| follow(asks, served, find, wake, scope, stop));
+            tasks.spawn(move |_| async move {
+                let (of, drive) = (asks.clone(), served.drive.clone());
+                follow(asks, served, find, wake, scope, stop).await;
+                locked(&of.following).remove(&drive);
+            });
         }
     }
 }
@@ -774,6 +779,8 @@ mod tests {
     struct Following {
         stores: Arc<Stores>,
         asks: Arc<Asks>,
+        /// As a minute serves the drive.
+        serve: Box<dyn Fn()>,
         woken: Arc<Mutex<Vec<PathBuf>>>,
         clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
     }
@@ -800,18 +807,19 @@ mod tests {
             served: Arc::new(move |name: &str| found(&named, name)),
             cloned: Arc::new(|_: &str| Vec::new()),
         };
-        asks.serve(
-            vec![Served {
+        let (of, tasks) = (asks.clone(), kit.tasks().clone());
+        let serve = move || {
+            let served = Served {
                 drive: Drive::named("d1"),
                 host: HOST.into(),
-            }],
-            find,
-            wake,
-            kit.tasks(),
-        );
+            };
+            of.serve(vec![served], find.clone(), wake.clone(), &tasks);
+        };
+        serve();
         Following {
             stores,
             asks,
+            serve: Box::new(serve),
             woken,
             clock: Arc::new(clock),
         }
@@ -869,6 +877,23 @@ mod tests {
             assert_eq!(opens.len(), 1);
             assert_eq!(opens[0].ask.preview, ASKED);
             assert_eq!(opens[0].drive, Drive::named("d1"));
+            f.shut(&kit).await;
+        });
+    }
+
+    /// A store that shut and is open again has its asks followed again.
+    #[test]
+    fn an_ask_is_heard_after_its_store_shut_and_opened_again() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let f = following(&kit);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            f.stores.shut().await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            f.woken();
+            (f.serve)();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            f.commit(&kit, vec![asked("o/r", HOST, f.later(2))]).await;
+            assert_eq!(f.woken(), [PathBuf::from("/r")]);
             f.shut(&kit).await;
         });
     }
