@@ -477,8 +477,11 @@ impl<'a> Sluice<'a> {
     }
 
     fn read_line(&self, branch: &str) -> Result<Line> {
+        // What waits is read first: one that gets its place between the two
+        // reads is one that waits here, and never the other way round.
+        let own = self.seams.state.own(branch)?;
         let mut line = Line::load(branch, self.state_read(branch)?)?;
-        line.own = self.seams.state.own(branch)?;
+        line.own = own;
         Ok(line)
     }
 

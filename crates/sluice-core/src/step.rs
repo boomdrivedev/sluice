@@ -27,10 +27,10 @@ use sluice_events::Event as NamedEvent;
 use sluice_seams::connected::{Connected, Presence};
 use sluice_seams::{
     read_refused, ActCame, ActKind, AtBound, Contested, Delivery, FailedBy, Formed, Holder,
-    HostCopy, Job, Landed, LandingCommit, Limits, Moved, NotRun, Notification, Outcome, Over, Part,
-    Progress, Pushing, ReadRefused, Reading, Reads, Refusals, Rev, RunHandle, RunKind, RunReport,
-    RunRequest, SettingsRefusal, SignedRun, Source, StartFailed, Submitter, Taken, TasksHeld,
-    TasksOf, Tries, Written,
+    HostCopy, Job, Landed, LandingCommit, Limits, Moved, NotRun, Notification, Outcome, Over, Own,
+    Part, Progress, Pushing, ReadRefused, Reading, Reads, Refusals, Rev, RunHandle, RunKind,
+    RunReport, RunRequest, SettingsRefusal, SignedRun, Source, StartFailed, Submitter, Taken,
+    TasksHeld, TasksOf, Tries, Written,
 };
 use tracing::{info, info_span, warn};
 use weir_decide::{Act, Message};
@@ -679,8 +679,9 @@ impl Sluice<'_> {
     /// another combination waits on nothing of the remote's, and `None`
     /// (`a-host-fetches-only-for-an-act-even-under-load@19964faff924`).
     pub fn waits_on(&self, branch: &str) -> Result<Option<Wait>> {
+        let own = self.seams.state.own(branch)?;
         let mut line = Line::load(branch, self.seams.state.read_held(branch)?)?;
-        line.own = self.seams.state.own(branch)?;
+        line.own = own;
         if self.seams.branch.remote(branch)?.is_none() {
             return Ok(None);
         }
@@ -911,8 +912,9 @@ impl Sluice<'_> {
         let over = Over::Store(&line.doc.clients);
         match self.seams.branch.take_lead(branch, &by, over)? {
             Taken::Named => {
-                self.moved(&mut line)?;
+                // Nothing is decided on what was read in an earlier term.
                 self.seams.branch.ask(branch)?;
+                self.moved(&mut line)?;
                 Ok(true)
             }
             Taken::Held(_) => Ok(false),
@@ -978,8 +980,8 @@ impl Sluice<'_> {
             .take_lead(branch, &by, Over::Shown(shown))?
         {
             Taken::Named => {
-                self.moved(&mut line)?;
                 self.seams.branch.ask(branch)?;
+                self.moved(&mut line)?;
                 Ok(LeadMoved::Here {
                     take: by.take,
                     left: self.seams.state.open_in(branch, &shown.client)?,
@@ -1434,6 +1436,10 @@ impl Sluice<'_> {
             let written = self.update(branch, |l| {
                 Ok(!self.decided(l, &now, &ended)?.changes.is_empty())
             });
+            if written.is_ok() && !matches!(came, Came::LeadLost) {
+                let mut known = |own: &mut Own| own.unanswered = None;
+                self.seams.state.change_own(branch, &mut known)?;
+            }
             if out.is_some() {
                 // The branch is read again where the end is not written, and
                 // where another host leads.
@@ -1547,9 +1553,6 @@ impl Sluice<'_> {
             if own.term == term {
                 own.push = push;
                 own.moved &= leads;
-                if push == Pushing::Free {
-                    own.unanswered = None;
-                }
             }
         })
     }

@@ -8,7 +8,7 @@ use sluice_seams::{
     StartFailed, TaskTests,
 };
 
-use super::super::super::act::{Begin, Outcome};
+use super::super::super::act::{act_of, Begin, Outcome};
 use super::super::super::asks::{Ask, OpenAsked};
 use super::super::super::facts::{Accept, Made};
 use super::super::super::holds::{Found, GateRead, Lacks, Tree, Weigh};
@@ -264,6 +264,43 @@ fn a_branch_that_lost_a_landing_waits_for_a_person() {
     }
 }
 
+/// The push that moves the branch aside, which `came` to this.
+fn moves_aside(w: &mut World, came: ActCame) {
+    let aside = crate::acts::Aside {
+        to: "ended/main".into(),
+        at: commit("b0"),
+    };
+    w.make(A, Request::Begin(crate::acts::set_aside("main", &aside)));
+    let open = w.line().doc.open_acts.pop().expect("the push began");
+    let ended = Message::Ended {
+        act: act_of(&open),
+        end: Ends::Done(Outcome::Came(came)),
+    };
+    w.hear(A, &ended).unwrap();
+    w.order(A);
+}
+
+/// A push that moves the branch aside and has no known end can still arrive,
+/// so the lead takes a new term, and the act stays open until the branch is
+/// read in it. Its known end and the archive are one decision.
+#[test]
+fn a_move_aside_with_no_known_end_takes_a_new_term() {
+    let mut w = waiting(&["a"], &[]);
+    let term = w.hosts[A].term;
+    moves_aside(&mut w, ActCame::unknown("the time ran out"));
+    assert_eq!(w.hosts[A].term, term.map(|t| t + 1));
+    let open = w.line().doc.open_acts;
+    assert_eq!(open.len(), 1);
+    w.goes_on(A);
+    let done = Message::Ended {
+        act: act_of(&open[0]),
+        end: Ends::Done(Outcome::Came(ActCame::done())),
+    };
+    w.hear(A, &done).unwrap();
+    let said: Vec<&str> = w.hosts[A].waiting.iter().map(Event::name).collect();
+    assert_eq!(said, ["v8.ExternalCallFinished", "v8.BranchArchived"]);
+}
+
 /// An archived branch begins anew under its name: what waited there does not
 /// count, and its numbers and its terms go on.
 #[test]
@@ -275,11 +312,10 @@ fn an_archived_branch_begins_anew_and_counts_on() {
         w.judge(A, &[1]).unwrap();
         w.make(A, Request::Answer);
         assert_eq!(w.state(1), State::Failed);
-        let gone = match deleted {
-            true => Request::Removed(Some(commit("b0"))),
-            false => Request::SetAside("refs/archive/main".into()),
-        };
-        w.make(A, gone);
+        match deleted {
+            true => w.make(A, Request::Removed(Some(commit("b0")))),
+            false => moves_aside(&mut w, ActCame::done()),
+        }
         assert_eq!(w.state(1), State::Withdrawn, "nor is it sent back there");
         assert!(w.line().doc.base.is_none());
         let made = Made {
@@ -332,7 +368,7 @@ fn a_branch_made_again_knows_the_launches_and_the_groups_before_it() {
         }
     };
     submit(&mut w, "u", 4, &launched("l3", 7));
-    w.make(A, Request::SetAside("refs/archive/main".into()));
+    moves_aside(&mut w, ActCame::done());
     let made = Made {
         from: "trunk".into(),
         at: commit("b0"),

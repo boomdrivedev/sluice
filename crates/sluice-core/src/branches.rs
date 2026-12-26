@@ -201,7 +201,9 @@ impl Sluice<'_> {
         let Some(_lock) = self.seams.state.lock(branch)? else {
             return Ok(Err(MakeRefusal::Busy));
         };
-        self.finish_aside(branch)?;
+        if let Err(lead) = self.finish_aside(branch)? {
+            return Ok(Err(MakeRefusal::Led(lead)));
+        }
         // Git and gix both take making a branch at the revision it already
         // holds as done, so a branch present is refused before the move;
         // the move's own expectation refuses one made since.
@@ -255,10 +257,24 @@ impl Sluice<'_> {
         let Some(_lock) = self.seams.state.lock(branch)? else {
             return Ok(Err(RemoveRefusal::Busy));
         };
-        let Some(tip) = self.seams.branch.fetch(branch)? else {
-            return Ok(Err(RemoveRefusal::Absent));
-        };
         let line = self.read_line(branch)?;
+        let Some(tip) = self.seams.branch.fetch(branch)? else {
+            // It went, and whoever removed it stopped before that was said.
+            let Some(tip) = line
+                .doc
+                .base
+                .clone()
+                .or(line.doc.landed.clone())
+                .filter(|_| open_of(&line).is_empty())
+            else {
+                return Ok(Err(RemoveRefusal::Absent));
+            };
+            if let Err(lead) = self.lead_for(branch)? {
+                return Ok(Err(RemoveRefusal::Led(lead)));
+            }
+            self.note_removed(branch, &tip)?;
+            return Ok(Ok(tip));
+        };
         if line.doc.landing.is_some() {
             return Ok(Err(RemoveRefusal::LandingUnfinished));
         }
@@ -283,20 +299,33 @@ impl Sluice<'_> {
                 .remove(branch, &self.holder(&line), &tip)?
             {
                 Landed::Moved => {
-                    self.update(branch, |l| {
-                        self.settle(l, &self.now(), Request::Removed(Some(tip.clone())))?;
-                        Ok(())
-                    })?;
+                    self.note_removed(branch, &tip)?;
                     Ok(tip)
                 }
                 Landed::Elsewhere(found) => Err(RemoveRefusal::Elsewhere(found)),
                 Landed::Lost(Some(lead)) => Err(RemoveRefusal::Led(lead)),
                 Landed::Lost(None) => bail!("{branch}'s lead ref went while {branch} was removed"),
-                Landed::Unanswered(words) => bail!("removing {branch}: {words}"),
+                // It can still arrive, and changes nothing in a new term.
+                Landed::Unanswered(words) => {
+                    self.update(branch, |l| {
+                        let above = l.doc.take;
+                        self.settle(l, &self.now(), Request::TakeLead { above })?;
+                        Ok(())
+                    })?;
+                    bail!("removing {branch}: {words}")
+                }
                 // The forge refused the branch's removal.
                 Landed::Refused(words) => bail!("the forge refused removing {branch}: {words}"),
             },
         )
+    }
+
+    /// Say that `branch` was removed at `tip`.
+    fn note_removed(&self, branch: &str, tip: &Rev) -> Result<()> {
+        self.update(branch, |l| {
+            self.settle(l, &self.now(), Request::Removed(Some(tip.clone())))?;
+            Ok(())
+        })
     }
 
     /// Move `branch`, whose work ended, aside to `ended/<branch>`, or to that
@@ -326,14 +355,10 @@ impl Sluice<'_> {
         let Some(_lock) = self.seams.state.lock(branch)? else {
             return refused(AsideRefusal::Busy);
         };
-        // The end of a move that stopped on the way is the lead's to say.
-        if self.moves_aside(branch)? {
-            if let Err(lead) = self.lead_for(branch)? {
-                return refused(AsideRefusal::InUse(InUse::Led(lead.host)));
-            }
-        }
-        if let Some(aside) = self.finish_aside(branch)? {
-            return Ok(Tried::Came(Ok(aside)));
+        match self.finish_aside(branch)? {
+            Ok(None) => {}
+            Ok(Some(aside)) => return Ok(Tried::Came(Ok(aside))),
+            Err(lead) => return refused(AsideRefusal::InUse(InUse::Led(lead.host))),
         }
         let Some(tip) = self.seams.branch.fetch(branch)? else {
             return refused(AsideRefusal::Absent);
@@ -373,10 +398,7 @@ impl Sluice<'_> {
             Ok(came)
         })?;
         Ok(match moved.into_inner() {
-            Some(Landed::Moved) => {
-                self.note_aside(branch, &aside)?;
-                Ok(aside)
-            }
+            Some(Landed::Moved) => Ok(aside),
             Some(Landed::Elsewhere(found)) => Err(AsideRefusal::Elsewhere(found)),
             Some(Landed::Lost(Some(lead))) => Err(AsideRefusal::InUse(InUse::Led(lead.host))),
             Some(Landed::Lost(None)) => {
@@ -452,7 +474,7 @@ impl Sluice<'_> {
 
     /// `branch` once this process leads it, which each act of a person on the
     /// branch itself needs; else who does.
-    fn lead_for(&self, branch: &str) -> Result<Result<Line, Holder>> {
+    pub(crate) fn lead_for(&self, branch: &str) -> Result<Result<Line, Holder>> {
         let line = self.read_line(branch)?;
         let may = self.leads_now(&line) || self.sight(&line)?.next() == Next::Takes;
         let recorded = line.doc.lead.clone().filter(|l| *l != self.peer.name);

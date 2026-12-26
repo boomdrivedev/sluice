@@ -267,20 +267,25 @@ fn a_branch_named_that_holds_no_such_number_holds_none() {
 }
 
 /// The store's order gives the numbers. Where another branch's submit comes
-/// first and takes the number that this one read, this one is told its own.
+/// first and takes the number that this one read, this one is told its own,
+/// also where it ends an earlier submission that was sent back.
 #[test]
 fn a_submit_is_told_the_number_that_the_order_gave_it() {
     let h = Harness::new(&policy(false, "fail", 4));
     branch(&h, OTHER);
+    h.fails_with("b:test", "b/lib", "new");
+    let blamed = submit_to(&h, BRANCH, "unit/mine", "b/lib");
+    h.settle();
+    assert_eq!(on(&h, BRANCH, blamed).state, State::Failed);
     let head = h.w().work(&h.w().tip(OTHER), &[("a/lib", Some("new"))]);
     h.w().session("unit/other", "agent-other", &head);
     h.w().before_commit(|world| {
         let beside = Fakes::of(world.clone());
         let request = to(OTHER, "unit/other");
         let first = beside.sluice().submit(&request).unwrap().unwrap();
-        assert_eq!(first.id, 1);
+        assert_eq!(first.id, 2);
     });
-    let mine = submit_to(&h, BRANCH, "unit/mine", "b/lib");
-    assert_eq!(mine, 2);
+    let mine = submit_to(&h, BRANCH, "unit/mine", "c/lib");
+    assert_eq!(mine, 3);
     assert_eq!(on(&h, BRANCH, mine).from.worktree, "unit/mine");
 }

@@ -516,3 +516,45 @@ fn the_lease_is_measured_on_the_takers_clock() {
         assert_eq!(h.w().moves().len(), 1);
     }
 }
+
+/// After the second push in a row with no known end, the next one waits: each
+/// such end takes a new term, and the wait is not begun anew by the read of
+/// the branch in it. One known end begins it anew.
+#[test]
+fn a_push_waits_longer_after_each_that_had_no_answer() {
+    let h = apart();
+    let one = led_by_a(&h);
+    on(&h, "a").step(BRANCH).unwrap();
+    for _ in 0..5 {
+        h.w().next_push_unread(Unread::Lost);
+        assert!(on(&h, "a").step(BRANCH).is_err());
+        h.w().advance(chrono::Duration::minutes(11));
+    }
+    h.w().next_push_unread(Unread::Lost);
+    assert!(on(&h, "a").step(BRANCH).is_err());
+    let pushes = h.w().pushes().len();
+    on(&h, "a").step(BRANCH).unwrap();
+    assert_eq!(h.w().pushes().len(), pushes, "the next waits");
+    assert_eq!(h.sub(one).state, State::Landing);
+    h.w().advance(chrono::Duration::minutes(11));
+    lands(&h, "a", one);
+    let s = on(&h, "a");
+    assert!(s.seams().state.own(BRANCH).unwrap().unanswered.is_none());
+}
+
+/// A lead whose read of the branch fails right after its lead ref stands
+/// decides nothing on what it read before, until a read succeeds.
+#[test]
+fn a_lead_decides_nothing_before_it_read_the_branch_in_its_term() {
+    let h = apart();
+    let s = on(&h, "a");
+    h.w().before_commit(|world| {
+        world.refuse_reads(BRANCH, Some("fatal: Authentication failed"));
+    });
+    let step = s.step(BRANCH);
+    assert_eq!(h.w().lead_ref(BRANCH), Some(lead("a", 1)), "{step:?}");
+    assert!(!s.seams().state.own(BRANCH).unwrap().moved);
+    h.w().refuse_reads(BRANCH, None);
+    s.step(BRANCH).unwrap();
+    assert!(s.seams().state.own(BRANCH).unwrap().moved);
+}

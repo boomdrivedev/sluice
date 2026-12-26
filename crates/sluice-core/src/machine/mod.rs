@@ -200,9 +200,6 @@ pub enum Request {
     Made(facts::Made),
     /// To say that sluice removed the branch, which was at this commit.
     Removed(Option<sluice_seams::Rev>),
-    /// To say that sluice moved the branch aside, to the ref of this full
-    /// name.
-    SetAside(String),
     /// To say what the host's own copy of the branch came to.
     Copied(facts::Copied),
     /// To say that the protection refused a write.
@@ -243,7 +240,6 @@ impl Request {
                 | Request::Begin(_)
                 | Request::Made(_)
                 | Request::Removed(_)
-                | Request::SetAside(_)
         )
     }
 }
@@ -455,7 +451,6 @@ impl Decide for Machine {
                     Request::Accept(accept) => facts::accept(&mut draft, accept)?,
                     Request::Made(made) => facts::made(&mut draft, made),
                     Request::Removed(at) => facts::removed(&mut draft, at),
-                    Request::SetAside(to) => facts::set_aside(&mut draft, to),
                     Request::Copied(copied) => facts::copied(&mut draft, copied),
                     Request::Protected(write) => facts::protected(&mut draft, write),
                     Request::Released(released) => facts::released(&mut draft, released),

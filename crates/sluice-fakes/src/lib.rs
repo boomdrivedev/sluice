@@ -647,6 +647,8 @@ struct Inner {
     interfere: usize,
     /// What another process does before the next commit.
     before_commit: Option<BeforeCommit>,
+    /// What happens right before the next read of a branch.
+    before_read: Option<BeforeCommit>,
     /// What happens once the next push of a branch is on its way.
     before_move: Option<BeforeCommit>,
     /// No claim written here has its place in the store's order yet.
@@ -2356,6 +2358,11 @@ impl World {
         let at = inner.lines.get(&(home, branch.into())).map(|l| l.version);
         assert_eq!(at.unwrap_or_default(), read_at, "{branch} moved");
         World::put(&mut inner, branch, changes);
+    }
+
+    /// `then` happens once, right before the next read of a branch.
+    pub fn before_read(&self, then: impl FnOnce(&World) + Send + 'static) {
+        self.0.locked().before_read = Some(Box::new(then));
     }
 
     /// `then` happens once, when the next push of a branch is on its way and
@@ -4502,7 +4509,12 @@ impl Branch for FakeBranch {
         };
         inner.refs.remove(branch);
         inner.leads.remove(branch);
-        Ok(World::pushed(&mut inner, branch, pushed))
+        let landed = World::pushed(&mut inner, branch, pushed);
+        if inner.crash == Some(Crash::AfterMove) {
+            World::stops(&mut inner);
+            bail!("crashed after removing {branch}");
+        }
+        Ok(landed)
     }
 
     /// A branch kept on a remote stands there under its new name, and this
@@ -6313,6 +6325,10 @@ impl State for FakeState {
     }
 
     fn read(&self, branch: &str) -> Result<Snapshot> {
+        let then = self.0 .0.locked().before_read.take();
+        if let Some(then) = then {
+            then(&self.0);
+        }
         let inner = self.0 .0.locked();
         inner.state_reads.set(inner.state_reads.get() + 1);
         if let Some(said) = inner.failed_state.get(branch) {

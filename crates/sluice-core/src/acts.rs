@@ -6,9 +6,9 @@
 //! it on what the outside then holds.
 
 use anyhow::Result;
-use sluice_seams::{ActCame, ActKind, ActResult, Hand, Landed, Looked, OpenAct, Rev};
+use sluice_seams::{ActCame, ActKind, ActResult, Hand, Holder, Landed, Looked, OpenAct, Rev};
 
-use crate::machine::act::Begin;
+use crate::machine::act::{set_aside_to, Begin};
 use crate::machine::Request;
 use crate::Sluice;
 
@@ -57,11 +57,10 @@ pub fn set_aside(branch: &str, aside: &Aside) -> Begin {
 
 /// The move aside that `act` makes; none for any other act.
 fn aside_of(act: &OpenAct) -> Option<Aside> {
-    let mut parts = act.target.split(' ').skip(1);
-    let to = parts.next()?.strip_prefix("refs/heads/")?;
-    let at = parts.next().filter(|_| act.kind == ActKind::PushRef)?;
+    let to = set_aside_to(act)?;
+    let (_, at) = act.target.rsplit_once(' ')?;
     Some(Aside {
-        to: to.into(),
+        to: to.strip_prefix("refs/heads/")?.into(),
         at: Rev::new(at),
     })
 }
@@ -129,25 +128,23 @@ impl Sluice<'_> {
         Ok(())
     }
 
-    /// Whether a move aside of `branch` has no recorded end.
-    pub(crate) fn moves_aside(&self, branch: &str) -> Result<bool> {
-        let open = self.read_line(branch)?.doc.open_acts;
-        Ok(open.iter().any(|act| aside_of(act).is_some()))
-    }
-
     /// Finish the move aside of `branch` that a stopped process left with no
     /// recorded end: what it came to where it happened, and none where it did
-    /// not or no such move is open.
-    pub(crate) fn finish_aside(&self, branch: &str) -> Result<Option<Aside>> {
+    /// not or no such move is open. Its end is the lead's to say, so this
+    /// process leads first; else who does.
+    pub(crate) fn finish_aside(&self, branch: &str) -> Result<Result<Option<Aside>, Holder>> {
         let open = self.read_line(branch)?.doc.open_acts;
-        match open.iter().find(|act| aside_of(act).is_some()) {
-            Some(act) => self.finish_act(branch, act),
-            None => Ok(None),
+        let Some(act) = open.iter().find(|act| aside_of(act).is_some()) else {
+            return Ok(Ok(None));
+        };
+        if let Err(lead) = self.lead_for(branch)? {
+            return Ok(Err(lead));
         }
+        self.finish_act(branch, act).map(Ok)
     }
 
-    /// Finish one act that was left open. A move aside that happened is said
-    /// of the branch too, and is the answer.
+    /// Finish one act that was left open. A move aside that happened is the
+    /// answer.
     fn finish_act(&self, branch: &str, act: &OpenAct) -> Result<Option<Aside>> {
         let left = Left {
             sluice: self,
@@ -157,11 +154,9 @@ impl Sluice<'_> {
         let Some(aside) = aside_of(act) else {
             return Ok(None);
         };
-        if !self.stands_aside(branch, &aside)? {
-            return Ok(None);
-        }
-        self.note_aside(branch, &aside)?;
-        Ok(Some(aside))
+        let line = self.read_line(branch)?;
+        let open = line.doc.open_acts.iter().any(|open| open.id == act.id);
+        Ok((!open && self.stands_aside(branch, &aside)?).then_some(aside))
     }
 
     /// Whether `branch` is gone from its name and stands as `aside` says.
@@ -169,15 +164,6 @@ impl Sluice<'_> {
         let refs = self.seams.branch;
         refs.ask(branch)?;
         Ok(refs.held(branch)?.is_none() && refs.revisions_of(&aside.to)?.contains(&aside.at))
-    }
-
-    /// Say that `branch` stands aside, once it is known to.
-    pub(crate) fn note_aside(&self, branch: &str, aside: &Aside) -> Result<()> {
-        let to = format!("refs/heads/{}", aside.to);
-        self.update(branch, |l| {
-            self.settle(l, &self.now(), Request::SetAside(to.clone()))?;
-            Ok(())
-        })
     }
 }
 

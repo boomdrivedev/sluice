@@ -3543,10 +3543,7 @@ pub(crate) fn refused_landing_line(
 
 /// A decision that waits for the store's order, as a status says it.
 pub(crate) fn waits_line(waits: &sluice_seams::Waits) -> String {
-    format!(
-        "{} waits for the store since {}, and is not shown yet",
-        waits.what, waits.since
-    )
+    format!("{} waits for the cloud since {}", waits.what, waits.since)
 }
 
 /// A branch held because the revision it is read at lacks its last

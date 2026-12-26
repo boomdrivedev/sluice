@@ -503,17 +503,22 @@ fn what_waits(rows: &Tables, branch: &BranchKey, events: &[Event]) -> Result<Str
     if let Some(submission) = of(submitted.collect(), "submission")? {
         return Ok(submission);
     }
-    let ended = |event: &Event| matches!(event, Event::LandingCompleted(_));
-    Ok(match events.iter().any(ended) {
-        true => "a landing".into(),
-        false => "a decision".into(),
-    })
+    let any = |is: fn(&Event) -> bool| events.iter().any(is);
+    Ok(if any(|e| matches!(e, Event::LandingCompleted(_))) {
+        "a landing"
+    } else if any(|e| matches!(e, Event::RunClaimed(_))) {
+        "a run"
+    } else {
+        "a decision"
+    }
+    .into())
 }
 
 /// The events of `branch` that wait for their place in the store's order; none
-/// in a store that no cloud orders, whose events have it at their commit.
+/// where no cloud orders them, as those of a branch that this computer alone
+/// has: these have it at their commit.
 fn waiting(held: &Held, branch: &BranchKey) -> Vec<Event> {
-    if matches!(held.store.backend(), Backend::None) {
+    if matches!(held.store.backend(), Backend::None) || branch.owner.is_some() {
         return Vec::new();
     }
     let Some(log) = held.store.log() else {
@@ -591,9 +596,6 @@ impl State for StoreState {
     fn waits(&self, branch: &str) -> Result<Option<Waits>> {
         let held = self.held()?;
         let key = self.key(&held, branch)?;
-        if matches!(held.store.backend(), Backend::None) || key.owner.is_some() {
-            return Ok(None);
-        }
         let of_branch = waiting(&held, &key);
         let Some(first) = of_branch.first() else {
             return Ok(None);

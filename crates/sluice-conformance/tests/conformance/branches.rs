@@ -4,8 +4,10 @@ use sluice_conformance::{policy, Crash, Harness, Rig, BRANCH};
 use sluice_core::acts::Aside;
 use sluice_core::branches::{AsideRefusal, InUse, MakeRefusal, RemoveRefusal};
 use sluice_core::ops::BRANCH_NAME;
-use sluice_core::records::{Event, State};
+use sluice_core::records::State;
 use sluice_core::{Peer, Sluice, Step, SubmitHead, SubmitRefusal, SubmitRequest};
+use sluice_events::Event;
+use sluice_fakes::Unread;
 use sluice_seams::{Holder, Rev};
 
 /// Any host: `main` is on no remote here, so it has no lead.
@@ -205,7 +207,10 @@ fn a_branch_made_again_stands_on_the_revision_it_was_made_at() {
     assert_eq!(sub.state, State::Landed);
     assert_eq!(sub.tested.unwrap().on, made);
     assert_eq!(h.judged_at(&sub.landed_as.unwrap()), made);
-    assert!(!h.events().iter().any(|e| matches!(e, Event::Held { .. })));
+    assert!(!h
+        .events()
+        .iter()
+        .any(|e| matches!(e, sluice_core::records::Event::Held { .. })));
 }
 
 /// satisfies: `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`,
@@ -287,6 +292,40 @@ fn a_taken_name_moves_the_old_branch_aside() {
     assert_eq!(h.w().pushes().len(), 1, "one push");
     assert_eq!(revision("bolt/r"), None);
     assert_eq!(revision("ended/bolt/r"), Some(main));
+}
+
+/// A push that takes a branch from its name and has no answer can still
+/// arrive. The next call reads the branch in a new term, goes on with what
+/// happened, and says so of the branch; a removal that stopped before it said
+/// so too.
+#[test]
+fn a_branch_that_went_with_no_answer_is_said_to_be_gone() {
+    let h = harness();
+    let main = h.w().tip("main");
+    let s = h.sluice();
+    for (branch, unread) in [("bolt/lost", Unread::Lost), ("bolt/made", Unread::Made)] {
+        s.make_branch(branch, "main").unwrap().unwrap();
+        h.w().on_remote(branch);
+        h.w().next_push_unread(unread);
+        assert!(s.set_aside_branch(branch).is_err());
+        let to = format!("ended/{branch}");
+        let moved = s.set_aside_branch(branch).unwrap();
+        assert_eq!(moved, Ok(aside(&to, &main)));
+        let said = h.w().events().into_iter();
+        let archived = said.filter(|e| matches!(e, Event::BranchArchived(e) if e.branch == branch));
+        assert_eq!(archived.count(), 1);
+    }
+    s.make_branch("bolt/gone", "main").unwrap().unwrap();
+    h.w().on_remote("bolt/gone");
+    h.w().crash(Crash::AfterMove);
+    assert!(s.remove_branch("bolt/gone", "main").is_err());
+    assert_eq!(s.remove_branch("bolt/gone", "main").unwrap(), Ok(main));
+    let said = h.w().events();
+    assert!(matches!(said.last(), Some(Event::BranchDeleted(e)) if e.branch == "bolt/gone"));
+    assert_eq!(
+        s.remove_branch("bolt/gone", "main").unwrap(),
+        Err(RemoveRefusal::Absent)
+    );
 }
 
 /// An open submission, a worktree and a lead on another host that lives each

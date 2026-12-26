@@ -2021,7 +2021,13 @@ fn a_claim_with_no_place_in_the_order_starts_no_run() {
     h.w().claims_wait(true);
     h.step();
     assert!(h.w().started().is_empty(), "the claim has no place yet");
-    h.w().claims_wait(false);
+    // Nor in the round that reads the branch as the claim gets its place: the
+    // branch can be read as it was before another host's came first.
+    let s = h.sluice();
+    h.w().before_read(|world| world.claims_wait(false));
+    let mut started = Vec::new();
+    s.start_claimed(BRANCH, "this-host", &mut started).unwrap();
+    assert!(h.w().started().is_empty(), "read before the claim's place");
     h.step();
     assert_eq!(h.w().started().len(), 1);
 }

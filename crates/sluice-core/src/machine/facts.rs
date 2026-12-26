@@ -105,11 +105,6 @@ pub(super) fn made(draft: &mut Draft, made: &Made) {
     });
 }
 
-/// The branch stands at the ref `to`, and its name is free.
-pub(super) fn set_aside(draft: &mut Draft, to: &str) {
-    draft.change(Change::BranchSetAside { to: to.into() });
-}
-
 /// No reader sees a hold on a branch that is gone.
 pub(super) fn removed(draft: &mut Draft, at: &Option<Rev>) {
     if draft.named() {

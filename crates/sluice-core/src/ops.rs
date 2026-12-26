@@ -925,7 +925,7 @@ impl Sluice<'_> {
             Ok(Request::Submit(submit.clone()))
         })?;
         let Turned { changes, line } = match turned {
-            Ok(turned) => self.numbered(&req.branch, turned)?,
+            Ok(turned) => turned,
             Err(Refusal::Submit(refused)) => return Ok(Some(Err(refused))),
             Err(Refusal::ReadAgain) => return Ok(None),
             Err(Refusal::KeptMoving(_)) => return Ok(Some(Err(kept_moving(req)))),
@@ -960,6 +960,7 @@ impl Sluice<'_> {
                 },
             );
         }
+        let Turned { changes, line } = self.numbered(&req.branch, Turned { changes, line })?;
         let accepted = taken(&line, &submit, &changes)
             .into_iter()
             .zip(warnings)

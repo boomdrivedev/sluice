@@ -166,6 +166,15 @@ pub(super) fn ended(draft: &mut Draft, act: &OpenAct, end: &End<Outcome>) {
     if !open.any(|open| open.id == act.id) || !draft.leads() {
         return;
     }
+    let aside = set_aside_to(act);
+    let known = |came: &ActCame| !matches!(came.result, ActResult::Unknown | ActResult::TimedOut);
+    // A push that moves the branch aside and has no known end can still
+    // arrive. The lead takes a new term, in which it can change nothing, and
+    // the act stays open until the branch is read in that term.
+    if aside.is_some() && !matches!(end, End::Done(Outcome::Came(came)) if known(came)) {
+        super::facts::take_lead(draft, draft.line.doc.take);
+        return;
+    }
     let came = match end {
         End::Done(Outcome::Came(came)) => came.clone(),
         End::Done(_) => return,
@@ -177,10 +186,22 @@ pub(super) fn ended(draft: &mut Draft, act: &OpenAct, end: &End<Outcome>) {
         End::Panicked(words) => ActCame::failed(words.clone()),
         End::Unknown(words) => ActCame::unknown(words.clone()),
     };
+    let done = came.result == ActResult::Done;
     draft.change(Change::ActEnded {
         act: act.id.clone(),
         came,
     });
+    if let Some(to) = aside.filter(|_| done) {
+        draft.change(Change::BranchSetAside { to });
+    }
+}
+
+/// The ref that `act` moves its branch aside to; none for any other act.
+pub fn set_aside_to(act: &OpenAct) -> Option<String> {
+    let mut parts = act.target.split(' ').skip(1);
+    let to = parts.next().filter(|to| to.starts_with("refs/heads/"))?;
+    let moves = parts.next().is_some() && act.kind == ActKind::PushRef;
+    moves.then(|| to.to_string())
 }
 
 /// The events by which `act` of `branch` ends as it `came`.
