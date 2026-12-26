@@ -60,6 +60,9 @@ pub struct ReleaseOutcome {
 pub enum Releasing {
     /// Its release ran, and it is gone.
     Released,
+    /// It is gone, and had no release command to run. The round and the
+    /// command that released it are told [`Releasing::Released`].
+    NothingRun,
     /// Its working copy was gone: the release its runs stored was run
     /// once, when there was one, and it was freed whatever that did.
     Gone { ran: bool, failed: Option<String> },
@@ -77,7 +80,10 @@ impl Releasing {
     pub fn freed(&self) -> bool {
         matches!(
             self,
-            Releasing::Released | Releasing::Gone { .. } | Releasing::Accepted(_)
+            Releasing::Released
+                | Releasing::NothingRun
+                | Releasing::Gone { .. }
+                | Releasing::Accepted(_)
         )
     }
 }
@@ -123,11 +129,21 @@ impl Sluice<'_> {
     /// branch's `release_retries` it leaves `release` and is held. Only a
     /// failure to write the records is an error.
     pub fn release_made(&self, branch: &str, place: &str) -> Result<ReleaseOutcome> {
+        self.release_made_by(branch, place, None)
+    }
+
+    /// [`Sluice::release_made`], where `by` asked for it by hand.
+    fn release_made_by(
+        &self,
+        branch: &str,
+        place: &str,
+        by: Option<&str>,
+    ) -> Result<ReleaseOutcome> {
         let tries = self.try_releases(&[place.to_string()], None);
         if let Some(e) = tries.stopped {
             return Err(e);
         }
-        let mut outcomes = self.write_releases(branch, &tries.tried, |_, _| Ok(()))?;
+        let mut outcomes = self.write_releases_by(branch, &tries.tried, by, |_, _| Ok(()))?;
         Ok(outcomes.pop().expect("the one place tried"))
     }
 
@@ -177,7 +193,10 @@ impl Sluice<'_> {
                 ran: g.ran,
                 failed: g.failed,
             }),
-            false => checkout.release(place).map(|()| Releasing::Released),
+            false => checkout.release_ran(place).map(|ran| match ran {
+                true => Releasing::Released,
+                false => Releasing::NothingRun,
+            }),
         }
     }
 
@@ -191,6 +210,17 @@ impl Sluice<'_> {
         &self,
         branch: &str,
         tried: &[Tried],
+        also: impl FnMut(&mut Line, &[ReleaseOutcome]) -> Result<()>,
+    ) -> Result<Vec<ReleaseOutcome>> {
+        self.write_releases_by(branch, tried, None, also)
+    }
+
+    /// [`Sluice::write_releases`], where `by` let the places go by hand.
+    fn write_releases_by(
+        &self,
+        branch: &str,
+        tried: &[Tried],
+        by: Option<&str>,
         mut also: impl FnMut(&mut Line, &[ReleaseOutcome]) -> Result<()>,
     ) -> Result<Vec<ReleaseOutcome>> {
         let retries = match tried.iter().any(|(_, how)| how.is_err()) {
@@ -207,6 +237,7 @@ impl Sluice<'_> {
                 tried: tried.to_vec(),
                 worktree: None,
                 retries,
+                by: by.map(str::to_string),
             };
             let changes = match tried.is_empty() {
                 true => Vec::new(),
@@ -225,6 +256,7 @@ impl Sluice<'_> {
                     branch: branch.into(),
                     place: place.clone(),
                     how: match how {
+                        Ok(Releasing::NothingRun) => Releasing::Released,
                         Ok(how) => how.clone(),
                         Err(words) => {
                             let (tries, held) = failed.next().unwrap_or((1, false));
@@ -249,13 +281,14 @@ impl Sluice<'_> {
     /// The operator's release of the held checkout `place` on `branch`,
     /// under the branch's lock: its release run once more, whatever its
     /// tries, or with `accept` its failure accepted and the place freed
-    /// with nothing run. `None` when the branch's records name no such
-    /// place and this host holds none.
+    /// with nothing run; `by` is who asked. `None` when the branch's records
+    /// name no such place and this host holds none.
     pub fn release_held(
         &self,
         branch: &str,
         place: &str,
         accept: bool,
+        by: &str,
     ) -> Result<Option<ReleaseOutcome>> {
         let line = self.read_line(branch)?;
         let entry = line.doc.failed_releases.iter().find(|f| f.place == place);
@@ -269,24 +302,26 @@ impl Sluice<'_> {
         }
         let failure = entry.map(|f| f.failed.clone());
         if !accept {
-            return self.release_made(branch, place).map(Some);
+            return self.release_made_by(branch, place, Some(by)).map(Some);
         }
         let how = match self.seams.checkout.free(place) {
             Ok(()) => Ok(Releasing::Accepted(failure)),
             Err(e) => Err(format!("{e:#}")),
         };
-        let mut outcomes = self.write_releases(branch, &[(place.into(), how)], |_, _| Ok(()))?;
+        let tried = [(place.into(), how)];
+        let mut outcomes = self.write_releases_by(branch, &tried, Some(by), |_, _| Ok(()))?;
         Ok(outcomes.pop())
     }
 
-    /// Say in `branch`'s records how the place of a session or a preview,
-    /// `place`, was let go.
+    /// Say how the place of a session or a preview on `branch`, `place`, was
+    /// let go, and by whom where that was by hand.
     pub(crate) fn say_released(
         &self,
         branch: &str,
         place: &str,
         worktree: Option<&str>,
         how: Releasing,
+        by: Option<&str>,
     ) -> Result<()> {
         if branch.is_empty() {
             return Ok(());
@@ -297,6 +332,7 @@ impl Sluice<'_> {
                 tried: vec![(place.into(), Ok(how.clone()))],
                 worktree: worktree.map(str::to_string),
                 retries: 0,
+                by: by.map(str::to_string),
             };
             self.settle(l, &now, Request::Released(released))
                 .or_waits()?;

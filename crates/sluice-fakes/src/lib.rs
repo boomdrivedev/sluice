@@ -18,6 +18,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Duration as Span, SecondsFormat, TimeZone, Utc};
+use sluice_core::host_facts::HostFacts;
 use sluice_core::line::Line as BranchLine;
 use sluice_core::machine::act::end_of;
 use sluice_core::machine::lead::{Barred, Waited};
@@ -27,6 +28,7 @@ use sluice_core::machine::{new_id, with_kept, Branch as QueueBranch, BranchKey, 
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{parse_lines, to_line, ResultKind, ResultLine};
 use sluice_core::{Clock, Seams, Sluice};
+use sluice_events::host::Event as HostEvent;
 use sluice_events::Event;
 use sluice_seams::connected::{Connected, Facts, Here, Host, Signs};
 use sluice_seams::event_refused::EventRefused;
@@ -695,6 +697,12 @@ struct Inner {
     next_id: u64,
     /// What each host alone keeps of each branch.
     kept_here: BTreeMap<(String, String), KeptHere>,
+    /// What is so of each branch on each host alone.
+    facts: BTreeMap<(String, String), HostFacts>,
+    /// Each event of a host's own store, by the host, as they were written.
+    host_events: Vec<(String, HostEvent)>,
+    /// Why a host's own store takes no event.
+    facts_refused: Option<String>,
     /// Each decision of each branch, in the order that they were written.
     events: Vec<Event>,
     /// The number of each submission, by its unique id.
@@ -2446,6 +2454,20 @@ impl World {
         }
     }
 
+    /// What is so of `branch` on this world's host alone.
+    fn facts(inner: &Inner, branch: &str) -> HostFacts {
+        let key = (inner.host.clone(), branch.to_string());
+        let facts = inner.facts.get(&key).cloned().unwrap_or_default();
+        let tries = facts.tries();
+        facts.of(&inner.host, &tries)
+    }
+
+    /// The host's own store takes no event from now, for `why`, or, with
+    /// `None`, takes them again.
+    pub fn refuses_facts(&self, why: Option<&str>) {
+        self.0.locked().facts_refused = why.map(str::to_string);
+    }
+
     /// Writes `changes` into `branch`'s documents with no decision, for a
     /// case that starts from a state which is long to reach. Nothing else
     /// may have written the branch since `read_at`.
@@ -2468,10 +2490,19 @@ impl World {
         self.0.locked().before_move = Some(Box::new(then));
     }
 
-    /// The process on `host` ends, and what it knew of its own leads with it.
+    /// The process on `host` ends, and what it knew of its own leads and of
+    /// what it could not read with it. What its own store holds is there.
     pub fn restarts(&self, host: &str) {
         let mut inner = self.0.locked();
         inner.own.retain(|(of, _), _| of != host);
+        inner.refusals.retain(|(of, _), _| of != host);
+        inner.intake_refusals.retain(|(of, _), _| of != host);
+        inner.pool_refusals.retain(|(of, _), _| of != host);
+        for ((of, _), facts) in &mut inner.facts {
+            if of == host {
+                *facts = std::mem::take(facts).of(host, &BTreeMap::new());
+            }
+        }
         inner.barred.remove(host);
         inner.unpushable.remove(host);
     }
@@ -3743,6 +3774,11 @@ impl World {
     /// own files from the host's, so two branches may hold one number.
     pub fn numbers_from(&self, n: u64) {
         self.0.locked().next_id = n;
+    }
+
+    /// Each event of a host's own store, by the host, in order.
+    pub fn host_events(&self) -> Vec<(String, HostEvent)> {
+        self.0.locked().host_events.clone()
     }
 
     /// A branch's record file as written, in the store this host
@@ -6038,6 +6074,11 @@ impl Checkout for FakeCheckout {
             .collect())
     }
 
+    fn release_ran(&self, name: &str) -> Result<bool> {
+        self.release(name)?;
+        Ok(!self.0 .0.locked().stored_none.contains(name))
+    }
+
     fn release(&self, name: &str) -> Result<()> {
         // The core releases only places it made, never a session's; a
         // session's place goes only through `release_session`
@@ -6701,12 +6742,18 @@ impl State for FakeState {
                 let files = l.files.iter().filter(live);
                 let mut files = files.map(|(p, b)| (p.clone(), b.clone())).collect();
                 World::with_kept(&inner, branch, &mut files);
+                World::facts(&inner, branch).lay_in(&mut files);
                 Snapshot {
                     version: l.version,
                     files,
                 }
             }
-            None => Snapshot::default(),
+            // What is so on this host alone needs no event of the branch.
+            None => {
+                let mut files = BTreeMap::new();
+                World::facts(&inner, branch).lay_in(&mut files);
+                Snapshot { version: 0, files }
+            }
         })
     }
 
@@ -6868,6 +6915,49 @@ impl State for FakeState {
         }
     }
 
+    fn facts(&self, branch: &str) -> Result<Option<Vec<u8>>> {
+        let inner = self.0 .0.locked();
+        Ok(Some(World::facts(&inner, branch).to_bytes()))
+    }
+
+    fn keep_facts(
+        &self,
+        branch: &str,
+        events: Vec<HostEvent>,
+        tries: BTreeMap<String, u64>,
+    ) -> Result<()> {
+        let mut inner = self.0 .0.locked();
+        if let Some(why) = &inner.facts_refused {
+            bail!("{why}");
+        }
+        if inner.crash_writes > 0 && !events.is_empty() {
+            inner.crash_writes -= 1;
+            World::stops(&mut inner);
+            bail!("crashed before writing what is so of {branch} on this host");
+        }
+        let mut facts = World::facts(&inner, branch);
+        for event in &events {
+            facts.read(event);
+        }
+        let host = inner.host.clone();
+        let of_host = events.into_iter().map(|event| (host.clone(), event));
+        inner.host_events.extend(of_host);
+        let facts = facts.of(&host, &tries);
+        inner.facts.insert((host, branch.into()), facts);
+        Ok(())
+    }
+
+    fn with_problems(&self) -> Result<Vec<String>> {
+        let inner = self.0 .0.locked();
+        let open = inner.facts.iter();
+        let open = open.filter(|((host, _), f)| *host == inner.host && !f.problems.is_empty());
+        Ok(open.map(|((_, branch), _)| branch.clone()).collect())
+    }
+
+    fn facts_refused(&self) -> Option<String> {
+        self.0 .0.locked().facts_refused.clone()
+    }
+
     fn keep_wait_behind(
         &self,
         branch: &str,
@@ -6894,6 +6984,10 @@ impl State for FakeState {
             .filter(|((h, _), l)| l.version > 0 && (*h == own || !h.starts_with("here@")))
             .map(|((_, b), _)| b.clone())
             .collect();
+        // A branch that this host refused a write of is shown with it.
+        let refused = inner.facts.iter();
+        let refused = refused.filter(|((h, _), f)| *h == inner.host && !f.writes.is_empty());
+        all.extend(refused.map(|((_, b), _)| b.clone()));
         all.sort();
         all.dedup();
         Ok(all)

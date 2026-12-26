@@ -558,8 +558,8 @@ fn two_clones_share_a_branch_and_the_push_that_is_out() {
     });
 }
 
-/// Each clone tells the submitters of every clone of the repository. Where two
-/// clones expected one number, the submitter is the one whose head got it.
+/// Each clone tells the submitters of every clone of the repository. The
+/// submitter of a submission is the one of its head.
 #[test]
 fn a_clone_knows_the_submitters_of_every_clone() {
     run(|kit| async move {
@@ -589,21 +589,23 @@ fn a_clone_knows_the_submitters_of_every_clone() {
             ),
         ]
         .map(|(clone, head, worktree)| {
-            let by = KeptSubmitter {
-                submission: 8,
-                head: Rev::new(head),
-                by_name: false,
+            HostEvent::SubmitterRecorded(SubmitterRecorded {
+                at: "2026-12-26T09:00:00Z".into(),
+                branch: "main".into(),
+                event_id: new_id(HOST, clone),
+                head_revision: head.into(),
+                repository_path: deneb.folder(clone).to_string_lossy().into_owned(),
                 session: Some("a-session".into()),
-                path: Some(worktree.into()),
-                trace: None,
-                span: None,
-            };
-            submitter_kept(&deneb.folder(clone).to_string_lossy(), "main", by)
+                span_id: None,
+                submission_id: "s2".into(),
+                trace_id: None,
+                worktree_path: Some(worktree.into()),
+            })
         });
         // Each clone is served before any reads.
         deneb.ask(&two, |s| s.read("main").map(drop)).await;
         let read = move |state: &StoreState| {
-            stores.host_store().commit(kept.to_vec())?;
+            stores.host_store().keep(kept.to_vec())?;
             let files = state.read("main")?.files;
             let body: Value = serde_json::from_slice(&files[&submission_file(8)])?;
             Ok(body["from"]["path"].clone())

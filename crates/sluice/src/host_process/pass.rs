@@ -350,6 +350,13 @@ pub fn release(
         }
     }
     release_previews(s, &mut released);
+    // A problem of this computer alone that nothing tries any more, one that a
+    // process before this one left open among them (rule 44c).
+    if let Err(e) = s.end_untried() {
+        released.refused.push(format!(
+            "ending the problems that nothing tries any more failed: {e:#}"
+        ));
+    }
     if let Some(asks) = asks {
         release_asks(s, asks);
     }
@@ -1305,7 +1312,7 @@ mod tests {
                     a.release(true);
                     assert!(!a.in_play(), "it is up");
                     let a = a.stopped_in(StopInRelease::Command, |a| match waives {
-                        true => drop(a.s().accept_preview(&name)),
+                        true => drop(a.s().accept_preview(&name, "operator")),
                         false => drop(a.s().release_preview(&name)),
                     });
                     assert!(a.in_play());

@@ -21,6 +21,7 @@ mod deliveries;
 mod engine;
 mod failed_dependency;
 mod hold;
+mod host_facts;
 mod inbox;
 mod key_hold;
 mod landing;

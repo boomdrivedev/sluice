@@ -741,6 +741,12 @@ pub trait Checkout {
     /// does nothing (`a-release-ends-everything-started-in-its-place`).
     fn release(&self, name: &str) -> Result<()>;
 
+    /// [`Checkout::release`], and whether a release command ran: none does
+    /// where the branch's settings give none, or where it ran before.
+    fn release_ran(&self, name: &str) -> Result<bool> {
+        self.release(name).map(|()| true)
+    }
+
     /// Whether the working copy of the place `name` is gone: its record
     /// names one, and that path is no directory, or, for a place sluice
     /// made, a combination's checkout or a preview, a folder git no longer
@@ -4061,6 +4067,35 @@ pub trait State {
     /// on alone. The branch's queue goes on meanwhile
     /// (`a-call-that-can-wait-never-holds-a-queue@86cf773b3995`).
     fn work(&self, branch: &str, act: &OpenAct, hand: &dyn Hand) -> Result<()>;
+
+    /// What this computer alone knows of `branch`, as the document that the
+    /// core reads it as; none where it keeps nothing of it.
+    fn facts(&self, _branch: &str) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    /// Keep `events` of `branch` in this computer's own store, in one commit,
+    /// and in memory how many tries met each problem that is open, by its id.
+    /// Nothing of a branch rests on them.
+    fn keep_facts(
+        &self,
+        _branch: &str,
+        _events: Vec<sluice_events::host::Event>,
+        _tries: BTreeMap<String, u64>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    /// Each branch that this computer keeps an open problem of.
+    fn with_problems(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    /// Why this computer's own store took no event, while it takes none, for
+    /// `sluice status`.
+    fn facts_refused(&self) -> Option<String> {
+        None
+    }
 
     /// Keep what the work of `submission`, of `branch`, waits behind. It is
     /// kept on this computer alone, and [`State::read`] gives it back in the

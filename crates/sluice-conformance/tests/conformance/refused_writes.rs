@@ -5,7 +5,6 @@
 //! records it
 //! (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
 
-use crate::stored;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::records::{Event, LogLine, RefusedWrite, State};
@@ -38,6 +37,7 @@ fn timers_command() -> String {
 /// recorded as the hook records it: under the branch's lock, by that
 /// host's own sluice.
 fn refuse_on(h: &Harness, host: &str, by: &str, from: &Rev, to: Option<&Rev>) {
+    h.w().be_host(host);
     let s = h.sluice().as_peer(Peer {
         name: host.into(),
         ..Peer::default()
@@ -117,10 +117,7 @@ fn close_log(h: &Harness) {
     changes.put.insert("log/1.jsonl".into(), log);
     changes.remove.insert("log".into());
     h.w().rewrite(BRANCH, h.version(), changes);
-    assert!(
-        h.log().is_empty(),
-        "the live records hold no line of the log"
-    );
+    assert_eq!(h.w().file(BRANCH, "log"), None);
 }
 
 /// The bolt policy, its branches kept on `origin`.
@@ -158,35 +155,37 @@ fn the_same_command_with_other_revisions_is_one_cause() {
             reference: format!("refs/heads/{BRANCH}"),
             from: full(3),
             to: Some(full(2)),
-            by: stored(&timer(1)),
+            // The event holds each commit of the command as `<revision>`.
+            by: timers_command(),
             host: Some(HOST.into()),
         },
-        "the first refusal is logged with the revisions that git was given"
+        "the first refusal is logged with its revisions beside the command"
     );
 }
 
 /// satisfies: `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
 /// the same command refused on two hosts of a branch whose records are on its
-/// remote is a cause for each.
+/// remote is a cause for each, in each one's own store.
 #[test]
 fn two_hosts_are_two_causes() {
     let h = on_origin();
     refuse_on(&h, "build-1", &timer(1), &full(3), Some(&full(2)));
     refuse_on(&h, "build-2", &timer(1), &full(3), Some(&full(2)));
     refuse_on(&h, "build-1", &timer(2), &full(5), Some(&full(4)));
-    let hosts: Vec<(String, u64)> = causes(&h).into_iter().map(|c| (c.host, c.times)).collect();
-    assert_eq!(hosts, [("build-1".into(), 2), ("build-2".into(), 1)]);
-    let logged: Vec<Option<String>> = protected_lines(&h)
-        .into_iter()
-        .map(|l| match l.event {
-            Event::Protected { host, .. } => host,
-            e => panic!("no end is due: {e:?}"),
-        })
-        .collect();
-    assert_eq!(
-        logged,
-        [Some("build-1".to_string()), Some("build-2".to_string())]
-    );
+    for (host, times) in [("build-1", 2), ("build-2", 1)] {
+        h.w().be_host(host);
+        let its: Vec<(String, u64)> = causes(&h).into_iter().map(|c| (c.host, c.times)).collect();
+        assert_eq!(its, [(host.to_string(), times)]);
+        let logged = protected_lines(&h);
+        let [LogLine {
+            event: Event::Protected { host: by, .. },
+            ..
+        }] = &logged[..]
+        else {
+            panic!("no end is due: {logged:?}");
+        };
+        assert_eq!(by.as_deref(), Some(host));
+    }
 }
 
 /// satisfies: `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
@@ -230,8 +229,9 @@ fn a_cause_refused_within_its_day_still_stands() {
 
 /// satisfies: `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
 /// a caller that stops is shown no more a day after its last refusal; a write
-/// that changes nothing logs no end, and the next write that changes
-/// something logs it at its last and a day, with its count.
+/// that changes nothing logs no end, and the next refused write logs it at its
+/// last and a day, with its count. No event says that a day is over, so
+/// nothing but a refused write can.
 #[test]
 fn a_fixed_caller_ends_a_day_after_its_last() {
     let h = Harness::bolt();
@@ -258,10 +258,9 @@ fn a_fixed_caller_ends_a_day_after_its_last() {
         std::slice::from_ref(&cause),
         "the ended cause is kept, unshown"
     );
-    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
-    h.submit("unit/a");
+    refuse_on(&h, HOST, "git reset --hard", &full(1), Some(&full(2)));
     let lines = protected_lines(&h);
-    assert_eq!(lines.len(), 2);
+    assert_eq!(lines.len(), 3);
     assert_eq!(lines[1].at, written(time(&cause.last) + Duration::days(1)));
     assert_eq!(
         lines[1].event,
@@ -274,7 +273,9 @@ fn a_fixed_caller_ends_a_day_after_its_last() {
             last: cause.last,
         }
     );
-    assert!(causes(&h).is_empty());
+    let left = causes(&h);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].command, "git reset --hard");
 }
 
 /// satisfies: `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
@@ -295,7 +296,7 @@ fn a_cause_refused_after_its_end_opens_anew() {
                 Event::Protected { .. },
                 Event::ProtectedEnded { times: 1, .. },
                 Event::Protected { by, .. },
-            ] if *by == stored(&timer(2))
+            ] if *by == timers_command()
         ),
         "{events:#?}"
     );
@@ -348,6 +349,7 @@ fn a_twenty_first_cause_ends_the_oldest() {
 #[test]
 fn the_count_is_read_with_the_logs_lines_taken_away() {
     let h = Harness::bolt();
+    h.step();
     for n in 1..=3 {
         refuse(&h, n);
         h.w().advance(Duration::minutes(5));
@@ -358,8 +360,9 @@ fn the_count_is_read_with_the_logs_lines_taken_away() {
     assert_eq!(status(&h)[0].times, 3);
     refuse(&h, 4);
     assert_eq!(status(&h)[0].times, 4);
-    assert!(
-        h.log().is_empty(),
+    assert_eq!(
+        protected_lines(&h).len(),
+        1,
         "a standing cause's refusal writes no line"
     );
 }

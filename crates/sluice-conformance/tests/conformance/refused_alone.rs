@@ -14,6 +14,7 @@ use sluice_core::{
     AmendRefusal, Lookup, Requester, Step, SubmitHead, SubmitRequest, Unread, WithdrawRefusal,
     Withdrew,
 };
+use sluice_events::host::Event as HostEvent;
 use sluice_seams::Settings;
 
 use crate::recorded::recorded;
@@ -160,9 +161,11 @@ fn a_round_runs_past_a_branch_that_cannot_be_read() {
 
 /// Whether `bolt/b`'s log names `place`.
 fn logged_on_refused(h: &Harness, place: &str) -> bool {
-    h.w()
-        .file(REFUSED, "log")
-        .is_some_and(|log| log.contains(&format!("\"place\":\"{place}\"")))
+    // Its own store says what became of a checkout, and not the branch's.
+    h.w().host_events().iter().any(|(_, e)| match e {
+        HostEvent::CheckoutReleased(e) => e.branch == REFUSED && e.checkout_name == place,
+        _ => false,
+    })
 }
 
 /// satisfies: `a-branch-that-cannot-be-read-is-refused-alone`,

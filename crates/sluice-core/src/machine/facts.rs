@@ -6,7 +6,7 @@ use sluice_seams::{ReleaseFailure, Rev};
 
 use super::{wire, Change, Draft, Refusal};
 use crate::records::RefusedWrite;
-use crate::refused_writes::{command_of, ends, stands, STANDING};
+use crate::refused_writes::command_of;
 use crate::release::Releasing;
 
 /// The operator's word that the branch may stand at a revision that lacks
@@ -61,6 +61,8 @@ pub struct Released {
     pub worktree: Option<String>,
     /// How many more times a failed release is tried.
     pub retries: u32,
+    /// Who let them go by hand; none where sluice did it by itself.
+    pub by: Option<String>,
 }
 
 /// The deciding host takes the lead of the branch, by a take above each one
@@ -144,26 +146,19 @@ pub(super) fn copied(draft: &mut Draft, copied: &Copied) {
     }
 }
 
-/// A refused write is said once for each cause while that stands, and
-/// counted each time; the one refused longest ago of a host's goes where it
-/// has too many
-/// (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
+/// Each refused write is said once
+/// (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`):
+/// [`crate::host_facts::HostFacts`] counts those of one command to one ref
+/// as one cause.
 pub(super) fn protected(draft: &mut Draft, write: &Protected) {
-    draft.end_refused_writes();
-    let host = draft.turn.host.clone();
     let now = draft.turn.at.clone();
-    let command = command_of(&wire::kept(&write.by));
-    let causes = &draft.line.doc.refused_writes;
-    let standing = causes
-        .iter()
-        .find(|c| c.key() == (host.as_str(), write.reference.as_str(), command.as_str()));
     let cause = RefusedWrite {
-        host: host.clone(),
+        host: draft.turn.host.clone(),
         reference: write.reference.clone(),
-        command,
-        times: standing.map_or(1, |c| c.times + 1),
-        first: standing.map_or_else(|| now.clone(), |c| c.first.clone()),
-        last: now.clone(),
+        command: command_of(&wire::kept(&write.by)),
+        times: 1,
+        first: now.clone(),
+        last: now,
         from: write.from.clone(),
         to: write.to.clone(),
     };
@@ -171,28 +166,6 @@ pub(super) fn protected(draft: &mut Draft, write: &Protected) {
         cause,
         by: write.by.clone(),
     });
-    let own = draft.line.doc.refused_writes.iter();
-    let own: Vec<&RefusedWrite> = own.filter(|c| c.host == host).collect();
-    if own.len() > STANDING {
-        let oldest = own.into_iter().min_by_key(|c| c.last_at()).cloned();
-        if let Some(cause) = oldest {
-            draft.change(Change::WriteRefusalEnded { cause });
-        }
-    }
-}
-
-impl Draft {
-    /// Each cause of refused writes ends a day after its last one, in the
-    /// order that they end; one whose last does not read ends now.
-    pub(super) fn end_refused_writes(&mut self) {
-        let now = self.turn.at.clone();
-        let causes = self.line.doc.refused_writes.iter();
-        let mut ended: Vec<RefusedWrite> = causes.filter(|c| !stands(c, &now)).cloned().collect();
-        ended.sort_by_key(ends);
-        for cause in ended {
-            self.change(Change::WriteRefusalEnded { cause });
-        }
-    }
 }
 
 /// Each place let go leaves the lists, and each that failed counts one more
@@ -221,6 +194,7 @@ pub(super) fn released(draft: &mut Draft, released: &Released) {
                 let words = failed.as_deref().unwrap_or(crate::release::NEVER_FAILED);
                 (false, None, Some(words.to_string()))
             }
+            Releasing::NothingRun => (false, None, None),
             _ => (true, None, None),
         };
         draft.change(Change::PlaceReleased {
@@ -230,6 +204,7 @@ pub(super) fn released(draft: &mut Draft, released: &Released) {
             ran,
             failed,
             forced,
+            by: released.by.clone(),
         });
     }
 }

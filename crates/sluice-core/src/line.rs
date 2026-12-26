@@ -4,8 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{anyhow, Context, Result};
+use sluice_events::host::Event as HostEvent;
 use sluice_seams::{BesideWhy, Brought, Changes, KeptSubmitter, Own, Rev, Snapshot};
 
+use crate::host_facts::{HostFacts, FACTS_FILE};
+use crate::machine::{Change, Turn};
 use crate::records::{
     finished_file, parse_lines, submission_file, to_document, to_line, AskedChecks, BranchDoc,
     Candidate, CandidateState, Ended, Event, FailedTask, FinishedLine, InStep, LogLine, OutboxItem,
@@ -53,6 +56,12 @@ pub struct Line {
     /// What this computer read work to wait behind, with why, which no
     /// event says.
     pub(crate) waits_behind: BTreeMap<u64, (u64, BesideWhy)>,
+    /// What is so of the branch on this computer alone, which lies over
+    /// `doc` as well.
+    pub(crate) facts: HostFacts,
+    /// The events of the computer's own store that say what of it changed
+    /// since it was read.
+    pub(crate) host_events: Vec<HostEvent>,
 }
 
 /// What owns runs, as a round reads it: a combination, or a landed revision
@@ -187,7 +196,7 @@ pub struct OwnerMut<'l> {
 
 impl Line {
     pub fn load(branch: &str, snapshot: Snapshot) -> Result<Line> {
-        let doc = match snapshot.files.get(BRANCH_FILE) {
+        let mut doc: BranchDoc = match snapshot.files.get(BRANCH_FILE) {
             Some(bytes) => serde_json::from_slice(bytes)
                 .with_context(|| format!("reading {branch}'s {BRANCH_FILE}"))?,
             None => BranchDoc::new(branch),
@@ -208,6 +217,15 @@ impl Line {
                 .collect(),
             None => BTreeMap::new(),
         };
+        let facts = match snapshot.files.get(FACTS_FILE) {
+            Some(bytes) => {
+                let facts = HostFacts::parse(bytes)
+                    .with_context(|| format!("reading {branch}'s {FACTS_FILE}"))?;
+                facts.lay_over(&mut doc);
+                facts
+            }
+            None => HostFacts::default(),
+        };
         let read_states = subs.values().map(|s| (s.id, s.state)).collect();
         Ok(Line {
             branch: branch.into(),
@@ -226,7 +244,18 @@ impl Line {
             brought: Brought::default(),
             submitters: Vec::new(),
             waits_behind: BTreeMap::new(),
+            facts,
+            host_events: Vec::new(),
         })
+    }
+
+    /// Takes what `change`, decided in `turn`, says of this computer alone
+    /// into the line, with the events that its own store is to keep.
+    pub(crate) fn notes(&mut self, turn: &Turn, change: &Change) {
+        let made = self.host_events.len();
+        let events = self.facts.says(turn, &self.branch, change, made);
+        self.host_events.extend(events);
+        self.facts.lay_over(&mut self.doc);
     }
 
     /// The number of each submission, by the id that the events name it with.
@@ -574,10 +603,14 @@ impl Line {
 
     /// The log as written so far, for a reader.
     pub fn read_log(snapshot: &Snapshot) -> Result<Vec<LogLine>> {
-        match snapshot.files.get(LOG_FILE) {
-            Some(bytes) => parse_lines(bytes),
-            None => Ok(Vec::new()),
-        }
+        let log = match snapshot.files.get(LOG_FILE) {
+            Some(bytes) => parse_lines(bytes)?,
+            None => Vec::new(),
+        };
+        Ok(match snapshot.files.get(FACTS_FILE) {
+            Some(bytes) => HostFacts::parse(bytes)?.with_lines(log),
+            None => log,
+        })
     }
 
     /// The revision of the last landing the log records, as read: lines
@@ -891,7 +924,11 @@ impl Line {
                     .filter(|b| *b == crate::records::Beside::Landed);
             }
             let log: Vec<LogLine> = parse_lines(&line.appended)?;
-            Ok(serde_json::json!({ "doc": line.doc, "subs": subs, "log": log }))
+            let mut doc = line.doc.clone();
+            HostFacts::default()
+                .of(&self.facts.host, &BTreeMap::new())
+                .lay_over(&mut doc);
+            Ok(serde_json::json!({ "doc": doc, "subs": subs, "log": log }))
         };
         let (here, given) = (bare(self)?, bare(&given)?);
         for part in ["doc", "subs", "log"] {

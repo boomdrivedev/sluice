@@ -1093,8 +1093,8 @@ impl Sluice<'_> {
     /// ended and its scratch directory, ports and record let go, the
     /// worktree left as it is; logged `released` with what was accepted in
     /// its branch's records, under the branch's lock. `false` when sluice
-    /// holds no place for it.
-    pub fn accept_session(&self, worktree: &str) -> Result<bool> {
+    /// holds no place for it. `by` is who accepted it.
+    pub fn accept_session(&self, worktree: &str, by: &str) -> Result<bool> {
         let Some(adopted) = self.seams.checkout.adopted(worktree)? else {
             return Ok(false);
         };
@@ -1112,7 +1112,13 @@ impl Sluice<'_> {
         };
         self.seams.checkout.free(&adopted.name)?;
         let how = Releasing::Accepted(failed);
-        self.say_released(&adopted.branch, &adopted.name, Some(worktree), how)?;
+        self.say_released(
+            &adopted.branch,
+            &adopted.name,
+            Some(worktree),
+            how,
+            Some(by),
+        )?;
         Ok(true)
     }
 
@@ -1172,7 +1178,7 @@ impl Sluice<'_> {
                         ran: gone.ran,
                         failed: gone.failed.clone(),
                     };
-                    let logged = self.say_released(&p.branch, &p.name, Some(&worktree), how);
+                    let logged = self.say_released(&p.branch, &p.name, Some(&worktree), how, None);
                     // A `gone` line that cannot be written leaves the place
                     // freed all the same: the profile let it go.
                     if let Err(e) = logged {

@@ -62,7 +62,7 @@ pub use sluice_seams::{Brought, Printed};
 pub use sluice_seams::{Own, Pushing, StoreRefused, Tries};
 pub use things::BranchKey;
 pub use wire::output_digest;
-pub(crate) use wire::{event_id, pool_claim, run_ref as run_of_id};
+pub(crate) use wire::{event_id, kept as kept_words, pool_claim, run_ref as run_of_id, PREVIEW};
 
 use crate::line::Line;
 use crate::ops::{AmendRefusal, SubmitRefusal, WithdrawRefusal};
@@ -418,7 +418,7 @@ impl Decide for Machine {
                     Request::FollowAsked => runs::follow_asked(&mut draft),
                     Request::TreeRead(read) => holds::read(&mut draft, read)?,
                     Request::Confirm(confirm) => holds::confirm(&mut draft, confirm),
-                    Request::Listing(listing) => holds::listing(&mut draft, listing),
+                    Request::Listing(_) => {}
                     Request::Lacks(lacks) => holds::lacks(&mut draft, lacks),
                     Request::Weigh(weigh) => holds::weigh(&mut draft, weigh)?,
                     Request::Clear(clear) => landing::clear(&mut draft, clear),
@@ -445,12 +445,9 @@ impl Decide for Machine {
                     Request::NotDelivered(outcome) => {
                         facts::not_delivered(&mut draft, outcome);
                     }
-                    Request::ReadRefused(read) => {
-                        draft.change(Change::ReadRefused(read.clone()));
-                    }
-                    Request::ReadAgain(read) => {
-                        draft.change(Change::ReadAgain(read.clone()));
-                    }
+                    // What is so on this computer alone is no event of the
+                    // branch ([`on_host`]).
+                    Request::ReadRefused(_) | Request::ReadAgain(_) => {}
                     Request::Commit(_) => {}
                     Request::Begin(begin) => act::begin(&mut draft, begin),
                     Request::TakeLead { above } => {
@@ -459,12 +456,10 @@ impl Decide for Machine {
                     Request::Accept(accept) => facts::accept(&mut draft, accept)?,
                     Request::Made(made) => facts::made(&mut draft, made),
                     Request::Removed(at) => facts::removed(&mut draft, at),
-                    Request::Copied(copied) => facts::copied(&mut draft, copied),
-                    Request::Protected(write) => facts::protected(&mut draft, write),
-                    Request::Released(released) => facts::released(&mut draft, released),
-                    Request::ReleaseKept(place, kept) => {
-                        facts::release_kept(&mut draft, place, kept);
-                    }
+                    Request::Copied(_)
+                    | Request::Protected(_)
+                    | Request::Released(_)
+                    | Request::ReleaseKept(..) => {}
                 }
             }
             Message::Ended { act, end } => match (act.job(), end) {
@@ -589,6 +584,31 @@ struct Draft {
     /// The store's words for what was left out of the decision, since it
     /// refused an event of it ([`Draft::apart`]).
     waits: Option<String>,
+}
+
+/// What `request` changes of `branch` on this computer alone; none for a
+/// request of the branch itself, which [`Machine`] decides. No event of the
+/// branch says it, so a decision of the function could not give it.
+pub(crate) fn on_host(
+    thing: &BranchKey,
+    branch: &Branch,
+    message: &Message<Machine>,
+) -> Option<Vec<Change>> {
+    let Message::Request { request, .. } = message else {
+        return None;
+    };
+    let mut draft = Draft::of(thing, branch);
+    match request {
+        Request::ReadRefused(read) => draft.change(Change::ReadRefused(read.clone())),
+        Request::ReadAgain(read) => draft.change(Change::ReadAgain(read.clone())),
+        Request::Listing(listing) => holds::listing(&mut draft, listing),
+        Request::Copied(copied) => facts::copied(&mut draft, copied),
+        Request::Protected(write) => facts::protected(&mut draft, write),
+        Request::Released(released) => facts::released(&mut draft, released),
+        Request::ReleaseKept(place, kept) => facts::release_kept(&mut draft, place, kept),
+        _ => return None,
+    }
+    Some(draft.changes)
 }
 
 impl Draft {

@@ -247,7 +247,7 @@ pub(crate) fn is_unread(f: &StartFailure, host: &str) -> bool {
 }
 
 /// The line that says the failure `f` is over at `now`.
-fn started_again(f: &StartFailure, now: &str) -> Event {
+pub(crate) fn started_again(f: &StartFailure, now: &str) -> Event {
     Event::StartedAgain {
         host: f.host.clone(),
         system: f.system.clone(),

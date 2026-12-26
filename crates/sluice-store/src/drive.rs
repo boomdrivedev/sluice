@@ -520,6 +520,15 @@ impl HostStore<'_> {
         self.stores.commit_of(&Of::Host, events)
     }
 
+    /// Commits `events` of this computer alone to the store of the host, in
+    /// one commit.
+    pub fn keep(&self, events: Vec<sluice_events::host::Event>) -> Result<()> {
+        let inputs = events.iter().map(sluice_events::host::Event::input);
+        let inputs = inputs.collect::<Result<Vec<EventInput>, _>>();
+        self.stores
+            .commit_inputs(&Of::Host, inputs.map_err(|refused| anyhow!("{refused}"))?)
+    }
+
     /// The rows `sql` reads from the store of the host, as
     /// [`Stores::rows`] reads a drive's: what `sluice host` reads the
     /// claims by, keeping no copy.
@@ -1322,13 +1331,16 @@ impl Stores {
 
     /// [`Stores::commit`] to the store of `of`.
     fn commit_of(&self, of: &Of, events: Vec<Event>) -> Result<()> {
-        if events.is_empty() {
+        let inputs = events.iter().map(Event::input);
+        let inputs = inputs.collect::<Result<Vec<EventInput>, _>>();
+        self.commit_inputs(of, inputs.map_err(|refused| anyhow!("{refused}"))?)
+    }
+
+    fn commit_inputs(&self, of: &Of, inputs: Vec<EventInput>) -> Result<()> {
+        if inputs.is_empty() {
             return Ok(());
         }
         let store = self.store(of)?;
-        let inputs = events.iter().map(Event::input);
-        let inputs = inputs.collect::<Result<Vec<EventInput>, _>>();
-        let inputs = inputs.map_err(|refused| anyhow!("{refused}"))?;
         Ok(self.runtime.block_on(store.commit(inputs))?)
     }
 
@@ -1943,6 +1955,40 @@ pub(crate) mod tests {
                     assert!(s.attachment(&Drive::local()).unwrap().is_none());
                     s.commit(&Drive::local(), vec![landed("o/r")]).unwrap();
                     assert_eq!(s.backend(&Drive::local()).unwrap(), Backend::None);
+                })
+                .await;
+            stores.shut().await;
+        });
+    }
+
+    /// A submitter in a folder whose name is long and mixes capitals, small
+    /// letters and digits is no secret: neither its clone nor its worktree has
+    /// its submit refused, in the event of today or in the old one.
+    #[test]
+    fn a_submitter_in_a_folder_with_a_long_mixed_name_is_taken() {
+        run(|kit| async move {
+            let (host, _) = folders(&kit);
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
+            let s = stores.clone();
+            kit.tasks()
+                .core(move |_| {
+                    let folder = "/w/fix--PROJ-1234-the-queue-forgets-a-branch";
+                    let example = |path: &str| {
+                        let schemas = concat!(env!("CARGO_MANIFEST_DIR"), "/../sluice-events/");
+                        let file = std::fs::read(format!("{schemas}{path}.schema.json")).unwrap();
+                        let file: serde_json::Value = serde_json::from_slice(&file).unwrap();
+                        file["examples"][0].clone()
+                    };
+                    let mut old = example("schemas/v8/SubmitterKept");
+                    old["repository"] = folder.into();
+                    old["worktree"] = folder.into();
+                    let old = Event::write("v8.SubmitterKept", old).unwrap();
+                    s.host_store().commit(vec![old]).unwrap();
+                    let mut new = example("schemas-host/v1/SubmitterRecorded");
+                    new["repository_path"] = folder.into();
+                    new["worktree_path"] = folder.into();
+                    let new = sluice_events::host::Event::write("v1.SubmitterRecorded", new);
+                    s.host_store().keep(vec![new.unwrap()]).unwrap();
                 })
                 .await;
             stores.shut().await;

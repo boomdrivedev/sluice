@@ -155,7 +155,7 @@ fn read_of(of: crate::refused::Of) -> v8::ReadOf {
 
 /// `text` as the store keeps it, and so as a branch that was read holds it:
 /// what new words are compared as with those that stand.
-pub(super) fn kept(text: &str) -> String {
+pub(crate) fn kept(text: &str) -> String {
     said(text, WORDS)
 }
 
@@ -374,7 +374,7 @@ pub(super) struct Told {
 
 /// How a place of a preview begins in the store, where no branch's own
 /// checkout does.
-pub(super) const PREVIEW: &str = "preview/";
+pub(crate) const PREVIEW: &str = "preview/";
 
 /// What a result's test report said, as it is kept.
 fn document(tests: &RecordedTests) -> Vec<u8> {
@@ -1382,6 +1382,7 @@ impl Said {
                 failed,
                 forced,
                 gone,
+                by: _,
             } => self.changes.push(v8::Change::PlaceReleased {
                 gone: v8::Bool(*gone),
                 failed: words_or_none(failed.as_deref()),

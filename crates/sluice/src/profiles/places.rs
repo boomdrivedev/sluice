@@ -171,6 +171,10 @@ pub trait PlaceRuns: Send + Sync {
     fn release_gone(&self, name: &str, cwd: &Path) -> Result<bool>;
     /// [`Runs::remove`].
     fn remove(&self, name: &str) -> Result<()>;
+    /// [`Runs::remove_ran`].
+    fn remove_ran(&self, name: &str) -> Result<bool> {
+        self.remove(name).map(|()| true)
+    }
     /// [`Runs::release_keeping`].
     fn release_keeping(&self, name: &str) -> Result<()>;
     /// [`Runs::remove_all_with`].
@@ -195,6 +199,9 @@ impl PlaceRuns for Runs {
     }
     fn remove(&self, name: &str) -> Result<()> {
         Runs::remove(self, name)
+    }
+    fn remove_ran(&self, name: &str) -> Result<bool> {
+        Runs::remove_ran(self, name)
     }
     fn release_keeping(&self, name: &str) -> Result<()> {
         Runs::release_keeping(self, name)
@@ -1767,17 +1774,21 @@ impl Checkout for Places {
     }
 
     fn release(&self, name: &str) -> Result<()> {
+        self.release_ran(name).map(|_| ())
+    }
+
+    fn release_ran(&self, name: &str) -> Result<bool> {
         if crate::runs::is_session(name) {
             self.release_session(name, None)?;
-            return Ok(());
+            return Ok(true);
         }
         if name.starts_with(PREVIEW) {
             self.release_preview(name, PreviewEnd::Released, 0)?;
-            return Ok(());
+            return Ok(true);
         }
         // Everything started in it ends first, its release command
         // included (`a-release-ends-everything-started-in-its-place`).
-        self.runs.remove(name)?;
+        let ran = self.runs.remove_ran(name)?;
         let made = self.read_record(name)?;
         if let Some(made) = made.as_ref().filter(|m| m.kind == Kind::Made) {
             match made.method.as_str() {
@@ -1787,7 +1798,8 @@ impl Checkout for Places {
                 }
             }
         }
-        self.let_go(name, made.as_ref())
+        self.let_go(name, made.as_ref())?;
+        Ok(ran)
     }
 
     fn path(&self, name: &str) -> Result<Option<PathBuf>> {

@@ -206,7 +206,7 @@ pub fn tell_releases(out: &mut dyn Write, json: bool, releases: &[ReleaseOutcome
     for r in releases {
         let name = &r.place;
         let text = match &r.how {
-            Releasing::Released | Releasing::Accepted(_) => continue,
+            Releasing::Released | Releasing::NothingRun | Releasing::Accepted(_) => continue,
             Releasing::Gone { ran, failed } => format!(
                 "freed {name}: it no longer exists; {}; its runs ended, its ports free",
                 gone_release(*ran, failed.as_deref())
@@ -231,7 +231,9 @@ pub fn releases_json(releases: &[ReleaseOutcome]) -> Vec<serde_json::Value> {
         .iter()
         .filter_map(|r| {
             let (how, failed, tries) = match &r.how {
-                Releasing::Released | Releasing::Accepted(_) => return None,
+                Releasing::Released | Releasing::NothingRun | Releasing::Accepted(_) => {
+                    return None
+                }
                 Releasing::Gone { failed, .. } => ("gone", failed.as_ref(), None),
                 Releasing::Failed { failed, tries, .. } => ("failed", Some(failed), Some(tries)),
                 Releasing::Held { failed, tries } => ("held", Some(failed), Some(tries)),
@@ -1444,7 +1446,7 @@ pub fn release(
     let (name, policy) = match &adopted {
         Some(adopted) => {
             if accept {
-                let freed = s.accept_session(&worktree)?;
+                let freed = s.accept_session(&worktree, crate::BY_HAND)?;
                 host.end_session(&worktree)?;
                 if freed {
                     say(

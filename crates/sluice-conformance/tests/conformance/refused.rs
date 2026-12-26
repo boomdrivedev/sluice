@@ -8,6 +8,7 @@ use sluice_conformance::{Harness, Rig, BRANCH};
 use sluice_core::records::{Event, State};
 use sluice_core::refused::Refusal;
 use sluice_core::{Peer, Step};
+use sluice_events::host::Event as HostEvent;
 use sluice_seams::read_refused;
 
 const NOT_FOUND: &str = "remote: Repository not found.\n\
@@ -292,7 +293,8 @@ fn with_the_state_on_the_refusing_remote_both_lines_land_in_the_first_write_afte
     h.w().refuse_reads(BRANCH, None);
     h.w().refuse_state_reads(BRANCH, None);
     round(&h).unwrap();
-    assert_eq!(h.version(), version + 1, "one write");
+    // What this computer could not read is in its own store alone (rule 44).
+    assert_eq!(h.version(), version, "no write of the branch");
     let lines = refusal_lines(&h);
     let [(began, opened), (ended, end)] = &lines[..] else {
         panic!("{lines:?}");
@@ -421,18 +423,12 @@ fn a_refused_read_is_recorded_once_for_its_cause_and_host() {
             }
         }
     }
-    let events = h.w().events().into_iter();
-    let events: Vec<String> = events.map(|e| format!("{e:?}")).collect();
-    let recorded: Vec<&str> = events
-        .iter()
-        .filter(|e| e.contains("HostProblemFound"))
-        .map(|e| {
-            if e.contains("build-1") {
-                "build-1"
-            } else {
-                "build-2"
-            }
-        })
+    let recorded: Vec<String> = h
+        .w()
+        .host_events()
+        .into_iter()
+        .filter(|(_, e)| matches!(e, HostEvent::HostProblemFound(_)))
+        .map(|(host, _)| host)
         .collect();
     assert_eq!(recorded, ["build-1", "build-1", "build-2", "build-2"]);
 }
@@ -448,7 +444,9 @@ fn a_refused_read_never_records_a_token() {
     );
     h.w().refuse_reads(BRANCH, Some(&said));
     assert!(round(&h).is_err());
-    let recorded = format!("{:?}", h.w().events());
+    // It is in the computer's own store, and the branch's has none of it.
+    let recorded = format!("{:?}", h.w().host_events());
     assert!(recorded.contains("unable to access"), "{recorded}");
+    assert!(!format!("{:?}", h.w().events()).contains("unable to access"));
     assert!(!recorded.contains(&token), "{recorded}");
 }

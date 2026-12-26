@@ -126,6 +126,10 @@ pub struct Dropped {
     pub held: bool,
 }
 
+/// Who waived a cleanup that a stopped process left unfinished: only a person
+/// waives one, by hand, and the preview's record does not say who.
+const BY_HAND: &str = "operator";
+
 impl Sluice<'_> {
     /// A preview's name: its revision's first twelve characters.
     pub fn preview_name(revision: &Rev) -> String {
@@ -394,8 +398,8 @@ impl Sluice<'_> {
     /// release failed: nothing run in its name, its checkout removed and
     /// its ports and names let go; logged `released` with what was
     /// accepted in its branch's records, under the branch's lock. `false`
-    /// when there is none.
-    pub fn accept_preview(&self, name: &str) -> Result<bool> {
+    /// when there is none. `by` is who accepted it.
+    pub fn accept_preview(&self, name: &str, by: &str) -> Result<bool> {
         let Some(p) = self
             .seams
             .checkout
@@ -410,7 +414,8 @@ impl Sluice<'_> {
         // Where its branch keeps a log, as its release is logged.
         if self.seams.state.branches()?.contains(&p.branch) {
             let failed = p.release_failed.map(|f| f.failed);
-            self.say_released(&p.branch, name, None, Releasing::Accepted(failed))?;
+            let how = Releasing::Accepted(failed);
+            self.say_released(&p.branch, name, None, how, Some(by))?;
         }
         Ok(true)
     }
@@ -496,7 +501,13 @@ impl Sluice<'_> {
             PreviewEnd::CleanupWaived => checkout.free(&p.name).and_then(|()| match logged {
                 true => {
                     let failed = p.release_failed.clone().map(|f| f.failed);
-                    self.say_released(&p.branch, &p.name, None, Releasing::Accepted(failed))
+                    self.say_released(
+                        &p.branch,
+                        &p.name,
+                        None,
+                        Releasing::Accepted(failed),
+                        Some(BY_HAND),
+                    )
                 }
                 false => Ok(()),
             }),
@@ -623,7 +634,7 @@ impl Sluice<'_> {
             };
             if let Some(how) = how.filter(|_| logged) {
                 let written = match how {
-                    Ok(how) => self.say_released(&p.branch, &p.name, None, how),
+                    Ok(how) => self.say_released(&p.branch, &p.name, None, how, None),
                     Err(failed) => self.say_kept(&p.branch, &p.name, &failed),
                 };
                 // Released all the same; the profile let it go.

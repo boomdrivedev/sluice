@@ -1111,6 +1111,7 @@ mod tests {
     fn a_refusal_is_said_and_recorded_in_the_branchs_log() {
         crate::in_kit(|kit, _| {
             let (f, tip, head) = protected();
+            f.world.be_host("deneb");
             let common = Common::new(kit.state(), "protect-judged");
             let repository = common.0.to_string_lossy().into_owned();
             let s = f
@@ -1160,7 +1161,8 @@ mod tests {
                     "refs/heads/bolt/x".into(),
                     tip.clone(),
                     Some(head.clone()),
-                    by,
+                    // The event holds each commit of a command as this.
+                    by.replace(head.as_str(), "<revision>"),
                     Some("deneb".to_string())
                 )]
             );

@@ -17,9 +17,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
-use sluice_core::machine::{with_kept, BranchKey, Commit};
-use sluice_core::records::{finished_name, parse_lines, submission_file, to_line, ResultLine};
-use sluice_events::{v8, Event};
+use sluice_core::host_facts::HostFacts;
+use sluice_core::machine::{new_id, with_kept, BranchKey, Commit};
+use sluice_core::records::{parse_lines, submission_file, to_line, ResultLine, Submission};
+use sluice_events::host::v1::SubmitterRecorded;
+use sluice_events::host::Event as HostEvent;
+use sluice_events::Event;
 use sluice_seams::connected::{Connected, Connections, Presence, Signs};
 use sluice_seams::{
     log_kind, Alive, BesideWhy, Brought, Guard, Hand, KeptHere, KeptSubmitter, NextNumber, OpenAct,
@@ -33,6 +36,7 @@ use weir_resident::sync::Backend;
 
 use crate::branch;
 use crate::drive::{Drive, Stores};
+use crate::host_events;
 use crate::live::{self, Live};
 use crate::queues::BranchQueues;
 use crate::read;
@@ -135,6 +139,8 @@ pub(crate) struct Memory {
     /// The drive that each repository was last found to be in whole, by the
     /// repository's name here in lower case ([`StoreState::is_whole_in`]).
     whole_in: Mutex<BTreeMap<String, Drive>>,
+    /// Why the store of the host took no event, while it takes none.
+    facts_refused: Mutex<Option<String>>,
     /// The clones that this process opened of each repository, by its name
     /// here in lower case.
     clones: Mutex<BTreeMap<String, BTreeSet<PathBuf>>>,
@@ -175,6 +181,8 @@ struct OfBranch {
     intake_refusal: Option<Vec<u8>>,
     pool_refusal: Option<Vec<u8>>,
     waits_behind: BTreeMap<u64, (u64, BesideWhy)>,
+    /// How many tries met each problem that is open on this computer alone.
+    tries: BTreeMap<String, u64>,
     /// The tasks of each combination under test here.
     progress: BTreeMap<String, Vec<TaskProgress>>,
 }
@@ -411,47 +419,58 @@ impl StoreState {
         })
     }
 
-    /// What this computer alone keeps of the branch `key`, whose documents
-    /// are `files`: the submitters that it wrote for each clone of the
-    /// repository, or of a branch that it alone has for this clone, and what
-    /// its memory holds.
+    /// Who made each submission among `files`, documents of a branch, from
+    /// this computer, by its number: in whichever clone.
+    fn submitters(
+        &self,
+        files: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<BTreeMap<u64, SubmitterRecorded>> {
+        let submissions = files.values();
+        let submissions =
+            submissions.filter_map(|file| serde_json::from_slice::<Submission>(file).ok());
+        let named: Vec<(u64, String, String)> = submissions
+            .filter_map(|s| Some((s.id, s.uid?, s.head.0)))
+            .collect();
+        self.stores.host_tables(|rows| {
+            let mut all = BTreeMap::new();
+            for (number, id, head) in named {
+                let by = host_events::submitter(rows, &id, &head).map_err(unread)?;
+                all.extend(by.map(|by| (number, by)));
+            }
+            Ok(all)
+        })
+    }
+
+    /// What this computer alone keeps of the branch `key`: the submitters that
+    /// it wrote for each clone of the repository, or of a branch that it alone
+    /// has for this clone, and what its memory holds.
     fn kept_here(
         &self,
         held: &Held,
         key: &BranchKey,
-        files: &BTreeMap<String, Vec<u8>>,
-        submitters: Vec<v8::SubmitterKept>,
+        submitters: BTreeMap<u64, SubmitterRecorded>,
     ) -> KeptHere {
         let clones = match key.owner {
             Some(_) => BTreeSet::from([self.clone_name()]),
             None => held.queues.folders(&held.repository),
         };
-        let mut kept = BTreeMap::new();
-        for s in submitters {
-            let Some(submission) = u64::try_from(s.submission.0).ok() else {
-                continue;
-            };
-            // Two clones can have expected one number, which one of them got.
-            let other = kept.contains_key(&submission);
-            if !clones.contains(&s.repository.0)
-                || (other && head_of(files, submission).as_ref() != Some(&s.head.0))
-            {
-                continue;
-            }
-            let by = KeptSubmitter {
+        let own = submitters.into_iter();
+        let own = own.filter(|(_, by)| clones.contains(&by.repository_path));
+        let kept = own.map(|(submission, by)| {
+            let kept = KeptSubmitter {
                 submission,
-                head: Rev::new(s.head.0),
+                head: Rev::new(by.head_revision),
                 // A worktree's work always has its folder.
-                by_name: s.worktree.0.is_none() && s.session.0.is_none(),
-                session: s.session.0,
-                path: s.worktree.0,
-                trace: s.trace.0,
-                span: s.span.0,
+                by_name: by.worktree_path.is_none() && by.session.is_none(),
+                session: by.session,
+                path: by.worktree_path,
+                trace: by.trace_id,
+                span: by.span_id,
             };
-            kept.insert(submission, by);
-        }
+            (submission, kept)
+        });
         KeptHere {
-            submitters: kept,
+            submitters: kept.collect(),
             waits_behind: self.kept_of(self.of(key.clone()), |kept| kept.waits_behind.clone()),
         }
     }
@@ -464,27 +483,35 @@ impl StoreState {
         &self,
         branch: &str,
         files: &BTreeMap<String, Vec<u8>>,
-        submitters: &[v8::SubmitterKept],
+        submitters: &BTreeMap<u64, SubmitterRecorded>,
     ) -> Result<()> {
         let clone = self.clone_name();
-        for kept in submitters {
-            if kept.repository.0 == clone || !Path::new(&kept.repository.0).exists() {
-                continue;
-            }
-            let id = u64::try_from(kept.submission.0).unwrap_or_default();
-            let Some(live) = files.get(&submission_file(id)) else {
-                continue;
-            };
-            let live: serde_json::Value = serde_json::from_slice(live)?;
-            if live["head"].as_str() == Some(&kept.head.0) {
+        for (id, by) in submitters {
+            let other = by.repository_path != clone && Path::new(&by.repository_path).exists();
+            if other && files.contains_key(&submission_file(*id)) {
                 bail!(
                     "{branch} has no remote, and its queue is that of the clone at {}, which has \
                      the same name",
-                    kept.repository.0
+                    by.repository_path
                 );
             }
         }
         Ok(())
+    }
+
+    /// `snapshot` of `branch` with what is so of it on this computer alone.
+    fn with_facts(&self, branch: &str, mut snapshot: Snapshot) -> Result<Snapshot> {
+        self.host_facts(branch)?.lay_in(&mut snapshot.files);
+        Ok(snapshot)
+    }
+
+    fn host_facts(&self, branch: &str) -> Result<HostFacts> {
+        let clone = self.clone_name();
+        let facts = self
+            .stores
+            .host_tables(|rows| host_events::facts(rows, &clone, branch).map_err(unread))?;
+        let tries = self.kept(branch, |kept| kept.tries.clone());
+        Ok(facts.unwrap_or_default().of(&self.host, &tries))
     }
 
     /// Keeps the files that events name, before the events.
@@ -562,13 +589,11 @@ impl StoreState {
         let held = self.held()?;
         let key = self.key(&held, branch)?;
         let mut snapshot = of(&held, &key).map_err(unread)?;
-        let submitters = self
-            .stores
-            .host_tables(|rows| read::submitters(rows, branch).map_err(unread))?;
+        let submitters = self.submitters(&snapshot.files)?;
         if key.owner.is_some() {
             self.of_this_clone(branch, &snapshot.files, &submitters)?;
         }
-        let kept = self.kept_here(&held, &key, &snapshot.files, submitters);
+        let kept = self.kept_here(&held, &key, submitters);
         with_kept(&mut snapshot.files, &self.host, &kept);
         Ok(snapshot)
     }
@@ -582,15 +607,6 @@ fn numbers(files: &BTreeMap<String, Vec<u8>>) -> BTreeSet<u64> {
         number.strip_suffix(".json")?.parse().ok()
     };
     files.keys().filter_map(number).collect()
-}
-
-/// The head of the submission `number` among `files`, the documents of a
-/// branch.
-fn head_of(files: &BTreeMap<String, Vec<u8>>, number: u64) -> Option<String> {
-    let live = files.get(&submission_file(number));
-    let body = live.or_else(|| files.get(&finished_name(number)))?;
-    let body: serde_json::Value = serde_json::from_slice(body).ok()?;
-    Some(body["head"].as_str()?.into())
 }
 
 fn unread(why: String) -> anyhow::Error {
@@ -684,21 +700,6 @@ fn own_lines(found: Vec<read::CheckResult>, client: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The event by which the store of the host keeps `submitter` of `branch`,
-/// submitted in the clone at `clone`.
-fn submitter_kept(clone: &str, branch: &str, submitter: KeptSubmitter) -> Event {
-    Event::SubmitterKept(v8::SubmitterKept {
-        branch: v8::Branch(branch.into()),
-        head: v8::Revision(submitter.head.0),
-        repository: v8::HostPath(clone.into()),
-        session: v8::NameOrNone(submitter.session),
-        span: v8::TraceOrNone(submitter.span),
-        submission: v8::Submission(submitter.submission.try_into().unwrap_or(i64::MAX)),
-        trace: v8::TraceOrNone(submitter.trace),
-        worktree: v8::HostPathOrNone(submitter.path),
-    })
-}
-
 /// The answer of who is connected, by the branches of one clone. A branch that
 /// cannot be read is of a store that cannot be reached.
 impl Connections for StoreState {
@@ -730,15 +731,17 @@ impl State for StoreState {
     }
 
     fn read(&self, branch: &str) -> Result<Snapshot> {
-        self.documents(branch, |held, key| read::snapshot(&held.tables, key))
+        let read = self.documents(branch, |held, key| read::snapshot(&held.tables, key))?;
+        self.with_facts(branch, read)
     }
 
     /// With no decision in it that still waits for the store's order.
     fn read_held(&self, branch: &str) -> Result<Snapshot> {
-        self.documents(branch, |held, key| {
+        let read = self.documents(branch, |held, key| {
             let now = || read::held(&held.tables, key, HELD_LINES);
             held.queues.settled(key, now)
-        })
+        })?;
+        self.with_facts(branch, read)
     }
 
     fn waits(&self, branch: &str) -> Result<Option<Waits>> {
@@ -793,6 +796,12 @@ impl State for StoreState {
             .filter(|key| key.owner.as_deref().is_none_or(|owner| owner == own))
             .map(|key| key.branch)
             .collect();
+        // A branch that this computer refused a write of is shown with it.
+        let clone = self.clone_name();
+        let refused = self
+            .stores
+            .host_tables(|rows| host_events::with_writes(rows, &clone).map_err(unread))?;
+        let names: BTreeSet<String> = names.into_iter().chain(refused).collect();
         Ok(names.into_iter().collect())
     }
 
@@ -830,27 +839,35 @@ impl State for StoreState {
             return Ok(Written::Refused);
         }
         // Each submitter first: one kept for a submission that never stands
-        // counts for none, since it names the head.
+        // counts for none, since it names the submission and its head.
         let clone = self.clone_name();
-        let kept = |submitters: Vec<KeptSubmitter>| {
-            let events = submitters.into_iter();
-            let events = events.map(|kept| submitter_kept(&clone, branch, kept));
-            self.stores.host_store().commit(events.collect())
-        };
-        kept(commit.submitters.clone())?;
+        let submitted = commit.events.iter().filter_map(|event| match event {
+            Event::WorkSubmitted(e) => Some(e),
+            _ => None,
+        });
+        let recorded = submitted.filter_map(|e| {
+            let by = commit.submitters.iter();
+            let by = by.clone().find(|by| by.head.0 == e.head_revision)?;
+            Some(HostEvent::SubmitterRecorded(SubmitterRecorded {
+                at: e.at.clone(),
+                branch: branch.into(),
+                event_id: new_id(&self.host, branch),
+                head_revision: e.head_revision.clone(),
+                repository_path: clone.clone(),
+                session: by.session.clone(),
+                span_id: by.span.clone(),
+                submission_id: e.submission_id.clone(),
+                trace_id: by.trace.clone(),
+                worktree_path: by.path.clone(),
+            }))
+        });
+        self.stores.host_store().keep(recorded.collect())?;
         self.keep(&commit.files)?;
         let outputs = !commit.files.outputs.is_empty();
         let mut events = commit.events;
         for event in &mut events {
             branch::place(event, &key);
         }
-        let submitted: Vec<(String, String)> = events
-            .iter()
-            .filter_map(|event| match event {
-                Event::WorkSubmitted(e) => Some((e.submission_id.clone(), e.head_revision.clone())),
-                _ => None,
-            })
-            .collect();
         let request = Commit {
             read_at: Some(commit.read_at),
             events,
@@ -860,23 +877,6 @@ impl State for StoreState {
         if !self.queue(&held, &key, request)? {
             return Ok(Written::Refused);
         }
-        // The store's order gives the numbers, so another branch's work can have
-        // taken the one that this work was to get.
-        let mut others = Vec::new();
-        for (id, head) in submitted {
-            let number = read::number_of(&held.tables, &key, &id).map_err(unread)?;
-            let number = number.and_then(|number| u64::try_from(number).ok());
-            let by = commit.submitters.iter().find(|by| by.head.0 == head);
-            if let Some((submission, by)) = number.zip(by) {
-                if by.submission != submission {
-                    others.push(KeptSubmitter {
-                        submission,
-                        ..by.clone()
-                    });
-                }
-            }
-        }
-        kept(others)?;
         if outputs {
             if let Err(e) = self.drop_old_outputs(&held, &key) {
                 self.stores.say(&format!(
@@ -1203,6 +1203,48 @@ impl State for StoreState {
     fn keep_pool_refusal(&self, branch: &str, doc: Option<&[u8]>) -> Result<()> {
         self.kept(branch, |kept| kept.pool_refusal = doc.map(<[u8]>::to_vec));
         Ok(())
+    }
+
+    fn facts(&self, branch: &str) -> Result<Option<Vec<u8>>> {
+        Ok(Some(self.host_facts(branch)?.to_bytes()))
+    }
+
+    fn keep_facts(
+        &self,
+        branch: &str,
+        mut events: Vec<HostEvent>,
+        tries: BTreeMap<String, u64>,
+    ) -> Result<()> {
+        let clone = self.clone_name();
+        for event in &mut events {
+            match event {
+                HostEvent::CheckoutReleaseFailed(e) => e.repository_path.clone_from(&clone),
+                HostEvent::CheckoutReleased(e) => e.repository_path.clone_from(&clone),
+                HostEvent::HostProblemFixed(e) => e.repository_path.clone_from(&clone),
+                HostEvent::HostProblemFound(e) => e.repository_path.clone_from(&clone),
+                HostEvent::RefWriteRefused(e) => e.repository_path.clone_from(&clone),
+                HostEvent::SubmitterRecorded(e) => e.repository_path.clone_from(&clone),
+            }
+        }
+        let tried = !events.is_empty();
+        let kept = self.stores.host_store().keep(events);
+        if tried {
+            let why = kept.as_ref().err().map(|e| format!("{e:#}"));
+            *locked(&self.stores.memory.facts_refused) = why;
+        }
+        kept?;
+        self.kept(branch, |kept| kept.tries = tries);
+        Ok(())
+    }
+
+    fn with_problems(&self) -> Result<Vec<String>> {
+        let clone = self.clone_name();
+        self.stores
+            .host_tables(|rows| host_events::with_problems(rows, &clone).map_err(unread))
+    }
+
+    fn facts_refused(&self) -> Option<String> {
+        locked(&self.stores.memory.facts_refused).clone()
     }
 
     fn keep_wait_behind(

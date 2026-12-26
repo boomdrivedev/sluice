@@ -409,7 +409,10 @@ fn a_held_checkout_is_released_by_its_name() {
     // The operator's release holds the branch's lock, as `sluice release`
     // takes it.
     let _lock = s.seams().state.wait_lock(BRANCH).unwrap();
-    let again = s.release_held(BRANCH, &place, false).unwrap().unwrap();
+    let again = s
+        .release_held(BRANCH, &place, false, "operator")
+        .unwrap()
+        .unwrap();
     assert!(
         matches!(&again.how, Releasing::Held { failed, tries: 5 } if failed.contains(shared::RELEASE_FAILS)),
         "{again:?}"
@@ -420,7 +423,10 @@ fn a_held_checkout_is_released_by_its_name() {
     assert_eq!((held[0].tries, held[0].stopped), (5, true), "{held:?}");
 
     h.release_fails(false);
-    let done = s.release_held(BRANCH, &place, false).unwrap().unwrap();
+    let done = s
+        .release_held(BRANCH, &place, false, "operator")
+        .unwrap()
+        .unwrap();
     assert_eq!(done.how, Releasing::Released);
     assert!(!h.w().live_places().contains(&place));
     assert!(s.status(BRANCH).unwrap().failed_releases.is_empty());
@@ -429,7 +435,10 @@ fn a_held_checkout_is_released_by_its_name() {
         Some(Event::Released { place: p, accepted: None, .. }) if *p == place
     ));
     // Nothing more of that name to release.
-    assert_eq!(s.release_held(BRANCH, &place, false).unwrap(), None);
+    assert_eq!(
+        s.release_held(BRANCH, &place, false, "operator").unwrap(),
+        None
+    );
 }
 
 /// satisfies: `a-failed-release-holds-its-place-and-never-its-branch`: the
@@ -444,7 +453,10 @@ fn a_held_checkouts_failure_is_accepted() {
     // The operator's release holds the branch's lock, as `sluice release`
     // takes it.
     let _lock = s.seams().state.wait_lock(BRANCH).unwrap();
-    let accepted = s.release_held(BRANCH, &place, true).unwrap().unwrap();
+    let accepted = s
+        .release_held(BRANCH, &place, true, "operator")
+        .unwrap()
+        .unwrap();
     assert!(
         matches!(&accepted.how, Releasing::Accepted(Some(f)) if f.contains(shared::RELEASE_FAILS)),
         "{accepted:?}"
@@ -459,7 +471,7 @@ fn a_held_checkouts_failure_is_accepted() {
             if *p == place && f.contains(shared::RELEASE_FAILS)
     ));
     assert_eq!(
-        s.release_held(BRANCH, "sluice/try/bolt/x/99", true)
+        s.release_held(BRANCH, "sluice/try/bolt/x/99", true, "operator")
             .unwrap(),
         None
     );

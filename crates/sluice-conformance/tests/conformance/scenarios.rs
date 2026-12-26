@@ -730,7 +730,7 @@ fn s58_a_bolts_landing_worktree_submits_the_bolt_as_its_remote_holds_it() {
 fn s73_a_timers_refused_writes_are_one_command_counted_and_shown_until_a_day_after_the_last() {
     use chrono::Duration;
     use sluice_core::Peer;
-    use sluice_seams::{Changes, Rev};
+    use sluice_seams::Rev;
 
     let h = Harness::bolt();
     let full = |n: u64| Rev::new(format!("{n:040x}"));
@@ -786,20 +786,8 @@ fn s73_a_timers_refused_writes_are_one_command_counted_and_shown_until_a_day_aft
         "the last refused write's revisions"
     );
 
-    // A part's close takes the log's lines away; the count is the state's.
-    {
-        let _lock = state.lock(BRANCH).unwrap().expect("the lock is free");
-        let log = h
-            .w()
-            .files(BRANCH)
-            .remove("log")
-            .expect("the branch has a log");
-        let mut close = Changes::default();
-        close.put.insert("log/1.jsonl".into(), log);
-        close.remove.insert("log".into());
-        h.w().rewrite(BRANCH, h.version(), close);
-    }
-    assert!(h.events().is_empty());
+    // The branch's own log has no line of it: it is in the host's store.
+    assert_eq!(h.w().file(BRANCH, "log"), None);
     assert_eq!(shown(&h), std::slice::from_ref(&cause));
 
     h.w().advance(Duration::days(1));
@@ -807,18 +795,22 @@ fn s73_a_timers_refused_writes_are_one_command_counted_and_shown_until_a_day_aft
         shown(&h).is_empty(),
         "a day after the last, neither gives it"
     );
-    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
-    h.submit("unit/a");
+    // No event says that a day is over, so the next refused write says it.
+    {
+        let _lock = state.lock(BRANCH).unwrap().expect("the lock is free");
+        s.record_protected(BRANCH, &full(1), None, "git reset --hard")
+            .unwrap();
+    }
     assert_eq!(
-        protected(&h),
-        [Event::ProtectedEnded {
+        protected(&h)[1],
+        Event::ProtectedEnded {
             host,
             reference: format!("refs/heads/{BRANCH}"),
             command,
             times: 25,
             first: cause.first,
             last: cause.last,
-        }]
+        }
     );
 }
 

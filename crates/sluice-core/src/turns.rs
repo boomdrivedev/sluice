@@ -12,7 +12,9 @@ use weir_decide::{Act, Decide, Message};
 use crate::line::Line;
 use crate::machine::log::read_own;
 use crate::machine::runs::Look;
-use crate::machine::{kept_here, Branch, BranchKey, Change, Job, Machine, Refusal, Request, Turn};
+use crate::machine::{
+    kept_here, on_host, Branch, BranchKey, Change, Job, Machine, Refusal, Request, Turn,
+};
 use crate::Sluice;
 
 /// A new id for an event that `host` makes of `branch`. The store numbers its
@@ -105,6 +107,13 @@ impl Sluice<'_> {
                 BranchKey::with_no_remote(&self.peer.repository, client, &line.branch)
             }
         };
+        if let Some(changes) = on_host(&name, &state, message) {
+            for change in &changes {
+                line.notes(&state.turn, change);
+            }
+            let acts = Vec::new();
+            return Ok(Answer { changes, acts });
+        }
         let decision = Machine.decide(&name, &state, message)?;
         let (mut events, mut changes) = (Vec::new(), Vec::new());
         let mut files = Brought::default();
@@ -129,6 +138,7 @@ impl Sluice<'_> {
         read_own(line, &events, &state.turn.client, &files, first);
         for change in &changes {
             kept_here(line, change);
+            line.notes(&state.turn, change);
         }
         for event in &events {
             line.own.says(event);

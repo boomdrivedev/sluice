@@ -321,7 +321,7 @@ fn a_members_preview_names_what_made_each_event() {
         ),
         (|l, n| drop(l.sluice().release_preview(n)), "stopped", None),
         (
-            |l, n| drop(l.sluice().accept_preview(n)),
+            |l, n| drop(l.sluice().accept_preview(n, "operator")),
             "cleanup_waived",
             None,
         ),
@@ -443,7 +443,7 @@ fn a_failed_release_ends_nothing_until_accepted() {
             ["v8.PreviewStarted", "v8.PreviewReady"]
         );
         life.fakes.world.release_fails(None);
-        assert!(life.sluice().accept_preview(&name).unwrap());
+        assert!(life.sluice().accept_preview(&name, "operator").unwrap());
         assert_eq!(life.ends("local"), ["cleanup_waived"]);
     });
 }

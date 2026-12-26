@@ -345,10 +345,16 @@ impl<C: Checkout> Checkout for Previewed<C> {
         self.checkout.materialize(name, rev, checkout)
     }
 
+    fn release(&self, name: &str) -> Result<()> {
+        self.release_ran(name).map(|_| ())
+    }
+
     /// A preview released through it, as the places profile releases one,
     /// ends `stopped`.
-    fn release(&self, name: &str) -> Result<()> {
-        self.let_go(name, PreviewEnd::Released, |_| self.checkout.release(name))
+    fn release_ran(&self, name: &str) -> Result<bool> {
+        self.let_go(name, PreviewEnd::Released, |_| {
+            self.checkout.release_ran(name)
+        })
     }
 
     fn gone(&self, name: &str) -> Result<bool> {

@@ -4,9 +4,10 @@
 //! store never syncs, so they may hold paths of this computer
 //! (`a-hosts-own-bookkeeping-stays-apart-from-every-drive@b134ed8b4a89`).
 //!
-//! The tables of problems, of checkouts and of refused writes hold what
-//! stands and no more: a problem that is fixed and a checkout that was let go
-//! have no row. Who made a submission stays, since no event of this store says
+//! What they say of a branch is one row, which the core's own reader makes of
+//! them, so the store and the core never read them apart: the problems that
+//! are open, the checkouts that are held, the refused writes of a day, and the
+//! last lines of the log. Who made a submission stays, since no event of this store says
 //! that its outcome was told. An event that is told again changes nothing.
 //! Nothing here decides what is tested or landed.
 
@@ -18,7 +19,7 @@ use livestore_schema::{
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
-use sluice_core::refused_writes::{SHOWN, STANDING};
+use sluice_core::host_facts::HostFacts;
 use sluice_events::host::{self, v1};
 use weir_resident::check::{Fields, Spoken};
 
@@ -39,36 +40,15 @@ static SUBMITTERS: LazyLock<Table> = LazyLock::new(|| {
         .column(Column::text("body"))
 });
 
-/// Each checkout that sluice could not let go of, by its clone and its name,
-/// with the last failure.
-static FAILED_RELEASES: LazyLock<Table> = LazyLock::new(|| {
-    Table::new("failed_releases")
-        .column(Column::text("clone").primary_key())
-        .column(Column::text("checkout").primary_key())
-        .column(Column::text("at"))
-        .column(Column::text("body"))
-});
-
-/// Each problem of this computer that is still open.
-static PROBLEMS: LazyLock<Table> = LazyLock::new(|| {
-    Table::new("host_problems")
-        .column(Column::text("problem").primary_key())
-        .column(Column::text("at"))
-        .column(Column::text("body"))
-});
-
-/// The writes that the protection of a branch refused, by the ref and the
-/// command: how many, when the first was, and the last one.
-/// A row stands for a day after its last write.
-static REFUSED_WRITES: LazyLock<Table> = LazyLock::new(|| {
-    Table::new("refused_ref_writes")
+/// What is so of each branch of each clone on this computer alone, as the
+/// core's one reader ([`HostFacts`]) makes it of the events, and whether a
+/// problem of it is open and a write to it was refused.
+static HOST_FACTS: LazyLock<Table> = LazyLock::new(|| {
+    Table::new("host_facts")
         .column(Column::text("clone").primary_key())
         .column(Column::text("branch").primary_key())
-        .column(Column::text("ref").primary_key())
-        .column(Column::text("command").primary_key())
-        .column(Column::integer("times"))
-        .column(Column::text("first_at"))
-        .column(Column::text("last_at"))
+        .column(Column::integer("open"))
+        .column(Column::integer("refused"))
         .column(Column::text("body"))
 });
 
@@ -95,14 +75,44 @@ fn once(
     Ok(all)
 }
 
+/// The rows that `event` of `branch` in the clone at `clone` writes, read into
+/// the facts that stand.
+fn read_into(
+    context: &MaterializeContext<'_>,
+    (id, clone, branch): (&str, &str, &str),
+    event: host::Event,
+) -> Result<Vec<SqlStatement>, MaterializeError> {
+    let found = facts(&Before(context), clone, branch).map_err(MaterializeError::Other)?;
+    let mut facts = found.unwrap_or_default();
+    facts.read(&event);
+    let row = SqlStatement::new(
+        r#"insert or replace into "host_facts" ("clone", "branch", "open", "refused", "body")
+           values (?, ?, ?, ?, ?)"#,
+        vec![
+            text(clone),
+            text(branch),
+            SqlValue::Integer(i64::from(!facts.problems.is_empty())),
+            SqlValue::Integer(i64::from(!facts.writes.is_empty())),
+            body(&facts)?,
+        ],
+    );
+    once(id, context, vec![row])
+}
+
 /// `builder` with the tables and the materializers of the six events.
 pub fn host_events(builder: SchemaBuilder) -> SchemaBuilder {
-    builder
+    macro_rules! reads {
+        ($builder:expr, $($name:ident),*) => {
+            $builder$(.materialize::<v1::$name, _>(|e, context| {
+                let of = (e.event_id.clone(), e.repository_path.clone(), e.branch.clone());
+                read_into(context, (&of.0, &of.1, &of.2), host::Event::$name(e))
+            }))*
+        };
+    }
+    let builder = builder
         .table(SEEN.clone())
         .table(SUBMITTERS.clone())
-        .table(FAILED_RELEASES.clone())
-        .table(PROBLEMS.clone())
-        .table(REFUSED_WRITES.clone())
+        .table(HOST_FACTS.clone())
         .materialize::<v1::SubmitterRecorded, _>(|e, context| {
             let row = SqlStatement::new(
                 r#"insert or replace into "recorded_submitters"
@@ -110,68 +120,15 @@ pub fn host_events(builder: SchemaBuilder) -> SchemaBuilder {
                 vec![text(&e.submission_id), text(&e.head_revision), body(&e)?],
             );
             once(&e.event_id, context, vec![row])
-        })
-        .materialize::<v1::CheckoutReleaseFailed, _>(|e, context| {
-            let row = SqlStatement::new(
-                r#"insert or replace into "failed_releases"
-                   ("clone", "checkout", "at", "body") values (?, ?, ?, ?)"#,
-                vec![
-                    text(&e.repository_path),
-                    text(&e.checkout_name),
-                    text(&e.at),
-                    body(&e)?,
-                ],
-            );
-            once(&e.event_id, context, vec![row])
-        })
-        .materialize::<v1::CheckoutReleased, _>(|e, context| {
-            let row = SqlStatement::new(
-                r#"delete from "failed_releases" where "clone" = ? and "checkout" = ?"#,
-                vec![text(&e.repository_path), text(&e.checkout_name)],
-            );
-            once(&e.event_id, context, vec![row])
-        })
-        .materialize::<v1::HostProblemFound, _>(|e, context| {
-            let row = SqlStatement::new(
-                r#"insert or replace into "host_problems" ("problem", "at", "body")
-                   values (?, ?, ?)"#,
-                vec![text(&e.problem_id), text(&e.at), body(&e)?],
-            );
-            once(&e.event_id, context, vec![row])
-        })
-        .materialize::<v1::HostProblemFixed, _>(|e, context| {
-            let row = SqlStatement::new(
-                r#"delete from "host_problems" where "problem" = ?"#,
-                vec![text(&e.problem_id)],
-            );
-            once(&e.event_id, context, vec![row])
-        })
-        .materialize::<v1::RefWriteRefused, _>(|e, context| {
-            let ended = SqlStatement::new(
-                r#"delete from "refused_ref_writes"
-                   where unixepoch("last_at") + ? <= unixepoch(?)"#,
-                vec![SqlValue::Integer(SHOWN.num_seconds()), text(&e.at)],
-            );
-            let one_more = SqlStatement::new(
-                r#"insert into "refused_ref_writes"
-                   ("clone", "branch", "ref", "command", "times", "first_at", "last_at",
-                    "body")
-                   values (?, ?, ?, ?, 1, ?, ?, ?)
-                   on conflict ("clone", "branch", "ref", "command") do update set
-                     "times" = "times" + 1, "last_at" = excluded."last_at",
-                     "body" = excluded."body""#,
-                vec![
-                    text(&e.repository_path),
-                    text(&e.branch),
-                    text(&e.ref_),
-                    text(&e.command),
-                    text(&e.at),
-                    text(&e.at),
-                    body(&e)?,
-                ],
-            );
-            once(&e.event_id, context, vec![ended, one_more])
-        })
+        });
+    reads!(
+        builder,
+        CheckoutReleaseFailed,
+        CheckoutReleased,
+        HostProblemFound,
+        HostProblemFixed,
+        RefWriteRefused
+    )
 }
 
 /// An event as its row keeps it.
@@ -202,71 +159,36 @@ pub fn submitter(
     found.first().map(kept).transpose()
 }
 
-/// Each checkout of every clone that sluice could not let go of, by its last
-/// failure, the oldest first.
-pub fn failed_releases(rows: &impl Rows) -> Result<Vec<v1::CheckoutReleaseFailed>, String> {
+/// What is so of `branch` in the clone at `clone` on this computer alone; none
+/// where no event says anything of it. A problem's revisions are those of when
+/// it was found, and old once the branch landed again: status reads where the
+/// two stand from git.
+pub fn facts(rows: &impl Rows, clone: &str, branch: &str) -> Result<Option<HostFacts>, String> {
     let found = rows.rows(
-        r#"select "body" from "failed_releases" order by unixepoch("at"), "clone", "checkout""#,
-        &[],
+        r#"select "body" from "host_facts" where "clone" = ? and "branch" = ?"#,
+        &[text(clone), text(branch)],
     )?;
-    found.iter().map(kept).collect()
+    found.first().map(kept).transpose()
 }
 
-/// Each problem of this computer that was found and not fixed, of every
-/// clone, the oldest first. One is written once for its cause, which leaves
-/// its revisions out, so `local_revision` and `landed_revision` are those of
-/// when it was found, and old once the branch landed again: status reads where
-/// the two stand from git.
-pub fn open_problems(rows: &impl Rows) -> Result<Vec<v1::HostProblemFound>, String> {
-    let found = rows.rows(
-        r#"select "body" from "host_problems" order by unixepoch("at"), "problem""#,
-        &[],
-    )?;
-    found.iter().map(kept).collect()
+/// Each branch of the clone at `clone` that a problem is open of.
+pub fn with_problems(rows: &impl Rows, clone: &str) -> Result<Vec<String>, String> {
+    branches(rows, clone, "open")
 }
 
-/// The refused writes of one command to one ref.
-#[derive(Clone, Debug)]
-pub struct RefusedWrites {
-    pub times: u64,
-    /// When the first was refused, RFC 3339.
-    pub first_at: String,
-    pub last: v1::RefWriteRefused,
+/// Each branch of the clone at `clone` that a write to was refused.
+pub fn with_writes(rows: &impl Rows, clone: &str) -> Result<Vec<String>, String> {
+    branches(rows, clone, "refused")
 }
 
-/// The writes to `branch` in the clone at `clone` that were refused in the
-/// day before `now`, RFC 3339: the newest [`STANDING`] commands, the newest
-/// first.
-pub fn refused_writes(
-    rows: &impl Rows,
-    clone: &str,
-    branch: &str,
-    now: &str,
-) -> Result<Vec<RefusedWrites>, String> {
-    let found = rows.rows(
-        r#"select "times", "first_at", "body" from "refused_ref_writes"
-           where "clone" = ? and "branch" = ? and unixepoch("last_at") + ? > unixepoch(?)
-           order by unixepoch("last_at") desc, "ref", "command" limit ?"#,
-        &[
-            text(clone),
-            text(branch),
-            SqlValue::Integer(SHOWN.num_seconds()),
-            text(now),
-            SqlValue::Integer(STANDING as i64),
-        ],
-    )?;
-    let of = |row: &Row| {
-        Ok(RefusedWrites {
-            times: row.get("times").and_then(Value::as_u64).unwrap_or_default(),
-            first_at: row
-                .get("first_at")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .into(),
-            last: kept(row)?,
-        })
-    };
-    found.iter().map(of).collect()
+fn branches(rows: &impl Rows, clone: &str, of: &str) -> Result<Vec<String>, String> {
+    let sql = format!(
+        r#"select "branch" from "host_facts" where "clone" = ? and "{of}" = 1
+           order by "branch""#
+    );
+    let found = rows.rows(&sql, &[text(clone)])?;
+    let name = |row: &Row| row.get("branch").and_then(Value::as_str).map(Into::into);
+    Ok(found.iter().filter_map(name).collect())
 }
 
 /// The store of the host as it opens: the events of a drive's store, the
@@ -361,6 +283,8 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use serde_json::json;
+    use sluice_core::records::RefusedWrite;
+    use sluice_core::refused_writes::standing;
     use weir_resident::kit::Kit;
     use weir_resident::store::OpenStore;
 
@@ -395,6 +319,11 @@ mod tests {
     }
 
     const CLONE: &str = "/Users/ada/shop";
+
+    /// What the store holds of `main` in [`CLONE`].
+    fn main(rows: &impl Rows) -> HostFacts {
+        facts(rows, CLONE, "main").unwrap().unwrap()
+    }
 
     fn rows_of(store: &OpenStore, table: &str) -> usize {
         let sql = format!(r#"select 1 as "one" from "{table}""#);
@@ -441,14 +370,11 @@ mod tests {
             let elsewhere = json!({"repository_path": "/Users/ada/other"});
             commit(&store, vec![event("CheckoutReleased", elsewhere)]).await;
             let rows = store.tables().unwrap();
-            let standing = failed_releases(&rows).unwrap();
+            let standing = main(&rows).releases;
             assert_eq!(standing.len(), 1, "{standing:?}");
-            assert_eq!(
-                (standing[0].failed_count, standing[0].will_retry),
-                (2, false)
-            );
+            assert_eq!((standing[0].tries, standing[0].stopped), (2, true));
             commit(&store, vec![event("CheckoutReleased", json!({}))]).await;
-            assert!(failed_releases(&rows).unwrap().is_empty());
+            assert!(main(&rows).releases.is_empty());
         });
     }
 
@@ -468,10 +394,12 @@ mod tests {
                 ],
             )
             .await;
-            let open = open_problems(&store.tables().unwrap()).unwrap();
+            let rows = store.tables().unwrap();
+            assert_eq!(with_problems(&rows, CLONE).unwrap(), ["main"]);
+            let open = main(&rows).problems;
             let open: Vec<_> = open
                 .iter()
-                .map(|p| (p.problem_id.as_str(), p.error_message.as_str()))
+                .map(|p| (p.id.as_str(), p.words.as_str()))
                 .collect();
             assert_eq!(open, [("h5", "Permission denied.")]);
         });
@@ -516,8 +444,9 @@ mod tests {
                 commit(&store, vec![begun]).await;
             }
             let rows = store.tables().unwrap();
-            assert!(open_problems(&rows).unwrap().is_empty());
-            assert!(failed_releases(&rows).unwrap().is_empty());
+            assert!(main(&rows).problems.is_empty());
+            assert!(with_problems(&rows, CLONE).unwrap().is_empty());
+            assert!(main(&rows).releases.is_empty());
         });
     }
 
@@ -537,10 +466,10 @@ mod tests {
             let again = store(&kit).await;
             commit(&again, vec![release]).await;
             let rows = again.tables().unwrap();
-            let open = open_problems(&rows).unwrap();
+            let open = main(&rows).problems;
             assert_eq!(open.len(), 1, "{open:?}");
-            assert_eq!(open[0].problem_id, "h4");
-            assert!(failed_releases(&rows).unwrap().is_empty());
+            assert_eq!(open[0].id, "h4");
+            assert!(main(&rows).releases.is_empty());
         });
     }
 
@@ -577,8 +506,8 @@ mod tests {
             commit(&store, vec![two]).await;
             let rows = store.tables().unwrap();
             let read = |now: &str| {
-                let found = refused_writes(&rows, CLONE, "main", now).unwrap();
-                let of = |w: RefusedWrites| (w.times, w.first_at, w.last.at);
+                let found = standing(&main(&rows).writes, || now.to_string());
+                let of = |w: RefusedWrite| (w.times, w.first, w.last);
                 found.into_iter().map(of).collect::<Vec<_>>()
             };
             let (first, last) = ("2026-12-25T09:20:00Z", "2026-12-25T10:00:00Z");

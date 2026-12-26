@@ -22,7 +22,7 @@ use sluice_core::records::{
     finished_file, to_document, BranchDoc, FinishedLine, OutboxItem, Submission, BRANCH_FILE,
     FINISHED_INDEX, LOG_FILE,
 };
-use sluice_events::{v8, Event};
+use sluice_events::Event;
 use sluice_seams::{OpenAct, ResultAsk, SignedRun, Snapshot};
 use weir_resident::queues::Tables;
 
@@ -603,18 +603,4 @@ pub fn outputs(rows: &impl Rows, branch: &BranchKey, host: &str) -> Result<Vec<O
         })
     };
     found.iter().map(output).collect()
-}
-
-/// Each submitter that the store of the host keeps for a branch of the name
-/// `branch`, in whichever clone it was submitted from.
-pub fn submitters(rows: &impl Rows, branch: &str) -> Result<Vec<v8::SubmitterKept>, String> {
-    let found = rows.rows(
-        r#"select "body" from "submitters" where "branch" = ? order by "submission""#,
-        &[text(branch)],
-    )?;
-    let kept = |row: &Row| {
-        let body = string(row, "body")?;
-        serde_json::from_str(&body).map_err(|e| format!("a row's `body`: {e}"))
-    };
-    found.iter().map(kept).collect()
 }

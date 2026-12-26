@@ -10,13 +10,14 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sluice_seams::ReadRefused;
 
+use crate::host_facts::Problem;
 use crate::machine::facts::ReadFact;
 use crate::machine::Request;
 use crate::records::to_document;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refusal {
-    /// The remote its rounds could not read.
+    /// The remote its rounds could not read, or the first of the pools.
     pub remote: String,
     /// When its first round was refused.
     pub since: String,
@@ -47,6 +48,10 @@ pub enum Of {
 /// One ref asked for and what git said of its refusal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cause {
+    /// The remote or the pool that was asked.
+    pub remote: String,
+    /// How many reads met it.
+    pub times: u64,
     pub asked: String,
     pub said: String,
     /// When a round first met it.
@@ -92,18 +97,71 @@ impl Refusal {
         let met = r
             .causes
             .iter()
-            .position(|c| c.asked == read.asked && c.said == read.said);
-        let cause = match met {
+            .position(|c| c.remote == read.remote && c.asked == read.asked && c.said == read.said);
+        let mut cause = match met {
             Some(i) => r.causes.remove(i),
             None => Cause {
+                remote: read.remote.clone(),
+                times: 0,
                 asked: read.asked.clone(),
                 said: read.said.clone(),
                 at: now.into(),
                 logged: false,
             },
         };
+        cause.times += 1;
         r.causes.push(cause);
         r
+    }
+
+    /// The refusal that the problems `open`, left by a process before this
+    /// one, are: each said already, and met by no round of this one. None
+    /// where there are none.
+    pub fn left_open<'a>(open: impl Iterator<Item = &'a Problem>) -> Option<Refusal> {
+        let open: Vec<&Problem> = open.collect();
+        let first = open.first()?;
+        let cause = |p: &&Problem| Cause {
+            remote: p.asked_of.clone().unwrap_or_default(),
+            times: p.tries,
+            asked: p.asked_for.clone().unwrap_or_default(),
+            said: p.words.clone(),
+            at: p.since.clone(),
+            logged: true,
+        };
+        Some(Refusal {
+            remote: first.asked_of.clone().unwrap_or_default(),
+            since: first.since.clone(),
+            rounds: open.iter().map(|p| p.tries).max().unwrap_or_default(),
+            causes: open.iter().map(cause).collect(),
+            ended: None,
+            earlier: Vec::new(),
+        })
+    }
+
+    /// A round read `pool` again at `now`: its causes end there, and those of
+    /// another pool go on.
+    pub fn read_again_of(mut self, pool: &str, now: &str) -> Refusal {
+        let (its, others): (Vec<Cause>, Vec<Cause>) =
+            self.causes.into_iter().partition(|c| c.remote == pool);
+        self.causes = others;
+        if its.is_empty() {
+            return self;
+        }
+        let ended = Refusal {
+            remote: pool.into(),
+            since: its.iter().map(|c| c.at.clone()).min().unwrap_or_default(),
+            rounds: its.iter().map(|c| c.times).sum(),
+            causes: its,
+            ended: Some(now.into()),
+            earlier: std::mem::take(&mut self.earlier),
+        };
+        match self.causes.is_empty() {
+            true => ended,
+            false => Refusal {
+                earlier: vec![ended],
+                ..self
+            },
+        }
     }
 
     /// A round read the remote again at `now`: the refusal ends there.
@@ -132,7 +190,7 @@ impl Refusal {
             self.earlier.iter().flat_map(|r| r.unwritten(of)).collect();
         let fact = |c: &Cause| ReadFact {
             of,
-            remote: self.remote.clone(),
+            remote: c.remote.clone(),
             asked: c.asked.clone(),
             said: c.said.clone(),
             rounds: self.rounds,
@@ -354,6 +412,8 @@ mod tests {
                 "since": "2026-10-26T09:16:40Z",
                 "rounds": 1,
                 "causes": [{
+                    "remote": "origin",
+                    "times": 1,
                     "asked": "refs/heads/main",
                     "said": NOT_FOUND,
                     "at": "2026-10-26T09:16:40Z",

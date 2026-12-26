@@ -8806,6 +8806,10 @@ fn quarantine_status_lines(q: &sluice_core::ops::QuarantineView) -> Vec<String> 
     lines
 }
 
+/// Who lets a checkout go with `sluice release`, as `sluice withdraw` names
+/// whoever runs it by hand.
+pub(crate) const BY_HAND: &str = "operator";
+
 /// The names of a combination's checkout begin so: `sluice/try/<branch>/<n>`.
 const CHECKOUT: &str = "sluice/try/";
 
@@ -8830,7 +8834,7 @@ fn release_checkout(
     let outcome = match branch {
         Some(b) => {
             let _lock = s.seams().state.wait_lock(b)?;
-            s.release_held(b, name, accept)?
+            s.release_held(b, name, accept, BY_HAND)?
         }
         None => None,
     };
@@ -8843,7 +8847,7 @@ fn release_checkout(
     };
     let text = match &how {
         None => "nothing to release".to_string(),
-        Some(Releasing::Released) => {
+        Some(Releasing::Released | Releasing::NothingRun) => {
             format!("released {name}: the release command run, its checkout removed, its ports free")
         }
         Some(Releasing::Gone { ran, failed }) => format!(

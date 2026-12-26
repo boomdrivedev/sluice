@@ -13,6 +13,7 @@ pub mod branches;
 pub mod costs;
 pub mod deliveries;
 pub mod equip;
+pub mod host_facts;
 pub mod life;
 pub mod line;
 pub mod links;
@@ -543,7 +544,7 @@ impl<'a> Sluice<'a> {
         for (submission, (behind, why)) in &line.waits_behind {
             state.keep_wait_behind(branch, *submission, *behind, *why)?;
         }
-        if line.pending.is_empty() && !always {
+        if line.pending.is_empty() && line.host_events.is_empty() && !always {
             return Ok(Written::Written(line.version));
         }
         let refusal = self.refusal(branch)?;
@@ -567,6 +568,9 @@ impl<'a> Sluice<'a> {
             carried.clear();
         }
         if with.pending.is_empty() {
+            if self.keep_facts(&with) {
+                self.facts_written(branch, refusal, intake, pool);
+            }
             return Ok(Written::Written(line.version));
         }
         #[cfg(debug_assertions)]
@@ -643,31 +647,8 @@ impl<'a> Sluice<'a> {
                     self.send_life(&line.branch, s, at);
                 }
             }
-            // The write stands whatever this does: a line not marked is
-            // written again by the next write, which decides nothing.
-            if let Some(r) = refusal.filter(|_| !carried.is_empty()) {
-                if let Err(e) = self.keep_refusal(&line.branch, r.written().as_ref()) {
-                    tracing::warn!(
-                        sluice.branch = line.branch,
-                        "noting the refusal's lines as written failed: {e:#}"
-                    );
-                }
-            }
-            if let Some(r) = intake.filter(|_| !carried.is_empty()) {
-                if let Err(e) = self.keep_intake_refusal(&line.branch, r.written().as_ref()) {
-                    tracing::warn!(
-                        sluice.branch = line.branch,
-                        "noting the intake refusal's lines as written failed: {e:#}"
-                    );
-                }
-            }
-            if let Some(r) = pool.filter(|_| !carried.is_empty()) {
-                if let Err(e) = self.keep_pool_refusal(&line.branch, r.written().as_ref()) {
-                    tracing::warn!(
-                        sluice.branch = line.branch,
-                        "noting the pool refusal's lines as written failed: {e:#}"
-                    );
-                }
+            if self.keep_facts(&with) {
+                self.facts_written(branch, refusal, intake, pool);
             }
         }
         Ok(written)
@@ -737,6 +718,130 @@ impl<'a> Sluice<'a> {
         );
     }
 
+    /// Keep in this computer's own store what `line` says of this computer
+    /// alone, once the branch's own events stand; whether it did. A store that
+    /// does not take it is said once, and the branch's work goes on: nothing
+    /// rests on it.
+    fn keep_facts(&self, line: &Line) -> bool {
+        let state = self.seams.state;
+        let said = state.facts_refused();
+        let kept = state.keep_facts(&line.branch, line.host_events.clone(), line.facts.tries());
+        match kept {
+            Ok(()) => true,
+            Err(e) => {
+                if said.is_none() {
+                    tracing::warn!(
+                        sluice.branch = line.branch,
+                        "this computer's own store did not take what is so of it alone: {e:#}"
+                    );
+                }
+                false
+            }
+        }
+    }
+
+    /// The refusals of `branch` that a write carried are said: a cause that is
+    /// not marked so is carried again by the next write, which changes
+    /// nothing.
+    fn facts_written(
+        &self,
+        branch: &str,
+        remote: Option<Refusal>,
+        intake: Option<Refusal>,
+        pool: Option<Refusal>,
+    ) {
+        type Keep<'a> = &'a dyn Fn(Option<&Refusal>) -> Result<()>;
+        let kept: [(Option<Refusal>, Keep<'_>); 3] = [
+            (remote, &|r| self.keep_refusal(branch, r)),
+            (intake, &|r| self.keep_intake_refusal(branch, r)),
+            (pool, &|r| self.keep_pool_refusal(branch, r)),
+        ];
+        for (refusal, keep) in kept {
+            let Some(refusal) = refusal else { continue };
+            if let Err(e) = keep(refusal.written().as_ref()) {
+                tracing::warn!(
+                    sluice.branch = branch,
+                    "noting a refusal's lines as written failed: {e:#}"
+                );
+            }
+        }
+    }
+
+    /// The refusal of `branch` that is of `of`: the one in memory, `kept`, or,
+    /// after a start, the problems that were left open. So the next read that
+    /// succeeds ends them, and one that fails in the same words says nothing
+    /// anew.
+    fn refusal_of(
+        &self,
+        branch: &str,
+        of: refused::Of,
+        kept: Option<Vec<u8>>,
+    ) -> Result<Option<Refusal>> {
+        if let Some(kept) = kept {
+            return Refusal::parse(&kept).map(Some);
+        }
+        let facts = self.seams.state.facts(branch)?;
+        let facts = facts
+            .as_deref()
+            .map(host_facts::HostFacts::parse)
+            .transpose()?;
+        Ok(facts.and_then(|facts| Refusal::left_open(facts.open(of))))
+    }
+
+    /// End each open problem that nothing tries any more, since the branch,
+    /// its remote or the pool that was asked is gone: at a start, and once
+    /// that is seen (rule 44c).
+    pub fn end_untried(&self) -> Result<()> {
+        for branch in self.seams.state.with_problems()? {
+            let tip = self.seams.branch.held(&branch)?;
+            let policy = match &tip {
+                Some(tip) => self.policy_at(tip)?,
+                None => None,
+            };
+            let remote = policy.as_ref().map(|p| p.remote_of(&branch)).transpose()?;
+            let remote = remote.flatten();
+            let pools = |name: &str| {
+                policy
+                    .as_ref()
+                    .is_some_and(|p| p.pools.iter().any(|p| p.name == name))
+            };
+            let gone = |p: &host_facts::Problem| match (&tip, p.reason.as_str()) {
+                (None, _) => true,
+                // A tree whose policy is not read says nothing of what is
+                // gone.
+                (Some(_), _) if policy.is_none() => false,
+                (_, "remote_not_read" | "pull_requests_not_read" | "local_branch_not_updated") => {
+                    remote.is_none()
+                }
+                (_, "pool_not_read") => !p.asked_of.as_deref().is_some_and(pools),
+                _ => false,
+            };
+            let facts = self.seams.state.facts(&branch)?;
+            let Some(mut facts) = facts
+                .as_deref()
+                .map(host_facts::HostFacts::parse)
+                .transpose()?
+            else {
+                continue;
+            };
+            let turn = machine::Turn {
+                at: self.now(),
+                id: turns::new_id(&self.peer.name, &branch),
+                host: self.peer.name.clone(),
+                client: String::new(),
+                repository: self.peer.repository.clone(),
+                outputs: String::new(),
+            };
+            let events = facts.untried(&turn, &branch, gone);
+            if !events.is_empty() {
+                self.seams
+                    .state
+                    .keep_facts(&branch, events, facts.tries())?;
+            }
+        }
+        Ok(())
+    }
+
     /// The lines of this host's refusal of `branch`'s remote not yet in
     /// its log, in a write holding nothing else, read again when the write
     /// is refused.
@@ -754,11 +859,8 @@ impl<'a> Sluice<'a> {
     /// it beside the branch's records
     /// (`a-refused-remote-read-is-logged-once-per-cause-and-host`).
     fn refusal(&self, branch: &str) -> Result<Option<Refusal>> {
-        self.seams
-            .state
-            .refusal(branch)?
-            .map(|b| Refusal::parse(&b))
-            .transpose()
+        let kept = self.seams.state.refusal(branch)?;
+        self.refusal_of(branch, refused::Of::Remote, kept)
     }
 
     /// Keep `refusal` as this host's refusal of `branch`'s remote, or, with
@@ -784,11 +886,8 @@ impl<'a> Sluice<'a> {
     /// This host's refusal of `branch`'s intake, as the records seam keeps
     /// it beside its refusal of the remote.
     pub fn intake_refusal(&self, branch: &str) -> Result<Option<Refusal>> {
-        self.seams
-            .state
-            .intake_refusal(branch)?
-            .map(|b| Refusal::parse(&b))
-            .transpose()
+        let kept = self.seams.state.intake_refusal(branch)?;
+        self.refusal_of(branch, refused::Of::Intake, kept)
     }
 
     /// Keep `refusal` as this host's refusal of `branch`'s intake, or, with
@@ -803,11 +902,8 @@ impl<'a> Sluice<'a> {
     /// This host's refusal of the reads of `branch`'s pools' jobs, as the
     /// records seam keeps it.
     pub fn pool_refusal(&self, branch: &str) -> Result<Option<Refusal>> {
-        self.seams
-            .state
-            .pool_refusal(branch)?
-            .map(|b| Refusal::parse(&b))
-            .transpose()
+        let kept = self.seams.state.pool_refusal(branch)?;
+        self.refusal_of(branch, refused::Of::Pool, kept)
     }
 
     /// Keep `refusal` as this host's refusal of `branch`'s pools' reads, or,
@@ -847,12 +943,29 @@ impl<'a> Sluice<'a> {
     /// pools' reads, where one stands, ends, its `read-again` line marked
     /// `pool` owed as the refusal's are.
     pub(crate) fn note_pool_read(&self, branch: &str) {
+        self.pool_read(branch, None);
+    }
+
+    /// [`Sluice::note_pool_read`] of `pool` alone: what stands of another pool
+    /// goes on, since each pool is a problem of its own.
+    pub fn note_read_of_pool(&self, branch: &str, pool: &str) {
+        self.pool_read(branch, Some(pool));
+    }
+
+    fn pool_read(&self, branch: &str, pool: Option<&str>) {
         let noted = (|| -> Result<()> {
-            let Some(mut r) = self.pool_refusal(branch)? else {
+            let Some(r) = self.pool_refusal(branch)? else {
                 return Ok(());
             };
             if r.ended.is_none() {
-                r.read_again(&self.now());
+                let r = match pool {
+                    Some(pool) => r.read_again_of(pool, &self.now()),
+                    None => {
+                        let mut r = r;
+                        r.read_again(&self.now());
+                        r
+                    }
+                };
                 self.keep_pool_refusal(branch, Some(&r))?;
             }
             Ok(())

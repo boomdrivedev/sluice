@@ -670,6 +670,8 @@ pub enum Change {
         failed: Option<String>,
         /// What the operator accepted, where a person let it go.
         forced: Option<String>,
+        /// Who let it go by hand; none where sluice did it by itself.
+        by: Option<String>,
     },
     /// The release of a place failed.
     ReleaseFailed {

@@ -1109,14 +1109,21 @@ impl Runs {
     /// supervisor write the result there, and a removal racing that write
     /// fails.
     pub fn remove(&self, name: &str) -> Result<()> {
+        self.remove_ran(name).map(|_| ())
+    }
+
+    /// [`Runs::remove`], and whether a release command ran. That of a whole
+    /// session's place reads as run.
+    pub fn remove_ran(&self, name: &str) -> Result<bool> {
         if is_session(name) && session_run(name).is_none() {
-            return self.remove_all(name);
+            return self.remove_all(name).map(|()| true);
         }
         self.end(name)?;
         let dir = self.dir(name);
         self.let_go(&dir, self.processes.now() + Duration::from_secs(30))?;
-        self.release(&dir)?;
-        remove_dir(&dir)
+        let ran = self.release_in(&dir, None)?;
+        remove_dir(&dir)?;
+        Ok(ran)
     }
 
     /// End the run of the place `name`, which is no session's, and run its
