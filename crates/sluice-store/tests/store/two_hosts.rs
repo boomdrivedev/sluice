@@ -468,6 +468,120 @@ fn a_lead_that_slept_before_its_push_acts_on_nothing() {
     });
 }
 
+/// A submit of `work` by `computer`, whose event no other computer has until
+/// the cloud lets its pushes go. The number that it is told in the end.
+fn submits_held(
+    fakes: &Fakes,
+    cloud: &Cloud,
+    computer: &Arc<Computer>,
+    work: &'static str,
+) -> std::thread::JoinHandle<u64> {
+    cloud.hold_pushes_of(computer.token);
+    fakes.world.be_host(computer.name);
+    let before = computer.decisions().len();
+    let (of, by) = (Fakes::of(fakes.world.clone()), computer.clone());
+    let submits =
+        std::thread::spawn(move || submit(&sluice(&of, &by.state, by.peer()), work, None));
+    until("its event", || computer.decisions().len() > before);
+    submits
+}
+
+/// The first numbers of a repository's submissions that `computer` holds,
+/// each with whether it counts.
+fn starts_of(computer: &Computer) -> Vec<(serde_json::Value, serde_json::Value)> {
+    let events = computer.stores.events(&Drive::named(DRIVE)).unwrap();
+    let starts = events
+        .into_iter()
+        .filter(|(name, _)| name.ends_with(".SubmissionNumberingStarted"));
+    let applied = |id: &serde_json::Value| {
+        let id = id.as_str().unwrap();
+        let rows = format!("select applied from branch_events where id = '{id}'");
+        computer.stores.rows(&Drive::named(DRIVE), &rows).unwrap()[0]["applied"].clone()
+    };
+    starts
+        .map(|(_, e)| {
+            (
+                e["first_submission_number"].clone(),
+                applied(&e["event_id"]),
+            )
+        })
+        .collect()
+}
+
+/// `sluice-host-decides-each-branchs-events-in-turn@bec4921f1302`: two
+/// computers that submit the first work of a repository at once read the same
+/// landings at the remote, so both start the numbers at one number. The first
+/// start in the log counts, and each submission has a number of its own.
+#[test]
+fn two_first_submissions_at_once_have_two_numbers() {
+    let fakes = world(SIGNED);
+    fakes.world.on_remote(BRANCH);
+    let git = FakeGit::on_a_remote();
+    git.landed_at_the_remote(330);
+    with_two(
+        |_| git.clone(),
+        |cloud, a, b, _| {
+            work(&fakes, "unit/a", &[("a/lib", Some("a2"))]);
+            work(&fakes, "unit/b", &[("a/other", Some("b"))]);
+            let of_a = submits_held(&fakes, cloud, a, "unit/a");
+            let of_b = submits_held(&fakes, cloud, b, "unit/b");
+            cloud.let_pushes_go(a.token);
+            until("a's submission", || of_a.is_finished());
+            cloud.let_pushes_go(b.token);
+            until("b's submission", || of_b.is_finished());
+            assert_eq!((of_a.join().unwrap(), of_b.join().unwrap()), (331, 332));
+            until("one log", || a.version() == b.version());
+            for computer in [a, b] {
+                let starts = [(json!(331), json!(1)), (json!(331), json!(0))];
+                assert_eq!(starts_of(computer), starts);
+                assert_eq!(computer.state.next_number(BRANCH).unwrap().number, 333);
+            }
+        },
+    );
+}
+
+/// `sluice-host-decides-each-branchs-events-in-turn@bec4921f1302`: a start of
+/// the numbers that a computer decided before it slept, and that the store
+/// orders after others landed, changes no number.
+#[test]
+fn a_late_start_of_the_numbers_changes_none() {
+    let fakes = world(SIGNED);
+    fakes.world.signs_as("box");
+    fakes.world.on_remote(BRANCH);
+    let git = FakeGit::on_a_remote().signing_as("box");
+    git.trust(&["box"]);
+    git.landed_at_the_remote(330);
+    let of = |_: &str| git.moving(Fakes::of(fakes.world.clone()).state);
+    with_two(of, |cloud, a, b, _| {
+        work(&fakes, "unit/a", &[("a/lib", Some("a2"))]);
+        work(&fakes, "unit/b", &[("a/other", Some("b"))]);
+        let of_a = submits_held(&fakes, cloud, a, "unit/a");
+        b.takes_the_lead(&fakes);
+        let first = submit(&sluice(&fakes, &b.state, b.peer()), "unit/b", None);
+        assert_eq!(first, 331);
+        let stage = |id| {
+            let read = sluice(&fakes, &b.state, b.peer()).state_on(BRANCH, id);
+            read.unwrap().expect("its record").state
+        };
+        for _ in 0..16 {
+            if stage(first) == Stage::Landed {
+                break;
+            }
+            round(&fakes, b);
+        }
+        assert_eq!(stage(first), Stage::Landed);
+
+        cloud.let_pushes_go(a.token);
+        until("a's submission", || of_a.is_finished());
+        assert_eq!(of_a.join().unwrap(), 332);
+        until("one log", || a.version() == b.version());
+        let starts = [(json!(331), json!(1)), (json!(331), json!(0))];
+        assert_eq!(starts_of(b), starts);
+        assert_eq!(stage(first), Stage::Landed);
+        assert_eq!(stage(332), Stage::Queued);
+    });
+}
+
 /// A branch on a remote whose policy names no signer: a computer counts the
 /// results that it recorded itself, and never what another says passed.
 #[test]

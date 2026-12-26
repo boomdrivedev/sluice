@@ -1097,7 +1097,13 @@ impl State for StoreState {
         let starts = last.is_none();
         let last = match last {
             Some(last) => last,
-            None => self.git.highest_landing(branch)?.unwrap_or(0),
+            // The remote is asked right before the count starts, so two
+            // computers that start it at once read the same landings. Where it
+            // does not answer, nothing is written.
+            None => {
+                self.fetch_work(branch)?;
+                self.git.highest_landing(branch)?.unwrap_or(0)
+            }
         };
         Ok(NextNumber {
             number: u64::try_from(last)? + 1,

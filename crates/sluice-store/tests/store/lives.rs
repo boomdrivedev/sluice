@@ -670,6 +670,33 @@ fn a_first_number_follows_the_highest_landing() {
     });
 }
 
+/// The count starts at what the remote holds as it is asked, and where the
+/// remote does not answer, a submit writes nothing and says why.
+#[test]
+fn a_first_number_is_read_at_the_remote() {
+    in_life_on(FakeGit::on_a_remote(), SIGNED, |life| {
+        life.fakes.world.on_remote(BRANCH);
+        life.git.landed_at_the_remote(330);
+        life.git.silent(Some("origin does not answer"));
+        let why = life.state.next_number(BRANCH).unwrap_err().to_string();
+        assert!(why.contains("origin does not answer"), "{why}");
+        work(&life.fakes, "unit/a", &[("a/lib", Some("a2"))]);
+        let request = SubmitRequest {
+            head: SubmitHead::Worktree("unit/a".into()),
+            branch: BRANCH.into(),
+            after: Vec::new(),
+            priority: 0,
+            subject: None,
+            trace: None,
+            drive: None,
+        };
+        assert!(life.sluice().submit(&request).is_err());
+        assert!(life.events().is_empty(), "{:?}", life.events());
+        life.git.silent(None);
+        assert_eq!(life.state.next_number(BRANCH).unwrap().number, 331);
+    });
+}
+
 /// Two clones of one name and no remote, on one computer: their branches
 /// would share one queue, though neither has the other's commits.
 #[test]

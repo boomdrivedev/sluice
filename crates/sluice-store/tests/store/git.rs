@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use sluice_core::records::{parse_lines, ResultLine};
@@ -24,6 +24,10 @@ struct Shared {
     /// The combinations whose signed results were changed since.
     changed: BTreeSet<Rev>,
     highest: Option<i64>,
+    /// A landing on the remote that this clone has not fetched.
+    unfetched: Option<i64>,
+    /// Why the remote does not answer.
+    silent: Option<String>,
 }
 
 /// The Git side of one computer's clone. Each clone of it has the same
@@ -84,6 +88,17 @@ impl FakeGit {
         self.shared().highest = Some(number);
     }
 
+    /// From now the remote holds a landing of the submission `number`, which
+    /// the clone has once it asked.
+    pub fn landed_at_the_remote(&self, number: i64) {
+        self.shared().unfetched = Some(number);
+    }
+
+    /// Whether the remote answers from now: `why` where it does not.
+    pub fn silent(&self, why: Option<&str>) {
+        self.shared().silent = why.map(Into::into);
+    }
+
     /// The heads that the remote holds now.
     pub fn heads(&self) -> BTreeSet<Rev> {
         self.shared().heads.clone()
@@ -129,6 +144,14 @@ impl Git for FakeGit {
     }
 
     fn fetch_work(&self, branch: &str) -> Result<()> {
+        {
+            let mut shared = self.shared();
+            if let Some(why) = &shared.silent {
+                bail!("{why}");
+            }
+            let fetched = shared.unfetched.take();
+            shared.highest = shared.highest.max(fetched);
+        }
         self.world.as_ref().map_or(Ok(()), |w| w.fetch_work(branch))
     }
 
