@@ -6,11 +6,14 @@
 //! The reset leaves a mark in each of those places ([`mark`]), at which an
 //! earlier sluice refuses the branch in its own words and writes nothing.
 
+use std::collections::BTreeSet;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 
+use crate::profiles::branches::Branches;
 use crate::profiles::local_refs::LocalRefs;
 use crate::profiles::pushed_refs::PushedRefs;
 use crate::programs::Programs;
@@ -120,22 +123,41 @@ pub fn say_at_start() {
 }
 
 /// `sluice mark-earlier` in the repository that holds `dir`: a mark in each
-/// record of an earlier sluice, in the clone and on each remote, each said
-/// on `out`. What else is there stays.
-pub fn mark(dir: &Path, programs: &Programs, out: &mut dyn Write) -> Result<i32> {
-    let open = |remote: &str| PushedRefs::open(dir, remote, programs.clone());
-    mark_through(&LocalRefs::open(dir)?, &open, out)
+/// record of an earlier sluice, in the clone and on each remote where one
+/// kept its records, or that `names` names, each said on `out`. What else is
+/// there stays.
+pub fn mark(dir: &Path, names: &[String], programs: &Programs, out: &mut dyn Write) -> Result<i32> {
+    let retry = Arc::new(crate::retry::Policy::command());
+    let branches = Branches::open_as(dir, None, retry, programs.clone())?;
+    mark_through(&branches, names, out)
 }
 
-/// [`mark`] in the clone of `local`, each remote as `open` reaches it. Each
-/// remote is asked for its records, since a clone made after them holds no
-/// copy. One that refuses keeps no other from its marks, and is named at the
-/// end.
-fn mark_through(
-    local: &LocalRefs,
-    open: &dyn Fn(&str) -> Result<PushedRefs>,
-    out: &mut dyn Write,
-) -> Result<i32> {
+/// The remotes that a policy of the repository names, by every branch that
+/// the clone holds. One whose remote cannot be told names none.
+fn named_remotes(branches: &Branches) -> Result<BTreeSet<String>> {
+    let local = branches.local();
+    let mut held = local.refs_under("refs/heads/")?;
+    for remote in local.remotes()? {
+        held.extend(local.refs_under(&format!("refs/remotes/{remote}/"))?);
+    }
+    let held: BTreeSet<String> = held.into_iter().map(|(branch, _)| branch).collect();
+    let remote = |branch: &String| branches.remote(branch).ok().flatten();
+    Ok(held.iter().filter_map(remote).collect())
+}
+
+/// [`mark`] through `branches`. An earlier sluice kept its records on the
+/// remotes that a policy names, and fetched them from there: any other
+/// remote can be another team's, whose queue a mark would stop, so it is
+/// marked only by its name. Each is asked for its records, since a clone
+/// made after them holds no copy. One that refuses keeps no other from its
+/// marks, and is named at the end.
+fn mark_through(branches: &Branches, names: &[String], out: &mut dyn Write) -> Result<i32> {
+    let local = branches.local();
+    let remotes = local.remotes()?;
+    if let Some(name) = names.iter().find(|name| !remotes.contains(name)) {
+        bail!("this repository has no remote {name}, and nothing is marked");
+    }
+    let policy = named_remotes(branches)?;
     let common = local.common_dir()?;
     let mut marked = 0;
     for branch in in_files(&common)? {
@@ -144,8 +166,17 @@ fn mark_through(
         marked += 1;
     }
     let mut refused = Vec::new();
-    for remote in local.remotes()? {
-        let listed = open(&remote).and_then(|pushed| {
+    for remote in remotes {
+        let own = policy.contains(&remote) || names.contains(&remote);
+        if !own && local.refs_under(&copies(&remote))?.is_empty() {
+            writeln!(
+                out,
+                "left {remote}, which no policy here names: if its records are this \
+                 repository's own, mark them with sluice mark-earlier {remote}"
+            )?;
+            continue;
+        }
+        let listed = branches.on_remote(&remote).and_then(|pushed| {
             let records = pushed.listed(&format!("{STATE}*"))?;
             Ok((pushed, records))
         });
@@ -183,7 +214,7 @@ fn mark_through(
         );
     }
     if marked == 0 {
-        writeln!(out, "no earlier sluice's record is here or on a remote")?;
+        writeln!(out, "no earlier sluice's record was found to mark")?;
     }
     Ok(0)
 }
@@ -211,7 +242,7 @@ fn mark_remote(pushed: &PushedRefs, branch: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     use super::*;
     use crate::profiles::pushed_refs::fake::World;
@@ -290,6 +321,23 @@ mod tests {
         })
     }
 
+    /// The marks of `sluice mark-earlier <names>` in `repo`, and what it said.
+    fn marks(world: &World, repo: &ScratchRepo, names: &[&str]) -> (Result<i32>, String) {
+        let retry = Arc::new(crate::retry::Policy::command().recording());
+        let branches = Branches::open_as(repo.path(), None, retry, world.programs());
+        let branches = branches.unwrap().through(world.remotes.clone());
+        let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+        let mut out = Vec::new();
+        let done = mark_through(&branches, &names, &mut out);
+        (done, String::from_utf8(out).unwrap())
+    }
+
+    /// A policy whose `main` is on origin.
+    const ON_ORIGIN: (&str, &str) = (
+        ".config/sluice.toml",
+        "[branches.main]\nrequired = [\"#gate\"]\nremote = \"origin\"\n",
+    );
+
     /// record-start's "A clone made after the record": a clone that never
     /// fetched the remote's record of `main` marks it there, past a remote
     /// that refuses, which it names. Once every remote answered, nothing is
@@ -297,7 +345,7 @@ mod tests {
     #[test]
     fn a_fresh_clone_marks_what_its_remote_holds() {
         crate::in_kit(|kit, _| {
-            let world = World::new(&kit, "earlier-fresh", &[POLICY]);
+            let world = World::new(&kit, "earlier-fresh", &[ON_ORIGIN]);
             let old = world.clone("a");
             let state = old.commit(&[], &[(HOME, "no JSON")]);
             world.push(&old, &state, "refs/sluice/state/main");
@@ -306,23 +354,7 @@ mod tests {
             world.remotes.refuse(away, "fatal: not today");
             let repo = world.clone("b");
             repo.config(&format!("[remote \"away\"]\n\turl = {away}\n"));
-            let marks = |repo: &ScratchRepo| {
-                let mut out = Vec::new();
-                let open = |remote: &str| {
-                    PushedRefs::open_through(
-                        repo.path(),
-                        remote,
-                        None,
-                        Arc::new(crate::retry::Policy::command().recording()),
-                        world.remotes.clone(),
-                        world.programs(),
-                    )
-                };
-                let local = LocalRefs::open(repo.path()).unwrap();
-                let done = mark_through(&local, &open, &mut out);
-                (done, String::from_utf8(out).unwrap())
-            };
-            let (done, said) = marks(&repo);
+            let (done, said) = marks(&world, &repo, &["away"]);
             assert_eq!(said, "marked refs/sluice/state/main on origin\n");
             let why = format!("{:#}", done.unwrap_err());
             assert!(why.contains("away: ") && why.contains("not today"), "{why}");
@@ -334,9 +366,52 @@ mod tests {
             old.set_ref("refs/sluice-fetched/origin/state/main", &state);
             let said = || found(&LocalRefs::open(old.path()).unwrap()).unwrap();
             assert!(said().unwrap().contains("record of bolt/x, main, and"));
-            assert_eq!(marks(&old).0.unwrap(), 0);
+            assert_eq!(marks(&world, &old, &[]).0.unwrap(), 0);
             assert_eq!(said(), None);
             assert_eq!(world.on_origin("refs/sluice/state/main"), Some(at));
+        })
+    }
+
+    /// record-start's "Another team's remote": a remote that no policy names
+    /// keeps its record and is named, until it is marked by its name or the
+    /// clone holds a record that was fetched from it.
+    #[test]
+    fn a_remote_that_no_policy_names_keeps_its_record() {
+        crate::in_kit(|kit, _| {
+            let world = World::new(&kit, "earlier-team", &[ON_ORIGIN]);
+            let team = ScratchRepo::new(kit.state(), "earlier-team-upstream");
+            let state = team.commit(&[], &[(HOME, "no JSON")]);
+            let record = "refs/sluice/state/main";
+            team.set_ref(record, &state);
+            let held = || {
+                LocalRefs::open(team.path())
+                    .unwrap()
+                    .read_ref(record)
+                    .unwrap()
+            };
+            let clone = |name: &str| {
+                let repo = world.clone(name);
+                let at = team.path().display();
+                repo.config(&format!("[remote \"upstream\"]\n\turl = {at}\n"));
+                repo
+            };
+            let repo = clone("a");
+            let (done, said) = marks(&world, &repo, &[]);
+            assert_eq!(done.unwrap(), 0);
+            assert!(said.contains("sluice mark-earlier upstream"), "{said}");
+            assert_eq!(held(), Some(state.clone()));
+
+            assert!(marks(&world, &repo, &["upstraem"]).0.is_err());
+            assert_eq!(held(), Some(state.clone()));
+            marks(&world, &repo, &["upstream"]).0.unwrap();
+            assert_ne!(held(), Some(state.clone()));
+
+            team.set_ref(record, &state);
+            let used = clone("b");
+            let own = used.commit(&[], &[(HOME, "no JSON")]);
+            used.set_ref("refs/sluice-fetched/upstream/state/main", &own);
+            marks(&world, &used, &[]).0.unwrap();
+            assert_ne!(held(), Some(state));
         })
     }
 

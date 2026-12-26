@@ -313,7 +313,7 @@ Points PRF-25, DEC-10 and DEC-13 and three points of the fourth reader are out o
 | No record is in a ref or a file | REC-06 | sluice-conformance: `refs_sluice_holds_only_its_five_kinds` |
 | The old signed runs stay as history | REC-14 | sluice-conformance: `the_old_signed_runs_are_never_read_or_written` |
 | The first start finds no earlier state | the brief | sluice: `an_earlier_record_is_named_and_never_read` |
-| An older sluice stops at the mark | the brief | sluice-conformance: `an_older_sluice_refuses_at_the_mark`; sluice: `a_fresh_clone_marks_what_its_remote_holds` |
+| An older sluice stops at the mark | the brief | sluice-conformance: `an_older_sluice_refuses_at_the_mark`; sluice: `a_fresh_clone_marks_what_its_remote_holds`, `a_remote_that_no_policy_names_keeps_its_record` |
 | A repository moves drives only with empty queues | NUM-01, NUM-09 | sluice-conformance: `a_repository_moves_only_with_empty_queues`, `a_wait_on_a_number_of_another_drive_says_so` |
 
 ## The accepted rules

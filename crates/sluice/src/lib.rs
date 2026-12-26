@@ -1051,10 +1051,15 @@ pub enum Command {
     /// A step of the upgrade from a sluice that kept its queue in files or
     /// refs: https://sluice.boomdrive.dev/guides/upgrade-to-the-store/. Run
     /// it once every host's older sluice has stopped, in each clone. It marks
-    /// the records in the clone and those on each of its remotes, goes on
-    /// past a remote that refuses, and names it.
-    #[command(after_help = "Example:\n  $ sluice mark-earlier")]
-    MarkEarlier,
+    /// the records in the clone, and those on each remote that a policy here
+    /// names or that this clone fetched a record from. It names every other
+    /// remote and leaves it, goes on past one that refuses, and names that.
+    #[command(after_help = "Examples:\n  $ sluice mark-earlier\n  $ sluice mark-earlier upstream")]
+    MarkEarlier {
+        /// A remote to mark though no policy here names it.
+        #[arg(value_name = "REMOTE")]
+        remotes: Vec<String>,
+    },
 }
 
 /// Who pushes a branch that lives on a remote, for `sluice status`.
@@ -2161,7 +2166,7 @@ impl Cli {
                     JobCommand::Release { .. } => "job release",
                 },
                 Command::Credential { .. } => "credential",
-                Command::MarkEarlier => "mark-earlier",
+                Command::MarkEarlier { .. } => "mark-earlier",
             },
         };
         format!("sluice {words}")
@@ -3342,7 +3347,9 @@ fn dispatch(
             identity::helper(&operation, &mut std::io::stdin().lock(), out)?;
             Ok(0)
         }
-        Command::MarkEarlier => earlier::mark(&caller::folder()?, &host.programs()?, out),
+        Command::MarkEarlier { remotes } => {
+            earlier::mark(&caller::folder()?, &remotes, &host.programs()?, out)
+        }
         // The hook binds no repository: it asks `sluice host`
         // (`the-git-hook-asks-sluice-host`).
         Command::Hook { name, .. } => anyhow::bail!("sluice's {name} hook binds no repository"),

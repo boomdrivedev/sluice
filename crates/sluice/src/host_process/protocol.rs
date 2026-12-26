@@ -697,6 +697,9 @@ pub enum Request {
         folder: PathBuf,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         caller: BTreeMap<String, String>,
+        /// The remotes to mark though no policy names them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        remotes: Vec<String>,
     },
     /// `sluice guard`: why the Claude Code guard refuses the Bash call
     /// `command`, run in `folder`, as `sluice host` judges it.

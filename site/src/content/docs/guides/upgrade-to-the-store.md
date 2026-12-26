@@ -40,23 +40,42 @@ host process start afresh as the new one, whatever is queued.
    Every host that serves the repository must have stopped before the next
    step.
 
-4. **Install the new sluice, and start it on one host.** Any command that
+4. **Keep a copy of the old records.** Step 6 replaces a record on a remote
+   whole, and with it the only list of what was open there. For each remote
+   that your policy names, in one clone:
+
+   ```sh
+   git fetch origin '+refs/sluice/state/*:refs/sluice-earlier/*'
+   git for-each-ref --format='%(refname)' refs/sluice-earlier
+   ```
+
+   The second command names each branch that has a record. If step 2 left
+   nothing open, that is all. Otherwise read [what was
+   open](#what-was-open) now.
+
+5. **Install the new sluice, and start it on one host.** Any command that
    changes something starts it, or the service does. The command that
    starts it says at the terminal which branches of its repository had a
    record, and the host's log says it for each clone.
 
-5. **Mark the old records.** Run this in each clone on each host:
+6. **Mark the old records of that host and of the remotes.** Run this in
+   each clone on that host:
 
    ```sh
    sluice mark-earlier
    ```
 
-   It marks the records in that clone, and those that each of its remotes
-   holds. An older sluice refuses a branch at the mark, and says to take a
-   newer version. If a remote refuses, the command goes on with the others
-   and names it. Run it again once that remote answers.
+   It marks the records in that clone, and those on each remote that a
+   policy of the repository names or that the clone fetched a record from.
+   An older sluice refuses a branch at the mark, and says to take a newer
+   version. If a remote refuses, the command goes on with the others and
+   names it. Run it again once that remote answers.
 
-6. **Bring a pool's workflow up to date.** Skip this without a [pool on
+   It leaves every other remote alone and names it, because that remote can
+   be another team's, whose queue the mark would stop. If the records there
+   are yours, give its name: `sluice mark-earlier upstream`.
+
+7. **Bring a pool's workflow up to date.** Skip this without a [pool on
    GitHub Actions](/guides/pools/#github-actions). Set the pool's `action`
    in the policy to the release of sluice's action for this version, run
    `sluice init actions --force`, and commit both to the default branch by
@@ -64,17 +83,46 @@ host process start afresh as the new one, whatever is queued.
    what the new sluice sends it, and a queue that needs the pool can't land
    the pool's own mend.
 
-7. **Submit again** what you withdrew.
+8. **Submit again** what you withdrew.
 
-8. **Start the other hosts.** Several hosts share a queue only through a
-   drive that syncs. Hosts that shared one through the remote alone don't
-   any more: one of them leads the branch, and the others are refused with
-   its name. [Attach them to one
-   drive](/guides/executors-and-systems/#what-the-hosts-share) first.
+9. **Bring in each other host,** one at a time. Several hosts share a queue
+   only through a drive that syncs. Hosts that shared one through the remote
+   alone don't any more: one of them leads the branch, and the others are
+   refused with its name. So on each:
 
-9. **Restart `flume host`**, if you run Flume beside sluice. It keeps what
-   it read of a branch by the branch's version, and the versions begin
-   again.
+   1. [Attach it to the drive](/guides/executors-and-systems/#what-the-hosts-share).
+   2. Install the new sluice, and start it.
+   3. Run `sluice mark-earlier` in each of its clones, for the records in
+      them.
+
+10. **Restart `flume host`**, if you run Flume beside sluice. It keeps what
+    it read of a branch by the branch's version, and the versions begin
+    again.
+
+## What was open
+
+An old record holds one file for each submission that wasn't finished, and
+the outcomes that were still to be told. In the copy of step 4, for `main`:
+
+```sh
+git ls-tree --name-only refs/sluice-earlier/main submissions/
+git show refs/sluice-earlier/main:submissions/14.json
+git show refs/sluice-earlier/main:branch.json
+```
+
+The first command prints a file for each submission. In such a file,
+`state` says where it stood, `head` is its commit and `from` is who
+submitted it. In `branch.json`, `outbox` lists the outcomes that nobody
+was told yet, each with its submission's number.
+
+A branch on no remote has its record in the clone, in the folder
+`sluice/<branch>/` of the directory that `git rev-parse --git-common-dir`
+prints. Its `submissions/` and `branch.json` read the same way. The mark
+replaces the file `version` there and leaves the others, but read them
+before you mark.
+
+Once you need the copy no more, remove its refs with `git update-ref -d
+refs/sluice-earlier/main`.
 
 ## What to expect after
 
@@ -83,5 +131,9 @@ counts. The numbers of submissions go on after the last one that landed on
 the remote. `refs/sluice/runs` stays on the remote as history, and nothing
 reads it.
 
-If you already installed the new sluice over a queue that wasn't empty,
-start at step 3 and submit again whatever was open.
+## If you installed it over a queue that wasn't empty
+
+Nothing is lost yet: the new sluice leaves the old records as they were
+until you mark them. Go on at step 3, and don't leave out step 4: its copy
+tells you what was open and which outcomes nobody was told. Submit that
+work again at step 8.

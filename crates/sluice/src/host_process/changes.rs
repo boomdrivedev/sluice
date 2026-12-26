@@ -132,7 +132,7 @@ fn parts(request: &Request) -> (PathBuf, BTreeMap<String, String>, bool) {
         } => (folder.clone(), caller.clone(), *json),
         Request::Init { folder, caller, .. }
         | Request::PoolCheck { folder, caller, .. }
-        | Request::MarkEarlier { folder, caller } => (folder.clone(), caller.clone(), false),
+        | Request::MarkEarlier { folder, caller, .. } => (folder.clone(), caller.clone(), false),
         _ => (PathBuf::new(), BTreeMap::new(), false),
     }
 }
@@ -733,7 +733,7 @@ fn cli_of(request: Request) -> Cli {
             list: false,
         }),
         Request::Previews { json, .. } => Some(Command::Previews { json }),
-        Request::MarkEarlier { .. } => Some(Command::MarkEarlier),
+        Request::MarkEarlier { remotes, .. } => Some(Command::MarkEarlier { remotes }),
         _ => None,
     };
     Cli {

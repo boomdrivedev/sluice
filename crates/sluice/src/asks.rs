@@ -267,7 +267,11 @@ fn change_request_from(
             caller: crate::caller::set_up(),
             branch: branch.clone(),
         },
-        Some(Command::MarkEarlier) => Request::MarkEarlier { folder, caller },
+        Some(Command::MarkEarlier { remotes }) => Request::MarkEarlier {
+            folder,
+            caller,
+            remotes: remotes.clone(),
+        },
         Some(Command::Protect {
             remove,
             json,
