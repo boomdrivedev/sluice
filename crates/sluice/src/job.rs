@@ -268,7 +268,7 @@ impl Given {
 /// policy there. What a sign job runs, what it installs and where its
 /// credentials go come from it alone. Where it has no policy, or one that does
 /// not name the run's pool, the sign job installs and pushes nothing, and
-/// signs. The run's inputs say what the run was
+/// signs what ran on a runner that it takes ([`Own::takes`]). The run's inputs say what the run was
 /// asked, and the policy at their base what its gate asks.
 struct Own {
     at: Rev,
@@ -285,22 +285,27 @@ impl Own {
         Ok(Own { at, policy })
     }
 
-    /// Refuses `start` where its runner is not the one that this commit's
-    /// policy names for the run's system in the run's pool. Where it names
-    /// none, the policy at the run's base alone decides ([`Given::of_event`]).
+    /// Refuses `start` where this commit has a policy and no pool on GitHub of
+    /// it, by whatever name, names the start's runner for the run's system:
+    /// what is signed as a system's ran on a machine that this commit names for
+    /// it. With no policy here, the one at the run's base decides
+    /// ([`Given::of_event`]).
     fn takes(&self, start: &Start) -> Result<()> {
-        let name = pool_of_claim(&start.claim)?;
-        let pool = self
-            .policy_of(name)
-            .and_then(|p| p.pools.iter().find(|p| p.name == name));
+        let Some(policy) = &self.policy else {
+            return Ok(());
+        };
         let system = start.run.system.as_deref();
-        let named = system.and_then(|s| pool?.runners.get(s));
-        if let Some(named) = named.filter(|r| **r != start.runner) {
+        let names = |p: &Pool| {
+            let mut runners = p.runners.iter();
+            p.kind.0 == "github"
+                && runners.any(|(s, r)| *r == start.runner && system.is_none_or(|of| of == s))
+        };
+        if !policy.pools.iter().any(names) {
             bail!(
-                "[pools.{name}] at {} names the runner {named} for the run's system, and the run \
-                 is on {}; nothing is signed",
+                "no pool on GitHub at {} names the runner {} for {}; nothing is signed",
                 self.at,
-                start.runner
+                start.runner,
+                system.unwrap_or("any system")
             );
         }
         Ok(())

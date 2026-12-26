@@ -116,7 +116,7 @@ fn steps_of(job: &str) -> Vec<own_steps::Seg> {
 /// gives it, [`run_job`]. Nothing else of the workflow is the repository's.
 /// So the run job asks for no permission that sluice does not write, since
 /// it runs the combination's code
-/// (`a-pools-run-hands-over-through-the-drives-registry@002bfd75f72e`).
+/// (`a-launched-run-runs-in-one-job-and-is-signed-in-another@021fb0b865e3`).
 fn layout() -> Layout<'static> {
     layout_of(&job_of)
 }

@@ -34,7 +34,7 @@ const WRITES_IT: &str = "sluice init actions --force writes it again and keeps y
 /// `sluice-pr.yml` where it is not what `sluice init actions` writes from
 /// the tree's policy; and each of them whose run job, which runs the
 /// combination's code, asks to write packages or for an identity token
-/// (`a-pools-run-hands-over-through-the-drives-registry@002bfd75f72e`).
+/// (`a-launched-run-runs-in-one-job-and-is-signed-in-another@021fb0b865e3`).
 /// What a revision of the branch's own holds so already,
 /// its current one or the one a submitted head was cut from, is refused in no
 /// tree that leaves it, and neither is a file of sluice's that the followed
@@ -774,7 +774,7 @@ mod tests {
         assert_eq!(of(&[(AT, other)]), []);
     }
 
-    /// satisfies: `a-pools-run-hands-over-through-the-drives-registry@002bfd75f72e`:
+    /// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another@021fb0b865e3`:
     /// a workflow whose run job asks to write packages or for an identity
     /// token is refused, naming the job and the permission, whether the job
     /// asks for it, the workflow does for every job, or it asks for

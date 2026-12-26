@@ -19,7 +19,7 @@ pub const TRUST_RULE: &str = "a-run-counts-only-through-a-signer-the-gate-trusts
 
 /// The rule a workflow breaks whose run job asks to write, by its claim's
 /// name.
-pub const RUN_JOB_RULE: &str = "a-pools-run-hands-over-through-the-drives-registry";
+pub const RUN_JOB_RULE: &str = "a-launched-run-runs-in-one-job-and-is-signed-in-another";
 
 /// The permissions that a run job may not ask to write: the registry's, and
 /// that of the identity it could sign with.
@@ -550,7 +550,7 @@ fn untrusted<'p>(
 /// it asks for, each with its access: one refusal for each that it asks to
 /// write and may not, since it runs the branch's code and holds no
 /// credential that writes
-/// (`a-pools-run-hands-over-through-the-drives-registry@002bfd75f72e`). A
+/// (`a-launched-run-runs-in-one-job-and-is-signed-in-another@021fb0b865e3`). A
 /// workflow that asks to write everything is given as asking for each.
 pub fn run_job_refusals(
     file: &str,

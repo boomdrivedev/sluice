@@ -198,8 +198,7 @@ pub(crate) fn run_input_names() -> Vec<String> {
 }
 
 /// What `launch` starts its workflow run with: the run whole, so its jobs
-/// read no record
-/// (`a-pools-run-hands-over-through-the-drives-registry@002bfd75f72e`).
+/// read no record (`a-launched-run-runs-in-one-job-and-is-signed-in-another@021fb0b865e3`).
 fn start_of(launch: &Launch) -> Start {
     Start {
         claim: launch.claim.clone(),

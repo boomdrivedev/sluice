@@ -352,7 +352,22 @@ impl Pooled {
     /// The run of a workflow that was started on `main` for the branch `x`,
     /// which stands at a commit of its own with `policy`; its run job done.
     fn for_a_branch(kit: &weir_resident::kit::Kit, name: &str, main: &str, policy: &str) -> Pooled {
+        Pooled::of_pool(kit, name, main, policy, "forge")
+    }
+
+    /// As [`Pooled::for_a_branch`], in the pool that `policy` names `pool`.
+    fn of_pool(
+        kit: &weir_resident::kit::Kit,
+        name: &str,
+        main: &str,
+        policy: &str,
+        pool: &str,
+    ) -> Pooled {
         let mut p = Pooled::under(kit, name, main);
+        p.start.claim = p
+            .start
+            .claim
+            .replace("pool/forge/", &format!("pool/{pool}/"));
         let world = &p.f.world;
         let policy = policy.replace("[branches.main]", "[branches.x]");
         let changes = [
@@ -906,9 +921,10 @@ fn a_sign_job_of_a_pool_that_its_own_commit_does_not_name_signs() {
     });
 }
 
-/// A sign job signs nothing for a start whose runner is not the one that the
-/// policy names for the run's system, at the commit that the workflow runs
-/// from and at the run's base.
+/// A sign job signs a run of any pool's name where a pool on GitHub names the
+/// run's runner for its system at the commit that the workflow runs from, and
+/// where the policy at the run's base names it too. It signs nothing for any
+/// other runner.
 #[test]
 fn a_sign_job_signs_no_run_of_another_runner() {
     support::in_kit(|kit| {
@@ -922,6 +938,23 @@ fn a_sign_job_signs_no_run_of_another_runner() {
             let why = format!("{:#}", p.job_sign().unwrap_err());
             assert!(why.contains("macos-26"), "{name}: {why}");
             assert!(!p.dir.join("sign/predicate.json").exists(), "{name}");
+        }
+        // A pool that the workflow's own commit does not name.
+        for (name, runner, signs) in [
+            ("other-pool-other-runner", "ubuntu-24.04", false),
+            ("other-pool-same-runner", "macos-15", true),
+        ] {
+            let of_x = on(runner).replace("[pools.forge]", "[pools.other]");
+            let p = Pooled::of_pool(&kit, name, POLICY, &of_x, "other");
+            let signed = p.job_sign();
+            let predicate = p.dir.join("sign/predicate.json").exists();
+            assert_eq!((signed.is_ok(), predicate), (signs, signs), "{name}");
+            let why = signed.map_or_else(|e| format!("{e:#}"), |_| String::new());
+            assert_eq!(
+                why.contains("names the runner ubuntu-24.04"),
+                !signs,
+                "{why}"
+            );
         }
     });
 }

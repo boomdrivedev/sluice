@@ -312,8 +312,8 @@ one that the host gives the run, and that revision is none or the host's own
 (`a_result_of_a_run_given_less_counts_for_nothing` in
 `crates/sluice/tests/in_process/pool_hand_over.rs`). Each job SHALL refuse a
 runner that the policy at the run's base does not name for the run's system.
-The sign job SHALL sign nothing where the policy at `GITHUB_SHA` names
-another runner for that system in the run's pool
+Where `GITHUB_SHA` has a policy, the sign job SHALL sign only if one of that
+policy's pools on GitHub, by whatever name, names the runner for that system
 (`a_sign_job_signs_no_run_of_another_runner` in
 `crates/sluice/tests/in_process/pool_hand_over.rs`).
 

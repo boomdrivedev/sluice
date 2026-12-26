@@ -29,8 +29,9 @@ bound.
 - `claim`: the run's claim. The title of the workflow run is
   `sluice <claim>`, by which the leading host finds it.
 - `runner`: the runner that the policy at `base` names for the run's system.
-  Each job refuses another. The sign job signs nothing either where the
-  policy at `GITHUB_SHA` names another runner for that system in that pool.
+  Each job refuses another. Where there is a policy at `GITHUB_SHA`, the
+  sign job signs only if one of its pools on GitHub, by whatever name, names
+  this runner for that system.
 - `run`: the run, as JSON in one text.
 
 ```json start
@@ -84,7 +85,7 @@ What the sign job runs, what it installs and where its credentials go come
 from the commit that the workflow itself runs from, `GITHUB_SHA`, and from
 the policy there. That holds for a run of any branch. Where that policy does
 not name the run's pool, or there is none, the sign job installs no setup and
-pushes no file, and signs.
+pushes no file, and goes on to sign.
 
 ## 2. The artifact of the run job
 

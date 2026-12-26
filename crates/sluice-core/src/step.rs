@@ -2800,7 +2800,7 @@ impl Sluice<'_> {
     /// Start `given`, a claimed run, as its pool's job was given it: its
     /// checks, its revision and its base are the inputs', and no record is
     /// read or written
-    /// (`a-pools-run-hands-over-through-the-drives-registry@002bfd75f72e`).
+    /// (`a-launched-run-runs-in-one-job-and-is-signed-in-another@021fb0b865e3`).
     /// The policy, the gate's limits and the tests are read at its base. The
     /// tree of a combination is held to the settings check first, but for
     /// the release rules, which the hosts judge; a revision that the branch
