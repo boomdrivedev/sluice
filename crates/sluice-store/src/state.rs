@@ -350,10 +350,19 @@ impl StoreState {
     /// key of an older one would be told to nobody.
     fn numbered_before(&self, held: &Held) -> Result<i64> {
         let names = [held.repository.as_str(), self.repository.as_str()];
-        let recorded = read::highest_recorded(&held.tables, names).map_err(unread)?;
+        let mut recorded = read::highest_recorded(&held.tables, names).map_err(unread)?;
         let (drive, _) = self.stores.drive_of(&self.repository)?;
+        // An older sluice kept what was submitted with no drive in `local`.
+        let local = Drive::local();
+        if drive != local && self.stores.folder(&local).is_dir() {
+            let store = self.stores.open(&local)?;
+            let tables = store
+                .tables()
+                .ok_or_else(|| anyhow!("the store {} is shut", local.store()))?;
+            recorded = recorded.max(read::highest_recorded(&tables, names).map_err(unread)?);
+        }
         let mut told = 0;
-        for drive in [drive, Drive::local()] {
+        for drive in [drive, local] {
             for name in names {
                 told = told.max(crate::deliveries::highest_number(
                     &self.stores,

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use sluice_core::records::State as Stage;
 use sluice_core::Peer;
+use sluice_events::{v1, Event};
 use sluice_fakes::Fakes;
 use sluice_seams::State as _;
 use sluice_store::drive::{host_calls, Accounts, Drive, Stores, HOST_TOML, SPOKEN};
@@ -129,6 +130,59 @@ fn a_repository_moves_only_with_empty_queues() {
             register(&accounts, "d1");
             let why = state.read(BRANCH).unwrap_err().to_string();
             assert!(why.contains("does not move to the drive d1"), "{why}");
+        };
+        kit.tasks().core(move |_| test()).await;
+        stores.shut().await;
+    });
+}
+
+/// The first number in a drive is above each one that an older sluice gave,
+/// which kept what was submitted with no drive in the store of `local`.
+#[test]
+fn a_first_number_is_above_what_an_older_sluice_recorded_with_no_drive() {
+    crate::run(|kit| async move {
+        let (host, accounts) = (kit.state().join("host"), kit.state().join("accounts"));
+        let clone = kit.state().join("clone");
+        for folder in [&host, &clone] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let build = Build::new("a test", "a test");
+        let stores = Stores::new(&host, kit.tasks(), SPOKEN, build).attached(Accounts {
+            folder: accounts.clone(),
+            keys: Arc::new(MemoryKeys::default()),
+            words: host_calls(),
+        });
+        let stores = Arc::new(stores);
+        let given = stores.clone();
+        let test = move || {
+            let old = |drive: &Drive, submission| {
+                let event = Event::Submitted(v1::Submitted {
+                    repository: v1::Repository("O/r".into()),
+                    branch: v1::Branch(BRANCH.into()),
+                    submission: v1::Submission(submission),
+                    head: v1::Revision("3f2a9c1e5b7d4f6a8c0e2b4d6f8a0c2e4b6d8f0a".into()),
+                    work: "unit/a".into(),
+                    agent: "claude".into(),
+                    subject: None,
+                    after: Vec::new(),
+                    priority: 0,
+                    attempt: 1,
+                    submitted_at: "2026-11-30T09:15:00Z".into(),
+                });
+                given.commit(drive, vec![event]).unwrap();
+            };
+            let state = StoreState::new(
+                given.clone(),
+                Arc::new(FakeGit::alone()),
+                REPOSITORY,
+                &clone,
+                HOST,
+            );
+            register(&accounts, "d1");
+            old(&Drive::named("d1"), 341);
+            assert_eq!(state.next_number(BRANCH).unwrap().number, 342);
+            old(&Drive::local(), 345);
+            assert_eq!(state.next_number(BRANCH).unwrap().number, 346);
         };
         kit.tasks().core(move |_| test()).await;
         stores.shut().await;
