@@ -621,7 +621,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         json: bool,
     },
-    /// `sluice init actions` or `sluice init codebuild`, run in `sluice
+    /// `sluice init actions`, run in `sluice
     /// host` with the caller's `AWS_PROFILE` and `AWS_REGION`.
     Init {
         folder: PathBuf,

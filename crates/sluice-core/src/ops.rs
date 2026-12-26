@@ -499,7 +499,8 @@ pub struct Status {
     /// finished index keeps it, for a row that names one.
     pub named: BTreeMap<u64, String>,
     /// What the policy at `at` says that sluice reads differently than
-    /// it is written.
+    /// it is written, and for whom a landing of the base that the branch
+    /// follows waits, where the branch does not accept this host.
     pub warnings: Vec<String>,
     /// The remote the branch's state could not be read from just now, so
     /// what is shown is what was last fetched from it.
@@ -1983,6 +1984,7 @@ impl Sluice<'_> {
         }
         warnings.extend(policy.map(|p| p.warnings).unwrap_or_default());
         warnings.extend(kept_out.iter().map(|t| kept_out_warning(branch, t)));
+        warnings.extend(self.take_waits(&line, rules.as_ref()));
         let refused = self
             .refusal(branch)?
             .filter(|r| r.ended.is_none())

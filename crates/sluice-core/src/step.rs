@@ -612,7 +612,10 @@ impl Sluice<'_> {
         // A landing of the base that this branch follows is taken in before
         // anything is decided
         // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
-        info_span!("sluice.takes").in_scope(|| self.take_base(branch))?;
+        if let Err(e) = info_span!("sluice.takes").in_scope(|| self.take_base(branch)) {
+            self.keep_lead_alone(branch, &self.now());
+            return Err(e);
+        }
         let decided = loop {
             match info_span!("sluice.decide")
                 .in_scope(|| self.decide(branch, &mut asks, releases))?
@@ -7726,6 +7729,15 @@ mod tests {
         }
     }
 
+    /// The time once a delivery that failed at [`Noon`] is tried again.
+    struct AMinuteOn;
+
+    impl Clock for AMinuteOn {
+        fn now(&self) -> chrono::DateTime<Utc> {
+            Noon.now() + chrono::Duration::seconds(61)
+        }
+    }
+
     fn sluice(f: &Fakes) -> Sluice<'_> {
         let seams = Seams {
             checkout: &f.checkout,
@@ -8155,7 +8167,7 @@ mod tests {
         f.world.task("a:test", "a/");
         let head = f.world.work(&tip, &[("a/lib", Some("2"))]);
         f.world.session("unit/a", "agent-a", &head);
-        let s = Sluice::new(sluice(&f).seams, &f.clock);
+        let s = sluice(&f);
         f.world.fail_store_adds("local", Some("the disk is full"));
         let one = submit(&s, "unit/a");
         assert_eq!(settle(&s, one), State::Landed);
@@ -8176,7 +8188,7 @@ mod tests {
         );
 
         f.world.fail_store_adds("local", None);
-        f.world.advance(chrono::Duration::seconds(61));
+        let s = Sluice::new(sluice(&f).seams, &AMinuteOn);
         s.step("main").unwrap();
         assert_eq!(deliveries_in(&f, "local").len(), 1);
         assert!(outbox(&s).is_empty());

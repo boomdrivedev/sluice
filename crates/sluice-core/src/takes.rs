@@ -122,7 +122,9 @@ impl Sluice<'_> {
     }
 
     /// Whether the branch of `line`, which follows `base`, lacks `base`'s
-    /// landing at `revision` and holds no take of it.
+    /// landing at `revision` and holds no take of it. A landing that this
+    /// clone lacks is judged by `base` as the clone holds it: what `base`
+    /// held, it holds after each later landing.
     fn lacks_landing(&self, line: &Line, base: &str, revision: &Rev) -> Result<bool> {
         let Some(landed) = &line.doc.landed else {
             return Ok(false);
@@ -130,12 +132,19 @@ impl Sluice<'_> {
         let Some(tip) = self.seams.branch.held(&line.branch)? else {
             return Ok(false);
         };
-        if self.seams.branch.contains(&tip, revision)? || self.took(line, base, revision)? {
+        let git = self.seams.branch;
+        if git.contains(&tip, revision)? || self.took(line, base, revision)? {
             return Ok(false);
         }
-        let held = self.seams.branch.contains(revision, landed)?
-            && self.seams.branch.contains(revision, &tip)?;
-        Ok(!held && !self.over(line, &tip, base, revision)?)
+        let at = match git.holds(revision)? {
+            true => Some(revision.clone()),
+            false => git.held(base)?,
+        };
+        let Some(at) = at else {
+            return Ok(true);
+        };
+        let held = git.contains(&at, landed)? && git.contains(&at, &tip)?;
+        Ok(!held && !self.over(line, &tip, base, &at)?)
     }
 
     /// Whether the branch of `line` holds a take of `base` at `head`, in any
@@ -269,18 +278,68 @@ impl Sluice<'_> {
 
     /// The round of `branch`, which this host leads, takes the last landing
     /// of the base that it follows in. The landing's event wakes that round:
-    /// a branch with a take owed is in play ([`Sluice::in_play`]).
+    /// a branch with a take owed is in play ([`Sluice::in_play`]). Where
+    /// another host landed it and this clone lacks its commits, the base is
+    /// fetched, once, and a fetch that the remote refuses fails the round.
     pub(crate) fn take_base(&self, branch: &str) -> Result<()> {
         let line = self.read_line(branch)?;
-        match self.owed_take(&line) {
-            Ok(None) => {}
-            Ok(Some((base, head))) => self.write_take(branch, &base, &head)?,
-            Err(e) => warn!(
-                sluice.branch = branch,
-                "whether {branch} lacks a landing of its base could not be read: {e:#}"
-            ),
+        let (base, head) = match self.owed_take(&line) {
+            Ok(None) => return Ok(()),
+            Ok(Some(owed)) => owed,
+            Err(e) => {
+                warn!(
+                    sluice.branch = branch,
+                    "whether {branch} lacks a landing of its base could not be read: {e:#}"
+                );
+                return Ok(());
+            }
+        };
+        if !self.seams.branch.holds(&head)? {
+            self.seams.branch.ask(&base)?;
+            if !self.seams.branch.holds(&head)? {
+                warn!(
+                    sluice.branch = branch,
+                    "{base}'s landing {head} is not on its remote, so {branch} takes nothing in"
+                );
+                return Ok(());
+            }
+            if !self.lacks_landing(&line, &base, &head)? {
+                return Ok(());
+            }
         }
-        Ok(())
+        self.write_take(branch, &base, &head)
+    }
+
+    /// For whom the take that the branch of `line` is owed waits, as its
+    /// status says it: a host that signs as one of the signers that `rules`,
+    /// its gate, trust. `None` where no take is owed, and where the branch
+    /// accepts this host, which makes the take as its lead
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@8412dd3852ce`).
+    pub(crate) fn take_waits(&self, line: &Line, rules: Option<&Rules>) -> Option<String> {
+        let branch = &line.branch;
+        let rules = rules.filter(|r| r.signed)?;
+        let read = || -> Result<Option<(String, Rev)>> {
+            let Some(tip) = self.seams.branch.held(branch)? else {
+                return Ok(None);
+            };
+            if self.accepted(branch, &tip, Some(rules))? {
+                return Ok(None);
+            }
+            self.owed_take(line)
+        };
+        match read() {
+            Ok(owed) => owed.map(|(base, head)| {
+                let signers: Vec<&str> = rules.claims.keys().map(String::as_str).collect();
+                format!(
+                    "{branch} lacks {base}'s landing {}: its take waits for a host that signs as {}",
+                    head.short(),
+                    signers.join(" or ")
+                )
+            }),
+            Err(e) => Some(format!(
+                "whether {branch} lacks a landing of its base could not be read: {e:#}"
+            )),
+        }
     }
 
     /// Whether the takes of `base` on `branch` wait: while `branch`'s own
@@ -343,7 +402,8 @@ impl Sluice<'_> {
     /// this host, with no worktree and no session
     /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
     /// Nothing is written where `branch` holds the take already. It asks no
-    /// remote and fetches nothing, since the clone holds the base's landing.
+    /// remote and fetches nothing, since the clone holds the base's landing
+    /// by now ([`Sluice::take_base`]).
     ///
     /// A branch holds at most one take of its base waiting: the same decision
     /// withdraws, `by` `resubmission`, each take of `base` queued or waiting

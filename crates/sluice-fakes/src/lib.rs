@@ -1199,6 +1199,7 @@ impl World {
         let key = (inner.host.clone(), branch.to_string());
         let (at, lead) = (inner.refs.get(branch), inner.leads.get(branch));
         let (at, lead) = (at.cloned(), lead.cloned());
+        World::came_here(inner, at.as_ref());
         inner.fetched.insert(key.clone(), at);
         inner.leads_held.insert(key, lead);
     }
@@ -1667,6 +1668,17 @@ impl World {
         let host = inner.host.clone();
         if let Some(h) = inner.held_by.get_mut(rev) {
             h.insert(host);
+        }
+    }
+
+    /// This world's host holds a ref at `at`, and with it each commit of its
+    /// history, as a clone does.
+    fn came_here(inner: &mut Inner, at: Option<&Rev>) {
+        let Some(at) = at.filter(|_| !inner.held_by.is_empty()) else {
+            return;
+        };
+        for rev in World::ancestors(inner, at) {
+            World::fetched_here(inner, &rev);
         }
     }
 
@@ -3921,6 +3933,7 @@ impl Branch for FakeBranch {
             World::bring(&mut inner, branch);
             World::bring_beats(&mut inner);
         }
+        World::came_here(&mut inner, at.as_ref());
         Ok(at)
     }
 
@@ -4005,11 +4018,13 @@ impl Branch for FakeBranch {
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
         let mut inner = self.0 .0.locked();
         inner.revision_reads += 1;
-        let Some(start) = inner.remote.get(branch) else {
-            return Ok(inner.refs.get(branch).cloned());
-        };
         let key = (inner.host.clone(), branch.to_string());
-        Ok(inner.fetched.get(&key).unwrap_or(start).clone())
+        let at = match inner.remote.get(branch) {
+            None => inner.refs.get(branch).cloned(),
+            Some(start) => inner.fetched.get(&key).unwrap_or(start).clone(),
+        };
+        World::came_here(&mut inner, at.as_ref());
+        Ok(at)
     }
 
     /// A revision of the world the host was not made to lack, and one it
@@ -4183,8 +4198,15 @@ impl Branch for FakeBranch {
         Ok(made)
     }
 
+    /// As a clone answers it: a `tip` that this host lacks cannot be read,
+    /// and a `rev` that it lacks is in nothing read here.
     fn contains(&self, tip: &Rev, rev: &Rev) -> Result<bool> {
-        Ok(World::ancestors(&self.0 .0.locked(), tip).contains(rev))
+        let inner = self.0 .0.locked();
+        let host = &inner.host;
+        if !World::held_by(&inner, host, tip) {
+            bail!("reading the history of {tip}: it is not on {host}");
+        }
+        Ok(World::held_by(&inner, host, rev) && World::ancestors(&inner, tip).contains(rev))
     }
 
     fn lacked(&self, onto: &Rev, head: &Rev) -> Result<Vec<Rev>> {
