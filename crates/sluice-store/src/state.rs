@@ -894,8 +894,13 @@ impl State for StoreState {
     fn own(&self, branch: &str) -> Result<Own> {
         let held = self.held()?;
         let key = self.key(&held, branch)?;
+        // What this computer alone has stands at its commit.
+        let waiting = match key.owner {
+            Some(_) => Vec::new(),
+            None => waiting(&held, &key),
+        };
         Ok(Own {
-            waiting: waiting(&held, &key),
+            waiting,
             ..held.queues.own(&key)
         })
     }
