@@ -4863,7 +4863,9 @@ dependencies = [
  "sluice-events",
  "sluice-fakes",
  "sluice-seams",
+ "sluice-store",
  "weir-delivery",
+ "weir-resident",
 ]
 
 [[package]]

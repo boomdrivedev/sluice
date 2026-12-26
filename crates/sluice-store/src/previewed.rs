@@ -204,8 +204,9 @@ impl<C: Checkout> Previewed<C> {
     /// leaves the reason. What the host then finds of such a preview ends it
     /// for the reason noted. The checkout takes the note back where its
     /// release command or the end of its containers failed. A preview
-    /// whose command never started has no end, and one that failed has had
-    /// it.
+    /// whose command never started has no end, but for a member's that a
+    /// person lets go, whose ask would start it again; and one that failed
+    /// has had it.
     fn let_go<T>(
         &self,
         name: &str,
@@ -214,7 +215,8 @@ impl<C: Checkout> Previewed<C> {
     ) -> Result<T> {
         let Some((store, p)) = self
             .before(name)
-            .filter(|(_, p)| p.id.is_some() && p.run.is_some() && p.failed.is_none())
+            .filter(|(_, p)| p.id.is_some() && p.failed.is_none())
+            .filter(|(_, p)| p.run.is_some() || (p.lease.is_some() && end == PreviewEnd::Released))
         else {
             return act(end);
         };

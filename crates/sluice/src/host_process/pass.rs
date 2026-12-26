@@ -1060,6 +1060,22 @@ mod tests {
             })
         }
 
+        /// A member's preview that still waits for room, and that a person lets
+        /// go, ends its ask, which would start it again.
+        #[test]
+        fn a_waiting_preview_that_a_person_lets_go_is_not_taken_again() {
+            in_kit(|a| {
+                let name = a.made(false);
+                a.asked(None, false);
+                assert!(a.s().release_preview(&name).unwrap());
+                a.release(true);
+                assert_eq!(a.taken(), 0);
+                assert_eq!(a.names(), ["v8.PreviewEnded"]);
+                assert_eq!(a.ends(), [("stopped".into(), None)]);
+                assert!(!a.in_play());
+            })
+        }
+
         /// A preview made for an ask is released once its lease's end has
         /// passed.
         #[test]

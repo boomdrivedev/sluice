@@ -16,6 +16,8 @@ use sluice_core::{
 };
 use sluice_seams::Settings;
 
+use crate::recorded::recorded;
+
 /// The branch whose records cannot be read, listed before `bolt/x`.
 const REFUSED: &str = "bolt/b";
 
@@ -44,19 +46,21 @@ fn submit_to(h: &Harness, branch: &str, worktree: &str, path: &str) -> u64 {
 /// A bolt and `bolt/b`, one submission queued on each: the harness, and
 /// the ids on `bolt/x` and on `bolt/b`.
 fn two_queued() -> (Harness, u64, u64) {
-    two_queued_under(&policy(false, "fail", 4))
+    let h = Harness::bolt();
+    let (x, b) = queue_two(&h, &policy(false, "fail", 4));
+    (h, x, b)
 }
 
-/// [`two_queued`], `bolt/b` under `refused`'s policy.
-fn two_queued_under(refused: &str) -> (Harness, u64, u64) {
-    let h = Harness::bolt();
+/// `bolt/b` under `refused`'s policy, and one submission queued on it and on
+/// `bolt/x`: the ids on `bolt/x` and on `bolt/b`.
+fn queue_two(h: &Harness, refused: &str) -> (u64, u64) {
     h.w().init(
         REFUSED,
         &[(".config/sluice.toml", refused), ("a/lib", "a1")],
     );
-    let x = submit_to(&h, BRANCH, "unit/x", "a/x");
-    let b = submit_to(&h, REFUSED, "unit/b", "a/b");
-    (h, x, b)
+    let x = submit_to(h, BRANCH, "unit/x", "a/x");
+    let b = submit_to(h, REFUSED, "unit/b", "a/b");
+    (x, b)
 }
 
 /// `bolt/b`, as a lookup passed it by.
@@ -199,29 +203,37 @@ fn a_removed_worktrees_checkout_on_a_branch_that_cannot_be_read_waits_for_it() {
 /// satisfies: `a-branch-that-cannot-be-read-is-refused-alone`
 #[test]
 fn an_unusable_preview_on_a_branch_that_cannot_be_read_waits_for_it() {
-    let (h, x, _) = two_queued_under(&previewed(&policy(false, "fail", 4), "make preview"));
-    let s = h.sluice();
-    let rev = h.w().tip(REFUSED);
-    h.w().preview_fails(true);
-    let plan = s.preview_plan(REFUSED, &rev).unwrap().unwrap();
-    let (place, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
-    s.start_preview(&plan, place, sluice_conformance::shared::session_part(&s))
-        .unwrap();
-    h.w().fail_state_reads(REFUSED, Some(WORDS));
+    recorded(Harness::bolt, |r| {
+        let (h, s) = (&r.h, r.sluice());
+        let (x, _) = queue_two(h, &previewed(&policy(false, "fail", 4), "make preview"));
+        let rev = h.w().tip(REFUSED);
+        h.w().preview_fails(true);
+        let plan = s.preview_plan(REFUSED, &rev).unwrap().unwrap();
+        let (place, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
+        s.start_preview(&plan, place, sluice_conformance::shared::session_part(&s))
+            .unwrap();
+        h.w().fail_state_reads(REFUSED, Some(WORDS));
 
-    // The rounds of bolt/x run, and keep the preview on bolt/b.
-    h.settle();
-    assert_eq!(h.sub(x).state, State::Landed);
-    assert!(h.w().preview_releases().is_empty());
-    let kept = s.preview_of(&rev).unwrap().expect("kept");
-    assert_eq!(kept.failed, None, "not released");
+        // The rounds of bolt/x run, and keep the preview on bolt/b.
+        for _ in 0..16 {
+            s.step(BRANCH).expect("the round runs");
+        }
+        assert_eq!(h.sub(x).state, State::Landed);
+        assert!(h.w().preview_releases().is_empty());
+        let kept = s.preview_of(&rev).unwrap().expect("kept");
+        assert_eq!(kept.failed, None, "not released");
+        assert_eq!(r.ends(), []);
 
-    // The first round after bolt/b reads releases it, and logs it there.
-    h.w().fail_state_reads(REFUSED, None);
-    h.step();
-    assert_eq!(h.w().preview_releases().len(), 1);
-    assert!(s.preview_of(&rev).unwrap().unwrap().failed.is_some());
-    assert!(logged_on_refused(&h, &made.name));
+        // The first round after bolt/b reads releases it.
+        h.w().fail_state_reads(REFUSED, None);
+        s.step(BRANCH).expect("the round runs");
+        assert_eq!(h.w().preview_releases().len(), 1);
+        assert!(s.preview_of(&rev).unwrap().unwrap().failed.is_some());
+        let ended = [(made.id.unwrap(), "command_failed".to_string())];
+        assert_eq!(r.ends(), ended);
+        s.step(BRANCH).expect("the round runs");
+        assert_eq!(r.ends(), ended, "once");
+    });
 }
 
 /// satisfies: `a-branch-that-cannot-be-read-is-refused-alone`,

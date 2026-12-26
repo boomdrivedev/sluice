@@ -3,9 +3,11 @@
 
 use sluice_conformance::{policy, previewed, shared, Harness, Rig, BRANCH};
 use sluice_core::preview::{PreviewRefusal, PreviewState};
-use sluice_core::records::{Event, State};
+use sluice_core::records::State;
 use sluice_core::Sluice;
 use sluice_seams::Setting;
+
+use crate::recorded::recorded;
 
 fn harness() -> Harness {
     Harness::new(&previewed(&policy(false, "fail", 4), "make preview"))
@@ -168,64 +170,64 @@ fn asking_again_gives_the_same_preview() {
 /// satisfies: `a-preview-is-made-only-at-a-landed-revision-and-decides-nothing`
 #[test]
 fn a_preview_comes_up_or_fails_and_decides_nothing() {
-    let h = harness();
-    let s = h.sluice();
-    let rev = h.tip();
-    let plan = s.preview_plan(BRANCH, &rev).unwrap().unwrap();
-    h.w().hold_runs(true);
-    let (place, _) = s.make_preview(&plan, None, None).unwrap().unwrap();
-    s.start_preview(&plan, place, sluice_conformance::shared::session_part(&s))
-        .unwrap();
-    let p = s.preview_of(&rev).unwrap().unwrap();
-    assert_eq!(s.preview_state(&p).unwrap(), PreviewState::Starting);
-    h.w().complete(&rev);
-    assert_eq!(s.preview_state(&p).unwrap(), PreviewState::Up);
-    assert!(s.release_unusable_previews().unwrap().is_empty());
+    recorded(harness, |r| {
+        let (h, s) = (&r.h, r.sluice());
+        let rev = h.tip();
+        let plan = s.preview_plan(BRANCH, &rev).unwrap().unwrap();
+        h.w().hold_runs(true);
+        let (place, _) = s.make_preview(&plan, None, None).unwrap().unwrap();
+        s.start_preview(&plan, place, sluice_conformance::shared::session_part(&s))
+            .unwrap();
+        let p = s.preview_of(&rev).unwrap().unwrap();
+        assert_eq!(s.preview_state(&p).unwrap(), PreviewState::Starting);
+        h.w().complete(&rev);
+        assert_eq!(s.preview_state(&p).unwrap(), PreviewState::Up);
+        assert!(s.release_unusable_previews().unwrap().is_empty());
 
-    // A failing preview of the next landing.
-    h.work("unit/1", "agent-1", &[("a/one", Some("1"))]);
-    let id = h.submit("unit/1");
-    h.w().hold_runs(false);
-    h.settle();
-    assert_eq!(h.sub(id).state, State::Landed);
-    let next = h.tip();
-    let before = h.w().results_log();
-    h.w().preview_fails(true);
-    let plan = s.preview_plan(BRANCH, &next).unwrap().unwrap();
-    let (place, _) = s.make_preview(&plan, None, None).unwrap().unwrap();
-    s.start_preview(&plan, place, sluice_conformance::shared::session_part(&s))
-        .unwrap();
-    let failed = s.preview_of(&next).unwrap().unwrap();
-    assert!(matches!(
-        s.preview_state(&failed).unwrap(),
-        PreviewState::Failed(_)
-    ));
-    // Nothing of it is a result, and the queue never waited on it.
-    assert_eq!(h.w().results_log(), before);
-    let dropped = s.release_unusable_previews().unwrap();
-    assert_eq!(dropped.len(), 1);
-    assert_eq!(dropped[0].name, failed.name);
-    assert!(dropped[0].failed.is_some());
-    let kept = s.preview_of(&next).unwrap().unwrap();
-    assert!(kept.failed.is_some() && kept.ports.is_empty());
-    assert!(matches!(
-        s.preview_state(&kept).unwrap(),
-        PreviewState::Failed(_)
-    ));
-    assert!(s.release_unusable_previews().unwrap().is_empty());
-    // The first, up, was never released by any of it.
-    assert_eq!(
-        s.preview_state(&s.preview_of(&rev).unwrap().unwrap())
-            .unwrap(),
-        PreviewState::Up
-    );
-    assert!(h
-        .w()
-        .file(BRANCH, "log")
-        .unwrap()
-        .contains(&format!("\"place\":\"{}\"", failed.name)));
-    assert!(s.release_preview(&failed.name).unwrap());
-    assert!(s.preview_of(&next).unwrap().is_none());
+        // A failing preview of the next landing.
+        h.work("unit/1", "agent-1", &[("a/one", Some("1"))]);
+        let id = h.submit("unit/1");
+        h.w().hold_runs(false);
+        h.settle();
+        assert_eq!(h.sub(id).state, State::Landed);
+        let next = h.tip();
+        let before = h.w().results_log();
+        h.w().preview_fails(true);
+        let plan = s.preview_plan(BRANCH, &next).unwrap().unwrap();
+        let (place, _) = s.make_preview(&plan, None, None).unwrap().unwrap();
+        s.start_preview(&plan, place, sluice_conformance::shared::session_part(&s))
+            .unwrap();
+        let failed = s.preview_of(&next).unwrap().unwrap();
+        assert!(matches!(
+            s.preview_state(&failed).unwrap(),
+            PreviewState::Failed(_)
+        ));
+        // Nothing of it is a result, and the queue never waited on it.
+        assert_eq!(h.w().results_log(), before);
+        let dropped = s.release_unusable_previews().unwrap();
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].name, failed.name);
+        assert!(dropped[0].failed.is_some());
+        let kept = s.preview_of(&next).unwrap().unwrap();
+        assert!(kept.failed.is_some() && kept.ports.is_empty());
+        assert!(matches!(
+            s.preview_state(&kept).unwrap(),
+            PreviewState::Failed(_)
+        ));
+        assert!(s.release_unusable_previews().unwrap().is_empty());
+        // The first, up, was never released by any of it.
+        assert_eq!(
+            s.preview_state(&s.preview_of(&rev).unwrap().unwrap())
+                .unwrap(),
+            PreviewState::Up
+        );
+        // Its end is recorded once, with why, and that of the first is not.
+        let ended = [(failed.id.clone().unwrap(), "command_failed".to_string())];
+        assert_eq!(r.ends(), ended);
+        assert!(s.release_preview(&failed.name).unwrap());
+        assert_eq!(r.ends(), ended, "it had ended");
+        assert!(s.preview_of(&next).unwrap().is_none());
+    });
 }
 
 /// A round never releases a preview that is up: only its caller's
@@ -256,48 +258,47 @@ fn a_round_never_releases_a_preview_that_is_up() {
 
 /// satisfies: `a-place-whose-working-copy-is-gone-is-released-once-and-freed`:
 /// a preview whose checkout is gone has the release its run stored run once,
-/// is freed and logged `gone` with its release run, and is never released or
-/// run again, even when that release failed.
+/// is freed and ends `checkout_missing`, and is never released or run again,
+/// even when that release failed.
 #[test]
 fn a_preview_whose_checkout_is_gone_is_freed() {
     for fails in [false, true] {
-        let h = harness();
-        let s = h.sluice();
-        // A branch with records, where its log is kept.
-        h.work("unit/1", "agent-1", &[("a/one", Some("1"))]);
-        h.submit("unit/1");
-        h.settle();
-        let rev = h.tip();
-        let plan = s.preview_plan(BRANCH, &rev).unwrap().unwrap();
-        let (place, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
-        s.start_preview(&plan, place, sluice_conformance::shared::session_part(&s))
-            .unwrap();
-        h.w().remove_preview_checkout(&made.name);
-        if fails {
-            h.w()
-                .place_release_fails(&made.name, Some(shared::RELEASE_FAILS));
-        }
-        let round = s.round(BRANCH).unwrap();
-        assert_eq!(round.previews.len(), 1);
-        assert_eq!(round.previews[0].failed, None);
-        let gone = round.previews[0].gone.clone().expect("it was gone");
-        assert!(gone.ran);
-        assert_eq!(gone.failed.is_some(), fails, "{gone:?}");
-        assert!(s.preview_of(&rev).unwrap().is_none());
-        assert!(
-            h.w().preview_releases().is_empty(),
-            "a release was asked of it"
-        );
-        assert_eq!(h.w().freed_places(), vec![made.name.clone()]);
-        assert_eq!(h.gone_releases_of(&made.name), 1);
-        assert!(h.events().iter().any(|e| matches!(
-            e,
-            Event::Gone { place, ran: true, failed, .. }
-                if *place == made.name && failed.is_some() == fails
-        )));
-        assert!(s.round(BRANCH).unwrap().previews.is_empty());
-        assert!(s.previews().unwrap().is_empty());
-        assert_eq!(h.gone_releases_of(&made.name), 1);
+        recorded(harness, move |r| {
+            let (h, s) = (&r.h, r.sluice());
+            // A branch with records, where its log is kept.
+            h.work("unit/1", "agent-1", &[("a/one", Some("1"))]);
+            h.submit("unit/1");
+            h.settle();
+            let rev = h.tip();
+            let plan = s.preview_plan(BRANCH, &rev).unwrap().unwrap();
+            let (place, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
+            s.start_preview(&plan, place, sluice_conformance::shared::session_part(&s))
+                .unwrap();
+            h.w().remove_preview_checkout(&made.name);
+            if fails {
+                h.w()
+                    .place_release_fails(&made.name, Some(shared::RELEASE_FAILS));
+            }
+            let round = s.round(BRANCH).unwrap();
+            assert_eq!(round.previews.len(), 1);
+            assert_eq!(round.previews[0].failed, None);
+            let gone = round.previews[0].gone.clone().expect("it was gone");
+            assert!(gone.ran);
+            assert_eq!(gone.failed.is_some(), fails, "{gone:?}");
+            assert!(s.preview_of(&rev).unwrap().is_none());
+            assert!(
+                h.w().preview_releases().is_empty(),
+                "a release was asked of it"
+            );
+            assert_eq!(h.w().freed_places(), vec![made.name.clone()]);
+            assert_eq!(h.gone_releases_of(&made.name), 1);
+            let ended = [(made.id.clone().unwrap(), "checkout_missing".to_string())];
+            assert_eq!(r.ends(), ended);
+            assert!(s.round(BRANCH).unwrap().previews.is_empty());
+            assert!(s.previews().unwrap().is_empty());
+            assert_eq!(h.gone_releases_of(&made.name), 1);
+            assert_eq!(r.ends(), ended, "once");
+        });
     }
 }
 
@@ -307,41 +308,42 @@ fn a_preview_whose_checkout_is_gone_is_freed() {
 /// held: listed with its failure, and released only when asked by name.
 #[test]
 fn a_preview_whose_release_fails_is_tried_a_bounded_number_of_times() {
-    let h = harness();
-    let s = h.sluice();
-    h.work("unit/1", "agent-1", &[("a/one", Some("1"))]);
-    h.submit("unit/1");
-    h.settle();
-    let rev = h.tip();
-    h.w().preview_fails(true);
-    let plan = s.preview_plan(BRANCH, &rev).unwrap().unwrap();
-    let (place, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
-    s.start_preview(&plan, place, sluice_conformance::shared::session_part(&s))
-        .unwrap();
-    h.w()
-        .place_release_fails(&made.name, Some(shared::RELEASE_FAILS));
-    let mut dropped = Vec::new();
-    for _ in 0..6 {
-        dropped.extend(s.round(BRANCH).unwrap().previews);
-    }
-    assert_eq!(h.releases_of(&made.name), 4);
-    assert_eq!(dropped.len(), 4, "{dropped:?}");
-    assert!(dropped.iter().all(|d| d.error.is_some()));
-    let held: Vec<bool> = dropped.iter().map(|d| d.held).collect();
-    assert_eq!(held, [false, false, false, true]);
-    let kept = s.preview_of(&rev).unwrap().unwrap();
-    let failure = kept.release_failed.expect("what failed is kept");
-    assert!(
-        failure.failed.contains(shared::RELEASE_FAILS),
-        "{failure:?}"
-    );
-    assert_eq!((failure.tries, failure.stopped), (4, true));
-    assert!(h.events().iter().any(|e| matches!(
-        e,
-        Event::ReleaseFailed { place, tries: 4, held: true, .. } if *place == made.name
-    )));
+    recorded(harness, |r| {
+        let (h, s) = (&r.h, r.sluice());
+        h.work("unit/1", "agent-1", &[("a/one", Some("1"))]);
+        h.submit("unit/1");
+        h.settle();
+        let rev = h.tip();
+        h.w().preview_fails(true);
+        let plan = s.preview_plan(BRANCH, &rev).unwrap().unwrap();
+        let (place, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
+        s.start_preview(&plan, place, sluice_conformance::shared::session_part(&s))
+            .unwrap();
+        h.w()
+            .place_release_fails(&made.name, Some(shared::RELEASE_FAILS));
+        let mut dropped = Vec::new();
+        for _ in 0..6 {
+            dropped.extend(s.round(BRANCH).unwrap().previews);
+        }
+        assert_eq!(h.releases_of(&made.name), 4);
+        assert_eq!(dropped.len(), 4, "{dropped:?}");
+        assert!(dropped.iter().all(|d| d.error.is_some()));
+        let held: Vec<bool> = dropped.iter().map(|d| d.held).collect();
+        assert_eq!(held, [false, false, false, true]);
+        let kept = s.preview_of(&rev).unwrap().unwrap();
+        let failure = kept.release_failed.expect("what failed is kept");
+        assert!(
+            failure.failed.contains(shared::RELEASE_FAILS),
+            "{failure:?}"
+        );
+        assert_eq!((failure.tries, failure.stopped), (4, true));
+        // A release that fails ends nothing.
+        assert_eq!(r.ends(), []);
 
-    h.w().place_release_fails(&made.name, None);
-    assert!(s.release_preview(&made.name).unwrap());
-    assert!(s.preview_of(&rev).unwrap().is_none());
+        h.w().place_release_fails(&made.name, None);
+        assert!(s.release_preview(&made.name).unwrap());
+        assert!(s.preview_of(&rev).unwrap().is_none());
+        // The person who asked for its release by name ended it.
+        assert_eq!(r.ends(), [(made.id.unwrap(), "stopped".to_string())]);
+    });
 }

@@ -35,6 +35,7 @@ mod progress;
 mod quarantine;
 mod queue;
 mod reading;
+mod recorded;
 mod records;
 mod refused;
 mod refused_alone;
