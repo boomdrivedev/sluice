@@ -6270,6 +6270,10 @@ impl State for FakeState {
     /// Each host that did something here is connected until it did nothing for
     /// a minute, and is missed since what it did last.
     fn connected(&self, branch: &str) -> Result<Connected> {
+        // A store asks git for the branch's remote.
+        if branch.is_empty() {
+            bail!("refs/heads/ is no branch");
+        }
         let mut inner = self.0 .0.locked();
         if World::kept(&inner, branch).starts_with("here@") {
             return Ok(Connected::Alone);
@@ -6882,7 +6886,13 @@ impl State for FakeState {
     }
 
     fn lists(&self, _: &str, _: &Rev, who: &Signs) -> Result<bool> {
-        Ok(!self.0 .0.locked().unlisted.contains(&who.key))
+        Ok(!self
+            .0
+             .0
+            .locked()
+            .unlisted
+            .iter()
+            .any(|key| who.key.as_ref() == Some(key)))
     }
 
     fn has_another_clone(&self) -> Result<bool> {

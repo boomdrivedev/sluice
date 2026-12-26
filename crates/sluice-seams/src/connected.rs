@@ -114,14 +114,14 @@ pub struct Facts {
 pub struct Signs {
     /// The signer, by its name in a branch's policy.
     pub signer: String,
-    /// The fingerprint of the key, `SHA256:…`.
-    pub key: String,
+    /// The fingerprint of the key, `SHA256:…`; none where it was not said.
+    pub key: Option<String>,
 }
 
 impl Facts {
-    /// How it signs; none where it does not say both.
+    /// How it signs; none where it names no signer.
     pub fn signs(&self) -> Option<Signs> {
-        let (signer, key) = self.signer.clone().zip(self.signer_key.clone())?;
+        let (signer, key) = (self.signer.clone()?, self.signer_key.clone());
         Some(Signs { signer, key })
     }
 }

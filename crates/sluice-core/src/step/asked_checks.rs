@@ -116,8 +116,9 @@ impl Sluice<'_> {
                 for (i, r) in c.runs.iter().enumerate() {
                     if r.state == RunState::Open {
                         let run = c.placed(i);
-                        let may =
-                            self.takeable(&c, &run, home, &rules, listed, &unmet, &pools, &now)?;
+                        let may = self.takeable(
+                            branch, &c, &run, home, &rules, listed, &unmet, &pools, &now,
+                        )?;
                         open.insert(i, may);
                     }
                 }

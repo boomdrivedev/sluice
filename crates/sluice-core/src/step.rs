@@ -844,7 +844,10 @@ impl Sluice<'_> {
             return Ok(None);
         };
         let key = self.seams.state.own_key()?;
-        Ok(key.map(|key| Signs { signer, key }))
+        Ok(key.map(|key| Signs {
+            signer,
+            key: Some(key),
+        }))
     }
 
     /// Whether the policy at `rev` lets the host that signs as `who` lead
@@ -1146,6 +1149,8 @@ impl Sluice<'_> {
     /// the policy there lists its key.
     fn trusts(&self, branch: &str, rev: &Rev, rules: &Rules, who: Option<&Signs>) -> Result<bool> {
         match who.filter(|who| rules.claims.contains_key(&who.signer)) {
+            // Its signer's name alone judges a host whose key was not said.
+            Some(who) if rules.signed && who.key.is_none() => Ok(true),
             Some(who) if rules.signed => self.seams.state.lists(branch, rev, who),
             _ => Ok(false),
         }
@@ -3538,7 +3543,17 @@ impl Sluice<'_> {
             let mut open = BTreeMap::new();
             for (n, r) in x.runs.iter().enumerate() {
                 if r.state == RunState::Open {
-                    let may = self.takeable(&x, r, home, rules, listed, unmet, &may_take, now)?;
+                    let may = self.takeable(
+                        &line.branch,
+                        &x,
+                        r,
+                        home,
+                        rules,
+                        listed,
+                        unmet,
+                        &may_take,
+                        now,
+                    )?;
                     open.insert(n, may);
                 }
             }
@@ -5994,6 +6009,7 @@ impl Sluice<'_> {
     #[allow(clippy::too_many_arguments)]
     fn takeable(
         &self,
+        branch: &str,
         c: &dyn HoldsRuns,
         run: &SystemRun,
         home: Option<&str>,
@@ -6033,7 +6049,7 @@ impl Sluice<'_> {
         }) {
             return Ok(true);
         }
-        self.another_host_takes(run, &checks, rules, now)
+        self.another_host_takes(branch, run, &checks, rules, now)
     }
 
     /// Whether a host other than this one, and no pool, may take `run`: its
@@ -6042,6 +6058,7 @@ impl Sluice<'_> {
     /// that system, and it has not turned the run down.
     fn another_host_takes(
         &self,
+        branch: &str,
         run: &SystemRun,
         checks: &[String],
         rules: &Rules,
@@ -6075,7 +6092,7 @@ impl Sluice<'_> {
                 None => true,
                 Some(s) => beat.system.as_ref() == Some(s) || beat.systems.contains(s),
             };
-            if takes && !self.lapsed("", &host, now, &[], None, None)? {
+            if takes && !self.lapsed(branch, &host, now, &[], None, None)? {
                 return Ok(true);
             }
         }
@@ -6097,7 +6114,7 @@ impl Sluice<'_> {
             .iter()
             .filter(|r| r.state == RunState::Open && r.claim.is_none())
         {
-            if self.another_host_takes(run, &placed_checks(c, run, rules), rules, now)? {
+            if self.another_host_takes(branch, run, &placed_checks(c, run, rules), rules, now)? {
                 return self.push_combination(branch, &c.id, &c.revision);
             }
         }

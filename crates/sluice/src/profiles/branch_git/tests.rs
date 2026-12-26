@@ -120,7 +120,14 @@ impl BranchGit {
             return Ok(false);
         };
         let signer = self.signing.as_ref().unwrap().signer.clone();
-        self.lists(branch, at, &Signs { signer, key })
+        self.lists(
+            branch,
+            at,
+            &Signs {
+                signer,
+                key: Some(key),
+            },
+        )
     }
 }
 

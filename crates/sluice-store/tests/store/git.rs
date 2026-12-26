@@ -195,6 +195,10 @@ impl Git for FakeGit {
     }
 
     fn lists(&self, _: &str, _: &Rev, who: &Signs) -> Result<bool> {
-        Ok(self.shared().signers.contains(&who.key))
+        let shared = self.shared();
+        Ok(who
+            .key
+            .as_ref()
+            .is_some_and(|key| shared.signers.contains(key)))
     }
 }

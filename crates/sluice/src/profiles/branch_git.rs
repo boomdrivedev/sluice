@@ -473,7 +473,9 @@ impl sluice_store::Git for BranchGit {
         let remote = self.branches.remote(branch)?;
         let signers = self.signers_at(branch, remote.as_deref(), Some(at.clone()))?;
         let listed = signers.get(&who.signer);
-        Ok(listed.is_some_and(|listed| listed.lists(&who.key)))
+        Ok(listed
+            .zip(who.key.as_ref())
+            .is_some_and(|(listed, key)| listed.lists(key)))
     }
 }
 
