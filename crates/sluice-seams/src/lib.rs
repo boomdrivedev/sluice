@@ -493,6 +493,10 @@ pub struct BaseCheck {
     pub more_commits: usize,
 }
 
+/// How long a merge in the clone, and git's own reading beside it, may take
+/// (`a-call-that-can-wait-never-holds-a-queue@86cf773b3995`).
+pub const MERGE_WITHIN: Duration = Duration::from_secs(300);
+
 /// The most commits a finding of the early check names:
 /// [`BaseCheck::commits`].
 pub const BASE_CHECK_COMMITS: usize = 10;

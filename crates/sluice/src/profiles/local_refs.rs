@@ -805,7 +805,8 @@ impl LocalRefs {
     /// The git command, for what gix has no equivalent of. Its identity,
     /// [`Author::sluice`], since no command it runs writes a commit, and
     /// its configuration are pinned, nothing it inherits from a hook or a
-    /// session points it elsewhere, and it reads nothing from stdin.
+    /// session points it elsewhere, and it reads nothing from stdin. It has
+    /// [`sluice_seams::MERGE_WITHIN`], since its branch waits for it.
     fn git(&self, args: &[&str]) -> Result<Output> {
         let sluice = Author::sluice();
         let programs = self.programs.as_ref().ok_or_else(|| {
@@ -832,7 +833,7 @@ impl LocalRefs {
             .env("GIT_COMMITTER_EMAIL", &sluice.email)
             .stdin(Stdio::null());
         programs
-            .output("git", command)
+            .output_within("git", command, sluice_seams::MERGE_WITHIN)
             .with_context(|| format!("running git {}", args.join(" ")))
     }
 }
@@ -1979,6 +1980,47 @@ mod tests {
             let mut both = vec![own, take];
             both.sort();
             assert_eq!(lacked, both);
+        })
+    }
+
+    /// `a-call-that-can-wait-never-holds-a-queue@86cf773b3995`: a merge that
+    /// hangs is ended after five minutes, and fails with git's own command,
+    /// so its branch goes on.
+    #[test]
+    fn a_merge_that_hangs_is_ended_at_its_limit() {
+        use weir_resident::children::{Call, Ended, Halt, Run, Stopped};
+        /// A git that never ends: its limit ends it.
+        struct Hangs(Mutex<Vec<std::time::Duration>>);
+        impl Run for Hangs {
+            fn output(&self, call: Call, _: &Halt) -> std::io::Result<Ended> {
+                self.0.lock().unwrap().push(call.limit());
+                Ok(Ended {
+                    status: None,
+                    stopped: Some(Stopped::AtLimit),
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                    stdout_cut: false,
+                    stderr_cut: false,
+                })
+            }
+        }
+        crate::in_kit(|kit, _| {
+            let (repo, main, x) = two_branches(kit.state(), "hangs");
+            let hangs = std::sync::Arc::new(Hangs(Mutex::default()));
+            let r = LocalRefs::open(repo.path())
+                .unwrap()
+                .running(crate::programs::Programs::new(
+                    hangs.clone(),
+                    None,
+                    crate::runs::fake::Unscripted::given(),
+                ));
+            let said = format!("{:#}", r.form(&main, &x).unwrap_err());
+            assert!(
+                said.contains("merge-tree") && said.contains("AtLimit"),
+                "{said}"
+            );
+            let five = std::time::Duration::from_secs(300);
+            assert_eq!(*hangs.0.lock().unwrap(), [five]);
         })
     }
 

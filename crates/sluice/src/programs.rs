@@ -116,6 +116,17 @@ impl Programs {
         )
     }
 
+    /// As [`Programs::output`], ended once `limit` has passed.
+    pub fn output_within(
+        &self,
+        what: &str,
+        command: Command,
+        limit: Duration,
+    ) -> io::Result<Output> {
+        let program = program_of(&command);
+        exited(what, &program, self.ended(Call::new(what, command, limit))?)
+    }
+
     /// As [`Programs::output`], with `input` on its standard input.
     pub fn output_with(&self, what: &str, command: Command, input: Vec<u8>) -> io::Result<Output> {
         let program = program_of(&command);

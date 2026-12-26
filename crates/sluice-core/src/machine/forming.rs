@@ -2,7 +2,6 @@
 //! forms the next, and which of them are tested now.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use weir_decide::Act;
 
@@ -12,10 +11,7 @@ use super::{Change, Draft, Refusal, Taken};
 use crate::line::Line;
 use crate::policy::Rules;
 use crate::records::{Candidate, CandidateState, SystemRun};
-use sluice_seams::Rev;
-
-/// How long a merge in the clone may take.
-const MERGE_WITHIN: Duration = Duration::from_secs(300);
+use sluice_seams::{Rev, MERGE_WITHIN};
 
 /// The gate in force at a revision of the branch, as it was read there.
 #[derive(Clone, Debug)]
