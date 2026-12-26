@@ -14388,7 +14388,8 @@ const EARLIER_SLUICE_PR: &str = include_str!("../profiles/github/earlier-sluice-
 /// wrote, each with a run job named `run` holding the same steps,
 /// `sluice.yml`'s with `packages: write`, are left unless forced; forced,
 /// each is written as this sluice writes it, with those steps carried into
-/// its `checks` job's room and no permission carried.
+/// its `checks` job's room and no permission carried, and the one that is lost
+/// is said.
 #[test]
 fn init_actions_keeps_the_repositorys_own_steps() {
     support::in_kit(|kit| {
@@ -14449,6 +14450,10 @@ fn init_actions_keeps_the_repositorys_own_steps() {
             "{said}"
         );
         assert!(!said.contains("are not carried"), "{said}");
+        let lost = "sluice.yml: the token of the job run had packages: write, and has not now; \
+                    take out each step of your own that writes with it";
+        assert!(said.contains(lost), "{said}");
+        assert_eq!(said.matches("has not now").count(), 1, "{said}");
         assert_eq!(std::fs::read_to_string(&at).unwrap(), ours);
         let runners = std::collections::BTreeMap::from([(
             "linux-x64".to_string(),

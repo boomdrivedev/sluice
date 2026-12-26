@@ -81,7 +81,12 @@ host process start afresh as the new one, whatever is queued.
    GitHub Actions](/guides/pools/#github-actions). Set the pool's `action`
    in the policy to the release of sluice's action for this version, run
    `sluice init actions --force`, and commit both to the default branch by
-   hand. Do it before the first submission: the old workflow doesn't know
+   hand. Take out each step of your own that writes with the job's token,
+   such as a push of what the checks built: the job that runs your steps may
+   only read now, so such a step fails, and nothing of that run is signed.
+   The command names each right that the job had before. A push goes into the
+   policy in its place, under
+   [`[cache]`](/reference/configuration/#cache-the-push-of-a-runs-files). Do it before the first submission: the old workflow doesn't know
    what the new sluice sends it, and a queue that needs the pool can't land
    the pool's own mend.
 

@@ -348,7 +348,19 @@ no claim.
 `.github/workflows/sluice-pr.yml` from the templates sluice carries. It
 SHALL leave a workflow file that differs from what it would write, the
 repository's own steps aside (repository-steps), saying how and exiting
-non-zero, and write it only with `--force` (88, C.8).
+non-zero, and write it only with `--force` (88, C.8). Where the token of
+the run job that it writes over had a right that the new one has not, it
+SHALL name the job and the right.
+
+#### Scenario: The run job loses a right
+
+- **WHEN** the run job of `.github/workflows/sluice.yml` has
+  `packages: write` and a step of the repository's own, and `--force`
+  writes the file
+- **THEN** the step is kept, and the output names `packages: write` and
+  says to take out each own step that writes with the job's token
+  (`init_actions_keeps_the_repositorys_own_steps` in
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A workflow already there
 

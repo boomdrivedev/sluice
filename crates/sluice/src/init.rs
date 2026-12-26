@@ -146,6 +146,15 @@ pub fn actions(dir: &Path, force: bool, out: &mut dyn Write) -> Result<i32> {
                     "{shown}: written{}",
                     workflows::holds(&workflows::read(&text, wants)?)
                 )?;
+                if let Some((job, rights)) = workflows::lost_rights(&had, wants) {
+                    writeln!(
+                        out,
+                        "{shown}: the token of the job {job} had {}, and has not now; take \
+                         out each step of your own that writes with it, and name a push of \
+                         the checks' files in the policy, under [cache]",
+                        rights.join(" and ")
+                    )?;
+                }
                 for job in dropped {
                     writeln!(
                         out,

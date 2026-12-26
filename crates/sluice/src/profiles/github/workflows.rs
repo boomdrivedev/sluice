@@ -21,6 +21,8 @@ use std::sync::OnceLock;
 use anyhow::{bail, Context, Result};
 use sluice_core::policy::POLICY_PATH;
 
+use yaml_rust2::{Yaml, YamlLoader};
+
 use crate::own_steps::{self, Carry, Layout, Leaves, Reading};
 
 /// Where the workflows live in a repository.
@@ -180,6 +182,59 @@ pub fn holds(reading: &Reading) -> &'static str {
 /// job's room, by the job.
 pub fn carry(had: &str, wants: &str) -> Result<Carry> {
     own_steps::carry(had, wants, &layout())
+}
+
+/// The run job of `had`, by its name there, and each right of its token that
+/// the run job of `wants` has not, as a workflow states it. The repository's
+/// own steps run in that job, so a step that needs such a right fails.
+pub fn lost_rights(had: &str, wants: &str) -> Option<(String, Vec<String>)> {
+    let (job, before) = run_rights(had)?;
+    let (_, now) = run_rights(wants)?;
+    let level = |rights: &BTreeMap<String, String>, of: &str| {
+        let named = rights.get(of).or_else(|| rights.get("all"));
+        match named.map(String::as_str) {
+            Some("write") => 2,
+            Some("read") => 1,
+            _ => 0,
+        }
+    };
+    let lost = before
+        .iter()
+        .filter(|(of, _)| level(&before, of) > level(&now, of));
+    let lost: Vec<String> = lost
+        .map(|(of, right)| match of.as_str() {
+            "all" => format!("{right}-all"),
+            _ => format!("{of}: {right}"),
+        })
+        .collect();
+    (!lost.is_empty()).then_some((job, lost))
+}
+
+/// The run job of `workflow`, the one whose steps hold the room, and the
+/// rights that its token has: its own, else the workflow's. `read-all` and
+/// `write-all` are the right `all`.
+fn run_rights(workflow: &str) -> Option<(String, BTreeMap<String, String>)> {
+    let lines: Vec<&str> = workflow.lines().collect();
+    let room = lines.iter().position(|l| l.trim() == ROOM_OPEN)?;
+    let job = job_at(&lines, room);
+    let read = YamlLoader::load_from_str(workflow).ok()?;
+    let whole = read.first()?;
+    let rights = match &whole["jobs"][job.as_str()]["permissions"] {
+        Yaml::BadValue => &whole["permissions"],
+        own => own,
+    };
+    let rights = match rights {
+        Yaml::Hash(named) => named
+            .iter()
+            .filter_map(|(of, right)| Some((of.as_str()?.into(), right.as_str()?.into())))
+            .collect(),
+        Yaml::String(all) => {
+            let right = all.strip_suffix("-all")?;
+            BTreeMap::from([("all".into(), right.into())])
+        }
+        _ => BTreeMap::new(),
+    };
+    Some((job, rights))
 }
 
 /// sluice's action as the templates name it, at its released major.
