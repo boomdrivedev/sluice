@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 205,
+  "branch": "main",
+  "head": "31d29d4ec78f41fe7e339300b2df7f71082a2dda",
+  "from": {
+    "agent": "fix/main--a-candidate-lands-only-with-a-result-for-every-check-the-gate-in-force-requires",
+    "worktree": "pull/473",
+    "head": "fix/main--a-candidate-lands-only-with-a-result-for-every-check-the-gate-in-force-requires"
+  },
+  "submitted": "2026-12-21T12:19:05Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "19dae161e9a7c0e2fe03310b6fb03ec50d80ae1a",
+    "on": "84c9abfad6d3111405bfebba01e061c9a21d70c4",
+    "submissions": [
+      205,
+      206
+    ]
+  },
+  "result": "passed",
+  "landed_as": "7d7add809edce60e34c82bc629977f2b3227539e",
+  "subject": "fix/main--a-candidate-lands-only-with-a-result-for-every-check-the-gate-in-force-requires",
+  "under_test_ms": 1486000,
+  "span": "00-c081107e44145290cdc256fe4a8b3e68-2bb48d4adc34b1ce-01"
+}

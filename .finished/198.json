@@ -1,0 +1,30 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 198,
+  "branch": "main",
+  "head": "44944f60b21a6f62a54714df2094d172e0b61b59",
+  "from": {
+    "agent": "fix/main--a-worktrees-run-holds-only-the-checks-that-may-run-on-its-hosts-system",
+    "worktree": "pull/469",
+    "head": "fix/main--a-worktrees-run-holds-only-the-checks-that-may-run-on-its-hosts-system"
+  },
+  "submitted": "2026-12-20T13:05:43Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "8b521effb4706487f36ebf6530ba9aa1edc5e489",
+    "on": "d21b19fd5fb92ebd44cb416022cf1910797ea172",
+    "submissions": [
+      197,
+      198,
+      199
+    ]
+  },
+  "result": "passed",
+  "landed_as": "8690287267da275e7059edf3aef3e1d17f3e9aad",
+  "subject": "fix/main--a-worktrees-run-holds-only-the-checks-that-may-run-on-its-hosts-system",
+  "under_test_ms": 2992000,
+  "span": "00-d8991e590ac0787756b8f4bcf8a1473a-3682700953b0d4e7-01"
+}

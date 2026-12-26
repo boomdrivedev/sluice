@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 297,
+  "branch": "main",
+  "head": "52ed7c97359e36c6120bb12eef39b9f76c9eb210",
+  "from": {
+    "agent": "fix/main--a-repository-keeps-its-place-in-the-line-while-its-pass-runs",
+    "worktree": "pull/506",
+    "head": "fix/main--a-repository-keeps-its-place-in-the-line-while-its-pass-runs"
+  },
+  "submitted": "2026-12-23T21:41:50Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "b49e39db4e72bee9607443e92409f26e6885d324",
+    "on": "78fd6b1d6bf77b7bb17ee55dd475092dc862c103",
+    "submissions": [
+      297
+    ]
+  },
+  "result": "passed",
+  "landed_as": "abafdd7bdfc81e6758d014ede2ef275c624c4c8d",
+  "subject": "fix/main--a-repository-keeps-its-place-in-the-line-while-its-pass-runs",
+  "under_test_ms": 2792000,
+  "span": "00-b1418315ff91493c0646456012cd8028-64d3bbf5ad7d7f5c-01"
+}

@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 218,
+  "branch": "main",
+  "head": "90b841aca9b0b2fd7c07baa66aad4511983defd1",
+  "from": {
+    "agent": "fix/main--a-pool-run-its-record-ends-with-no-outcome-counts-toward-runs-in-a-row",
+    "worktree": "pull/477",
+    "head": "fix/main--a-pool-run-its-record-ends-with-no-outcome-counts-toward-runs-in-a-row"
+  },
+  "submitted": "2026-12-22T00:42:30Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "9e133c7b05581be31655ec24360d6826e9675f5a",
+    "on": "25368dbe98952791bf5175a32e68f7e535e524e0",
+    "submissions": [
+      218
+    ]
+  },
+  "result": "passed",
+  "landed_as": "41d5fe19ef29f738f9f91d45e0b53b9039245998",
+  "subject": "fix/main--a-pool-run-its-record-ends-with-no-outcome-counts-toward-runs-in-a-row",
+  "under_test_ms": 932000,
+  "span": "00-3594104042172e010ee8cfcd0d56d5e2-2b8ed9c3213ff2e9-01"
+}

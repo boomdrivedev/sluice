@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 271,
+  "branch": "main",
+  "head": "020dbb00135d0e8acdd5e6a47ff389e754ce61a9",
+  "from": {
+    "agent": "bolt/each-landing-names-the-revision-whose-gate-judged-it",
+    "worktree": "pull/497",
+    "head": "bolt/each-landing-names-the-revision-whose-gate-judged-it"
+  },
+  "submitted": "2026-12-23T04:15:51Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "b7239b5ec1ef167ecbbb3547b85a565981713922",
+    "on": "d44a49bae5b8033c71cd9f21692e5b2c77333f82",
+    "submissions": [
+      271
+    ]
+  },
+  "result": "passed",
+  "landed_as": "2e25a73bac89bde0f97e1a448cb28f5949198438",
+  "subject": "bolt/each-landing-names-the-revision-whose-gate-judged-it",
+  "under_test_ms": 704000,
+  "span": "00-44a70b3533cc59840ba10e398d97740e-98eb3b204e25364a-01"
+}

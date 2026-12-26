@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 288,
+  "branch": "main",
+  "head": "7f04e7443f0820ef4f9ba04c5607c6a718caefa0",
+  "from": {
+    "agent": "bolt/sluice-builds-its-store-from-the-pinned-set",
+    "worktree": "pull/502",
+    "head": "bolt/sluice-builds-its-store-from-the-pinned-set"
+  },
+  "submitted": "2026-12-23T17:57:12Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "366b56a66a687eb74956ee6d5207b5a6815b3bcb",
+    "on": "bae6d96319cc5935943dfd89e8017007914ffaea",
+    "submissions": [
+      288,
+      289
+    ]
+  },
+  "result": "passed",
+  "landed_as": "0577f2c651411ea7f5da2663c026f9ff39bd38c4",
+  "subject": "bolt/sluice-builds-its-store-from-the-pinned-set",
+  "under_test_ms": 1977000,
+  "span": "00-853e52987fb7812dc4547b5e6ef3f18e-22b5e9743fbbb82e-01"
+}

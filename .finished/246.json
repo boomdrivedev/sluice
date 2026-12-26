@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 246,
+  "branch": "main",
+  "head": "046796628df3d23a5873e2c574b662a46fcca5c3",
+  "from": {
+    "agent": "bolt/sluice-finishes-a-hosts-checks-before-a-restart",
+    "worktree": "pull/486",
+    "head": "bolt/sluice-finishes-a-hosts-checks-before-a-restart"
+  },
+  "submitted": "2026-12-22T13:54:38Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "7545a94cb981b19ec143fe53a58f29447a7faa7b",
+    "on": "9804b334d12d52f03af71b92ecd9860b799c2f42",
+    "submissions": [
+      246
+    ]
+  },
+  "result": "passed",
+  "landed_as": "5f7bdc74e8cf0dcad9462eeb62b2202ee95202b1",
+  "subject": "bolt/sluice-finishes-a-hosts-checks-before-a-restart",
+  "under_test_ms": 815000,
+  "span": "00-433aad696d773880c99c1d2f1c5c87e1-ef4b8a7e66baf7c6-01"
+}

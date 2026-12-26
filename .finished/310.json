@@ -1,0 +1,30 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 310,
+  "branch": "main",
+  "head": "5d85d86435a594031e6a57ee10bb7e6c541d87aa",
+  "from": {
+    "agent": "bolt/sluice-says-where-an-asked-check-stands",
+    "worktree": "pull/510",
+    "head": "bolt/sluice-says-where-an-asked-check-stands"
+  },
+  "submitted": "2026-12-24T12:19:44Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "899de094d0f642952672ed8a26548b5bc241ef74",
+    "on": "97fe0a713ac13afda789836218766615fd673e0d",
+    "submissions": [
+      308,
+      310,
+      311
+    ]
+  },
+  "result": "passed",
+  "landed_as": "0a9db2aaed487430c2e00e748cc3a8f66d7d97c4",
+  "subject": "bolt/sluice-says-where-an-asked-check-stands",
+  "under_test_ms": 948000,
+  "span": "00-a8b65a32ba8d9ec665face65d8076900-689dac5829e662b6-01"
+}

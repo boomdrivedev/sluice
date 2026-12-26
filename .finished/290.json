@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 290,
+  "branch": "main",
+  "head": "e117a29c513915147a9eb547da01ab3d48771036",
+  "from": {
+    "agent": "fix/main--a-landing-makes-few-calls-to-github",
+    "worktree": "pull/504",
+    "head": "fix/main--a-landing-makes-few-calls-to-github"
+  },
+  "submitted": "2026-12-23T18:30:37Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "48321ccfd22b1c5e9faa1a935205ecc6192524e6",
+    "on": "3cae196a938e0909622be61856bbf67040728d34",
+    "submissions": [
+      290
+    ]
+  },
+  "result": "passed",
+  "landed_as": "0d78b76e3c2a52a9872bf372ec8ba8ad7f696ab1",
+  "subject": "fix/main--a-landing-makes-few-calls-to-github",
+  "under_test_ms": 2861000,
+  "span": "00-88be64e96108371fa97009b79986b691-65ee6b2294117d5d-01"
+}

@@ -1,0 +1,41 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 138,
+  "branch": "main",
+  "head": "7e1c0b601d44e8bcd14558fda753d016b149ed16",
+  "from": {
+    "agent": "bolt/sluice-runs-a-pools-sandbox-on-githubs-runners",
+    "worktree": "pull/440",
+    "head": "bolt/sluice-runs-a-pools-sandbox-on-githubs-runners"
+  },
+  "submitted": "2026-12-17T22:33:01Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 3,
+  "state": "withdrawn",
+  "conflict": {
+    "paths": [
+      "crates/sluice/src/profiles/github/actions.rs"
+    ],
+    "with": [
+      {
+        "id": 136,
+        "from": {
+          "agent": "bolt/sluice-reads-the-run-job-its-template-names",
+          "worktree": "pull/446",
+          "head": "bolt/sluice-reads-the-run-job-its-template-names"
+        }
+      }
+    ]
+  },
+  "withdrawn": {
+    "by": "resubmission",
+    "at": "2026-12-17T22:55:26Z"
+  },
+  "subject": "bolt/sluice-runs-a-pools-sandbox-on-githubs-runners",
+  "span": "00-4a98e9852147a2ce3c82b03538fbbf27-ef3da7ad9c654c12-01",
+  "sent_back": {
+    "name": "conflicting",
+    "at": "2026-12-17T22:33:07Z"
+  }
+}

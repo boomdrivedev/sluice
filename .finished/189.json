@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 189,
+  "branch": "main",
+  "head": "f3b1310aa699f3456520a651d949775859b79946",
+  "from": {
+    "agent": "fix/a-round-judges-a-pool-run-on-runs-as-new-as-its-end",
+    "worktree": "pull/457",
+    "head": "fix/a-round-judges-a-pool-run-on-runs-as-new-as-its-end"
+  },
+  "submitted": "2026-12-19T04:24:09Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 4,
+  "state": "landed",
+  "tested": {
+    "combination": "4f82069197b4dca95fab98aad2596cfd6aac4365",
+    "on": "c87e48c5a920b57c997be8213402ff3dd05d9559",
+    "submissions": [
+      189
+    ]
+  },
+  "result": "passed",
+  "landed_as": "b77225d0e87bddbb35b12a8c4b492f36b5308616",
+  "subject": "fix/a-round-judges-a-pool-run-on-runs-as-new-as-its-end",
+  "under_test_ms": 817000,
+  "span": "00-2bfdd009db0f3f2559967a39db99f672-e92a24b2e5067daa-01"
+}

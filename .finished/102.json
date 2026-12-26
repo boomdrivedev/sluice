@@ -1,0 +1,48 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 102,
+  "branch": "main",
+  "head": "7e1c0b601d44e8bcd14558fda753d016b149ed16",
+  "from": {
+    "agent": "bolt/sluice-runs-a-pools-sandbox-on-githubs-runners",
+    "worktree": "pull/440",
+    "head": "bolt/sluice-runs-a-pools-sandbox-on-githubs-runners"
+  },
+  "submitted": "2026-12-16T14:11:45Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 2,
+  "state": "withdrawn",
+  "tested": {
+    "combination": "4ca43d29a7de014af6753a5bf5808bd580caeb1d",
+    "on": "cfd0e10e9fd7202513ae45533ab7ed0a9e65ee27",
+    "submissions": [
+      102
+    ]
+  },
+  "result": "failed",
+  "failed": [
+    {
+      "task": "cli:dist-aarch64-linux",
+      "system": "linux-arm64",
+      "not_run": "pool/forge/77's job ended with no record of its run; its log is at https://github.com/boomdrivedev/sluice/actions/runs/49818525957"
+    },
+    {
+      "task": "cli:dist-x86_64-linux",
+      "system": "linux-x64",
+      "not_run": "pool/forge/78's job ended with no record of its run; its log is at https://github.com/boomdrivedev/sluice/actions/runs/49818541500"
+    }
+  ],
+  "withdrawn": {
+    "by": "resubmission",
+    "at": "2026-12-17T22:33:01Z"
+  },
+  "subject": "bolt/sluice-runs-a-pools-sandbox-on-githubs-runners",
+  "under_test_ms": 186000,
+  "runs_with_no_outcome": 2,
+  "span": "00-0d0818c4bdc6dd2d53516c07456d254d-7689e1cbb947bc15-01",
+  "sent_back": {
+    "name": "blamed",
+    "at": "2026-12-16T14:23:16Z"
+  }
+}

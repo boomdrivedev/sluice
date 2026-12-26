@@ -1,0 +1,39 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 100,
+  "branch": "main",
+  "head": "e181483a4c31142b4f21e6e3311b304982bee0a4",
+  "from": {
+    "agent": "fix/main--a-pools-job-finds-the-run-of-main-it-was-dispatched-for",
+    "worktree": "pull/442",
+    "head": "fix/main--a-pools-job-finds-the-run-of-main-it-was-dispatched-for"
+  },
+  "submitted": "2026-12-16T14:09:37Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "failed",
+  "tested": {
+    "combination": "f4c2e3a22051eeebd513e748b863433284343742",
+    "on": "cfd0e10e9fd7202513ae45533ab7ed0a9e65ee27",
+    "submissions": [
+      100
+    ]
+  },
+  "result": "failed",
+  "failed": [
+    {
+      "task": "cli:dist-x86_64-linux",
+      "system": "linux-x64",
+      "not_run": "pool/forge/66's job ended with no record of its run; its log is at https://github.com/boomdrivedev/sluice/actions/runs/49817587797"
+    }
+  ],
+  "subject": "fix/main--a-pools-job-finds-the-run-of-main-it-was-dispatched-for",
+  "under_test_ms": 294000,
+  "runs_with_no_outcome": 4,
+  "span": "00-52e0529c34c0322d659d1e225ffa6edc-00ee7e285358edbb-01",
+  "sent_back": {
+    "name": "blamed",
+    "at": "2026-12-16T14:17:53Z"
+  }
+}

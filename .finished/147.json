@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 147,
+  "branch": "main",
+  "head": "ce99d108b800178cfe42aa110d5a366f40b6d346",
+  "from": {
+    "agent": "bolt/sluice-runs-a-pool-by-its-own-action",
+    "worktree": "pull/450",
+    "head": "bolt/sluice-runs-a-pool-by-its-own-action"
+  },
+  "submitted": "2026-12-17T23:14:44Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "0ebeb35c3d80660d4def11d82fe9b54e12ff328e",
+    "on": "d38a011a89606d2d0bfe9490e43bf300ae1aec44",
+    "submissions": [
+      147
+    ]
+  },
+  "result": "passed",
+  "landed_as": "a261738958883ca9408fa1ecdd3dc0bd5e881d06",
+  "subject": "bolt/sluice-runs-a-pool-by-its-own-action",
+  "under_test_ms": 885000,
+  "span": "00-69f6a15c07df1da1f53b0e3e17c14b8d-d5a9af51b2292cde-01"
+}

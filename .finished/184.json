@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 184,
+  "branch": "main",
+  "head": "0d03f2cdd34a0d1cf97b2d88317cbcaa6b9e39da",
+  "from": {
+    "agent": "fix/main--a-refresh-is-answered-while-a-pass-is-in-flight",
+    "worktree": "pull/464",
+    "head": "fix/main--a-refresh-is-answered-while-a-pass-is-in-flight"
+  },
+  "submitted": "2026-12-19T03:17:08Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "4dccfe3dd6fc706681b545f3ed98d5ef3885c9c7",
+    "on": "c9c368c291e018c79f67f6021ccae5b99c008635",
+    "submissions": [
+      184
+    ]
+  },
+  "result": "passed",
+  "landed_as": "3197e3bd8fa3266cc19c5f56976ac857b40b37e1",
+  "subject": "fix/main--a-refresh-is-answered-while-a-pass-is-in-flight",
+  "under_test_ms": 1187000,
+  "span": "00-f9c72ea92cfad76fd833678fcf8e0ed5-1315caff5c09e784-01"
+}

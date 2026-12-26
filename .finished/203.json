@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 203,
+  "branch": "main",
+  "head": "c489079bbb860255848cd6f10d4959b5dd8aa314",
+  "from": {
+    "agent": "fix/main--a-toolchain-is-sourced-by-a-bash-sluice-names",
+    "worktree": "pull/472",
+    "head": "fix/main--a-toolchain-is-sourced-by-a-bash-sluice-names"
+  },
+  "submitted": "2026-12-20T21:14:13Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "149f5884829b59a8e6c27279a7559894ab53690b",
+    "on": "ea25c304f37bac64787bd8a63c30c4ed330ab1f1",
+    "submissions": [
+      203
+    ]
+  },
+  "result": "passed",
+  "landed_as": "84c9abfad6d3111405bfebba01e061c9a21d70c4",
+  "subject": "fix/main--a-toolchain-is-sourced-by-a-bash-sluice-names",
+  "under_test_ms": 560000,
+  "span": "00-0c6a2281ad61134133e9c222c3b901bc-b45ec2a6d94c2971-01"
+}

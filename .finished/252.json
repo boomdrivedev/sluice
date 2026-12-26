@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 252,
+  "branch": "main",
+  "head": "7e3856b366a0c929f29c1de7f4889f36315235a8",
+  "from": {
+    "agent": "fix/main--a-run-that-ended-with-no-outcome-is-never-a-pass",
+    "worktree": "pull/490",
+    "head": "fix/main--a-run-that-ended-with-no-outcome-is-never-a-pass"
+  },
+  "submitted": "2026-12-22T15:38:50Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "96abbce0909edf2c427e5c01805e2f25a9dd1bcd",
+    "on": "6c621b1ae92c7feae5274963fc38329469392e1b",
+    "submissions": [
+      252
+    ]
+  },
+  "result": "passed",
+  "landed_as": "b45b4b83decebd5105d76044342ad48549221e5e",
+  "subject": "fix/main--a-run-that-ended-with-no-outcome-is-never-a-pass",
+  "under_test_ms": 956000,
+  "span": "00-c3ecd030e4725962b4189aec33cf295f-e5c0af3c84af8852-01"
+}

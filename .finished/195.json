@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 195,
+  "branch": "main",
+  "head": "26614cc128dd0699059ee335c949133d58efafd0",
+  "from": {
+    "agent": "fix/main--each-version-is-asked-only-its-own-artifacts-verdicts",
+    "worktree": "pull/467",
+    "head": "fix/main--each-version-is-asked-only-its-own-artifacts-verdicts"
+  },
+  "submitted": "2026-12-19T19:07:52Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "cc394fb5e3fa4597a5dc070e152599725ab53309",
+    "on": "12b2b0abf4b47468fa5721d2b7f47a4e5cc61c97",
+    "submissions": [
+      194,
+      195
+    ]
+  },
+  "result": "passed",
+  "landed_as": "d21b19fd5fb92ebd44cb416022cf1910797ea172",
+  "subject": "fix/main--each-version-is-asked-only-its-own-artifacts-verdicts",
+  "under_test_ms": 1083000,
+  "span": "00-c5e221433eb83a31999b4c19187487c7-41f95a89282ec4ee-01"
+}

@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 80,
+  "branch": "main",
+  "head": "94feb5f76188d01a753efb379625b3aaa5e6e36f",
+  "from": {
+    "agent": "bolt/sluice-takes-each-landing-into-following-branches",
+    "worktree": "pull/435",
+    "head": "bolt/sluice-takes-each-landing-into-following-branches"
+  },
+  "submitted": "2026-12-14T20:29:25Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "265c389d0bb2aa7a33cb14f42883f6d1c497a549",
+    "on": "cb492f59bd34ac5322703b06ce279bd86afa4f65",
+    "submissions": [
+      80
+    ]
+  },
+  "result": "passed",
+  "landed_as": "d969d0d078a43812a19f30aa8bf6e2e95a4cd818",
+  "subject": "bolt/sluice-takes-each-landing-into-following-branches",
+  "under_test_ms": 253000,
+  "span": "00-6424333d4f0c0c17df19d10d1fa31310-3033247c2e787685-01"
+}

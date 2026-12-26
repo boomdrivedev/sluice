@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 208,
+  "branch": "main",
+  "head": "3c94c2ce88382ed27ef7a8f393d36d2d8d15c0a4",
+  "from": {
+    "agent": "fix/main--sluices-darwin-archive-links-only-the-systems-libraries",
+    "worktree": "pull/475",
+    "head": "fix/main--sluices-darwin-archive-links-only-the-systems-libraries"
+  },
+  "submitted": "2026-12-21T17:08:05Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "d729ee1475729d32dda92404120ec4176179a7da",
+    "on": "ea93842d4ae85a386fcc32c8b7c1b5ef434ad712",
+    "submissions": [
+      208
+    ]
+  },
+  "result": "passed",
+  "landed_as": "aa6d00dc2acf580ceb667c4f7c94398fcce0fb83",
+  "subject": "fix/main--sluices-darwin-archive-links-only-the-systems-libraries",
+  "under_test_ms": 842000,
+  "span": "00-000d6862a052f192471b88ea71aa2cb9-b29ca20cee8b308c-01"
+}

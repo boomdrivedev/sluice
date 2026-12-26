@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 274,
+  "branch": "main",
+  "head": "a0d475756730106f8d80502b772f099e30cf312b",
+  "from": {
+    "agent": "fix/main--sluices-herdr-plugin-starts-few-processes",
+    "worktree": "pull/498",
+    "head": "fix/main--sluices-herdr-plugin-starts-few-processes"
+  },
+  "submitted": "2026-12-23T05:04:01Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "56ed0a2908795b91195e3c80e255908443ca7b9c",
+    "on": "2e25a73bac89bde0f97e1a448cb28f5949198438",
+    "submissions": [
+      274
+    ]
+  },
+  "result": "passed",
+  "landed_as": "69f7cbc1578181e93914ac8e2bb4de0006b38cbc",
+  "subject": "fix/main--sluices-herdr-plugin-starts-few-processes",
+  "under_test_ms": 902000,
+  "span": "00-1eb1e05949d7f8055df5673a3d9e5658-a05f868f25985ca9-01"
+}

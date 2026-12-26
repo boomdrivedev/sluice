@@ -1,0 +1,42 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 163,
+  "branch": "main",
+  "head": "ccd54601e784719bd1691974de1cc30594406bf1",
+  "from": {
+    "agent": "bolt/sluice-holds-only-the-pool-and-timber-workflows",
+    "worktree": "pull/456",
+    "head": "bolt/sluice-holds-only-the-pool-and-timber-workflows"
+  },
+  "submitted": "2026-12-18T06:55:01Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "withdrawn",
+  "tested": {
+    "combination": "4dc7ea96a7a937766f49dd2506a2a48727a10928",
+    "on": "34fe0f86cf159e7544217a2cd8c72c156924c9bb",
+    "submissions": [
+      163
+    ]
+  },
+  "result": "failed",
+  "failed": [
+    {
+      "task": "cli:dist-x86_64-linux",
+      "system": "linux-x64",
+      "unsigned_pass": "no result of it on this combination is signed by a signer main's policy at 34fe0f8 trusts (sessions, forge)"
+    }
+  ],
+  "withdrawn": {
+    "by": "resubmission",
+    "at": "2026-12-18T07:23:50Z"
+  },
+  "subject": "bolt/sluice-holds-only-the-pool-and-timber-workflows",
+  "under_test_ms": 602000,
+  "span": "00-0c4d7a4c5bf49002edd8d98aa03e7467-3fb4526230466e18-01",
+  "sent_back": {
+    "name": "blamed",
+    "at": "2026-12-18T07:05:10Z"
+  }
+}

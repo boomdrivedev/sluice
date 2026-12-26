@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 30,
+  "branch": "main",
+  "head": "120bd57fb9c82846603fd950fe2fb072cb2f241b",
+  "from": {
+    "agent": "fix/main--a-withdrawal-releases-its-places-in-one-push",
+    "worktree": "pull/419",
+    "head": "fix/main--a-withdrawal-releases-its-places-in-one-push"
+  },
+  "submitted": "2026-12-11T12:14:22Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "15898ffc9afdfad2bf2d9b1ddc683d81b0fa46c9",
+    "on": "aa53b3cff5a71fff75008d3f34182511da866632",
+    "submissions": [
+      29,
+      30,
+      31
+    ]
+  },
+  "result": "passed",
+  "landed_as": "feefacd60fe06b285929edbd8be8da124eb5721e",
+  "subject": "fix/main--a-withdrawal-releases-its-places-in-one-push",
+  "under_test_ms": 97000
+}

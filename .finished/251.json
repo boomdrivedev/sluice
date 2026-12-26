@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 251,
+  "branch": "main",
+  "head": "26517c43552f2ca07f35dd7e4ef7f27de2a8180d",
+  "from": {
+    "agent": "fix/main--a-pools-claim-names-one-run-of-one-combination",
+    "worktree": "pull/489",
+    "head": "fix/main--a-pools-claim-names-one-run-of-one-combination"
+  },
+  "submitted": "2026-12-22T15:15:57Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "16311c416e1396d4d9a90884f6f6b562c240ae4a",
+    "on": "a24a54e9581bafba96b3ae3702fb97ba060cabe2",
+    "submissions": [
+      250,
+      251
+    ]
+  },
+  "result": "passed",
+  "landed_as": "6c621b1ae92c7feae5274963fc38329469392e1b",
+  "subject": "fix/main--a-pools-claim-names-one-run-of-one-combination",
+  "under_test_ms": 907000,
+  "span": "00-7f21592ea0596b5c823eda305f2c08c0-44235f99f74ecad0-01"
+}

@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 289,
+  "branch": "main",
+  "head": "08f05b6d3b9dc8b956582951d9b500f0b82d623a",
+  "from": {
+    "agent": "bolt/a-merges-first-line-is-the-title-of-its-work",
+    "worktree": "pull/503",
+    "head": "bolt/a-merges-first-line-is-the-title-of-its-work"
+  },
+  "submitted": "2026-12-23T17:57:23Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "366b56a66a687eb74956ee6d5207b5a6815b3bcb",
+    "on": "bae6d96319cc5935943dfd89e8017007914ffaea",
+    "submissions": [
+      288,
+      289
+    ]
+  },
+  "result": "passed",
+  "landed_as": "3cae196a938e0909622be61856bbf67040728d34",
+  "subject": "bolt/a-merges-first-line-is-the-title-of-its-work",
+  "under_test_ms": 1977000,
+  "span": "00-153e90de442386b49a8ab97bfcaef1d4-d54109499d04fa53-01"
+}

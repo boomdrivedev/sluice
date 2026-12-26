@@ -1,0 +1,45 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 61,
+  "branch": "main",
+  "head": "459be35dd379133e3eaf769fb2b14b302c084b30",
+  "from": {
+    "agent": "bolt/sluice-gates-a-branch-by-require-policy-and-approvers",
+    "worktree": "pull/430",
+    "head": "bolt/sluice-gates-a-branch-by-require-policy-and-approvers"
+  },
+  "submitted": "2026-12-13T18:59:53Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "withdrawn",
+  "conflict": {
+    "paths": [
+      "crates/sluice-fakes/src/lib.rs"
+    ],
+    "with": [
+      {
+        "id": 60,
+        "from": {
+          "agent": "bolt/sluice-host-answers-heads-and-refreshes-on-request",
+          "worktree": "pull/429",
+          "head": "bolt/sluice-host-answers-heads-and-refreshes-on-request"
+        }
+      }
+    ]
+  },
+  "withdrawn": {
+    "by": "resubmission",
+    "at": "2026-12-13T20:13:49Z"
+  },
+  "subject": "bolt/sluice-gates-a-branch-by-require-policy-and-approvers",
+  "beside": {
+    "behind": 60,
+    "why": "conflict"
+  },
+  "span": "00-2675b9178565bbb5d0f0dd26c64e4ae2-a8d6e9e471b1418b-01",
+  "sent_back": {
+    "name": "conflicting",
+    "at": "2026-12-13T18:59:58Z"
+  }
+}

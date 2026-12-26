@@ -1,0 +1,27 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 1,
+  "branch": "main",
+  "head": "29d063b7c3aac7242c54cf96fdfd7f16e24a4c6f",
+  "from": {
+    "agent": "fix/main--a-host-reads-idle-repositories-only-on-change",
+    "worktree": "pull/395",
+    "head": "fix/main--a-host-reads-idle-repositories-only-on-change"
+  },
+  "submitted": "2026-12-04T18:31:21Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "f8507f3b0c87f71811dea54e9023fc3bb7c50325",
+    "on": "cd281f5618ddee31f323a6e257a0e0b7596aad94",
+    "submissions": [
+      1
+    ]
+  },
+  "result": "passed",
+  "landed_as": "6c62311040b06706cd8c4334a6d564cefff65f2d",
+  "subject": "fix/main--a-host-reads-idle-repositories-only-on-change",
+  "under_test_ms": 65000
+}

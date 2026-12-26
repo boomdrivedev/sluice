@@ -1,0 +1,51 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 327,
+  "branch": "main",
+  "head": "10d1a8f373ee5152238f073f7447c3b28c4c00b9",
+  "from": {
+    "agent": "fix/main--its-weir-holds-the-start-time-mend",
+    "worktree": "pull/514",
+    "head": "fix/main--its-weir-holds-the-start-time-mend"
+  },
+  "submitted": "2026-12-24T16:38:11Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "failed",
+  "tested": {
+    "combination": "85486bacffb76e9c2e3ae2eee9f2bbfe5d78bd46",
+    "on": "9077c097cc95142414e1e57cedc5c4d5016bbfd0",
+    "submissions": [
+      327
+    ]
+  },
+  "result": "failed",
+  "failed": [
+    {
+      "task": "cli:aws",
+      "hash": "97ae2d845d9d51a6516c53b183ec8b6b32fccc8f1ef0fbb556edb9f280ee5be1",
+      "log": "/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice-remote/origin/.logs/main/c157-macos-arm64/cli:aws.log",
+      "system": "macos-arm64"
+    },
+    {
+      "task": "cli:test",
+      "hash": "a0d9302e8191c36651bfe13a1c3f2b13effb972d88b96e3d2bc053260787e128",
+      "log": "/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice-remote/origin/.logs/main/c157-macos-arm64/cli:test.log",
+      "system": "macos-arm64"
+    }
+  ],
+  "run_logs": [
+    {
+      "system": "macos-arm64",
+      "log": "/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice-remote/origin/.logs/main/c157-macos-arm64/run.out"
+    }
+  ],
+  "subject": "fix/main--its-weir-holds-the-start-time-mend",
+  "under_test_ms": 1423000,
+  "span": "00-b346bc888de75448dfc744da7b20c1b9-ec0057c22a574523-01",
+  "sent_back": {
+    "name": "blamed",
+    "at": "2026-12-24T17:01:56Z"
+  }
+}

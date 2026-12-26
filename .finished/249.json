@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 249,
+  "branch": "main",
+  "head": "556df3ef238989c3deb1fd142a1d6abe6dbeb055",
+  "from": {
+    "agent": "bolt/a-check-runs-only-on-the-machines-set-aside-for-it",
+    "worktree": "pull/487",
+    "head": "bolt/a-check-runs-only-on-the-machines-set-aside-for-it"
+  },
+  "submitted": "2026-12-22T14:56:11Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "7807b4954c87835c62deaa13f6c9f15eb6656077",
+    "on": "5f7bdc74e8cf0dcad9462eeb62b2202ee95202b1",
+    "submissions": [
+      249
+    ]
+  },
+  "result": "passed",
+  "landed_as": "a24a54e9581bafba96b3ae3702fb97ba060cabe2",
+  "subject": "bolt/a-check-runs-only-on-the-machines-set-aside-for-it",
+  "under_test_ms": 798000,
+  "span": "00-6542f103bbb027d78dd4ee195366cf10-b3f7575a5ef8e39b-01"
+}

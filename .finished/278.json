@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 278,
+  "branch": "main",
+  "head": "e97bbcfdf8352c7eb4d4c21cc95e109fbb64d701",
+  "from": {
+    "agent": "fix/main--the-herdr-plugins-tests-hold-large-documents-and-a-busy-host",
+    "worktree": "pull/500",
+    "head": "fix/main--the-herdr-plugins-tests-hold-large-documents-and-a-busy-host"
+  },
+  "submitted": "2026-12-23T06:16:14Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "2967e5f05c63673933a3f1ddade2055841282af4",
+    "on": "69f7cbc1578181e93914ac8e2bb4de0006b38cbc",
+    "submissions": [
+      277,
+      278
+    ]
+  },
+  "result": "passed",
+  "landed_as": "56401c762fab2cd60d45d8dcd81aa11169ae15e0",
+  "subject": "fix/main--the-herdr-plugins-tests-hold-large-documents-and-a-busy-host",
+  "under_test_ms": 747000,
+  "span": "00-461e5d8c9858e3f72e4d4dc0a2b38f4b-d912cc1324d05545-01"
+}

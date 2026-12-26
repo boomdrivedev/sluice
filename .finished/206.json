@@ -1,0 +1,29 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 206,
+  "branch": "main",
+  "head": "7eb851d2537a719fa88bb785cd4e2a3acd33292f",
+  "from": {
+    "agent": "fix/main--a-runs-share-bounds-the-nix-builds-it-asks-for",
+    "worktree": "pull/474",
+    "head": "fix/main--a-runs-share-bounds-the-nix-builds-it-asks-for"
+  },
+  "submitted": "2026-12-21T12:19:31Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "19dae161e9a7c0e2fe03310b6fb03ec50d80ae1a",
+    "on": "84c9abfad6d3111405bfebba01e061c9a21d70c4",
+    "submissions": [
+      205,
+      206
+    ]
+  },
+  "result": "passed",
+  "landed_as": "ea93842d4ae85a386fcc32c8b7c1b5ef434ad712",
+  "subject": "fix/main--a-runs-share-bounds-the-nix-builds-it-asks-for",
+  "under_test_ms": 1486000,
+  "span": "00-e2da5dcd994a130a191b39c21e2a19b0-4ab79f915498db35-01"
+}

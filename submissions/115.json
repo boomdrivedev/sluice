@@ -1,0 +1,31 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 115,
+  "branch": "main",
+  "head": "ba183c4a5cee0add7317c88f0c8b72c55d7dc179",
+  "from": {
+    "agent": "fix/main--a-failed-tasks-output-reaches-its-report-and-the-log",
+    "worktree": "pull/445",
+    "head": "fix/main--a-failed-tasks-output-reaches-its-report-and-the-log"
+  },
+  "submitted": "2026-12-17T16:55:27Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "failed",
+  "tested": {
+    "combination": "d2bcc6d80b948a6499ce10c83260d8d6bcd3aff4",
+    "on": "9e736b1b69c222f820daa2a51cdc24bc339a8f6a",
+    "submissions": [
+      115
+    ]
+  },
+  "result": "failed",
+  "subject": "fix/main--a-failed-tasks-output-reaches-its-report-and-the-log",
+  "under_test_ms": 191000,
+  "span": "00-7c77d31fcfd534d616fbf9ed1d4c8775-8dd8cb53780ba093-01",
+  "sent_back": {
+    "name": "blamed",
+    "at": "2026-12-17T18:00:17Z"
+  }
+}

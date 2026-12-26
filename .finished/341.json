@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 341,
+  "branch": "main",
+  "head": "b295867c2f09003f6d69d6a8a2a949aa01891909",
+  "from": {
+    "agent": "boomdrive-ops",
+    "worktree": "pull/519",
+    "head": "chore/sluices-merges-compile-nothing-twice"
+  },
+  "submitted": "2026-12-26T02:08:56Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "90db7c61e8bd5f76d0dfaeddb77ec13c2fbb849d",
+    "on": "db924a15eff0493cd07c539401132605d8c81032",
+    "submissions": [
+      341
+    ]
+  },
+  "result": "passed",
+  "landed_as": "1488a7f0e23bc24baf27904ced204f794ac2cdd2",
+  "subject": "chore/sluices-merges-compile-nothing-twice",
+  "under_test_ms": 921000,
+  "span": "00-a3877b76cb08438af6201b86528d0547-418320de3c297850-01"
+}

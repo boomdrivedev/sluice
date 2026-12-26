@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 268,
+  "branch": "main",
+  "head": "49b1a0b96365de87e9ff6ad76d03e263f9e47727",
+  "from": {
+    "agent": "bolt/a-version-becomes-stable-only-after-its-heavy-tests",
+    "worktree": "pull/495",
+    "head": "bolt/a-version-becomes-stable-only-after-its-heavy-tests"
+  },
+  "submitted": "2026-12-23T03:49:24Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "2e4bf44983a1dd77ecaa61c1c944216ec75597fa",
+    "on": "1bbaff03b364de85e467d4f605a57e69ec67200f",
+    "submissions": [
+      268
+    ]
+  },
+  "result": "passed",
+  "landed_as": "8130b2cbec0c3a7bc2480e0107405f846b2b1931",
+  "subject": "bolt/a-version-becomes-stable-only-after-its-heavy-tests",
+  "under_test_ms": 699000,
+  "span": "00-f94d6e6d05adc9ad7bbdb552a6c6121b-30c11aadb4ec4cd1-01"
+}

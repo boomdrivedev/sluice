@@ -1,0 +1,48 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 210,
+  "branch": "main",
+  "head": "c204c371a249c0682d8c7a3b3723c51fdda5c9a7",
+  "from": {
+    "agent": "fix/main--a-plugin-installs-at-its-sluices-version",
+    "worktree": "pull/476",
+    "head": "fix/main--a-plugin-installs-at-its-sluices-version"
+  },
+  "submitted": "2026-12-21T17:33:27Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "withdrawn",
+  "tested": {
+    "combination": "228df3346caad89bdcdb540a75337faa10fa2de5",
+    "on": "aa6d00dc2acf580ceb667c4f7c94398fcce0fb83",
+    "submissions": [
+      210
+    ]
+  },
+  "result": "timed out",
+  "failed": [
+    {
+      "task": "nix:build",
+      "log": "/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice-remote/origin/.logs/main/c115-macos-arm64/nix:build.log",
+      "system": "macos-arm64"
+    }
+  ],
+  "run_logs": [
+    {
+      "system": "macos-arm64",
+      "log": "/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice-remote/origin/.logs/main/c115-macos-arm64/run.out"
+    }
+  ],
+  "withdrawn": {
+    "by": "resubmission",
+    "at": "2026-12-21T19:29:16Z"
+  },
+  "subject": "fix/main--a-plugin-installs-at-its-sluices-version",
+  "under_test_ms": 4333000,
+  "span": "00-09cee930675f658e68984ab9caa09f7f-ba4cab264fd66c11-01",
+  "sent_back": {
+    "name": "blamed",
+    "at": "2026-12-21T18:46:06Z"
+  }
+}

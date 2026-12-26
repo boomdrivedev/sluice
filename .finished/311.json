@@ -1,0 +1,30 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 311,
+  "branch": "main",
+  "head": "7d69ff03346c4f8436fe0c8c25b304ba771c372e",
+  "from": {
+    "agent": "bolt/work-takes-turns-on-a-busy-computer",
+    "worktree": "pull/511",
+    "head": "bolt/work-takes-turns-on-a-busy-computer"
+  },
+  "submitted": "2026-12-24T12:19:55Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "899de094d0f642952672ed8a26548b5bc241ef74",
+    "on": "97fe0a713ac13afda789836218766615fd673e0d",
+    "submissions": [
+      308,
+      310,
+      311
+    ]
+  },
+  "result": "passed",
+  "landed_as": "5ab06d1f95f02280fe5df02af5d91cd0db5d92ad",
+  "subject": "bolt/work-takes-turns-on-a-busy-computer",
+  "under_test_ms": 948000,
+  "span": "00-2182d3771bbe89547c353de9406ce24b-7c5f01236662594d-01"
+}

@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 192,
+  "branch": "main",
+  "head": "15d12b12a05fdb5d9759c0a35a5b10998ce751ae",
+  "from": {
+    "agent": "fix/main--an-out-of-memory-kill-ends-only-the-run-that-caused-it",
+    "worktree": "pull/465",
+    "head": "fix/main--an-out-of-memory-kill-ends-only-the-run-that-caused-it"
+  },
+  "submitted": "2026-12-19T04:56:16Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "690de9c715e98cc9766ba52a33cb43fb9d0037e6",
+    "on": "b77225d0e87bddbb35b12a8c4b492f36b5308616",
+    "submissions": [
+      192
+    ]
+  },
+  "result": "passed",
+  "landed_as": "12b2b0abf4b47468fa5721d2b7f47a4e5cc61c97",
+  "subject": "fix/main--an-out-of-memory-kill-ends-only-the-run-that-caused-it",
+  "under_test_ms": 715000,
+  "span": "00-f0f186a4be8bbacfcb8f9b850c256c62-42dc06c64486716a-01"
+}

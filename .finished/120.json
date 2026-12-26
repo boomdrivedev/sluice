@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 120,
+  "branch": "main",
+  "head": "45d0b0417eb57b26a6fe7758730d621afa116760",
+  "from": {
+    "agent": "bolt/sluice-builds-its-linux-archives-with-zig",
+    "worktree": "pull/447",
+    "head": "bolt/sluice-builds-its-linux-archives-with-zig"
+  },
+  "submitted": "2026-12-17T21:23:43Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 2,
+  "state": "landed",
+  "tested": {
+    "combination": "e75d9a754e9800d264b60d22ea9877ccc78e2ad6",
+    "on": "dc1d5bcea68200f132bf1077ad15c68141b557ff",
+    "submissions": [
+      120
+    ]
+  },
+  "result": "passed",
+  "landed_as": "3906e78e7fb2e7d09e1a7c3e9656d449aa9adb0f",
+  "subject": "bolt/sluice-builds-its-linux-archives-with-zig",
+  "under_test_ms": 1173000,
+  "span": "00-fab2511b9483a70be2c26c7736583f9f-69eb833b4cd8a5ad-01"
+}

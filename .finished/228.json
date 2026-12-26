@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 228,
+  "branch": "main",
+  "head": "cf5b5a86b93edf17309bc13fb5d8fec7903b2b90",
+  "from": {
+    "agent": "fix/main--takes-weir-that-reads-a-drives-stores",
+    "worktree": "pull/483",
+    "head": "fix/main--takes-weir-that-reads-a-drives-stores"
+  },
+  "submitted": "2026-12-22T06:49:00Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "d2f8a911695112e73e31a823e2cc5f89f8dc3b27",
+    "on": "bd138168f1d8dd6e722f393c310b8e205d2d795f",
+    "submissions": [
+      228
+    ]
+  },
+  "result": "passed",
+  "landed_as": "4ba3b67e5e6727db2b43ae2faf73d631c1ee7c91",
+  "subject": "fix/main--takes-weir-that-reads-a-drives-stores",
+  "under_test_ms": 784000,
+  "span": "00-f8b156f0d123e85347d732c0576b272b-9e9fa1a8a342083c-01"
+}

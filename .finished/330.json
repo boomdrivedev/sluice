@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 330,
+  "branch": "main",
+  "head": "38f856fbb1c9de88c0baeb0070d7e4c35ae6d781",
+  "from": {
+    "agent": "bolt/sluice-starts-only-pool-runs-that-can-help",
+    "worktree": "pull/515",
+    "head": "bolt/sluice-starts-only-pool-runs-that-can-help"
+  },
+  "submitted": "2026-12-25T03:12:25Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "75b52ae322069bfd71696c6d1aba2803b65b25d5",
+    "on": "9077c097cc95142414e1e57cedc5c4d5016bbfd0",
+    "submissions": [
+      330
+    ]
+  },
+  "result": "passed",
+  "landed_as": "c293f8a68dc99c83753ff4998747093efbdc9427",
+  "subject": "bolt/sluice-starts-only-pool-runs-that-can-help",
+  "under_test_ms": 957000,
+  "span": "00-f0ee82f971cb271e92456e8f34416d57-34d5a6b8c3f161b4-01"
+}

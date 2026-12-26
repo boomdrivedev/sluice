@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 340,
+  "branch": "main",
+  "head": "86d1cdb548547636b4cb0771a45ad0ed67c97cda",
+  "from": {
+    "agent": "boomdrive-ops",
+    "worktree": "pull/517",
+    "head": "chore/moon-reuses-a-pass-from-any-folder"
+  },
+  "submitted": "2026-12-26T01:37:58Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 2,
+  "state": "landed",
+  "tested": {
+    "combination": "b5c43f0a3fdb30819b3bdd3d6c2283e63c3f40a5",
+    "on": "b9e32d1410bf4ecd9f5e8724575fd75f9286868c",
+    "submissions": [
+      340
+    ]
+  },
+  "result": "passed",
+  "landed_as": "db924a15eff0493cd07c539401132605d8c81032",
+  "subject": "Moon reuses a pass from any folder",
+  "under_test_ms": 1143000,
+  "span": "00-f1cf33256781597ae051aee5f8c197b8-476909d832eccae0-01"
+}

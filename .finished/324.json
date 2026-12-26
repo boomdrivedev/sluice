@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 324,
+  "branch": "main",
+  "head": "5854ff23a12ddc3db1c801924f4f4e16e8976f91",
+  "from": {
+    "agent": "fix/main--what-passes-at-a-runs-end-has-what-its-landing-asks-for",
+    "worktree": "pull/513",
+    "head": "fix/main--what-passes-at-a-runs-end-has-what-its-landing-asks-for"
+  },
+  "submitted": "2026-12-24T15:22:15Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "0f33a7f7c6c7e1a51a81a2599313b00511edbbd8",
+    "on": "265e24fc3d15e792ed051a5d574e52019d00349d",
+    "submissions": [
+      324
+    ]
+  },
+  "result": "passed",
+  "landed_as": "9077c097cc95142414e1e57cedc5c4d5016bbfd0",
+  "subject": "fix/main--what-passes-at-a-runs-end-has-what-its-landing-asks-for",
+  "under_test_ms": 1257000,
+  "span": "00-0401c80ade678a0bf141a86a9ec174e2-ea536a81c7cc7b0b-01"
+}

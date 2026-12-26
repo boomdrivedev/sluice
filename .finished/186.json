@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 186,
+  "branch": "main",
+  "head": "624f780318ff8c6ce4521b497c29bc0b163f107b",
+  "from": {
+    "agent": "fix/main--the-aws-pool-check-test-runs-a-packaged-sluice",
+    "worktree": "pull/463",
+    "head": "fix/main--the-aws-pool-check-test-runs-a-packaged-sluice"
+  },
+  "submitted": "2026-12-19T03:56:41Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 2,
+  "state": "landed",
+  "tested": {
+    "combination": "c5f8dbc8f02a4f64596912633a0e9b56dc2e201b",
+    "on": "3197e3bd8fa3266cc19c5f56976ac857b40b37e1",
+    "submissions": [
+      186
+    ]
+  },
+  "result": "passed",
+  "landed_as": "a228763f8908899daa59f9d6fad74075ac5dfac7",
+  "subject": "fix/main--the-aws-pool-check-test-runs-a-packaged-sluice",
+  "under_test_ms": 787000,
+  "span": "00-e8fe120a70ad01132f51985c5f7e9599-486fb6dbde230ed1-01"
+}

@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 293,
+  "branch": "main",
+  "head": "8b4f9e198f6995718c128547f5a214da6e2aea5a",
+  "from": {
+    "agent": "bolt/sluice-publishes-its-file-for-macs",
+    "worktree": "pull/505",
+    "head": "bolt/sluice-publishes-its-file-for-macs"
+  },
+  "submitted": "2026-12-23T18:57:06Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "fa0f515f3a8d0a73cf6a95452d9fdda7ac76e476",
+    "on": "0d78b76e3c2a52a9872bf372ec8ba8ad7f696ab1",
+    "submissions": [
+      293
+    ]
+  },
+  "result": "passed",
+  "landed_as": "02571a27bfcf857f08b9b1efe8f0a78cb4729f23",
+  "subject": "bolt/sluice-publishes-its-file-for-macs",
+  "under_test_ms": 1818000,
+  "span": "00-89d6ba7941d4458ee61f8a4c41173a69-22fe94144a054f3f-01"
+}

@@ -1,0 +1,62 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 170,
+  "branch": "main",
+  "head": "3635bf5509afd57c1f01366aab2bffdf8ed90e4a",
+  "from": {
+    "agent": "fix/the-ready-mark-test-holds-at-any-instant",
+    "worktree": "pull/458",
+    "head": "fix/the-ready-mark-test-holds-at-any-instant"
+  },
+  "submitted": "2026-12-18T20:30:54Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 3,
+  "state": "withdrawn",
+  "tested": {
+    "combination": "b318edcaaace73437976c1cab0e1e8e3d605e905",
+    "on": "4e7aaeea1772fd8c58e862e3bb99deb8c7589506",
+    "submissions": [
+      170
+    ]
+  },
+  "result": "failed",
+  "failed": [
+    {
+      "task": "nix:build",
+      "hash": "fb27fc8dbfe00906766ee35e20ff64dd54f0337a0bcc44c5edf1830c5b134724",
+      "log": "/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice-remote/origin/.logs/main/c90-macos-arm64/run.out",
+      "flaky": {
+        "here": "pass",
+        "at": "2026-12-18T17:16:30Z",
+        "host": "deneb",
+        "other": {
+          "outcome": "fail",
+          "at": "2026-12-18T08:36:41Z",
+          "branch": "main",
+          "combination": "b318edcaaace73437976c1cab0e1e8e3d605e905",
+          "host": "deneb",
+          "log": "/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice-remote/origin/.logs/main/c87-macos-arm64/nix:build.log"
+        }
+      },
+      "system": "macos-arm64"
+    }
+  ],
+  "run_logs": [
+    {
+      "system": "macos-arm64",
+      "log": "/Users/chuck/.local/share/boomdrive/repositories/boomdrivedev/sluice/sluice.git/sluice-remote/origin/.logs/main/c90-macos-arm64/run.out"
+    }
+  ],
+  "withdrawn": {
+    "by": "resubmission",
+    "at": "2026-12-19T01:51:51Z"
+  },
+  "subject": "fix/the-ready-mark-test-holds-at-any-instant",
+  "under_test_ms": 113000,
+  "span": "00-a249463a0505864e8df3e52cde4c0d69-31921d93aaaa5f0e-01",
+  "sent_back": {
+    "name": "blamed",
+    "at": "2026-12-18T20:32:47Z"
+  }
+}

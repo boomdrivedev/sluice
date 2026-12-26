@@ -1,0 +1,30 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 197,
+  "branch": "main",
+  "head": "23f42231f9f33e5cfbbe3eb2e14489e1947b18db",
+  "from": {
+    "agent": "fix/main--a-rooms-reserve-is-a-floor-for-the-queue",
+    "worktree": "pull/468",
+    "head": "fix/main--a-rooms-reserve-is-a-floor-for-the-queue"
+  },
+  "submitted": "2026-12-20T13:05:29Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "8b521effb4706487f36ebf6530ba9aa1edc5e489",
+    "on": "d21b19fd5fb92ebd44cb416022cf1910797ea172",
+    "submissions": [
+      197,
+      198,
+      199
+    ]
+  },
+  "result": "passed",
+  "landed_as": "b75210b375c6e761ddc9e219ec1320bda8e733d6",
+  "subject": "fix/main--a-rooms-reserve-is-a-floor-for-the-queue",
+  "under_test_ms": 2992000,
+  "span": "00-20c554a4958f4b3fd739f50537374279-8b598adea43505fb-01"
+}

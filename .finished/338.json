@@ -1,0 +1,58 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 338,
+  "branch": "main",
+  "head": "86d1cdb548547636b4cb0771a45ad0ed67c97cda",
+  "from": {
+    "agent": "boomdrive-ops",
+    "worktree": "pull/517",
+    "head": "chore/moon-reuses-a-pass-from-any-folder"
+  },
+  "submitted": "2026-12-26T01:06:04Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "withdrawn",
+  "tested": {
+    "combination": "b5c43f0a3fdb30819b3bdd3d6c2283e63c3f40a5",
+    "on": "b9e32d1410bf4ecd9f5e8724575fd75f9286868c",
+    "submissions": [
+      338
+    ]
+  },
+  "result": "failed",
+  "failed": [
+    {
+      "task": "#check-fast",
+      "system": "macos-arm64",
+      "not_run": "its executor stopped before it reported"
+    },
+    {
+      "task": "#check-static",
+      "system": "macos-arm64",
+      "not_run": "its executor stopped before it reported"
+    },
+    {
+      "task": "nix:build",
+      "system": "macos-arm64",
+      "not_run": "its executor stopped before it reported"
+    }
+  ],
+  "run_logs": [
+    {
+      "system": "macos-arm64"
+    }
+  ],
+  "withdrawn": {
+    "by": "boomdrive-ops",
+    "at": "2026-12-26T01:32:46Z"
+  },
+  "subject": "Moon reuses a pass from any folder",
+  "under_test_ms": 1552000,
+  "runs_with_no_outcome": 2,
+  "span": "00-118ea4d59e1dc157e86f7121aa2f82bc-5ac5c4ac2cfaf1c4-01",
+  "sent_back": {
+    "name": "blamed",
+    "at": "2026-12-26T01:32:22Z"
+  }
+}

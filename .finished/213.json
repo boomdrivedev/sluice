@@ -1,0 +1,32 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 213,
+  "branch": "main",
+  "head": "bd13713252db199553e863f229c11161f1793662",
+  "from": {
+    "agent": "bolt/a-branchs-submission-waits-for-its-open-take",
+    "worktree": "pull/444",
+    "head": "bolt/a-branchs-submission-waits-for-its-open-take"
+  },
+  "submitted": "2026-12-21T20:31:33Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 4,
+  "state": "withdrawn",
+  "conflict": {
+    "paths": [
+      "crates/sluice/src/words.rs"
+    ],
+    "with": []
+  },
+  "withdrawn": {
+    "by": "resubmission",
+    "at": "2026-12-21T20:44:25Z"
+  },
+  "subject": "bolt/a-branchs-submission-waits-for-its-open-take",
+  "span": "00-b6c6475df0a6effde844afc5ef39304e-0805aa2c851be04f-01",
+  "sent_back": {
+    "name": "conflicting",
+    "at": "2026-12-21T20:31:37Z"
+  }
+}
