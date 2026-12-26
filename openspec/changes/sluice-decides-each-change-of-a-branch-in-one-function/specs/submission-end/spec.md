@@ -17,6 +17,19 @@ to amend or withdraw it, and say how it ended.
 - **THEN** the command is refused, and says that `#1` landed and as
   which commit
 
+### Requirement: A withdrawal says whether the submission left
+
+Where the branch's lead has not answered a withdrawal, the command SHALL
+say that it is asked for, who answers, and that the submission can still
+land. It SHALL end with exit code 0, and `--json` SHALL give `asked`.
+Asked again, it SHALL write nothing.
+
+#### Scenario: Another host leads
+
+- **WHEN** `studio` leads `main`, and `#1` is withdrawn on `box`
+- **THEN** the command says that `studio` answers and gives the command
+  that waits for `#1`, and once `studio` has answered, `#1` is withdrawn
+
 ### Requirement: A finished submission leaves the live rows
 
 A finished submission SHALL leave the live rows once no combination and
@@ -37,7 +50,10 @@ no landing names it. One recent row SHALL stay for it, with its times.
 ### Requirement: A blamed or conflicting submission stays its submitter's
 
 A blamed or conflicting submission SHALL not be finished. Its submitter
-SHALL be able to withdraw it or replace it.
+SHALL be able to withdraw it or replace it. Work that shares no commit
+with its branch SHALL be refused by a submit, and SHALL end as
+conflicting, with no file named, where the branch's history was made
+anew after it was submitted.
 
 #### Scenario: A blamed submission is replaced
 

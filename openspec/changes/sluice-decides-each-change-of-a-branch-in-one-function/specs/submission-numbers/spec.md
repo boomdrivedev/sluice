@@ -9,9 +9,10 @@ each repository in a drive, and refuses a number that names two.
 
 The branches of a repository that have a remote SHALL share one count of
 numbers in a store. Its first number SHALL come after the highest that a
-landing commit of its remote names. No command SHALL set a count. No
-host SHALL number a branch with a remote from a count beside the
-store's.
+landing commit of its remote names, that an older sluice recorded of a
+submission on this host, or that an outcome was told of there. No
+command SHALL set a count. No host SHALL number a branch with a remote
+from a count beside the store's.
 
 #### Scenario: A new store
 

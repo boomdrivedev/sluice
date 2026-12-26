@@ -15,6 +15,13 @@ or `conflict`; one reader, `<repository>:<worktree branch>`; the notice
 as its message; recorded at the round's time, expiring after the host's
 span. A round run again SHALL record nothing more under that key.
 
+#### Scenario: Two spellings of one repository
+
+- **WHEN** one clone of `o/r` recorded the landing of submission 12, and
+  another clone, whose origin is spelled `O/R`, leads next
+- **THEN** the store holds one `v4.Delivery` for it, and the inbox of
+  either clone shows it
+
 #### Scenario: A landing from a worktree
 
 - **WHEN** submission 12 of repository `o/r`, submitted with no drive

@@ -45,7 +45,7 @@ bytes.
 
 #### Scenario: A host gone quiet
 
-- **WHEN** host A has not rewritten its sign of life for the bound
+- **WHEN** host A has not been connected for the bound
 - **THEN** `sluice overview` marks host A lapsed and shows none of its
   room as free
 

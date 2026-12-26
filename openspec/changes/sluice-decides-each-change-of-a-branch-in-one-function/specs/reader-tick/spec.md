@@ -202,10 +202,10 @@ life. Where the ask is refused, it SHALL lapse nothing
 
 #### Scenario: A claim whose bound passes
 
-- **WHEN** another host holds a run of `main`, its sign of life stays
-  unchanged, and rounds of `main` run every second
+- **WHEN** another host holds a run of `main`, it is not connected, and
+  rounds of `main` run every second
 - **THEN** the round at which the bound passes asks `origin` once and
-  lapses the claim, and where the ask brings a newer sign of life, it
+  lapses the claim, and where the host is connected again by then, it
   lapses nothing and no round asks again for the claim until the bound
   passes once more (`a_round_asks_once_when_a_claims_bound_passes` in
   `crates/sluice-core/src/step.rs`)
@@ -214,8 +214,8 @@ life. Where the ask is refused, it SHALL lapse nothing
 
 - **WHEN** another host's claim on a run of `main` passes its bound, and
   the round's ask of `origin` is refused
-- **THEN** the round lapses nothing, and writes this host's sign of life
-  as a round that does not act writes it
+- **THEN** the round lapses nothing, and this host shows that it is
+  alive as it does in a round that does not act
   (`a_refused_ask_lapses_no_claim` in `crates/sluice-core/src/step.rs`)
 
 ## REMOVED Requirements

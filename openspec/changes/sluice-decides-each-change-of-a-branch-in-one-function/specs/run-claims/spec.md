@@ -27,21 +27,21 @@ are tried (107).
 
 ### Requirement: Each host shows it is alive and how much room it has
 
-Each host that can take runs of a branch with signers and a remote SHALL
-write a sign of life for the drive at least once in each sign-of-life
-bound while such a branch has work, with the checks running on the host,
-every repository's, the gate's allocation of cores and memory, the cores
-and memory those checks hold, and the even share a check with no
-declared cost takes there, whether or not it leads any branch. Only that
-host SHALL write its sign of life.
+A host's sign of life SHALL be its live connection to the store of the
+drive, and no event. On it each host that can take runs of a branch with
+signers and a remote SHALL say the checks running on the host, every
+repository's, the gate's allocation of cores and memory, the cores and
+memory those checks hold, and the even share a check with no declared
+cost takes there, whether or not it leads any branch. Only that host
+SHALL say its own.
 
 #### Scenario: A host's sign of life
 
 - **WHEN** `sluice run` is running on host A, whose allocation is twelve
   cores and 48 GiB with `max = 4`, and one run costing eight cores and
   12 GiB is under test
-- **THEN** A's sign of life is written at least once per sign-of-life
-  bound and says one run held, eight of twelve cores and 12 of 48 GiB
+- **THEN** A's sign of life stands while A is connected, and says one
+  run held, eight of twelve cores and 12 of 48 GiB
   held, and an even share of three cores
 
 #### Scenario: Another repository's runs leave less room
@@ -55,20 +55,20 @@ host SHALL write its sign of life.
 #### Scenario: The lead shows it is alive
 
 - **WHEN** host A leads `main` and holds a claim on one of its runs
-- **THEN** A's sign of life is written at least once per sign-of-life
-  bound, as every other host's is
+- **THEN** A's sign of life stands while A is connected, as every other
+  host's does
   (`a_lead_shows_its_sign_of_life_as_any_claim_holder` in
   `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A claim lapses with its host's sign of life
 
-A claim SHALL lapse once a reader has seen its host's sign of life
-unchanged for the sign-of-life bound, by the reader's own observation
-from when it first read that sign of life, never for the length of its
-run, never because the lead changed, and never because the reader took
-the lead. A lapsed claim's run SHALL end with no outcome, its checks
-held by a follow-up run, and a result reported under a claim its host no
-longer holds SHALL NOT be written (60, 73, 77).
+A claim SHALL lapse once the lead has not seen its host connected for
+the sign-of-life bound, by the lead's own observation from when it last
+saw it, never for the length of its run, never because the lead changed,
+and never because the reader took the lead. The count SHALL start again
+after the lead's own reconnect. A lapsed claim's run SHALL end with no
+outcome, its checks held by a follow-up run, and a result reported under
+a claim its host no longer holds SHALL NOT be written (60, 73, 77).
 
 #### Scenario: A host stops mid-run
 
@@ -78,8 +78,7 @@ longer holds SHALL NOT be written (60, 73, 77).
 
 #### Scenario: A long run keeps its claim
 
-- **WHEN** a run takes 40 minutes and its host keeps writing its sign of
-  life
+- **WHEN** a run takes 40 minutes and its host stays connected
 - **THEN** the claim holds until the run reports, within the branch's
   `timeout` counted from the run's own start
 
@@ -108,11 +107,9 @@ and its signer's.
 
 ### Requirement: A host's sign of life keeps its own clock
 
-`sluice host` SHALL write a host's sign of life on a clock of its own,
-at most half the host's sign-of-life bound apart, while the repository
-has work in play, whatever a round or a release takes. It SHALL write it
-as the host's last round wrote it, with its room and its time read
-afresh, one write at a time, so no host lapses a claim of a live host
+`sluice host` SHALL keep a host's connection, and say its room on it, on
+a clock of its own while the repository has work in play, whatever a
+round or a release takes, so no host lapses a claim of a live host
 (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`).
 
 #### Scenario: A long release or round
@@ -120,8 +117,8 @@ afresh, one write at a time, so no host lapses a claim of a live host
 - **WHEN** host A holds a claim on a run of `main`, its sign-of-life
   bound is two minutes, and its pass waits ten minutes on a release or a
   round
-- **THEN** `sluice host` on A writes A's sign of life once a minute
-  meanwhile, as A's last round wrote it, and no host lapses A's claim
+- **THEN** A's sign of life stands meanwhile, and no host lapses A's
+  claim
   (`a_long_pass_keeps_the_hosts_sign_of_life_on_its_own_clock` in
   `crates/sluice/src/host_process/tasks.rs`;
   `a_claim_holds_while_its_holder_shows_its_sign_of_life_between_rounds`
@@ -131,7 +128,7 @@ afresh, one write at a time, so no host lapses a claim of a live host
 
 - **WHEN** the repository has no work in play, and `sluice host` lets
   its binding go
-- **THEN** it writes no sign of life for it on its own clock
+- **THEN** it says no room for it on its own clock
   (`a_long_pass_keeps_the_hosts_sign_of_life_on_its_own_clock`)
 
 ## REMOVED Requirements

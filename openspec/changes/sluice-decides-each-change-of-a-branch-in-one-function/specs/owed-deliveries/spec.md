@@ -8,11 +8,12 @@ confirms it, through a stopped host and a failed commit.
 ### Requirement: An outcome is owed to its work
 
 An outcome SHALL be owed to the submitted work. Its delivery SHALL be an
-event of the store of the submission's drive, once the outcome stands.
-For a submission that names a drive, the host that leads the branch
-SHALL record it. For any other, the host that the submission was made on
-SHALL record it. Where a lead stopped, the branch's next lead SHALL
-record what it owed.
+event of the store of the submission's drive, once the outcome stands:
+none is told while the event that gives it waits for its place in the
+store's order. For a submission that names a drive, the host that leads
+the branch SHALL record it. For any other, the host that the submission
+was made on SHALL record it. Where a lead stopped, the branch's next
+lead SHALL record what it owed.
 
 #### Scenario: The host stops first
 
@@ -24,7 +25,9 @@ record what it owed.
 
 Where the commit of a delivery fails, sluice SHALL try again each minute
 and say so on the host's log. No failed commit SHALL lose an outcome.
-However many outcomes are owed, none SHALL be dropped.
+However many outcomes are owed, none SHALL be dropped. A push of an
+outcome to its session that fails SHALL be said and tried again in the
+same way, and SHALL hold up neither the branch nor another outcome.
 
 #### Scenario: A store that refuses
 

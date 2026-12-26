@@ -19,32 +19,34 @@ SHALL not stand, and that host SHALL read who leads
 - **THEN** its decision does not stand, and it reads that the other
   leads
 
-### Requirement: The lead keeps its branch by an event of its own
+### Requirement: The lead keeps its branch by its live connection
 
-A lead SHALL keep its branch only by an event of its lead, written at
-least once a lease while a run of the branch is live. That event SHALL
-advance the lead alone. A sign of life SHALL not take its place.
+A lead SHALL keep its branch while it is connected to the store that the
+branch's events are in and can push to the branch's remote. It SHALL
+write no event to keep it.
 
 #### Scenario: A long run
 
-- **WHEN** a run of `main` takes four leases
-- **THEN** the lead writes at least one event of its lead in each, and
-  no other host takes `main`
+- **WHEN** a run of `main` takes four leases, and the lead stays
+  connected
+- **THEN** no other host takes `main`, and the store gains no event of
+  its lead
 
 ### Requirement: How another host takes the lead
 
 A host that would take the lead SHALL measure the lease on its own
-clock, from when it first read the lead's newest event. It SHALL use no
-other host's time, ask the former lead nothing, and take no branch that
-has nothing to do. On a branch with signers and a remote, only a host
-whose signature the branch accepts SHALL take the lead. Any host SHALL
-be able to submit.
+clock, from when it last saw the lead connected and able to push. Its
+own reconnect SHALL start the count again. It SHALL use no other host's
+time, ask the former lead nothing, and take no branch that has nothing
+to do. On a branch with signers and a remote, only a host whose
+signature the branch accepts SHALL take the lead. Any host SHALL be able
+to submit.
 
 #### Scenario: A clock that is an hour ahead
 
 - **WHEN** the lead's clock is an hour ahead
-- **THEN** another host takes the lead one lease after it first read the
-  lead's newest event, and not before
+- **THEN** another host takes the lead one lease after it last saw the
+  lead connected, and not before
 
 #### Scenario: A host with no accepted signature
 
