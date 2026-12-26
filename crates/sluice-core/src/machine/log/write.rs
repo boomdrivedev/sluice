@@ -1084,7 +1084,12 @@ impl Says<'_> {
         let refused = !ended.settings.is_empty();
         let reported = !refused && (end.reported || !ended.outcomes.values().all(none));
         if !reported {
-            let own = claim.client == self.decision.turn.client;
+            // This computer claimed it, though its store was made anew since.
+            let host = self.decision.turn.host.as_str();
+            let owner = self.line.owner(&run.owner);
+            let of = owner.as_ref().and_then(|x| x.runs.get(run.run));
+            let by_name = of.is_some_and(|r| r.holder() == Some(host));
+            let own = claim.client == self.decision.turn.client || by_name;
             // Whoever had it does not know the setup that the pool names.
             let setup = ended.settings.iter().any(|r| {
                 let entry = r.entry.as_deref().unwrap_or_default();

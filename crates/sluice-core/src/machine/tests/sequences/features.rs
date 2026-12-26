@@ -1357,6 +1357,29 @@ fn last_loss(w: &World) -> v8::RunLost {
     .expect("a run was lost")
 }
 
+/// A computer whose store was made anew since it claimed a run is still the
+/// one that says how the run ended.
+#[test]
+fn a_computer_whose_store_was_made_anew_ends_its_own_run() {
+    let mut w = waiting(&["a", "b"], &["x"]);
+    w.form(A);
+    w.claim(B, &[1]).unwrap();
+    w.order(B);
+    for (event, client) in &mut w.log {
+        if matches!(event, Event::RunClaimed(_)) {
+            *client = "before";
+        }
+    }
+    let stopped = How::Stopped {
+        system: None,
+        kept: None,
+    };
+    w.end(B, &[1], "b", stopped);
+    w.order(B);
+    assert!(w.last_counted());
+    assert_eq!(last_loss(&w).lead_term, None);
+}
+
 /// A pool's job that failed at its start did not start, though its forge has a
 /// page for it: it ends no retries, and its pool waits. One that kept nothing
 /// of a run that did start is lost, and counts.

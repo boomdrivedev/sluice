@@ -1202,8 +1202,12 @@ impl Reads<'_> {
         let (run, claim) = self.ends(line, &e.run_id, &e.claim_event_id)?;
         match e.lead_term {
             Some(term) => self.leads(line, term)?,
-            // Without a term only the host that claimed the run says it.
-            None => (claim.client == self.place.client).then_some(())?,
+            // Without a term only the host that claimed the run says it, by its
+            // name where its store was made anew since.
+            None => {
+                let by = run_in(line, &run)?.holder() == Some(e.host.as_str());
+                (by || claim.client == self.place.client).then_some(())?
+            }
         }
         let r = run_in(line, &run)?.clone();
         let why = e.error_message.clone();

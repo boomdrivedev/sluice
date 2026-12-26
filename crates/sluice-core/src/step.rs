@@ -6393,9 +6393,6 @@ impl Sluice<'_> {
         let Some(rules) = self.rules_in_force(branch, &tip)? else {
             return Ok(());
         };
-        if !rules.signed {
-            return Ok(());
-        }
         let home = self.home_system(&tip)?;
         let listed = self.key_listed(branch, &tip, &rules)?;
         let unmet = Unmet::of(self.policy_at(&tip)?.map(|p| p.limits).unwrap_or_default());
@@ -6440,7 +6437,9 @@ impl Sluice<'_> {
         // claims and starts nothing
         // (`a-host-claims-no-run-while-a-place-it-left-stands`).
         self.release_round(branch, releases)?;
-        if releases.left {
+        // A run of a branch that counts no signed results proves nothing where
+        // another host leads.
+        if releases.left || !rules.signed {
             return Ok(());
         }
 
