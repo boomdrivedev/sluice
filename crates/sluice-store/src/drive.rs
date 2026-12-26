@@ -1365,14 +1365,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// Runs `test` with a kit whose clock runs. A store's commit looks at its
-    /// session by tokio's clock, and a paused clock stands still while the call
-    /// from the core that commits runs.
+    /// Runs `test` with weir's kit, as each test of a store takes it.
     pub(crate) fn run<F: std::future::Future<Output = ()>>(test: impl FnOnce(Kit) -> F) {
-        kit::run(Setup::default(), |kit| {
-            tokio::time::resume();
-            test(kit)
-        });
+        kit::run(Setup::default(), test);
     }
 
     /// The build that opens a test's stores.
@@ -2436,10 +2431,8 @@ pub(crate) mod tests {
     /// Whether `watch` wakes before half the minute passes.
     async fn wakes(watch: &mut AsksWatch) -> bool {
         let stop = CancellationToken::new();
-        tokio::time::pause();
         let half = std::time::Duration::from_secs(30);
         let woke = tokio::time::timeout(half, watch.changed(&stop)).await;
-        tokio::time::resume();
         woke.map(|ended| ended.unwrap()).is_ok()
     }
 
@@ -2461,13 +2454,11 @@ pub(crate) mod tests {
             assert_eq!(seen[0].started_at, None);
             // With no commit, it wakes at the minute.
             let stop = CancellationToken::new();
-            tokio::time::pause();
             let at = tokio::time::Instant::now();
             watch.changed(&stop).await.unwrap();
             // The clock's timers go by whole milliseconds.
             let past = at.elapsed().checked_sub(weir_resident::wait::BACKSTOP);
             assert!(past.is_some_and(|past| past.as_millis() <= 1), "{past:?}");
-            tokio::time::resume();
             drop(watch);
             stores.shut().await;
         });

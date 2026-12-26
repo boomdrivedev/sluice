@@ -17,12 +17,7 @@ mod two_hosts;
 
 use weir_resident::kit::{self, Kit, Setup};
 
-/// Runs `test` with a kit whose clock runs. A store's commit looks at its
-/// session by tokio's clock, and a paused clock stands still while the call
-/// from the core that commits runs.
+/// Runs `test` with weir's kit, as each test of a store takes it.
 fn run<F: std::future::Future<Output = ()>>(test: impl FnOnce(Kit) -> F) {
-    kit::run(Setup::default(), |kit| {
-        tokio::time::resume();
-        test(kit)
-    });
+    kit::run(Setup::default(), test);
 }
