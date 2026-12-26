@@ -1,6 +1,6 @@
 # A branch's policy requires checks by tag, one for each tier:
 #   check-static  format, lint, typecheck and what else reads only what a change
-#                 declares, and the counts of the calls to a remote
+#                 declares
 #   check-fast    the tests over the fakes, and the tree's other fast checks
 #   check-tools   the profiles against real git, moon and worktrunk, by hand
 #   check-e2e     a whole repository driven through wt submit, by hand

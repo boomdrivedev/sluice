@@ -23,8 +23,8 @@ tasks:
     inputs: ['/flake.nix', '/flake.lock', '/nix/**/*', '/devenv.nix', '/devenv.lock', '/Cargo.toml', '/Cargo.lock', '/.prototools']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
-  # The nix daemon builds it, so the run needs the daemon's socket and Nix's cache,
-  # which the host gives. nix keeps the build, so moon caches none of it.
+  # In no gate: by hand. The nix daemon builds it, so the run needs the daemon's
+  # socket and Nix's cache. nix keeps the build, so moon caches none of it.
   build:
     script: |
       out=$(nix --extra-experimental-features "nix-command flakes" build --no-link --print-out-paths --print-build-logs .#default)

@@ -173,8 +173,8 @@ The flake's `nix/` SHALL be a moon project, `nix`, listed in
 be `nix:lint`, statix over `flake.nix` and `nix/`; `nix:typecheck`,
 every system's package and each module in a system of its platform; and
 `nix:test`, the cases under `nix/tests` and the activation's. Its
-`nix:build` SHALL be main's gate's alone, on its hosts. Its format SHALL
-be `root:format`'s (rule core.21; record 0098).
+`nix:build`, which builds the host's package, SHALL be in no gate. Its
+format SHALL be `root:format`'s (rule core.21; record 0098).
 
 #### Scenario: Listing the flake's project
 

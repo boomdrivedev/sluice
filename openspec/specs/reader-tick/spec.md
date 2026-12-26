@@ -316,15 +316,15 @@ sets none
 ### Requirement: The gate counts the calls to a remote under load
 
 Every branch's gate SHALL run the tests that count a repository's calls
-to its remote on a paused clock, those this spec names, as the
-`cli:count` task tagged `check-static`
+to its remote on a paused clock, those this spec names, among each
+crate's tests, in `cli:test` and `core:test`, tagged `check-fast`
 (`a-host-fetches-only-for-an-act-even-under-load@c0d95988d7a2`).
 
 #### Scenario: A landing runs the count
 
 - **WHEN** a submission to `main` is tested by its gate
-- **THEN** the gate's run includes `cli:count`, which runs every test
-  whose name the count's filter takes
+- **THEN** the gate's run includes `cli:test` and `core:test`, which run
+  every test of the count
 
 ### Requirement: The cloud's asks of previews wait out a refusal
 
@@ -767,15 +767,15 @@ item 5).
 
 ### Requirement: The count takes the refresh of the copies and the early check
 
-The count of the calls to a remote under load, `cli:count`, SHALL run
+The count of the calls to a remote under load, in `cli:test`, SHALL run
 the tests that this spec names for the refresh of the copies and the
 early check for conflicts, each on a paused clock, beside the tests it
 runs already
 (`a-host-fetches-only-for-an-act-even-under-load@19964faff924`).
 
-#### Scenario: The count's filter
+#### Scenario: The count's tests
 
-- **WHEN** `cli:count` runs
+- **WHEN** `cli:test` runs
 - **THEN** it runs
   `the_refresh_asks_each_clone_once_an_interval_spread_across_it`,
   `the_refresh_passes_over_a_clone_an_act_fetched_within_the_interval`,
@@ -785,4 +785,4 @@ runs already
   `the_early_check_left_unset_checks_each_worktree_with_work` and
   `a_worktree_at_a_following_branchs_head_is_passed_over`, and each
   passes
-  (`cli:count` in `crates/sluice/moon.yml`)
+  (`cli:test` in `crates/sluice/moon.yml`)
