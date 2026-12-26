@@ -1075,3 +1075,118 @@ fn a_failed_release_is_held_while_this_computers_own_store_does_not_open() {
         assert_eq!(kept_here(life, "v1.CheckoutReleaseFailed"), 4);
     });
 }
+
+/// The work of the worktree `unit/a`, in a folder as each worktree is, so
+/// this computer keeps who submitted it; its number.
+fn submit_in_a_folder(life: &Life, change: &str) -> u64 {
+    work(&life.fakes, "unit/a", &[("a/lib", Some(change))]);
+    life.fakes.world.at_path("unit/a", "/work/unit-a");
+    submit(&life.sluice(), "unit/a", None)
+}
+
+/// A round of the clone `another`, with the same name as the first and a
+/// branch of its own, takes nothing of the first one's queue.
+fn takes_nothing(life: &Life, another: &StoreState, id: u64) {
+    let before = life.events();
+    let peer = Peer {
+        repository: REPOSITORY.into(),
+        ..Peer::default()
+    };
+    let round = sluice(&life.fakes, another, peer).step(BRANCH);
+    let why = format!("{:#}", round.expect_err("it is refused"));
+    assert_eq!(life.events(), before);
+    assert!(why.contains("has no remote"), "{why}");
+    let which = format!("Which of them made #{id} is not known");
+    assert!(why.contains(&which), "{why}");
+}
+
+/// Two clones of one name have one queue. While the store of this computer
+/// alone does not open, the submitter of the first one's work is in memory,
+/// and after a stop nobody knows it: the second takes nothing of it. One
+/// clone alone goes on.
+#[test]
+fn a_clone_takes_no_work_whose_submitter_its_own_store_lost() {
+    crate::run(|kit| async move {
+        let first = stores(&kit);
+        let one = life(&kit, &first, FakeGit::alone(), world(POLICY));
+        let in_life = move || {
+            let in_the_way = shut_out(&one);
+            let id = submit_in_a_folder(&one, "a2");
+            let another = one.clone_of("two");
+            let why = another.read(BRANCH).unwrap_err().to_string();
+            assert!(why.contains("the clone at"), "it is in memory: {why}");
+            assert!(one.state.read(BRANCH).is_ok());
+            (one.fakes, id, in_the_way)
+        };
+        let (fakes, id, in_the_way) = kit.tasks().core(move |_| in_life()).await;
+        first.shut().await;
+        drop(first);
+
+        let second = stores(&kit);
+        let two = life(&kit, &second, FakeGit::alone(), fakes);
+        let test = move || {
+            // Still not open, and then open with nothing of it.
+            let another = two.clone_of("two");
+            takes_nothing(&two, &another, id);
+            let why = another.read(BRANCH).unwrap_err().to_string();
+            assert!(why.contains("could not be read"), "{why}");
+            std::fs::remove_file(&in_the_way).unwrap();
+            let opens = || {
+                let why = another.read(BRANCH).unwrap_err().to_string();
+                why.contains("does not say it")
+            };
+            for _ in 0..1000 {
+                if opens() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(opens());
+            takes_nothing(&two, &another, id);
+
+            std::fs::remove_dir_all(two.clones.join("two")).unwrap();
+            two.settle();
+            assert_eq!(two.submission(id).state, Stage::Landed);
+        };
+        kit.tasks().core(move |_| test()).await;
+        second.shut().await;
+    });
+}
+
+/// The same where the store had taken the submitter, and is not read after.
+#[test]
+fn a_clone_takes_no_work_while_its_submitter_is_not_read() {
+    crate::run(|kit| async move {
+        let first = stores(&kit);
+        let one = life(&kit, &first, FakeGit::alone(), world(POLICY));
+        let submits = move || (submit_in_a_folder(&one, "a2"), one.fakes);
+        let (id, fakes) = kit.tasks().core(move |_| submits()).await;
+        let folder = first.host_store().folder();
+        first.shut().await;
+        drop(first);
+
+        let aside = folder.with_file_name("aside");
+        std::fs::rename(&folder, &aside).unwrap();
+        std::fs::write(&folder, "in the way").unwrap();
+        let second = stores(&kit);
+        let two = life(&kit, &second, FakeGit::alone(), fakes);
+        let test = move || {
+            let another = two.clone_of("two");
+            takes_nothing(&two, &another, id);
+            std::fs::remove_file(&folder).unwrap();
+            std::fs::rename(&aside, &folder).unwrap();
+            // Once it is read again, the first goes on, and the second not.
+            for _ in 0..1000 {
+                if two.state.read(BRANCH).is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(another.read(BRANCH).is_err());
+            two.settle();
+            assert_eq!(two.submission(id).state, Stage::Landed);
+        };
+        kit.tasks().core(move |_| test()).await;
+        second.shut().await;
+    });
+}

@@ -533,7 +533,9 @@ impl StoreState {
     /// Refuses `branch`, which has no remote, where a submission in its
     /// queue was made in another clone that is still here: the two clones
     /// have one name, so their branches would share one queue though they
-    /// share no commit.
+    /// share no commit. While this computer has another clone, one that
+    /// nobody is known to have made may be that clone's, so it refuses too:
+    /// only a take has no submitter.
     fn of_this_clone(
         &self,
         branch: &str,
@@ -551,7 +553,24 @@ impl StoreState {
                 );
             }
         }
-        Ok(())
+        let made = files.iter().filter(|(path, _)| path.starts_with(LIVE));
+        let made = made.filter_map(|(_, file)| serde_json::from_slice::<Submission>(file).ok());
+        let mut unknown = made.filter(|s| s.takes.is_none() && !submitters.contains_key(&s.id));
+        let Some(first) = unknown.next().map(|s| s.id) else {
+            return Ok(());
+        };
+        if !self.has_another_clone()? {
+            return Ok(());
+        }
+        let why = match self.facts_refused() {
+            Some(why) => format!("this computer's own store could not be read: {why}"),
+            None => "this computer's own store does not say it".into(),
+        };
+        bail!(
+            "{branch} has no remote, and this computer has another clone of the same name, so its \
+             queue may be that clone's. Which of them made #{first} is not known: {why}. While \
+             only one of the clones is in its folder, that one goes on"
+        )
     }
 
     /// `snapshot` of `branch` with what is so of it on this computer alone.
@@ -762,11 +781,14 @@ impl StoreState {
     }
 }
 
+/// The path of each live submission's document begins so.
+const LIVE: &str = "submissions/";
+
 /// The number of each submission among `files`, the live documents of a
 /// branch.
 fn numbers(files: &BTreeMap<String, Vec<u8>>) -> BTreeSet<u64> {
     let number = |path: &String| {
-        let number = path.strip_prefix("submissions/")?;
+        let number = path.strip_prefix(LIVE)?;
         number.strip_suffix(".json")?.parse().ok()
     };
     files.keys().filter_map(number).collect()
