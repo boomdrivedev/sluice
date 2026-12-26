@@ -2696,6 +2696,18 @@ impl Tests for Checks {
         }))
     }
 
+    fn lost_with_its_host(&self, run: &RunHandle) -> Result<bool> {
+        let ours = i32::try_from(std::process::id())
+            .ok()
+            .and_then(crate::protect::started)
+            .and_then(|at| i64::try_from(at).ok());
+        let began = self
+            .runs
+            .found(&run.0)?
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok());
+        Ok(matches!((began, ours), (Some(began), Some(ours)) if began.timestamp() < ours))
+    }
+
     fn progress(&self, run: &RunHandle) -> Result<Progress> {
         let ended = match self.runs.state(&run.0)? {
             // A run whose supervisor's start is not yet heard reads as
@@ -4196,6 +4208,23 @@ mod tests {
             let logs = checks.logs(&run, &["a:test".into()]).unwrap();
             assert_eq!(logs.run.as_deref(), Some("waiting for the data"));
             assert!(logs.tasks.is_empty(), "{logs:?}");
+        })
+    }
+
+    /// A lost run that began before this host process did was lost with the
+    /// one that ran it; one that this process ran was lost alone.
+    #[test]
+    fn a_run_from_before_this_process_is_lost_with_its_host() {
+        crate::in_kit(|kit, programs| {
+            use sluice_seams::Tests as _;
+            let (host, checks) = checks_of(&kit, &programs, "run-host-ended");
+            let run = left_run(&checks, "p1", "moon", &host.dir("place"), &[]);
+            let started = checks.runs().dir("p1").join("started");
+            let now = (chrono::Utc::now() + chrono::TimeDelta::seconds(1)).to_rfc3339();
+            for (at, with_its_host) in [(now.as_str(), false), ("2026-01-01T00:00:00.000Z", true)] {
+                std::fs::write(&started, at).unwrap();
+                assert_eq!(checks.lost_with_its_host(&run).unwrap(), with_its_host);
+            }
         })
     }
 

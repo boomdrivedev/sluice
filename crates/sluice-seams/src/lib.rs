@@ -658,14 +658,17 @@ pub struct Asked {
 /// Why a preview is released.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewEnd<'a> {
-    /// Its caller, or a member who asked for its stop, lets it go.
-    Stopped,
+    /// A person lets it go by name, whoever asked for it.
+    Released,
+    /// The member who asked for it, or another, asked for its stop.
+    StopRequested,
     /// Its lease ended.
     Expired,
-    /// Its command stopped with the host before it reported: what is said
+    /// Its command was lost with the host process that ran it: what is said
     /// of it.
     HostRestarted(&'a str),
-    /// Its command failed: what it printed.
+    /// Its command failed, was lost while its host process went on, or did
+    /// not answer in time: what it printed.
     CommandFailed(&'a str),
 }
 
@@ -674,7 +677,7 @@ impl<'a> PreviewEnd<'a> {
     /// that is let go whole.
     pub fn failed(self) -> Option<&'a str> {
         match self {
-            PreviewEnd::Stopped | PreviewEnd::Expired => None,
+            PreviewEnd::Released | PreviewEnd::StopRequested | PreviewEnd::Expired => None,
             PreviewEnd::HostRestarted(output) | PreviewEnd::CommandFailed(output) => Some(output),
         }
     }
@@ -1432,6 +1435,12 @@ pub trait Tests {
     /// proof a reader checks before it starts one, so a start found done
     /// is not done again. `None` where none was.
     fn found(&self, place: &str) -> Result<Option<Found>>;
+
+    /// Whether `run`, which reads as lost, started under a host process
+    /// before this one, and so was lost with it.
+    fn lost_with_its_host(&self, _: &RunHandle) -> Result<bool> {
+        Ok(false)
+    }
 
     /// What of `limits` this host cannot meet, in words. First what its
     /// executor cannot hold, the executor kind, memory or network, as

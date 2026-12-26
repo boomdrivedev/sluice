@@ -51,11 +51,6 @@ impl FakeGit {
         git
     }
 
-    /// From now no revision of the branch says that it is on a remote.
-    pub fn forget_remote(&self) {
-        self.shared().remote = None;
-    }
-
     /// The clone of a computer that signs as `signer`, on the same remote.
     pub fn signing_as(&self, signer: &str) -> FakeGit {
         FakeGit {

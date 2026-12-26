@@ -361,7 +361,7 @@ impl Sluice<'_> {
         };
         self.seams
             .checkout
-            .release_preview(name, PreviewEnd::Stopped, retries)
+            .release_preview(name, PreviewEnd::Released, retries)
     }
 
     /// Free the preview `name` at its caller's accepting that its
@@ -479,8 +479,11 @@ impl Sluice<'_> {
                     _ => continue,
                 },
             };
-            let lost = match &p.run {
-                Some(run) if !p.gone => self.seams.tests.progress(run)? == Progress::Lost,
+            let host_restarted = match &p.run {
+                Some(run) if !p.gone => {
+                    self.seams.tests.progress(run)? == Progress::Lost
+                        && self.seams.tests.lost_with_its_host(run)?
+                }
                 _ => false,
             };
             // Where its branch keeps a log, as its release is logged.
@@ -497,7 +500,7 @@ impl Sluice<'_> {
                 }),
                 Some(output) => {
                     let retries = self.release_retries(&p.branch);
-                    let end = match lost {
+                    let end = match host_restarted {
                         true => PreviewEnd::HostRestarted(output),
                         false => PreviewEnd::CommandFailed(output),
                     };
@@ -815,12 +818,12 @@ mod tests {
         let name = asked_and_started(&f);
         let s = sluice(&f);
         assert_eq!(
-            s.release_asked(&name, PreviewEnd::Stopped).unwrap(),
+            s.release_asked(&name, PreviewEnd::StopRequested).unwrap(),
             AskRelease::Released
         );
         assert!(f.checkout.previews().unwrap().is_empty());
         assert_eq!(
-            s.release_asked(&name, PreviewEnd::Stopped).unwrap(),
+            s.release_asked(&name, PreviewEnd::StopRequested).unwrap(),
             AskRelease::NotAsked
         );
 
@@ -828,7 +831,7 @@ mod tests {
         let name = started(&f);
         let s = sluice(&f);
         assert_eq!(
-            s.release_asked(&name, PreviewEnd::Stopped).unwrap(),
+            s.release_asked(&name, PreviewEnd::StopRequested).unwrap(),
             AskRelease::NotAsked
         );
         assert_eq!(f.checkout.previews().unwrap().len(), 1);
@@ -843,13 +846,13 @@ mod tests {
         let s = sluice(&f);
         let lock = f.state.lock("main").unwrap().expect("the branch is free");
         assert_eq!(
-            s.release_asked(&name, PreviewEnd::Stopped).unwrap(),
+            s.release_asked(&name, PreviewEnd::StopRequested).unwrap(),
             AskRelease::Left
         );
         assert_eq!(f.checkout.previews().unwrap().len(), 1);
         drop(lock);
         assert_eq!(
-            s.release_asked(&name, PreviewEnd::Stopped).unwrap(),
+            s.release_asked(&name, PreviewEnd::StopRequested).unwrap(),
             AskRelease::Released
         );
     }

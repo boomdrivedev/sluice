@@ -1713,7 +1713,7 @@ impl Checkout for Places {
             return Ok(());
         }
         if name.starts_with(PREVIEW) {
-            self.release_preview(name, PreviewEnd::Stopped, 0)?;
+            self.release_preview(name, PreviewEnd::Released, 0)?;
             return Ok(());
         }
         // Everything started in it ends first, its release command

@@ -1168,11 +1168,11 @@ fn a_preview_is_made_kept_apart_and_released() {
         p.release(NAME).unwrap();
         p.release(&adopted.name).unwrap();
 
-        assert!(p.release_preview(&name, PreviewEnd::Stopped, 3).unwrap());
+        assert!(p.release_preview(&name, PreviewEnd::Released, 3).unwrap());
         left_behind(&repo, &place);
         assert!(!record.exists());
         assert!(p.previews().unwrap().is_empty());
-        assert!(!p.release_preview(&name, PreviewEnd::Stopped, 3).unwrap());
+        assert!(!p.release_preview(&name, PreviewEnd::Released, 3).unwrap());
         assert!(repo.held().is_empty(), "a port is still held");
     })
 }
@@ -1241,8 +1241,8 @@ fn a_preview_keeps_its_drive_and_an_id() {
         let second_id = second.id.expect("a preview has an id");
         assert!(is_uuid_v4(&second_id), "{second_id}");
         assert_ne!(second_id, id);
-        p.release_preview(&name, PreviewEnd::Stopped, 3).unwrap();
-        p.release_preview(&other_name, PreviewEnd::Stopped, 3)
+        p.release_preview(&name, PreviewEnd::Released, 3).unwrap();
+        p.release_preview(&other_name, PreviewEnd::Released, 3)
             .unwrap();
     })
 }
@@ -1283,7 +1283,7 @@ fn a_preview_asked_again_keeps_its_first_drive() {
         assert_eq!(again.drive.as_deref(), Some("d1"));
         assert_eq!(again.id, first.id);
         assert_eq!(preview_record(&repo, &name)["drive"], "d1");
-        p.release_preview(&name, PreviewEnd::Stopped, 3).unwrap();
+        p.release_preview(&name, PreviewEnd::Released, 3).unwrap();
     })
 }
 
@@ -1307,7 +1307,7 @@ fn a_preview_is_recorded_up_once() {
             format!("{e:#}").contains("no preview preview/d00d00000000"),
             "{e:#}"
         );
-        p.release_preview(&name, PreviewEnd::Stopped, 3).unwrap();
+        p.release_preview(&name, PreviewEnd::Released, 3).unwrap();
     })
 }
 
@@ -1346,7 +1346,7 @@ fn an_earlier_preview_record_reads_with_no_id() {
             (&None, &None, &None)
         );
         assert!(p.preview_up(&name, "2026-11-30T09:26:48Z").unwrap());
-        p.release_preview(&name, PreviewEnd::Stopped, 3).unwrap();
+        p.release_preview(&name, PreviewEnd::Released, 3).unwrap();
     })
 }
 
@@ -1415,8 +1415,8 @@ fn a_preview_for_an_ask_keeps_its_id_and_lease() {
             .unwrap();
         assert_eq!(callers.lease, None);
         assert!(preview_record(&repo, &other_name).get("lease").is_none());
-        p.release_preview(&name, PreviewEnd::Stopped, 3).unwrap();
-        p.release_preview(&other_name, PreviewEnd::Stopped, 3)
+        p.release_preview(&name, PreviewEnd::Released, 3).unwrap();
+        p.release_preview(&other_name, PreviewEnd::Released, 3)
             .unwrap();
     })
 }
@@ -1455,7 +1455,7 @@ fn an_earlier_preview_record_reads_with_no_lease() {
         let listed = p.previews().unwrap();
         assert_eq!(listed[0].lease, None);
         assert_eq!(listed[0].id.as_deref(), Some(asked.preview.as_str()));
-        p.release_preview(&name, PreviewEnd::Stopped, 3).unwrap();
+        p.release_preview(&name, PreviewEnd::Released, 3).unwrap();
     })
 }
 
@@ -1512,7 +1512,7 @@ fn a_failed_preview_is_kept_holding_nothing() {
         assert_eq!(kept[0].failed.as_deref(), Some("broken\n"));
         assert!(kept[0].ports.is_empty() && kept[0].run.is_none() && !kept[0].gone);
         assert!(repo.held().is_empty());
-        assert!(p.release_preview(&name, PreviewEnd::Stopped, 3).unwrap());
+        assert!(p.release_preview(&name, PreviewEnd::Released, 3).unwrap());
         assert!(p.previews().unwrap().is_empty());
     })
 }
@@ -1552,7 +1552,7 @@ fn a_name_another_preview_holds_takes_the_longer_revision() {
             other.to_string(),
         )
         .unwrap();
-        p.release_preview(&name, PreviewEnd::Stopped, 3).unwrap();
+        p.release_preview(&name, PreviewEnd::Released, 3).unwrap();
 
         let (_, again) = p
             .preview(
@@ -1572,9 +1572,13 @@ fn a_name_another_preview_holds_takes_the_longer_revision() {
             long.starts_with(&format!("web-{}--", &rev().as_str()[..12])),
             "{long}"
         );
-        p.release_preview(&name, PreviewEnd::Stopped, 3).unwrap();
-        p.release_preview(&format!("preview/{}", &rival[..12]), PreviewEnd::Stopped, 3)
-            .unwrap();
+        p.release_preview(&name, PreviewEnd::Released, 3).unwrap();
+        p.release_preview(
+            &format!("preview/{}", &rival[..12]),
+            PreviewEnd::Released,
+            3,
+        )
+        .unwrap();
     })
 }
 
@@ -1589,7 +1593,7 @@ fn a_failed_preview_release_is_held_once_its_retries_are_spent() {
         let (name, place) = ported_preview(&p, &rev());
         *repo.runs.failing.locked() = Some("usage: scripts/preview up".into());
 
-        p.release_preview(&name, PreviewEnd::Stopped, 1)
+        p.release_preview(&name, PreviewEnd::Released, 1)
             .unwrap_err();
         let kept = p.previews().unwrap()[0].release_failed.clone().unwrap();
         assert!(
@@ -1598,7 +1602,7 @@ fn a_failed_preview_release_is_held_once_its_retries_are_spent() {
         );
         assert_eq!((kept.tries, kept.stopped), (1, false));
         assert!(place.path.exists());
-        p.release_preview(&name, PreviewEnd::Stopped, 1)
+        p.release_preview(&name, PreviewEnd::Released, 1)
             .unwrap_err();
         let kept = p.previews().unwrap()[0].release_failed.clone().unwrap();
         assert_eq!((kept.tries, kept.stopped), (2, true));
@@ -1662,7 +1666,7 @@ fn a_released_preview_ends_its_containers_before_its_ports_go() {
         let (p, seen, _) = ending(&repo);
         let (name, place) = ported_preview(&p, &rev());
 
-        assert!(p.release_preview(&name, PreviewEnd::Stopped, 3).unwrap());
+        assert!(p.release_preview(&name, PreviewEnd::Released, 3).unwrap());
         assert_eq!(repo.runs.of(&name), ["release_keeping", "remove"]);
         let seen = seen.locked();
         assert_eq!(seen.len(), 1);
@@ -1752,7 +1756,7 @@ fn a_container_left_keeps_the_preview_and_its_ports() {
         refusing.store(1, std::sync::atomic::Ordering::SeqCst);
         let e = format!(
             "{:#}",
-            p.release_preview(&name, PreviewEnd::Stopped, 3)
+            p.release_preview(&name, PreviewEnd::Released, 3)
                 .unwrap_err()
         );
         assert!(e.contains("could not remove the containers"), "{e}");

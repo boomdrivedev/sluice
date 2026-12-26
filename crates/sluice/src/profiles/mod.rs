@@ -369,7 +369,11 @@ impl Bound {
                     };
                 match stores {
                     Some(stores) => {
-                        Previewed::new(places, &repository, stores.clone(), git.clone())
+                        let git = git.clone();
+                        let on_a_remote = move |branch: &str| {
+                            Ok(sluice_store::Git::remote(&*git, branch)?.is_some())
+                        };
+                        Previewed::new(places, &repository, stores.clone(), Arc::new(on_a_remote))
                     }
                     None => Previewed::alone(places),
                 }

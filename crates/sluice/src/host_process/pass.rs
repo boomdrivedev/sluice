@@ -633,10 +633,12 @@ mod tests {
         use chrono::{DateTime, TimeDelta, Utc};
         use sluice_core::ops::{SubmitHead, SubmitRequest};
         use sluice_core::preview::PreviewRefusal;
-        use sluice_core::Sluice;
-        use sluice_fakes::Fakes;
+        use sluice_core::{Seams, Sluice};
+        use sluice_events::v8;
+        use sluice_fakes::{FakeCheckout, Fakes};
         use sluice_seams::{Asked, Checkout, RunKind, Tests};
         use sluice_store::drive::{Drive, PreviewAsk};
+        use sluice_store::{Event, Previewed};
 
         use super::POLICY;
         use crate::host_process::asks::{Asks, Find, Open};
@@ -645,6 +647,8 @@ mod tests {
         use crate::profiles::Stores;
 
         const ASKED: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+        /// The id of the event of the ask.
+        const REQUEST: &str = "0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91";
         /// The id of the event of its stop.
         const STOP: &str = "0190b1c2-0068-7c3e-9e21-4f0d6b7c8a91";
 
@@ -665,6 +669,8 @@ mod tests {
         /// ask taken.
         struct Asking {
             f: Fakes,
+            /// The checkout of `f`, its previews' events in `stores`.
+            previewed: Previewed<FakeCheckout>,
             stores: Arc<Stores>,
             asks: Arc<Asks>,
             now: Arc<Mutex<DateTime<Utc>>>,
@@ -699,7 +705,10 @@ mod tests {
                     Arc::new(move |_, open| took.lock().unwrap().push(open)),
                     Arc::new(|_: &Path| {}),
                 );
+                let checkout = Fakes::of(f.world.clone()).checkout;
+                let on_a_remote = Arc::new(|_: &str| Ok(true));
                 Asking {
+                    previewed: Previewed::new(checkout, "o/r", stores.clone(), on_a_remote),
                     f,
                     stores,
                     asks,
@@ -709,15 +718,20 @@ mod tests {
             }
 
             fn s(&self) -> Sluice<'_> {
-                Sluice::new(self.f.seams(), &self.f.clock)
+                let seams = Seams {
+                    checkout: &self.previewed,
+                    ..self.f.seams()
+                };
+                Sluice::new(seams, &self.f.clock)
             }
 
             /// The ask `ASKED` of `main`'s tip, its lease ending in two
-            /// hours, as the watch of `d1` reads it, stopped at `stop`.
+            /// hours, as the watch of `d1` reads it, stopped at `stop`; its events in
+            /// the store.
             fn asked(&self, stop: Option<&str>, started: bool) -> Open {
                 let row = PreviewAsk {
                     preview: ASKED.into(),
-                    event_id: "0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91".into(),
+                    event_id: REQUEST.into(),
                     repository: "o/r".into(),
                     branch: "main".into(),
                     branch_has_remote: true,
@@ -729,6 +743,34 @@ mod tests {
                     stop_event_id: stop.map(|_| STOP.to_owned()),
                     started_at: started.then(|| "2026-12-08T10:00:05Z".to_owned()),
                 };
+                let mut events = vec![Event::PreviewRequested(v8::PreviewRequested {
+                    at: row.asked_at.clone(),
+                    branch: row.branch.clone(),
+                    branch_has_remote: true,
+                    cause: None,
+                    event_id: REQUEST.into(),
+                    expires_at: row.expires_at.clone(),
+                    host: None,
+                    preview_id: ASKED.into(),
+                    repository: row.repository.clone(),
+                    requested_by_member: "mbr-3f2b".into(),
+                    requested_host_id: row.host.clone(),
+                    revision: row.revision.clone(),
+                })];
+                events.extend(stop.map(|at| {
+                    Event::PreviewStopRequested(v8::PreviewStopRequested {
+                        at: at.into(),
+                        branch: row.branch.clone(),
+                        branch_has_remote: true,
+                        cause: None,
+                        event_id: STOP.into(),
+                        host: None,
+                        preview_id: ASKED.into(),
+                        repository: row.repository.clone(),
+                        requested_by_member: "mbr-3f2b".into(),
+                    })
+                }));
+                self.stores.commit(&Drive::named("d1"), events).unwrap();
                 self.asks.read(&Drive::named("d1"), vec![row], &serving());
                 self.asks.of(&repository())[0].clone()
             }
@@ -761,8 +803,38 @@ mod tests {
                 self.taken.lock().unwrap().len()
             }
 
+            /// The events of `d1`'s store that this host wrote, and not the
+            /// cloud.
             fn events(&self) -> Vec<(String, serde_json::Value)> {
-                self.stores.events(&Drive::named("d1")).unwrap()
+                let events = self.stores.events(&Drive::named("d1")).unwrap();
+                let ours = events.into_iter().filter(|(_, e)| !e["host"].is_null());
+                ours.collect()
+            }
+
+            /// `act`, while `d1`'s store takes no event: a file lies where its
+            /// folder goes.
+            fn refusing(&self, act: impl FnOnce()) {
+                let shut = || tokio::runtime::Handle::current().block_on(self.stores.shut());
+                let folder = self.stores.folder(&Drive::named("d1"));
+                let aside = folder.with_extension("aside");
+                shut();
+                std::fs::rename(&folder, &aside).unwrap();
+                std::fs::write(&folder, "no folder").unwrap();
+                act();
+                shut();
+                std::fs::remove_file(&folder).unwrap();
+                std::fs::rename(&aside, &folder).unwrap();
+            }
+
+            /// The reason and the cause of each end that this host wrote.
+            fn ends(&self) -> Vec<(String, Option<String>)> {
+                let ends = self.events().into_iter();
+                ends.filter(|(name, _)| name == "v8.PreviewEnded")
+                    .map(|(_, e)| {
+                        let of = |field: &str| e[field].as_str().map(str::to_owned);
+                        (of("reason").unwrap(), of("cause"))
+                    })
+                    .collect()
             }
 
             fn names(&self) -> Vec<String> {
@@ -1057,7 +1129,7 @@ mod tests {
                 s.start_preview(&plan, place, part).unwrap();
                 let row = PreviewAsk {
                     preview: made.id.clone().unwrap(),
-                    event_id: "0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91".into(),
+                    event_id: REQUEST.into(),
                     repository: "o/r".into(),
                     branch: "main".into(),
                     branch_has_remote: true,
@@ -1093,8 +1165,80 @@ mod tests {
                 a.f.world.place_release_fails(&name, None);
                 a.release(true);
                 assert_eq!(a.previews(), 1, "its release is not run again");
-                assert!(a.names().is_empty());
+                assert_eq!(a.names(), ["v8.PreviewStarted"], "it did not end");
             })
+        }
+
+        /// A preview whose stop is asked ends `stopped` by that ask, though
+        /// its lease ended too before the release; one whose lease alone ended
+        /// ends `expired`, by the ask that gave the lease.
+        #[test]
+        fn a_stop_is_why_a_preview_ends_though_its_lease_ended_too() {
+            for (stop, reason, cause) in [
+                (Some("2026-12-08T10:30:00Z"), "stopped", STOP),
+                (None, "expired", REQUEST),
+            ] {
+                in_kit(move |a| {
+                    a.made(true);
+                    a.asked(stop, true);
+                    a.at(2);
+                    a.release(true);
+                    assert_eq!(a.ends(), [(reason.into(), Some(cause.into()))]);
+                })
+            }
+        }
+
+        /// The end of an ask's preview that the store refused is written at
+        /// the next pass, for the reason that it had, and the preview is not
+        /// started again under the ask that is still open.
+        #[test]
+        fn a_refused_end_is_written_at_the_next_pass() {
+            in_kit(|a| {
+                let name = a.made(true);
+                a.asked(None, true);
+                a.refusing(|| assert!(a.s().release_preview(&name).unwrap()));
+                assert_eq!(a.previews(), 0);
+                assert_eq!(a.ends(), []);
+                assert!(a.ask_in_play());
+                a.release(true);
+                a.asked(None, true);
+                a.release(true);
+                assert_eq!(a.taken(), 0);
+                assert_eq!(a.ends(), [("stopped".into(), None)], "once");
+            });
+            in_kit(|a| {
+                a.f.world.preview_fails(true);
+                a.made(true);
+                a.asked(None, true);
+                a.f.world.complete_all();
+                a.refusing(|| drop(a.s().release_unusable_previews().unwrap()));
+                assert_eq!(a.ends(), []);
+                a.release(true);
+                assert_eq!(a.taken(), 0);
+                assert_eq!(a.ends(), [("command_failed".into(), None)]);
+            })
+        }
+
+        /// A preview that started, and that a host process which ended let go
+        /// with no end in the store, is ended by the next one, never started
+        /// again: by its stop, or its lease's end, or else with the host.
+        #[test]
+        fn a_started_preview_with_no_record_is_ended_and_not_taken() {
+            for (stop, hours, reason, cause) in [
+                (None, 0, "host_restarted", None),
+                (None, 3, "expired", Some(REQUEST)),
+                (Some("2026-12-08T10:30:00Z"), 0, "stopped", Some(STOP)),
+            ] {
+                in_kit(move |a| {
+                    a.at(hours);
+                    a.asked(stop, true);
+                    assert!(a.ask_in_play());
+                    a.release(true);
+                    assert_eq!(a.taken(), 0);
+                    assert_eq!(a.ends(), [(reason.into(), cause.map(str::to_owned))]);
+                    assert!(a.asks.of(&repository()).is_empty());
+                })
+            }
         }
     }
 }

@@ -172,6 +172,8 @@ struct RunState {
     nix_system: Option<String>,
     complete: bool,
     lost: bool,
+    /// Lost with the host process that ran it.
+    host_ended: bool,
     /// Its folder removed: nothing it printed is left to read.
     gone: bool,
     killed: bool,
@@ -2013,6 +2015,14 @@ impl World {
             if r.request.revision == *revision {
                 r.lost = true;
             }
+        }
+    }
+
+    /// As [`World::lose`], with the host process that ran it.
+    pub fn lose_with_its_host(&self, revision: &Rev) {
+        self.lose(revision);
+        for r in self.0.locked().runs.iter_mut() {
+            r.host_ended |= r.request.revision == *revision;
         }
     }
 
@@ -4945,6 +4955,7 @@ impl Tests for FakeTests {
             nix_system,
             complete,
             lost: false,
+            host_ended: false,
             gone: false,
             killed: false,
             report: None,
@@ -4977,6 +4988,13 @@ impl Tests for FakeTests {
                 run: RunHandle(format!("run-{n}")),
                 since: r.started.clone(),
             }))
+    }
+
+    fn lost_with_its_host(&self, run: &RunHandle) -> Result<bool> {
+        let inner = self.0 .0.locked();
+        let n = run.0.strip_prefix("run-").and_then(|n| n.parse().ok());
+        let run = n.and_then(|n: usize| inner.runs.get(n));
+        Ok(run.is_some_and(|r| r.host_ended))
     }
 
     fn progress(&self, run: &RunHandle) -> Result<Progress> {

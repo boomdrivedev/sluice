@@ -53,7 +53,8 @@
 //! turns with sessions' runs
 //! (`a-candidates-run-starts-first-and-takes-turns-with-sessions-runs`);
 //! declines one that `sluice preview` refuses; ends one at its stop or at
-//! its lease's end; and holds one whose release failed. A decline that
+//! its lease's end; writes the end of one whose preview is gone with no end in
+//! the store, and never takes it again; and holds one whose release failed. A decline that
 //! the cloud's object refuses waits on the store's copy
 //! (`a-refused-push-waits-on-its-copy-and-is-shown`). What runs is kept in
 //! memory alone: a host process that starts again finds each preview by
@@ -124,6 +125,9 @@ pub enum Todo {
     /// Its stop is asked and its preview never started: let go any record
     /// made for it, and end the ask.
     End,
+    /// Its preview started and holds nothing any more, while the store has no
+    /// end of it: write the end.
+    WriteEnd,
     /// Its lease ended and its preview never started: let go the record
     /// made for it, with no event.
     LetGo,
@@ -133,21 +137,31 @@ pub enum Todo {
 }
 
 /// What an open ask asks now, `record` the preview's record that holds
-/// its id, where one does, at `now`, `taking` where its call runs.
-pub fn todo(open: &Open, record: Option<&PreviewPlace>, now: DateTime<Utc>, taking: bool) -> Todo {
+/// its id, where one does, at `now`, `taking` where its call runs, and
+/// `refused` where the store refused its preview's end.
+pub fn todo(
+    open: &Open,
+    record: Option<&PreviewPlace>,
+    now: DateTime<Utc>,
+    taking: bool,
+    refused: bool,
+) -> Todo {
     let ended = now >= open.lease();
     match record {
         None if taking => Todo::Nothing,
+        // A preview starts once, so one that started is never taken again.
+        None if refused || open.ask.started_at.is_some() => Todo::WriteEnd,
         None if open.stopped() => Todo::End,
         None if ended => Todo::Nothing,
         None => Todo::Take,
+        Some(p) if p.failed.is_some() => Todo::WriteEnd,
         // A stop ends only a preview made for an ask
         // (`sluice-starts-a-preview-only-at-the-clouds-asking`), and a
         // release that failed is never run again.
         Some(p) if p.lease.is_none() || p.release_failed.is_some() => Todo::Nothing,
         Some(_) if taking => Todo::Nothing,
         Some(p) if p.run.is_some() && (open.stopped() || ended) => Todo::Release,
-        Some(p) if p.run.is_some() || p.failed.is_some() => Todo::Nothing,
+        Some(p) if p.run.is_some() => Todo::Nothing,
         Some(_) if open.stopped() => Todo::End,
         Some(_) if ended => Todo::LetGo,
         // A preview whose call stopped while it waited is taken up.
@@ -309,6 +323,10 @@ impl Asks {
                         .or_default()
                         .insert(open.ask.preview.clone(), open);
                 }
+                // It started here, and holds nothing any more.
+                None if ask.started_at.is_some() => {
+                    self.stores.end_ask(drive, &ask, None);
+                }
                 None => {
                     let lacks = format!(
                         "no repository named {} is held with sluice on this host",
@@ -442,6 +460,7 @@ impl Asks {
                     record.as_ref(),
                     now,
                     taking.contains(&open.ask.preview),
+                    self.stores.end_was_refused(&open.ask.preview),
                 );
                 (open, record, todo)
             })
@@ -500,7 +519,13 @@ impl Asks {
                         Some(name) => self.release(s, repository, &open, &name),
                         None => true,
                     };
-                    if let_go && self.stores.end_unstarted(&open.drive, &open.ask) {
+                    if let_go && self.stores.end_ask(&open.drive, &open.ask, None) {
+                        self.settle(&id);
+                    }
+                }
+                (Todo::WriteEnd, _) => {
+                    let ended = self.stores.end_ask(&open.drive, &open.ask, record.as_ref());
+                    if ended {
                         self.settle(&id);
                     }
                 }
@@ -528,7 +553,7 @@ impl Asks {
     fn release(&self, s: &Sluice<'_>, repository: &Path, open: &Open, name: &str) -> bool {
         // Its stop is why it ends, though its lease ended meanwhile.
         let end = match open.stopped() {
-            true => PreviewEnd::Stopped,
+            true => PreviewEnd::StopRequested,
             false => PreviewEnd::Expired,
         };
         match s.release_asked(name, end) {
@@ -939,6 +964,16 @@ mod tests {
             let events = stores.events(&d1).unwrap();
             assert_eq!(names(&events), ["v8.PreviewDeclined"]);
             assert_eq!(events[0].1["preview_id"], new);
+
+            // One that started, and holds nothing any more, ends.
+            let gone = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+            assert_eq!(
+                asks.read(&d1, vec![row(gone, true)], &find),
+                [] as [PathBuf; 0]
+            );
+            let events = stores.events(&d1).unwrap();
+            assert_eq!(names(&events), ["v8.PreviewDeclined", "v8.PreviewEnded"]);
+            assert_eq!(events[1].1["preview_id"], gone);
 
             host.registers("acct-1", "[\"acme/atlas\"]");
             assert_eq!(asks.read(&d1, vec![row(ASKED, true)], &find), served);

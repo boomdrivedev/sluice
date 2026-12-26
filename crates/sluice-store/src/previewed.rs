@@ -13,7 +13,7 @@
 //! | `preview_run`, which keeps the command's run on the record | `v8.PreviewStarted` |
 //! | `preview_up` that recorded the preview up | `v8.PreviewReady` |
 //! | `release_preview` that released it | `v8.PreviewEnded`, for the reason that it was given |
-//! | `release` of a preview, which its caller lets go | `v8.PreviewEnded`, `stopped` |
+//! | `release` of a preview, which a person lets go | `v8.PreviewEnded`, `stopped` |
 //! | `release_gone` of a preview, which frees it | `v8.PreviewEnded`, `checkout_missing` |
 //! | `free` of a preview | `v8.PreviewEnded`, `cleanup_waived` |
 //!
@@ -21,8 +21,10 @@
 //! it, and commits only for a record that holds an id: one an earlier
 //! sluice made has none. A start is committed only for a record that held
 //! no run, and an end only for one that held a run and no failed command's
-//! output, so a preview starts once and ends once. A call that fails
-//! commits nothing. Each time is the stores' clock when it commits. A
+//! output, so a preview starts once and ends once. An event whose store
+//! lacks the preview's start has the start committed before it. The end of an
+//! ask's preview that the store refused is kept, and the ask's next pass
+//! commits it ([`Stores::end_ask`]). A call that fails commits nothing. Each time is the stores' clock when it commits. A
 //! commit that fails is said once on the host's log, naming the store and
 //! the preview, and the call's answer stands. No event of a preview needs
 //! the lead of its branch.
@@ -39,9 +41,7 @@ use sluice_seams::{
 };
 
 use crate::drive::{Drive, Stores};
-use crate::state::Git;
-use sluice_events::v8::{PreviewEndedReason as Reason, PreviewStartedAddressesItem};
-use sluice_events::Event;
+use sluice_events::v8::PreviewEndedReason as Reason;
 
 /// What every event of a preview says beside its own fields and its id.
 pub(crate) struct Says {
@@ -52,6 +52,52 @@ pub(crate) struct Says {
     pub host: String,
     pub preview_id: String,
     pub repository: String,
+}
+
+/// What an event says of a preview.
+#[derive(Clone, Copy)]
+pub(crate) enum Act {
+    Started,
+    Ready,
+    Ended(End),
+}
+
+/// How a preview ended.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum End {
+    /// A person let it go by name.
+    Released,
+    /// A member asked for its stop.
+    StopRequested,
+    Expired,
+    HostRestarted,
+    CommandFailed,
+    CheckoutMissing,
+    CleanupWaived,
+}
+
+impl End {
+    /// The reason that its event gives.
+    pub fn reason(self) -> Reason {
+        match self {
+            End::Released | End::StopRequested => Reason::Stopped,
+            End::Expired => Reason::Expired,
+            End::HostRestarted => Reason::HostRestarted,
+            End::CommandFailed => Reason::CommandFailed,
+            End::CheckoutMissing => Reason::CheckoutMissing,
+            End::CleanupWaived => Reason::CleanupWaived,
+        }
+    }
+}
+
+/// The preview that an event is of.
+pub(crate) struct OfPreview<'a> {
+    pub drive: &'a Drive,
+    pub id: &'a str,
+    pub branch: &'a str,
+    pub repository: &'a str,
+    /// Its record, where its command started.
+    pub started: Option<&'a PreviewPlace>,
 }
 
 /// `$name` of version 8, with what `$says` says and these fields.
@@ -80,30 +126,32 @@ pub struct Previewed<C> {
     store: Option<Store>,
 }
 
+/// Whether a branch of the repository is on a remote.
+pub type OnARemote = Arc<dyn Fn(&str) -> Result<bool> + Send + Sync>;
+
 /// The stores a repository's previews' events are committed to.
 struct Store {
     repository: String,
     stores: Arc<Stores>,
-    /// Which of the repository's branches are on a remote.
-    git: Arc<dyn Git>,
+    on_a_remote: OnARemote,
 }
 
 impl<C: Checkout> Previewed<C> {
     /// `checkout`, of the repository `repository` as sluice names it, each
     /// of its previews' acts committed to the store among `stores` of the
-    /// preview's drive; `git` says which of its branches are on a remote.
+    /// preview's drive.
     pub fn new(
         checkout: C,
         repository: &str,
         stores: Arc<Stores>,
-        git: Arc<dyn Git>,
+        on_a_remote: OnARemote,
     ) -> Previewed<C> {
         Previewed {
             checkout,
             store: Some(Store {
                 repository: repository.to_owned(),
                 stores,
-                git,
+                on_a_remote,
             }),
         }
     }
@@ -147,58 +195,47 @@ impl<C: Checkout> Previewed<C> {
         }
     }
 
-    /// The end of the preview `before` held, for `reason`, once a call that
-    /// let it go has, where its record held a run and no failed command's output.
-    fn ended(&self, before: Option<(&Store, PreviewPlace)>, reason: Reason) {
+    /// The end of the preview `before` held, `end`, once a call that let it
+    /// go has, where its record held a run and no failed command's output.
+    fn ended(&self, before: Option<(&Store, PreviewPlace)>, end: End) {
         let Some((store, p)) = before else {
             return;
         };
-        if p.run.is_none() || p.failed.is_some() {
-            return;
+        if p.run.is_some() && p.failed.is_none() && !store.write(&p, Act::Ended(end)) {
+            store.stores.refused_end(end, &p);
         }
-        let stopped = matches!(reason, Reason::Stopped);
-        commit(store, &p, stopped, |says| {
-            Event::V8PreviewEnded(say!(says, PreviewEnded { reason }))
-        });
     }
 }
 
-/// Commits the event `event` makes of the preview `p` to the store of its
-/// drive, where its record holds an id; or says once why it could not,
-/// naming the store and the preview. Its cause is the member's ask, or for an
-/// end by a stop, `stopped`, the ask for that stop. A preview that no member
-/// asked for is its caller's, whose request no event holds and has the
-/// preview's own id.
-fn commit(store: &Store, p: &PreviewPlace, stopped: bool, event: impl FnOnce(Says) -> Event) {
-    let Some(id) = p.id.clone() else {
-        return;
-    };
-    let (stores, branch) = (&store.stores, p.branch.clone());
-    let drive = p.drive.as_deref().map_or_else(Drive::local, Drive::named);
-    let committed = || {
-        let known = stores.known(&drive, &id)?;
-        let stop = known.stop.filter(|_| stopped);
-        let says = Says {
-            at: stores.now(),
-            branch_has_remote: match known.has_remote {
-                Some(said) => said != 0,
-                None => store.git.remote(&branch)?.is_some(),
-            },
-            branch,
-            cause: stop.or(known.request).unwrap_or_else(|| id.clone()),
-            host: stores.name().to_owned(),
-            preview_id: id,
-            repository: store.repository.clone(),
+impl Store {
+    /// Commits what `act` says of the preview `p`, which has started, to the
+    /// store of its drive, where its record holds an id; or says once why it
+    /// could not, naming the store and the preview. It gives whether nothing
+    /// was refused.
+    fn write(&self, p: &PreviewPlace, act: Act) -> bool {
+        let Some(id) = &p.id else {
+            return true;
         };
-        stores.commit(&drive, vec![event(says)])
-    };
-    if let Err(error) = committed() {
-        stores.say(&format!(
-            "the store {} holds no event of {}'s preview {}, which stands: {error:#}",
-            drive.store(),
-            store.repository,
-            p.name,
-        ));
+        let drive = p.drive.as_deref().map_or_else(Drive::local, Drive::named);
+        let of = OfPreview {
+            drive: &drive,
+            id,
+            branch: &p.branch,
+            repository: &self.repository,
+            started: Some(p),
+        };
+        let written = self
+            .stores
+            .write_preview(&of, act, || (self.on_a_remote)(&p.branch));
+        if let Err(error) = &written {
+            self.stores.say(&format!(
+                "the store {} holds no event of {}'s preview {}, which stands: {error:#}",
+                drive.store(),
+                self.repository,
+                p.name,
+            ));
+        }
+        written.is_ok()
     }
 }
 
@@ -220,7 +257,7 @@ impl<C: Checkout> Checkout for Previewed<C> {
     fn release(&self, name: &str) -> Result<()> {
         let before = self.before(name);
         self.checkout.release(name)?;
-        self.ended(before, Reason::Stopped);
+        self.ended(before, End::Released);
         Ok(())
     }
 
@@ -235,14 +272,14 @@ impl<C: Checkout> Checkout for Previewed<C> {
     fn free(&self, name: &str) -> Result<()> {
         let before = self.before(name);
         self.checkout.free(name)?;
-        self.ended(before, Reason::CleanupWaived);
+        self.ended(before, End::CleanupWaived);
         Ok(())
     }
 
     fn release_gone(&self, name: &str) -> Result<GoneRelease> {
         let before = self.before(name);
         let gone = self.checkout.release_gone(name)?;
-        self.ended(before, Reason::CheckoutMissing);
+        self.ended(before, End::CheckoutMissing);
         Ok(gone)
     }
 
@@ -302,25 +339,9 @@ impl<C: Checkout> Checkout for Previewed<C> {
     fn preview_run(&self, name: &str, run: &RunHandle) -> Result<()> {
         let before = self.before(name);
         self.checkout.preview_run(name, run)?;
-        let Some((store, p)) = before.filter(|(_, p)| p.run.is_none()) else {
-            return Ok(());
-        };
-        commit(store, &p, false, |says| {
-            Event::V8PreviewStarted(say!(
-                says,
-                PreviewStarted {
-                    revision: p.revision.0.clone(),
-                    addresses: p
-                        .addresses
-                        .iter()
-                        .map(|(label, url)| PreviewStartedAddressesItem {
-                            label: label.clone(),
-                            url: url.clone(),
-                        })
-                        .collect(),
-                }
-            ))
-        });
+        if let Some((store, p)) = before.filter(|(_, p)| p.run.is_none()) {
+            store.write(&p, Act::Started);
+        }
         Ok(())
     }
 
@@ -329,9 +350,7 @@ impl<C: Checkout> Checkout for Previewed<C> {
         let before = self.before(name);
         let recorded = self.checkout.preview_up(name, at)?;
         if let Some((store, p)) = before.filter(|_| recorded) {
-            commit(store, &p, false, |says| {
-                Event::PreviewReady(say!(says, PreviewReady {}))
-            });
+            store.write(&p, Act::Ready);
         }
         Ok(recorded)
     }
@@ -349,10 +368,11 @@ impl<C: Checkout> Checkout for Previewed<C> {
             self.ended(
                 before,
                 match end {
-                    PreviewEnd::Stopped => Reason::Stopped,
-                    PreviewEnd::Expired => Reason::Expired,
-                    PreviewEnd::HostRestarted(_) => Reason::HostRestarted,
-                    PreviewEnd::CommandFailed(_) => Reason::CommandFailed,
+                    PreviewEnd::Released => End::Released,
+                    PreviewEnd::StopRequested => End::StopRequested,
+                    PreviewEnd::Expired => End::Expired,
+                    PreviewEnd::HostRestarted(_) => End::HostRestarted,
+                    PreviewEnd::CommandFailed(_) => End::CommandFailed,
                 },
             );
         }
