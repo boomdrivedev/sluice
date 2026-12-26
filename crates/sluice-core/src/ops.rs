@@ -914,9 +914,7 @@ impl Sluice<'_> {
         // (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
         if self.another_forms(&line, &tip)? {
             for head in &submit.heads {
-                self.seams
-                    .state
-                    .publish_head(&req.branch, &head.submitted.head)?;
+                self.push_head(&req.branch, &head.submitted.head)?;
             }
         }
         let turned = self.turn(&req.branch, |_| {
@@ -2678,6 +2676,18 @@ mod tests {
     }
 
     impl Records for Host {
+        fn own_key(&self) -> Result<Option<String>> {
+            Ok(None)
+        }
+
+        fn lists(&self, _: &str, _: &Rev, _: &sluice_seams::connected::Signs) -> Result<bool> {
+            Ok(true)
+        }
+
+        fn has_another_clone(&self) -> Result<bool> {
+            Ok(false)
+        }
+
         fn lock<'a>(&'a self, _: &str) -> Result<Option<Box<dyn Guard + 'a>>> {
             Ok(Some(Box::new(Held)))
         }

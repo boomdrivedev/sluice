@@ -16,6 +16,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize, Serializer};
+use sluice_seams::connected::{Connected, Presence};
 use sluice_seams::{Rev, Snapshot, Submitter, TaskProgress};
 
 use crate::line::Line;
@@ -833,18 +834,17 @@ pub struct HostView {
 }
 
 impl Sluice<'_> {
-    /// Every host serving a remote, by its last sign of life. A reader:
-    /// what this host has observed of each beat is read, never written.
-    /// The signs of life the last ask of each remote fetched.
+    /// Every host serving a remote, by its last sign of life, and whether it
+    /// is not connected for the bound.
     pub fn hosts(&self) -> Result<Vec<HostView>> {
-        let now = self.now();
+        let mut seen = Vec::new();
+        for branch in self.seams.state.branches()? {
+            seen.push(self.seams.state.connected(&branch)?);
+        }
         let mut out = Vec::new();
-        for (host, (marker, beat)) in self.seams.state.beats()? {
-            let lapsed = match self.seams.state.observed_beat(&host)? {
-                Some((m, since)) if m == marker => crate::step::seconds_since(&since, &now)
-                    .is_some_and(|s| s >= self.peer.alive.as_secs_f64()),
-                _ => false,
-            };
+        for (host, (_, beat)) in self.seams.state.beats()? {
+            let gone = |c: &Connected| matches!(c.of(&host), Presence::NotConnected { unseen } if unseen >= self.peer.alive);
+            let lapsed = seen.iter().any(gone);
             out.push(HostView {
                 signer: beat.signer,
                 system: beat.system,

@@ -226,7 +226,7 @@ impl Sluice<'_> {
         if let Err(lead) = self.lead_for(branch)? {
             return Ok(Err(MakeRefusal::Led(lead)));
         }
-        Ok(match self.seams.branch.make(branch, &at)? {
+        Ok(match self.push_new(branch, &at)? {
             Moved::Moved => {
                 // It stands on the revision it was made at until its first
                 // landing, whatever a branch of its name removed before
@@ -293,11 +293,10 @@ impl Sluice<'_> {
             Err(lead) => return Ok(Err(RemoveRefusal::Led(lead))),
         };
         Ok(
-            match self
-                .seams
-                .branch
-                .remove(branch, &self.holder(&line), &tip)?
-            {
+            match self.push_moved(
+                branch,
+                self.seams.branch.remove(branch, &self.holder(&line), &tip),
+            )? {
                 Landed::Moved => {
                     self.note_removed(branch, &tip)?;
                     Ok(tip)
@@ -392,7 +391,8 @@ impl Sluice<'_> {
         let moved = RefCell::new(None);
         self.act(branch, &acts::set_aside(branch, &aside), &|| {
             let refs = self.seams.branch;
-            let landed = refs.set_aside(branch, &aside.to, &by, &aside.at)?;
+            let answer = refs.set_aside(branch, &aside.to, &by, &aside.at);
+            let landed = self.push_moved(branch, answer)?;
             let came = acts::came_of(&landed);
             *moved.borrow_mut() = Some(landed);
             Ok(came)
@@ -477,14 +477,29 @@ impl Sluice<'_> {
     pub(crate) fn lead_for(&self, branch: &str) -> Result<Result<Line, Holder>> {
         let line = self.read_line(branch)?;
         let may = self.leads_now(&line) || self.sight(&line)?.next() == Next::Takes;
+        if let Some(tip) = self.seams.branch.held(branch)?.filter(|_| may) {
+            if !self.may_lead(&line, &tip, self.signs()?.as_ref())? {
+                bail!(
+                    "{branch}'s policy at {} trusts no key that this host signs with, so this \
+                     host may not lead the branch",
+                    tip.short()
+                );
+            }
+        }
         let recorded = line.doc.lead.clone().filter(|l| *l != self.peer.name);
         let recorded = recorded.map(|host| Holder {
             client: String::new(),
             host,
             take: line.doc.take,
         });
-        if may && self.leads(branch, line)? {
-            return Ok(Ok(self.read_line(branch)?));
+        let line = match may && !self.leads_now(&line) {
+            true => self.may_take(branch)?,
+            false => may.then_some(line),
+        };
+        if let Some(line) = line {
+            if self.leads(branch, line)? {
+                return Ok(Ok(self.read_line(branch)?));
+            }
         }
         let own = self.client();
         let named = self.seams.branch.lead(branch)?;

@@ -159,6 +159,7 @@ impl Rounds {
             Some(lead) => Lead::Other {
                 unseen: since(self.unseen[lead]),
                 barred: since(self.says[lead]),
+                unfit: None,
             },
             None => Lead::Nobody,
         };

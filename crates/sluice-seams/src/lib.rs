@@ -42,7 +42,7 @@ use sluice_events::{v8, Event};
 
 mod own;
 
-pub use own::{Own, Pushing, StoreRefused, Tries};
+pub use own::{Own, Pushing, StoreRefused, Tries, Unfit};
 pub use remote::{RemoteSaid, RemoteWaits};
 
 /// A remote's or a forge's 5xx answer to a call, in the profile's words:
@@ -3882,9 +3882,10 @@ pub trait State {
     /// the core calls it only where another host leads the branch or this
     /// host may not. A profile with a remote pushes the head only where its
     /// copy of the remote's refs lacks it, and a push the remote took
-    /// writes that copy, so a call made again costs nothing.
-    fn publish_head(&self, _branch: &str, _head: &Rev) -> Result<()> {
-        Ok(())
+    /// writes that copy, so a call made again costs nothing. Whether the
+    /// remote took a push now.
+    fn publish_head(&self, _branch: &str, _head: &Rev) -> Result<bool> {
+        Ok(false)
     }
 
     /// A head whose submission has left the queue. A profile with a remote
@@ -3900,9 +3901,9 @@ pub trait State {
     /// host's claim or is claimed for a pool. A profile with a remote
     /// pushes the candidate only where its copy of the remote's refs lacks
     /// it at `rev`, and a push the remote took writes that copy, so a call
-    /// made again costs nothing.
-    fn publish_candidate(&self, _branch: &str, _id: &str, _rev: &Rev) -> Result<()> {
-        Ok(())
+    /// made again costs nothing. Whether the remote took a push now.
+    fn publish_candidate(&self, _branch: &str, _id: &str, _rev: &Rev) -> Result<bool> {
+        Ok(false)
     }
 
     /// A candidate no longer open to claims. A profile with a remote calls
@@ -3999,16 +4000,20 @@ pub trait State {
     /// moves to another store. None where this computer keeps no such store.
     fn open_in(&self, branch: &str, client: &str) -> Result<Option<Vec<u64>>>;
 
-    /// Whether `branch`'s gate at `at`, the revision a round read it at,
-    /// would count a run this host signs: the host signs as a signer the
-    /// branch's own policy there names, with a key that policy lists for
-    /// it, as [`State::results_for`] verifies the branch's runs. The
-    /// signer's name alone, which another branch may give another key, is
-    /// not enough. A profile that verifies no signed run leaves the name to
-    /// the gate (`a-run-is-taken-only-by-its-system-and-a-listed-key`).
-    fn verifies_own(&self, _branch: &str, _at: &Rev) -> Result<bool> {
-        Ok(true)
-    }
+    /// The fingerprint of the key that this host signs with; none where it
+    /// signs nothing.
+    fn own_key(&self) -> Result<Option<String>>;
+
+    /// Whether `branch`'s gate at `at` would count a run that `who` signs:
+    /// the branch's own policy there names the signer, with a key that it
+    /// lists for it, as [`State::results_for`] verifies the branch's runs.
+    /// The signer's name alone, which another branch may give another key,
+    /// is not enough (`a-run-is-taken-only-by-its-system-and-a-listed-key`).
+    fn lists(&self, branch: &str, at: &Rev, who: &connected::Signs) -> Result<bool>;
+
+    /// Whether this computer holds another clone of the repository, in which
+    /// the next step of a branch can run.
+    fn has_another_clone(&self) -> Result<bool>;
 
     /// `lines`, results of `branch` that its gate reads only signed, one
     /// JSON document per line, signed with this computer's key, a statement

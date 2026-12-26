@@ -10,6 +10,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use sluice_core::records::{parse_lines, ResultLine};
 use sluice_fakes::FakeState;
+use sluice_seams::connected::Signs;
 use sluice_seams::{ReadRefused, Rev, SignedRun, State};
 use sluice_store::Git;
 
@@ -98,12 +99,11 @@ impl Git for FakeGit {
         Ok(self.shared().remote.clone())
     }
 
-    fn publish_head(&self, branch: &str, head: &Rev) -> Result<()> {
+    fn publish_head(&self, branch: &str, head: &Rev) -> Result<bool> {
         if let Some(world) = &self.world {
             world.publish_head(branch, head)?;
         }
-        self.shared().heads.insert(head.clone());
-        Ok(())
+        Ok(self.shared().heads.insert(head.clone()))
     }
 
     fn unpublish_head(&self, branch: &str, head: &Rev) -> Result<()> {
@@ -114,9 +114,9 @@ impl Git for FakeGit {
         Ok(())
     }
 
-    fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<()> {
+    fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<bool> {
         let world = self.world.as_ref();
-        world.map_or(Ok(()), |w| w.publish_candidate(branch, id, rev))
+        world.map_or(Ok(false), |w| w.publish_candidate(branch, id, rev))
     }
 
     fn unpublish_candidate(&self, branch: &str, id: &str) -> Result<()> {
@@ -190,8 +190,11 @@ impl Git for FakeGit {
         Ok(counted)
     }
 
-    fn verifies_own(&self, _: &str, _: &Rev) -> Result<bool> {
-        let shared = self.shared();
-        Ok(self.signs.iter().any(|own| shared.signers.contains(own)))
+    fn key_fingerprint(&self) -> Option<String> {
+        self.signs.clone()
+    }
+
+    fn lists(&self, _: &str, _: &Rev, who: &Signs) -> Result<bool> {
+        Ok(self.shared().signers.contains(&who.key))
     }
 }

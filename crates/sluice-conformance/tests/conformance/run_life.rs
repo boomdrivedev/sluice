@@ -895,8 +895,9 @@ fn a_change_of_lead_keeps_a_live_claim() {
     let one = h.submit("unit/a");
     on(&h, "a").step(BRANCH).unwrap();
     assert_eq!(runs_of(&h, &[one])[0].holder(), Some("a"));
-    // a writes nothing of the branch for the lease, but stays alive; b
-    // takes the lead.
+    // a may lead no more, but stays connected; b takes the lead after the
+    // lease.
+    h.w().says_signer("a", "other");
     for _ in 0..7 {
         h.w().advance(chrono::Duration::minutes(1));
         beats(&h, "a");
@@ -953,7 +954,9 @@ fn a_claim_holds_while_its_holder_shows_its_sign_of_life_between_rounds() {
     assert_eq!(alive.rounds(), 1);
     let shown = beat_doc(&h, "a");
     // a's rounds stop for five bounds; it shows its sign of life again
-    // each minute, half the bound. b takes the lead past the lease.
+    // each minute, half the bound. It may lead no more, and b takes the lead
+    // past the lease.
+    h.w().says_signer("a", "other");
     for _ in 0..10 {
         h.w().advance(chrono::Duration::minutes(1));
         assert!(again());
@@ -983,8 +986,8 @@ fn a_claim_holds_while_its_holder_shows_its_sign_of_life_between_rounds() {
 
 /// satisfies: `a-taker-measures-the-lease-by-its-own-observation`,
 /// `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`: a change of
-/// lead changes no run: the claim of a lead that stops lapses by its own sign
-/// of life, from the new lead's own reading of it.
+/// lead changes no run: the claim of a lead that stops lapses by its own
+/// absence, which only a lead counts.
 #[test]
 fn a_stopped_leads_claim_lapses_by_its_own_sign_of_life() {
     let h = signed();
@@ -993,17 +996,15 @@ fn a_stopped_leads_claim_lapses_by_its_own_sign_of_life() {
     let one = h.submit("unit/a");
     on(&h, "a").step(BRANCH).unwrap();
     // a stops. b reads the branch, and takes it once the lease has passed.
+    // Until then b leads nothing, and lapses nothing, past the bound too.
     on(&h, "b").step(BRANCH).unwrap();
-    h.w().advance(chrono::Duration::minutes(6));
+    h.w().advance(chrono::Duration::minutes(4));
     on(&h, "b").step(BRANCH).unwrap();
-    assert_eq!(h.doc().lead.as_deref(), Some("b"));
-    // b's own observation of a's sign of life begins as it leads: nothing
-    // lapses before the bound of its own reading.
-    h.w().advance(chrono::Duration::minutes(1));
-    on(&h, "b").step(BRANCH).unwrap();
+    assert_eq!(h.doc().lead.as_deref(), Some("a"));
     assert!(!h.events().iter().any(|e| matches!(e, Event::Lapsed { .. })));
     h.w().advance(chrono::Duration::minutes(2));
     on(&h, "b").step(BRANCH).unwrap();
+    assert_eq!(h.doc().lead.as_deref(), Some("b"));
     assert!(h
         .events()
         .iter()

@@ -2004,6 +2004,248 @@ fn a_lead_the_branch_no_longer_accepts_is_taken_after_the_lease() {
     assert_eq!(on(&h, "a").step(BRANCH).unwrap(), Step::Led);
 }
 
+/// The policy of [`peers`] that trusts the signer `other` in place of `box`.
+fn trusts_other(h: &Harness) -> String {
+    let p = h.file(&h.tip(), ".config/sluice.toml").unwrap();
+    p.replace("trust = [\"box\"]", "trust = [\"other\"]")
+        + "\n[signers.other]\nssh = \"other ssh-ed25519 BBBB\"\n"
+}
+
+/// How often a landing completed.
+fn completed(h: &Harness) -> usize {
+    let landed = |e: &sluice_events::Event| matches!(e, sluice_events::Event::LandingCompleted(_));
+    h.w().events().iter().filter(|e| landed(e)).count()
+}
+
+/// A landing takes the lead's own signer out of the policy: that lead still
+/// writes the landing's end, also where it stopped between the push and the
+/// end, and begins nothing more. A host that signs as the signer that the
+/// policy names now takes the branch once it has seen that for the lease,
+/// though the lead stays connected.
+#[test]
+fn a_lead_that_landed_its_own_signer_away_ends_the_landing_and_nothing_more() {
+    for crash in [false, true] {
+        let h = peers();
+        let policy = trusts_other(&h);
+        h.work(
+            "unit/p",
+            "agent-p",
+            &[(".config/sluice.toml", Some(&policy))],
+        );
+        let one = h.submit("unit/p");
+        // It is tested behind the policy, and lands only after it.
+        h.w().hold_runs(true);
+        h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        let two = submit_on(&h, "a", "unit/a");
+        let before = h.tip();
+        on(&h, "a").step(BRANCH).unwrap();
+        h.w().complete(&h.sub(one).tested.unwrap().combination);
+        if crash {
+            h.w().crash(sluice_fakes::Crash::AfterMove);
+        }
+        for _ in 0..8 {
+            let _ = on(&h, "a").step(BRANCH);
+        }
+        assert_ne!(h.tip(), before, "it landed");
+        assert_eq!(completed(&h), 1, "crash: {crash}");
+        assert_eq!(h.sub(one).state, State::Landed);
+
+        let said = h.w().events();
+        let ended =
+            |e: &sluice_events::Event| matches!(e, sluice_events::Event::LandingCompleted(_));
+        let after = said.iter().skip_while(|e| !ended(e)).skip(1);
+        let after: Vec<&str> = after.map(sluice_events::Event::name).collect();
+        assert!(after.is_empty(), "{after:?}");
+        h.w().says_signer("b", "other");
+        let version = h.version();
+        for minute in 0..3 {
+            assert_eq!(on(&h, "a").step(BRANCH).unwrap(), Step::Led, "{minute}");
+            let b = as_signer(&h, "b", Some("other"));
+            assert_eq!(b.step(BRANCH).unwrap(), Step::Led, "{minute}");
+            // Both stay connected.
+            for _ in 0..2 {
+                h.w().advance(chrono::Duration::seconds(29));
+                let _ = on(&h, "a").step(BRANCH);
+                let _ = as_signer(&h, "b", Some("other")).step(BRANCH);
+            }
+        }
+        assert_eq!(h.version(), version, "nobody decides");
+        assert_eq!(h.doc().lead.as_deref(), Some("a"));
+        for _ in 0..6 {
+            h.w().advance(chrono::Duration::seconds(20));
+            let _ = on(&h, "a").step(BRANCH);
+            let _ = as_signer(&h, "b", Some("other")).step(BRANCH);
+        }
+        assert_eq!(h.doc().lead.as_deref(), Some("b"));
+        assert_eq!(h.sub(two).state, State::Testing);
+    }
+}
+
+/// Right before a host takes a branch, it reads it at the remote and judges
+/// itself again by what it finds there: a policy that does not name its
+/// signer any more, pushed since this host's last read, keeps it out.
+#[test]
+fn a_host_is_judged_again_at_the_remote_before_it_takes_a_branch() {
+    for changed in [false, true] {
+        let h = peers();
+        h.w().hold_runs(true);
+        h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        h.submit("unit/a");
+        // b has read the branch, whose lead is away then.
+        on(&h, "a").step(BRANCH).unwrap();
+        on(&h, "b").step(BRANCH).unwrap();
+        h.w().advance(chrono::Duration::minutes(10));
+        let policy = trusts_other(&h);
+        if changed {
+            h.w()
+                .hand_commit(BRANCH, &[(".config/sluice.toml", Some(&policy))]);
+        }
+        assert_eq!(on(&h, "b").keeps(BRANCH).unwrap(), !changed);
+        let lead = if changed { "a" } else { "b" };
+        assert_eq!(h.doc().lead.as_deref(), Some(lead));
+    }
+}
+
+/// The list of who is connected is asked for anew right before a host takes a
+/// branch: a lead that is back by then keeps it.
+#[test]
+fn a_lead_that_is_back_keeps_its_branch() {
+    for back in [false, true] {
+        let h = peers();
+        h.w().hold_runs(true);
+        h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        h.submit("unit/a");
+        on(&h, "a").step(BRANCH).unwrap();
+        on(&h, "b").step(BRANCH).unwrap();
+        h.w().advance(chrono::Duration::minutes(10));
+        if back {
+            h.w().is_back("a");
+        }
+        assert_eq!(on(&h, "b").keeps(BRANCH).unwrap(), !back);
+        let lead = if back { "a" } else { "b" };
+        assert_eq!(h.doc().lead.as_deref(), Some(lead));
+    }
+}
+
+/// The store is told what the remote said to each push: of the lead ref, of
+/// a head, of a landing, of a removal, and of one with no answer.
+#[test]
+fn the_store_is_told_what_the_remote_said_to_each_push() {
+    use sluice_seams::RemoteSaid::{Answered, LeadMoved, LeadRefused, Unreached};
+    let h = peers();
+    h.w().on_remote(BRANCH);
+    h.w().refuses_lead_ref("a", true);
+    assert!(on(&h, "a").step(BRANCH).is_err());
+    assert_eq!(h.w().remote_said("a"), [LeadRefused]);
+    // The remote is asked again only after a while, which grows.
+    on(&h, "a").step(BRANCH).unwrap();
+    assert_eq!(h.w().remote_said("a").len(), 1);
+    h.w().advance(chrono::Duration::seconds(5));
+    assert!(on(&h, "a").step(BRANCH).is_err());
+    h.w().refuses_lead_ref("a", false);
+    h.w().advance(chrono::Duration::seconds(9));
+    on(&h, "a").step(BRANCH).unwrap();
+    assert_eq!(h.w().remote_said("a").len(), 2);
+    h.w().advance(chrono::Duration::seconds(1));
+    on(&h, "a").step(BRANCH).unwrap();
+    assert_eq!(h.w().remote_said("a")[2..], [LeadMoved]);
+
+    h.w().another_clone(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = submit_on(&h, "a", "unit/a");
+    assert_eq!(h.w().remote_said("a")[3..], [Answered]);
+    h.w().next_push_unread(sluice_fakes::Unread::Lost);
+    while on(&h, "a").step(BRANCH).is_ok() {}
+    assert_eq!(h.w().remote_said("a")[4..], [Unreached]);
+    h.w().advance(chrono::Duration::seconds(5));
+    for _ in 0..4 {
+        on(&h, "a").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.sub(one).state, State::Landed);
+    // The lead ref in a new term, and the landing.
+    assert_eq!(h.w().remote_said("a")[5..], [LeadMoved, LeadMoved]);
+}
+
+/// Two hosts that the remote refuses the lead ref do not take the branch from
+/// each other again and again: each waits its own time first.
+#[test]
+fn a_host_whose_own_move_was_refused_waits_before_it_takes_the_branch() {
+    use sluice_seams::State as _;
+    let refused = |h: &Harness, host: &str| {
+        h.w().be_host(host);
+        let said = sluice_seams::RemoteSaid::LeadRefused;
+        h.f.state.remote_said(BRANCH, said).unwrap();
+    };
+    let h = peers();
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    on(&h, "a").step(BRANCH).unwrap();
+    // The first move by a process of a that began since is refused.
+    h.w().restarts("a");
+    refused(&h, "a");
+    let alive = |seconds: i64| {
+        for _ in 0..seconds / 10 {
+            h.w().advance(chrono::Duration::seconds(10));
+            for host in ["a", "b"] {
+                h.w().shows(sluice_seams::Alive {
+                    host: host.into(),
+                    ..sluice_seams::Alive::default()
+                });
+            }
+        }
+    };
+    alive(290);
+    // Its sixth refusal in a row: b waits 160 seconds.
+    for _ in 0..6 {
+        refused(&h, "b");
+    }
+    alive(20);
+    assert!(!on(&h, "b").keeps(BRANCH).unwrap(), "it waits its own time");
+    assert_eq!(h.doc().lead.as_deref(), Some("a"), "and takes no term");
+    alive(140);
+    assert!(on(&h, "b").keeps(BRANCH).unwrap());
+    assert_eq!(h.doc().lead.as_deref(), Some("b"));
+}
+
+/// The policy takes the lead's key out while a run of it goes on: another
+/// host takes the branch, and the run is not lost for it.
+#[test]
+fn a_host_that_may_not_lead_keeps_its_claims() {
+    let h = peers();
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    on(&h, "a").step(BRANCH).unwrap();
+    assert_eq!(claims(&h), ["a"]);
+    h.w().be_host("a");
+    h.w().key_unlisted(true);
+    for _ in 0..24 {
+        let _ = on(&h, "a").step(BRANCH);
+        let _ = on(&h, "b").step(BRANCH);
+        h.w().advance(chrono::Duration::seconds(20));
+    }
+    assert_eq!(h.doc().lead.as_deref(), Some("b"));
+    assert_eq!(lapses(&h), 0, "a is there, and its run goes on");
+}
+
+/// A submit pushes its head also where this computer leads the branch and
+/// holds another clone of the repository, in which the next step can run.
+#[test]
+fn a_submit_pushes_its_head_where_another_clone_is_here() {
+    let h = peers();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    submit_on(&h, "a", "unit/a");
+    on(&h, "a").step(BRANCH).unwrap();
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    submit_on(&h, "a", "unit/b");
+    assert!(h.w().published().is_empty(), "one clone pushes no head");
+    h.w().another_clone(true);
+    let head = h.work("unit/c", "agent-c", &[("c/lib", Some("c2"))]);
+    submit_on(&h, "a", "unit/c");
+    assert_eq!(h.w().published(), [head]);
+}
+
 /// satisfies: `a-lead-keeps-a-branch-only-by-writing-its-records`,
 /// `a-taker-measures-the-lease-by-its-own-observation`: `bolt/x` is on
 /// origin and a landing brings a policy naming no signers; host s, which

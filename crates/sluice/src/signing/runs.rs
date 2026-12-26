@@ -31,16 +31,18 @@ pub enum SignerKey {
     Keyless(Option<crate::profiles::github::keyless::Identity>),
 }
 
+/// The fingerprint of `key`, `SHA256:…`.
+pub fn fingerprint(key: &ssh_key::PublicKey) -> String {
+    key.fingerprint(ssh_key::HashAlg::Sha256).to_string()
+}
+
 impl SignerKey {
     /// The allowed-signers lines of `text`, `ssh-keygen`'s form.
     pub fn ssh(text: &str) -> Result<SignerKey> {
         let allowed = ssh::allowed(text)?;
         let lines: String = allowed
             .iter()
-            .map(|a| {
-                let at = a.key.fingerprint(ssh_key::HashAlg::Sha256);
-                format!("{} {at}\n", a.principal)
-            })
+            .map(|a| format!("{} {}\n", a.principal, fingerprint(&a.key)))
             .collect();
         Ok(SignerKey::Ssh {
             digest: sha256_hex(lines.as_bytes()),
@@ -48,13 +50,15 @@ impl SignerKey {
         })
     }
 
-    /// Whether `key` is among those listed: a signature it makes verifies,
-    /// and a host may take a run only with a listed key
+    /// Whether the key of the fingerprint `key` is among those listed: a
+    /// signature it makes verifies, and a host may take a run only with a
+    /// listed key
     /// (`a-run-is-taken-only-by-its-system-and-a-listed-key`).
-    pub fn lists(&self, key: &ssh_key::PublicKey) -> bool {
+    pub fn lists(&self, key: &str) -> bool {
         match self {
             SignerKey::Ssh { allowed, .. } => {
-                allowed.iter().any(|a| a.key.key_data() == key.key_data())
+                let mut keys = allowed.iter().map(|a| fingerprint(&a.key));
+                keys.any(|listed| listed == key)
             }
             // A pool's job holds no key
             // (`a-launched-run-runs-in-one-job-and-is-signed-in-another`);
@@ -623,8 +627,9 @@ mod tests {
         )));
         let key = ssh_key::PrivateKey::random(&mut rand_core::OsRng, ssh_key::Algorithm::Ed25519)
             .unwrap();
-        assert!(ours.lists(key.public_key()));
-        assert!(!SignerKey::Keyless(None).lists(key.public_key()));
+        let key = fingerprint(key.public_key());
+        assert!(ours.lists(&key));
+        assert!(!SignerKey::Keyless(None).lists(&key));
 
         let said = format!(
             "{:#}",

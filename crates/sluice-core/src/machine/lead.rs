@@ -46,6 +46,9 @@ pub enum Lead {
         /// How long it has said that it can not push to the branch's
         /// repository; none where it can.
         barred: Option<Duration>,
+        /// How long this host has seen that the branch's policy does not let
+        /// it lead; none where it does.
+        unfit: Option<Duration>,
     },
     /// Another computer, which the branch's lead ref names where no cloud is
     /// set up.
@@ -77,18 +80,26 @@ pub enum Next {
 
 impl Sight {
     /// What the host does next. A quiet lead that is connected and can push
-    /// stays the lead, and one that can not push counts as away.
+    /// stays the lead. One that can not push, or that the policy does not let
+    /// lead, counts as away.
     pub fn next(&self) -> Next {
-        let (unseen, barred) = match (&self.lead, self.cloud) {
+        let (unseen, absent) = match (&self.lead, self.cloud) {
             (Lead::This, _) => return Next::Leads,
             (Lead::Computer(name), _) => return Next::LedBy(name.clone()),
             // One computer reads its own processes.
             (_, Cloud::None) => return Next::Takes,
             (_, Cloud::Away) => return Next::Waits,
             (Lead::Nobody, Cloud::Here) => (Some(self.lease), None),
-            (Lead::Other { unseen, barred }, Cloud::Here) => (*unseen, *barred),
+            (
+                Lead::Other {
+                    unseen,
+                    barred,
+                    unfit,
+                },
+                Cloud::Here,
+            ) => (*unseen, (*barred).max(*unfit)),
         };
-        let gone = unseen.max(barred).is_some_and(|away| away >= self.lease);
+        let gone = unseen.max(absent).is_some_and(|away| away >= self.lease);
         // Two hosts that the remote refuses do not take the branch from each
         // other again and again.
         let held = self.refused == Some(Waited::NotYet) && unseen.is_none();
@@ -242,6 +253,7 @@ mod tests {
         let lead = Lead::Other {
             unseen: unseen.map(secs),
             barred: barred.map(secs),
+            unfit: None,
         };
         let sight = Sight {
             cloud,
@@ -250,6 +262,27 @@ mod tests {
             lease: LEASE,
         };
         sight.next()
+    }
+
+    #[test]
+    fn a_lead_that_may_not_lead_goes_after_the_lease() {
+        let of = |unfit: u64, cloud| {
+            let lead = Lead::Other {
+                unseen: None,
+                barred: None,
+                unfit: Some(secs(unfit)),
+            };
+            let sight = Sight {
+                cloud,
+                lead,
+                refused: None,
+                lease: LEASE,
+            };
+            sight.next()
+        };
+        assert_eq!(of(299, Cloud::Here), Next::Waits);
+        assert_eq!(of(300, Cloud::Here), Next::Takes);
+        assert_eq!(of(900, Cloud::Away), Next::Waits);
     }
 
     #[test]

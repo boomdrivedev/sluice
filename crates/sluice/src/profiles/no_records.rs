@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use anyhow::{bail, Result};
 use sluice_events::Event;
-use sluice_seams::connected::Connected;
+use sluice_seams::connected::{Connected, Signs};
 use sluice_seams::{
     Alive, Brought, Guard, Hand, NextNumber, OpenAct, Own, ReadRefused, ResultAsk, Rev, Signed,
     Snapshot, State, StoreCommit, TaskProgress, Written,
@@ -135,8 +135,16 @@ impl State for NoRecords {
         Ok(Vec::new())
     }
 
-    fn verifies_own(&self, branch: &str, at: &Rev) -> Result<bool> {
-        self.git.verifies_own(branch, at)
+    fn own_key(&self) -> Result<Option<String>> {
+        Ok(self.git.key_fingerprint())
+    }
+
+    fn lists(&self, branch: &str, at: &Rev, who: &Signs) -> Result<bool> {
+        self.git.lists(branch, at, who)
+    }
+
+    fn has_another_clone(&self) -> Result<bool> {
+        Ok(false)
     }
 
     fn signed(&self, branch: &str, _lines: &[u8]) -> Result<Signed> {

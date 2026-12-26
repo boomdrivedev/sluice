@@ -24,14 +24,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use sluice_events::Event as NamedEvent;
-use sluice_seams::connected::{Connected, Presence};
+use sluice_seams::connected::{Connected, Here, Host, Presence, Signs};
 use sluice_seams::too_large::result_too_large;
 use sluice_seams::{
     read_refused, ActCame, ActKind, AtBound, Contested, Delivery, FailedBy, Formed, Holder,
     HostCopy, Job, Landed, LandingCommit, Limits, Moved, NotRun, Notification, Outcome, Over, Own,
     Part, Progress, Pushing, ReadRefused, Reading, Reads, Refusals, Rev, RunHandle, RunKind,
     RunReport, RunRequest, SettingsRefusal, SignedRun, Source, StartFailed, Submitter, Taken,
-    TasksHeld, TasksOf, Tries, Written,
+    TasksHeld, TasksOf, Tries, Unfit, Written,
 };
 use tracing::{info, info_span, warn};
 use weir_decide::{Act, Message};
@@ -49,7 +49,7 @@ use crate::machine::facts::Copied;
 use crate::machine::forming::{self, Gate};
 use crate::machine::holds::{self, Tree};
 use crate::machine::landing::{self, Came, Ready};
-use crate::machine::lead::{Cloud, Lead, Next, Sight};
+use crate::machine::lead::{Cloud, Lead, Next, Sight, Waited};
 use crate::machine::log::held::claim_waits;
 use crate::machine::report::{JobEnd, Kept, Report};
 use crate::machine::runs::{self, By, Claimer, End, Hold, How};
@@ -609,6 +609,12 @@ impl Sluice<'_> {
             round.record("sluice.step", "elsewhere");
             return Ok(Step::Led);
         }
+        // It ended a landing that took its own signer out of the policy, and
+        // begins nothing more.
+        if !self.begins(branch)? {
+            round.record("sluice.step", "elsewhere");
+            return Ok(Step::Led);
+        }
         // A landing of the base that this branch follows is taken in before
         // anything is decided
         // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
@@ -665,6 +671,10 @@ impl Sluice<'_> {
         };
         info_span!("sluice.perform")
             .in_scope(|| self.perform(branch, Some(&unmet), parts, releases))?;
+        if !self.begins(branch)? {
+            round.record("sluice.step", "elsewhere");
+            return Ok(Step::Led);
+        }
         self.asked_step(branch, !asks.refused, releases)?;
         round.record("sluice.step", "stepped");
         Ok(Step::Stepped)
@@ -781,26 +791,111 @@ impl Sluice<'_> {
     /// from the records as the host holds them, a refusal standing or not.
     fn keeps_held(&self, branch: &str) -> Result<bool> {
         let line = self.read_line(branch)?;
-        let Some(tip) = self.seams.branch.held(branch)? else {
-            return Ok(true);
-        };
-        // The rules at the branch's revision are read before anything is
+        // The policy at the branch's revision is read before anything is
         // decided, wherever its home is, so a policy refused there refuses
         // the round before it levels this host's copy, lands or
         // runs anything.
-        let rules = self.rules_in_force(branch, &tip)?;
-        let signed = rules.as_ref().is_some_and(|r| r.signed);
-        if signed && !self.accepted(branch, &tip, rules.as_ref())? {
+        let Some(tip) = self.seams.branch.held(branch)? else {
+            return Ok(true);
+        };
+        if !self.may_lead(&line, &tip, self.signs()?.as_ref())? {
             return Ok(false);
         }
-        if !self.leads_now(&line) {
-            let next = self.sight(&line)?.next();
-            let another = line.doc.lead.as_ref().is_some_and(|l| *l != self.peer.name);
-            if next != Next::Takes || (another && !self.has_work(&line)?) {
-                return Ok(false);
-            }
+        if self.leads_now(&line) {
+            return self.leads(branch, line);
         }
-        self.leads(branch, line)
+        let another = line.doc.lead.as_ref().is_some_and(|l| *l != self.peer.name);
+        if self.sight(&line)?.next() != Next::Takes || (another && !self.has_work(&line)?) {
+            return Ok(false);
+        }
+        match self.may_take(branch)? {
+            Some(line) => self.leads(branch, line),
+            None => Ok(false),
+        }
+    }
+
+    /// `branch` as its remote holds it right before this host takes its lead,
+    /// where this host and its lead, judged again by what is there, still let
+    /// it.
+    pub(crate) fn may_take(&self, branch: &str) -> Result<Option<Line>> {
+        self.seams.branch.ask(branch)?;
+        let line = self.read_line(branch)?;
+        // A remote that this host can not push to is asked again after a while.
+        let state = self.seams.state;
+        if state.remote_waits(branch, self.peer.lease)?.remote {
+            return Ok(None);
+        }
+        let own = self.signs()?;
+        let may = match self.seams.branch.held(branch)? {
+            Some(tip) => self.may_lead(&line, &tip, own.as_ref())?,
+            None => true,
+        };
+        if !may || self.leads_now(&line) {
+            return Ok(may.then_some(line));
+        }
+        // Who is there is asked anew, so a lead that came back keeps it.
+        let sight = self.sight_by(&line, self.seams.state.connected_anew(branch)?)?;
+        Ok((sight.next() == Next::Takes).then_some(line))
+    }
+
+    /// How this host signs; none where it signs nothing.
+    pub(crate) fn signs(&self) -> Result<Option<Signs>> {
+        let Some(signer) = self.peer.signer.clone() else {
+            return Ok(None);
+        };
+        let key = self.seams.state.own_key()?;
+        Ok(key.map(|key| Signs { signer, key }))
+    }
+
+    /// Whether the policy at `rev` lets the host that signs as `who` lead
+    /// `branch`: it names no signers, or this one with its key.
+    pub(crate) fn accepts(&self, branch: &str, rev: &Rev, who: Option<&Signs>) -> Result<bool> {
+        match self.rules_in_force(branch, rev)? {
+            Some(rules) if rules.signed => self.trusts(branch, rev, &rules, who),
+            _ => Ok(true),
+        }
+    }
+
+    /// Whether the host that signs as `who` may lead the branch of `line`,
+    /// whose newest commit is `tip`. A lead whose own landing took its signer
+    /// out of the policy still ends that landing, by the policy that it began
+    /// under, and does nothing else.
+    pub(crate) fn may_lead(&self, line: &Line, tip: &Rev, who: Option<&Signs>) -> Result<bool> {
+        if self.accepts(&line.branch, tip, who)? {
+            return Ok(true);
+        }
+        match &line.doc.landing {
+            Some(landing) => self.accepts(&line.branch, &landing.from, who),
+            None => Ok(false),
+        }
+    }
+
+    /// Whether this host may begin anything new as the lead of `branch`.
+    fn begins(&self, branch: &str) -> Result<bool> {
+        match self.seams.branch.held(branch)? {
+            Some(tip) => self.accepts(branch, &tip, self.signs()?.as_ref()),
+            None => Ok(true),
+        }
+    }
+
+    /// How long this host has seen that the lead of `line`'s branch, which is
+    /// `there`, may not lead it; none where it may.
+    fn unfit(&self, line: &Line, here: &Here, there: &Host) -> Result<Option<std::time::Duration>> {
+        let term = line.doc.take;
+        let may = match self.seams.branch.held(&line.branch)? {
+            Some(tip) => self.may_lead(line, &tip, there.facts.signs().as_ref())?,
+            None => true,
+        };
+        let now = here.connected_for;
+        let before = line.own.unfit;
+        // This computer's own reconnect starts the count again.
+        let goes_on = before.filter(|unfit| unfit.term == term && unfit.since <= now);
+        let unfit = (!may).then(|| goes_on.unwrap_or(Unfit { term, since: now }));
+        if unfit != before {
+            let state = self.seams.state;
+            state.change_own(&line.branch, &mut |own| own.unfit = unfit)?;
+        }
+        Ok(unfit.map(|unfit| (now - unfit.since).min(there.connected_for)))
     }
 
     /// Whether this process leads `line`'s branch, in a term that it took
@@ -813,12 +908,20 @@ impl Sluice<'_> {
     /// What this host sees of the lead of `line`'s branch, which it does not
     /// lead itself.
     pub(crate) fn sight(&self, line: &Line) -> Result<Sight> {
-        let connected = self.seams.state.connected(&line.branch)?;
+        self.sight_by(line, self.seams.state.connected(&line.branch)?)
+    }
+
+    /// [`Sluice::sight`], where `connected` says who is connected.
+    fn sight_by(&self, line: &Line, connected: Connected) -> Result<Sight> {
         let cloud = match &connected {
             Connected::Alone => Cloud::None,
             Connected::Here(_) => Cloud::Here,
             Connected::Refused(_) | Connected::Unknown => Cloud::Away,
         };
+        let waits = self
+            .seams
+            .state
+            .remote_waits(&line.branch, self.peer.lease)?;
         // With no cloud, the lead ref alone tells of another computer.
         let named = self.seams.branch.lead(&line.branch)?;
         let other = named.filter(|h| cloud == Cloud::None && h.client != self.client());
@@ -829,14 +932,20 @@ impl Sluice<'_> {
                 Presence::Connected(there) => Lead::Other {
                     unseen: None,
                     barred: there.barred.get(&self.peer.repository).copied(),
+                    unfit: match &connected {
+                        Connected::Here(here) => self.unfit(line, here, there)?,
+                        _ => None,
+                    },
                 },
                 Presence::NotConnected { unseen } => Lead::Other {
                     unseen: Some(unseen),
                     barred: None,
+                    unfit: None,
                 },
                 Presence::Refused(_) | Presence::NotKnown => Lead::Other {
                     unseen: None,
                     barred: None,
+                    unfit: None,
                 },
             },
             // This computer led it in a process that ended, or nobody did.
@@ -845,7 +954,10 @@ impl Sluice<'_> {
         Ok(Sight {
             cloud,
             lead,
-            refused: None,
+            refused: waits.lead_ref.map(|ended| match ended {
+                true => Waited::Ended,
+                false => Waited::NotYet,
+            }),
             lease: self.peer.lease,
         })
     }
@@ -916,7 +1028,13 @@ impl Sluice<'_> {
             return Ok(true);
         }
         let over = Over::Store(&line.doc.clients);
-        match self.seams.branch.take_lead(branch, &by, over)? {
+        // The remote refused the last move, or was not reached, and is asked
+        // again only after a while.
+        let waits = self.seams.state.remote_waits(branch, self.peer.lease)?;
+        if waits.remote || waits.lead_ref == Some(false) {
+            return Ok(false);
+        }
+        match self.push_lead(branch, &by, over)? {
             Taken::Named => {
                 // Nothing is decided on what was read in an earlier term.
                 self.seams.branch.ask(branch)?;
@@ -967,12 +1085,11 @@ impl Sluice<'_> {
         let Some(tip) = self.seams.branch.held(branch)? else {
             return Ok(LeadMoved::NotAccepted);
         };
-        let rules = self.rules_in_force(branch, &tip)?;
-        let signed = rules.as_ref().is_some_and(|r| r.signed);
-        if rules.is_none() || (signed && !self.accepted(branch, &tip, rules.as_ref())?) {
+        let mut line = self.read_line(branch)?;
+        let named = self.rules_in_force(branch, &tip)?.is_some();
+        if !named || !self.may_lead(&line, &tip, self.signs()?.as_ref())? {
             return Ok(LeadMoved::NotAccepted);
         }
-        let mut line = self.read_line(branch)?;
         let above = Request::TakeLead { above: shown.take };
         let changes = self.settle(&mut line, &self.now(), above)?;
         if !changes.is_empty() && !matches!(self.write(&line)?, Written::Written(_)) {
@@ -980,11 +1097,7 @@ impl Sluice<'_> {
         }
         line = self.read_line(branch)?;
         let by = self.holder(&line);
-        match self
-            .seams
-            .branch
-            .take_lead(branch, &by, Over::Shown(shown))?
-        {
+        match self.push_lead(branch, &by, Over::Shown(shown))? {
             Taken::Named => {
                 self.seams.branch.ask(branch)?;
                 self.moved(&mut line)?;
@@ -1003,24 +1116,19 @@ impl Sluice<'_> {
     /// submits to the branch `line` reads, so the submit pushes the head
     /// before it writes: the records name another host as the branch's
     /// lead, or the rules at `tip` do not accept this host as one
-    /// ([`Sluice::accepted`]). It reads the lead as written, and measures
-    /// no lease. A branch whose records are this host's own pushes no head
+    /// ([`Sluice::accepts`]), or this computer has another clone of the
+    /// repository, in which the lead's next step can run. It reads the lead
+    /// as written, and measures no lease. A branch whose records are this
+    /// host's own pushes no head
     /// (`sluice-host-alone-fetches-and-only-when-an-act-asks`, item 16).
     pub(crate) fn another_forms(&self, line: &Line, tip: &Rev) -> Result<bool> {
         if self.seams.branch.remote(&line.branch)?.is_none() {
             return Ok(false);
         }
-        let rules = self.rules_in_force(&line.branch, tip)?;
-        let signed = rules.as_ref().is_some_and(|r| r.signed);
-        if line
-            .doc
-            .lead
-            .as_deref()
-            .is_some_and(|l| l != self.peer.name)
-        {
-            return Ok(true);
-        }
-        Ok(signed && !self.accepted(&line.branch, tip, rules.as_ref())?)
+        let lead = line.doc.lead.as_deref();
+        Ok(lead.is_some_and(|lead| lead != self.peer.name)
+            || self.seams.state.has_another_clone()?
+            || !self.accepts(&line.branch, tip, self.signs()?.as_ref())?)
     }
 
     /// Whether the rules at `tip`, a branch whose records are on its
@@ -1031,12 +1139,16 @@ impl Sluice<'_> {
         let Some(rules) = rules else {
             return Ok(false);
         };
-        let trusted = self
-            .peer
-            .signer
-            .as_ref()
-            .is_some_and(|s| rules.claims.contains_key(s));
-        Ok(trusted && self.key_listed(branch, tip, rules)?)
+        self.trusts(branch, tip, rules, self.signs()?.as_ref())
+    }
+
+    /// Whether `rules`, the branch's at `rev`, trust the signer of `who`, and
+    /// the policy there lists its key.
+    fn trusts(&self, branch: &str, rev: &Rev, rules: &Rules, who: Option<&Signs>) -> Result<bool> {
+        match who.filter(|who| rules.claims.contains_key(&who.signer)) {
+            Some(who) if rules.signed => self.seams.state.lists(branch, rev, who),
+            _ => Ok(false),
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1409,9 +1521,9 @@ impl Sluice<'_> {
                 };
                 out = Some(act);
                 let by = self.holder(&line);
-                self.seams
-                    .branch
-                    .move_to(branch, &by, &intent.from, &intent.to)?
+                let refs = self.seams.branch;
+                let answer = refs.move_to(branch, &by, &intent.from, &intent.to);
+                self.push_moved(branch, answer)?
             }
             // Moved, then moved again before the landing was recorded: it
             // is in the branch's history all the same.
@@ -3073,7 +3185,7 @@ impl Sluice<'_> {
             .map(|s| s.head.clone())
             .collect();
         for head in &gone {
-            self.seams.state.unpublish_head(branch, head)?;
+            self.drop_head(branch, head)?;
         }
         self.poll(
             &mut line,
@@ -3309,9 +3421,7 @@ impl Sluice<'_> {
         let dropped = self.settle(line, now, Request::Clear(clear)).or_waits()?;
         for change in dropped.unwrap_or_default() {
             if let Change::CombinationDropped { combination, .. } = change {
-                self.seams
-                    .state
-                    .unpublish_candidate(&line.branch, &combination)?;
+                self.drop_combination(&line.branch, &combination)?;
             }
         }
         Ok(())
@@ -4331,7 +4441,7 @@ impl Sluice<'_> {
             return Ok(());
         };
         // A candidate with a verdict is open to no claim.
-        self.seams.state.unpublish_candidate(&line.branch, &c.id)?;
+        self.drop_combination(&line.branch, &c.id)?;
         let word = c.result_word().to_string();
         let branch = line.branch.as_str();
         info!(
@@ -4403,9 +4513,7 @@ impl Sluice<'_> {
                 match change {
                     Change::CombinationDropped { combination, .. } => {
                         if tested.contains(combination) {
-                            self.seams
-                                .state
-                                .unpublish_candidate(&line.branch, combination)?;
+                            self.drop_combination(&line.branch, combination)?;
                         }
                     }
                     Change::Blamed {
@@ -5212,9 +5320,10 @@ impl Sluice<'_> {
     /// whose records are the host's own files, or a host that signs
     /// nothing, asks nothing.
     fn key_listed(&self, branch: &str, tip: &Rev, rules: &Rules) -> Result<bool> {
-        Ok(rules.signed
-            && self.peer.signer.is_some()
-            && self.seams.state.verifies_own(branch, tip)?)
+        match self.signs()? {
+            Some(who) if rules.signed => self.seams.state.lists(branch, tip, &who),
+            _ => Ok(false),
+        }
     }
 
     /// Refuse a host whose `[runs] systems` names a system it is not, by
@@ -5451,9 +5560,7 @@ impl Sluice<'_> {
             }
             // The job's `sluice job run` fetches the combination by its own
             // ref, so it is on the remote before the claim is written.
-            self.seams
-                .state
-                .publish_candidate(branch, id, &c.revision)?;
+            self.push_combination(branch, id, &c.revision)?;
             // The claim is written first; the job is dispatched by the
             // round's perform, once the pool answers that no job of the
             // claim is there.
@@ -5991,10 +6098,7 @@ impl Sluice<'_> {
             .filter(|r| r.state == RunState::Open && r.claim.is_none())
         {
             if self.another_host_takes(run, &placed_checks(c, run, rules), rules, now)? {
-                return self
-                    .seams
-                    .state
-                    .publish_candidate(branch, &c.id, &c.revision);
+                return self.push_combination(branch, &c.id, &c.revision);
             }
         }
         Ok(())
@@ -6069,22 +6173,8 @@ impl Sluice<'_> {
                 Job::Queued | Job::Running { .. } => None,
             });
         }
-        let marker = self
-            .seams
-            .state
-            .beats()?
-            .remove(host)
-            .map(|(m, _)| m)
-            .unwrap_or_default();
-        match self.seams.state.observed_beat(host)? {
-            Some((m, since)) if m == marker => {
-                Ok(is_over(&since, self.peer.alive.as_secs_f64(), now).then(lapsed))
-            }
-            _ => {
-                self.seams.state.observe_beat(host, &marker, now)?;
-                Ok(None)
-            }
-        }
+        let gone = self.seams.state.gone(branch, host, self.peer.alive)?;
+        Ok(gone.then(lapsed))
     }
 
     /// Whether this host holds the head of each of `subs`.
@@ -6144,7 +6234,7 @@ impl Sluice<'_> {
             .values()
             .filter(|s| !s.state.is_out() && s.from.host.as_deref() == Some(me.as_str()))
         {
-            if let Err(e) = self.seams.state.publish_head(branch, &s.head) {
+            if let Err(e) = self.push_head(branch, &s.head) {
                 warn!(
                     sluice.branch = branch,
                     sluice.submission = s.id,
@@ -9907,36 +9997,30 @@ mod tests {
     }
 
     /// `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life@d68023230433`:
-    /// `lead` reads the hosts' signs of life as its asks bring them, and
-    /// `b`, which holds a run of `main`, shows one once, after `lead`'s
-    /// minute's ask. The round at which the claim's bound passes asks
-    /// `origin` once, which brings it, and lapses nothing. No round asks
-    /// for the claim again until the bound passes once more; that round's
-    /// ask brings nothing newer, and it lapses the claim.
+    /// `b`, which holds a run of `main`, is not connected for the bound by
+    /// the list that `lead` holds. The list asked for anew shows it, so its
+    /// claim stands, and no round asks `origin` for it. Once `b` is absent
+    /// for the bound again, by the list asked for anew too, the round asks
+    /// `origin` once and lapses the claim.
     #[test]
     fn a_round_asks_once_when_a_claims_bound_passes() {
         let f = run_of_b();
-        f.world.beats_by_ask(true);
-        // The sign of life `lead` first reads of `b`'s, at its ask now.
-        as_host(&f, "lead").step("main").unwrap();
         let rounds = |from: i64, to: i64| {
             let calls = f.world.calls();
-            for second in from..=to {
+            for _ in from..=to {
                 f.world.advance(chrono::Duration::seconds(1));
-                if second == 80 {
-                    as_host(&f, "b").round("main").unwrap();
-                }
                 as_host(&f, "lead").round("main").unwrap();
             }
             f.world.calls() - calls
         };
         assert_eq!(rounds(1, 89), 1, "the minute's ask alone");
-        assert_eq!(rounds(90, 90), 1, "the claim's ask as its bound passes");
-        assert!(!lapsed_any(&f), "the ask brought b's sign of life");
+        f.world.is_back("b");
+        assert_eq!(rounds(90, 90), 0, "nothing waits on the claim");
+        assert!(!lapsed_any(&f), "the list asked for anew shows b");
         assert_eq!(rounds(91, 179), 1, "the minute's ask alone");
         assert!(!lapsed_any(&f));
         assert_eq!(rounds(180, 180), 1, "the claim's ask as its bound passes");
-        assert!(lapsed_any(&f), "nothing newer of b's: its claim lapses");
+        assert!(lapsed_any(&f), "b is still absent: its claim lapses");
     }
 
     /// `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life@d68023230433`:
@@ -9946,7 +10030,7 @@ mod tests {
     #[test]
     fn a_refused_ask_lapses_no_claim() {
         let f = run_of_b();
-        for _ in 1..=90 {
+        for _ in 1..=89 {
             f.world.advance(chrono::Duration::seconds(1));
             as_host(&f, "lead").round("main").unwrap();
         }

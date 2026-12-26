@@ -2,6 +2,7 @@
 //! it, and it ends with the process.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sluice_events::Event;
@@ -60,6 +61,15 @@ pub enum Pushing {
     Free,
 }
 
+/// Another host leads the branch, and the policy does not accept it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unfit {
+    /// The term that it leads in.
+    pub term: u64,
+    /// When this computer first saw that, since its own connect.
+    pub since: Duration,
+}
+
 /// What this process knows of its own lead of a branch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Own {
@@ -83,6 +93,8 @@ pub struct Own {
     /// The ids of the runs whose end the store refused: each ends with no
     /// result.
     pub ends_refused: BTreeSet<String>,
+    /// The policy does not let the lead lead, though it is connected.
+    pub unfit: Option<Unfit>,
     /// The branch's own events that wait for their place in the store's order.
     pub waiting: Vec<Event>,
 }

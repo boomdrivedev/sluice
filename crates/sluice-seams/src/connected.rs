@@ -109,6 +109,23 @@ pub struct Facts {
     pub unpushable: BTreeSet<String>,
 }
 
+/// Whose results a host signs, and with which key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signs {
+    /// The signer, by its name in a branch's policy.
+    pub signer: String,
+    /// The fingerprint of the key, `SHA256:…`.
+    pub key: String,
+}
+
+impl Facts {
+    /// How it signs; none where it does not say both.
+    pub fn signs(&self) -> Option<Signs> {
+        let (signer, key) = self.signer.clone().zip(self.signer_key.clone())?;
+        Some(Signs { signer, key })
+    }
+}
+
 /// What this computer knows of one host.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Presence<'a> {

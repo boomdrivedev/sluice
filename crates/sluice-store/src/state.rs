@@ -20,7 +20,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use sluice_core::machine::{with_kept, BranchKey, Commit};
 use sluice_core::records::{parse_lines, submission_file, to_line, ResultLine};
 use sluice_events::{v8, Event};
-use sluice_seams::connected::Connected;
+use sluice_seams::connected::{Connected, Signs};
 use sluice_seams::{
     log_kind, Alive, BesideWhy, Brought, Guard, Hand, KeptHere, KeptSubmitter, NextNumber, OpenAct,
     Own, ReadRefused, ResultAsk, Rev, Signed, SignedRun, Snapshot, State, StoreCommit,
@@ -51,13 +51,13 @@ pub trait Git: Send + Sync {
     fn remote(&self, branch: &str) -> Result<Option<String>>;
 
     /// [`State::publish_head`], of a branch on a remote.
-    fn publish_head(&self, branch: &str, head: &Rev) -> Result<()>;
+    fn publish_head(&self, branch: &str, head: &Rev) -> Result<bool>;
 
     /// [`State::unpublish_head`], of a branch on a remote.
     fn unpublish_head(&self, branch: &str, head: &Rev) -> Result<()>;
 
     /// [`State::publish_candidate`], of a branch on a remote.
-    fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<()>;
+    fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<bool>;
 
     /// [`State::unpublish_candidate`], of a branch on a remote.
     fn unpublish_candidate(&self, branch: &str, id: &str) -> Result<()>;
@@ -95,8 +95,13 @@ pub trait Git: Send + Sync {
     /// (`a-run-counts-only-through-a-signer-the-gate-trusts`).
     fn verified(&self, branch: &str, runs: &[SignedRun]) -> Result<Vec<ResultLine>>;
 
-    /// [`State::verifies_own`].
-    fn verifies_own(&self, branch: &str, at: &Rev) -> Result<bool>;
+    /// The SHA-256 fingerprint of the key that this computer signs with, as
+    /// `SHA256:` and its base64; none where it signs nothing or its key does
+    /// not read.
+    fn key_fingerprint(&self) -> Option<String>;
+
+    /// [`State::lists`].
+    fn lists(&self, branch: &str, at: &Rev, who: &Signs) -> Result<bool>;
 }
 
 /// What one host process keeps of the branches while it runs, and reads
@@ -118,6 +123,9 @@ pub(crate) struct Memory {
     /// The drive that each repository was last found to be in whole, by the
     /// repository's name here in lower case ([`StoreState::is_whole_in`]).
     whole_in: Mutex<BTreeMap<String, Drive>>,
+    /// The clones that this process opened of each repository, by its name
+    /// here in lower case.
+    clones: Mutex<BTreeMap<String, BTreeSet<PathBuf>>>,
     /// What this process asked of already ([`Stores::first`]).
     pub(crate) asked: Mutex<BTreeSet<String>>,
 }
@@ -207,6 +215,10 @@ impl StoreState {
         clone: &Path,
         host: &str,
     ) -> StoreState {
+        locked(&stores.memory.clones)
+            .entry(repository.to_ascii_lowercase())
+            .or_default()
+            .insert(clone.to_path_buf());
         StoreState {
             stores,
             git,
@@ -830,8 +842,19 @@ impl State for StoreState {
         Ok(ask.answer(&own_lines(found, held.store.client_id())?))
     }
 
-    fn verifies_own(&self, branch: &str, at: &Rev) -> Result<bool> {
-        self.git.verifies_own(branch, at)
+    fn own_key(&self) -> Result<Option<String>> {
+        Ok(self.git.key_fingerprint())
+    }
+
+    fn lists(&self, branch: &str, at: &Rev, who: &Signs) -> Result<bool> {
+        self.git.lists(branch, at, who)
+    }
+
+    fn has_another_clone(&self) -> Result<bool> {
+        let clones = locked(&self.stores.memory.clones);
+        let of = clones.get(&self.repository.to_ascii_lowercase());
+        let mut others = of.into_iter().flatten().filter(|at| **at != self.clone);
+        Ok(others.any(|at| at.exists()))
     }
 
     fn signed(&self, branch: &str, lines: &[u8]) -> Result<Signed> {
@@ -966,10 +989,10 @@ impl State for StoreState {
         Ok(())
     }
 
-    fn publish_head(&self, branch: &str, head: &Rev) -> Result<()> {
+    fn publish_head(&self, branch: &str, head: &Rev) -> Result<bool> {
         match self.git.remote(branch)? {
             Some(_) => self.git.publish_head(branch, head),
-            None => Ok(()),
+            None => Ok(false),
         }
     }
 
@@ -980,10 +1003,10 @@ impl State for StoreState {
         }
     }
 
-    fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<()> {
+    fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<bool> {
         match self.git.remote(branch)? {
             Some(_) => self.git.publish_candidate(branch, id, rev),
-            None => Ok(()),
+            None => Ok(false),
         }
     }
 

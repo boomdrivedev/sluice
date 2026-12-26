@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{anyhow, bail, Context, Result};
 use sluice_core::policy::{Policy, POLICY_PATH};
 use sluice_core::records::{parse_lines, ResultLine};
+use sluice_seams::connected::Signs;
 use sluice_seams::{Branch as _, ReadRefused, Rev, Setting, SignedRun};
 
 use super::branches::Branches;
@@ -233,7 +234,7 @@ impl BranchGit {
 
     /// What this computer signs its results as, and the key; none where it
     /// signs nothing.
-    fn own_key(&self) -> Result<Option<(&str, ssh_key::PrivateKey)>> {
+    fn key(&self) -> Result<Option<(&str, ssh_key::PrivateKey)>> {
         let Some(signing) = self.signing.as_ref().filter(|_| !self.guarding) else {
             return Ok(None);
         };
@@ -349,13 +350,14 @@ impl sluice_store::Git for BranchGit {
     }
 
     /// Pushed only where the copy of the remote's refs lacks the head.
-    fn publish_head(&self, branch: &str, head: &Rev) -> Result<()> {
+    fn publish_head(&self, branch: &str, head: &Rev) -> Result<bool> {
         let pushed = self.pushed(branch)?;
         let name = head_ref(head);
         if pushed.read_ref(&fetched(&pushed, &name))?.is_some() {
-            return Ok(());
+            return Ok(false);
         }
-        publish(&pushed, &format!("{head}:{name}"), &name, head)
+        publish(&pushed, &format!("{head}:{name}"), &name, head)?;
+        Ok(true)
     }
 
     fn unpublish_head(&self, branch: &str, head: &Rev) -> Result<()> {
@@ -364,13 +366,14 @@ impl sluice_store::Git for BranchGit {
 
     /// Pushed only where the copy of the remote's refs lacks the
     /// combination at `rev`.
-    fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<()> {
+    fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<bool> {
         let name = combination_ref(branch, id)?;
         let pushed = self.pushed(branch)?;
         if pushed.read_ref(&fetched(&pushed, &name))?.as_ref() == Some(rev) {
-            return Ok(());
+            return Ok(false);
         }
-        publish(&pushed, &format!("+{rev}:{name}"), &name, rev)
+        publish(&pushed, &format!("+{rev}:{name}"), &name, rev)?;
+        Ok(true)
     }
 
     fn unpublish_candidate(&self, branch: &str, id: &str) -> Result<()> {
@@ -429,7 +432,7 @@ impl sluice_store::Git for BranchGit {
 
     fn sign(&self, branch: &str, lines: &[u8]) -> Result<Vec<SignedRun>> {
         let lines: Vec<ResultLine> = parse_lines(lines)?;
-        match self.own_key()? {
+        match self.key()? {
             _ if lines.is_empty() => Ok(Vec::new()),
             Some((signer, key)) => runs::sign(signer, lines, &key),
             None => bail!(
@@ -454,18 +457,23 @@ impl sluice_store::Git for BranchGit {
         Ok(lines)
     }
 
-    /// Whether `branch`'s policy at `at`, read whole, lists the key that this
-    /// computer signs with for the signer that it signs as; read with no
-    /// fetch, at the revision the round read. A computer that signs nothing
-    /// has no run that counts.
-    fn verifies_own(&self, branch: &str, at: &Rev) -> Result<bool> {
-        let Some((signer, key)) = self.own_key()? else {
+    /// As a run's signature names the key.
+    fn key_fingerprint(&self) -> Option<String> {
+        let (_, key) = self.key().ok()??;
+        Some(runs::fingerprint(key.public_key()))
+    }
+
+    /// Whether `branch`'s policy at `at`, read whole, lists the key of `who`
+    /// for its signer; read with no fetch, at the revision the round read. A
+    /// binding for branch protection reads no key, so it lists none.
+    fn lists(&self, branch: &str, at: &Rev, who: &Signs) -> Result<bool> {
+        if self.guarding {
             return Ok(false);
-        };
+        }
         let remote = self.branches.remote(branch)?;
         let signers = self.signers_at(branch, remote.as_deref(), Some(at.clone()))?;
-        let listed = signers.get(signer);
-        Ok(listed.is_some_and(|listed| listed.lists(key.public_key())))
+        let listed = signers.get(&who.signer);
+        Ok(listed.is_some_and(|listed| listed.lists(&who.key)))
     }
 }
 

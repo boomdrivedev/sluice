@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use sluice_core::records::{to_line, ResultKind, ResultLine, RESULT_SCHEMA};
+use sluice_seams::connected::Signs;
 use sluice_seams::{
     read_refused, Branch, Enforced, Holder, Landed, LandingCommit, Outcome, Over, ReadRefused, Rev,
     SignedRun, Taken,
@@ -109,6 +110,18 @@ fn bound(
         .unwrap()
         .through(world.remotes.clone());
     BranchGit::new(&repo.git_dir(), branches, signing, bundles)
+}
+
+impl BranchGit {
+    /// Whether `branch`'s policy at `at` lists the key that this host signs
+    /// with, for the signer that it signs as.
+    fn lists_own(&self, branch: &str, at: &Rev) -> anyhow::Result<bool> {
+        let Some(key) = self.key_fingerprint() else {
+            return Ok(false);
+        };
+        let signer = self.signing.as_ref().unwrap().signer.clone();
+        self.lists(branch, at, &Signs { signer, key })
+    }
 }
 
 /// As [`bound`], of a host that signs nothing and reads no bundle.
@@ -386,13 +399,13 @@ fn a_hosts_runs_count_only_where_the_branch_lists_its_key() {
         let git = host_signing(&world, &a, Some(signing(kit.state(), "box", &ka)));
         let main = ref_at(&a, "refs/heads/main").unwrap();
         let release = ref_at(&a, "refs/heads/release").unwrap();
-        assert!(git.verifies_own("main", &main).unwrap());
-        assert!(!git.verifies_own("release", &release).unwrap());
-        assert!(!host(&world, &a).verifies_own("main", &main).unwrap());
+        assert!(git.lists_own("main", &main).unwrap());
+        assert!(!git.lists_own("release", &release).unwrap());
+        assert!(!host(&world, &a).lists_own("main", &main).unwrap());
         let unnamed = host_signing(&world, &a, Some(signing(kit.state(), "other", &ka)));
-        assert!(!unnamed.verifies_own("main", &main).unwrap(), "no signer");
+        assert!(!unnamed.lists_own("main", &main).unwrap(), "no signer");
         assert_eq!(lists_read(&git), 2, "one read of each branch's list");
-        assert!(git.verifies_own("main", &main).unwrap());
+        assert!(git.lists_own("main", &main).unwrap());
         assert_eq!(lists_read(&git), 2, "no read again at a revision read");
     })
 }
@@ -522,7 +535,7 @@ fn a_binding_for_protection_verifies_and_signs_nothing() {
         let main = ref_at(&a, "refs/heads/main").unwrap();
         assert_eq!(git.remote("main").unwrap().as_deref(), Some("origin"));
         assert!(counted(&git, "main", &runs).is_empty());
-        assert!(!git.verifies_own("main", &main).unwrap());
+        assert!(!git.lists_own("main", &main).unwrap());
         let line = to_line(&passed_on("a:test", "main"));
         assert!(git.sign("main", &line).is_err());
         assert_eq!(lists_read(&git), 0);
@@ -586,7 +599,7 @@ fn a_host_whose_own_main_is_refused_counts_the_remotes_signers() {
         let git = host_signing(&world, &a, Some(signing(kit.state(), "box", &k)));
         assert_eq!(git.remote("main").unwrap().as_deref(), Some("origin"));
         assert!(git.counts_signed("main").unwrap());
-        assert!(git.verifies_own("main", &theirs).unwrap());
+        assert!(git.lists_own("main", &theirs).unwrap());
         assert_eq!(counted(&git, "main", &runs), ["a:test"]);
 
         let refused = world.moved("main", &[(POLICY, &cache)]);
@@ -878,7 +891,7 @@ fn reads_call_no_remote() {
                 assert_eq!(git.highest_landing(branch).unwrap(), None);
                 assert_eq!(git.stale(branch), None);
             }
-            assert!(git.verifies_own("main", &at).unwrap());
+            assert!(git.lists_own("main", &at).unwrap());
             let held = Branch::held(&git.branches, "main").unwrap();
             assert_eq!(held.as_ref(), Some(&at), "as last fetched");
             tokio::runtime::Handle::current().block_on(tokio::time::advance(tenth));

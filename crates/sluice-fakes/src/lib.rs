@@ -20,6 +20,7 @@ use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Duration as Span, SecondsFormat, TimeZone, Utc};
 use sluice_core::line::Line as BranchLine;
 use sluice_core::machine::act::end_of;
+use sluice_core::machine::lead::{Barred, Waited};
 use sluice_core::machine::log::read::{read, Place as EventPlace};
 use sluice_core::machine::log::results::{self, OfRun};
 use sluice_core::machine::{new_id, with_kept, Branch as QueueBranch, BranchKey, Brought, Turn};
@@ -27,7 +28,7 @@ use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{parse_lines, to_line, ResultKind, ResultLine};
 use sluice_core::{Clock, Seams, Sluice};
 use sluice_events::Event;
-use sluice_seams::connected::{Connected, Here, Host};
+use sluice_seams::connected::{Connected, Facts, Here, Host, Signs};
 use sluice_seams::event_refused::EventRefused;
 use sluice_seams::NumberedEvent;
 use sluice_seams::{
@@ -37,11 +38,11 @@ use sluice_seams::{
     HostCopy, HostRun, KeptHere, KeptOutTask, Landed, LandingCommit, LastResult, Listed, Listing,
     Looked, Merges, Moved, Network, NextNumber, NotRun, Notification, OpenAct, Outcome, Over, Own,
     Part, Place, PreviewPlace, Progress, Proof, Pushing, ReadRefused, Reading, Reads,
-    ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs,
-    RunReport, RunRequest, Running, Session, SessionPlace, Setting, Settings, SettingsRefusal,
-    Signed, SignedRun, Snapshot, Source, StartFailed, State, Stopped, StoreCommit, StoreEvent,
-    Submitter, Taken, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Tree as SettingsTree,
-    TreeRead, Unanswered, WorkflowsOf, Written,
+    ReleaseFailure, ReleasePolicy, Released, RemoteSaid, RemoteWaits, ResultAsk, Rev, RunHandle,
+    RunKind, RunLogs, RunReport, RunRequest, Running, Session, SessionPlace, Setting, Settings,
+    SettingsRefusal, Signed, SignedRun, Snapshot, Source, StartFailed, State, Stopped, StoreCommit,
+    StoreEvent, Submitter, Taken, TaskLog, TaskProgress, TaskResult, TaskState, Tests,
+    Tree as SettingsTree, TreeRead, Unanswered, WorkflowsOf, Written,
 };
 
 thread_local! {
@@ -521,11 +522,6 @@ struct Inner {
     held_pushed: BTreeMap<(String, String), String>,
     /// Each host's waits before a pool, by host and branch.
     pool_waits: BTreeMap<(String, String), BTreeMap<String, String>>,
-    /// Whether each host reads the hosts' beats as its last ask brought
-    /// them, rather than as they stand.
-    beats_by_ask: bool,
-    /// Each host's copy of every host's beats, as its last ask brought it.
-    fetched_beats: BTreeMap<String, BTreeMap<String, (u64, Alive)>>,
     /// Every run started on a pool, in order.
     launches: Vec<sluice_seams::Launch>,
     /// How the next start on a pool fails: `true` as a dispatch whose
@@ -543,11 +539,29 @@ struct Inner {
     woken_kinds: Vec<String>,
     /// The signer the host's results are recorded as signed by.
     signer: Option<String>,
+    /// The signers that hosts say on their connections, where another than
+    /// [`Inner::signer`].
+    said_signers: BTreeMap<String, String>,
     /// The task whose result is too large to be signed.
     too_large: Option<String>,
     /// The hosts whose signing key no branch's policy lists for the signer
     /// they sign as: what they sign verifies for no gate.
     unlisted: BTreeSet<String>,
+    /// This computer holds another clone of the repository.
+    another_clone: bool,
+    /// What the remote said to each push, with the host that made it.
+    remote_said: Vec<(String, RemoteSaid)>,
+    /// What the remote refused to each host.
+    barred: BTreeMap<String, Barred>,
+    /// When each host that can not push to the remote first said so.
+    unpushable: BTreeMap<String, DateTime<Utc>>,
+    /// The hosts whose move of a lead ref the remote refuses.
+    lead_refused: BTreeSet<String>,
+    /// The host whose process stopped, until another process of it reads what
+    /// it holds.
+    stopped: Option<String>,
+    /// The hosts that only a list of who is connected asked for anew shows.
+    back: BTreeSet<String>,
     /// Session runs on the host, by worktree: whether each still runs, and
     /// what its `sluice exec` kept of it.
     sessions: BTreeMap<String, (bool, HostRun)>,
@@ -1237,7 +1251,6 @@ impl World {
         for rev in candidates {
             inner.lacking.remove(&rev);
         }
-        World::bring_beats(&mut inner);
         Ok(())
     }
 
@@ -2036,16 +2049,6 @@ impl World {
         self.0.locked().runs.iter().map(|r| r.cost).collect()
     }
 
-    /// From now, with `true`, each host reads the hosts' signs of life as
-    /// its last ask of the remote brought them, as a host whose branch's
-    /// records are on a remote reads them, its own beats as it wrote them;
-    /// a host that has asked nothing since reads them as they stand.
-    pub fn beats_by_ask(&self, by_ask: bool) {
-        let mut inner = self.0.locked();
-        inner.beats_by_ask = by_ask;
-        inner.fetched_beats.clear();
-    }
-
     /// From now, this world's host has no room for a run: its bound is 0,
     /// whatever another host's is, as a lead that leaves its branch's runs
     /// to other hosts has.
@@ -2102,6 +2105,39 @@ impl World {
         } else {
             inner.unlisted.remove(&host);
         }
+    }
+
+    /// From now, this computer holds another clone of the repository, or not.
+    pub fn another_clone(&self, there: bool) {
+        self.0.locked().another_clone = there;
+    }
+
+    /// From now, the remote refuses each move of a lead ref by `host`.
+    pub fn refuses_lead_ref(&self, host: &str, refuses: bool) {
+        let mut inner = self.0.locked();
+        match refuses {
+            true => inner.lead_refused.insert(host.into()),
+            false => inner.lead_refused.remove(host),
+        };
+    }
+
+    /// What the remote said to the pushes of `host`, in order.
+    pub fn remote_said(&self, host: &str) -> Vec<RemoteSaid> {
+        let inner = self.0.locked();
+        let of_host = inner.remote_said.iter().filter(|(by, _)| by == host);
+        of_host.map(|(_, said)| *said).collect()
+    }
+
+    /// `host` connected again since the list of who is connected was read, so
+    /// only one that is asked for anew shows it.
+    pub fn is_back(&self, host: &str) {
+        self.0.locked().back.insert(host.into());
+    }
+
+    /// From now, `host` says on its connection that it signs as `signer`.
+    pub fn says_signer(&self, host: &str, signer: &str) {
+        let mut inner = self.0.locked();
+        inner.said_signers.insert(host.into(), signer.into());
     }
 
     /// From now, this world's host is `host`: what it observes is its own.
@@ -2306,15 +2342,6 @@ impl World {
         }
     }
 
-    /// What an answered ask of the remote brings this world's host of the
-    /// hosts' beats, where it reads them by ask.
-    fn bring_beats(inner: &mut Inner) {
-        if inner.beats_by_ask {
-            let (host, beats) = (inner.host.clone(), inner.beats.clone());
-            inner.fetched_beats.insert(host, beats);
-        }
-    }
-
     /// The refusal of this host's ask for `branch`: of its reads, or of its
     /// records, which the same call fetches.
     fn ask_refused(inner: &Inner, branch: &str) -> Option<anyhow::Error> {
@@ -2394,7 +2421,10 @@ impl World {
 
     /// The process on `host` ends, and what it knew of its own leads with it.
     pub fn restarts(&self, host: &str) {
-        self.0.locked().own.retain(|(of, _), _| of != host);
+        let mut inner = self.0.locked();
+        inner.own.retain(|(of, _), _| of != host);
+        inner.barred.remove(host);
+        inner.unpushable.remove(host);
     }
 
     /// The process that works here stops, as a crash has it.
@@ -2402,6 +2432,9 @@ impl World {
         inner.crash = None;
         let host = inner.host.clone();
         inner.own.retain(|(of, _), _| *of != host);
+        inner.barred.remove(&host);
+        inner.unpushable.remove(&host);
+        inner.stopped = Some(host);
     }
 
     /// Writes `event` into `branch` with no decision, as a computer that can
@@ -3116,7 +3149,15 @@ impl World {
         seen.1 = now;
     }
 
+    /// The world's time, as a clock that only goes on.
+    fn since_epoch(inner: &Inner) -> std::time::Duration {
+        std::time::Duration::from_secs(inner.now.timestamp().unsigned_abs())
+    }
+
     fn show(inner: &mut Inner, alive: Alive) {
+        let now = inner.now;
+        let seen = inner.acted.entry(alive.host.clone()).or_insert((now, now));
+        seen.1 = now;
         let n = inner.beats.get(&alive.host).map_or(0, |(n, _)| n + 1);
         inner.beats.insert(alive.host.clone(), (n, alive));
     }
@@ -4118,7 +4159,6 @@ impl Branch for FakeBranch {
         let at = inner.refs.get(branch).cloned();
         if on_remote {
             World::bring(&mut inner, branch);
-            World::bring_beats(&mut inner);
         }
         World::came_here(&mut inner, at.as_ref());
         Ok(at)
@@ -4148,7 +4188,6 @@ impl Branch for FakeBranch {
         for b in on {
             World::bring(&mut inner, &b);
         }
-        World::bring_beats(&mut inner);
         Ok(())
     }
 
@@ -4196,7 +4235,6 @@ impl Branch for FakeBranch {
             inner.lacking.remove(&rev);
         }
         inner.holding_nothing.remove(&host);
-        World::bring_beats(&mut inner);
         Ok(())
     }
 
@@ -4453,6 +4491,9 @@ impl Branch for FakeBranch {
             bail!("crashed before {branch}'s lead ref was written");
         }
         let key = (inner.host.clone(), branch.to_string());
+        if inner.lead_refused.contains(&inner.host) {
+            return Ok(Taken::Refused("the ref is protected".into()));
+        }
         let found = inner.leads.get(branch).cloned();
         inner.leads_held.insert(key.clone(), found.clone());
         if let Some(lead) = found {
@@ -6200,7 +6241,10 @@ impl State for FakeState {
     }
 
     fn own(&self, branch: &str) -> Result<Own> {
-        let inner = self.0 .0.locked();
+        let mut inner = self.0 .0.locked();
+        if inner.stopped.as_ref() == Some(&inner.host) {
+            inner.stopped = None;
+        }
         let own = inner.own.get(&(inner.host.clone(), branch.to_string()));
         Ok(Own {
             on_remote: !World::kept(&inner, branch).starts_with("here@"),
@@ -6240,10 +6284,22 @@ impl State for FakeState {
         };
         for (host, (first, last)) in &inner.acted {
             if now - *last < Span::seconds(60) {
+                let unpushable = inner.unpushable.get(host);
                 let there = Host {
+                    barred: unpushable
+                        .map(|at| ("this-repository".to_string(), passed(*at)))
+                        .into_iter()
+                        .collect(),
                     connected_for: passed(since.max(*first)),
                     last_seen_at: last.to_rfc3339_opts(SecondsFormat::Millis, true),
-                    ..Host::default()
+                    facts: Facts {
+                        signer: match inner.said_signers.get(host) {
+                            Some(signer) => Some(signer.clone()),
+                            None => inner.signer.clone(),
+                        },
+                        signer_key: Some(host.clone()),
+                        ..Facts::default()
+                    },
                 };
                 here.hosts.insert(host.clone(), there);
             } else if *last >= since {
@@ -6253,6 +6309,56 @@ impl State for FakeState {
         Ok(Connected::Here(here))
     }
 
+    fn connected_anew(&self, branch: &str) -> Result<Connected> {
+        {
+            let mut inner = self.0 .0.locked();
+            let now = inner.now;
+            for host in std::mem::take(&mut inner.back) {
+                inner.acted.insert(host, (now, now));
+            }
+        }
+        self.connected(branch)
+    }
+
+    fn remote_said(&self, branch: &str, said: RemoteSaid) -> Result<()> {
+        let mut inner = self.0 .0.locked();
+        let host = inner.host.clone();
+        if inner.stopped.as_ref() == Some(&host) {
+            return Ok(());
+        }
+        let now = World::since_epoch(&inner);
+        let barred = inner.barred.entry(host.clone()).or_default();
+        match said {
+            RemoteSaid::Unreached => barred.unreached("this", now),
+            RemoteSaid::LeadRefused => barred.refused("this", branch, now),
+            RemoteSaid::Answered => barred.answered("this"),
+            RemoteSaid::LeadMoved => barred.moved("this", branch),
+        }
+        match barred.repositories().is_empty() {
+            true => drop(inner.unpushable.remove(&host)),
+            false => {
+                let at = inner.now;
+                inner.unpushable.entry(host.clone()).or_insert(at);
+            }
+        }
+        inner.remote_said.push((host, said));
+        Ok(())
+    }
+
+    fn remote_waits(&self, branch: &str, lease: std::time::Duration) -> Result<RemoteWaits> {
+        let inner = self.0 .0.locked();
+        let now = World::since_epoch(&inner);
+        let barred = inner.barred.get(&inner.host);
+        Ok(
+            barred.map_or_else(RemoteWaits::default, |barred| RemoteWaits {
+                remote: !barred.may_ask("this", lease, now),
+                lead_ref: barred
+                    .of_ref("this", branch, lease, now)
+                    .map(|waited| waited == Waited::Ended),
+            }),
+        )
+    }
+
     fn shows(&self, alive: Alive) -> Result<()> {
         World::show(&mut self.0 .0.locked(), alive);
         Ok(())
@@ -6260,13 +6366,7 @@ impl State for FakeState {
 
     fn beats(&self) -> Result<BTreeMap<String, (String, Alive)>> {
         let inner = self.0 .0.locked();
-        let mut beats = match inner.fetched_beats.get(&inner.host) {
-            Some(fetched) if inner.beats_by_ask => fetched.clone(),
-            _ => inner.beats.clone(),
-        };
-        if let Some(own) = inner.beats.get(&inner.host) {
-            beats.insert(inner.host.clone(), own.clone());
-        }
+        let beats = inner.beats.clone();
         Ok(beats
             .into_iter()
             .map(|(h, (n, b))| (h, (n.to_string(), b)))
@@ -6586,10 +6686,10 @@ impl State for FakeState {
     }
 
     /// Pushed where the remote lacks it, and only by a host that holds it.
-    fn publish_head(&self, _branch: &str, head: &Rev) -> Result<()> {
+    fn publish_head(&self, _branch: &str, head: &Rev) -> Result<bool> {
         let mut inner = self.0 .0.locked();
         if inner.remote_heads.contains(head) {
-            return Ok(());
+            return Ok(false);
         }
         let host = inner.host.clone();
         if !World::held_by(&inner, &host, head) {
@@ -6600,7 +6700,7 @@ impl State for FakeState {
         inner.remote_heads.insert(head.clone());
         inner.head_pushes += 1;
         inner.published.push(head.clone());
-        Ok(())
+        Ok(true)
     }
 
     /// Removed where the remote holds it.
@@ -6646,7 +6746,7 @@ impl State for FakeState {
     }
 
     /// Pushed where the remote lacks it at `rev`.
-    fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<()> {
+    fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<bool> {
         let mut inner = self.0 .0.locked();
         if let Some(why) = inner
             .asked_unpublished
@@ -6657,11 +6757,11 @@ impl State for FakeState {
         }
         let key = (branch.to_string(), id.to_string());
         if inner.candidates.get(&key) == Some(rev) {
-            return Ok(());
+            return Ok(false);
         }
         inner.candidates.insert(key, rev.clone());
         inner.combination_pushes += 1;
-        Ok(())
+        Ok(true)
     }
 
     /// Removed where the remote holds it.
@@ -6776,9 +6876,17 @@ impl State for FakeState {
         Ok(ask.answer(&self.0 .0.locked().results))
     }
 
-    fn verifies_own(&self, _: &str, _: &Rev) -> Result<bool> {
-        let inner = self.0 .0.locked();
-        Ok(!inner.unlisted.contains(&inner.host))
+    /// Each host's key has the host's name.
+    fn own_key(&self) -> Result<Option<String>> {
+        Ok(Some(self.0 .0.locked().host.clone()))
+    }
+
+    fn lists(&self, _: &str, _: &Rev, who: &Signs) -> Result<bool> {
+        Ok(!self.0 .0.locked().unlisted.contains(&who.key))
+    }
+
+    fn has_another_clone(&self) -> Result<bool> {
+        Ok(self.0 .0.locked().another_clone)
     }
 
     /// The payload holds the results that the gate reads, as hexadecimal

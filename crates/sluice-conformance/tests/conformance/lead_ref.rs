@@ -278,6 +278,7 @@ fn a_push_is_sent_again_only_where_the_remote_never_judged_it() {
     assert_eq!(h.sub(one).state, State::Landing);
     let left = h.doc().landing.expect("a landing decided");
     assert_eq!(h.tip(), left.from);
+    h.w().advance(chrono::Duration::seconds(5));
     lands(&h, "a", one);
     let pushes = h.w().pushes();
     assert_eq!(pushes.len(), 2);
@@ -291,6 +292,7 @@ fn a_push_is_sent_again_only_where_the_remote_never_judged_it() {
     let (one, left) = asleep_before_its_push(&h);
     h.w().next_push_unread(Unread::Lost);
     assert!(on(&h, "a").step(BRANCH).is_err());
+    h.w().advance(chrono::Duration::seconds(5));
     lands(&h, "a", one);
     let pushes = h.w().pushes();
     assert_eq!(pushes.len(), 2);

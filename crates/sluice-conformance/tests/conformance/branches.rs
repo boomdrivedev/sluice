@@ -308,6 +308,7 @@ fn a_branch_that_went_with_no_answer_is_said_to_be_gone() {
         h.w().on_remote(branch);
         h.w().next_push_unread(unread);
         assert!(s.set_aside_branch(branch).is_err());
+        h.w().advance(chrono::Duration::seconds(5));
         let to = format!("ended/{branch}");
         let moved = s.set_aside_branch(branch).unwrap();
         assert_eq!(moved, Ok(aside(&to, &main)));

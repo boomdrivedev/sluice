@@ -105,8 +105,7 @@ impl Sluice<'_> {
             for a in &line.doc.asked {
                 let going = a.runs.iter().any(|r| !r.state.done());
                 if rules.signed && going {
-                    let state = &self.seams.state;
-                    state.publish_candidate(branch, &a.id, &a.revision)?;
+                    self.push_combination(branch, &a.id, &a.revision)?;
                 }
             }
             // Marked by whether a machine may take it, for its answer and
