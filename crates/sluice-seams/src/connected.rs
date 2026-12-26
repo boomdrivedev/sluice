@@ -3,13 +3,16 @@
 //! and no file holds any of it.
 //!
 //! The cloud answers with each host's facts and when it last saw the host,
-//! and says nothing of a host that left. So the profile notes when it first
-//! saw a host there and when it no longer did, by this computer's clock and
-//! only while this computer is itself connected; each of those counts starts
-//! again with its next connection.
+//! and says nothing of a host that left. So the profile counts how long it
+//! sees a host there and how long it misses one, only while this computer is
+//! itself connected; each count starts again with its next connection. It
+//! counts by the clock of the process, never by the computer's wall clock or
+//! by the cloud's: those can jump, and a run would be taken from a computer
+//! that works.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Who is connected to the stores of this computer's branches.
 pub trait Connections {
@@ -20,7 +23,8 @@ pub trait Connections {
     /// Calls `tell` after each change of an answer of
     /// [`Connections::connected`]: a host that came or left, a fact of one,
     /// or this computer's own connection. It names no branch, and whoever is
-    /// told reads again. The time a host was last seen is no change.
+    /// told reads again. No time is a change, neither a count that went on
+    /// nor when the cloud last saw a host.
     fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>);
 }
 
@@ -42,26 +46,41 @@ pub enum Connected {
     Unknown,
 }
 
-/// What this computer sees while it is itself connected.
+/// What this computer sees while it is itself connected: the cloud's last
+/// list of the hosts. Each count in it ends when that list was read, so a
+/// list that grows old makes nobody longer gone.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Here {
-    /// Since when it is connected without a break, RFC 3339.
-    pub since: String,
+    /// How long ago the list was read.
+    pub age: Duration,
+    /// How long this computer had been connected without a break.
+    pub connected_for: Duration,
     /// Each host that is connected, this one among them, by the one name
     /// that the cloud holds for it.
     pub hosts: BTreeMap<String, Host>,
-    /// Each host that was connected since then and is no more, and when it
-    /// was first missed, RFC 3339.
-    pub left: BTreeMap<String, String>,
+    /// Each host that this connection saw and sees no more, and how long it
+    /// has missed it.
+    pub left: BTreeMap<String, Duration>,
 }
 
-/// A connected host: what it says of itself, and when it was seen.
+/// A connected host.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Host {
-    /// Since when this computer sees it connected without a break, RFC 3339.
-    pub since: String,
-    /// When the cloud last saw it, RFC 3339, by the cloud's clock.
+    /// How long this computer has seen it connected without a break.
+    pub connected_for: Duration,
+    /// When the cloud last saw it, RFC 3339, by the cloud's clock: for a
+    /// reader, and never counted from.
     pub last_seen_at: String,
+    /// What it says of itself.
+    pub facts: Facts,
+    /// How long it has said, without a break, that it cannot push, by each
+    /// repository of [`Facts::unpushable`].
+    pub barred: BTreeMap<String, Duration>,
+}
+
+/// What a host says of itself.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Facts {
     /// The signer of its results, by its name in the branch's policy.
     pub signer: Option<String>,
     /// The systems whose runs it can take, by their names in the branch's
@@ -82,10 +101,10 @@ pub struct Host {
 pub enum Presence<'a> {
     /// It is connected.
     Connected(&'a Host),
-    /// It is not connected, and has not been since this time, RFC 3339: when
-    /// it was first missed, or, for a host that this computer never saw,
-    /// when this computer connected.
-    NotConnected { since: &'a str },
+    /// It is not connected, and this computer, itself connected all that
+    /// time, did not see it for so long. A host that this connection never
+    /// saw counts from the connection's start.
+    NotConnected { unseen: Duration },
     /// The cloud refused this computer's connect, in these words.
     Refused(&'a str),
     /// Nothing says whether it is there, so it is not gone.
@@ -101,7 +120,7 @@ impl Connected {
             Connected::Here(here) => match here.hosts.get(host) {
                 Some(there) => Presence::Connected(there),
                 None => Presence::NotConnected {
-                    since: here.left.get(host).unwrap_or(&here.since),
+                    unseen: *here.left.get(host).unwrap_or(&here.connected_for),
                 },
             },
         }
@@ -125,18 +144,16 @@ mod tests {
             Presence::Refused("the cloud holds this host as vega")
         );
 
-        let deneb = Host {
-            systems: BTreeSet::from(["aarch64-darwin".to_string()]),
-            ..Host::default()
-        };
+        let (deneb, minute) = (Host::default(), Duration::from_secs(60));
         let here = Connected::Here(Here {
-            since: "2026-12-26T09:00:00Z".into(),
+            age: Duration::ZERO,
+            connected_for: 9 * minute,
             hosts: BTreeMap::from([("deneb".to_string(), deneb.clone())]),
-            left: BTreeMap::from([("vega".to_string(), "2026-12-26T09:05:00Z".to_string())]),
+            left: BTreeMap::from([("vega".to_string(), 4 * minute)]),
         });
         assert_eq!(here.of("deneb"), Presence::Connected(&deneb));
-        let gone = |since| Presence::NotConnected { since };
-        assert_eq!(here.of("vega"), gone("2026-12-26T09:05:00Z"));
-        assert_eq!(here.of("rigel"), gone("2026-12-26T09:00:00Z"));
+        let gone = |unseen| Presence::NotConnected { unseen };
+        assert_eq!(here.of("vega"), gone(4 * minute));
+        assert_eq!(here.of("rigel"), gone(9 * minute));
     }
 }
