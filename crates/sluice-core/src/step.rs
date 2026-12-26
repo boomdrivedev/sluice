@@ -627,6 +627,14 @@ impl Sluice<'_> {
             self.seams.branch.ask(branch)?;
             asks.asked = true;
         } else {
+            let line = self.read_line(branch)?;
+            if line.doc.landing.is_none() && !self.has_acts(&line)? {
+                // Whoever leads, telling what is owed moves nothing, so it
+                // asks the remote nothing and takes no lead.
+                self.perform_outbox(branch)?;
+                round.record("sluice.step", "told");
+                return Ok(Step::Stepped);
+            }
             *met = self.ask_for_wait(branch, &mut asks)?;
         }
         if !self.keeps_held(branch)? {

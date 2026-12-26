@@ -2108,9 +2108,23 @@ impl Sluice<'_> {
     /// next pass.
     pub fn in_play(&self, branch: &str) -> Result<bool> {
         let line = self.held_line(branch)?;
+        // A landing that the forge refused has its rounds a minute apart, and
+        // they tell what is owed too.
+        let landing = line.doc.landing.as_ref();
+        let tells = !landing.is_some_and(|l| l.refused.is_some()) && {
+            let owed = self.undelivered(&line);
+            owed.iter().any(|o| !self.delivery_waits(&line, o))
+        };
+        Ok(tells || self.has_acts(&line)?)
+    }
+
+    /// Whether anything of [`Sluice::in_play`] is there beside the outcomes
+    /// that this host is to tell, which needs no lead and no remote.
+    pub(crate) fn has_acts(&self, line: &Line) -> Result<bool> {
+        let branch = line.branch.as_str();
         // A landing of its base that it lacks is taken in by its next round
         // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
-        if matches!(self.owed_take(&line), Ok(Some(_))) {
+        if matches!(self.owed_take(line), Ok(Some(_))) {
             return Ok(true);
         }
         // A landing the forge refused holds the branch: nothing of it
@@ -2124,29 +2138,25 @@ impl Sluice<'_> {
             .is_some_and(|l| l.refused.is_some())
         {
             let asked = line.doc.asked.iter().any(|a| a.at_work());
-            return Ok(asked || self.left_in_play(&line)?);
+            return Ok(asked || self.left_in_play(line)?);
         }
         // What is owed waits for no other work.
         let leads = line.doc.lead.as_deref() == Some(self.peer.name.as_str());
         let for_a_drive = || {
-            let owed = self.undelivered_as(&line, true);
+            let owed = self.undelivered_as(line, true);
             owed.iter().any(|o| o.drive.is_some())
         };
         // No act is left to make on a branch that is gone.
         let acts = || -> Result<bool> {
             Ok(!line.doc.open_acts.is_empty() && self.seams.branch.held(branch)?.is_some())
         };
-        let owed = self.undelivered(&line);
-        if owed.iter().any(|o| !self.delivery_waits(&line, o))
-            || (leads && acts()?)
-            || (!leads && for_a_drive())
-        {
+        if (leads && acts()?) || (!leads && for_a_drive()) {
             return Ok(true);
         }
         Ok(line.subs.values().any(|s| !s.state.is_out())
             || line.doc.asked.iter().any(|a| a.at_work())
             || line.doc.candidates.iter().any(|c| c.state.under_test())
-            || self.left_in_play(&line)?)
+            || self.left_in_play(line)?)
     }
 
     /// Whether `branch` holds a landing the forge refused, read from the

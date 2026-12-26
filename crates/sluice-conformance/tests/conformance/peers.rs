@@ -3541,6 +3541,35 @@ fn a_lead_that_takes_its_branch_again_goes_on_with_its_runs() {
     }
 }
 
+/// A branch with nothing open that owes an outcome tells it in its rounds, in
+/// a new process too, and asks its remote nothing and takes no lead for it.
+#[test]
+fn a_round_that_only_tells_an_outcome_asks_the_remote_nothing() {
+    let h = unsigned();
+    h.w().hold_runs(false);
+    h.w().carrier_fails(Some("the forge is away"));
+    h.work("unit/a", "agent-a", &[("a/lib", Some("2"))]);
+    let landed = submit_on(&h, "a", "unit/a");
+    for _ in 0..6 {
+        on(&h, "a").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.sub(landed).state, State::Landed);
+
+    h.w().restarts("a");
+    let (asked, take) = (h.w().fetches(), h.doc().take);
+    for away in [true, true, false, false] {
+        h.w().carrier_fails(away.then_some("the forge is away"));
+        h.w().advance(chrono::TimeDelta::seconds(61));
+        let a = on(&h, "a");
+        assert_eq!(a.in_play(BRANCH).unwrap(), h.w().delivered().is_empty());
+        if a.in_play(BRANCH).unwrap() {
+            a.round(BRANCH).unwrap();
+        }
+    }
+    assert_eq!(h.w().delivered().len(), 1);
+    assert_eq!((h.w().fetches(), h.doc().take), (asked, take));
+}
+
 fn ends_what_it_claimed(started: bool) {
     let h = unsigned();
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
