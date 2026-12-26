@@ -26,6 +26,32 @@ delivery alone, and never the store of its branch's decisions
   `main` lands
 - **THEN** `sluice_local` holds each decision about it
 
+### Requirement: A repository whose drive is not known goes to no store
+
+Where no `host.toml` that reads registers a repository, and an account's
+`host.toml` does not read or names a drive whose repositories the cloud
+has not sent yet, sluice SHALL refuse each read of the repository's
+branches and each submission to them. The refusal SHALL name the file,
+and why it does not read or the drive whose repositories are not sent.
+Nothing of the repository SHALL go to the store of the drive `local`
+meanwhile.
+
+#### Scenario: The drive's repositories are not sent yet
+
+- **WHEN** a host's one `host.toml` names the drive `d1` and holds no
+  list of its repositories, and a head is submitted to `main` of
+  `acme/shop`
+- **THEN** the submission is refused with that file and `d1` in its
+  words, and `sluice_local` is not made
+  (`a_repository_whose_drive_is_not_known_goes_to_no_store` in
+  `crates/sluice-store/tests/store/moves.rs`)
+
+#### Scenario: The file then registers the repository
+
+- **WHEN** the file then registers `acme/shop` to `d1`, and the head is
+  submitted again
+- **THEN** it lands, and `sluice_d1` holds its decisions
+
 ### Requirement: Version 8 holds a branch's decisions
 
 Version 8 of the pinned set's `stores/sluice/` SHALL hold `v8.Decided`,
