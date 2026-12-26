@@ -534,7 +534,7 @@ impl Launcher for LeftBy {
     }
 }
 
-/// satisfies: `a-pools-run-hands-over-through-the-drives-registry@002bfd75f72e`:
+/// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another@89dc85db267d`:
 /// the run job runs from its inputs alone. With every read of the branch's
 /// records refused it runs the checks it was given, and writes none.
 #[test]

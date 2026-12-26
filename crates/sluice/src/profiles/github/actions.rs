@@ -426,7 +426,7 @@ mod tests {
         assert!(inputs.values().all(|v| !v.is_empty()), "{inputs:?}");
     }
 
-    /// satisfies: `a-pools-run-hands-over-through-the-drives-registry@002bfd75f72e`:
+    /// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another@89dc85db267d`:
     /// the call that starts a run job holds the run whole, its combination,
     /// its checks, its system and its claim, so the job reads no record; a
     /// landed revision names no combination.
