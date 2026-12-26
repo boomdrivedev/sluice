@@ -591,15 +591,14 @@ mod exec {
             let errors = std::fs::read_to_string(at("stderr")).unwrap();
             assert!(status.success(), "{status}: {rest}{errors}");
 
-            let results = std::fs::read_to_string(d.repo.dir().join(".git/sluice/results.jsonl"))
-                .unwrap_or_default();
-            assert!(!results.is_empty(), "nothing recorded: {rest}{errors}");
-            for l in results.lines() {
-                let v: serde_json::Value = serde_json::from_str(l).unwrap();
-                assert_eq!(v["executor"]["kind"], "open", "{l}");
-                assert_eq!(v["executor"]["grant"], "open:1", "{l}");
-            }
             drop(held);
+            crate::resident::stopped(&d);
+            let results = crate::resident::recorded_results(&d);
+            assert!(!results.is_empty(), "nothing recorded: {rest}{errors}");
+            for v in &results {
+                assert_eq!(v["executor"]["kind"], "open", "{v}");
+                assert_eq!(v["executor"]["grant"], "open:1", "{v}");
+            }
         });
     }
 }
@@ -766,9 +765,6 @@ mod release {
             c.args(["exec", "main"]);
             let out = d.output(c);
             assert!(out.status.success(), "{}", text(&out));
-            let results = std::fs::read_to_string(d.repo.dir().join(".git/sluice/results.jsonl"))
-                .unwrap_or_default();
-            assert!(results.contains("\"outcome\":\"pass\""), "{results}");
             let worktrees = listed();
             assert_eq!(worktrees.len(), 1, "{worktrees:?}");
             assert_eq!(worktrees[0]["removed"], false);
@@ -782,7 +778,7 @@ mod release {
             assert!(names.iter().any(|n| n.contains("%~")), "{names:?}");
             assert!(names.iter().all(|n| n.len() <= 255), "{names:?}");
             // `sluice host`, held with the test's own PATH, its tools on it.
-            let _held = d.client(&w).reach().expect("the host process starts");
+            let held = d.client(&w).reach().expect("the host process starts");
             let mut c = d.command(&w);
             c.arg("release").env("PATH", "/usr/bin:/bin");
             d.git.on(&mut c);
@@ -813,6 +809,16 @@ mod release {
                 "the release command is under sluice release: {chain:?}"
             );
             assert_eq!(listed(), Vec::<serde_json::Value>::new());
+
+            // The run's result is in the store, whatever became of its place.
+            drop(held);
+            crate::resident::stopped(&d);
+            let results = crate::resident::recorded_results(&d);
+            assert!(!results.is_empty(), "nothing recorded");
+            assert!(
+                results.iter().all(|r| r["outcome"] == "pass"),
+                "{results:?}"
+            );
         });
     }
 }

@@ -1360,6 +1360,49 @@ pub(crate) fn drive_store_events(d: &OnDisk, drive: &str) -> Vec<(String, serde_
     events
 }
 
+/// The line of each check result that `sluice_local` holds, in the order
+/// they were recorded, read as [`drive_store_events`] reads its events.
+pub(crate) fn recorded_results(d: &OnDisk) -> Vec<serde_json::Value> {
+    let stores = sluice_store::drive::Stores::new(
+        &d.state.join("sluice/host"),
+        d.kit().tasks(),
+        sluice_store::drive::SPOKEN,
+        sluice::store_build(),
+    );
+    let rows = stores
+        .rows(
+            &sluice_store::drive::Drive::local(),
+            r#"select "line" from "check_results" order by "n", "place""#,
+        )
+        .expect("the drive's store opens and its results read");
+    tokio::runtime::Handle::current().block_on(stores.shut());
+    rows.iter()
+        .map(|row| {
+            let line = row["line"].as_str().expect("a result's line");
+            serde_json::from_str(line).unwrap_or_else(|e| panic!("{line}: {e}"))
+        })
+        .collect()
+}
+
+/// Each change that the decisions among `events` made, in order.
+fn changes(events: &[(String, serde_json::Value)]) -> Vec<&serde_json::Value> {
+    events
+        .iter()
+        .filter(|(name, _)| name == "v8.Decided")
+        .flat_map(|(_, args)| args["changes"].as_array().expect("a decision's changes"))
+        .collect()
+}
+
+/// The repository that the first decision among `events` is of.
+fn decided_repository(events: &[(String, serde_json::Value)]) -> String {
+    events
+        .iter()
+        .find(|(name, _)| name == "v8.Decided")
+        .and_then(|(_, args)| args["repository"].as_str())
+        .expect("a decision names its repository")
+        .to_owned()
+}
+
 /// The events of sluice's store of the host of `d`'s host,
 /// `host/stores/sluice_host/`, which belongs to no drive, opened as
 /// `sluice host` opens it, read once no host process holds it.
@@ -1392,8 +1435,10 @@ pub(crate) fn host_store_events(d: &OnDisk) -> Vec<(String, serde_json::Value)> 
 /// and then one that names none. While the first's check runs, a second
 /// `sluice host` on the same state folder ends at once, and the first
 /// holds the store. Once the host stops, `host/stores/sluice_d1/` holds
-/// the first's events and `host/stores/sluice_local/` the second's, each
-/// with its outcome's delivery and none of the other's.
+/// the delivery of the first's outcome and `host/stores/sluice_local/` the
+/// second's, and neither holds the other's. The branch's own drive, `local`
+/// for a repository that no drive registers, holds what was decided of
+/// both, the first with the drive that it names.
 #[test]
 fn the_drives_store_beside_the_host_process() {
     support::in_kit(|kit| {
@@ -1423,33 +1468,43 @@ fn the_drives_store_beside_the_host_process() {
         held.go();
         lands(&d, d.repo.dir(), unnamed);
         stopped(&d);
-        for (drive, id) in [("d1", named_id), ("local", unnamed)] {
-            let all = drive_store_events(&d, drive);
-            assert!(
-                all.iter().any(|(name, _)| name == "v4.Delivery"),
-                "{drive}: its outcome's delivery: {all:?}"
-            );
-            let events: Vec<_> = all
-                .into_iter()
-                .filter(|(name, _)| name.starts_with("v1."))
+        let local = drive_store_events(&d, "local");
+        let named = drive_store_events(&d, "d1");
+        let repository = decided_repository(&local);
+        for (events, drive, id) in [(&named, "d1", named_id), (&local, "local", unnamed)] {
+            let keys: Vec<&str> = events
+                .iter()
+                .filter(|(name, _)| name == "v4.Delivery")
+                .filter_map(|(_, args)| args["key"].as_str())
                 .collect();
-            let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
-            assert_eq!(
-                names,
-                ["v1.Submitted", "v1.Combined", "v1.Judged", "v1.Landed"],
-                "{drive}: {events:?}"
-            );
-            assert_eq!(events[0].1["submission"], id, "{drive}");
-            assert_eq!(
-                events[1].1["submissions"],
-                serde_json::json!([id]),
-                "{drive}"
-            );
-            assert_eq!(
-                events[3].1["submissions"],
-                serde_json::json!([id]),
-                "{drive}"
-            );
+            let landed = format!("{repository}:main:{id}:landed");
+            assert_eq!(keys, [landed.as_str()], "{drive}: {events:?}");
+        }
+        assert!(changes(&named).is_empty(), "d1 decides nothing: {named:?}");
+        let decided: Vec<&serde_json::Value> = changes(&local)
+            .into_iter()
+            .filter(|c| {
+                ["Submitted", "Combined", "Judged", "Landed"]
+                    .contains(&c["change"].as_str().unwrap())
+            })
+            .collect();
+        let names: Vec<&str> = decided
+            .iter()
+            .map(|c| c["change"].as_str().unwrap())
+            .collect();
+        let each = ["Submitted", "Combined", "Judged", "Landed"];
+        assert_eq!(names, [each, each].concat(), "{decided:?}");
+        for (of, id, drive) in [
+            (&decided[..4], named_id, serde_json::json!("d1")),
+            (&decided[4..], unnamed, serde_json::Value::Null),
+        ] {
+            assert_eq!(of[0]["submission"], id, "{of:?}");
+            assert_eq!(of[0]["drive"], drive, "{of:?}");
+            assert_eq!(of[1]["submissions"], serde_json::json!([id]), "{of:?}");
+            assert_eq!(of[2]["combination"], of[1]["combination"], "{of:?}");
+            let commits = of[3]["commits"].as_array().unwrap();
+            assert_eq!(commits.len(), 1, "{of:?}");
+            assert_eq!(commits[0]["submission"], id, "{of:?}");
         }
     });
 }
@@ -1485,12 +1540,7 @@ fn a_landing_is_a_delivery_in_its_drives_store() {
         host.stop();
         ends(&d);
         let events = drive_store_events(&d, "local");
-        let repository = events
-            .iter()
-            .find(|(name, _)| name == "v1.Submitted")
-            .and_then(|(_, args)| args["repository"].as_str())
-            .expect("the submission's event names its repository")
-            .to_owned();
+        let repository = decided_repository(&events);
         let key = format!("{repository}:main:{id}:landed");
         let deliveries: Vec<_> = events
             .iter()
@@ -1614,12 +1664,7 @@ fn a_landing_is_read_handed_over_and_confirmed_through_the_host() {
 
         stopped(&d);
         let events = drive_store_events(&d, "local");
-        let repository = events
-            .iter()
-            .find(|(name, _)| name == "v1.Submitted")
-            .and_then(|(_, args)| args["repository"].as_str())
-            .expect("the submission's event names its repository")
-            .to_owned();
+        let repository = decided_repository(&events);
         let full = format!("{repository}:main:{key}");
         let reader = format!("{repository}:unit/a");
         let under: Vec<_> = events
@@ -1647,13 +1692,14 @@ fn a_landing_is_read_handed_over_and_confirmed_through_the_host() {
 }
 
 /// The main path of `sluice status`, through the real `sluice host`: with no
-/// host process running and `main` on origin holding a submission another host
-/// queued, which this host has never fetched, `sluice status <id> --json`
-/// starts no host process, says that none runs and exits 3
-/// (`a-read-of-sluice-changes-nothing`). Once a wait holds the host process and
-/// its first reading settled, `sluice refresh` makes the one call to origin,
-/// and the status shows the submission as that call brought it; neither the
-/// wait nor the status asks origin anything
+/// host process running, a submission landed on origin's `main`, and on origin
+/// a branch that another host pushed, which this host has never fetched,
+/// `sluice status <id> --json` starts no host process, says that none runs and
+/// exits 3 (`a-read-of-sluice-changes-nothing`). Once a wait holds the host
+/// process and its first reading settled, `sluice refresh` makes the one call
+/// to origin, which brings the other host's branch, and the status shows the
+/// submission from the store; neither the wait nor the status asks origin
+/// anything
 /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@5d623c27eb02`). A
 /// client of another tool that speaks the protocol, starting no sluice command,
 /// gets on the socket what `sluice status main` prints
@@ -1663,18 +1709,26 @@ fn a_landing_is_read_handed_over_and_confirmed_through_the_host() {
 fn a_status_is_read_from_the_host_process() {
     support::in_kit(|kit| {
         let (origin, d) = on_origin(&kit, "status-first-reading");
-        let other = OnDisk::with_repo(
-            &kit,
-            "status-first-reading-other",
-            support::Repo::clone_of(&kit, &origin, "status-first-reading-other"),
-        );
-        std::fs::create_dir_all(other.config.join("sluice")).unwrap();
-        std::fs::copy(
-            d.config.join("sluice/config.toml"),
-            other.config.join("sluice/config.toml"),
-        )
-        .unwrap();
-        let id = queued(&other, "theirs");
+        // Landed, and a round after it that clears what it left on origin, so
+        // the next host process has nothing of its own to push.
+        let id = queued(&d, "ours");
+        let number = id.to_string();
+        for args in [["wait", number.as_str()], ["step", "main"]] {
+            let out = d.sluice(&args);
+            assert!(out.status.success(), "{}", text(&out));
+        }
+        stopped(&d);
+        let other = support::Repo::clone_of(&kit, &origin, "status-first-reading-other");
+        let theirs = other.branch("side", "main", &[("side.txt", Some("side\n"))]);
+        other.git(&["push", "-q", "origin", "side"]);
+        // `side` on origin as this host last fetched it.
+        let side = || {
+            let name = "refs/remotes/origin/side";
+            let out = d
+                .repo
+                .git_raw(&["for-each-ref", "--format=%(objectname)", name]);
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
         assert_eq!(answering(&d), None, "this host's host process runs");
         let out = sluice_in(&d, d.repo.dir(), &["status", &id.to_string(), "--json"]);
         assert_eq!(out.status.code(), Some(3), "{}", text(&out));
@@ -1691,9 +1745,11 @@ fn a_status_is_read_from_the_host_process() {
         let mut held = subscribed(&d, FollowKind::Wait);
         document(&mut held);
         let waited = d.git.count();
+        assert_eq!(side(), "", "fetched before the refresh");
         let out = sluice_in(&d, d.repo.dir(), &["refresh"]);
         assert!(out.status.success(), "{}", text(&out));
         let refreshed = d.git.count();
+        assert_eq!(side(), theirs, "the refresh's call brought it");
         let mut c = d.command(d.repo.dir());
         c.args(["status", &id.to_string(), "--json"]);
         let (status, out) = support::run(&kit, "sluice", c);
@@ -1701,7 +1757,7 @@ fn a_status_is_read_from_the_host_process() {
         let doc: serde_json::Value =
             serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
         assert_eq!(doc["id"].as_u64(), Some(id), "{doc}");
-        assert!(doc["state"].is_string(), "{doc}");
+        assert_eq!(doc["state"], "landed", "{doc}");
         let all = d.git.parented();
         let starts = &all[refreshed..];
         // The one git the status runs is the branch protection's look
@@ -1766,7 +1822,7 @@ fn a_status_is_read_from_the_host_process() {
     });
 }
 
-/// `main`'s records on a bare origin, its runs signed by `a`, whose key
+/// A repository whose `main` is on a bare origin, its runs signed by `a`, whose key
 /// `d`'s host holds: the remote, and the host.
 fn on_origin(kit: &Kit, name: &str) -> (PathBuf, OnDisk) {
     use ssh_key::{Algorithm, PrivateKey};
@@ -2151,11 +2207,13 @@ fn a_daemon_keeps_running_and_lands_what_it_is_given() {
 /// (`one-sluice-serves-every-repository-on-a-host@c122dfd48228`): `sluice
 /// daemon`, started in no repository, with `[clones] root` and the refresh
 /// on, takes up a `host.toml` written while it runs that registers a
-/// repository cloned under the root, runs the checks of what another host
-/// submitted to it, and lands it. The other host passes only when asked and
-/// holds no key the policy trusts, so the checks and the landing are the
-/// daemon's. It is one process throughout, and its index lists no
-/// repository at the end.
+/// repository cloned under the root, runs the checks of what the store holds
+/// submitted to it, and lands it. The submission was made from another clone
+/// of the repository, under a host process that passed only when asked and
+/// has ended, so the checks and the landing are the daemon's. The index does
+/// not list that clone, so the daemon finds the work by the registered one
+/// alone. It is one process throughout, and its index lists no repository at
+/// the end.
 #[test]
 fn a_daemon_takes_the_checks_of_a_repository_its_drive_registers() {
     support::in_kit(|kit| {
@@ -2163,10 +2221,10 @@ fn a_daemon_takes_the_checks_of_a_repository_its_drive_registers() {
         let gate = OnDisk::with_repo(
             &kit,
             "registered-box",
-            support::Repo::new(&kit, "registered-box"),
+            support::Repo::clone_of(&kit, &origin, "registered-box/atlas"),
         );
         // The box's clone, made before the submission: its refresh brings
-        // what the other host submits.
+        // the head that is submitted.
         let root = support::folder(&kit, "registered-box-clones");
         support::Repo::bare_clone_of(&kit, &origin, &root.join("acme/atlas/atlas.git"));
         // The key the policy trusts is the box's alone.
@@ -2182,10 +2240,14 @@ fn a_daemon_takes_the_checks_of_a_repository_its_drive_registers() {
             ),
         )
         .unwrap();
-        queued(&d, "a");
+        queued(&gate, "a");
+        stopped(&gate);
 
         let nowhere = support::folder(&kit, "registered-box-nowhere");
         let paths = gate.client(&nowhere).paths().clone();
+        // The daemon's log is its own, and its index starts empty.
+        std::fs::remove_file(paths.dir.join("repositories")).unwrap();
+        std::fs::remove_file(paths.log()).unwrap();
         let main = origin.join("refs/heads/main");
         let before = std::fs::read_to_string(&main).unwrap_or_default();
         let watched = support::Watched::new(&kit);
@@ -2596,18 +2658,20 @@ fn a_connection_is_answered_with_no_poll_at_speed() {
     });
 }
 
-/// Another process writes the records, and its bound on speed: with a watch
-/// following a host process and nothing in play, a submission another
-/// process writes to `main`'s records, with no command telling this host
+/// Another process moves a branch, and its bound on speed: with a watch
+/// following a host process and nothing in play, a move of `main` that
+/// another process makes, with no command and no hook telling this host
 /// process, reaches the watch within two seconds of the file events'
 /// debounce. A host running other work cannot hold it: the `speed` task
 /// runs it on a quiet host, and no gate does.
 #[test]
-fn a_records_write_reaches_a_watch_by_its_file_event_at_speed() {
+fn a_moved_ref_reaches_a_watch_by_its_file_event_at_speed() {
     support::in_kit(|kit| {
-        let d = OnDisk::new(&kit, "host-records-speed", POLICY);
+        let d = OnDisk::new(&kit, "host-ref-speed", POLICY);
         d.land("a");
-        let dir = d.session("b");
+        // The commit that `main` moves to, made before the watch is quiet.
+        d.session("b");
+        let to = d.repo.rev("unit/b");
         ends(&d);
         // A watch is a read, which starts no host process
         // (`a-read-of-sluice-changes-nothing`).
@@ -2621,19 +2685,19 @@ fn a_records_write_reaches_a_watch_by_its_file_event_at_speed() {
                 "an idle repository: {more:?}"
             );
         }
-        // Another host's state folder: its submit tells another host process,
-        // which passes only when asked, and writes `main`'s records here.
-        let other = support::folder(&kit, "host-records-speed-other");
-        let mut c = d.command(&dir);
-        c.env("XDG_STATE_HOME", &other)
-            .env("SLUICE_ROUND_SLEEP", "record")
-            .args(["submit", "main", "--no-wait", "--json"]);
-        support::stops_host(&kit, &support::env_of(&c));
-        submitted(d.output(c));
+        // git runs no hook, which would ask the host process.
+        let unhooked = ["-c", "core.hooksPath=/dev/null"];
+        d.repo.git(
+            &[
+                &unhooked[..],
+                &["update-ref", "refs/heads/main", to.as_str()],
+            ]
+            .concat(),
+        );
         let written = Instant::now();
         let told = document(&mut watch);
         let took = written.elapsed();
-        assert_eq!(told["branches"][0]["depth"], 1, "{told}");
+        assert_eq!(told["branches"][0]["revision"], to.as_str(), "{told}");
         assert!(
             took < sluice::host_process::watch::DEBOUNCE + Duration::from_secs(2),
             "{took:?}"
@@ -2657,7 +2721,8 @@ fn a_records_write_reaches_a_watch_by_its_file_event_at_speed() {
 /// serving `S`, is queued, and `main` holds the session's submission and
 /// that one alone. Its release is taken, and once the host stops, sluice's
 /// store of the host, `sluice_host`, holds one `v5.WorktreeClaimed` and one
-/// `v5.WorktreeReleased` naming `released`, and `sluice_local`, which holds
+/// `v5.WorktreeReleased` naming `released`, with nothing else but the
+/// submitters it keeps, and `sluice_local`, which holds
 /// the session's submission, holds no event of a claim
 /// (`a-claim-is-an-event-of-sluices-store-of-the-host@f0ccd8ebd752`).
 #[test]
@@ -2784,7 +2849,13 @@ fn a_claimed_worktree_takes_only_its_submitters_submission() {
         assert_eq!(answer, Answer::Ok, "the release is taken");
 
         stopped(&d);
-        let claims = host_store_events(&d);
+        let (claims, others): (Vec<_>, Vec<_>) = host_store_events(&d)
+            .into_iter()
+            .partition(|(name, _)| name.starts_with("v5."));
+        assert!(
+            others.iter().all(|(name, _)| name == "v8.SubmitterKept"),
+            "{others:?}"
+        );
         let names: Vec<&str> = claims.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(
             names,
@@ -2800,7 +2871,9 @@ fn a_claimed_worktree_takes_only_its_submitters_submission() {
         assert_eq!(released["why"], "released", "{released}");
         let local = drive_store_events(&d, "local");
         assert!(
-            local.iter().any(|(name, _)| name == "v1.Submitted"),
+            changes(&local)
+                .iter()
+                .any(|c| c["change"] == "Submitted" && c["submission"] == session),
             "sluice_local holds the session's submission: {local:?}"
         );
         assert!(

@@ -260,7 +260,7 @@ fn the_pushed_refs_against_real_git() {
 
         // A leased push makes a ref the remote lacks, and moves it from what
         // it holds; a stale lease is refused at the ref, which stays.
-        let state = "refs/sluice/state/main";
+        let lead = "refs/sluice/lead/main";
         let push = |rev: &str, name: &str, lease: Option<(&str, &str)>| {
             let refspec = format!("{rev}:{name}");
             git(
@@ -271,39 +271,39 @@ fn the_pushed_refs_against_real_git() {
                 },
             )
         };
-        let t = push(&base, state, Some((state, "")));
+        let t = push(&base, lead, Some((lead, "")));
         assert!(t.out.status.success(), "{:?}", said(&t));
-        assert_eq!(on(&a, &bare, state), Some(base.clone()));
-        let t = push(&moved, state, Some((state, "")));
+        assert_eq!(on(&a, &bare, lead), Some(base.clone()));
+        let t = push(&moved, lead, Some((lead, "")));
         assert_eq!(t.out.status.code(), Some(1));
         let (out, _) = said(&t);
         assert!(
             out.lines().any(|l| l.starts_with("!\t")
-                && l.contains(&format!(":{state}\t"))
+                && l.contains(&format!(":{lead}\t"))
                 && l.contains("[rejected] (stale info)")),
             "{out}"
         );
-        assert_eq!(on(&a, &bare, state), Some(base.clone()));
-        let t = push(&moved, state, Some((state, &base)));
+        assert_eq!(on(&a, &bare, lead), Some(base.clone()));
+        let t = push(&moved, lead, Some((lead, &base)));
         assert!(t.out.status.success(), "{:?}", said(&t));
-        assert_eq!(on(&a, &bare, state), Some(moved.clone()));
+        assert_eq!(on(&a, &bare, lead), Some(moved.clone()));
 
         // Forced with no lease, a push sets the ref whatever it held.
-        let t = push(&format!("+{base}"), state, None);
+        let t = push(&format!("+{base}"), lead, None);
         assert!(t.out.status.success(), "{:?}", said(&t));
-        assert_eq!(on(&a, &bare, state), Some(base.clone()));
+        assert_eq!(on(&a, &bare, lead), Some(base.clone()));
 
         // A listing names each ref a pattern matches, `*` across `/`.
-        let nested = "refs/sluice/state/bolt/x";
+        let nested = "refs/sluice/lead/bolt/x";
         assert!(push(&moved, nested, None).out.status.success());
         let t = git(
             &a,
             Call::List {
-                patterns: &["refs/sluice/state/*"],
+                patterns: &["refs/sluice/lead/*"],
             },
         );
         assert!(t.out.status.success(), "{:?}", said(&t));
-        assert_eq!(said(&t).0, format!("{moved}\t{nested}\n{base}\t{state}\n"));
+        assert_eq!(said(&t).0, format!("{moved}\t{nested}\n{base}\t{lead}\n"));
 
         // A removal is done whether the remote holds the ref or not.
         for _ in 0..2 {
@@ -319,7 +319,7 @@ fn the_pushed_refs_against_real_git() {
             bare.as_path(),
             "echo 'push declined due to repository rule violations' >&2\nexit 1\n",
         );
-        let t = push(&moved, state, Some((state, &base)));
+        let t = push(&moved, lead, Some((lead, &base)));
         std::fs::remove_file(bare.as_path().join("hooks/pre-receive")).unwrap();
         let (out, err) = said(&t);
         assert!(!t.out.status.success());
@@ -332,7 +332,7 @@ fn the_pushed_refs_against_real_git() {
             err.contains("push declined due to repository rule violations"),
             "{err}"
         );
-        assert_eq!(on(&a, &bare, state), Some(base.clone()));
+        assert_eq!(on(&a, &bare, lead), Some(base.clone()));
 
         // A remote whose address holds no repository: git's words, each call.
         let aside = bare.as_path().with_extension("aside");
@@ -349,11 +349,11 @@ fn the_pushed_refs_against_real_git() {
                     prune: false,
                 },
             ),
-            push(&moved, state, None),
+            push(&moved, lead, None),
             git(
                 &a,
                 Call::List {
-                    patterns: &["refs/sluice/state/*"],
+                    patterns: &["refs/sluice/lead/*"],
                 },
             ),
         ];
@@ -1046,7 +1046,8 @@ fn states(od: &OnDisk, branch: &str) -> Vec<String> {
 
 /// `sluice submit`'s main path, on a branch whose shared copy is on a
 /// remote: a session submits to `main` and waits, `sluice host` lands the
-/// submission on the remote's `main`, and nothing else reaches the remote.
+/// submission on the remote's `main`, and nothing else reaches the remote
+/// but the ref that names the branch's lead.
 #[test]
 fn sluice_submit_lands_on_the_remote() {
     crate::support::in_kit(|kit| {
@@ -1063,7 +1064,12 @@ fn sluice_submit_lands_on_the_remote() {
         assert_eq!(states(&od, "main"), ["landed"]);
         let main = on(&od.repo, &origin, "refs/heads/main").unwrap();
         od.repo.git(&["cat-file", "-e", &format!("{main}:a.txt")]);
-        assert_eq!(others(), before);
+        let (leads, rest): (Vec<_>, Vec<_>) = others()
+            .into_iter()
+            .partition(|r| r.starts_with("refs/sluice/lead/"));
+        assert_eq!(leads.len(), 1, "{leads:?}");
+        assert!(leads[0].starts_with("refs/sluice/lead/main "), "{leads:?}");
+        assert_eq!(rest, before);
     });
 }
 
@@ -1075,11 +1081,10 @@ fn refs_here(repo: &Repo, prefix: &str) -> Vec<String> {
         .collect()
 }
 
-/// record-start's "The files after a landing" and "The refs after a
-/// landing": after a submission, its run and its landing, the remote's
-/// `refs/sluice` holds submitted heads, combinations and leads alone, the
-/// clone fetched none of the kinds that earlier sluices kept, and no file of
-/// a branch's records is in the clone's common folder.
+/// record-start's "After a day of work": after a submission, its run and its
+/// landing, the remote's `refs/sluice` holds submitted heads, combinations
+/// and leads alone, the clone fetched none of the kinds that earlier sluices
+/// kept, and no file of a branch's records is in the clone's common folder.
 #[test]
 fn refs_sluice_holds_only_its_five_kinds() {
     crate::support::in_kit(|kit| {
@@ -1095,7 +1100,8 @@ fn refs_sluice_holds_only_its_five_kinds() {
                 assert!(kinds.contains(&kind), "{held}");
             }
         }
-        for kind in ["state", "runs", "ids", "logs"] {
+        assert!(on(&od.repo, &origin, "refs/sluice/lead/main").is_some());
+        for kind in ["state", "hosts", "observed", "runs", "ids", "logs"] {
             let fetched = refs_here(&od.repo, &format!("refs/sluice-fetched/origin/{kind}/"));
             assert_eq!(fetched, Vec::<String>::new());
         }
@@ -1114,7 +1120,7 @@ fn refs_sluice_holds_only_its_five_kinds() {
     });
 }
 
-/// record-start's "The old log of signed runs": a remote that holds
+/// record-start's "A remote with old runs": a remote that holds
 /// `refs/sluice/runs/box` holds it unchanged after a landing, and the clone
 /// never fetched it, nor what it names.
 #[test]
