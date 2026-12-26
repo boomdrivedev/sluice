@@ -816,6 +816,7 @@ impl Sluice<'_> {
                 id: crate::turns::new_id(&self.peer.name, &req.branch),
                 launch: None,
                 lease: None,
+                launched_at: None,
                 span: crate::life::span_of(req.trace.as_deref()),
                 takes: Vec::new(),
             });

@@ -120,6 +120,7 @@ pub(super) fn submit(work: &str, number: u64) -> queue::Submit {
             id: super::event_id(&[work.as_bytes(), &number.to_be_bytes()]),
             launch: None,
             lease: None,
+            launched_at: None,
             span: None,
             takes: Vec::new(),
         }],

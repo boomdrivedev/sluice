@@ -8,7 +8,7 @@ use std::time::Duration;
 use sluice_seams::SignedRun;
 
 use super::super::super::forming::{lacking, OpenLacking};
-use super::super::super::lead::{Barred, Cloud, Lead, Next, Sight};
+use super::super::super::lead::{reread, Barred, Cloud, Lead, Next, Reread, Sight};
 use super::*;
 
 /// What becomes of a run.
@@ -69,6 +69,8 @@ struct Rounds {
     /// The next answers of a push are not known, though it moved the branch
     /// where this says so.
     unknown: Vec<bool>,
+    /// When each of those answers did not come.
+    unanswered: Vec<String>,
     /// A push that moved nothing is only late: it arrives before the next lead
     /// ref moves where this says so, and else after it.
     stray: Option<bool>,
@@ -95,6 +97,7 @@ impl Rounds {
             held: false,
             refuses: false,
             unknown: Vec::new(),
+            unanswered: Vec::new(),
             stray: None,
             late,
             remote: [Remote::Takes; 4],
@@ -129,10 +132,17 @@ impl Rounds {
     fn tell(&mut self, host: usize, request: Request) {
         match self.w.ask(host, request) {
             Ok(_) | Err(Refusal::NotLead | Refusal::NotMoved | Refusal::Unordered) => {}
-            Err(Refusal::ReadAgain) => {}
+            Err(Refusal::ReadAgain | Refusal::Refused(_)) => {}
             Err(why) => panic!("{why}"),
         }
         self.w.order(host);
+    }
+
+    /// `host` stopped, or it waits since the store refused an event of it.
+    fn quiet(&self, host: usize) -> bool {
+        let own = &self.w.hosts[host];
+        let refused = own.refused.as_ref();
+        own.stopped || refused.is_some_and(|r| r.tries.waits(0, &self.w.now()))
     }
 
     /// What `host` sees of the lead.
@@ -209,10 +219,20 @@ impl Rounds {
                 self.barred[host].refused("o/r", "main", self.now());
                 continue;
             }
-            self.barred[host].moved("o/r", "main");
+            // An old push that arrives between its read of the ref and its
+            // move changes the value that the move expects.
+            let (read, own) = (self.w.values, &self.w.hosts[host]);
+            let own = (own.name, own.term.unwrap_or_default());
             if self.stray == Some(true) {
                 self.w.strays_arrive();
             }
+            if read != self.w.values {
+                match reread(own, self.w.lead) {
+                    Reread::Stops => continue,
+                    Reread::Moves | Reread::GoesOn => {}
+                }
+            }
+            self.barred[host].moved("o/r", "main");
             self.w.goes_on(host);
             self.w.strays_arrive();
             return Some(host);
@@ -263,7 +283,11 @@ impl Rounds {
                 let of = (own.name, own.term.unwrap());
                 self.w.strays.push((of, landing));
             }
-            self.w.hosts[lead].out = None;
+            let now = self.w.now();
+            let own = &mut self.w.hosts[lead];
+            own.out = None;
+            own.unanswered = Some(Tries::again(own.unanswered.take(), &now));
+            self.unanswered.push(now);
             let after = std::time::Duration::from_secs(900);
             let end = Ends::TimedOut {
                 after,
@@ -274,6 +298,7 @@ impl Rounds {
             self.w.order(lead);
             return;
         }
+        self.w.hosts[lead].unanswered = None;
         let came = self.w.push(lead, &landing);
         self.w.pushed(lead, &landing, came);
     }
@@ -286,7 +311,7 @@ impl Rounds {
         let Some(lead) = self.lead() else {
             return;
         };
-        if self.w.hosts[lead].stopped {
+        if self.quiet(lead) {
             return;
         }
         // The open landing first. Its push runs beside the rest.
@@ -331,18 +356,18 @@ impl Rounds {
             };
             self.tell(lead, Request::OpenLacking(open));
         }
-        if self.w.hosts[lead].stopped {
+        if self.quiet(lead) {
             return;
         }
         // Only then it forms or lands.
         self.w.form(lead);
         self.runs(lead);
-        if self.w.hosts[lead].stopped {
+        if self.quiet(lead) {
             return;
         }
         if self.w.line().doc.landing.is_none() {
             match self.w.land(lead) {
-                Ok(_) | Err(Refusal::ReadAgain | Refusal::Unordered) => {}
+                Ok(_) | Err(Refusal::ReadAgain | Refusal::Unordered | Refusal::Refused(_)) => {}
                 Err(why) => panic!("{why}"),
             }
             self.w.order(lead);
@@ -522,6 +547,22 @@ impl Rounds {
         request.read.tip = Some(self.w.tip.clone());
         request.read.recorded = self.w.seen(ASKS).doc.base;
         request.heads[0].submitted.head = commit(head);
+        self.tell(ASKS, Request::Submit(request));
+    }
+
+    /// Works of a launch that was launched in this minute, together.
+    fn submit_of(&mut self, works: &[&str], n: u64, launch: &str, minute: u64) {
+        let mut request = submit(works[0], n);
+        request.read.tip = Some(self.w.tip.clone());
+        request.read.recorded = self.w.seen(ASKS).doc.base;
+        for (work, n) in works[1..].iter().zip(n + 1..) {
+            request.heads.extend(submit(work, n).heads);
+        }
+        for (work, head) in works.iter().zip(&mut request.heads) {
+            head.submitted.head = commit(&format!("{work}-{launch}"));
+            head.launch = Some(launch.into());
+            head.launched_at = Some(format!("2026-12-25T10:{minute:02}:00Z"));
+        }
         self.tell(ASKS, Request::Submit(request));
     }
 
@@ -797,6 +838,85 @@ sequences! {
         r.submit_under("x", 2, 6);
     } => &[LANDED, LEFT];
 
+    older_work_that_arrives_while_a_newer_launch_waits: |r| {
+        r.submit_of(&["x"], 1, "newer", 9);
+        r.submit_of(&["x"], 2, "older", 3);
+    } => &[LANDED, LEFT];
+
+    older_work_that_arrives_after_a_newer_launch_landed: |r| {
+        r.submit_of(&["x"], 1, "newer", 9);
+        r.until("landed", |w| w.state(1).is_out());
+        r.submit_of(&["x"], 2, "older", 3);
+        r.submit_of(&["x"], 3, "newest", 12);
+    } => &[LANDED, LEFT, LANDED];
+
+    a_group_with_older_work_leaves_whole: |r| {
+        r.submit_of(&["x"], 1, "newer", 9);
+        r.submit_of(&["y", "x"], 2, "older", 3);
+    } => &[LANDED, LEFT, LEFT];
+
+    a_group_that_a_newer_launch_takes_one_of: |r| {
+        r.submit_of(&["y", "x"], 1, "older", 3);
+        r.submit_of(&["x"], 3, "newer", 9);
+    } => &[LANDED, RATHER_LEFT, LANDED];
+
+    a_member_that_arrives_after_its_group_went_out: |r| {
+        let request = |w: &World| {
+            let mut request = submit("x", 1);
+            request.read.tip = Some(w.tip.clone());
+            request.read.recorded = w.seen(ASKS).doc.base;
+            request.heads.extend(submit("y", 2).heads);
+            for (n, head) in request.heads.iter_mut().enumerate() {
+                head.submitted.head = commit(&format!("member-{n}"));
+            }
+            request
+        };
+        let request = request(&r.w);
+        r.w.ask(ASKS, Request::Submit(request)).unwrap();
+        let second = r.w.hosts[ASKS].waiting.pop().unwrap();
+        r.w.order(ASKS);
+        withdraw(&mut r.w, 1);
+        r.until("gone", |w| w.state(1).is_out());
+        r.w.hosts[ASKS].waiting.push(second);
+        r.w.order(ASKS);
+    } => &[LEFT, LEFT];
+
+    three_pushes_in_a_row_with_no_known_end: |r| {
+        r.unknown = vec![false; 5];
+        r.submit("x", 1);
+        r.submit("y", 2);
+        r.finish();
+        // One host alone gives the count, which goes with its process.
+        if r.w.hosts.iter().all(|h| !h.stopped) {
+            let at = |t: &String| t[14..16].parse::<u64>().unwrap() * 60 + t[17..19].parse::<u64>().unwrap();
+            let ends: Vec<u64> = r.unanswered.iter().map(at).collect();
+            let gaps: Vec<u64> = ends.windows(2).map(|w| w[1] - w[0]).collect();
+            assert_eq!(gaps.len(), 4);
+            assert!(gaps[1] >= 5 && gaps[2] >= 10 && gaps[3] >= 20, "{gaps:?}");
+        }
+    } => &[LANDED, LANDED];
+
+    events_of_the_lead_that_the_store_refuses: |r| {
+        r.fates = |of, _| match of.contains(&2) {
+            true => Fate::Fails,
+            false => Fate::Passes,
+        };
+        r.w.refuses = vec![
+            |e| matches!(e, Event::CombinationFormed(_)),
+            |e| matches!(e, Event::RunPlanned(_)),
+            |e| matches!(e, Event::CombinationFailed(_)),
+            |e| matches!(e, Event::SubmissionRejected(_)),
+            |e| matches!(e, Event::SubmissionRejected(_)),
+            |e| matches!(e, Event::LandingStarted(_)),
+            |e| matches!(e, Event::LandingCompleted(_)),
+        ];
+        r.submit("x", 1);
+        r.submit("y", 2);
+        r.submit("z", 3);
+        r.finish();
+        assert!(r.w.refuses.is_empty(), "the store refused each of them");
+    } => &[LANDED, FAILED, LANDED];
+
     a_failure_beside_work_that_is_leaving: |r| {
         r.fates = |of, _| match of.contains(&2) {
             true => Fate::Fails,
@@ -1051,4 +1171,30 @@ fn stopped_after_each_event(sequence: &Sequence) {
         }
     }
     assert!(faults.is_empty(), "stopped {}", faults.join("\nstopped "));
+}
+
+/// With no cloud, each computer has a store of its own. Two that both read an
+/// empty lead ref each take the first term, and the remote takes one move of
+/// the ref. The other then finds its own term under another computer's name:
+/// it stops, decides nothing, and says who leads.
+#[test]
+fn of_two_computers_that_read_an_empty_lead_ref_one_leads() {
+    let mut stores = [World::new(&["a"]), World::new(&["b"])];
+    for w in &mut stores {
+        w.take_term(A);
+        w.order(A);
+    }
+    let [a, b] = &mut stores;
+    a.goes_on(A);
+    let own = ("b", b.hosts[A].term.unwrap());
+    assert_eq!(own.1, a.hosts[A].term.unwrap());
+    assert_eq!(reread(own, a.lead), Reread::Stops);
+    assert_eq!(b.ask(A, Request::Answer).unwrap_err(), Refusal::NotMoved);
+    let sight = Sight {
+        cloud: Cloud::None,
+        lead: Lead::Computer(a.lead.unwrap().0.into()),
+        refused: None,
+        lease: LEASE,
+    };
+    assert_eq!(sight.next(), Next::LedBy("a".into()));
 }

@@ -20,6 +20,7 @@ use super::super::runs::{By, Claim, Claimer, End, Hold, How, Judge, Spare};
 use super::super::{
     forming, BranchKey, Job, Machine, Outcome, Pushing, Refusal, Request, RunRef, Stood, Turn,
 };
+use super::super::{Refused, Tries};
 use super::{asked, submit};
 use crate::line::Line;
 use crate::ops::Requester;
@@ -66,6 +67,10 @@ struct Host {
     push: Pushing,
     /// Its own push that has no answer.
     out: Option<Act<Job>>,
+    /// Its pushes in a row with no known end.
+    unanswered: Option<Tries>,
+    /// The store refused an event of it.
+    refused: Option<Refused>,
     /// It stopped, and says nothing any more.
     stopped: bool,
     /// The commits that it alone has.
@@ -82,7 +87,11 @@ struct World {
     been: Vec<Rev>,
     /// The host and the term that the lead ref names.
     lead: Option<(&'static str, u64)>,
+    /// How often the lead ref changed: each push gives it a new value.
+    values: u64,
     turns: u64,
+    /// The next event that each of these picks is refused by the store.
+    refuses: Vec<fn(&Event) -> bool>,
     /// The checks that the gate requires.
     require: &'static str,
     /// The branch is on this computer alone, with no remote and no cloud:
@@ -119,6 +128,8 @@ impl World {
             moved: false,
             push: Pushing::Unread,
             out: None,
+            unanswered: None,
+            refused: None,
             stopped: false,
             holds: BTreeSet::new(),
         };
@@ -128,7 +139,9 @@ impl World {
             tip: commit("b0"),
             been: vec![commit("b0")],
             lead: None,
+            values: 0,
             turns: 0,
+            refuses: Vec::new(),
             require: "a:test",
             alone: false,
             adds: false,
@@ -238,6 +251,8 @@ impl World {
                 waiting: Some(own.waiting.clone()),
                 moved: own.moved,
                 push: own.push,
+                unanswered: own.unanswered.clone(),
+                refused: own.refused.clone(),
                 ..Stood::default()
             },
         };
@@ -308,6 +323,19 @@ impl World {
                 let (_, happens) = self.before.remove(n);
                 happens(self);
             }
+            if let Some(n) = self.refuses.iter().position(|is| is(&event)) {
+                self.refuses.remove(n);
+                // What rests on it goes with it.
+                let now = self.now();
+                let own = &mut self.hosts[host];
+                let before = own.refused.take().map(|r| r.tries);
+                own.refused = Some(Refused {
+                    words: "it is too large".into(),
+                    tries: Tries::again(before, &now),
+                });
+                return;
+            }
+            self.hosts[host].refused = None;
             self.log.push((event, name));
             if self.stop == Some(self.log.len()) {
                 self.stops();
@@ -329,7 +357,11 @@ impl World {
 
     /// `host` asks, and its events get their places at once.
     fn make(&mut self, host: usize, request: Request) {
-        self.ask(host, request).unwrap();
+        match self.ask(host, request) {
+            // The store refused an event of it, and it waits.
+            Ok(_) | Err(Refusal::Refused(_)) => {}
+            Err(why) => panic!("{why}"),
+        }
         self.order(host);
     }
 
@@ -367,6 +399,7 @@ impl World {
         let own = &self.hosts[host];
         if !self.alone {
             self.lead = Some((own.name, own.term.unwrap()));
+            self.values += 1;
         }
         self.hosts[host].moved = true;
         let landing = self.line().doc.landing;
@@ -423,6 +456,7 @@ impl World {
             return Came::LeadLost;
         }
         if self.tip == landing.from {
+            self.values += 1;
             self.tip = landing.to.clone();
             self.been.push(self.tip.clone());
         }
@@ -434,6 +468,7 @@ impl World {
     fn strays_arrive(&mut self) {
         for (of, landing) in std::mem::take(&mut self.strays) {
             if self.lead == Some(of) && self.tip == landing.from {
+                self.values += 1;
                 self.tip = landing.to.clone();
                 self.been.push(self.tip.clone());
             }
@@ -489,9 +524,10 @@ impl World {
     /// The lead forms each combination and plans its runs.
     fn form(&mut self, host: usize) {
         loop {
-            let acts = self
-                .ask(host, Request::Arrange(self.arrange(host)))
-                .unwrap();
+            let acts = match self.ask(host, Request::Arrange(self.arrange(host))) {
+                Err(Refusal::Refused(_)) => return,
+                acts => acts.unwrap(),
+            };
             let Some(act) = acts.into_iter().next() else {
                 break;
             };

@@ -389,7 +389,7 @@ fn work_that_no_check_reads_lands_beside_what_is_tested() {
 fn a_combination_given_up_says_why() {
     use v8::CombinationDiscardedReason as Why;
     type Gives = fn(&mut World) -> Arrange;
-    let cases: [(Gives, Why); 5] = [
+    let cases: [(Gives, Why); 4] = [
         (
             |w| {
                 w.withdraw(A, 1);
@@ -406,14 +406,6 @@ fn a_combination_given_up_says_why() {
                 read
             },
             Why::ApprovalMissing,
-        ),
-        (
-            |w| {
-                w.make(A, amend(2, None, Some(5)));
-                w.make(A, Request::Answer);
-                w.arrange(A)
-            },
-            Why::OrderChanged,
         ),
         (
             |w| {
@@ -438,10 +430,13 @@ fn a_combination_given_up_says_why() {
         let first = w.combination(A, &[1]);
         let read = gives(&mut w);
         // The queue is formed anew, whole.
-        for _ in 0..3 {
+        for _ in 0..4 {
             let acts = w.ask(A, Request::Arrange(read.clone())).unwrap();
             for act in acts {
-                let merged = commit(act.id());
+                let Job::Merge(merge) = act.job() else {
+                    panic!("{act:?}");
+                };
+                let merged = commit(&format!("{}+{}", merge.onto(), merge.head));
                 let end = Ends::Done(Outcome::Merged(merged));
                 w.hear(A, &Message::Ended { act, end }).unwrap();
             }

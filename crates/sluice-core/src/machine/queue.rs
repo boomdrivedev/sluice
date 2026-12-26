@@ -52,6 +52,8 @@ pub struct Head {
     pub launch: Option<String>,
     /// The number of the launch's lease that it is submitted under.
     pub lease: Option<u64>,
+    /// When that launch was launched, the same under each of its leases.
+    pub launched_at: Option<String>,
     /// The trace context of the submission's own span.
     pub span: Option<String>,
     /// The takes of this branch that its work holds open.
@@ -195,7 +197,7 @@ fn same_ask(line: &Line, submission: u64, head: &Head) -> bool {
     let waiting = line.doc.named.waiting.get(&submission);
     waiting.is_none_or(|w| {
         // Work is submitted here to land on its verdict.
-        w.lease == head.launch.clone().zip(head.lease) && !w.owed() && !w.manual
+        w.launch == head.launch && w.lease == head.lease && !w.owed() && !w.manual
     })
 }
 
@@ -237,6 +239,7 @@ pub(super) fn submit(draft: &mut Draft, submit: &Submit) -> Result<(), Refusal> 
             id: head.id.clone(),
             launch: head.launch.clone(),
             lease: head.lease,
+            launched_at: head.launched_at.clone(),
             head: head.submitted.head.clone(),
             from: head.session.from.clone(),
             attempt,
@@ -249,7 +252,7 @@ pub(super) fn submit(draft: &mut Draft, submit: &Submit) -> Result<(), Refusal> 
             drive: submit.drive.clone(),
             takes: takes_in(&draft.line, &head.session.from),
         })));
-        draft.came(head.number);
+        draft.came(head.number, submit.heads.len());
     }
     if draft.named() {
         super::landing::answer_if_leads(draft);
@@ -315,9 +318,9 @@ pub(super) fn amend(draft: &mut Draft, amend: &Amend) -> Result<(), Refusal> {
 }
 
 impl Draft {
-    /// The submission `number`, which this decision made, waits as the
-    /// others of the log do.
-    pub(super) fn came(&mut self, number: u64) {
+    /// The submission `number`, which this decision made with as many as
+    /// `together`, waits as the others of the log do.
+    pub(super) fn came(&mut self, number: u64, together: usize) {
         if !self.named() {
             return;
         }
@@ -332,9 +335,10 @@ impl Draft {
         let came = super::log::Came {
             number,
             id: &new.id,
-            lease: new.launch.clone().zip(new.lease),
-            // One decision brings each of them.
-            group: group.as_deref().map(|group| (group, 1)),
+            launch: new.launch.as_deref(),
+            lease: new.lease,
+            launched_at: new.launched_at.as_deref(),
+            group: group.as_deref().map(|group| (group, together)),
             unknown: Vec::new(),
         };
         super::log::came(&mut self.line, came);

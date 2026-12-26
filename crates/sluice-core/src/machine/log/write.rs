@@ -2,7 +2,7 @@
 //! thing that happened, all of one decision in one commit
 //! (`each-thing-that-happens-on-a-branch-is-one-event@3c31686ac9bd`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::checks::{RESULT_REFUSED, UNCOUNTED};
 use super::super::{wire, Change, Discard, Judged, RunRead, RunRef, Turn, WhyDropped};
@@ -10,8 +10,8 @@ use super::calls::Call;
 use super::Problem;
 use crate::line::{Line, RunOwner};
 use crate::records::{
-    CandidateState, CheckOutcome, Ended, FailedTask, LandingIntent, RecordedTests, SystemRun,
-    GROUP_BROKEN, NOT_NEEDED, NO_SUCH_ORDER, RESUBMISSION, SETTINGS_CHECK,
+    Candidate, CandidateState, CheckOutcome, Ended, FailedTask, LandingIntent, RecordedTests,
+    SystemRun, GROUP_BROKEN, NOT_NEEDED, NO_SUCH_ORDER, RESUBMISSION, SETTINGS_CHECK,
 };
 use sluice_events::{v8, Event};
 use sluice_seams::{
@@ -38,6 +38,7 @@ pub fn events(line: &Line, decision: Decision<'_>, changes: &[Change]) -> Vec<Ev
         line,
         decision,
         changes,
+        given_up: BTreeSet::new(),
         runs: BTreeMap::new(),
         opened: BTreeMap::new(),
         ids: BTreeMap::new(),
@@ -141,6 +142,8 @@ struct Says<'a> {
     line: &'a Line,
     decision: Decision<'a>,
     changes: &'a [Change],
+    /// The combinations that it said are given up.
+    given_up: BTreeSet<String>,
     /// The runs that the decision plans, by their owner and place.
     runs: BTreeMap<RunRef, String>,
     /// How many of them each combination has so far.
@@ -233,6 +236,7 @@ impl Says<'_> {
                         submitted_by: new.from.agent.clone(),
                         launch_id: new.launch.clone(),
                         lease_number: new.lease.map(number),
+                        launched_at: new.launched_at.clone(),
                         land_after_submission_ids: after,
                         priority: new.priority,
                         drive_id: new.drive.clone(),
@@ -254,11 +258,20 @@ impl Says<'_> {
                 );
             }
             Change::Withdrawn { submission, by, .. } => {
+                self.given_up(Discard::Left, |c| c.submissions.contains(submission));
                 let submission_id = self.submission(*submission);
                 use v8::SubmissionWithdrawnReason as Why;
                 let waiting = self.line.doc.named.waiting.get(submission);
                 let (reason, error_message) = match by.as_str() {
-                    RESUBMISSION => (Why::Replaced, None),
+                    RESUBMISSION => {
+                        let newer = self.newer_launch(*submission);
+                        let why = newer.map(|launch| {
+                            format!(
+                                "the launch {launch} of this branch is newer, and its work came"
+                            )
+                        });
+                        (Why::Replaced, why)
+                    }
                     NOT_NEEDED => (Why::NoLongerNeeded, None),
                     NO_SUCH_ORDER => {
                         let unknown = waiting.map(|w| w.unknown.join(", "));
@@ -295,7 +308,7 @@ impl Says<'_> {
                     MergeConflictFound {
                         submission_id,
                         branch_revision: base.map(|b| b.0).unwrap_or_default(),
-                        conflicting_paths: paths.iter().take(PATHS).cloned().collect(),
+                        conflicting_paths: named(paths),
                         conflicting_path_count: number(paths.len()),
                         conflicting_submission_ids: with,
                         lead_term: self.term(),
@@ -309,6 +322,9 @@ impl Says<'_> {
                 submissions,
                 ..
             } => {
+                // They are combined anew only where the work that landed beside
+                // it no longer merges with it, or where it had its end.
+                self.given_up(Discard::Unfit, |c| c.submissions == *submissions);
                 let submission_ids = submissions.iter().map(|n| self.submission(*n)).collect();
                 say!(
                     self,
@@ -355,6 +371,8 @@ impl Says<'_> {
                 submission,
                 combination,
             } => {
+                let other = |c: &Candidate| c.submissions.contains(submission);
+                self.given_up(Discard::Left, |c| c.id != *combination && other(c));
                 let submission_id = self.submission(*submission);
                 say!(
                     self,
@@ -461,21 +479,7 @@ impl Says<'_> {
                 }
             }
             Change::CombinationDropped { combination, why } => {
-                use v8::CombinationDiscardedReason as Why;
-                say!(
-                    self,
-                    CombinationDiscarded {
-                        combination_id: combination.clone(),
-                        reason: match why {
-                            Discard::Left => Why::SubmissionLeft,
-                            Discard::Approval => Why::ApprovalMissing,
-                            Discard::Order => Why::OrderChanged,
-                            Discard::Unfit => Why::NoLongerMerges,
-                            Discard::Moved => Why::BranchMoved,
-                        },
-                        lead_term: self.term(),
-                    }
-                );
+                self.given_up(*why, |c| c.id == *combination);
             }
             Change::NotAsked {
                 combination,
@@ -558,14 +562,17 @@ impl Says<'_> {
                     lead_term: self.term(),
                 }
             ),
-            Change::BranchMoved { from, to } => say!(
-                self,
-                BranchMoved {
-                    from_revision: from.as_ref().map(|r| r.0.clone()),
-                    to_revision: to.0.clone(),
-                    lead_term: self.term(),
-                }
-            ),
+            Change::BranchMoved { from, to } => {
+                self.given_up(Discard::Moved, |_| true);
+                say!(
+                    self,
+                    BranchMoved {
+                        from_revision: from.as_ref().map(|r| r.0.clone()),
+                        to_revision: to.0.clone(),
+                        lead_term: self.term(),
+                    }
+                );
+            }
             Change::BranchReleased => {
                 let base = self.line.doc.base.as_ref();
                 let lacked = self.line.doc.held.as_ref().map(|h| &h.lacks);
@@ -627,6 +634,56 @@ impl Says<'_> {
             // computer can use is none of the shared log's.
             _ => {}
         }
+    }
+
+    /// Each combination that `is` picks is given up. One that failed has its
+    /// end already.
+    fn given_up(&mut self, why: Discard, is: impl Fn(&Candidate) -> bool) {
+        use v8::CombinationDiscardedReason as Why;
+        let line = self.line;
+        for c in line.doc.candidates.iter().filter(|c| is(c)) {
+            let ends = c.state.failed() || c.state == CandidateState::NotPassed;
+            if ends || !self.given_up.insert(c.id.clone()) {
+                continue;
+            }
+            say!(
+                self,
+                CombinationDiscarded {
+                    combination_id: c.id.clone(),
+                    reason: match why {
+                        Discard::Left => Why::SubmissionLeft,
+                        Discard::Approval => Why::ApprovalMissing,
+                        Discard::Order => Why::OrderChanged,
+                        Discard::Unfit => Why::NoLongerMerges,
+                        Discard::Moved => Why::BranchMoved,
+                    },
+                    lead_term: self.term(),
+                }
+            );
+        }
+    }
+
+    /// The launch that is newer than that of `submission`, where the log holds
+    /// work of one.
+    fn newer_launch(&self, submission: u64) -> Option<String> {
+        let named = &self.line.doc.named;
+        let new = self.changes.iter().find_map(|change| match change {
+            Change::Submitted(new) if new.submission == submission => Some(new),
+            _ => None,
+        });
+        let newer = match new {
+            Some(new) => {
+                let at = new.launched_at.as_deref();
+                named.newer(&new.from.worktree, new.launch.as_deref()?, at)?
+            }
+            None => {
+                let waiting = named.waiting.get(&submission).filter(|w| w.late)?;
+                let work = &self.line.subs.get(&submission)?.from.worktree;
+                let newest = named.launches.get(work)?;
+                (Some(&newest.launch) != waiting.launch.as_ref()).then_some(newest)?
+            }
+        };
+        Some(newer.launch.clone())
     }
 
     /// The start or the end of a call to the outside.
@@ -1064,8 +1121,8 @@ impl Says<'_> {
             CombinationFailed {
                 combination_id: combination.into(),
                 reason,
-                failed_checks,
-                unsigned_checks,
+                failed_checks: named(&failed_checks),
+                unsigned_checks: named(&unsigned_checks),
                 blames_submission,
                 max_parallel_combinations: number(most_at_once),
                 lead_term: self.term(),
@@ -1126,9 +1183,6 @@ impl Says<'_> {
         );
     }
 }
-
-/// How many conflicting paths an event names; it counts them all.
-const PATHS: usize = 50;
 
 /// How many runs `change` plans of `combination`.
 fn plans(change: &Change, combination: &str) -> usize {

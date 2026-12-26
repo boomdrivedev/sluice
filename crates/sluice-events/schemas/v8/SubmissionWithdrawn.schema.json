@@ -60,7 +60,7 @@
         "group_incomplete",
         "no_longer_needed"
       ],
-      "description": "Replaced: a newer submission came from the same branch, the launch has a newer lease, or another launch's work already waits from that branch."
+      "description": "Replaced: a newer submission came from the same branch, the launch has a newer lease, or the branch has a newer launch."
     },
     "error_message": {
       "type": [

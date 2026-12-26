@@ -617,6 +617,7 @@ impl Reads<'_> {
             id: e.submission_id.clone(),
             launch: e.launch_id.clone(),
             lease: e.lease_number.map(count),
+            launched_at: e.launched_at.clone(),
             head: Rev::new(&e.head_revision),
             from: Submitter {
                 agent: e.submitted_by.clone(),
@@ -636,12 +637,14 @@ impl Reads<'_> {
             drive: e.drive_id.clone(),
             takes: e.merges_base_branch.clone(),
         };
-        let lease = new.launch.clone().zip(new.lease);
+        let lease = new.lease;
         self.make(line, &Change::Submitted(Box::new(new)));
         let came = Came {
             number: submission,
             id: &e.submission_id,
+            launch: e.launch_id.as_deref(),
             lease,
+            launched_at: e.launched_at.as_deref(),
             group: group.map(|id| (id, size)),
             unknown,
         };
@@ -674,6 +677,7 @@ impl Reads<'_> {
             handed_over_to: None,
         };
         self.make(line, &change);
+        line.doc.named.left(submission);
         Some(())
     }
 
@@ -1120,6 +1124,11 @@ impl Reads<'_> {
             line.doc.named.untaken(submissions, systems, &e.at);
         }
         self.make(line, &change);
+        // Nobody is blamed for it, so it has its end here.
+        if !e.blames_submission {
+            let (combination, why) = (e.combination_id.clone(), Discard::Order);
+            self.make(line, &Change::CombinationDropped { combination, why });
+        }
         Some(())
     }
 

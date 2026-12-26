@@ -41,6 +41,7 @@ pub(super) fn take(draft: &mut Draft, take: &Take) {
         id: id_of(draft, take),
         launch: None,
         lease: None,
+        launched_at: None,
         head: take.head.clone(),
         from: Submitter {
             agent: take.base.clone(),
@@ -60,7 +61,7 @@ pub(super) fn take(draft: &mut Draft, take: &Take) {
         drive: None,
         takes: Some(take.base.clone()),
     })));
-    draft.came(take.number);
+    draft.came(take.number, 1);
     super::landing::answer_if_leads(draft);
 }
 

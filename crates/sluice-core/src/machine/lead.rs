@@ -3,7 +3,7 @@
 //! through one seam, and no event says any of it
 //! (`only-a-branchs-lead-decides-for-the-branch@14ac211cb757`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 /// What a host sees of the lead of one branch.
@@ -99,6 +99,29 @@ impl Sight {
     }
 }
 
+/// What a lead does after the lead ref did not hold the value that its push
+/// expected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reread {
+    /// Another host leads, and it stops.
+    Stops,
+    /// It moves the ref from the value just read, and reads the branch.
+    Moves,
+    /// Its earlier move arrived: it reads the branch and goes on.
+    GoesOn,
+}
+
+/// What the lead `own`, by its computer and its term, does where the lead ref
+/// now names `found`, or nobody. A push of an old lead that arrived late can
+/// have left a lower term there.
+pub fn reread(own: (&str, u64), found: Option<(&str, u64)>) -> Reread {
+    match found {
+        Some(found) if found == own => Reread::GoesOn,
+        Some((_, term)) if term >= own.1 => Reread::Stops,
+        _ => Reread::Moves,
+    }
+}
+
 /// How long a host waits after a first refusal. Each further one in a row
 /// doubles it, up to the lease.
 const FIRST: Duration = Duration::from_secs(5);
@@ -121,6 +144,8 @@ pub struct Barred {
     /// The branches whose lead ref the remote did not let it move, though its
     /// value was the one expected.
     refs: BTreeMap<(String, String), Row>,
+    /// The repositories whose remote let it move a lead ref since it started.
+    moves: BTreeSet<String>,
 }
 
 impl Barred {
@@ -143,12 +168,16 @@ impl Barred {
     /// The remote of `repository` moved the lead ref of `branch`.
     pub fn moved(&mut self, repository: &str, branch: &str) {
         self.answered(repository);
+        self.moves.insert(repository.into());
         self.refs.remove(&(repository.into(), branch.into()));
     }
 
-    /// The repositories that it says it can not push to.
+    /// The repositories that it says it can not push to. A remote that moved
+    /// one lead ref of a repository for it and refuses another is one that it
+    /// can push to: the refusal is of that branch alone.
     pub fn repositories(&self) -> Vec<&str> {
         let refs = self.refs.keys().map(|(repository, _)| repository);
+        let refs = refs.filter(|repository| !self.moves.contains(*repository));
         let mut all: Vec<&str> = self
             .remotes
             .keys()
@@ -255,6 +284,32 @@ mod tests {
             lease: LEASE,
         };
         assert_eq!(sight.next(), Next::LedBy("studio".into()));
+    }
+
+    #[test]
+    fn a_lead_ref_that_changed_says_who_leads() {
+        let own = ("studio", 7);
+        assert_eq!(reread(own, Some(("studio", 7))), Reread::GoesOn);
+        assert_eq!(reread(own, Some(("laptop", 7))), Reread::Stops);
+        assert_eq!(reread(own, Some(("laptop", 8))), Reread::Stops);
+        assert_eq!(reread(own, Some(("studio", 8))), Reread::Stops);
+        assert_eq!(reread(own, Some(("laptop", 6))), Reread::Moves);
+        assert_eq!(reread(own, None), Reread::Moves);
+    }
+
+    /// A remote that refuses the lead ref of one branch, and moves that of
+    /// another, takes no other branch of the repository from its lead.
+    #[test]
+    fn a_ref_refused_beside_one_that_moves_is_of_its_branch_alone() {
+        let mut own = Barred::default();
+        own.refused("o/r", "main", secs(0));
+        assert_eq!(own.repositories(), ["o/r"]);
+        own.moved("o/r", "next");
+        assert!(own.repositories().is_empty());
+        own.refused("o/r", "main", secs(9));
+        assert!(own.repositories().is_empty());
+        let waits = own.of_ref("o/r", "main", LEASE, secs(10));
+        assert_eq!(waits, Some(Waited::NotYet));
     }
 
     #[test]

@@ -79,6 +79,7 @@ pub(super) fn answer(draft: &mut Draft) {
     }
     let landing = draft.line.doc.landing.as_ref();
     let lands = landing.map(|l| l.ids.clone()).unwrap_or_default();
+    let mut left = BTreeSet::new();
     for submission in owed.into_iter().filter(|id| !lands.contains(id)) {
         let named = &draft.line.doc.named;
         let Some(waiting) = named.waiting.get(&submission) else {
@@ -86,18 +87,23 @@ pub(super) fn answer(draft: &mut Draft) {
         };
         // A group that one leaves before it is whole goes out whole.
         let group = waiting.group.as_ref().and_then(|id| named.groups.get(id));
-        let (by, leave) = match (group, &waiting.asked_out) {
-            (Some(group), _) => (GROUP_BROKEN.to_string(), group.here.clone()),
-            (None, Some(asked)) => (asked.by.clone(), vec![submission]),
-            (None, None) if waiting.replaced_by.is_some() => {
-                (RESUBMISSION.to_string(), vec![submission])
+        let leave = group.map_or(vec![submission], |group| group.here.clone());
+        let by = |id: &u64| {
+            let w = named.waiting.get(id).unwrap_or(waiting);
+            match &w.asked_out {
+                _ if w.late => RESUBMISSION.to_string(),
+                _ if group.is_some() || w.broken => GROUP_BROKEN.to_string(),
+                Some(asked) => asked.by.clone(),
+                None if w.replaced_by.is_some() => RESUBMISSION.to_string(),
+                None => NO_SUCH_ORDER.to_string(),
             }
-            (None, None) => (NO_SUCH_ORDER.to_string(), vec![submission]),
         };
-        for submission in leave {
+        let leave = leave.into_iter().filter(|id| left.insert(*id));
+        let leave: Vec<(u64, String)> = leave.map(|id| (id, by(&id))).collect();
+        for (submission, by) in leave {
             draft.change(Change::Withdrawn {
                 submission,
-                by: by.clone(),
+                by,
                 handed_over_to: None,
             });
         }
@@ -635,6 +641,12 @@ pub(super) fn push(draft: &mut Draft) {
     let waiting = draft.stood.waiting.iter().flatten();
     let began = |e: &Event| matches!(e, Event::LandingStarted(e) if e.landing_id == *id);
     if draft.stood.push != Pushing::Free || waiting.into_iter().any(began) {
+        return;
+    }
+    // The second push in a row with no known end, and each after it, makes the
+    // next wait. No other host would fare better at the same remote.
+    let unanswered = draft.stood.unanswered.as_ref();
+    if unanswered.is_some_and(|tries| tries.waits(1, &draft.turn.at)) {
         return;
     }
     let push = LandingPush {

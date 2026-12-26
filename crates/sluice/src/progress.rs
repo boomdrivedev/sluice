@@ -489,11 +489,9 @@ mod tests {
             why: None,
             untaken: false,
             no_executor: false,
-            counted: false,
         };
         let hostless = |system: Option<&str>| RunView {
             no_executor: true,
-            counted: false,
             ..run(RunState::Open, system, "2026-10-21T12:10:00Z", None)
         };
         let mut c = candidate(None, Some(1800));

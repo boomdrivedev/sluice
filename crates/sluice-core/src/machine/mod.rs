@@ -127,6 +127,51 @@ pub struct Stood {
     pub moved: bool,
     /// What this process knows of the pushes of the open landing.
     pub push: Pushing,
+    /// Its last pushes of landings, where none of them had an end that is
+    /// known.
+    pub unanswered: Option<Tries>,
+    /// The store refused an event of the lead, each time that it tried since.
+    pub refused: Option<Refused>,
+}
+
+/// How often something went wrong in a row. No event says it, and what comes
+/// after waits longer each time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tries {
+    /// How many times.
+    pub times: u32,
+    /// When it was so first, and last.
+    pub since: String,
+    pub last: String,
+}
+
+impl Tries {
+    /// It went wrong at `now`, once more after `before`.
+    pub fn again(before: Option<Tries>, now: &str) -> Tries {
+        let before = before.map(|b| (b.times, b.since));
+        let (times, since) = before.unwrap_or_else(|| (0, now.into()));
+        let last = now.into();
+        Tries {
+            times: times + 1,
+            since,
+            last,
+        }
+    }
+
+    /// Whether the wait after the last time goes on at `now`; the first
+    /// `free` times have none.
+    pub fn waits(&self, free: u32, now: &str) -> bool {
+        self.times > free && log::waits(self.times - free, &self.last, now)
+    }
+}
+
+/// The store refused an event of the lead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    /// The store's words.
+    pub words: String,
+    /// Each time that it did.
+    pub tries: Tries,
 }
 
 /// What a process knows of the pushes of the branch's open landing, in its own
@@ -332,6 +377,9 @@ pub enum Refusal {
     /// An event that the decision rests on waits for its place in the
     /// store's order. The branch has news once it has it.
     Unordered,
+    /// The store refused an event of the lead, with these words. The lead
+    /// tries again after a wait.
+    Refused(String),
 }
 
 impl fmt::Display for Refusal {
@@ -354,6 +402,7 @@ impl fmt::Display for Refusal {
             Refusal::Withdraw(id, why) => {
                 write!(f, "the withdrawal of #{id} was refused: {why:?}")
             }
+            Refusal::Refused(words) => write!(f, "the store refused an event of it: {words}"),
             Refusal::NotLead => f.write_str("this process does not lead the branch"),
             Refusal::NotMoved => {
                 f.write_str("the branch's lead ref does not name this process's term yet")
@@ -635,6 +684,10 @@ impl Draft {
         let named = &self.line.doc.named;
         let leads = |term: &u64| named.leads(&self.turn.client, *term);
         self.turn.term.filter(leads).ok_or(Refusal::NotLead)?;
+        let refused = self.stood.refused.as_ref();
+        if let Some(refused) = refused.filter(|r| r.tries.waits(0, &self.turn.at)) {
+            return Err(Refusal::Refused(refused.words.clone()));
+        }
         let waiting = self.stood.waiting.iter().flatten();
         let took = |event: &Event| matches!(event, Event::LeadAcquired(_));
         match waiting.into_iter().any(took) {

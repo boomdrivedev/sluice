@@ -36,6 +36,8 @@ pub struct NewSubmission {
     pub launch: Option<String>,
     /// The number of the launch's lease that it was submitted under.
     pub lease: Option<u64>,
+    /// When that launch was launched, the same under each of its leases.
+    pub launched_at: Option<String>,
     /// The head it submits.
     pub head: Rev,
     /// Its work, its agent and where it was submitted.

@@ -42,10 +42,19 @@ pub struct Lead {
 pub struct Waiting {
     /// Its id.
     pub id: String,
-    /// The launch that it belongs to, and the number of the lease that it was
-    /// submitted under; none for work without a launch.
+    /// The launch that it belongs to; none for work without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lease: Option<(String, u64)>,
+    pub launch: Option<String>,
+    /// The number of the launch's lease that it was submitted under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease: Option<u64>,
+    /// It never enters the queue: the log holds newer work than it, under a
+    /// higher lease of its launch or of a newer launch of its branch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
+    /// Its group went out, or is to go out, whole.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub broken: bool,
     /// Who asked to take it out of the queue first, and by which event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_out: Option<AskedOut>,
@@ -140,12 +149,17 @@ impl Again {
     /// Whether they still wait at `now`, while the connected hosts can take
     /// runs of the systems `can`.
     pub fn waits(&self, now: &str, can: &BTreeSet<Option<String>>) -> bool {
-        // Five seconds at first, twice as long each time, ten minutes at most.
-        let wait = 5_u64 << self.times.saturating_sub(1).min(7);
-        let since = super::checks::seconds_between(&self.at, now);
-        let over = since.is_none_or(|since| since >= wait.min(600) as f64);
-        !over && !self.systems.is_subset(can)
+        waits(self.times, &self.at, now) && !self.systems.is_subset(can)
     }
+}
+
+/// Whether the wait after the time `times` that something went wrong in a row,
+/// which was at `last`, goes on at `now`: five seconds at first, twice as long
+/// each time, ten minutes at most.
+pub(super) fn waits(times: u32, last: &str, now: &str) -> bool {
+    let wait = (5_u64 << times.saturating_sub(1).min(7)).min(600);
+    let since = super::checks::seconds_between(last, now);
+    since.is_some_and(|since| since < wait as f64)
 }
 
 /// The highest lease of a launch that work was submitted under.
@@ -157,12 +171,39 @@ pub struct Highest {
     pub submission: u64,
 }
 
+/// The newest launch that work of a source branch came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Newest {
+    /// The launch.
+    pub launch: String,
+    /// When it was launched; none where its work does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// Its last submission, which can have left the queue.
+    pub submission: u64,
+}
+
+impl Newest {
+    /// Whether it is newer than `launch`, which was launched at `at`. Of two at
+    /// one time, or with one that names none, the later in the log is the
+    /// newer.
+    fn over(&self, launch: &str, at: Option<&str>) -> bool {
+        let both = at.zip(self.at.as_deref());
+        let apart = both.and_then(|(at, own)| super::checks::seconds_between(at, own));
+        self.launch != launch && apart.is_some_and(|apart| apart > 0.0)
+    }
+}
+
 impl Waiting {
-    /// The lead is to take it out of the queue: somebody asked for that,
-    /// newer work of its branch came, or it is to land after one that the
-    /// branch never had.
+    /// The lead is to take it out of the queue: somebody asked for that, newer
+    /// work of its branch came or was there, its group is broken, or it is to
+    /// land after one that the branch never had.
     pub fn owed(&self) -> bool {
-        self.asked_out.is_some() || self.replaced_by.is_some() || !self.unknown.is_empty()
+        self.asked_out.is_some()
+            || self.replaced_by.is_some()
+            || self.late
+            || self.broken
+            || !self.unknown.is_empty()
     }
 }
 
@@ -225,6 +266,13 @@ pub struct Named {
     /// The highest lease of each launch, whether its work still waits or left.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub leases: BTreeMap<String, Highest>,
+    /// The newest launch of each source branch, whether its work still waits or
+    /// left.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub launches: BTreeMap<String, Newest>,
+    /// The groups that went out before they were whole. They stay out.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub broken: BTreeSet<String>,
     /// The last event of each of these, which later ones name as their cause.
     #[serde(skip_serializing_if = "causes::Causes::is_empty")]
     pub causes: causes::Causes,
@@ -292,40 +340,53 @@ impl Named {
         });
     }
 
-    /// The submission `number` came under `lease`. The highest of a launch
-    /// stands, also once its work left the queue.
-    fn of_lease(&mut self, number: u64, lease: Option<&(String, u64)>) {
-        let Some((launch, lease)) = lease else {
-            return;
-        };
-        let highest = self.leases.get(launch);
-        if highest.is_none_or(|h| h.lease <= *lease) {
-            let highest = Highest {
-                lease: *lease,
-                submission: number,
-            };
-            self.leases.insert(launch.clone(), highest);
-        }
+    /// The newest launch of the source branch `work`, where that is newer than
+    /// `launch`, which was launched at `at`.
+    pub fn newer(&self, work: &str, launch: &str, at: Option<&str>) -> Option<&Newest> {
+        let newest = self.launches.get(work);
+        newest.filter(|newest| newest.over(launch, at))
     }
 
-    /// The submission `number` replaces each of `earlier`. One under a lower
-    /// lease than the highest of its launch replaces none, and is replaced
-    /// itself.
-    fn replaces(&mut self, number: u64, earlier: &[u64]) {
-        let highest = self.waiting.get(&number).and_then(|new| {
-            let (launch, lease) = new.lease.as_ref()?;
-            self.leases.get(launch).filter(|h| h.lease > *lease)
-        });
-        let highest = highest.map(|h| h.submission);
-        let replaced: &[u64] = match highest {
-            Some(_) => &[number],
-            None => earlier,
+    /// The submission `came` is of a launch: the highest lease of it, and the
+    /// newest launch of the source branch `work`, stand also once their work
+    /// left the queue. The submission that makes it late, where one does.
+    fn of_launch(&mut self, came: &Came<'_>, work: &str) -> Option<u64> {
+        let launch = came.launch?;
+        let submission = came.number;
+        if let Some(lease) = came.lease {
+            let highest = self.leases.get(launch);
+            if let Some(higher) = highest.filter(|h| h.lease > lease) {
+                return Some(higher.submission);
+            }
+            let highest = Highest { lease, submission };
+            self.leases.insert(launch.into(), highest);
+        }
+        if let Some(newer) = self.newer(work, launch, came.launched_at) {
+            return Some(newer.submission);
+        }
+        let newest = Newest {
+            launch: launch.into(),
+            at: came.launched_at.map(str::to_string),
+            submission,
         };
-        for n in replaced {
-            if let Some(before) = self.waiting.get_mut(n) {
-                before.replaced_by = Some(highest.unwrap_or(number));
+        self.launches.insert(work.into(), newest);
+        None
+    }
+
+    /// The submission `number` left the queue. A group that one leaves before
+    /// it is whole goes out whole, and stays out.
+    fn left(&mut self, number: u64) {
+        let of = self.groups.iter().find(|(_, g)| g.here.contains(&number));
+        let Some(id) = of.map(|(id, _)| id.clone()) else {
+            return;
+        };
+        let here = self.groups.remove(&id).unwrap_or_default().here;
+        for n in here {
+            if let Some(waiting) = self.waiting.get_mut(&n) {
+                waiting.broken = true;
             }
         }
+        self.broken.insert(id);
     }
 
     /// The first request to take the submission `number` out is the one that
@@ -344,7 +405,10 @@ impl Named {
 pub(super) struct Came<'a> {
     pub number: u64,
     pub id: &'a str,
-    pub lease: Option<(String, u64)>,
+    pub launch: Option<&'a str>,
+    pub lease: Option<u64>,
+    /// When its launch was launched.
+    pub launched_at: Option<&'a str>,
     /// Its group and how many that has, where it is one of several.
     pub group: Option<(&'a str, usize)>,
     /// What it is to land after and that this branch never had.
@@ -353,34 +417,50 @@ pub(super) struct Came<'a> {
 
 /// `came` waits in `line` from here on, which holds it as submitted, and
 /// takes the place of the earlier work of its branch. One of a group does so
-/// once the group is whole.
+/// once the group is whole. One that comes late, or after its group went out,
+/// takes no place.
 pub(super) fn came(line: &mut Line, came: Came<'_>) {
+    let work = line.subs.get(&came.number);
+    let work = work.map(|s| s.from.worktree.clone()).unwrap_or_default();
+    let named = &mut line.doc.named;
+    let newer = named.of_launch(&came, &work);
     let waiting = Waiting {
         id: came.id.into(),
+        launch: came.launch.map(str::to_string),
         lease: came.lease,
+        late: newer.is_some(),
+        broken: came.group.is_some_and(|(id, _)| named.broken.contains(id)),
         asked_out: None,
-        replaced_by: None,
+        replaced_by: newer,
         group: came.group.map(|(id, _)| id.into()),
         manual: false,
         unknown: came.unknown,
         reorder: Vec::new(),
     };
-    let named = &mut line.doc.named;
-    named.of_lease(came.number, waiting.lease.as_ref());
+    let (alone, owed) = (came.group.is_none(), waiting.owed());
+    let broken = waiting.broken;
     named.waiting.insert(came.number, waiting);
     let mut here = vec![came.number];
-    if let Some((id, size)) = came.group {
+    if let Some((id, size)) = came.group.filter(|_| !broken) {
         let group = named.groups.entry(id.into()).or_default();
         group.size = size;
         group.here.push(came.number);
-        if group.here.len() < size {
+        // One that is to go out before the group is whole takes it out whole.
+        let waiting = &named.waiting;
+        let goes = |n: &u64| waiting.get(n).is_none_or(Waiting::owed);
+        if group.here.len() < size || group.here.iter().any(goes) {
             return;
         }
         here = named.groups.remove(id).unwrap_or_default().here;
+    } else if owed && (broken || alone && newer.is_some()) {
+        return;
     }
     for number in here {
-        let earlier = earlier(line, number);
-        line.doc.named.replaces(number, &earlier);
+        for n in earlier(line, number) {
+            if let Some(before) = line.doc.named.waiting.get_mut(&n) {
+                before.replaced_by = Some(number);
+            }
+        }
     }
 }
 
@@ -388,31 +468,22 @@ pub(super) fn came(line: &mut Line, came: Came<'_>) {
 /// came before it, and those of its launch under a lower lease, from whatever
 /// branch. A take of the base leaves one that is under test.
 fn earlier(line: &Line, number: u64) -> Vec<u64> {
-    let Some(new) = line.subs.get(&number) else {
+    let waiting = &line.doc.named.waiting;
+    let Some((new, own)) = line.subs.get(&number).zip(waiting.get(&number)) else {
         return Vec::new();
     };
     let tested = |n: u64| {
         let mut all = line.doc.candidates.iter();
         new.takes.is_some() && all.any(|c| c.submissions.contains(&n))
     };
-    let waiting = &line.doc.named.waiting;
-    let lease = |n: u64| waiting.get(&n).and_then(|w| w.lease.as_ref());
-    let lower = |n: u64| {
-        let both = lease(number).zip(lease(n));
-        both.is_some_and(|(new, old)| new.0 == old.0 && new.1 > old.1)
-    };
-    let same = |n: &&u64| {
+    let same = |(n, w): &(&u64, &Waiting)| {
         let of = line.subs.get(n);
         let work = of.is_some_and(|s| s.from.worktree == new.from.worktree);
-        **n < number && (work || lower(**n)) && !tested(**n)
+        let lower = own.launch.is_some() && own.launch == w.launch && own.lease > w.lease;
+        let together = own.group.is_some() && own.group == w.group;
+        **n < number && (work || lower) && !together && !tested(**n)
     };
-    let incomplete = line.doc.named.incomplete();
-    let named = line.doc.named.waiting.keys();
-    named
-        .filter(same)
-        .filter(|n| !incomplete.contains(n))
-        .copied()
-        .collect()
+    waiting.iter().filter(same).map(|(n, _)| *n).collect()
 }
 
 /// The numbers of the submissions of one repository, which the store counts
