@@ -22,7 +22,7 @@ use std::time::Duration;
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use weir_bounded::{span, Ended};
-use weir_resident::children::{Call, Run};
+use weir_resident::children::{Call, Halt, Run};
 
 /// What git is given to authenticate one call.
 pub struct Credentials {
@@ -383,11 +383,10 @@ impl CredentialCommand {
             |e: std::io::Error| anyhow!("[forge] credential {self} could not be started: {e}");
         let mut tries = 0;
         loop {
-            let call = Call::new("credential", self.command(operation))
+            let call = Call::new("credential", self.command(operation), self.limit)
                 .with_input(input.as_bytes())
-                .with_limit(self.limit)
                 .with_kept(kept);
-            let ran = run.output(call);
+            let ran = run.output(call, &Halt::default());
             match ran {
                 Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 20 => {
                     tries += 1;

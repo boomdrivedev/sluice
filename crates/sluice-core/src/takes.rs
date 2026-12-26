@@ -7,77 +7,22 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Context, Result};
-use sluice_seams::{Merges, Rev, Submitter};
+use sluice_seams::{Merges, Rev};
 use tracing::warn;
 
 use crate::line::Line;
+use crate::machine::takes::Take;
+use crate::machine::Request;
 use crate::policy::Rules;
-use crate::records::{
-    finished_name, BranchDoc, Event, InStep, QueueStep, State, Submission, Withdrawal,
-    SUBMISSION_SCHEMA,
-};
+use crate::records::{finished_name, BranchDoc, Event, State, Submission};
+use crate::turns::OrWaits;
 use crate::Sluice;
 
-/// What a write of a take came to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Taken {
-    /// Written, as this submission.
-    Written(u64),
-    /// Its branch holds it already: a take of the base at that head, or a
-    /// revision every read of the branch must contain that holds the head.
-    There,
-    /// Another step holds the branch's lock: the take is still owed, and
-    /// the base's next round writes it.
-    Busy,
-}
-
-/// Whether `s` is a take of `base`: a submission by name of `base`, made by
-/// sluice after a landing there or by a caller who named it
+/// Whether `s` takes a landing of `base` in, as its own record says: made by
+/// sluice after a landing there, or by a caller who named the base
 /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
 pub(crate) fn is_take_of(s: &Submission, base: &str) -> bool {
-    s.from.by_name() && s.from.head.as_deref() == Some(base)
-}
-
-/// Withdraw, `by` the word given, each take of `base` in `line` that is
-/// queued or waiting and that no combination holds, leaving the one under
-/// test as it is: the numbers withdrawn.
-pub(crate) fn withdraw_waiting(line: &mut Line, base: &str, by: &str, now: &str) -> Vec<u64> {
-    let held: BTreeSet<u64> = line
-        .doc
-        .candidates
-        .iter()
-        .flat_map(|c| c.submissions.iter().copied())
-        .collect();
-    let waiting: Vec<u64> = line
-        .subs
-        .values()
-        .filter(|s| {
-            is_take_of(s, base)
-                && matches!(s.state, State::Queued | State::Waiting)
-                && !held.contains(&s.id)
-        })
-        .map(|s| s.id)
-        .collect();
-    for old in &waiting {
-        let s = line.sub_mut(*old);
-        s.state = State::Withdrawn;
-        s.withdrawn = Some(Withdrawal {
-            by: by.into(),
-            at: now.into(),
-            handed_over_to: None,
-        });
-    }
-    for old in &waiting {
-        line.log(
-            now,
-            Event::Withdrawn {
-                id: *old,
-                by: by.into(),
-                handed_over_to: None,
-            },
-        );
-    }
-    waiting
+    s.takes.as_deref() == Some(base)
 }
 
 /// A take of a base that its branch holds open: neither landed, withdrawn,
@@ -91,16 +36,21 @@ pub struct OpenTake {
 }
 
 /// The takes of `base` that `line` holds open: each take of `base` not out
-/// of the queue, in the branch's order of submission. While one is open,
+/// of the queue, in the branch's order of submission. One behind another
+/// waits, since one take of a base is under test at a time. While one is open,
 /// the branch's own submission to `base` is refused
 /// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
 pub(crate) fn open_takes(line: &Line, base: &str) -> Vec<OpenTake> {
     line.subs
         .values()
         .filter(|s| is_take_of(s, base) && !s.state.is_out())
-        .map(|s| OpenTake {
+        .enumerate()
+        .map(|(ahead, s)| OpenTake {
             id: s.id,
-            state: s.state,
+            state: match s.state {
+                State::Queued if ahead > 0 => State::Waiting,
+                state => state,
+            },
         })
         .collect()
 }
@@ -135,7 +85,7 @@ fn replaced_by(base: &Line, work: &str) -> bool {
 }
 
 /// Whether `line` holds a take of `base` at `head`, in any state.
-fn holds_take(line: &Line, base: &str, head: &Rev) -> bool {
+pub(crate) fn holds_take(line: &Line, base: &str, head: &Rev) -> bool {
     line.subs
         .values()
         .any(|s| is_take_of(s, base) && s.head == *head)
@@ -157,7 +107,7 @@ impl Sluice<'_> {
     /// holds it give `follow_base`; `None` otherwise, and for a branch the
     /// host holds no revision of. It asks no remote and fetches nothing.
     pub fn follows(&self, branch: &str) -> Result<Option<String>> {
-        let line = Line::load(branch, self.seams.state.read_held(branch)?)?;
+        let line = self.held_line(branch)?;
         self.follows_by(branch, &line.doc)
     }
 
@@ -172,63 +122,44 @@ impl Sluice<'_> {
         Ok(followed(doc, self.rules_in_force(branch, &at)?.as_ref()))
     }
 
-    /// The branches a landing on `base` at `revision` is taken into: each
-    /// branch with records whose `made_from` is `base`, that the host holds
-    /// a revision of, that follows `base` ([`Sluice::follows`]), and whose
-    /// work `base` does not hold at `revision`: `revision` lacks its
-    /// revision or its records' `landed`, and it is not over for `base`
-    /// ([`Sluice::over`])
-    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
-    /// It reads the records and revisions as the host holds them, asking no
-    /// remote and fetching nothing. A branch whose records or rules cannot
-    /// be read is passed over with a warning naming it, and so is every
-    /// branch where the records cannot be listed: none of them stops the
-    /// landing.
-    pub fn following(&self, base: &str, revision: &Rev) -> Result<Vec<String>> {
-        let branches = match self.seams.state.branches() {
-            Ok(b) => b,
-            Err(e) => {
-                warn!(
-                    sluice.branch = base,
-                    "the branches could not be listed, so {base}'s landing at {revision} is \
-                     taken into none of them: {e:#}"
-                );
-                return Ok(Vec::new());
-            }
-        };
-        let mut takers = Vec::new();
-        for branch in branches.into_iter().filter(|b| b != base) {
-            match self.takes_in(&branch, base, revision) {
-                Ok(true) => takers.push(branch),
-                Ok(false) => {}
-                Err(e) => warn!(
-                    sluice.branch = %branch,
-                    "whether {branch} follows {base} could not be read, so {base}'s landing \
-                     at {revision} is not taken into it: {e:#}"
-                ),
-            }
-        }
-        Ok(takers)
-    }
-
-    /// Whether `base`'s landing at `revision` is taken into `branch`, as
-    /// [`Sluice::following`] lists it.
-    fn takes_in(&self, branch: &str, base: &str, revision: &Rev) -> Result<bool> {
-        let line = Line::load(branch, self.seams.state.read_held(branch)?)?;
-        if line.doc.made_from.as_deref() != Some(base)
-            || self.follows_by(branch, &line.doc)?.as_deref() != Some(base)
-        {
-            return Ok(false);
-        }
+    /// Whether the branch of `line`, which follows `base`, lacks `base`'s
+    /// landing at `revision` and holds no take of it. A landing that this
+    /// clone lacks is judged by `base` as the clone holds it: what `base`
+    /// held, it holds after each later landing.
+    fn lacks_landing(&self, line: &Line, base: &str, revision: &Rev) -> Result<bool> {
         let Some(landed) = &line.doc.landed else {
             return Ok(false);
         };
-        let Some(tip) = self.seams.branch.held(branch)? else {
+        let Some(tip) = self.seams.branch.held(&line.branch)? else {
             return Ok(false);
         };
-        let held = self.seams.branch.contains(revision, landed)?
-            && self.seams.branch.contains(revision, &tip)?;
-        Ok(!held && !self.over(&line, &tip, base, revision)?)
+        let git = self.seams.branch;
+        if git.contains(&tip, revision)? || self.took(line, base, revision)? {
+            return Ok(false);
+        }
+        let at = match git.holds(revision)? {
+            true => Some(revision.clone()),
+            false => git.held(base)?,
+        };
+        let Some(at) = at else {
+            return Ok(true);
+        };
+        let held = git.contains(&at, landed)? && git.contains(&at, &tip)?;
+        Ok(!held && !self.over(line, &tip, base, &at)?)
+    }
+
+    /// Whether the branch of `line` holds a take of `base` at `head`, in any
+    /// state, live or finished: the last finished one of that base is read.
+    fn took(&self, line: &Line, base: &str, head: &Rev) -> Result<bool> {
+        if holds_take(line, base, head) {
+            return Ok(true);
+        }
+        let last = line.finished.values().rev().find(|f| f.worktree == base);
+        let last = match last {
+            Some(f) => self.finished_sub(&line.branch, f.id)?,
+            None => None,
+        };
+        Ok(last.is_some_and(|s| is_take_of(&s, base) && s.head == *head))
     }
 
     /// Whether the branch of `line`, at `tip`, is over for `base`, at `at`:
@@ -332,40 +263,85 @@ impl Sluice<'_> {
         Ok(takes)
     }
 
-    /// Write each take `base`'s records still owe, and take out of them each
-    /// one written, or no longer owed: its branch holds it, has been
-    /// removed, follows `base` no more, or holds nothing `base`'s new
-    /// revision lacks. One whose branch another step holds, or that cannot
-    /// be written, stays owed, for the next round of `base`
-    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
-    pub(crate) fn write_owed_takes(&self, base: &str) -> Result<()> {
-        let owed = self.read_line(base)?.doc.owed_takes;
-        let mut done = Vec::new();
-        for take in owed {
-            let written =
-                self.takes_in(&take.branch, base, &take.head)
-                    .and_then(|owed| match owed {
-                        true => self.write_take(&take.branch, base, &take.head),
-                        false => Ok(Taken::There),
-                    });
-            match written {
-                Ok(Taken::Written(_) | Taken::There) => done.push(take),
-                Ok(Taken::Busy) => {}
-                Err(e) => warn!(
-                    sluice.branch = base,
-                    "the take of {base} at {} into {} could not be written, and stays owed: {e:#}",
-                    take.head,
-                    take.branch
-                ),
+    /// The landing of its base that the branch of `line` lacks and holds no
+    /// take of, in any state: the base, and the revision that it landed. The
+    /// base's records are read as the host holds them.
+    pub(crate) fn owed_take(&self, line: &Line) -> Result<Option<(String, Rev)>> {
+        let Some(base) = self.follows_by(&line.branch, &line.doc)? else {
+            return Ok(None);
+        };
+        let landed = self.held_line(&base)?.doc.landed;
+        match landed {
+            Some(at) if self.lacks_landing(line, &base, &at)? => Ok(Some((base, at))),
+            _ => Ok(None),
+        }
+    }
+
+    /// The round of `branch`, which this host leads, takes the last landing
+    /// of the base that it follows in. The landing's event wakes that round:
+    /// a branch with a take owed is in play ([`Sluice::in_play`]). Where
+    /// another host landed it and this clone lacks its commits, the base is
+    /// fetched, once, and a fetch that the remote refuses fails the round.
+    /// It queues the take alone: the rest of the round forms it.
+    pub fn take_base(&self, branch: &str) -> Result<()> {
+        let line = self.read_line(branch)?;
+        let (base, head) = match self.owed_take(&line) {
+            Ok(None) => return Ok(()),
+            Ok(Some(owed)) => owed,
+            Err(e) => {
+                warn!(
+                    sluice.branch = branch,
+                    "whether {branch} lacks a landing of its base could not be read: {e:#}"
+                );
+                return Ok(());
+            }
+        };
+        if !self.seams.branch.holds(&head)? {
+            self.seams.branch.ask(&base)?;
+            if !self.seams.branch.holds(&head)? {
+                warn!(
+                    sluice.branch = branch,
+                    "{base}'s landing {head} is not on its remote, so {branch} takes nothing in"
+                );
+                return Ok(());
+            }
+            if !self.lacks_landing(&line, &base, &head)? {
+                return Ok(());
             }
         }
-        if done.is_empty() {
-            return Ok(());
+        self.write_take(branch, &base, &head)
+    }
+
+    /// For whom the take that the branch of `line` is owed waits, as its
+    /// status says it: a host that signs as one of the signers that `rules`,
+    /// its gate, trust. `None` where no take is owed, and where the branch
+    /// accepts this host, which makes the take as its lead
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@8412dd3852ce`).
+    pub(crate) fn take_waits(&self, line: &Line, rules: Option<&Rules>) -> Option<String> {
+        let branch = &line.branch;
+        let rules = rules.filter(|r| r.signed)?;
+        let read = || -> Result<Option<(String, Rev)>> {
+            let Some(tip) = self.seams.branch.held(branch)? else {
+                return Ok(None);
+            };
+            if self.accepted(branch, &tip, Some(rules))? {
+                return Ok(None);
+            }
+            self.owed_take(line)
+        };
+        match read() {
+            Ok(owed) => owed.map(|(base, head)| {
+                let signers: Vec<&str> = rules.claims.keys().map(String::as_str).collect();
+                format!(
+                    "{branch} lacks {base}'s landing {}: its take waits for a host that signs as {}",
+                    head.short(),
+                    signers.join(" or ")
+                )
+            }),
+            Err(e) => Some(format!(
+                "whether {branch} lacks a landing of its base could not be read: {e:#}"
+            )),
         }
-        self.update(base, |l| {
-            l.doc.owed_takes.retain(|o| !done.contains(o));
-            Ok(())
-        })
     }
 
     /// Whether the takes of `base` on `branch` wait: while `branch`'s own
@@ -377,12 +353,7 @@ impl Sluice<'_> {
     /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`,
     /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
     pub(crate) fn takes_wait(&self, branch: &str, base: &str) -> bool {
-        let read = self
-            .seams
-            .state
-            .read_held(base)
-            .and_then(|snapshot| Line::load(base, snapshot));
-        match read {
+        match self.held_line(base) {
             Ok(line) => submitted_to_base(&line, branch),
             Err(e) => {
                 warn!(
@@ -394,51 +365,11 @@ impl Sluice<'_> {
         }
     }
 
-    /// Once `base` lands the own submission of a branch that follows it
-    /// ([`is_own_of`]), each take of `base` still queued or waiting on that
-    /// branch is withdrawn `by` `landing`: the branch holds nothing `base`
-    /// lacks, so no take moves it past `base`. `landed` are the submissions
-    /// landed. A branch another step holds, or whose records cannot be
-    /// read, is passed over, and its own round withdraws them
-    /// ([`Sluice::withdraw_held_takes`])
-    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
-    pub(crate) fn withdraw_landed_takes(&self, base: &str, landed: &[&Submission]) {
-        let Ok(branches) = self.seams.state.branches() else {
-            return;
-        };
-        let own = |b: &&String| landed.iter().any(|s| is_own_of(s, b));
-        for work in branches.iter().filter(own) {
-            if let Err(e) = self.withdraw_takes_of(work, base) {
-                warn!(
-                    sluice.branch = %work,
-                    "withdrawing {work}'s takes of {base}, which holds its work now, failed: {e:#}"
-                );
-            }
-        }
-    }
-
-    /// [`Sluice::withdraw_landed_takes`], of one branch.
-    fn withdraw_takes_of(&self, branch: &str, base: &str) -> Result<()> {
-        let line = Line::load(branch, self.seams.state.read_held(branch)?)?;
-        if self.follows_by(branch, &line.doc)?.as_deref() != Some(base) {
-            return Ok(());
-        }
-        let Some(_lock) = self.seams.state.lock(branch)? else {
-            return Ok(());
-        };
-        let now = self.now();
-        self.update(branch, |l| {
-            withdraw_waiting(l, base, "landing", &now);
-            Ok(())
-        })
-    }
-
     /// A round's own withdrawal of the takes its base has no use for: where
     /// `line`'s branch, at `tip`, is over for `base` as the host holds it
     /// ([`Sluice::over`]), each take of `base` still queued or waiting is
-    /// withdrawn `by` `landing`, as `base`'s landing of the branch's work
-    /// withdraws them ([`Sluice::withdraw_landed_takes`]), for a landing
-    /// that could not. A branch that has landed nothing of its own is not
+    /// withdrawn `by` `landing`: the branch holds nothing that `base` lacks,
+    /// so no take moves it past `base`. A branch that has landed nothing of its own is not
     /// over, and keeps its takes.
     pub(crate) fn withdraw_held_takes(
         &self,
@@ -454,7 +385,8 @@ impl Sluice<'_> {
             return Ok(());
         };
         if self.over(line, tip, base, &at)? {
-            withdraw_waiting(line, base, "landing", now);
+            self.settle(line, now, Request::DropTakes(base.into()))
+                .or_waits()?;
         }
         Ok(())
     }
@@ -467,98 +399,34 @@ impl Sluice<'_> {
             .is_some_and(|base| is_take_of(submission, &base)))
     }
 
-    /// Write a take of `base` at `head` into `branch`'s records: a queued
-    /// submission by name of `base`, numbered as any submission is, its
-    /// head the revision `base` landed, from `base` as its agent, its work
-    /// and its head, on this host, with no worktree and no session
+    /// Writes a take of `base` at `head` into `branch`: a queued submission by
+    /// name of `base`, numbered as any submission is, its head the revision
+    /// that `base` landed, from `base` as its agent, its work and its head, on
+    /// this host, with no worktree and no session
     /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
-    /// One write from the version read, under `branch`'s lock; where another
-    /// step holds it, nothing is written and the take stays owed. Nothing is
-    /// written where `branch` holds the take already. It asks no remote and
-    /// fetches nothing: the head is the base's own landing, which the host
-    /// holds.
+    /// Nothing is written where `branch` holds the take already. It asks no
+    /// remote and fetches nothing, since the clone holds the base's landing
+    /// by now ([`Sluice::take_base`]).
     ///
-    /// A branch holds at most one take of its base waiting: the same write
+    /// A branch holds at most one take of its base waiting: the same decision
     /// withdraws, `by` `resubmission`, each take of `base` queued or waiting
     /// that no combination holds, and leaves the one under test as it is.
-    pub fn write_take(&self, branch: &str, base: &str, head: &Rev) -> Result<Taken> {
-        let Some(_lock) = self.seams.state.lock(branch)? else {
-            return Ok(Taken::Busy);
-        };
-        let line = self.read_line(branch)?;
-        let contained = match &line.doc.landed {
-            Some(landed) => self.seams.branch.contains(landed, head)?,
-            None => false,
-        };
-        if contained || holds_take(&line, base, head) {
-            return Ok(Taken::There);
-        }
-        let mut id = self.seams.state.allocate_id(branch)?;
+    fn write_take(&self, branch: &str, base: &str, head: &Rev) -> Result<()> {
         let now = self.now();
         self.update(branch, |l| {
             if holds_take(l, base, head) {
-                return Ok(Taken::There);
+                return Ok(());
             }
-            // A number the records hold already, as after a move of the
-            // queue's home, is given again.
-            if l.has(id) {
-                id = self.seams.state.allocate_id(branch)?;
-            }
-            withdraw_waiting(l, base, "resubmission", &now);
-            let attempt = l.from_worktree(base) as u32 + 1;
-            l.subs.insert(
-                id,
-                Submission {
-                    schema: SUBMISSION_SCHEMA.into(),
-                    id,
-                    branch: branch.into(),
-                    head: head.clone(),
-                    from: Submitter {
-                        agent: base.into(),
-                        worktree: base.into(),
-                        path: None,
-                        head: Some(base.into()),
-                        host: Some(self.peer.name.clone()),
-                        session: None,
-                    },
-                    submitted: now.clone(),
-                    after: Vec::new(),
-                    priority: 0,
-                    attempt,
-                    state: State::Queued,
-                    tested: None,
-                    result: None,
-                    failed: Vec::new(),
-                    run_logs: Vec::new(),
-                    conflict: None,
-                    withdrawn: None,
-                    landed_as: None,
-                    landed_elsewhere: false,
-                    was: None,
-                    carried_from: None,
-                    held: None,
-                    subject: None,
-                    beside: None,
-                    covered_by: None,
-                    act: None,
-                    trace: None,
-                    drive: None,
-                    under_test_ms: 0,
-                    under_test_since: None,
-                    runs_with_no_outcome: 0,
-                    span: crate::life::span_of(None),
-                    step: Some(InStep::new(QueueStep::Intake, &now)),
-                    sent_back: None,
-                },
-            );
-            l.log(
-                &now,
-                Event::Submitted {
-                    id,
-                    head: head.clone(),
-                },
-            );
-            Ok(Taken::Written(id))
+            let next = self.seams.state.next_number(branch)?;
+            let take = Take {
+                number: next.number,
+                base: base.into(),
+                head: head.clone(),
+                span: crate::life::span_of(None),
+                starts: next.starts,
+            };
+            self.settle(l, &now, Request::Take(take)).or_waits()?;
+            Ok(())
         })
     }
 }
@@ -607,20 +475,16 @@ mod tests {
     fn landed_on(f: &Fakes, s: &Sluice<'_>, branch: &str, changes: &[(&str, Option<&str>)]) -> Rev {
         let tip = f.world.hand_commit(branch, changes);
         let _lock = s.seams.state.lock(branch).unwrap().expect("the lock");
-        s.update(branch, |l| {
-            l.doc.landed = Some(tip.clone());
-            Ok(())
-        })
-        .unwrap();
+        crate::rewrite(f, s, branch, |l| l.doc.landed = Some(tip.clone()));
         tip
     }
 
     /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
     /// of five bolts, only the one made from `main` with a landing of its
     /// own `main` lacks, that the host holds and whose policy lets it
-    /// follow, takes `main`'s new revision in; the listing fetches nothing.
+    /// follow, takes `main`'s new revision in; finding it fetches nothing.
     #[test]
-    fn the_branches_that_follow_a_base_are_listed() {
+    fn a_landing_is_owed_to_the_branches_that_follow_its_base() {
         let f = Fakes::new();
         let main = f.world.init("main", &[(POLICY_PATH, POLICY), ("a", "1")]);
         f.world.set_branch("release", &main);
@@ -643,14 +507,19 @@ mod tests {
         let w = landed_on(&f, &s, "bolt/w", &[("w", Some("1"))]);
         f.world.set_branch("kept/w", &w);
         assert_eq!(s.remove_branch("bolt/w", "kept/w").unwrap(), Ok(w));
-        let to = f.world.hand_commit("main", &[("a", Some("2"))]);
+        let to = landed_on(&f, &s, "main", &[("a", Some("2"))]);
+        let release = landed_on(&f, &s, "release", &[("r", Some("1"))]);
         for branch in ["main", "release", "bolt/x", "bolt/y", "bolt/z", "bolt/v"] {
             f.world.on_remote(branch);
         }
         let fetches = f.world.fetches();
-        assert_eq!(s.following("main", &to).unwrap(), ["bolt/x"]);
-        assert_eq!(f.world.fetches(), fetches, "the listing fetched");
-        assert_eq!(s.following("release", &main).unwrap(), ["bolt/z"]);
+        let owed = |branch: &str| s.owed_take(&s.held_line(branch).unwrap()).unwrap();
+        assert_eq!(owed("bolt/x"), Some(("main".to_string(), to)));
+        assert_eq!(owed("bolt/z"), Some(("release".to_string(), release)));
+        for branch in ["bolt/y", "bolt/w", "bolt/v"] {
+            assert_eq!(owed(branch), None, "{branch}");
+        }
+        assert_eq!(f.world.fetches(), fetches, "it fetched");
         assert_eq!(s.follows("bolt/y").unwrap(), None);
         assert_eq!(s.follows("bolt/z").unwrap().as_deref(), Some("release"));
     }
@@ -679,9 +548,7 @@ mod tests {
         let to = following_bolt(&f, POLICY);
         let s = sluice(&f);
         let (fetches, calls) = (f.world.fetches(), f.world.calls());
-        let super::Taken::Written(id) = s.write_take("bolt/x", "main", &to).unwrap() else {
-            panic!("no take was written");
-        };
+        let id = take(&s, &to);
         let line = s.read_line("bolt/x").unwrap();
         let take = line.sub(id).unwrap();
         assert_eq!(take.head, to);
@@ -689,7 +556,7 @@ mod tests {
         assert_eq!(
             take.from,
             sluice_seams::Submitter {
-                agent: "main".into(),
+                agent: "sluice".into(),
                 worktree: "main".into(),
                 path: None,
                 head: Some("main".into()),
@@ -700,10 +567,7 @@ mod tests {
         assert!(take.from.by_name());
         assert!(s.is_take("bolt/x", take).unwrap());
         let version = line.version;
-        assert_eq!(
-            s.write_take("bolt/x", "main", &to).unwrap(),
-            super::Taken::There
-        );
+        s.write_take("bolt/x", "main", &to).unwrap();
         assert_eq!(s.read_line("bolt/x").unwrap().version, version);
         assert_eq!(
             (f.world.fetches(), f.world.calls()),
@@ -714,10 +578,10 @@ mod tests {
 
     /// The take written into `bolt/x` of `main` at `head`: its number.
     fn take(s: &Sluice<'_>, head: &Rev) -> u64 {
-        match s.write_take("bolt/x", "main", head).unwrap() {
-            super::Taken::Written(id) => id,
-            other => panic!("the take of {head} was not written: {other:?}"),
-        }
+        s.write_take("bolt/x", "main", head).unwrap();
+        let line = s.read_line("bolt/x").unwrap();
+        let take = line.subs.values().rfind(|s| s.head == *head);
+        take.expect("the take").id
     }
 
     /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:

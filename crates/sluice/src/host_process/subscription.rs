@@ -19,6 +19,16 @@
 //! folder, and a document that ends it, replace or end its documents alone,
 //! and a `remove` ends both.
 //!
+//! A `{"state":"<folder>"}` line follows the whole state of the repository
+//! that holds the folder: the resident sends it in `state` lines, then each
+//! change, and each outcome past the positions that the line gives as
+//! `after`, until a `remove` of the folder. The client keeps its positions,
+//! and the resident keeps none (`a-reader-keeps-its-own-position`).
+//!
+//! A client that asks for it gets an `alive` line at least every ten
+//! seconds, so it can tell a resident with nothing to say from one that
+//! hangs.
+//!
 //! The connection's task holds a `StreamMap` of `WatchStream`s of the
 //! documents and a `StreamMap` of the reports, each keyed by folder, and a
 //! guard for each folder. It waits in one `select!` on the client's next
@@ -32,8 +42,10 @@
 //! This module names no type of sluice. It uses only tokio, tokio-util,
 //! tokio-stream, futures-util and serde.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use futures_util::stream::FuturesUnordered;
 use futures_util::SinkExt;
@@ -41,7 +53,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, watch};
-use tokio_stream::wrappers::{UnboundedReceiverStream, WatchStream};
+use tokio_stream::wrappers::{ReceiverStream, UnboundedReceiverStream, WatchStream};
 use tokio_stream::{StreamExt, StreamMap};
 use tokio_util::codec::{FramedRead, FramedWrite, LinesCodec};
 use tokio_util::sync::CancellationToken;
@@ -62,6 +74,18 @@ pub enum Ask<K> {
     Forecast { forecast: PathBuf, branch: String },
     /// Follow the worktree that holds `worktree`.
     Worktree { worktree: PathBuf },
+    /// Follow the whole state of the repository that holds `state`, and
+    /// each outcome of the drives that `after` names, past the position
+    /// that it gives of each; with none named, of the drive `local` from
+    /// its first. `works` names whose outcomes the client reads, each a
+    /// worktree's branch or a request's `pull/<n>`; none names everyone's.
+    State {
+        state: PathBuf,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        after: BTreeMap<String, u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        works: Vec<String>,
+    },
 }
 
 /// A folder's document, as the resident sends it.
@@ -95,6 +119,10 @@ pub enum Sent<D, R, W> {
     Forecast(Forecast<D>),
     /// A followed worktree's line, which names its folder.
     Worktree(W),
+    /// A part of a followed state, which names its folder.
+    State(D),
+    /// The resident lives: the seconds since the subscription opened.
+    Alive(u64),
     /// A line that the resident could not read, in these words.
     Error(String),
 }
@@ -120,6 +148,14 @@ pub struct Followed<W, F> {
     pub following: F,
 }
 
+/// A followed state's lines.
+pub struct Stated<D, F> {
+    /// The lines in order. Its sender waits while the client is slow.
+    pub lines: mpsc::Receiver<D>,
+    /// What the loop drops when the follow ends or the connection does.
+    pub stating: F,
+}
+
 /// What a resident serves on a subscription.
 pub trait Serves: Send + Sync {
     /// How a client follows a folder.
@@ -134,6 +170,8 @@ pub trait Serves: Send + Sync {
     type Worktree: Clone + PartialEq + Serialize + Send + Sync + 'static;
     /// What keeps a worktree followed while the loop holds it.
     type Following: Send;
+    /// What keeps a state followed while the loop holds it.
+    type Stating: Send;
 
     /// Serve `folder`, followed as `kind`. Where it cannot be served, the
     /// document that says why, which the loop sends once.
@@ -168,6 +206,15 @@ pub trait Serves: Send + Sync {
     /// Whether `line` ends its worktree's follow: its folder is in no
     /// repository.
     fn unfollowed(&self, line: &Self::Worktree) -> bool;
+
+    /// Follow the state of the repository that holds `folder`, as
+    /// [`Ask::State`] asks it.
+    fn state(
+        &self,
+        folder: PathBuf,
+        after: BTreeMap<String, u64>,
+        works: Vec<String>,
+    ) -> Stated<Self::Document, Self::Stating>;
 }
 
 /// What a connection's loop holds.
@@ -180,13 +227,19 @@ struct Held<S: Serves> {
     worktrees: StreamMap<PathBuf, WatchStream<Option<S::Worktree>>>,
     followings: std::collections::BTreeMap<PathBuf, S::Following>,
     sent: std::collections::BTreeMap<PathBuf, S::Worktree>,
+    /// Each followed state's lines, and what keeps it followed.
+    states: StreamMap<PathBuf, ReceiverStream<S::Document>>,
+    statings: std::collections::BTreeMap<PathBuf, S::Stating>,
 }
 
 impl<S: Serves> Held<S> {
-    /// End both of `folder`'s follows: its documents and its worktree.
+    /// End each of `folder`'s follows: its documents, its worktree and its
+    /// state.
     fn remove(&mut self, folder: &PathBuf) {
         self.end_documents(folder);
         self.unfollow(folder);
+        self.states.remove(folder);
+        self.statings.remove(folder);
     }
 
     /// End `folder`'s documents and reports, and keep its worktree's
@@ -206,12 +259,14 @@ impl<S: Serves> Held<S> {
 
 /// Serve a subscription on `lines` and `sink`, `folders` added first,
 /// until the client closes it, sends a line that cannot be read, or
-/// `token` is cancelled.
+/// `token` is cancelled. Where `alive` is given, a line that says so goes
+/// at each end of it, whatever else is sent.
 pub async fn serve<S, R, W>(
     serves: &S,
     folders: Vec<(PathBuf, S::Kind)>,
     mut lines: FramedRead<R, LinesCodec>,
     mut sink: FramedWrite<W, LinesCodec>,
+    alive: Option<Duration>,
     token: CancellationToken,
 ) -> Result<(), String>
 where
@@ -226,7 +281,11 @@ where
         worktrees: StreamMap::new(),
         followings: Default::default(),
         sent: Default::default(),
+        states: StreamMap::new(),
+        statings: Default::default(),
     };
+    let opened = tokio::time::Instant::now();
+    let mut ticks = alive.map(|every| tokio::time::interval_at(opened + every, every));
     // The forecasts asked and not yet made, each sent when it is made.
     let mut forecasts = FuturesUnordered::new();
     for (folder, kind) in folders {
@@ -262,6 +321,11 @@ where
                         held.worktrees.insert(worktree.clone(), WatchStream::new(followed.lines));
                         held.followings.insert(worktree, followed.following);
                     }
+                    Ok(Ask::State { state, after, works }) => {
+                        let stated = serves.state(state.clone(), after, works);
+                        held.states.insert(state.clone(), ReceiverStream::new(stated.lines));
+                        held.statings.insert(state, stated.stating);
+                    }
                     Err(e) => {
                         let words = format!("a subscription's line that could not be read: {e}");
                         let _ = send::<S, _>(&mut sink, &Sent::Error(words.clone())).await;
@@ -284,6 +348,9 @@ where
                     held.end_documents(&folder);
                 }
             }
+            Some((_, line)) = held.states.next(), if !held.states.is_empty() => {
+                send::<S, _>(&mut sink, &Sent::State(line)).await?;
+            }
             Some(sent) = forecasts.next(), if !forecasts.is_empty() => {
                 send::<S, _>(&mut sink, &sent).await?;
             }
@@ -301,6 +368,9 @@ where
                 if ends {
                     held.unfollow(&folder);
                 }
+            }
+            _ = async { ticks.as_mut().expect("asked for").tick().await }, if ticks.is_some() => {
+                send::<S, _>(&mut sink, &Sent::Alive(opened.elapsed().as_secs())).await?;
             }
         }
     }
@@ -360,10 +430,8 @@ async fn send<S: Serves, W: AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     #[derive(Default, Deserialize)]
@@ -394,6 +462,8 @@ mod tests {
         release: tokio::sync::Notify,
         /// Each followed worktree's lines.
         worktrees: Mutex<BTreeMap<PathBuf, watch::Sender<Option<String>>>>,
+        /// Each followed state's lines.
+        states: Mutex<BTreeMap<PathBuf, mpsc::Sender<String>>>,
     }
 
     impl Fake {
@@ -429,6 +499,7 @@ mod tests {
         type Guard = Counted;
         type Worktree = String;
         type Following = Counted;
+        type Stating = Counted;
 
         async fn serve(
             &self,
@@ -491,6 +562,22 @@ mod tests {
         fn unfollowed(&self, line: &String) -> bool {
             line.ends_with("in no repository")
         }
+
+        fn state(
+            &self,
+            folder: PathBuf,
+            after: BTreeMap<String, u64>,
+            works: Vec<String>,
+        ) -> Stated<String, Counted> {
+            let (tx, lines) = mpsc::channel(4);
+            tx.try_send(format!("{after:?} of {works:?}")).unwrap();
+            self.states.lock().unwrap().insert(folder, tx);
+            self.alive.fetch_add(1, Ordering::SeqCst);
+            Stated {
+                lines,
+                stating: Counted(self.alive.clone()),
+            }
+        }
     }
 
     /// A client's end of a subscription that `fake` serves, its loop on a
@@ -503,6 +590,14 @@ mod tests {
 
     impl Client {
         fn start(fake: Arc<Fake>, token: CancellationToken) -> Client {
+            Client::start_alive(fake, None, token)
+        }
+
+        fn start_alive(
+            fake: Arc<Fake>,
+            alive: Option<Duration>,
+            token: CancellationToken,
+        ) -> Client {
             let (client, server) = tokio::io::duplex(1 << 16);
             let (sr, sw) = tokio::io::split(server);
             let ended = tokio::spawn(async move {
@@ -511,6 +606,7 @@ mod tests {
                     Vec::new(),
                     FramedRead::new(sr, LinesCodec::new()),
                     FramedWrite::new(sw, LinesCodec::new()),
+                    alive,
                     token,
                 )
                 .await
@@ -538,6 +634,61 @@ mod tests {
                 .ok()??;
             Some(serde_json::from_str(&line).unwrap())
         }
+    }
+
+    /// listener-feed's "A quiet hour": a subscriber that asks nothing gets a
+    /// line every ten seconds while nothing changes, and one that did not
+    /// ask for them gets none.
+    #[tokio::test(start_paused = true)]
+    async fn a_quiet_subscription_gives_a_line_every_ten_seconds() {
+        let fake = Arc::new(Fake::default());
+        fake.document("/a", "a1");
+        let every = Duration::from_secs(10);
+        let mut c = Client::start_alive(fake.clone(), Some(every), CancellationToken::new());
+        c.say(r#"{"add":"/a"}"#).await;
+        assert!(c.next().await.unwrap()["document"].is_object());
+        for n in 1..=360 {
+            let line = tokio::time::timeout(every + Duration::from_secs(1), c.lines.next_line())
+                .await
+                .expect("a line every ten seconds")
+                .unwrap()
+                .unwrap();
+            assert_eq!(line, format!(r#"{{"alive":{}}}"#, 10 * n));
+        }
+        let mut c = Client::start(fake, CancellationToken::new());
+        let none = tokio::time::timeout(Duration::from_secs(3600), c.lines.next_line()).await;
+        assert!(none.is_err(), "none asked for: {none:?}");
+    }
+
+    /// A state is followed as its ask gives it, its positions and works
+    /// with it: each line goes as it comes, an ask again starts afresh with
+    /// the first follow ended, and a `remove` ends it.
+    #[tokio::test(start_paused = true)]
+    async fn a_state_is_followed_until_its_folder_is_removed() {
+        let fake = Arc::new(Fake::default());
+        let mut c = Client::start(fake.clone(), CancellationToken::new());
+        c.say(r#"{"state":"/a","after":{"local":41},"works":["unit/a"]}"#)
+            .await;
+        assert_eq!(
+            c.next().await.unwrap(),
+            serde_json::json!({"state": r#"{"local": 41} of ["unit/a"]"#})
+        );
+        let tx = fake.states.lock().unwrap()[&PathBuf::from("/a")].clone();
+        tx.send("changed".into()).await.unwrap();
+        assert_eq!(
+            c.next().await.unwrap(),
+            serde_json::json!({"state": "changed"})
+        );
+        c.say(r#"{"state":"/a"}"#).await;
+        assert_eq!(
+            c.next().await.unwrap(),
+            serde_json::json!({"state": "{} of []"})
+        );
+        assert!(tx.is_closed(), "the first follow ended");
+        assert_eq!(fake.alive.load(Ordering::SeqCst), 1);
+        c.say(r#"{"remove":"/a"}"#).await;
+        assert_eq!(c.next().await, None);
+        assert_eq!(fake.alive.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test(start_paused = true)]

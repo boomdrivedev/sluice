@@ -6,14 +6,15 @@ use sluice_core::line::Line;
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::preview::{PreviewRefusal, PreviewState};
 use sluice_core::records::{
-    parse_lines, to_document, BranchDoc, Event, LogLine, ResultKind, State, Submission,
-    BRANCH_FILE, BRANCH_SCHEMA, SUBMISSION_SCHEMA,
+    parse_lines, BranchDoc, Event, LogLine, ResultKind, State, Submission, BRANCH_SCHEMA,
+    SUBMISSION_SCHEMA,
 };
 use sluice_core::session::Recorded;
 use sluice_core::{Forecast, Lookup, Requester, Sluice, SubmitRefusal};
+use sluice_events::v8;
 use sluice_seams::{
-    Changes, Decided, LastResult, Outcome, Progress, ReleasePolicy, Released, Rev, RunHandle,
-    RunOutcome, SessionPlace, SessionRunKind, Written,
+    Decided, LastResult, Outcome, Progress, ReleasePolicy, Released, Rev, RunHandle, RunOutcome,
+    SessionPlace, SessionRunKind, StoreCommit, Written,
 };
 
 use crate::{Rig, BRANCH};
@@ -632,7 +633,7 @@ pub fn a_submission_names_its_after_priority_and_submitter_and_does_nothing_more
         ("agent-b", "unit/b")
     );
     assert_eq!(h.sub(one).head, head);
-    assert_eq!(s.state, State::Queued);
+    assert_eq!(s.state, State::Waiting, "for the one it lands after");
     // Nothing formed, run, committed or moved.
     assert_eq!(h.tip(), base);
     assert_eq!(h.moves(), 0);
@@ -814,7 +815,7 @@ pub fn every_record_written_is_the_real_format_and_names_its_schema(h: &impl Rig
 
     let files = h.files();
     assert!(h.version() > 0);
-    let doc: BranchDoc = serde_json::from_slice(&files["branch.json"]).unwrap();
+    let doc: BranchDoc = serde_json::from_slice(&files["branch"]).unwrap();
     assert_eq!(doc.schema, BRANCH_SCHEMA);
     for id in [one, two] {
         // Live, or among the finished records in the same form.
@@ -834,7 +835,7 @@ pub fn every_record_written_is_the_real_format_and_names_its_schema(h: &impl Rig
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert!(v["state"].is_string());
     }
-    let log: Vec<LogLine> = parse_lines(&files["log.jsonl"]).unwrap();
+    let log: Vec<LogLine> = parse_lines(&files["log"]).unwrap();
     assert!(!log.is_empty());
     // Every check of #1, and of #2 alone once #1 is blamed; #1 + #2 too,
     // unless #1's failure was read first and its run ended unfinished. A
@@ -1591,14 +1592,15 @@ fn running(h: &impl Rig) -> usize {
 /// round reading any: at once on the fakes, as its checks end on the real
 /// profiles.
 fn finished(h: &impl Rig) {
-    let runs: Vec<RunHandle> = h
-        .doc()
-        .candidates
-        .iter()
-        .flat_map(|c| c.runs.iter().filter_map(|r| r.run.clone()))
+    let s = h.sluice();
+    let doc = h.doc();
+    let runs = doc.candidates.iter().flat_map(|c| &c.runs);
+    let places = runs.filter_map(|r| r.place.as_deref());
+    let runs: Vec<RunHandle> = places
+        .filter_map(|p| s.seams().tests.found(p).expect("the host's files"))
+        .map(|found| found.run)
         .collect();
     assert!(!runs.is_empty(), "no run under test");
-    let s = h.sluice();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(300);
     for run in &runs {
         loop {
@@ -1809,20 +1811,34 @@ pub fn records_held_after_an_ask_are_the_records_read(h: &impl Rig) {
 /// policy holds it.
 const CACHE: &str = "\n[[checkout.cache]]\nkey = [\"Cargo.lock\"]\npaths = [\"target\"]\n";
 
-/// The branch's records as a sluice that read `at`'s policy left them: a
-/// round stood on `at` last, and none has run since.
+/// The branch as a sluice that read `at`'s policy left it: a round stood on
+/// `at` last, and none has run since.
 fn last_saw(h: &impl Rig, at: &Rev) {
     let s = h.sluice();
-    let lock = s.seams().state.lock(BRANCH).unwrap().expect("the lock");
+    let _lock = s.seams().state.lock(BRANCH).unwrap().expect("the lock");
     let snapshot = s.seams().state.read(BRANCH).unwrap();
-    let version = snapshot.version;
-    let mut doc = Line::load(BRANCH, snapshot).unwrap().doc;
-    doc.base = Some(at.clone());
-    let mut changes = Changes::default();
-    changes.put.insert(BRANCH_FILE.into(), to_document(&doc));
-    let written = s.seams().state.write(BRANCH, version, changes).unwrap();
+    let read_at = snapshot.version;
+    let doc = Line::load(BRANCH, snapshot).unwrap().doc;
+    let lead = doc.named.lead.expect("a round led the branch");
+    let moved = v8::BranchMoved {
+        event_id: "0190b1c2-0001-8c3e-9e21-4f0d6b7c8a91".into(),
+        repository: "o/r".into(),
+        branch: BRANCH.into(),
+        branch_has_remote: h.on_remote(),
+        host: "here".into(),
+        cause: None,
+        at: "2026-10-01T00:00:00Z".into(),
+        from_revision: doc.base.map(|from| from.0),
+        to_revision: at.0.clone(),
+        lead_term: lead.term.try_into().unwrap(),
+    };
+    let commit = StoreCommit {
+        read_at,
+        events: vec![sluice_events::Event::BranchMoved(moved)],
+        ..StoreCommit::default()
+    };
+    let written = s.seams().state.commit(BRANCH, commit).unwrap();
     assert!(matches!(written, Written::Written(_)), "{written:?}");
-    drop(lock);
 }
 
 /// A quiet branch mended outside sluice: one submission landed, a commit

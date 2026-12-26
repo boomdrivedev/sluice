@@ -6,11 +6,12 @@ inputs:
     inputs:
       nixpkgs:
         follows: nixpkgs
-  # The published schemas, at a commit whose marks.json marks each version of
-  # sluice's store stable: the store's events are built from its stores/sluice/.
+  # The published schemas, which the events of sluice's stores are built from:
+  # stores/sluice/ of each drive's store, and stores/sluice-host-store/ of the
+  # computer's own.
   # To move the pin: the commit in the URL, then `devenv update schemas`, then
   # the Rust written again by `weir schema gen`, as the failure of
-  # crates/sluice-store/tests/schema.rs names it.
+  # crates/sluice-events/tests/events/schema.rs or host.rs names it.
   schemas:
-    url: github:boomdrivedev/schemas/ac3cdcf11df06eff7eb14e14e7c8a3bf4425d736
+    url: github:boomdrivedev/schemas/ad8063053e4d960c1691b1bd02e07dbdc42d166d
     flake: false

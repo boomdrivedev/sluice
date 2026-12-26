@@ -8,19 +8,29 @@ use std::path::Path;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use sluice_seams::{Contested, Formed, HostCopy, Rev, Session, SettingsRefusal, Submitter};
+use sluice_seams::{
+    Contested, Formed, Holder, HostCopy, Rev, Session, SettingsRefusal, Snapshot, Submitter,
+};
 use tracing::debug;
 
 use crate::deliveries::{confirmed_line, store_name, DriveStore, StoreReader};
 use crate::line::Line;
+use crate::machine::checks::placed_checks;
+use crate::machine::facts::Protected;
+use crate::machine::landing::{self, Ready};
+use crate::machine::log::earlier;
+use crate::machine::log::held;
+use crate::machine::reading::{ReadAt, READINGS};
+use crate::machine::{queue, Change, Refusal, Request};
 use crate::order::{self, Entry};
 use crate::overview::{after_landed, BranchView};
-use crate::records::{
-    CandidateState, Event, InStep, QueueStep, State, Submission, Withdrawal, SUBMISSION_SCHEMA,
-};
+use crate::records::WayBack;
+use crate::records::{CandidateState, Event, RunState, State, Submission};
 use crate::settings::{branch_lacks, mended_by, unread_keys, GateEntry, SettingsRead};
 use crate::step::passes_through;
 use crate::takes::OpenTake;
+use crate::told;
+use crate::turns::{not_its_own, Turned};
 use crate::{Found, Sluice};
 
 /// What a submit names as a head it submits: a session's place, or a
@@ -84,6 +94,35 @@ pub struct GroupRequest {
     /// each submission of the act keeps alike; `None` where it names none
     /// (`a-submissions-drive-is-the-one-its-caller-names`).
     pub drive: Option<String>,
+    /// The launch that the act's one head is submitted for, where its caller
+    /// names it.
+    pub launch: Option<Launched>,
+}
+
+/// What a submit is made for, by the numbers of the one who asks for it. The
+/// same submission asked again is the submission that it made at first,
+/// whatever became of that one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Launched {
+    /// The launch; none for work without one.
+    pub launch: Option<String>,
+    /// The place that the work is in.
+    pub place: String,
+    /// The number of the launch's lease that it is submitted under.
+    pub lease: Option<u64>,
+    /// The number of the launch's first event in its drive's log.
+    pub launch_event: Option<u64>,
+    /// The caller's own number of this submission.
+    pub submission: u64,
+}
+
+impl Launched {
+    /// The submission's id. The launch's event says how new the launch is and
+    /// is no part of it.
+    fn id(&self) -> String {
+        let of = serde_json::json!([self.launch, self.place, self.lease, self.submission]);
+        crate::machine::event_id(&[b"submission", of.to_string().as_bytes()])
+    }
 }
 
 impl GroupRequest {
@@ -96,6 +135,11 @@ impl GroupRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Accepted {
     pub id: u64,
+    /// The id by which its events name it; none where its records have none.
+    pub submission_id: Option<String>,
+    /// The commit that it holds. Of a submit that its caller numbers, it is
+    /// another than the one asked with where the number was used before.
+    pub head: Rev,
     /// Submissions queued ahead of it on the branch, in the order a round
     /// takes them.
     pub ahead: Vec<u64>,
@@ -163,6 +207,10 @@ impl CopyHow {
     }
 }
 
+/// The most characters of the name of a branch that takes submissions, the
+/// bound of its events. A name is never cut.
+pub const BRANCH_NAME: usize = 255;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubmitRefusal {
     /// The place holds more than its commits
@@ -171,8 +219,18 @@ pub enum SubmitRefusal {
     /// The place is on no branch.
     Detached,
     NoBranch,
+    /// The branch's name has more than [`BRANCH_NAME`] characters, so the
+    /// store holds no event of it.
+    LongName,
+    /// A name that the submit gives can stand in no event, and these words say
+    /// which and why. It is never changed, so the submit is refused.
+    Unfit(String),
     /// No `[branches]` table at the branch's revision names it.
     NotManaged,
+    /// The branch moved during each of the readings that the submit was made
+    /// from, so its settings were read at no revision that it held for long
+    /// enough.
+    KeptMoving,
     /// `after` names submissions the branch does not hold.
     UnknownAfter(Vec<u64>),
     /// The branch named as the head to forecast or to submit has no
@@ -212,6 +270,10 @@ pub enum SubmitRefusal {
         /// Its open takes of `base`, in its order of submission.
         takes: Vec<OpenTake>,
     },
+    /// A host whose store does not sync with this one's leads the branch, so
+    /// two queues would land on it
+    /// (`one-lead-advances-a-branch-at-a-time@49c042012573`).
+    Led(Holder),
 }
 
 /// A check the branch's gate requires that the runner keeps out of CI in
@@ -238,17 +300,19 @@ pub enum Requester {
 }
 
 impl Requester {
-    fn word(&self) -> String {
+    pub(crate) fn word(&self) -> String {
         match self {
-            Requester::Session(a) => a.clone(),
+            // Who asked refuses nothing, so a name that the store can not
+            // hold is told in the form that it can.
+            Requester::Session(a) => told::name(a),
             Requester::Planner => "planner".into(),
             Requester::Operator => "operator".into(),
         }
     }
 
-    fn may_change(&self, sub: &Submission) -> bool {
+    pub(crate) fn may_change(&self, sub: &Submission) -> bool {
         match self {
-            Requester::Session(a) => *a == sub.from.agent,
+            Requester::Session(a) => told::name(a) == sub.from.agent,
             Requester::Planner | Requester::Operator => true,
         }
     }
@@ -282,10 +346,20 @@ pub enum Lookup {
     Several(Several),
 }
 
-/// How a withdrawal went: done now, or done before.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How a withdrawal went: done now, done before, or only asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Withdrew {
     Now,
+    /// It is asked for, and the submission stands: until the branch's lead
+    /// takes it out it can still land.
+    Asked {
+        /// The branch that holds it.
+        branch: String,
+        /// The state that the submission has.
+        state: State,
+        /// The host that answers, where another one leads the branch.
+        lead: Option<String>,
+    },
     /// Withdrawn already: it left the queue by withdrawal, so asking again
     /// changes nothing and writes nothing.
     Already,
@@ -323,6 +397,18 @@ pub struct Forecasted {
     /// The submissions formed ahead of the head, in order.
     pub ahead: Vec<u64>,
     pub forecast: Forecast,
+    /// Each submission left out of what the forecast formed, since this
+    /// host lacks its head after the forecast's ask, by number
+    /// (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
+    pub left_out: Vec<LeftOut>,
+}
+
+/// A submission a forecast left out: its number, and the host it was
+/// submitted on, which holds its head, where its records name one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftOut {
+    pub id: u64,
+    pub host: Option<String>,
 }
 
 /// A branch's queue as a forecast forms on it, read from its records or
@@ -465,11 +551,21 @@ pub struct Status {
     /// finished index keeps it, for a row that names one.
     pub named: BTreeMap<u64, String>,
     /// What the policy at `at` says that sluice reads differently than
-    /// it is written.
+    /// it is written, and for whom a landing of the base that the branch
+    /// follows waits, where the branch does not accept this host.
     pub warnings: Vec<String>,
     /// The remote the branch's state could not be read from just now, so
     /// what is shown is what was last fetched from it.
     pub stale: Option<String>,
+    /// A decision of the branch that waits for the store's order, of which
+    /// nothing is shown yet.
+    pub waits: Option<sluice_seams::Waits>,
+    /// The events of this host that the store refused, each of which waits
+    /// until it is tried again.
+    pub store_refused: Vec<sluice_seams::StoreRefused>,
+    /// This host's last pushes of the branch's landing, none of which had an
+    /// answer.
+    pub pushes_unanswered: Option<sluice_seams::Tries>,
     /// The branch's checkouts whose release failed, still tried or held.
     pub failed_releases: Vec<crate::records::FailedRelease>,
     /// The branch was last read at a revision lacking its last landing, and
@@ -507,8 +603,7 @@ pub struct Status {
     /// to sluice's copy of it, for the words after them. Read only while
     /// any stand, and `false` while none do.
     pub on_remote: bool,
-    /// Where its queue lives, and its move while one is written; `None`
-    /// for records with no home yet.
+    /// Where its queue is kept.
     pub home: Option<crate::overview::HomeView>,
     /// The branch's landing the forge refused, held: its submissions and
     /// the forge's refusal
@@ -527,6 +622,12 @@ pub struct Status {
     /// for a branch that follows none, and one that is gone
     /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
     pub follows: Option<String>,
+    /// Each live submission from another host whose head this host lacks
+    /// and which no combination holds, by number, with the host it was
+    /// submitted on: it waits for that host to push its head
+    /// (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
+    /// Read from this host's clone, and never written.
+    pub waits_for_head: BTreeMap<u64, String>,
 }
 
 /// The repository's list of quarantined tests, as a branch's status shows
@@ -667,66 +768,17 @@ impl Sluice<'_> {
         })
     }
 
-    /// The live entries that `req`, submitting `submitted`, the heads of
-    /// `sessions`, gives back as the same ask delivered again: for each
-    /// head, the entry that the same submitter, its place, agent and
-    /// session, made on the branch at that head, with the act's
-    /// after-entries, priority, drive and that head's subject, which is
-    /// neither blamed, conflicting, landed nor withdrawn; for several heads,
-    /// the entries of one act and that act's alone. None where a head has
-    /// no such entry, which is then submitted as any head is
-    /// (`a-submit-at-its-live-entrys-head-gives-that-entry-back`).
-    fn given_back(
-        &self,
-        req: &GroupRequest,
-        sessions: &[Session],
-        submitted: &[SubmittedHead],
-    ) -> Result<Option<Vec<Accepted>>> {
-        let line = self.read_line(&req.branch)?;
-        let mut live = Vec::new();
-        for (k, (session, head)) in sessions.iter().zip(submitted).enumerate() {
-            let subject = req.subjects.get(k);
-            let found = line.subs.values().find(|s| {
-                s.from == session.from
-                    && s.head == head.head
-                    && !s.state.is_out()
-                    && s.after == req.after
-                    && s.priority == req.priority
-                    && s.drive == req.drive
-                    && s.subject.as_ref() == subject
-            });
-            match found {
-                Some(s) => live.push((s, head)),
-                None => return Ok(None),
-            }
-        }
-        if live.len() > 1 {
-            let act = live[0].0.act;
-            let held = line.subs.values().filter(|s| act.is_some() && s.act == act);
-            if act.is_none() || live.iter().any(|(s, _)| s.act != act) || held.count() != live.len()
-            {
-                return Ok(None);
-            }
-        }
-        let chain = line
-            .order(line.doc.base.as_ref(), true, &BTreeSet::new())
-            .chain;
-        Ok(Some(
-            live.into_iter()
-                .map(|(s, head)| Accepted {
-                    id: s.id,
-                    ahead: order::ahead_of(s.id, &chain, |i| line.subs.get(&i)),
-                    withdrew: Vec::new(),
-                    warnings: Vec::new(),
-                    copy: head.copy.clone(),
-                    already_submitted: true,
-                })
-                .collect(),
-        ))
-    }
-
     /// Admit a head to a branch's queue, and nothing more: a group of one.
     pub fn submit(&self, req: &SubmitRequest) -> Result<Result<Accepted, SubmitRefusal>> {
+        self.submit_launched(req, None)
+    }
+
+    /// [`Sluice::submit`] for `launch`, where its caller names one.
+    pub fn submit_launched(
+        &self,
+        req: &SubmitRequest,
+        launch: Option<Launched>,
+    ) -> Result<Result<Accepted, SubmitRefusal>> {
         let group = GroupRequest {
             branch: req.branch.clone(),
             heads: vec![req.head.clone()],
@@ -735,6 +787,7 @@ impl Sluice<'_> {
             subjects: req.subject.iter().cloned().collect(),
             trace: req.trace.clone(),
             drive: req.drive.clone(),
+            launch,
         };
         Ok(match self.submit_group(&group)? {
             Ok(mut accepted) => Ok(accepted.remove(0)),
@@ -765,179 +818,299 @@ impl Sluice<'_> {
                 req.heads.len()
             );
         }
-        let mut refused = Vec::new();
+        if req.branch.chars().count() > BRANCH_NAME {
+            let heads = req.heads.iter();
+            let refused = heads.map(|h| (h.name().to_string(), SubmitRefusal::LongName));
+            return Ok(Err(refused.collect()));
+        }
+        let mut names = vec![
+            ("the branch", Some(&req.branch)),
+            ("the drive", req.drive.as_ref()),
+        ];
+        if let Some(launch) = &req.launch {
+            names.push(("the launch", launch.launch.as_ref()));
+        }
+        for (field, name) in names {
+            if let Err(why) = name.map_or(Ok(()), |name| told::asked(field, name)) {
+                let refused = req.heads.iter();
+                let refused =
+                    refused.map(|h| (h.name().to_string(), SubmitRefusal::Unfit(why.clone())));
+                return Ok(Err(refused.collect()));
+            }
+        }
+        if req.launch.is_some() && req.heads.len() != 1 {
+            bail!("a submit for a launch to {} names one head", req.branch);
+        }
+        // Asked before the head is read: its place can be gone since.
+        if let Some(launch) = &req.launch {
+            if let Some(id) = self.seams.state.number_of(&req.branch, &launch.id())? {
+                return Ok(Ok(vec![self.accepted_before(&req.branch, id)?]));
+            }
+        }
+        // Where the branch moves while the act is read, it is read again.
+        for reading in 1..=READINGS {
+            if let Some(answer) = self.submit_read(req, reading)? {
+                return Ok(answer);
+            }
+        }
+        Ok(Err(kept_moving(req)))
+    }
+
+    /// The submission `id` of `branch`, live or finished, which an earlier
+    /// delivery of the same submit made.
+    fn accepted_before(&self, branch: &str, id: u64) -> Result<Accepted> {
+        let line = self.read_line(branch)?;
+        let head = match line.subs.get(&id) {
+            Some(live) => Some(live.head.clone()),
+            None => self.finished_sub(branch, id)?.map(|s| s.head),
+        };
+        let head = head.with_context(|| {
+            format!("this launch's submission is #{id} already, and {branch} does not hold it")
+        })?;
+        let chain = line
+            .order(line.doc.base.as_ref(), true, &BTreeSet::new())
+            .chain;
+        Ok(Accepted {
+            id,
+            submission_id: line.id_of(id),
+            head,
+            ahead: order::ahead_of(id, &chain, |i| line.subs.get(&i)),
+            withdrew: Vec::new(),
+            warnings: Vec::new(),
+            copy: None,
+            already_submitted: true,
+        })
+    }
+
+    /// [`Sluice::submit_group`] of one reading of its heads and of the
+    /// branch, the `reading`th; `None` where the branch moved from it.
+    #[allow(clippy::type_complexity)]
+    fn submit_read(
+        &self,
+        req: &GroupRequest,
+        reading: usize,
+    ) -> Result<Option<Result<Vec<Accepted>, Vec<(String, SubmitRefusal)>>>> {
         // Each head read, by the name it was given, with the head a branch
         // named submits, read with it.
-        let mut sessions: Vec<(&str, Session, Option<SubmittedHead>)> = Vec::new();
-        for head in &req.heads {
+        let mut submit = queue::Submit {
+            read: ReadAt {
+                tip: None,
+                recorded: None,
+                reading,
+            },
+            managed: false,
+            heads: Vec::new(),
+            unread: Vec::new(),
+            after: req.after.clone(),
+            priority: req.priority,
+            trace: req.trace.clone(),
+            drive: req.drive.clone(),
+            starts: false,
+            by_id: req.launch.as_ref().map(|_| queue::ById { there: None }),
+        };
+        let mut named = Vec::new();
+        for (k, head) in req.heads.iter().enumerate() {
             let name = head.name();
-            let (session, submitted) = match head {
+            let (mut session, submitted) = match head {
                 SubmitHead::Worktree(worktree) => (self.seams.driver.session(worktree)?, None),
                 SubmitHead::Branch(branch) => match self.named_session(branch, &req.branch)? {
                     Ok((session, submitted)) => (session, Some(submitted)),
                     Err(r) => {
-                        refused.push((name.to_string(), r));
+                        submit.unread.push((name.to_string(), r));
                         continue;
                     }
                 },
             };
-            let before = sessions
-                .iter()
-                .find(|(n, s, _)| *n == name || s.from.worktree == session.from.worktree);
-            if let Some((earlier, _, _)) = before {
-                refused.push((
-                    name.to_string(),
-                    SubmitRefusal::NamedTwice(earlier.to_string()),
-                ));
-            } else if session.detached {
-                refused.push((name.to_string(), SubmitRefusal::Detached));
-            } else if !session.dirty.is_empty() {
-                refused.push((
-                    name.to_string(),
-                    SubmitRefusal::Dirty(session.dirty.clone()),
-                ));
+            let unrelated = || {
+                let tip = self.seams.branch.held(&req.branch).ok()??;
+                let base = self.seams.branch.merge_base(&session.head, &tip);
+                base.ok()?.is_none().then(|| {
+                    format!(
+                        "its head {} shares no commit with {}, so git can not merge it: make the \
+                         work again on a branch cut from it",
+                        session.head.short(),
+                        req.branch
+                    )
+                })
+            };
+            let fit = told::asked("the branch submitted", &session.from.worktree);
+            if let Some(why) = fit.err().or_else(unrelated) {
+                let refused = SubmitRefusal::Unfit(why);
+                submit.unread.push((name.to_string(), refused));
+                continue;
             }
-            sessions.push((name, session, submitted));
+            if !session.from.agent.is_empty() {
+                session.from.agent = told::name(&session.from.agent);
+            }
+            // A pull request's branch is shown alone.
+            if let Some(opened) = &mut session.from.head {
+                *opened = told::name(opened);
+            }
+            named.push(submitted.is_some());
+            submit.heads.push(queue::Head {
+                name: name.to_string(),
+                submitted: submitted.unwrap_or_else(|| SubmittedHead {
+                    head: session.head.clone(),
+                    from_remote: false,
+                    copy: None,
+                }),
+                session,
+                subject: req.subjects.get(k).cloned(),
+                // Given once nothing refuses the act.
+                number: 0,
+                id: match &req.launch {
+                    Some(launch) => launch.id(),
+                    None => crate::turns::new_id(&self.peer.name, &req.branch),
+                },
+                launch: req.launch.as_ref().and_then(|l| l.launch.clone()),
+                lease: req.launch.as_ref().and_then(|l| l.lease),
+                launch_event: req.launch.as_ref().and_then(|l| l.launch_event),
+                span: crate::life::span_of(req.trace.as_deref()),
+                takes: Vec::new(),
+            });
         }
-        // What the branch refuses, it refuses for every head.
-        let mut whole = |r: SubmitRefusal| {
-            for h in &req.heads {
-                refused.push((h.name().to_string(), r.clone()));
-            }
+        submit.read.tip = self.seams.branch.fetch(&req.branch)?;
+        submit.managed = match &submit.read.tip {
+            Some(tip) => self.rules_in_force(&req.branch, tip)?.is_some(),
+            None => false,
         };
-        let tip = self.seams.branch.fetch(&req.branch)?;
-        match &tip {
-            None => whole(SubmitRefusal::NoBranch),
-            Some(tip) if self.rules_in_force(&req.branch, tip)?.is_none() => {
-                whole(SubmitRefusal::NotManaged)
-            }
-            Some(_) => {
-                let line = self.read_line(&req.branch)?;
-                let unknown: Vec<u64> = req
-                    .after
-                    .iter()
-                    .copied()
-                    .filter(|a| !line.has(*a))
-                    .collect();
-                if !unknown.is_empty() {
-                    whole(SubmitRefusal::UnknownAfter(unknown));
-                }
-            }
+        // What the branch's records and what was read so far refuse is
+        // answered before anything that costs more is read. A branch that
+        // sluice does not land on has no records to read.
+        let line = match submit.managed {
+            true => self.read_line(&req.branch)?,
+            false => Line::load(&req.branch, Snapshot::default())?,
+        };
+        submit.read.recorded = line.doc.base.clone();
+        // Moved between the two reads, so neither says how the other stood.
+        if submit.managed && self.seams.branch.held(&req.branch)? != submit.read.tip {
+            return match submit.read.moved(&req.branch) {
+                Refusal::ReadAgain => Ok(None),
+                _ => Ok(Some(Err(kept_moving(req)))),
+            };
         }
-        let (Some(tip), true) = (tip, refused.is_empty()) else {
-            return Ok(Err(refused));
-        };
-        // A head whose work is a branch that follows this one, and holds a
-        // take of it open, is refused, and the act with it.
-        let refused = self.takes_open_of(
-            sessions.iter().map(|(name, session, _)| (*name, session)),
-            &req.branch,
-        )?;
+        let refused = queue::refused(&line, &submit);
         if !refused.is_empty() {
-            return Ok(Err(refused));
+            return Ok(Some(Err(refused)));
         }
+        self.read_takes(&req.branch, &mut submit.heads)?;
+        let refused = queue::refused(&line, &submit);
+        if !refused.is_empty() {
+            return Ok(Some(Err(refused)));
+        }
+        let Some(tip) = submit.read.tip.clone() else {
+            bail!("{} has no revision", req.branch);
+        };
         // From a worktree on a branch sluice lands on, the remote's revision
         // of it; a branch named, as it was read.
-        let submitted = sessions
-            .iter()
-            .map(|(_, s, named)| match named {
-                Some(h) => Ok(h.clone()),
-                None => self.submitted_head(s),
-            })
-            .collect::<Result<Vec<_>>>()?;
+        for (head, named) in submit.heads.iter_mut().zip(&named) {
+            if !named {
+                head.submitted = self.submitted_head(&head.session)?;
+            }
+        }
         // Each head's own settings are read, and each place's runner is
         // asked which tasks its tree has; a tree that fails is refused, and
         // the act with it.
         let mut refused = Vec::new();
         let mut warnings = Vec::new();
-        for ((name, session, _), at) in sessions.iter().zip(&submitted) {
-            match self.check_settings(session, &at.head, &req.branch, &tip)? {
+        for head in &submit.heads {
+            match self.check_settings(&head.session, &head.submitted.head, &req.branch, &tip)? {
                 Ok(w) => warnings.push(w),
-                Err(r) => refused.push((name.to_string(), r)),
+                Err(r) => refused.push((head.name.clone(), r)),
             }
         }
         if !refused.is_empty() {
-            return Ok(Err(refused));
+            return Ok(Some(Err(refused)));
         }
         // Each place's runner is asked which of the gate's required checks
         // it keeps out of CI; a place that keeps one out is refused, and
         // the act with it. A branch named has no worktree to ask, so is
         // taken with nothing asked.
-        for ((name, session, _), warned) in sessions.iter().zip(&mut warnings) {
-            match self.check_kept_out(session, &req.branch, &tip)? {
+        for (head, warned) in submit.heads.iter().zip(&mut warnings) {
+            match self.check_kept_out(&head.session, &req.branch, &tip)? {
                 Ok(w) => warned.extend(w),
-                Err(r) => refused.push((name.to_string(), r)),
+                Err(r) => refused.push((head.name.clone(), r)),
             }
         }
         if !refused.is_empty() {
-            return Ok(Err(refused));
+            return Ok(Some(Err(refused)));
         }
-        let sessions: Vec<Session> = sessions.into_iter().map(|(_, s, _)| s).collect();
         // A submit asked again at the heads its places' live entries hold
         // is the first submit delivered twice: those entries are given
         // back, and nothing is written
         // (`a-submit-at-its-live-entrys-head-gives-that-entry-back`).
-        if let Some(given) = self.given_back(req, &sessions, &submitted)? {
-            return Ok(Ok(given));
+        let line = self.read_line(&req.branch)?;
+        if let Some(ids) = queue::given_back(&line, &submit) {
+            return Ok(Some(Ok(given(&line, &submit, &ids))));
         }
-        // Every head is fetchable by every host before any is submitted
+        if let Some(holder) = self.led_elsewhere(&line)? {
+            let heads = submit.heads.iter();
+            let refused = heads.map(|h| (h.name.clone(), SubmitRefusal::Led(holder.clone())));
+            return Ok(Some(Err(refused.collect())));
+        }
+        // Each head stays in this host's clone, and is pushed before any is
+        // submitted only where another machine forms their combinations
         // (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
-        for s in &submitted {
-            self.seams.state.publish_head(&req.branch, &s.head)?;
-        }
-        let mut ids = Vec::new();
-        for _ in &sessions {
-            ids.push(self.seams.state.allocate_id(&req.branch)?);
-        }
-        let ids = std::cell::RefCell::new(ids);
-        let acted = std::cell::RefCell::new(Vec::new());
-        let now = self.now();
-        let _lock = self.seams.state.wait_lock(&req.branch)?;
-        // Read again under the branch's lock, which each round of it that
-        // writes a take holds: a landing during the publish wrote its takes
-        // before this read, and none writes one before the write below.
-        let refused = self.takes_open_of(
-            req.heads.iter().map(SubmitHead::name).zip(&sessions),
-            &req.branch,
-        )?;
-        if !refused.is_empty() {
-            return Ok(Err(refused));
-        }
-        let accepted = self.update(&req.branch, |l| {
-            // The write goes where the branch's records are now, a move
-            // having closed the home it read; a number that home's count
-            // gave and the records it is written in hold already is given
-            // again by theirs.
-            if ids.borrow().iter().any(|&id| l.has(id)) {
-                let again = (0..ids.borrow().len())
-                    .map(|_| self.seams.state.allocate_id(&req.branch))
-                    .collect::<Result<Vec<_>>>()?;
-                *ids.borrow_mut() = again;
+        if self.another_forms(&line, &tip)? {
+            for head in &submit.heads {
+                self.push_head(&req.branch, &head.submitted.head)?;
             }
-            let ids = ids.borrow();
-            let mut acted = acted.borrow_mut();
-            acted.clear();
-            let mut accepted = Vec::new();
-            // The act's heads, named by its first, where it has several.
-            let act = (ids.len() > 1).then(|| ids[0]);
-            for (k, ((&id, session), head)) in ids.iter().zip(&sessions).zip(&submitted).enumerate()
-            {
-                let subject = req.subjects.get(k).cloned();
-                accepted.push(admit(
-                    l, req, id, act, session, head, subject, &now, &mut acted,
-                ));
+        }
+        let turned = self.turn(&req.branch, |_| {
+            // Read in the turn, so a turn made again since the branch moved
+            // finds each take written meanwhile. The following branch's own
+            // round writes its take, which moves nothing of this branch, so
+            // one can still come between this read and the write. Its next
+            // round reads this queue, and the take waits.
+            self.read_takes(&req.branch, &mut submit.heads)?;
+            // The store's order gives the numbers, so these are what they are
+            // where no other submission of the repository comes first.
+            submit.starts = self.number(&req.branch, &mut submit.heads)?;
+            // The same submission asked twice at once is written once.
+            if let Some(by_id) = &mut submit.by_id {
+                let id = &submit.heads[0].id;
+                by_id.there = self.seams.state.number_of(&req.branch, id)?;
             }
-            // A held landing whose submission a later one from its place
-            // withdrew goes with it, so nothing pushes it.
-            l.drop_left_landing();
-            Ok(accepted)
+            Ok(Request::Submit(submit.clone()))
         })?;
+        let Turned { changes, line } = match turned {
+            Ok(turned) => turned,
+            Err(Refusal::Submit(refused)) => return Ok(Some(Err(refused))),
+            Err(Refusal::ReadAgain) => return Ok(None),
+            Err(Refusal::KeptMoving(_)) => return Ok(Some(Err(kept_moving(req)))),
+            Err(other) => return not_its_own(&req.branch, &other),
+        };
+        // Taken by another submit of the same heads, since the read above.
+        if changes.is_empty() {
+            return match queue::given_back(&line, &submit) {
+                Some(ids) => Ok(Some(Ok(given(&line, &submit, &ids)))),
+                None => bail!("{}'s submit was decided with no change", req.branch),
+            };
+        }
         // Once the submit's write stands, each blame or conflict it
         // withdrew is confirmed for its reader, who acted on it.
-        for withdrawn in acted.into_inner() {
-            self.confirm_resubmitted(&req.branch, &withdrawn);
+        for change in &changes {
+            let Change::Withdrawn { submission, .. } = change else {
+                continue;
+            };
+            let s = line.sub(*submission)?;
+            let outcome = match s.sent_back.as_ref().map(|back| back.name) {
+                Some(WayBack::Blamed) => "failed",
+                Some(WayBack::Conflicting) => "conflict",
+                _ => continue,
+            };
+            self.confirm_resubmitted(
+                &req.branch,
+                &ActedOn {
+                    id: *submission,
+                    key: format!("{submission}:{outcome}"),
+                    reader: s.from.worktree.clone(),
+                    drive: crate::deliveries::drive_of(s).to_owned(),
+                },
+            );
         }
-        let accepted = accepted
+        let Turned { changes, line } = self.numbered(&req.branch, Turned { changes, line })?;
+        let accepted = taken(&line, &submit, &changes)
             .into_iter()
             .zip(warnings)
             .map(|(a, warnings)| Accepted { warnings, ..a })
@@ -965,32 +1138,50 @@ impl Sluice<'_> {
                 }
             }
         }
-        Ok(Ok(accepted))
+        Ok(Some(Ok(accepted)))
     }
 
-    /// Each head whose work holds a take of `base` open
-    /// ([`Sluice::takes_open`]), refused by the name it was given.
-    fn takes_open_of<'h>(
-        &self,
-        heads: impl IntoIterator<Item = (&'h str, &'h Session)>,
-        base: &str,
-    ) -> Result<Vec<(String, SubmitRefusal)>> {
-        let mut refused = Vec::new();
-        for (name, session) in heads {
-            let work = &session.from.worktree;
-            let takes = self.takes_open(work, base)?;
-            if !takes.is_empty() {
-                refused.push((
-                    name.to_string(),
-                    SubmitRefusal::TakeOpen {
-                        branch: work.clone(),
-                        base: base.into(),
-                        takes,
-                    },
-                ));
-            }
+    /// Read which takes of `base` the work of each of `heads` holds open
+    /// ([`Sluice::takes_open`]).
+    fn read_takes(&self, base: &str, heads: &mut [queue::Head]) -> Result<()> {
+        for head in heads {
+            head.takes = self.takes_open(&head.session.from.worktree, base)?;
         }
-        Ok(refused)
+        Ok(())
+    }
+
+    /// A submit that is written, by the numbers that the store's order gave its
+    /// submissions: another branch's can have come first and taken the ones
+    /// that it was decided with.
+    fn numbered(&self, branch: &str, turned: Turned) -> Result<Turned> {
+        let Turned { mut changes, line } = turned;
+        let mut moved = false;
+        for change in &mut changes {
+            let Change::Submitted(new) = change else {
+                continue;
+            };
+            let Some(number) = self.seams.state.number_of(branch, &new.id)? else {
+                let id = &new.id;
+                bail!("{branch}: the submission {id} is written, and has no number yet");
+            };
+            moved |= number != new.submission;
+            new.submission = number;
+        }
+        let line = match moved {
+            true => self.read_line(branch)?,
+            false => line,
+        };
+        Ok(Turned { changes, line })
+    }
+
+    /// Give each of `heads` the next numbers of `branch`'s count, in order,
+    /// and say whether that count starts with them.
+    fn number(&self, branch: &str, heads: &mut [queue::Head]) -> Result<bool> {
+        let next = self.seams.state.next_number(branch)?;
+        for (head, number) in heads.iter_mut().zip(next.number..) {
+            head.number = number;
+        }
+        Ok(next.starts)
     }
 
     /// The session of `branch`, named as the head to submit to `target`,
@@ -1234,8 +1425,9 @@ impl Sluice<'_> {
 
     /// The forecast of `head` on the branch as a round reads it, or, where
     /// this sluice reads held, as the host holds it since the host
-    /// process's last reading, with nothing fetched: what the host lacks of
-    /// it is then [`crate::Unheld`]. `own` is the work the head is, as its
+    /// process's last reading, with nothing fetched: a branch the host
+    /// holds no revision of is then [`crate::Unheld`], and a head it lacks
+    /// is left out ([`Forecasted::left_out`]). `own` is the work the head is, as its
     /// driver names it: submissions of it are left out, as a submission of
     /// it would withdraw them.
     pub fn forecast_head(
@@ -1314,10 +1506,11 @@ impl Sluice<'_> {
     /// The forecast on `tip`, the branch's revision as its caller just read
     /// it. Work submitted from another host, or a combination one formed,
     /// that is not on this host is fetched first, as a round fetches it,
-    /// where `fetch` lets it: a submit's forecast. Where it does not, as for
-    /// `sluice exec`'s, which reads
+    /// where `fetch` lets it: a submit's forecast. `sluice exec`'s, which
+    /// reads, fetches nothing
     /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
-    /// item 2), work this host lacks is [`crate::Unheld::Work`].
+    /// item 2). A head still lacking is left out, and a combination still
+    /// lacking is formed again ([`Sluice::forecast_on`]).
     pub(crate) fn forecast_onto(
         &self,
         head: &Rev,
@@ -1329,10 +1522,7 @@ impl Sluice<'_> {
     ) -> Result<Forecasted> {
         let line = self.read_line(branch)?;
         let queue = Queue::from_line(&line, tip);
-        if self.lacks(&queue)? {
-            if !fetch {
-                return Err(crate::Unheld::Work(branch.into()).into());
-            }
+        if fetch && self.lacks(&queue)? {
             self.seams.state.fetch_work(branch)?;
         }
         self.forecast_on(branch, &queue, head, own, after)
@@ -1342,6 +1532,10 @@ impl Sluice<'_> {
     /// the records or a reader's read of them: the conflicts it would meet,
     /// each named with whom
     /// (`a-conflict-names-what-is-contested-and-every-entry-it-is-contested-with`).
+    /// A submission whose head this host lacks is left out, naming the
+    /// host it was submitted on, and a round's combination this host lacks
+    /// is formed again, the same commit
+    /// (`a-candidate-is-its-head-merged-onto-its-revision`).
     fn forecast_on(
         &self,
         branch: &str,
@@ -1355,8 +1549,16 @@ impl Sluice<'_> {
         // back.
         const PROBE: u64 = u64::MAX;
         let mut entries = Vec::new();
+        let mut left_out = Vec::new();
         for (id, s) in &queue.subs {
             if s.state == State::Landing || s.from.worktree == own {
+                continue;
+            }
+            if !self.seams.branch.holds(&s.head)? {
+                left_out.push(LeftOut {
+                    id: *id,
+                    host: s.from.host.clone(),
+                });
                 continue;
             }
             entries.push(Entry {
@@ -1370,11 +1572,12 @@ impl Sluice<'_> {
             priority: i64::MIN,
             after: Vec::new(),
         });
+        let out = |id: &u64| left_out.iter().any(|l: &LeftOut| l.id == *id);
         let pinned: Vec<Vec<u64>> = queue
             .combinations
             .iter()
             .filter(|c| c.on == tip && c.state.pins())
-            .map(|c| c.submissions.clone())
+            .map(|c| c.submissions.iter().copied().filter(|i| !out(i)).collect())
             .collect();
         // A manual branch's submissions whose head no approval the gate
         // counts names wait out of the chain, ahead of nothing; where the
@@ -1403,7 +1606,7 @@ impl Sluice<'_> {
         // Its `after` entries are ahead of it, waiting or not.
         let mut ahead_ids: Vec<u64> = ord.chain.into_iter().filter(|i| *i != PROBE).collect();
         for a in after {
-            if !ahead_ids.contains(a) && queue.subs.contains_key(a) {
+            if !ahead_ids.contains(a) && queue.subs.contains_key(a) && !out(a) {
                 ahead_ids.push(*a);
             }
         }
@@ -1414,23 +1617,26 @@ impl Sluice<'_> {
         for id in ahead_ids {
             prefix.push(id);
             // A candidate a round formed on this revision with exactly these
-            // submissions is the same merge: taken, not formed again.
-            if let Some(c) = queue
+            // submissions is the same merge: taken, not formed again, where
+            // this host holds it.
+            let formed = queue
                 .combinations
                 .iter()
-                .find(|c| c.on == tip && c.submissions == prefix)
-            {
-                prev = c.revision.clone();
-                ahead.push((id, prev.clone()));
-                continue;
+                .find(|c| c.on == tip && c.submissions == prefix);
+            if let Some(c) = formed {
+                if self.seams.branch.holds(&c.revision)? {
+                    prev = c.revision.clone();
+                    ahead.push((id, prev.clone()));
+                    continue;
+                }
             }
             // An entry ahead that conflicts itself would leave the chain.
-            match self.seams.branch.form(&prev, &queue.sub(id)?.head)? {
-                Formed::Revision(r) => {
+            match self.merged(&prev, &queue.sub(id)?.head)? {
+                Some(Formed::Revision(r)) => {
                     prev = r.clone();
                     ahead.push((id, r));
                 }
-                Formed::Conflict { .. } => {
+                Some(Formed::Conflict { .. }) | None => {
                     prefix.pop();
                 }
             }
@@ -1450,6 +1656,7 @@ impl Sluice<'_> {
             onto: tip,
             ahead: ahead.iter().map(|(id, _)| *id).collect(),
             forecast,
+            left_out,
         })
     }
 
@@ -1496,54 +1703,24 @@ impl Sluice<'_> {
             Found::Unfound(unread) => return Ok(Err(AmendRefusal::NoSuchSubmission(unread))),
             Found::Several(several) => return Ok(Err(AmendRefusal::Several(several))),
         };
-        // Finished, it is past changing: refused as it was before it moved.
-        if let Some(s) = self.only_finished(&branch, id)? {
-            if !by.may_change(&s) {
-                return Ok(Err(AmendRefusal::NotYours));
-            }
-            return Ok(Err(AmendRefusal::NotQueued(s.state)));
+        let amend = queue::Amend {
+            submission: id,
+            by: by.clone(),
+            after,
+            priority,
+            finished: self.only_finished(&branch, id)?,
+        };
+        let refused = |refusal| match refusal {
+            Refusal::Amend(_, why) => Ok(Err(why)),
+            other => not_its_own(&branch, &other),
+        };
+        if let Err(refusal) = self.weigh(&branch, Request::Amend(amend.clone()))? {
+            return refused(refusal);
         }
-        let now = self.now();
-        let _lock = self.seams.state.wait_lock(&branch)?;
-        self.update(&branch, |l| {
-            let s = l.sub(id)?.clone();
-            if !by.may_change(&s) {
-                return Ok(Err(AmendRefusal::NotYours));
-            }
-            if s.state.is_out() || s.state == State::Landing {
-                return Ok(Err(AmendRefusal::NotQueued(s.state)));
-            }
-            if under_test(l, id) {
-                return Ok(Err(AmendRefusal::UnderTest));
-            }
-            if let Some(a) = &after {
-                let unknown: Vec<u64> = a
-                    .iter()
-                    .copied()
-                    .filter(|x| !l.has(*x) || *x == id)
-                    .collect();
-                if !unknown.is_empty() {
-                    return Ok(Err(AmendRefusal::UnknownAfter(unknown)));
-                }
-            }
-            let s = l.sub_mut(id);
-            if let Some(a) = &after {
-                s.after = a.clone();
-            }
-            if let Some(p) = priority {
-                s.priority = p;
-            }
-            let (after, priority) = (s.after.clone(), s.priority);
-            l.log(
-                &now,
-                Event::Amended {
-                    id,
-                    after,
-                    priority,
-                },
-            );
-            Ok(Ok(()))
-        })
+        match self.turn(&branch, |_| Ok(Request::Amend(amend.clone())))? {
+            Ok(_) => Ok(Ok(())),
+            Err(refusal) => refused(refusal),
+        }
     }
 
     /// Withdraw a submission, by its submitter, its planner or the operator
@@ -1577,56 +1754,51 @@ impl Sluice<'_> {
             Found::Unfound(unread) => return Ok(Err(WithdrawRefusal::NoSuchSubmission(unread))),
             Found::Several(several) => return Ok(Err(WithdrawRefusal::Several(several))),
         };
+        let withdraw = queue::Withdraw {
+            submission: id,
+            by: by.clone(),
+            finished: self.only_finished(&branch, id)?,
+        };
         // Withdrawn or landed is final: answered from the records, with no
         // lock taken and nothing written. One withdrawn already was asked
         // for before, so asking again changes nothing.
-        let line = self.read_line(&branch)?;
-        let done = match line.subs.get(&id) {
-            Some(s) => (s.state == State::Withdrawn).then(|| s.clone()),
-            None if line.finished.contains_key(&id) => self.finished_sub(&branch, id)?,
-            None => None,
-        };
-        if let Some(s) = done {
-            if !by.may_change(&s) {
-                return Ok(Err(WithdrawRefusal::NotYours));
-            }
-            if s.state == State::Withdrawn {
-                return Ok(Ok(Withdrew::Already));
-            }
-            return Ok(Err(WithdrawRefusal::Final(s.state)));
+        let mut turned = self.weigh(&branch, Request::Withdraw(withdraw.clone()))?;
+        let changes = turned.as_ref().is_ok_and(|t| !t.changes.is_empty());
+        if changes {
+            turned = self.turn(&branch, |_| Ok(Request::Withdraw(withdraw.clone())))?;
         }
-        let now = self.now();
-        let _lock = self.seams.state.wait_lock(&branch)?;
-        self.update(&branch, |l| {
-            let s = l.sub(id)?.clone();
-            if !by.may_change(&s) {
-                return Ok(Err(WithdrawRefusal::NotYours));
-            }
-            // Withdrawn since the read above.
-            if s.state == State::Withdrawn {
-                return Ok(Ok(Withdrew::Already));
-            }
-            if s.state.is_final() || s.state == State::Landing {
-                return Ok(Err(WithdrawRefusal::Final(s.state)));
-            }
-            let s = l.sub_mut(id);
-            s.state = State::Withdrawn;
-            s.withdrawn = Some(Withdrawal {
-                by: by.word(),
-                at: now.clone(),
-                handed_over_to: None,
-            });
-            l.log(
-                &now,
-                Event::Withdrawn {
-                    id,
-                    by: by.word(),
-                    handed_over_to: None,
-                },
-            );
-            // A held landing it was of goes with it, so nothing pushes it.
-            l.drop_left_landing();
-            Ok(Ok(Withdrew::Now))
+        match turned {
+            Ok(_) => self.withdrew(&branch, id, changes),
+            Err(Refusal::Withdraw(_, why)) => Ok(Err(why)),
+            Err(other) => not_its_own(&branch, &other),
+        }
+    }
+
+    /// What became of a withdrawal of `id` that stands, asked for `now` or
+    /// before.
+    fn withdrew(
+        &self,
+        branch: &str,
+        id: u64,
+        now: bool,
+    ) -> Result<Result<Withdrew, WithdrawRefusal>> {
+        let line = self.read_line(branch)?;
+        let state = match line.subs.get(&id) {
+            Some(live) => Some(live.state),
+            None => self.finished_sub(branch, id)?.map(|s| s.state),
+        };
+        let lead = line.doc.lead.filter(|lead| *lead != self.peer.name);
+        Ok(match state {
+            Some(State::Withdrawn) if now => Ok(Withdrew::Now),
+            Some(State::Withdrawn) => Ok(Withdrew::Already),
+            // It landed since it was asked for.
+            Some(state) if state.is_final() => Err(WithdrawRefusal::Final(state)),
+            Some(state) => Ok(Withdrew::Asked {
+                branch: branch.into(),
+                state,
+                lead,
+            }),
+            None => Err(WithdrawRefusal::NoSuchSubmission(Vec::new())),
         })
     }
 
@@ -1652,16 +1824,74 @@ impl Sluice<'_> {
         self.held_on(&branch, id)
     }
 
-    /// Submission `id` as `branch`'s records hold it, live or finished, in
-    /// its open home or a closed one this host reached it through.
+    /// Submission `id` as `branch`'s records hold it, live or finished.
     fn held_on(&self, branch: &str, id: u64) -> Result<Option<Submission>> {
-        self.reach(branch, id)
+        let Some(mut found) = self.reach(branch, id)? else {
+            return Ok(None);
+        };
+        if !found.state.is_out() {
+            let line = self.read_line(branch)?;
+            let at = match self.seams.branch.held(branch)? {
+                Some(at) => Some(at),
+                None => line.doc.base.clone(),
+            };
+            // A policy that cannot be read says nothing of its waits.
+            let rules = at.and_then(|at| self.rules_in_force(branch, &at).ok().flatten());
+            self.show_waits(&line, rules.as_ref(), [&mut found]);
+        }
+        self.explain(branch, &mut found);
+        // Where the run that a flaky failure contradicts keeps its output is
+        // on that run's own record.
+        if found.failed.iter().any(|f| f.flaky.is_some()) {
+            let line = self.read_line(branch)?;
+            for f in &mut found.failed {
+                let Some(k) = &mut f.flaky else { continue };
+                k.other.log = self.kept_log(&line, None, &f.task, &k.other)?;
+            }
+        }
+        Ok(Some(found))
+    }
+
+    /// Say of each of `subs`, live submissions of `line`, what it waits for
+    /// that no event of the branch says: an approval, the end of its branch's
+    /// own submission to its base, or the hold that a passed one lands after.
+    pub(crate) fn show_waits<'s>(
+        &self,
+        line: &Line,
+        rules: Option<&crate::Rules>,
+        subs: impl IntoIterator<Item = &'s mut Submission>,
+    ) {
+        let Some(rules) = rules else {
+            return;
+        };
+        let live = line.subs.values();
+        let mut waiting: BTreeSet<u64> =
+            match crate::approvals::awaiting_approval(rules, live, self.seams.approvals) {
+                Ok(awaiting) => awaiting.into_keys().collect(),
+                // None that is not read counts, so each waits.
+                Err(_) => line.subs.keys().copied().collect(),
+            };
+        if let Some(base) = crate::takes::followed(&line.doc, Some(rules)) {
+            let takes = crate::takes::open_takes(line, &base);
+            let all = !takes.is_empty() && self.takes_wait(&line.branch, &base);
+            let waits = |take: &&crate::takes::OpenTake| all || take.state == State::Waiting;
+            waiting.extend(takes.iter().filter(waits).map(|take| take.id));
+        }
+        let ready = landing::ready(line, rules, &line.chain(), &self.now());
+        let (held_back, held) = match ready {
+            Ready::Waits { submissions, held } => (submissions, Some(held)),
+            _ => (Vec::new(), None),
+        };
+        for s in subs {
+            if s.state == State::Queued && waiting.contains(&s.id) {
+                s.state = State::Waiting;
+            }
+            s.held = held.clone().filter(|_| held_back.contains(&s.id));
+        }
     }
 
     /// Submission `id` as `sluice wait <n>` and `sluice status <n>` look it
-    /// up: as last written, or the submission it became when a move carried
-    /// it under another number
-    /// (`a-carried-submission-keeps-its-number-where-the-new-home-holds-none`).
+    /// up: as last written.
     /// Every branch is read. A branch that cannot be read is passed by
     /// where one branch read holds the number; named, with the words it
     /// was refused with, where none does
@@ -1674,8 +1904,7 @@ impl Sluice<'_> {
     }
 
     /// [`Sluice::lookup`] of `branch`'s submission `id`, reading `branch`
-    /// alone: one that holds no such number, nor a submission it became,
-    /// answers `Unfound(vec![])`, and one that cannot be read is named
+    /// alone: one that holds no such number answers `Unfound(vec![])`, and one that cannot be read is named
     /// alone, so no other branch is ever named.
     pub fn lookup_on(&self, branch: &str, id: u64) -> Result<Lookup> {
         self.lookup_in(Some(branch), id)
@@ -1683,22 +1912,13 @@ impl Sluice<'_> {
 
     /// [`Sluice::lookup`], on `on` alone where it is named.
     fn lookup_in(&self, on: Option<&str>, id: u64) -> Result<Lookup> {
-        let mut unread = match self.find(id, on)? {
+        Ok(match self.find(id, on)? {
             Found::On(branch) => match self.held_on(&branch, id)? {
-                Some(s) => return Ok(Lookup::Found(s)),
-                None => Vec::new(),
+                Some(s) => Lookup::Found(s),
+                None => Lookup::Unfound(Vec::new()),
             },
-            Found::Unfound(unread) => unread,
-            Found::Several(several) => return Ok(Lookup::Several(several)),
-        };
-        let mut moved = self.moved(id, on, &mut unread)?;
-        Ok(match moved.len() {
-            0 => Lookup::Unfound(unread),
-            1 => Lookup::Found(moved.remove(0)),
-            _ => Lookup::Several(Several {
-                branches: moved.into_iter().map(|s| s.branch).collect(),
-                unread,
-            }),
+            Found::Unfound(unread) => Lookup::Unfound(unread),
+            Found::Several(several) => Lookup::Several(several),
         })
     }
 
@@ -1745,61 +1965,6 @@ impl Sluice<'_> {
             None => false,
         };
         Ok(moved.then(|| commit.commit.clone()))
-    }
-
-    /// The submission that `old` became when a move carried it under
-    /// another number, from the branches that read: none where it became
-    /// one on more than one branch, since it then names none of them alone.
-    pub fn moved_to(&self, old: u64) -> Result<Option<Submission>> {
-        let mut moved = self.moved(old, None, &mut Vec::new())?;
-        Ok((moved.len() == 1).then(|| moved.remove(0)))
-    }
-
-    /// The submission `old` became on each branch, read from every branch,
-    /// or from `on` alone where it is named, in the records' order, adding
-    /// to `unread` each branch it passed by that is not there yet.
-    fn moved(
-        &self,
-        old: u64,
-        on: Option<&str>,
-        unread: &mut Vec<Unread>,
-    ) -> Result<Vec<Submission>> {
-        let branches = match on {
-            Some(b) => vec![b.to_string()],
-            None => self.seams.state.branches()?,
-        };
-        let mut moved = Vec::new();
-        for b in branches {
-            match self.moved_on(&b, old) {
-                Ok(Some(s)) => moved.push(s),
-                Ok(None) => {}
-                Err(e) => {
-                    if !unread.iter().any(|u| u.branch == b) {
-                        unread.push(Unread::of(&b, &e));
-                    }
-                }
-            }
-        }
-        Ok(moved)
-    }
-
-    /// The submission of `branch` that `old` became, if any: one a carry
-    /// took under another number, its record naming `old` in `was` and the
-    /// home it came from in `carried_from`.
-    fn moved_on(&self, branch: &str, old: u64) -> Result<Option<Submission>> {
-        let line = self.read_line(branch)?;
-        let carried = |s: &Submission| s.was == Some(old) && s.carried_from.is_some();
-        if let Some(s) = line.subs.values().find(|s| carried(s)) {
-            return Ok(Some(s.clone()));
-        }
-        for id in line.finished.keys() {
-            if let Some(s) = self.finished_sub(branch, *id)? {
-                if carried(&s) {
-                    return Ok(Some(s));
-                }
-            }
-        }
-        Ok(None)
     }
 
     /// Submission `id` of `branch` when it is among the finished records
@@ -1875,6 +2040,16 @@ impl Sluice<'_> {
         Ok(all.into_values().collect())
     }
 
+    /// [`Sluice::history`], with what the results say of each check that a
+    /// submission failed, as `sluice status <n>` says it.
+    pub fn explained_history(&self, branch: &str) -> Result<Vec<Submission>> {
+        let mut all = self.history(branch)?;
+        for sub in all.iter_mut().filter(|s| !s.failed.is_empty()) {
+            self.explain(branch, sub);
+        }
+        Ok(all)
+    }
+
     /// Whether sluice guards `branch` at its revision `at`: the policy read
     /// from that revision names it. An update to it by anything but sluice
     /// is refused (`the-protection-refuses-a-change-of-a-guarded-refs-value`).
@@ -1910,26 +2085,46 @@ impl Sluice<'_> {
         let now = self.now();
         let reference = format!("refs/heads/{branch}");
         self.update(branch, |l| {
-            l.refuse_write(&now, &self.peer.name, &reference, by, from, to);
+            let write = Protected {
+                reference: reference.clone(),
+                by: by.into(),
+                from: from.clone(),
+                to: to.cloned(),
+            };
+            self.settle(l, &now, Request::Protected(write))?;
             Ok(())
         })
     }
 
     /// Whether `branch`'s records hold a submission not out, a combination
     /// under test, a check asked for that a machine may take, a checkout to
-    /// release, one a round left untried among them, or a take owed to a
-    /// branch that follows it, the question `sluice run` asks
+    /// release, one a round left untried among them, an outcome that nobody
+    /// was handed, an act with no recorded end, or a landing of the base it
+    /// follows to take in, the question `sluice run` asks
     /// of each branch on every pass, read from the records alone: no
     /// revision of the branch and no policy, so a branch with nothing in
     /// play costs its pass the records' read. A run goes on after its queue
     /// has emptied, and is read, or dropped as obsolete, at the driver's
     /// next pass.
     pub fn in_play(&self, branch: &str) -> Result<bool> {
-        let line = Line::load(branch, self.seams.state.read_held(branch)?)?;
-        // A take a landing here still owes a branch that follows this one
-        // is written by the branch's next round
+        let line = self.held_line(branch)?;
+        // A landing that the forge refused has its rounds a minute apart, and
+        // they tell what is owed too.
+        let landing = line.doc.landing.as_ref();
+        let tells = !landing.is_some_and(|l| l.refused.is_some()) && {
+            let owed = self.undelivered(&line);
+            owed.iter().any(|o| !self.delivery_waits(&line, o))
+        };
+        Ok(tells || self.has_acts(&line)?)
+    }
+
+    /// Whether anything of [`Sluice::in_play`] is there beside the outcomes
+    /// that this host is to tell, which needs no lead and no remote.
+    pub(crate) fn has_acts(&self, line: &Line) -> Result<bool> {
+        let branch = line.branch.as_str();
+        // A landing of its base that it lacks is taken in by its next round
         // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
-        if !line.doc.owed_takes.is_empty() {
+        if matches!(self.owed_take(line), Ok(Some(_))) {
             return Ok(true);
         }
         // A landing the forge refused holds the branch: nothing of it
@@ -1943,13 +2138,25 @@ impl Sluice<'_> {
             .is_some_and(|l| l.refused.is_some())
         {
             let asked = line.doc.asked.iter().any(|a| a.at_work());
-            return Ok(asked || !line.doc.release.is_empty() || self.left_in_play(&line)?);
+            return Ok(asked || self.left_in_play(line)?);
+        }
+        // What is owed waits for no other work.
+        let leads = line.doc.lead.as_deref() == Some(self.peer.name.as_str());
+        let for_a_drive = || {
+            let owed = self.undelivered_as(line, true);
+            owed.iter().any(|o| o.drive.is_some())
+        };
+        // No act is left to make on a branch that is gone.
+        let acts = || -> Result<bool> {
+            Ok(!line.doc.open_acts.is_empty() && self.seams.branch.held(branch)?.is_some())
+        };
+        if (leads && acts()?) || (!leads && for_a_drive()) {
+            return Ok(true);
         }
         Ok(line.subs.values().any(|s| !s.state.is_out())
             || line.doc.asked.iter().any(|a| a.at_work())
             || line.doc.candidates.iter().any(|c| c.state.under_test())
-            || !line.doc.release.is_empty()
-            || self.left_in_play(&line)?)
+            || self.left_in_play(line)?)
     }
 
     /// Whether `branch` holds a landing the forge refused, read from the
@@ -1982,10 +2189,11 @@ impl Sluice<'_> {
     /// revision the host holds of it, with no fetch
     /// (`sluice-removes-a-branch-only-once-its-work-landed-elsewhere`).
     pub fn status(&self, branch: &str) -> Result<Status> {
+        let own = self.seams.state.own(branch)?;
         let snapshot = self.state_read(branch)?;
         let found = snapshot.version > 0 || !snapshot.files.is_empty();
         let kept_out = kept_out(&Line::read_log(&snapshot)?);
-        let line = Line::load(branch, snapshot)?;
+        let line = Line::load(branch, snapshot)?.with_own(own);
         // The revision this host holds of the branch, read with no fetch,
         // once the branch is read where its records have seen no revision:
         // what says it gone and what its policy is read at.
@@ -1998,12 +2206,13 @@ impl Sluice<'_> {
             None => {
                 let read = self.branch_read(branch)?;
                 let gone = read.is_none();
-                (read, self.seams.branch.held(branch)?, gone)
+                let last = read.or_else(|| line.doc.named.deleted_at.clone());
+                (last, self.seams.branch.held(branch)?, gone)
             }
         };
         let recorded = found || (gone && self.seams.state.branches()?.iter().any(|b| b == branch));
         let policy = match held.or_else(|| at.clone()) {
-            Some(rev) => self.policy_at(&rev)?,
+            Some(rev) => self.policy_of(branch, &rev)?,
             None => None,
         };
         let rules = match &policy {
@@ -2022,8 +2231,19 @@ impl Sluice<'_> {
             )
         };
         let mut warnings: Vec<String> = faults.map(says).collect();
+        // A check that the branch's own lists leave nowhere to run.
+        if let (Some(policy), Some(rules)) = (&policy, &rules) {
+            let under_test = line.doc.candidates.iter().filter(|c| c.state.under_test());
+            let mut checks: Vec<String> = Vec::new();
+            for c in under_test {
+                let open = c.runs.iter().filter(|r| r.state == RunState::Open);
+                checks.extend(open.flat_map(|r| placed_checks(c, r, rules)));
+            }
+            warnings.extend(crate::settings::left_no_place(branch, policy, &checks));
+        }
         warnings.extend(policy.map(|p| p.warnings).unwrap_or_default());
         warnings.extend(kept_out.iter().map(|t| kept_out_warning(branch, t)));
+        warnings.extend(self.take_waits(&line, rules.as_ref()));
         let refused = self
             .refusal(branch)?
             .filter(|r| r.ended.is_none())
@@ -2092,7 +2312,13 @@ impl Sluice<'_> {
             .collect();
         let held: BTreeSet<u64> = awaiting.keys().copied().collect();
         let chain = line.order(at.as_ref(), true, &held).chain;
-        let home = crate::overview::HomeView::of(&line);
+        let remote = self.seams.branch.remote(branch)?;
+        let mut failed_releases = line.doc.failed_releases.clone();
+        if remote.is_none() {
+            // Every checkout of the branch is this host's.
+            failed_releases.iter_mut().for_each(|f| f.host = None);
+        }
+        let home = Some(crate::overview::HomeView::of(remote));
         let quarantine = rules
             .as_ref()
             .filter(|r| r.quarantine)
@@ -2101,12 +2327,22 @@ impl Sluice<'_> {
             true => None,
             false => crate::takes::followed(&line.doc, rules.as_ref()),
         };
+        let waits_for_head = self.waits_for_head(&line)?;
+        let mut submissions: Vec<Submission> = line.subs.values().cloned().collect();
+        self.show_waits(&line, rules.as_ref(), &mut submissions);
+        for sub in submissions.iter_mut().filter(|s| !s.failed.is_empty()) {
+            self.explain(branch, sub);
+        }
+        let mut line = line;
+        line.own = self.seams.state.own(branch)?;
+        held::forget_moot(&mut line);
         Ok(Status {
             quarantine,
             follows,
             awaiting_approval,
             approvals_unread,
             home,
+            waits_for_head,
             branch: branch.into(),
             at,
             gone,
@@ -2117,10 +2353,16 @@ impl Sluice<'_> {
                 .iter()
                 .filter(|c| c.state.under_test())
                 .count(),
-            window: line.doc.window,
+            window: rules
+                .as_ref()
+                .map_or(line.doc.window, |r| line.window(r.parallel)),
             parallel,
             held: line.doc.held.clone(),
-            key_held: line.doc.key_held.clone(),
+            key_held: line.doc.key_held.clone().map(|mut hold| {
+                let queued = |id: &u64| line.subs.get(id).is_some_and(|s| !s.state.is_out());
+                hold.ids.retain(queued);
+                hold
+            }),
             gate_held: line.doc.gate_held.clone(),
             start_failures: crate::start_failures::views(&line.doc, &self.now()),
             landing_refused: line
@@ -2135,16 +2377,45 @@ impl Sluice<'_> {
                 .values()
                 .map(|f| (f.id, f.name().to_string()))
                 .collect(),
-            failed_releases: line.doc.failed_releases.clone(),
+            failed_releases,
             refused_writes,
             on_remote,
             chain,
-            submissions: line.subs.into_values().collect(),
+            submissions,
             warnings,
             stale: self.seams.state.stale(branch).map(|r| r.remote),
+            waits: self.seams.state.waits(branch)?,
+            store_refused: line.own.refused,
+            pushes_unanswered: line.own.unanswered,
             refused,
             intake_refused,
         })
+    }
+}
+
+impl Sluice<'_> {
+    /// Each live submission of `line` from another host whose head this
+    /// host lacks, and which no combination holds, with that host.
+    fn waits_for_head(&self, line: &Line) -> Result<BTreeMap<u64, String>> {
+        let formed: BTreeSet<u64> = line
+            .doc
+            .candidates
+            .iter()
+            .flat_map(|c| c.submissions.iter().copied())
+            .collect();
+        let mut waits = BTreeMap::new();
+        for s in line.subs.values() {
+            let Some(host) = s.from.host.as_deref() else {
+                continue;
+            };
+            if s.state.is_out() || host == self.peer.name || formed.contains(&s.id) {
+                continue;
+            }
+            if !self.seams.branch.holds(&s.head)? {
+                waits.insert(s.id, host.to_string());
+            }
+        }
+        Ok(waits)
     }
 }
 
@@ -2263,132 +2534,85 @@ impl Sluice<'_> {
     }
 }
 
-/// Withdraw the earlier submissions from `session`'s place and queue the
-/// head it submits, `submitted`, as submission `id`, in `l`, keeping its
-/// `subject` (`a-new-submission-from-a-place-withdraws-its-earlier-entry`);
-/// each blame or conflict it withdraws goes into `acted`, to be confirmed
-/// once the write stands.
-#[allow(clippy::too_many_arguments)]
-fn admit(
-    l: &mut Line,
-    req: &GroupRequest,
-    id: u64,
-    act: Option<u64>,
-    session: &Session,
-    submitted: &SubmittedHead,
-    subject: Option<String>,
-    now: &str,
-    acted: &mut Vec<ActedOn>,
-) -> Accepted {
-    let mine: Vec<u64> = l
-        .subs
-        .values()
-        .filter(|s| s.from.worktree == session.from.worktree)
-        .map(|s| s.id)
-        .collect();
-    let attempt = l.from_worktree(&session.from.worktree) as u32 + 1;
-    let mut withdrew = Vec::new();
-    for &old in &mine {
-        let s = l.sub_mut(old);
-        if !s.state.is_final() && s.state != State::Landing {
-            // A blame or a conflict submitted again is its reader acting on
-            // it, which confirms it.
-            if matches!(s.state, State::Failed | State::Conflict) {
-                acted.extend(s.notification().map(|key| ActedOn {
-                    id: old,
-                    key,
-                    reader: s.from.worktree.clone(),
-                    drive: crate::deliveries::drive_of(s).to_owned(),
-                }));
-            }
-            s.state = State::Withdrawn;
-            s.withdrawn = Some(Withdrawal {
-                by: "resubmission".into(),
-                at: now.into(),
-                handed_over_to: None,
-            });
-            withdrew.push(old);
-        }
-    }
-    for &old in &withdrew {
-        l.log(
-            now,
-            Event::Withdrawn {
-                id: old,
-                by: "resubmission".into(),
-                handed_over_to: None,
-            },
-        );
-    }
-    l.subs.insert(
-        id,
-        Submission {
-            schema: SUBMISSION_SCHEMA.into(),
-            id,
-            branch: req.branch.clone(),
-            head: submitted.head.clone(),
-            from: session.from.clone(),
-            submitted: now.into(),
-            after: req.after.clone(),
-            priority: req.priority,
-            attempt,
-            state: State::Queued,
-            tested: None,
-            result: None,
-            failed: Vec::new(),
-            run_logs: Vec::new(),
-            conflict: None,
-            withdrawn: None,
-            landed_as: None,
-            landed_elsewhere: false,
-            was: None,
-            carried_from: None,
-            held: None,
-            subject,
-            beside: None,
-            covered_by: None,
-            act,
-            trace: req.trace.clone(),
-            // The drive its submit names, and none where it names none
-            // (`a-submissions-drive-is-the-one-its-caller-names`).
-            drive: req.drive.clone(),
-            under_test_ms: 0,
-            under_test_since: None,
-            runs_with_no_outcome: 0,
-            // Its own span, named once for each submission it makes, in
-            // the trace it kept; and its intake, from its submission until
-            // the first round that reads it (the design of
-            // `sluice-traces-each-submission`, decisions 2 and 3).
-            span: crate::life::span_of(req.trace.as_deref()),
-            step: Some(InStep::new(QueueStep::Intake, now)),
-            sent_back: None,
-        },
-    );
-    l.log(
-        now,
-        Event::Submitted {
-            id,
-            head: submitted.head.clone(),
-        },
-    );
-    // Ahead of it in the order a round takes the queue, as status reads it.
-    let chain = l.order(l.doc.base.as_ref(), true, &BTreeSet::new()).chain;
-    let ahead = order::ahead_of(id, &chain, |i| l.subs.get(&i));
-    Accepted {
-        id,
-        ahead,
-        withdrew,
-        warnings: Vec::new(),
-        copy: submitted.copy.clone(),
-        already_submitted: false,
-    }
+/// Each head of `req` refused, since the branch kept moving.
+fn kept_moving(req: &GroupRequest) -> Vec<(String, SubmitRefusal)> {
+    req.heads
+        .iter()
+        .map(|h| (h.name().to_string(), SubmitRefusal::KeptMoving))
+        .collect()
 }
 
-/// In a candidate under test or judged on the branch's revision.
-fn under_test(line: &Line, id: u64) -> bool {
-    line.doc.candidates.iter().any(|c| {
-        Some(&c.on) == line.doc.base.as_ref() && c.state.pins() && c.submissions.contains(&id)
-    })
+/// Each head of `submit` as the queue answers it, taken or given back, by
+/// its number in `ids`: those ahead of it in the order that a round takes
+/// the queue in, as status reads it, and how its worktree's own head differs.
+fn answers(line: &Line, submit: &queue::Submit, ids: &[u64]) -> Vec<Accepted> {
+    let chain = line
+        .order(line.doc.base.as_ref(), true, &BTreeSet::new())
+        .chain;
+    submit
+        .heads
+        .iter()
+        .zip(ids)
+        .map(|(head, id)| Accepted {
+            id: *id,
+            submission_id: line.id_of(*id),
+            head: head.submitted.head.clone(),
+            ahead: order::ahead_of(*id, &chain, |i| line.subs.get(&i)),
+            withdrew: Vec::new(),
+            warnings: Vec::new(),
+            copy: head.submitted.copy.clone(),
+            already_submitted: false,
+        })
+        .collect()
+}
+
+/// The entries `ids`, given back to a submit that is delivered again.
+fn given(line: &Line, submit: &queue::Submit, ids: &[u64]) -> Vec<Accepted> {
+    answers(line, submit, ids)
+        .into_iter()
+        .map(|a| Accepted {
+            already_submitted: true,
+            ..a
+        })
+        .collect()
+}
+
+/// The heads that a submit took, each with the earlier submissions of its
+/// work: those that `changes` withdrew, which come after the heads where this
+/// host leads, and those that wait still, which the branch's lead withdraws.
+fn taken(line: &Line, submit: &queue::Submit, changes: &[Change]) -> Vec<Accepted> {
+    let heads = changes.iter().filter_map(|change| match change {
+        Change::Submitted(new) => Some((new.submission, Vec::new())),
+        _ => None,
+    });
+    let mut each: Vec<(u64, Vec<u64>)> = heads.collect();
+    let work = |id: u64| line.subs.get(&id).map(|s| s.from.worktree.as_str());
+    for change in changes {
+        let Change::Withdrawn { submission, .. } = change else {
+            continue;
+        };
+        let same = each
+            .iter()
+            .position(|(id, _)| work(*id) == work(*submission));
+        if let Some((_, withdrew)) = same.and_then(|at| each.get_mut(at)) {
+            withdrew.push(*submission);
+        }
+    }
+    let ids: Vec<u64> = each.iter().map(|(id, _)| *id).collect();
+    for (id, withdrew) in &mut each {
+        withdrew.extend(earlier(line, *id));
+    }
+    let leaves = |id: &u64| each.iter().any(|(_, withdrew)| withdrew.contains(id));
+    let mut accepted = answers(line, submit, &ids);
+    for a in &mut accepted {
+        a.ahead.retain(|id| !leaves(id));
+    }
+    let withdrew = each.into_iter().map(|(_, withdrew)| withdrew);
+    accepted
+        .into_iter()
+        .zip(withdrew)
+        .map(|(a, withdrew)| Accepted { withdrew, ..a })
+        .collect()
 }
 
 impl Sluice<'_> {
@@ -2454,16 +2678,19 @@ mod tests {
     use sluice_seams::Decided;
 
     use chrono::{DateTime, TimeZone, Utc};
+    use sluice_events::Event;
+    use sluice_seams::StoreCommit;
     use sluice_seams::{
-        Adopted, Branch, Changes, CheckedOut, Checkout, Delivery, Driver, GoneRelease, Guard,
-        HostRun, LandingCommit, LastResult, Moved, Notification, Place, Platform, PreviewPlace,
-        Progress, Proof, ReleasePolicy, Released, RunHandle, RunLogs, RunReport, RunRequest,
-        Running, SessionPlace, Settings, Snapshot, State as Records, Submitter, TaskProgress,
-        Tests, Written, FINISHED,
+        Adopted, Branch, Brought, CheckedOut, Checkout, Delivery, Driver, GoneRelease, Guard,
+        Holder, HostRun, Landed, LandingCommit, LastResult, Moved, Notification, Over, Place,
+        Platform, PreviewEnd, PreviewPlace, Progress, Proof, ReleasePolicy, Released, RunHandle,
+        RunLogs, RunReport, RunRequest, Running, SessionPlace, Settings, Signed, State as Records,
+        Submitter, Taken, TaskProgress, Tests, Written, FINISHED,
     };
 
     use super::*;
     use crate::policy::POLICY_PATH;
+    use crate::records::SUBMISSION_SCHEMA;
     use crate::{Clock, Seams};
 
     const BRANCH: &str = "main";
@@ -2546,6 +2773,7 @@ mod tests {
                 subjects: Vec::new(),
                 trace: None,
                 drive: None,
+                launch: None,
             }
         }
     }
@@ -2647,11 +2875,23 @@ mod tests {
         }
 
         /// No head here shares a commit with a branch.
-        fn merge_base(&self, _: &Rev, _: &Rev) -> Result<Option<Rev>> {
+        fn merge_base(&self, _: &Rev, tip: &Rev) -> Result<Option<Rev>> {
+            Ok(Some(tip.clone()))
+        }
+
+        fn remote(&self, _: &str) -> Result<Option<String>> {
             Ok(None)
         }
 
-        fn move_to(&self, _: &str, _: &Rev, _: &Rev) -> Result<Moved> {
+        fn lead(&self, _: &str) -> Result<Option<Holder>> {
+            Ok(None)
+        }
+
+        fn take_lead(&self, _: &str, _: &Holder, _: Over<'_>) -> Result<Taken> {
+            unreachable!("a submit takes no lead")
+        }
+
+        fn move_to(&self, _: &str, _: &Holder, _: &Rev, _: &Rev) -> Result<Landed> {
             unreachable!("a submit moves no branch")
         }
 
@@ -2659,12 +2899,28 @@ mod tests {
             unreachable!("a submit makes no branch")
         }
 
-        fn remove(&self, _: &str, _: &Rev) -> Result<Moved> {
+        fn remove(&self, _: &str, _: &Holder, _: &Rev) -> Result<Landed> {
             unreachable!("a submit removes no branch")
+        }
+
+        fn set_aside(&self, _: &str, _: &str, _: &Holder, _: &Rev) -> Result<Landed> {
+            unreachable!("a submit moves no branch aside")
         }
     }
 
     impl Records for Host {
+        fn own_key(&self) -> Result<Option<String>> {
+            Ok(None)
+        }
+
+        fn lists(&self, _: &str, _: &Rev, _: &sluice_seams::connected::Signs) -> Result<bool> {
+            Ok(true)
+        }
+
+        fn has_another_clone(&self) -> Result<bool> {
+            Ok(false)
+        }
+
         fn lock<'a>(&'a self, _: &str) -> Result<Option<Box<dyn Guard + 'a>>> {
             Ok(Some(Box::new(Held)))
         }
@@ -2675,6 +2931,19 @@ mod tests {
 
         fn keep_pool_waits(&self, _: &str, _: &BTreeMap<String, String>) -> Result<()> {
             Ok(())
+        }
+
+        fn work(
+            &self,
+            _: &str,
+            _: &sluice_seams::OpenAct,
+            _: &dyn sluice_seams::Hand,
+        ) -> Result<()> {
+            unreachable!("no test here begins an act")
+        }
+
+        fn open_in(&self, _: &str, _: &str) -> Result<Option<Vec<u64>>> {
+            Ok(None)
         }
 
         fn wait_lock<'a>(&'a self, _: &str) -> Result<Box<dyn Guard + 'a>> {
@@ -2718,11 +2987,21 @@ mod tests {
                 .collect())
         }
 
-        fn write(&self, _: &str, read_at: u64, changes: Changes) -> Result<Written> {
+        fn commit(&self, branch: &str, commit: StoreCommit) -> Result<Written> {
+            let read = Records::read(self, branch)?;
             let mut records = self.records.borrow_mut();
-            if records.version != read_at {
+            if records.version != commit.read_at {
                 return Ok(Written::Refused);
             }
+            let mut line = Line::load(branch, read)?;
+            let first = Some(self.next_id.get());
+            let events = &commit.events;
+            crate::machine::log::read_own(&mut line, events, "copy", &commit.files, first);
+            let changes = line.changes();
+            let submitted = events.iter();
+            let submitted = submitted.filter(|e| matches!(e, Event::WorkSubmitted(_)));
+            self.next_id
+                .set(self.next_id.get() + submitted.count() as u64);
             records.files.extend(changes.put);
             for (path, bytes) in changes.append {
                 records.files.entry(path).or_default().extend(bytes);
@@ -2746,10 +3025,11 @@ mod tests {
             Ok(all)
         }
 
-        fn allocate_id(&self, _branch: &str) -> Result<u64> {
-            let id = self.next_id.get();
-            self.next_id.set(id + 1);
-            Ok(id)
+        fn next_number(&self, _branch: &str) -> Result<sluice_seams::NextNumber> {
+            Ok(sluice_seams::NextNumber {
+                number: self.next_id.get(),
+                starts: false,
+            })
         }
 
         fn results_for(&self, branch: &str, ask: &sluice_seams::ResultAsk) -> Result<Vec<u8>> {
@@ -2763,12 +3043,43 @@ mod tests {
             ))
         }
 
-        fn record_results(&self, _: &[u8]) -> Result<()> {
+        fn client(&self) -> String {
+            "copy".into()
+        }
+
+        fn note(&self, _: Vec<Event>, _: Brought) -> Result<()> {
+            unreachable!("a submit notes no fact")
+        }
+
+        fn own(&self, _: &str) -> Result<sluice_seams::Own> {
+            Ok(sluice_seams::Own::default())
+        }
+
+        fn change_own(&self, _: &str, _: &mut dyn FnMut(&mut sluice_seams::Own)) -> Result<()> {
+            Ok(())
+        }
+
+        fn number_of(&self, branch: &str, id: &str) -> Result<Option<u64>> {
+            let line = Line::load(branch, Records::read(self, branch)?)?;
+            let mut subs = line.subs.values();
+            let of = subs.find(|s| s.uid.as_deref() == Some(id));
+            Ok(of.map(|s| s.id))
+        }
+
+        fn connected(&self, _: &str) -> Result<sluice_seams::connected::Connected> {
+            Ok(sluice_seams::connected::Connected::Alone)
+        }
+
+        fn shows(&self, _: sluice_seams::Alive) -> Result<()> {
+            unreachable!("a submit shows no sign of life")
+        }
+
+        fn signed(&self, _: &str, _: &[u8]) -> Result<Signed> {
             unreachable!("a submit records no result")
         }
 
-        fn keep_logs(&self, _: &str, _: &str, _: &RunLogs) -> Result<RunLogs> {
-            unreachable!("a submit keeps no log")
+        fn outputs(&self) -> String {
+            "outputs".into()
         }
 
         fn progress(&self, _: &str) -> Result<BTreeMap<String, Vec<TaskProgress>>> {
@@ -2867,7 +3178,19 @@ mod tests {
             unreachable!("a submit previews nothing")
         }
 
-        fn release_preview(&self, _: &str, _: Option<&str>, _: u32) -> Result<bool> {
+        fn release_preview(&self, _: &str, _: PreviewEnd, _: u32) -> Result<bool> {
+            unreachable!("a submit previews nothing")
+        }
+
+        fn note_end(&self, _: &str, _: Option<PreviewEnd>) -> Result<()> {
+            unreachable!("a submit previews nothing")
+        }
+
+        fn ended_previews(&self) -> Result<Vec<PreviewPlace>> {
+            unreachable!("a submit previews nothing")
+        }
+
+        fn forget_ended(&self, _: &str) -> Result<()> {
             unreachable!("a submit previews nothing")
         }
     }
@@ -2937,6 +3260,10 @@ mod tests {
             unreachable!("a submit runs nothing")
         }
 
+        fn whole_logs(&self, _: &RunHandle, _: &[String]) -> Result<RunLogs> {
+            unreachable!("a submit runs nothing")
+        }
+
         fn tasks(&self, _: &RunHandle) -> Result<Vec<TaskProgress>> {
             unreachable!("a submit runs nothing")
         }
@@ -2969,6 +3296,10 @@ mod tests {
                     submissions: vec![id],
                 });
                 s.result = Some("failed".into());
+                s.sent_back = Some(crate::records::SentBack {
+                    name: WayBack::Blamed,
+                    at: "t".into(),
+                });
             }
             _ => {}
         }
@@ -3195,6 +3526,7 @@ mod tests {
             state: State::Landed,
             worktree: "unit-a".into(),
             subject: None,
+            uid: None,
         });
         {
             let mut records = h.records.borrow_mut();
@@ -3226,7 +3558,7 @@ mod tests {
             h.records.borrow().files[crate::records::FINISHED_INDEX],
             index
         );
-        assert!(!h.records.borrow().files.contains_key("log.jsonl"));
+        assert!(!h.records.borrow().files.contains_key("log"));
         assert_eq!(handed(&h, "5:landed"), ["inbox"]);
         let said = h.stores.world.said().join("\n");
         assert!(
@@ -3265,6 +3597,9 @@ mod tests {
         doc.outbox.push(crate::records::OutboxItem {
             id: "4:failed".into(),
             submission: 4,
+            host: None,
+            drive: None,
+            refused: false,
             outcome: crate::records::DecidedRecord::Failed {
                 failed: vec!["cli:test".into()],
                 combination: Rev::new("c4"),
@@ -3281,6 +3616,7 @@ mod tests {
             state: State::Withdrawn,
             worktree: "unit-a".into(),
             subject: None,
+            uid: None,
         });
         {
             let mut records = h.records.borrow_mut();
@@ -3313,6 +3649,9 @@ mod tests {
         doc.outbox.push(crate::records::OutboxItem {
             id: "4:failed".into(),
             submission: 4,
+            host: None,
+            drive: None,
+            refused: false,
             outcome: crate::records::DecidedRecord::Failed {
                 failed: vec!["cli:test".into()],
                 combination: Rev::new("c4"),
@@ -3380,6 +3719,7 @@ mod tests {
             state: State::Landed,
             worktree: "unit-a".into(),
             subject: None,
+            uid: None,
         });
         {
             let mut records = h.records.borrow_mut();
@@ -3678,7 +4018,7 @@ mod tests {
         for (id, w) in ids.iter().zip(["b1", "b2", "b3"]) {
             let s = &l.subs[id];
             assert_eq!(s.from.worktree, w);
-            assert_eq!(s.state, State::Queued);
+            assert_eq!(s.state, State::Waiting, "for the one it lands after");
             assert_eq!(s.after, vec![earlier], "none names another of the act");
             assert_eq!(s.priority, 3);
         }
@@ -3839,7 +4179,8 @@ mod tests {
         assert_eq!(serde_json::to_value(&s).unwrap(), doc);
     }
 
-    /// Each place's earlier submission is withdrawn in the same write.
+    /// Each place's earlier submission is named as the one that the branch's
+    /// lead withdraws for it.
     #[test]
     fn each_places_earlier_submission_is_withdrawn() {
         let h = Host::new();
@@ -3857,7 +4198,6 @@ mod tests {
         assert_eq!(accepted[0].withdrew, vec![1]);
         assert!(accepted[1].withdrew.is_empty());
         let s = h.sluice();
-        assert_eq!(s.state(1).unwrap().unwrap().state, State::Withdrawn);
         assert_eq!(s.state(2).unwrap().unwrap().attempt, 2);
     }
 
@@ -3902,13 +4242,15 @@ mod tests {
             task: "app:test".into(),
             test: test.into(),
             state,
-            branch: "main".into(),
-            combination: "c1".into(),
+            branch: Some("main".into()),
+            combination: Some("c1".into()),
             found_at: "2026-12-14T10:00:00Z".into(),
             quarantined_at: None,
             approvers: Vec::new(),
             passes: 0,
             released_at: None,
+            moved: false,
+            cause: None,
         };
         f.quarantine.set(vec![
             row(REFUND, sluice_seams::QuarantineState::Flaky),
@@ -4188,18 +4530,17 @@ mod tests {
         s.withdraw(1, &Requester::Operator).unwrap().unwrap();
         let line = s.read_line("main").unwrap();
         assert!(line.subs.values().all(|s| s.state.is_out()));
-        assert!(line.doc.candidates.iter().any(|c| c.state.under_test()));
-        assert!(in_play(), "a combination under test");
+        assert!(in_play(), "its run goes on");
 
         f.world.fail_next_release();
         s.step("main").unwrap();
         let line = s.read_line("main").unwrap();
         assert!(line.doc.candidates.is_empty());
-        assert_eq!(line.doc.release.len(), 1);
+        assert_eq!(f.world.live_places().len(), 1);
         assert!(in_play(), "a checkout to release");
 
         s.step("main").unwrap();
-        assert!(s.read_line("main").unwrap().doc.release.is_empty());
+        assert!(f.world.live_places().is_empty());
         assert!(!in_play());
     }
 }
@@ -4334,14 +4675,21 @@ mod forecasts {
     }
 
     /// Where the host lacks a queued submission's head, or the head
-    /// forecast, the read is not formed on; the records' forecast forms all
-    /// the same.
+    /// forecast, the read is not formed on. The records' forecast, after its
+    /// ask, leaves out a submission whose head the host still lacks, naming
+    /// it, and forms again a round's combination the host lacks, which
+    /// gives the same forecast as taking it.
     #[test]
     fn a_missing_head_gives_none() {
         let (f, head, one) = queued();
         let s = sluice(&f);
         let tip = f.world.tip("main");
         let read = view(&s);
+        let whole = s
+            .forecast_onto(&head, "unit/c", "main", tip.clone(), &[], true)
+            .unwrap();
+        assert_eq!(whole.ahead, [1, 2]);
+        assert!(whole.left_out.is_empty());
         f.world.lack(&one, true);
         assert_eq!(s.forecast_read(&read, &head, "unit/c", &[]).unwrap(), None);
         f.world.lack(&one, false);
@@ -4350,8 +4698,30 @@ mod forecasts {
         f.world.lack(&head, false);
         f.world.lack(&one, true);
         let formed = s
+            .forecast_onto(&head, "unit/c", "main", tip.clone(), &[], true)
+            .unwrap();
+        assert_eq!(formed.ahead, [2]);
+        let left = LeftOut {
+            id: 1,
+            host: Some("this-host".into()),
+        };
+        assert_eq!(formed.left_out, [left]);
+        assert_eq!(formed.forecast, Forecast::Clear, "#1 left out");
+        f.world.lack(&one, false);
+        let combination = s
+            .read_line("main")
+            .unwrap()
+            .doc
+            .candidates
+            .iter()
+            .find(|c| c.submissions == [1])
+            .expect("#1's combination")
+            .revision
+            .clone();
+        f.world.lack(&combination, true);
+        let again = s
             .forecast_onto(&head, "unit/c", "main", tip, &[], true)
             .unwrap();
-        assert_eq!(formed.ahead, [1, 2]);
+        assert_eq!(again, whole, "formed again, the same forecast");
     }
 }

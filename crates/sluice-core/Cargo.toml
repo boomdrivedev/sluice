@@ -5,11 +5,11 @@ license.workspace = true
 description = "The core of sluice: the policy, the records, the step function. No I/O but through the seams."
 
 [dependencies]
+sluice-events = { path = "../sluice-events" }
 sluice-seams = { path = "../sluice-seams" }
 # The setups a pool names, each as the setup crate holds it.
 sluice-setup = { path = "../sluice-setup" }
 anyhow.workspace = true
-base64.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -17,7 +17,11 @@ serde_json.workspace = true
 sha2.workspace = true
 toml.workspace = true
 tracing.workspace = true
+# The shape of the one function that decides, which calls nothing outside it.
+weir-decide.workspace = true
 weir-delivery.workspace = true
+# The one set of patterns that finds a secret and a path of the computer.
+weir-words.workspace = true
 
 [dev-dependencies]
 sluice-fakes = { path = "../sluice-fakes" }

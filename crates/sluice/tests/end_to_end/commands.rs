@@ -591,15 +591,14 @@ mod exec {
             let errors = std::fs::read_to_string(at("stderr")).unwrap();
             assert!(status.success(), "{status}: {rest}{errors}");
 
-            let results = std::fs::read_to_string(d.repo.dir().join(".git/sluice/results.jsonl"))
-                .unwrap_or_default();
-            assert!(!results.is_empty(), "nothing recorded: {rest}{errors}");
-            for l in results.lines() {
-                let v: serde_json::Value = serde_json::from_str(l).unwrap();
-                assert_eq!(v["executor"]["kind"], "open", "{l}");
-                assert_eq!(v["executor"]["grant"], "open:1", "{l}");
-            }
             drop(held);
+            crate::resident::stopped(&d);
+            let results = crate::resident::recorded_results(&d);
+            assert!(!results.is_empty(), "nothing recorded: {rest}{errors}");
+            for v in &results {
+                assert_eq!(v["executor"]["kind"], "open", "{v}");
+                assert_eq!(v["executor"]["grant"], "open:1", "{v}");
+            }
         });
     }
 }
@@ -722,6 +721,7 @@ mod release {
             assert!(canon.as_os_str().len() > 255, "{}", canon.display());
             // What `sluice status` lists of the worktree, by its whole path.
             let listed = || {
+                let _held = d.client(d.repo.dir()).reach().expect("the host process");
                 let mut c = d.command(&w);
                 c.args(["status", "--json"]);
                 let out = d.output(c);
@@ -766,9 +766,6 @@ mod release {
             c.args(["exec", "main"]);
             let out = d.output(c);
             assert!(out.status.success(), "{}", text(&out));
-            let results = std::fs::read_to_string(d.repo.dir().join(".git/sluice/results.jsonl"))
-                .unwrap_or_default();
-            assert!(results.contains("\"outcome\":\"pass\""), "{results}");
             let worktrees = listed();
             assert_eq!(worktrees.len(), 1, "{worktrees:?}");
             assert_eq!(worktrees[0]["removed"], false);
@@ -782,7 +779,7 @@ mod release {
             assert!(names.iter().any(|n| n.contains("%~")), "{names:?}");
             assert!(names.iter().all(|n| n.len() <= 255), "{names:?}");
             // `sluice host`, held with the test's own PATH, its tools on it.
-            let _held = d.client(&w).reach().expect("the host process starts");
+            let held = d.client(&w).reach().expect("the host process starts");
             let mut c = d.command(&w);
             c.arg("release").env("PATH", "/usr/bin:/bin");
             d.git.on(&mut c);
@@ -813,6 +810,16 @@ mod release {
                 "the release command is under sluice release: {chain:?}"
             );
             assert_eq!(listed(), Vec::<serde_json::Value>::new());
+
+            // The run's result is in the store, whatever became of its place.
+            drop(held);
+            crate::resident::stopped(&d);
+            let results = crate::resident::recorded_results(&d);
+            assert!(!results.is_empty(), "nothing recorded");
+            assert!(
+                results.iter().all(|r| r["outcome"] == "pass"),
+                "{results:?}"
+            );
         });
     }
 }
@@ -824,9 +831,9 @@ mod previews {
     use std::process::Command;
     use std::time::{Duration, Instant};
 
+    use sluice_events::v8;
     use sluice_store::drive::{Drive, Stores};
-    use sluice_store::events::v3;
-    use sluice_store::written::Event;
+    use sluice_store::Event;
 
     use super::workers::{a_worker_of_sluice_host, fifo, text};
     use crate::support::{self, Engine, OnDisk};
@@ -964,7 +971,7 @@ mod previews {
     /// host` (`sluices-store-records-a-preview-by-its-start-its-up-and-its-end`,
     /// `a-previews-drive-is-the-one-its-caller-names`): a preview of `main`
     /// that names the drive `d1`, waited for and then released, puts its
-    /// start, its up and its end naming `released`, in that order, in
+    /// start, its being ready and its end, `stopped`, in that order, in
     /// `host/stores/sluice_d1/`, and none of them in
     /// `host/stores/sluice_local/`.
     #[test]
@@ -991,17 +998,21 @@ mod previews {
             let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
             assert_eq!(
                 names,
-                ["v2.PreviewStarted", "v2.PreviewUp", "v2.PreviewEnded"],
+                ["v8.PreviewStarted", "v8.PreviewReady", "v8.PreviewEnded"],
                 "{events:?}"
             );
             assert_eq!(events[0].1["revision"], rev.as_str(), "{events:?}");
-            assert_eq!(events[2].1["how"], "released", "{events:?}");
+            assert_eq!(events[2].1["reason"], "stopped", "{events:?}");
+            let host = sluice::profiles::checks::hostname();
+            for (name, args) in &events {
+                assert_eq!(args["host"], host.as_str(), "{name}");
+            }
             let local = d.state.join("sluice/host/stores/sluice_local");
             if local.join("eventlog.db").is_file() {
                 let previews: Vec<String> = crate::resident::drive_store_events(&d, "local")
                     .into_iter()
                     .map(|(name, _)| name)
-                    .filter(|name| name.starts_with("v2.Preview"))
+                    .filter(|name| name.starts_with("v8.Preview"))
                     .collect();
                 assert!(previews.is_empty(), "{previews:?}");
             }
@@ -1019,18 +1030,20 @@ mod previews {
     const HOST: &str = "hst-21fe31dfa154a261626bf854046fd227";
     /// The ask's preview id.
     const ASKED: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    /// The ids of the events of the ask and of its stop.
+    const REQUEST: &str = "0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91";
+    const STOP: &str = "0190b1c2-0068-7c3e-9e21-4f0d6b7c8a91";
 
     /// Writes the account `acct-1`'s `host.toml` in `d`'s config,
     /// attaching the host to `d1` at an origin that refuses every
-    /// connection.
+    /// connection, the file registering no repository to it.
     fn attach(d: &OnDisk) {
-        registers(d, None);
+        registers(d, "[]");
     }
 
     /// [`attach`], the file registering `repositories`, a list in TOML, to
-    /// `d1` where it is given. It is written whole beside its place, then
-    /// moved there.
-    fn registers(d: &OnDisk, repositories: Option<&str>) {
+    /// `d1`. It is written whole beside its place, then moved there.
+    fn registers(d: &OnDisk, repositories: &str) {
         let path = d.config.join("flume/accounts/acct-1/host.toml");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let written = d.config.join("host.toml.written");
@@ -1050,13 +1063,11 @@ mod previews {
             },
         )
         .unwrap();
-        if let Some(repositories) = repositories {
-            let mut text = std::fs::read_to_string(&written).unwrap();
-            text.push_str(&format!(
-                "\n[registered_repositories]\nd1 = {repositories}\n"
-            ));
-            std::fs::write(&written, text).unwrap();
-        }
+        let mut text = std::fs::read_to_string(&written).unwrap();
+        text.push_str(&format!(
+            "\n[registered_repositories]\nd1 = {repositories}\n"
+        ));
+        std::fs::write(&written, text).unwrap();
         std::fs::rename(&written, &path).unwrap();
     }
 
@@ -1090,25 +1101,34 @@ mod previews {
     /// The cloud's ask of a preview of `main` at `revision` naming this
     /// host, its lease ending at `lease`.
     fn asked(d: &OnDisk, revision: &str, lease: &str) -> Event {
-        Event::PreviewAsked(v3::PreviewAsked {
-            preview: v3::Preview(ASKED.into()),
-            repository: v3::Repository(named(d)),
-            branch: v3::Branch("main".into()),
-            revision: v3::Revision(revision.into()),
-            host: v3::Host(HOST.into()),
-            member: v3::Member("mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into()),
-            asked_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        Event::PreviewRequested(v8::PreviewRequested {
+            at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            branch: "main".into(),
+            branch_has_remote: false,
+            cause: Some("the cloud's request".into()),
+            event_id: REQUEST.into(),
             expires_at: lease.into(),
+            host: None,
+            preview_id: ASKED.into(),
+            repository: named(d),
+            requested_by_member_id: "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into(),
+            requested_host_id: HOST.into(),
+            revision: revision.into(),
         })
     }
 
     /// The cloud's stop of the ask.
     fn stop(d: &OnDisk) -> Event {
-        Event::PreviewStopAsked(v3::PreviewStopAsked {
-            preview: v3::Preview(ASKED.into()),
-            repository: v3::Repository(named(d)),
-            member: v3::Member("mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into()),
-            asked_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        Event::PreviewStopRequested(v8::PreviewStopRequested {
+            at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            branch: "main".into(),
+            branch_has_remote: false,
+            cause: Some("the cloud's request".into()),
+            event_id: STOP.into(),
+            host: None,
+            preview_id: ASKED.into(),
+            repository: named(d),
+            requested_by_member_id: "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into(),
         })
     }
 
@@ -1194,17 +1214,21 @@ mod previews {
             let events = crate::resident::drive_store_events(&d, "d1");
             assert_eq!(
                 names(&events),
-                ["v3.PreviewAsked", "v2.PreviewStarted", "v2.PreviewUp"],
+                [
+                    "v8.PreviewRequested",
+                    "v8.PreviewStarted",
+                    "v8.PreviewReady"
+                ],
                 "{events:?}"
             );
-            assert_eq!(events[1].1["preview"], ASKED);
+            assert_eq!(events[1].1["preview_id"], ASKED);
             assert_eq!(events[1].1["revision"], rev.as_str());
-            assert_eq!(events[2].1["preview"], ASKED);
+            assert_eq!(events[2].1["preview_id"], ASKED);
         });
     }
 
     /// A stop committed between two runs of the host ends the ask's
-    /// preview, `released`.
+    /// preview, `stopped`.
     #[test]
     fn a_stop_in_the_drives_store_ends_its_preview() {
         crate::support::in_kit(|kit| {
@@ -1227,16 +1251,17 @@ mod previews {
             assert_eq!(
                 names(&events),
                 [
-                    "v3.PreviewAsked",
-                    "v2.PreviewStarted",
-                    "v2.PreviewUp",
-                    "v3.PreviewStopAsked",
-                    "v2.PreviewEnded"
+                    "v8.PreviewRequested",
+                    "v8.PreviewStarted",
+                    "v8.PreviewReady",
+                    "v8.PreviewStopRequested",
+                    "v8.PreviewEnded"
                 ],
                 "{events:?}"
             );
-            assert_eq!(events[4].1["how"], "released");
-            assert_eq!(events[4].1["preview"], ASKED);
+            assert_eq!(events[4].1["reason"], "stopped");
+            assert_eq!(events[4].1["cause"], STOP);
+            assert_eq!(events[4].1["preview_id"], ASKED);
         });
     }
 
@@ -1245,7 +1270,7 @@ mod previews {
     /// (`one-sluice-serves-every-repository-on-a-host@c122dfd48228`): the
     /// daemon neither declines its ask nor lets it go. At its lease's end,
     /// or at a stop that reaches a daemon started after the repository left,
-    /// the daemon releases it, and the store holds its end, `released`. No
+    /// the daemon releases it, and the store holds its end, `expired` or `stopped`. No
     /// command ran in the repository, so the index never lists it.
     fn ends_after_its_drive(name: &str, lease: chrono::TimeDelta, stopped: bool) {
         let name = name.to_string();
@@ -1266,18 +1291,18 @@ mod previews {
                 format!("[clones]\nroot = {:?}\n", root.display().to_string()),
             )
             .unwrap();
-            registers(&d, Some("[\"acme/atlas\"]"));
+            registers(&d, "[\"acme/atlas\"]");
             let ends =
                 (chrono::Utc::now() + lease).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
             let atlas = |event: Event| match event {
-                Event::PreviewAsked(ask) => Event::PreviewAsked(v3::PreviewAsked {
-                    repository: v3::Repository("atlas".into()),
-                    ..ask
-                }),
-                Event::PreviewStopAsked(stop) => Event::PreviewStopAsked(v3::PreviewStopAsked {
-                    repository: v3::Repository("atlas".into()),
-                    ..stop
-                }),
+                Event::PreviewRequested(mut ask) => {
+                    ask.repository = "atlas".into();
+                    Event::PreviewRequested(ask)
+                }
+                Event::PreviewStopRequested(mut stop) => {
+                    stop.repository = "atlas".into();
+                    Event::PreviewStopRequested(stop)
+                }
                 event => event,
             };
             commit(&d, vec![atlas(asked(&d, &rev, &ends))]);
@@ -1293,7 +1318,7 @@ mod previews {
             let mut daemon = start();
             let record = clone.join(format!("sluice/.previews/preview%2F{}.json", &rev[..12]));
             watched.until_holds(&record, "\"up\":");
-            registers(&d, Some("[]"));
+            registers(&d, "[]");
             if stopped {
                 assert!(daemon.stop().success());
                 commit(&d, vec![atlas(stop(&d))]);
@@ -1303,13 +1328,22 @@ mod previews {
             assert!(daemon.stop().success());
 
             let events = crate::resident::drive_store_events(&d, "d1");
-            let mut expected = vec!["v3.PreviewAsked", "v2.PreviewStarted", "v2.PreviewUp"];
-            expected.extend(stopped.then_some("v3.PreviewStopAsked"));
-            expected.push("v2.PreviewEnded");
+            let mut expected = vec![
+                "v8.PreviewRequested",
+                "v8.PreviewStarted",
+                "v8.PreviewReady",
+            ];
+            expected.extend(stopped.then_some("v8.PreviewStopRequested"));
+            expected.push("v8.PreviewEnded");
             assert_eq!(names(&events), expected, "{events:?}\n{}", log(&d));
             let ended = &events.last().unwrap().1;
-            assert_eq!(ended["how"], "released");
-            assert_eq!(ended["preview"], ASKED);
+            let (reason, cause) = match stopped {
+                true => ("stopped", STOP),
+                false => ("expired", REQUEST),
+            };
+            assert_eq!(ended["reason"], reason);
+            assert_eq!(ended["cause"], cause);
+            assert_eq!(ended["preview_id"], ASKED);
             assert!(!d.state.join("sluice/host/repositories").exists());
         });
     }
@@ -1352,11 +1386,11 @@ mod previews {
             let events = crate::resident::drive_store_events(&d, "d1");
             assert_eq!(
                 names(&events),
-                ["v3.PreviewAsked", "v3.PreviewDeclined"],
+                ["v8.PreviewRequested", "v8.PreviewDeclined"],
                 "{events:?}"
             );
-            let lacks = events[1].1["lacks"].as_str().unwrap();
-            assert!(lacks.contains("main has not landed"), "{lacks}");
+            let words = events[1].1["error_message"].as_str().unwrap();
+            assert!(words.contains("main has not landed"), "{words}");
         });
     }
 
@@ -1394,7 +1428,7 @@ mod previews {
 
             crate::resident::stopped(&d);
             let events = crate::resident::drive_store_events(&d, "d1");
-            assert_eq!(names(&events), ["v3.PreviewAsked"], "{events:?}");
+            assert_eq!(names(&events), ["v8.PreviewRequested"], "{events:?}");
             until(&d, &engine, |p| {
                 of(p, &rev).is_some_and(|p| p["state"] == "starting" || p["state"] == "up")
             });
@@ -1402,11 +1436,11 @@ mod previews {
             let events = crate::resident::drive_store_events(&d, "d1");
             let started: Vec<&serde_json::Value> = events
                 .iter()
-                .filter(|(name, _)| name == "v2.PreviewStarted")
+                .filter(|(name, _)| name == "v8.PreviewStarted")
                 .map(|(_, args)| args)
                 .collect();
             assert_eq!(started.len(), 1, "{events:?}");
-            assert_eq!(started[0]["preview"], ASKED);
+            assert_eq!(started[0]["preview_id"], ASKED);
         });
     }
 }
@@ -1893,7 +1927,10 @@ fn host_stop_with_no_host_exits_at_once() {
         let ended = kit
             .children()
             .await
-            .output(crate::support::sluice_call(&env, &["host", "--stop"]))
+            .output(
+                crate::support::sluice_call(&env, &["host", "--stop"]),
+                &weir_bounded::Halt::default(),
+            )
             .await
             .unwrap();
         assert!(

@@ -43,10 +43,13 @@
 //! and wakes on each commit and each minute
 //! (`a-wait-follows-one-things-rows-and-wakes-on-its-commits-and-each-minute`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::pin::Pin;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
 use livestore::live_queries::Decoder;
@@ -55,19 +58,34 @@ use livestore_schema::{EventInput, SqlValue};
 use serde::Deserialize;
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
-use weir_attach::{read_attachment, Attachment, CallLabels, HostKey, KeyError, KeyName, KeyStore};
-use weir_resident::check::Spoken;
+use weir_attach::{
+    read_attachment, Attachment, CallLabels, HostKey, KeyError, KeyName, KeyStore, Runs,
+};
+use weir_bounded::Halt;
+use weir_resident::check::{check, Fields, Spoken};
 use weir_resident::store::{Build, Folders, OpenStore, Opening};
 use weir_resident::sync::{Attached, AttachedTokens, Backend};
 use weir_resident::tasks::Tasks;
 use weir_resident::wait::{Ended, Watch};
 
-use crate::events::{v2, v3};
-use crate::tables;
-use crate::written::Event;
+use crate::{host_events, identifiers, tables};
+use weir_resident::queues::Tables;
+
+use crate::files::HostFiles;
+use crate::live::{self, Links, Live, Tells};
+use crate::news::{News, Told};
+use crate::previewed::{lacking, reason, say, Act, OfPreview, Says};
+use crate::queues::{BranchQueues, Clock};
+use crate::state::{locked, Memory};
+use sluice_core::preview::{shown, Keeps};
+use sluice_events::{v8, Event};
+use sluice_seams::{PreviewEnd, PreviewPlace};
 
 /// The name of sluice's store, which each drive's store is named by.
 pub const STORE: &str = "sluice";
+
+/// How long the stores' own tasks get to end, once each store is shut.
+pub const STOPS_WITHIN: Duration = Duration::from_secs(10);
 
 /// The word that sluice's store of the host takes in the place of a
 /// drive's id, so that its name is `sluice_host`. The store of the host
@@ -77,21 +95,79 @@ pub const STORE: &str = "sluice";
 pub const HOST: &str = "host";
 
 /// sluice's store as the cloud speaks it, against which weir checks each
-/// event before it commits it: the versions of the schema it offers, the
+/// event before it commits it: the names of the events it offers, the
 /// check weir writes for them, and no event that names its maker
 /// (`a-tool-opens-its-store-for-a-drive-through-weir-resident`). The
 /// versions are those of the published set that `devenv.yaml` pins, as the
 /// Rust weir writes from it lists them
 /// (`a-tool-builds-each-schema-only-from-its-pinned-set`): each is one the
 /// cloud speaks (`each-tool-offers-only-schema-versions-the-cloud-speaks`),
-/// since the set's `marks.json` marks it stable. Version 6, a shared
-/// branch's records, a host's sign of life and its signed runs, is among
-/// them, and sluice does not write it yet.
+/// since the set's `marks.json` marks it stable.
 pub const SPOKEN: Spoken = Spoken {
-    versions: crate::events::VERSIONS,
-    check: crate::events::check,
+    names: sluice_events::NAMES,
+    check: sluice_events::check,
     makers: &[],
 };
+
+/// The fields that hold an identifier, those of `OLDER` with them.
+static IDENTIFIERS: LazyLock<Vec<(&str, &str)>> = LazyLock::new(|| identifiers::with(OLDER));
+
+/// The fields of the older events that hold one: a digest, a key, a signature
+/// or a test's name.
+const OLDER: &[(&str, &str)] = &[
+    ("v1.Blamed", "/branch"),
+    ("v1.Combined", "/branch"),
+    ("v1.Judged", "/branch"),
+    ("v1.Landed", "/branch"),
+    ("v1.Submitted", "/branch"),
+    ("v4.Confirmation", "/key"),
+    ("v4.Confirmation", "/reader"),
+    ("v4.Delivery", "/key"),
+    ("v4.Delivery", "/readers/*"),
+    ("v4.Handover", "/key"),
+    ("v4.Handover", "/reader"),
+    ("v4.Known", "/reader"),
+    ("v5.WorktreeClaimed", "/branch"),
+    ("v5.WorktreeClaimed", "/socket"),
+    ("v5.WorktreeClaimed", "/worktree"),
+    ("v5.WorktreeReleased", "/socket"),
+    ("v5.WorktreeReleased", "/worktree"),
+    ("v7.QuarantinedTestRan", "/branch"),
+    ("v7.QuarantinedTestRan", "/task"),
+    ("v7.QuarantinedTestRan", "/test"),
+    ("v7.TestFlaky", "/branch"),
+    ("v7.TestFlaky", "/task"),
+    ("v7.TestFlaky", "/test"),
+    ("v7.TestQuarantined", "/approvals/*/signature"),
+    ("v7.TestQuarantined", "/task"),
+    ("v7.TestQuarantined", "/test"),
+    ("v7.TestReleased", "/task"),
+    ("v7.TestReleased", "/test"),
+];
+
+/// What sluice says of the fields of a drive's events: none holds a path of
+/// this computer, since every copy of the store gets them.
+pub(crate) fn fields() -> Fields {
+    Fields {
+        identifiers: &IDENTIFIERS,
+        ..Fields::default()
+    }
+}
+
+/// What it says of those of the store of the host, which never leaves this
+/// computer: a submitter's clone and worktree, and a claimed worktree, are
+/// paths.
+pub(crate) fn host_fields() -> Fields {
+    Fields {
+        paths: &[
+            ("v5.WorktreeClaimed", "/socket"),
+            ("v5.WorktreeClaimed", "/worktree"),
+            ("v5.WorktreeReleased", "/socket"),
+            ("v5.WorktreeReleased", "/worktree"),
+        ],
+        ..fields()
+    }
+}
 
 /// The first word of host calls version 1, as flume's attach names it.
 pub const HOST_CALLS_WORD: &str = "boomdrive";
@@ -126,18 +202,43 @@ pub fn host_calls() -> CallLabels {
 /// The host's credential store, reached through
 /// `weir_attach::credential_store` at each ask and at no other time: only
 /// a store's sync that asks for a token reads it, so no opening, and no
-/// store with no backend, does.
-pub struct HostCredentials;
+/// store with no backend, does. It is read through the host process's
+/// children, so a read is one of them and ends with it
+/// (`no-wait-on-another-tool-holds-a-resident-past-its-bounds`).
+pub struct HostCredentials {
+    runs: Arc<dyn Runs>,
+}
 
-impl KeyStore for HostCredentials {
-    fn keep(&self, name: &KeyName, key: &HostKey) -> Result<(), KeyError> {
-        weir_attach::credential_store()?.keep(name, key)
-    }
-
-    fn read(&self, name: &KeyName) -> Result<Option<HostKey>, KeyError> {
-        weir_attach::credential_store()?.read(name)
+impl HostCredentials {
+    /// The host's credential store, each read of which runs its program
+    /// through `runs`.
+    pub fn new(runs: Arc<dyn Runs>) -> HostCredentials {
+        HostCredentials { runs }
     }
 }
+
+impl KeyStore for HostCredentials {
+    /// sluice keeps no host's key: flume does, as it attaches the host.
+    fn keep(&self, _: &KeyName, _: &HostKey) -> Result<(), KeyError> {
+        Err(KeyError::Store {
+            run: "keeping a host's key".into(),
+            why: "sluice reads the key that flume keeps, and keeps none".into(),
+        })
+    }
+
+    fn read<'a>(&'a self, name: &'a KeyName, halt: &'a Halt) -> KeyRead<'a> {
+        Box::pin(async move {
+            weir_attach::credential_store(self.runs.clone(), halt)
+                .await?
+                .read(name, halt)
+                .await
+        })
+    }
+}
+
+/// A read of a host's key.
+pub type KeyRead<'a> =
+    Pin<Box<dyn Future<Output = std::result::Result<Option<HostKey>, KeyError>> + Send + 'a>>;
 
 /// Where the host's attachments lie, and what signs a store's sync tokens
 /// and a repository's forge tokens: flume's accounts folder, each account's
@@ -164,6 +265,9 @@ pub struct Holding {
     pub attachment: Attachment,
     /// The drive of the file that holds the repository.
     pub drive: String,
+    /// The repository's name now, as the drive registers it, or as it was
+    /// asked for where the file holds no word of it.
+    pub name: String,
     /// Whether the file says the drive registers the repository; `false`
     /// where the file holds no word of the drive's repositories, which the
     /// cloud has not sent, so the cloud judges the ask.
@@ -267,29 +371,32 @@ impl Accounts {
         let mut unsent = None;
         for (host_toml, attachment) in read {
             for drive in &attachment.drives {
-                match registered(&attachment, &drive.id) {
-                    Some(given)
-                        if given.iter().any(|(name, was)| {
-                            std::iter::once(name)
-                                .chain(was)
-                                .any(|n| n.eq_ignore_ascii_case(repository))
-                        }) =>
-                    {
+                let given = registered(&attachment, &drive.id);
+                let known = given.is_some();
+                let named = given.into_iter().flatten().find(|(name, was)| {
+                    std::iter::once(name)
+                        .chain(was)
+                        .any(|n| n.eq_ignore_ascii_case(repository))
+                });
+                match named {
+                    Some((name, _)) => {
                         let drive = drive.id.clone();
                         let holding = Holding {
                             host_toml,
                             attachment,
                             drive,
+                            name,
                             registers: true,
                         };
                         return Ok((Some(holding), unread));
                     }
-                    Some(_) => {}
+                    None if known => {}
                     None => {
                         unsent.get_or_insert_with(|| Holding {
                             host_toml: host_toml.clone(),
                             attachment: attachment.clone(),
                             drive: drive.id.clone(),
+                            name: repository.into(),
                             registers: false,
                         });
                     }
@@ -406,6 +513,57 @@ impl HostStore<'_> {
         self.stores.commit_of(&Of::Host, events)
     }
 
+    /// Commits `events` of this computer alone to the store of the host, in
+    /// one commit.
+    pub fn keep(&self, events: Vec<sluice_events::host::Event>) -> Result<()> {
+        let inputs = events.iter().map(sluice_events::host::Event::input);
+        let inputs = inputs.collect::<Result<Vec<EventInput>, _>>();
+        self.stores
+            .commit_inputs(&Of::Host, inputs.map_err(|refused| anyhow!("{refused}"))?)
+    }
+
+    /// Commits what the store takes of `events`, in one commit: those that it
+    /// refuses, and why; an error where it takes nothing now. An event that it refuses for what it says is
+    /// refused each time, so it holds back only what follows it of its own
+    /// branch. A submitter follows nothing, and nothing follows it.
+    pub(crate) fn take(
+        &self,
+        events: &[sluice_events::host::Event],
+    ) -> Result<(Vec<sluice_events::host::Event>, Option<String>)> {
+        use sluice_events::host::Event as HostEvent;
+        let store = self.stores.store(&Of::Host)?;
+        let (spoken, fields) = (host_events::spoken(), host_events::fields(host_fields()));
+        let client = store.client_id();
+        let mut why = None;
+        let mut held = BTreeSet::new();
+        // Whether each of them waits.
+        let waits = events.iter().map(|event| {
+            let place = host_events::place_of(event);
+            let alone = matches!(event, HostEvent::SubmitterRecorded(_));
+            if !alone && held.contains(&place) {
+                return true;
+            }
+            let (name, args) = (event.name(), event.args());
+            let checked = check(&spoken, &fields, None, client, None, name, &args);
+            let Err(refused) = checked else {
+                return false;
+            };
+            why = Some(refused.to_string());
+            if !alone {
+                held.insert(place);
+            }
+            true
+        });
+        let waits: Vec<bool> = waits.collect();
+        let of = |waiting: bool| {
+            let all = events.iter().zip(&waits);
+            let of = all.filter(move |(_, waits)| **waits == waiting);
+            of.map(|(event, _)| event.clone()).collect::<Vec<_>>()
+        };
+        self.keep(of(false))?;
+        Ok((of(true), why))
+    }
+
     /// The rows `sql` reads from the store of the host, as
     /// [`Stores::rows`] reads a drive's: what `sluice host` reads the
     /// claims by, keeping no copy.
@@ -430,6 +588,17 @@ impl HostStore<'_> {
     }
 }
 
+/// An event of a store's log.
+pub(crate) struct Logged {
+    pub number: u64,
+    /// The copy of the store that wrote it, by its client id.
+    pub client: String,
+    /// The store's order up to it is settled.
+    pub settled: bool,
+    pub name: String,
+    pub args: serde_json::Value,
+}
+
 /// A drive that sluice host serves from its start: one that an account's
 /// `host.toml` names, with the host's id that the file gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -440,8 +609,8 @@ pub struct Served {
     pub host: String,
 }
 
-/// The most characters a decline's words hold, as version 3 gives them.
-pub const LACKS: usize = 500;
+/// The most characters that the words of a decline hold.
+pub const ERROR_MESSAGE: usize = 500;
 
 /// An open ask of a preview, as the store's row of it holds it: one with
 /// no decline and no end.
@@ -449,8 +618,13 @@ pub const LACKS: usize = 500;
 pub struct PreviewAsk {
     /// The id the preview is made under.
     pub preview: String,
+    /// The id of its `v8.PreviewRequested`.
+    pub event_id: String,
     pub repository: String,
     pub branch: String,
+    /// Whether the branch is on a remote, as the ask says.
+    #[serde(deserialize_with = "flag")]
+    pub branch_has_remote: bool,
     pub revision: String,
     pub host: String,
     pub asked_at: String,
@@ -458,14 +632,123 @@ pub struct PreviewAsk {
     pub expires_at: String,
     /// When its stop was asked, where it was.
     pub stop_asked_at: Option<String>,
+    /// The id of its `v8.PreviewStopRequested`, where there is one.
+    pub stop_event_id: Option<String>,
     /// When its preview started, where it did.
     pub started_at: Option<String>,
 }
 
+/// How long a store that refused a preview's event, or that LiveStore shut by
+/// itself, twice in a row is left, in seconds; each further time waits twice
+/// as long.
+const FIRST_WAIT: i64 = 5;
+
+/// The longest such wait, in seconds.
+const LONGEST_WAIT: i64 = 600;
+
+/// The refusals in a row of a preview's events, or a store's ends by itself,
+/// and when the last was.
+#[derive(Clone, Copy, Default)]
+struct Refused {
+    times: u32,
+    at: chrono::DateTime<chrono::Utc>,
+}
+
+impl Refused {
+    /// One more, at `now`.
+    fn again(self, now: chrono::DateTime<chrono::Utc>) -> Refused {
+        Refused {
+            times: self.times.saturating_add(1),
+            at: now,
+        }
+    }
+
+    /// Whether nothing is tried again yet at `now`: it is at once after the
+    /// first in a row, and then after a wait that doubles up to
+    /// [`LONGEST_WAIT`]. A clock that goes back ends the wait.
+    fn waits(self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        if self.times < 2 {
+            return false;
+        }
+        let doubled = FIRST_WAIT.saturating_mul(1 << (self.times - 2).min(16));
+        let until = self.at + chrono::TimeDelta::seconds(doubled.min(LONGEST_WAIT));
+        (self.at..until).contains(&now)
+    }
+}
+
+/// A store that LiveStore shut by itself, or that did not open again since.
+#[derive(Clone, Default)]
+struct Closes {
+    ends: Refused,
+    why: String,
+}
+
+/// A store that LiveStore shut by itself, and that is not opened again yet.
+#[derive(Debug)]
+struct StillClosed {
+    store: String,
+    why: String,
+}
+
+impl fmt::Display for StillClosed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "LiveStore shut the store {} by itself, and it is opened again in a while: {}",
+            self.store, self.why
+        )
+    }
+}
+
+impl std::error::Error for StillClosed {}
+
+/// A release that goes on, until dropped.
+pub(crate) struct Releases<'a> {
+    stores: &'a Stores,
+    preview: String,
+}
+
+impl Drop for Releases<'_> {
+    fn drop(&mut self) {
+        locked(&self.stores.releasing).remove(&self.preview);
+    }
+}
+
+/// What a drive's store holds of a preview before its next event, each empty
+/// where no event said it.
+#[derive(Deserialize)]
+pub(crate) struct Known {
+    /// The id of the member's ask.
+    pub request: Option<String>,
+    /// The id of the member's ask for its stop.
+    pub stop: Option<String>,
+    /// 1 where its branch is on a remote, as its ask or its start said. The
+    /// branch can be deleted before the preview ends.
+    pub has_remote: Option<i64>,
+    pub declined_at: Option<String>,
+    pub started_at: Option<String>,
+    pub ready_at: Option<String>,
+    pub ended_at: Option<String>,
+}
+
+/// The query of [`Known`], one row for any preview.
+const KNOWN: &str = "select a.event_id as request, a.stop_event_id as stop, \
+     coalesce(a.branch_has_remote, p.branch_has_remote) as has_remote, \
+     a.declined_at as declined_at, p.started_at as started_at, \
+     p.ready_at as ready_at, coalesce(a.ended_at, p.ended_at) as ended_at \
+     from (select ? as preview) as one left join \"preview_asks\" as a using (preview) \
+     left join \"previews\" as p on p.preview = one.preview";
+
+/// A row's 0 or 1, which SQLite holds a boolean as.
+fn flag<'de, D: serde::Deserializer<'de>>(held: D) -> std::result::Result<bool, D::Error> {
+    Ok(i64::deserialize(held)? != 0)
+}
+
 /// The query of the open asks naming a host, in the order they were
 /// asked.
-const OPEN_ASKS: &str = "select preview, repository, branch, revision, host, asked_at, \
-     expires_at, stop_asked_at, started_at from \"preview_asks\" where host = ? and \
+const OPEN_ASKS: &str = "select preview, event_id, repository, branch, branch_has_remote, \
+     revision, host, asked_at, expires_at, stop_asked_at, stop_event_id, started_at \
+     from \"preview_asks\" where host = ? and \
      declined_at is null and ended_at is null order by asked_at, preview";
 
 /// A watch of the open asks of a served drive's store that name one host:
@@ -491,6 +774,26 @@ impl AsksWatch {
     }
 }
 
+/// A store that is open, with the queues of a drive's branches.
+#[derive(Clone)]
+struct Opened {
+    store: Arc<OpenStore>,
+    queues: Option<Arc<BranchQueues>>,
+    /// Who is connected to the store's object in the cloud; none for a store
+    /// that no cloud orders.
+    live: Option<Arc<Live>>,
+}
+
+impl Opened {
+    /// Shuts the store, once its queues have ended.
+    async fn shut(&self) -> Result<()> {
+        if let Some(queues) = &self.queues {
+            queues.shut().await;
+        }
+        Ok(self.store.shut().await?)
+    }
+}
+
 /// Each drive's store on the host, and the store of the host
 /// ([`HostStore`]), kept under `<host folder>/stores/` and
 /// opened by the host process alone, through `weir-resident`: each opened
@@ -510,7 +813,9 @@ pub struct Stores {
     tasks: Tasks,
     /// The scope the stores open under now.
     scope: Mutex<Tasks>,
-    open: Mutex<BTreeMap<Of, Arc<OpenStore>>>,
+    open: Mutex<BTreeMap<Of, Opened>>,
+    /// The stores that LiveStore shut by itself.
+    closes: Mutex<BTreeMap<Of, Closes>>,
     /// The versions every store opens speaking, one list for every store,
     /// against which weir checks each event before it commits it: the
     /// host process gives [`SPOKEN`].
@@ -521,8 +826,23 @@ pub struct Stores {
     /// (`every-copy-of-a-stores-tables-names-the-build-that-filled-them`).
     build: Build,
     say: Box<dyn Fn(&str) + Send + Sync>,
+    /// This computer, by the name that its peers know it by.
+    name: String,
+    /// Held while the events that the store lacks of a preview are read and
+    /// committed, so that no two threads write one.
+    writing_preview: Mutex<()>,
+    /// The previews whose event a store refused last.
+    refused: Mutex<BTreeMap<String, Refused>>,
+    /// The previews that this process releases now.
+    releasing: Mutex<std::collections::BTreeSet<String>>,
     /// The time a decline or an ask's end names when it is committed.
-    clock: Box<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
+    clock: Clock,
+    /// What a test has in place of each store's own connection.
+    links: Option<Links>,
+    /// Who is told of a change of who is connected to any of the stores.
+    tells: Tells,
+    /// What came of other computers.
+    news: Arc<News>,
     /// The drives whose deliveries are held for one act, and the wait for a
     /// hold to be let go: one for the host process, whichever binding holds
     /// it ([`crate::deliveries::StoreDeliveries`]).
@@ -530,6 +850,9 @@ pub struct Stores {
         Mutex<std::collections::BTreeSet<String>>,
         std::sync::Condvar,
     )>,
+    /// What the host process keeps of the branches while it runs
+    /// ([`crate::state::StoreState`]).
+    pub(crate) memory: Memory,
 }
 
 impl Stores {
@@ -540,6 +863,9 @@ impl Stores {
     /// the runtime this is called in, reading no `host.toml`: a host that was
     /// never attached. What fails of them is said through `tracing::warn!`.
     pub fn new(host: &Path, tasks: &Tasks, spoken: Spoken, build: Build) -> Stores {
+        let news = Arc::new(News::default());
+        let told = news.clone();
+        let connected: Arc<dyn Fn() + Send + Sync> = Arc::new(move || told.connected());
         Stores {
             host: host.to_path_buf(),
             accounts: None,
@@ -547,11 +873,20 @@ impl Stores {
             tasks: tasks.clone(),
             scope: Mutex::new(tasks.scope()),
             open: Mutex::default(),
+            closes: Mutex::default(),
             spoken,
             build,
             say: Box::new(|line| tracing::warn!("{line}")),
-            clock: Box::new(chrono::Utc::now),
+            name: String::new(),
+            writing_preview: Mutex::default(),
+            refused: Mutex::default(),
+            releasing: Mutex::default(),
+            clock: Arc::new(chrono::Utc::now),
+            links: None,
+            tells: Arc::new(Mutex::new(vec![connected])),
+            news,
             holds: Arc::default(),
+            memory: Memory::default(),
         }
     }
 
@@ -561,7 +896,14 @@ impl Stores {
         mut self,
         clock: impl Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync + 'static,
     ) -> Stores {
-        self.clock = Box::new(clock);
+        self.clock = Arc::new(clock);
+        self
+    }
+
+    /// The same stores, on the computer that its peers know as `name`, which
+    /// each event of a preview names as its writer.
+    pub fn named(mut self, name: String) -> Stores {
+        self.name = name;
         self
     }
 
@@ -571,6 +913,54 @@ impl Stores {
     pub fn saying(mut self, say: impl Fn(&str) + Send + Sync + 'static) -> Stores {
         self.say = Box::new(say);
         self
+    }
+
+    /// The same stores, for a test, each that syncs reading who is connected
+    /// to its object in the cloud as `links` says, and not over its own
+    /// connection at the pace of a computer.
+    pub fn linked(mut self, links: Links) -> Stores {
+        self.links = Some(links);
+        self
+    }
+
+    /// Calls `tell` after each change of who is connected to any store of
+    /// these, now or opened later, as
+    /// [`sluice_seams::connected::Connections::on_change`] says.
+    pub fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
+        locked(&self.tells).push(tell);
+    }
+
+    /// The clones here, by their common git directories, of each repository
+    /// that an event of another computer named since the last call, and where
+    /// who is connected changed, of every one that a drive in the cloud
+    /// registers. A burst is one answer, and this computer's own events are
+    /// none. One task waits for it.
+    pub async fn news(self: &Arc<Self>) -> BTreeSet<PathBuf> {
+        loop {
+            let (stores, told) = (self.clone(), self.news.next().await);
+            let clones = self.tasks.core_caught(move |_| stores.clones_told(&told));
+            match clones.await {
+                Ok(clones) if clones.is_empty() => {}
+                Ok(clones) => return clones,
+                Err(why) => (self.say)(&format!("other hosts' news was not read: {why}")),
+            }
+        }
+    }
+
+    /// The clones here that `told` is of. An event names its repository as
+    /// the drive registers it, which a clone's origin can have an earlier
+    /// name for. Of a repository whose drive is not known now, each change of
+    /// who is connected can be.
+    fn clones_told(&self, told: &Told) -> BTreeSet<PathBuf> {
+        let mut here = self.memory.repositories_here(|_| false);
+        here.retain(|name| match self.drive_of(name) {
+            Ok((drive, registered)) => {
+                told.named.contains(&registered.to_ascii_lowercase())
+                    || (told.connected && drive != Drive::local())
+            }
+            Err(_) => told.connected || told.named.contains(name),
+        });
+        self.memory.clones_of(&here)
     }
 
     /// The same stores, each drive's but `local`'s synced while a
@@ -694,6 +1084,8 @@ impl Stores {
             .filter(
                 |served| match self.store(&Of::Drive(served.drive.clone())) {
                     Ok(_) => true,
+                    // Said once, as it closed.
+                    Err(error) if error.is::<StillClosed>() => false,
                     Err(error) => {
                         (self.say)(&format!(
                             "sluice host does not serve the store {}: {error:#}",
@@ -731,60 +1123,358 @@ impl Stores {
         Ok(AsksWatch { watch })
     }
 
-    /// Commits the decline of the ask of the preview `preview` of
-    /// `repository` to `drive`'s store: `v3.PreviewDeclined`, its words
-    /// `lacks` cut to [`LACKS`] characters at a character's end, at the
-    /// stores' clock. A commit that fails is said once, naming the store
-    /// and the ask's id; it gives whether the store holds it.
-    pub fn decline(&self, drive: &Drive, repository: &str, preview: &str, lacks: &str) -> bool {
-        let lacks: String = match lacks.trim() {
-            "" => "the host cannot make this preview".to_owned(),
-            words => words.chars().take(LACKS).collect(),
+    /// Commits the decline of `ask` to `drive`'s store, `v8.PreviewDeclined`:
+    /// the host's own words are `words`, cleaned and cut to [`ERROR_MESSAGE`]
+    /// characters. A commit that fails is said once, naming the store and the ask's
+    /// id; it gives whether the store holds it.
+    pub fn decline(&self, drive: &Drive, ask: &PreviewAsk, words: &str) -> bool {
+        let error_message = shown(words, ERROR_MESSAGE, Keeps::First)
+            .unwrap_or_else(|| "the host cannot make this preview".into());
+        let says = Says {
+            at: self.now(),
+            branch: ask.branch.clone(),
+            branch_has_remote: ask.branch_has_remote,
+            cause: Some(ask.event_id.clone()),
+            host: self.name.clone(),
+            preview_id: ask.preview.clone(),
+            repository: ask.repository.clone(),
         };
-        let event = Event::PreviewDeclined(v3::PreviewDeclined {
-            preview: v3::Preview(preview.to_owned()),
-            repository: v3::Repository(repository.to_owned()),
-            lacks,
-            declined_at: self.now(),
-        });
-        self.commit_ask(drive, preview, "decline", event)
-    }
-
-    /// Commits the end of the ask of the preview `preview` of
-    /// `repository`, whose preview never started, to `drive`'s store:
-    /// `v2.PreviewEnded` naming `released`, at the stores' clock, so the
-    /// ask stopped before its start has an end. A commit that fails is said
-    /// once, naming the store and the ask's id; it gives whether the store
-    /// holds it.
-    pub fn end_unstarted(&self, drive: &Drive, repository: &str, preview: &str) -> bool {
-        let event = Event::PreviewEnded(v2::PreviewEnded {
-            repository: v2::Repository(repository.to_owned()),
-            preview: v2::Preview(preview.to_owned()),
-            how: v2::PreviewEndedHow::Released,
-            ended_at: self.now(),
-        });
-        self.commit_ask(drive, preview, "end", event)
-    }
-
-    /// Commits `event`, the `what` of the ask of `preview`, to `drive`'s
-    /// store, saying once where it fails.
-    fn commit_ask(&self, drive: &Drive, preview: &str, what: &str, event: Event) -> bool {
-        match self.commit(drive, vec![event]) {
-            Ok(()) => true,
-            Err(error) => {
-                (self.say)(&format!(
-                    "the store {} holds no {what} of the ask {preview}: {error:#}",
-                    drive.store()
-                ));
-                false
-            }
+        let event = Event::V8PreviewDeclined(say!(says, PreviewDeclined { error_message }));
+        let committed = self.commit(drive, vec![event]);
+        self.answered(&ask.preview, committed.is_ok());
+        if let Err(error) = &committed {
+            self.say_refused(drive, &ask.preview, "decline", error);
         }
+        committed.is_ok()
+    }
+
+    /// Commits the end that `ask` still lacks to `drive`'s store, where no
+    /// record of its preview is left that says why: of an ask stopped before
+    /// its preview started, and of one whose preview is not on this host any
+    /// more. `kept` is the record of a preview whose command failed. It ends
+    /// for what that record, the ask's stop or its lease says; else it went
+    /// with a host process. One that the store holds ended already is left. A
+    /// commit that fails is said once, naming the store and the ask's id; it
+    /// gives whether the store holds an end.
+    pub fn end_ask(&self, drive: &Drive, ask: &PreviewAsk, kept: Option<&PreviewPlace>) -> bool {
+        let leased = chrono::DateTime::parse_from_rfc3339(&ask.expires_at);
+        let failed = kept.and_then(|p| p.failed.clone());
+        let end = match failed {
+            // It was cut before it was cleaned, so no event may hold it.
+            Some(output) => PreviewEnd::CommandFailed {
+                output,
+                words: None,
+            },
+            None if ask.stop_asked_at.is_some() => PreviewEnd::StopRequested,
+            None if leased.map_or(true, |ends| (self.clock)() >= ends) => PreviewEnd::Expired,
+            None => PreviewEnd::HostRestarted(String::new()),
+        };
+        let of = OfPreview {
+            drive,
+            id: &ask.preview,
+            branch: &ask.branch,
+            repository: &ask.repository,
+            started: kept,
+            end: Some(&end),
+        };
+        let written = self.write_preview(&of, || Ok(ask.branch_has_remote));
+        self.answered(&ask.preview, written.is_ok());
+        if let Err(error) = &written {
+            self.say_refused(drive, &ask.preview, "end", error);
+        }
+        written.is_ok()
+    }
+
+    /// Whether a preview may start for the ask `preview`: `drive`'s store
+    /// holds it open and not started, whatever an earlier read of it said.
+    pub fn may_start(&self, drive: &Drive, preview: &str) -> Result<bool> {
+        let known = self.known(drive, preview);
+        if known.is_err() {
+            self.answered(preview, false);
+        }
+        let known = known?;
+        let over = [&known.declined_at, &known.started_at, &known.ended_at];
+        Ok(known.request.is_some() && over.into_iter().all(Option::is_none))
+    }
+
+    /// Notes whether a store took what was asked of it for the preview
+    /// `preview`.
+    pub(crate) fn answered(&self, preview: &str, taken: bool) {
+        let mut refused = locked(&self.refused);
+        if taken {
+            refused.remove(preview);
+            return;
+        }
+        let row = refused.entry(preview.into()).or_default();
+        *row = row.again((self.clock)());
+    }
+
+    /// Whether a store refused what was last asked of it for the preview
+    /// `preview`.
+    pub(crate) fn refuses(&self, preview: &str) -> bool {
+        locked(&self.refused).contains_key(preview)
+    }
+
+    /// Whether the store that refused the preview `preview` is not asked
+    /// again yet ([`Refused::waits`]).
+    pub fn waits(&self, preview: &str) -> bool {
+        let refused = locked(&self.refused).get(preview).copied();
+        refused.is_some_and(|refused| refused.waits((self.clock)()))
+    }
+
+    /// Notes that this process releases the preview `preview`, until what it
+    /// gives is dropped.
+    pub(crate) fn releasing(&self, preview: &str) -> Releases<'_> {
+        locked(&self.releasing).insert(preview.into());
+        Releases {
+            stores: self,
+            preview: preview.into(),
+        }
+    }
+
+    /// Whether this process releases the preview `preview` now.
+    pub(crate) fn releases(&self, preview: &str) -> bool {
+        locked(&self.releasing).contains(preview)
+    }
+
+    /// Whether `drive`'s store lacks an event of the preview `of`.
+    pub(crate) fn owes(&self, of: &OfPreview<'_>) -> Result<bool> {
+        Ok(!lacking(of, &self.known(of.drive, of.id)?).is_empty())
+    }
+
+    /// Commits each event that the store lacks of the preview `of`, once.
+    /// `on_a_remote` says where its branch is where no event of it did.
+    pub(crate) fn write_preview(
+        &self,
+        of: &OfPreview<'_>,
+        on_a_remote: impl FnOnce() -> Result<bool>,
+    ) -> Result<()> {
+        let _one = locked(&self.writing_preview);
+        let known = self.known(of.drive, of.id)?;
+        let lacking = lacking(of, &known);
+        if lacking.is_empty() {
+            return Ok(());
+        }
+        let branch_has_remote = match known.has_remote {
+            Some(said) => said != 0,
+            None => on_a_remote()?,
+        };
+        let says = |cause: Option<&String>| Says {
+            at: self.now(),
+            branch: of.branch.into(),
+            branch_has_remote,
+            cause: cause.cloned(),
+            host: self.name.clone(),
+            preview_id: of.id.into(),
+            repository: of.repository.into(),
+        };
+        let request = known.request.as_ref();
+        let events = lacking.into_iter().map(|act| match act {
+            Act::Started(p) => {
+                let addresses = p.addresses.iter();
+                let addresses = addresses.map(|(label, url)| v8::PreviewStartedAddressesItem {
+                    label: label.clone(),
+                    url: url.clone(),
+                });
+                Event::V8PreviewStarted(say!(
+                    says(request),
+                    PreviewStarted {
+                        revision: p.revision.0.clone(),
+                        addresses: addresses.collect(),
+                    }
+                ))
+            }
+            Act::Ready => Event::PreviewReady(say!(says(request), PreviewReady {})),
+            Act::Ended(end) => {
+                // What a host finds, or a person does by name, no event made.
+                let cause = match end {
+                    PreviewEnd::StopRequested => known.stop.as_ref(),
+                    PreviewEnd::Expired => request,
+                    _ => None,
+                };
+                let error_message = match end {
+                    PreviewEnd::CommandFailed { words, .. } => words.clone(),
+                    _ => None,
+                };
+                let reason = reason(end);
+                Event::V8PreviewEnded(say!(
+                    says(cause),
+                    PreviewEnded {
+                        reason,
+                        error_message
+                    }
+                ))
+            }
+        });
+        self.commit(of.drive, events.collect())
+    }
+
+    /// What `drive`'s store holds already of the preview `preview`.
+    fn known(&self, drive: &Drive, preview: &str) -> Result<Known> {
+        let store = self.open(drive)?;
+        let tables = store.tables();
+        let tables = tables.ok_or_else(|| anyhow!("the store {} is shut", drive.store()))?;
+        let rows = tables.rows(KNOWN, &[SqlValue::Text(preview.to_owned())]);
+        let row = rows.map_err(|why| anyhow!("{why}"))?.pop();
+        Ok(serde_json::from_value(row.unwrap_or_default().into())?)
+    }
+
+    /// Says that `drive`'s store refused the `what` of the ask `preview`.
+    fn say_refused(&self, drive: &Drive, preview: &str, what: &str, error: &anyhow::Error) {
+        (self.say)(&format!(
+            "the store {} holds no {what} of the ask {preview}: {error:#}",
+            drive.store()
+        ));
+    }
+
+    /// The drive whose store holds the branches of `repository`, and the
+    /// repository's name there: the one whose `host.toml` registers it, by
+    /// [`Accounts::holding`], under the name that it registers, else
+    /// `local`, as for a host that is not attached, under the name asked for.
+    ///
+    /// Where none registers it, and a file does not read or the cloud has not
+    /// sent a drive's repositories, a drive could still hold it, so it fails
+    /// naming the file and why: a submission taken into `local` meanwhile
+    /// would stay there once the file says which drive has the repository.
+    pub fn drive_of(&self, repository: &str) -> Result<(Drive, String)> {
+        let (holding, unread) = match &self.accounts {
+            Some(accounts) => accounts.holding(repository)?,
+            None => Default::default(),
+        };
+        match holding {
+            Some(h) if h.registers => Ok((Drive::named(&h.drive), h.name)),
+            _ if !unread.is_empty() => bail!(
+                "which drive holds {repository} is not known: no host.toml that reads registers \
+                 it, and one does not read: {}",
+                unread.join("; ")
+            ),
+            Some(h) => bail!(
+                "which drive holds {repository} is not known: {} names the drive {}, whose \
+                 repositories the cloud has not sent yet",
+                h.host_toml.display(),
+                h.drive
+            ),
+            None => Ok((Drive::local(), repository.into())),
+        }
+    }
+
+    /// The store of `drive`, opened where it is not.
+    pub(crate) fn open(&self, drive: &Drive) -> Result<Arc<OpenStore>> {
+        self.store(&Of::Drive(drive.clone()))
+    }
+
+    /// Who is connected to `drive`'s store, opened where it is not; none for
+    /// a store that no cloud orders.
+    pub(crate) fn live(&self, drive: &Drive) -> Result<Option<Arc<Live>>> {
+        Ok(self.opened(&Of::Drive(drive.clone()))?.live)
+    }
+
+    /// The queues of the branches of `drive`'s store, opened where it is not.
+    pub(crate) fn queues(&self, drive: &Drive) -> Result<Arc<BranchQueues>> {
+        let opened = self.opened(&Of::Drive(drive.clone()))?;
+        let queues = opened.queues;
+        queues.ok_or_else(|| anyhow!("the store {} has no branches", drive.store()))
+    }
+
+    /// The files that the stores' events name by their digest.
+    pub fn files(&self) -> HostFiles {
+        HostFiles::new(self.host.join("files"))
+    }
+
+    /// Opens the store of the host, where it is not open.
+    pub(crate) fn open_host(&self) -> Result<()> {
+        self.store(&Of::Host).map(drop)
+    }
+
+    /// What `read` reads of the tables of the store of the host.
+    pub(crate) fn host_tables<T>(&self, read: impl FnOnce(&Tables) -> Result<T>) -> Result<T> {
+        let store = self.store(&Of::Host)?;
+        let tables = store.tables();
+        read(&tables.ok_or_else(|| anyhow!("the store {} is shut", Of::Host.store()))?)
+    }
+
+    /// `work`, on the resident's runtime, from a thread that is not one of
+    /// its own.
+    pub(crate) fn block_on<T>(&self, work: impl std::future::Future<Output = T>) -> T {
+        self.runtime.block_on(work)
     }
 
     /// The stores' clock now, as a store's time: what each event committed
     /// to them names as its time.
     pub fn now(&self) -> String {
-        (self.clock)().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        crate::queues::now(&self.clock)
+    }
+
+    /// The stores' clock as it was `long` ago, as a store's time.
+    pub(crate) fn ago(&self, long: Duration) -> String {
+        let clock = self.clock.clone();
+        crate::queues::now(&(Arc::new(move || clock() - long) as Clock))
+    }
+
+    /// This computer has the clone `clone` of `repository`, by its common git
+    /// directory, whether or not it was opened yet.
+    pub fn knows_clone(&self, repository: &str, clone: &Path) {
+        self.memory.knows_clone(repository, clone);
+    }
+
+    /// Whether this process knows the clone `clone`, of whatever repository.
+    pub fn is_known_clone(&self, clone: &Path) -> bool {
+        self.memory.is_known_clone(clone)
+    }
+
+    /// Ends each run that this computer holds of a repository of which it has
+    /// no clone left, on a branch with a remote: no round here would read the
+    /// run again, and while this computer is connected no other host takes it.
+    /// A clone is left where this process knows it and it is not `gone`, and
+    /// `unread` names the repositories of those that are there and do not read.
+    /// One failure that passes ends nothing: each call for ten minutes until
+    /// `at` found no clone. Only stores that are open are read, and nothing is
+    /// ended where the drive of a clone is not known.
+    pub fn end_with_no_clone(
+        &self,
+        gone: impl Fn(&Path) -> bool,
+        unread: &[String],
+        at: Instant,
+    ) -> Result<()> {
+        let mut served: BTreeMap<Drive, BTreeSet<String>> = BTreeMap::new();
+        let mut here = self.memory.repositories_here(gone);
+        here.extend_from_slice(unread);
+        for repository in here {
+            let of = self.drive_of(&repository);
+            let (drive, name) = of.inspect_err(|_| self.clones_unread())?;
+            served.entry(drive).or_default().insert(name);
+        }
+        for (drive, queues) in self.synced() {
+            let served = served.remove(&drive).unwrap_or_default();
+            queues.end_with_no_clone(&self.name, &served, at)?;
+        }
+        Ok(())
+    }
+
+    /// Which clones are here is not known now, so the ten minutes of
+    /// [`Stores::end_with_no_clone`] begin again.
+    pub fn clones_unread(&self) {
+        for (_, queues) in self.synced() {
+            queues.clones_unread();
+        }
+    }
+
+    /// The queues of each drive's store that is open and syncs.
+    fn synced(&self) -> Vec<(Drive, Arc<BranchQueues>)> {
+        let open = locked(&self.open);
+        let drives = open.iter().filter_map(|(of, opened)| match of {
+            Of::Drive(drive) if opened.live.is_some() => {
+                Some((drive.clone(), opened.queues.clone()?))
+            }
+            _ => None,
+        });
+        drives.collect()
+    }
+
+    /// Whether this process asks of `what` for the first time, for what it
+    /// says once.
+    pub fn first(&self, what: &str) -> bool {
+        locked(&self.memory.asked).insert(what.into())
     }
 
     /// Says `line`, a failure of a store, once.
@@ -825,11 +1515,16 @@ impl Stores {
 
     /// [`Stores::commit`] to the store of `of`.
     fn commit_of(&self, of: &Of, events: Vec<Event>) -> Result<()> {
-        if events.is_empty() {
+        let inputs = events.iter().map(Event::input);
+        let inputs = inputs.collect::<Result<Vec<EventInput>, _>>();
+        self.commit_inputs(of, inputs.map_err(|refused| anyhow!("{refused}"))?)
+    }
+
+    fn commit_inputs(&self, of: &Of, inputs: Vec<EventInput>) -> Result<()> {
+        if inputs.is_empty() {
             return Ok(());
         }
         let store = self.store(of)?;
-        let inputs: Vec<EventInput> = events.into_iter().map(EventInput::from).collect();
         Ok(self.runtime.block_on(store.commit(inputs))?)
     }
 
@@ -853,11 +1548,23 @@ impl Stores {
     /// drive, shuts the store and fails the call. A store whose shut
     /// returns with LiveStore's lock still held fails the call where it
     /// would open again, and is said where it only shuts, so no second
-    /// store opens on a held lock. `weir-resident` fixes a
+    /// store opens on a held lock.
+    ///
+    /// A store that LiveStore shut by itself, the store of the host too, is
+    /// said with its cause, and opened again at the next call; the host
+    /// process looks at each drive's store once a minute ([`Stores::serve`]).
+    /// Where it closes again, or does not open, each call fails at once with
+    /// the cause until a wait that grows is over, so that it holds no other
+    /// store's calls, and one cause is said once. `weir-resident` fixes a
     /// store's backend while it is open, so this check is sluice's; flume
     /// meets the same need, and where it does, the check moves into
     /// `weir-resident`, one owner that both call.
     fn store(&self, of: &Of) -> Result<Arc<OpenStore>> {
+        Ok(self.opened(of)?.store)
+    }
+
+    /// [`Stores::store`], with its queues.
+    fn opened(&self, of: &Of) -> Result<Opened> {
         if matches!(of, Of::Drive(drive) if drive.id() == HOST) {
             bail!(
                 "the drive {HOST} is not a drive's id: {} is sluice's store of the host, \
@@ -873,8 +1580,8 @@ impl Stores {
         let attaching = match attaching {
             Ok(attaching) => attaching,
             Err(error) => {
-                if let Some(store) = open.remove(of) {
-                    if let Err(held) = self.runtime.block_on(store.shut()) {
+                if let Some(opened) = open.remove(of) {
+                    if let Err(held) = self.runtime.block_on(opened.shut()) {
                         (self.say)(&held.to_string());
                     }
                 }
@@ -884,34 +1591,124 @@ impl Stores {
         let backend = attaching
             .as_ref()
             .map_or(Backend::None, |(_, backend)| backend.clone());
-        if let Some(store) = open.get(of) {
-            if *store.backend() == backend {
-                return Ok(store.clone());
+        if let Some(opened) = open.get(of) {
+            // LiveStore shut it by itself, so it answers nothing more.
+            let closed = opened.store.closed();
+            if let Some(closed) = closed {
+                self.closes_by_itself(of, &closed.cause);
             }
-            let store = open.remove(of).expect("just found");
-            self.runtime.block_on(store.shut())?;
+            if closed.is_none() && *opened.store.backend() == backend {
+                return Ok(opened.clone());
+            }
+            let opened = open.remove(of).expect("just found");
+            self.runtime.block_on(opened.shut())?;
         }
+        let closes = locked(&self.closes).get(of).cloned();
+        if let Some(closes) = closes.filter(|closes| closes.ends.waits((self.clock)())) {
+            bail!(StillClosed {
+                store: of.store(),
+                why: closes.why,
+            });
+        }
+        let schema = crate::branch::branches(tables::schema(), self.files());
+        let (schema, spoken) = match of {
+            Of::Host => (host_events::host_events(schema), host_events::spoken()),
+            Of::Drive(_) => (schema, self.spoken),
+        };
         let mut opening = Opening::new(
             &store_folders(&self.host),
             STORE,
             of.id(),
-            tables::schema(),
-            self.spoken,
+            schema,
+            spoken,
             self.build.clone(),
         );
         opening.attached = attaching.map(|(attached, _)| attached);
+        // A computer with no name says nothing of itself, nor does one whose
+        // connection has a stand-in: its connects are as they were.
+        let stands_in = self.links.as_ref().is_some_and(|links| links.of.is_some());
+        let says = !stands_in && !self.name.is_empty() && matches!(of, Of::Drive(_));
+        opening.facts = says.then(|| live::wire::first(&self.name));
+        opening.fields = match of {
+            Of::Host => host_events::fields(host_fields()),
+            Of::Drive(_) => fields(),
+        };
         let scope = self
             .scope
             .lock()
             .expect("no thread panics holding it")
             .clone();
-        let store = Arc::new(self.runtime.block_on(weir_resident::store::open(
+        let store = self.runtime.block_on(weir_resident::store::open(
             opening,
             scope.tracker(),
             scope.token().child_token(),
-        ))?);
-        open.insert(of.clone(), store.clone());
-        Ok(store)
+        ));
+        let store = Arc::new(store.inspect_err(|why| {
+            if locked(&self.closes).contains_key(of) {
+                self.closes_by_itself(of, &why.to_string());
+            }
+        })?);
+        let queues = match of {
+            Of::Host => None,
+            Of::Drive(_) => {
+                let queues = BranchQueues::open(
+                    store.clone(),
+                    self.clock.clone(),
+                    self.news.clone(),
+                    &scope,
+                );
+                match self.runtime.block_on(queues) {
+                    Ok(queues) => Some(Arc::new(queues)),
+                    Err(why) => {
+                        // No store stays open that nothing here holds.
+                        self.runtime.block_on(store.shut())?;
+                        return Err(why);
+                    }
+                }
+            }
+        };
+        let synced = queues.as_ref().filter(|_| backend != Backend::None);
+        let live = synced.map(|queues| {
+            let links = self.links.as_ref();
+            let every = links.map_or(live::EVERY, |links| links.every);
+            // What it spawns runs on the resident's runtime.
+            let _entered = self.runtime.enter();
+            let link = match links.and_then(|links| links.of.as_ref()) {
+                Some(stand_in) => stand_in(of.id(), &store),
+                None => says.then(|| live::wire::over(&store, &scope)),
+            };
+            let live = Arc::new(Live::new(link, every, self.tells.clone()));
+            queues.follow(&live);
+            live
+        });
+        let opened = Opened {
+            store,
+            queues,
+            live,
+        };
+        open.insert(of.clone(), opened.clone());
+        Ok(opened)
+    }
+
+    /// Notes that LiveStore shut the store of `of` by itself, or that it did
+    /// not open since, for `why`, and says it where the cause is new. After
+    /// a long time open, it is a first time again.
+    fn closes_by_itself(&self, of: &Of, why: &str) {
+        let now = (self.clock)();
+        let mut closes = locked(&self.closes);
+        let long = chrono::TimeDelta::seconds(2 * LONGEST_WAIT);
+        let last = closes.get(of).filter(|last| now - last.ends.at < long);
+        if last.is_none_or(|last| last.why != why) {
+            (self.say)(&format!(
+                "LiveStore shut the store {} by itself, and it is opened again: {why}",
+                of.store()
+            ));
+        }
+        let next = Closes {
+            ends: last.map(|last| last.ends).unwrap_or_default().again(now),
+            why: why.into(),
+        };
+        closes.insert(of.clone(), next);
     }
 
     /// The rows `sql` reads from `drive`'s store, opened where it is not:
@@ -931,8 +1728,10 @@ impl Stores {
         of: &Of,
         sql: &str,
     ) -> Result<Vec<serde_json::Map<String, serde_json::Value>>> {
-        let leader = self.leader(of)?;
-        Ok(leader.query(sql)?)
+        let store = self.store(of)?;
+        let tables = store.tables();
+        let tables = tables.ok_or_else(|| anyhow!("the store {} is shut", of.store()))?;
+        tables.rows(sql, &[]).map_err(|why| anyhow!("{why}"))
     }
 
     /// The events of `drive`'s store, in its event log's order, each by its
@@ -946,49 +1745,52 @@ impl Stores {
         Ok(self
             .log_of(of, None)?
             .into_iter()
-            .map(|(_, name, args)| (name, args))
+            .map(|event| (event.name, event.args))
             .collect())
     }
 
     /// Every event of `drive`'s store, or each named in `names`, in its
-    /// leader's event log's order, each with its sequence number there, its
-    /// name and its arguments, the store opened where it is not. The log is
+    /// log's order, each with its number there and its writer, the store opened where it is not. The log is
     /// read whole, not in LiveStore's batch of a stream.
-    pub(crate) fn log(
-        &self,
-        drive: &Drive,
-        names: Option<&[&str]>,
-    ) -> Result<Vec<(u64, String, serde_json::Value)>> {
+    pub(crate) fn log(&self, drive: &Drive, names: Option<&[&str]>) -> Result<Vec<Logged>> {
         self.log_of(&Of::Drive(drive.clone()), names)
     }
 
     /// [`Stores::log`] of the store of `of`.
-    fn log_of(
-        &self,
-        of: &Of,
-        names: Option<&[&str]>,
-    ) -> Result<Vec<(u64, String, serde_json::Value)>> {
-        let leader = self.leader(of)?;
-        let db = leader.db().lock().expect("no thread panics holding it");
+    fn log_of(&self, of: &Of, names: Option<&[&str]>) -> Result<Vec<Logged>> {
+        let store = self.store(of)?;
+        let log = store.log();
+        let log = log.ok_or_else(|| anyhow!("the store {} is shut", of.store()))?;
+        // Read before the events, so that no event it does not know of reads
+        // as settled.
+        let ordered = match store.backend() {
+            Backend::None => i64::MAX,
+            _ => log.sync_state().borrow().upstream_head.global,
+        };
         let query = livestore_sqlite::EventQuery {
             filter: names.map(|names| names.iter().map(|name| name.to_string()).collect()),
             batch_size: Some(usize::MAX),
             ..Default::default()
         };
-        db.query_events(&query)?
-            .into_iter()
-            .map(|event| {
-                let number = u64::try_from(event.seq_num.global).map_err(|_| {
+        let events = log.events(&query);
+        let events = events.map_err(|why| anyhow!("{} does not read: {why}", of.store()))?;
+        let events = events.into_iter().map(|event| {
+            let number = event.seq_num.global;
+            Ok(Logged {
+                number: u64::try_from(number).map_err(|_| {
                     anyhow!(
-                        "{}'s event {} has the number {}, below 0",
+                        "{}'s event {} has the number {number}, below 0",
                         of.store(),
                         event.name,
-                        event.seq_num.global
                     )
-                })?;
-                Ok((number, event.name, event.args))
+                })?,
+                client: event.client_id,
+                settled: number <= ordered,
+                name: event.name,
+                args: event.args,
             })
-            .collect()
+        });
+        events.collect()
     }
 
     /// The backend of `drive`'s store, opened where it is not.
@@ -1001,13 +1803,6 @@ impl Stores {
         Ok(self.store(of)?.backend().clone())
     }
 
-    /// The leader of the store of `of`, opened where it is not.
-    fn leader(&self, of: &Of) -> Result<livestore_sync::Leader> {
-        self.store(of)?
-            .leader()
-            .ok_or_else(|| anyhow!("the store {} is shut", of.store()))
-    }
-
     /// Shuts each store opened, the store of the host among them, once its
     /// commits have returned, each shut
     /// returning once its store's end is done, then stops the stores'
@@ -1018,8 +1813,8 @@ impl Stores {
     /// scope.
     pub async fn shut(&self) {
         let stores = std::mem::take(&mut *self.open.lock().expect("no thread panics holding it"));
-        for store in stores.values() {
-            if let Err(held) = store.shut().await {
+        for opened in stores.values() {
+            if let Err(held) = opened.shut().await {
                 (self.say)(&held.to_string());
             }
         }
@@ -1028,7 +1823,9 @@ impl Stores {
             &mut *self.scope.lock().expect("no thread panics holding it"),
             self.tasks.scope(),
         );
-        scope.stop().await;
+        if let Err(running) = scope.stop(STOPS_WITHIN).await {
+            (self.say)(&running.to_string());
+        }
     }
 }
 
@@ -1047,7 +1844,7 @@ pub(crate) mod tests {
     use weir_resident::kit::{self, Kit, Setup};
 
     use super::*;
-    use crate::events::{v1, v2, v3, v4, v5};
+    use sluice_events::{v1, v4, v5};
 
     /// A store of hosts' keys in memory, so no test reads the host's
     /// credential store.
@@ -1063,9 +1860,15 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        fn read(&self, name: &KeyName) -> Result<Option<HostKey>, KeyError> {
-            Ok(self.0.lock().unwrap().get(name.account()).cloned())
+        fn read<'a>(&'a self, name: &'a KeyName, _: &'a Halt) -> KeyRead<'a> {
+            let key = self.0.lock().unwrap().get(name.account()).cloned();
+            Box::pin(async move { Ok(key) })
         }
+    }
+
+    /// Runs `test` with weir's kit, as each test of a store takes it.
+    pub(crate) fn run<F: std::future::Future<Output = ()>>(test: impl FnOnce(Kit) -> F) {
+        kit::run(Setup::default(), test);
     }
 
     /// The build that opens a test's stores.
@@ -1156,13 +1959,13 @@ pub(crate) mod tests {
     /// a commit after a shut.
     #[test]
     fn the_store_of_a_drive_is_sluice_and_the_drive_in_the_host_folder() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
             let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             assert_eq!(Drive::local().store(), "sluice_local");
             let (s, at) = (stores.clone(), host.clone());
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     for drive in [Drive::local(), Drive::named("d1")] {
                         let folder = at.join(format!("stores/sluice_{drive}"));
                         assert_eq!(s.folder(&drive), folder);
@@ -1176,9 +1979,91 @@ pub(crate) mod tests {
             stores.shut().await;
             let s = stores.clone();
             kit.tasks()
-                .core(move || s.commit(&Drive::local(), vec![landed("o/r")]))
+                .core(move |_| s.commit(&Drive::local(), vec![landed("o/r")]))
                 .await
                 .expect("a shut store opens again at its next commit");
+            stores.shut().await;
+        });
+    }
+
+    /// `stores` with a store of `of` open that LiveStore shut by itself.
+    async fn broken(kit: &Kit, stores: &Arc<Stores>, of: &Of) {
+        let opened = locked(&stores.open).remove(of);
+        if let Some(opened) = opened {
+            opened.shut().await.unwrap();
+        }
+        let opening = Opening::new(
+            &store_folders(&stores.host),
+            STORE,
+            of.id(),
+            tables::schema().materialize::<v1::Landed, _>(|e, _| {
+                let breaks = livestore_schema::MaterializeError::Other("it breaks".into());
+                match e.repository.0.as_str() {
+                    "o/b" => Err(breaks),
+                    _ => Ok(Vec::<livestore_schema::SqlStatement>::new()),
+                }
+            }),
+            SPOKEN,
+            build(),
+        );
+        let scope = kit.tasks().scope();
+        let token = scope.token().child_token();
+        let store = weir_resident::store::open(opening, scope.tracker(), token).await;
+        let store = Arc::new(store.unwrap());
+        let breaks = Opened {
+            store: store.clone(),
+            queues: None,
+            live: None,
+        };
+        locked(&stores.open).insert(of.clone(), breaks);
+        let event = landed("o/b").input().unwrap();
+        store.commit(vec![event]).await.unwrap_err();
+        let closes = move |_: &Halt| while store.closed().is_none() {};
+        kit.tasks().core(closes).await;
+    }
+
+    /// A store that LiveStore shuts by itself, a drive's or the host's, is said
+    /// with its cause and opened again at the next call, and holds what was
+    /// committed before. One that closes again waits longer each time, with
+    /// its cause said once.
+    #[test]
+    fn a_store_that_livestore_shut_by_itself_is_opened_again() {
+        run(|kit| async move {
+            let (host, _) = folders(&kit);
+            let said: Arc<Mutex<Vec<String>>> = Arc::default();
+            let lines = said.clone();
+            let now = Arc::new(Mutex::new(chrono::Utc::now()));
+            let at = now.clone();
+            let stores = Stores::new(&host, kit.tasks(), SPOKEN, build())
+                .clocked(move || *locked(&at))
+                .saying(move |line| locked(&lines).push(line.into()));
+            let stores = Arc::new(stores);
+            let commit = |of: &Of, event: Event| {
+                let (s, of) = (stores.clone(), of.clone());
+                kit.tasks().core(move |_| s.commit_of(&of, vec![event]))
+            };
+            for of in [Of::Drive(Drive::named("d1")), Of::Host] {
+                commit(&of, landed("o/a")).await.unwrap();
+                broken(&kit, &stores, &of).await;
+                commit(&of, landed("o/c")).await.unwrap();
+                let (s, at) = (stores.clone(), of.clone());
+                let held = kit.tasks().core(move |_| s.events_of(&at));
+                assert!(held.await.unwrap().len() >= 2);
+                assert_eq!(locked(&said).len(), 1);
+
+                for wait in [5, 10] {
+                    broken(&kit, &stores, &of).await;
+                    let refused = commit(&of, landed("o/c")).await.unwrap_err();
+                    assert!(refused.to_string().contains("it breaks"), "{refused}");
+                    *locked(&now) += chrono::TimeDelta::seconds(wait - 1);
+                    commit(&of, landed("o/c")).await.unwrap_err();
+                    *locked(&now) += chrono::TimeDelta::seconds(1);
+                    commit(&of, landed("o/c")).await.unwrap();
+                }
+                let said = std::mem::take(&mut *locked(&said));
+                assert_eq!(said.len(), 1, "{said:?}");
+                assert!(said[0].contains("it breaks"), "{said:?}");
+            }
             stores.shut().await;
         });
     }
@@ -1187,12 +2072,12 @@ pub(crate) mod tests {
     /// the stores open it, holds every event committed before.
     #[test]
     fn a_store_reopened_holds_what_was_committed() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
             let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let s = stores.clone();
             kit.tasks()
-                .core(move || s.commit(&Drive::named("d1"), vec![landed("o/a"), landed("o/b")]))
+                .core(move |_| s.commit(&Drive::named("d1"), vec![landed("o/a"), landed("o/b")]))
                 .await
                 .unwrap();
             stores.shut().await;
@@ -1202,7 +2087,7 @@ pub(crate) mod tests {
             let r = reopened.clone();
             let rows = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     r.rows(
                         &Drive::named("d1"),
                         "select repository from landings order by repository",
@@ -1224,14 +2109,14 @@ pub(crate) mod tests {
     /// takes; and while it is open its lock refuses a second leader.
     #[test]
     fn a_stores_folder_keeps_its_client_id() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
             let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let second = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let (s, t) = (stores.clone(), second.clone());
             let (file, made) = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     s.commit(&Drive::local(), vec![landed("o/r")]).unwrap();
                     let file = s.folder(&Drive::local()).join("client-id");
                     let made = std::fs::read_to_string(&file).unwrap();
@@ -1246,7 +2131,7 @@ pub(crate) mod tests {
             let t = second.clone();
             let kept = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     t.commit(&Drive::local(), vec![landed("o/r")]).unwrap();
                     std::fs::read_to_string(&file).unwrap()
                 })
@@ -1256,7 +2141,7 @@ pub(crate) mod tests {
 
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let kept = s.folder(&Drive::named("d1"));
                     std::fs::create_dir_all(&kept).unwrap();
                     std::fs::write(kept.join("client-id"), "deneb\n").unwrap();
@@ -1275,13 +2160,13 @@ pub(crate) mod tests {
     /// at its origin as its store's backend.
     #[test]
     fn a_drive_that_host_toml_names_has_the_clouds_backend() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             let path = attach(&accounts, "acct-1", REFUSING, &["d0", "d1"]);
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let given = s.attachment(&Drive::named("d1")).unwrap().unwrap();
                     assert_eq!(given.host_toml, path);
                     assert_eq!(s.backend(&Drive::named("d1")).unwrap(), cloud(REFUSING));
@@ -1301,7 +2186,7 @@ pub(crate) mod tests {
     /// and refuses nothing.
     #[test]
     fn a_host_toml_is_read_with_its_drives_stores_and_without() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             let write = |account: &str, drives: &str| {
                 std::fs::create_dir_all(accounts.join(account)).unwrap();
@@ -1321,7 +2206,7 @@ pub(crate) mod tests {
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let (read, unread) = s.attachments().unwrap();
                     assert_eq!((read.len(), unread), (2, vec![]));
                     let served: Vec<String> = s
@@ -1355,7 +2240,7 @@ pub(crate) mod tests {
     /// accounts folder, or stores given none, has no backend.
     #[test]
     fn a_drive_that_no_host_toml_names_has_no_backend() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             attach(&accounts, "acct-1", REFUSING, &["d0"]);
             for stores in [
@@ -1366,7 +2251,7 @@ pub(crate) mod tests {
                 let stores = Arc::new(stores);
                 let s = stores.clone();
                 kit.tasks()
-                    .core(move || {
+                    .core(move |_| {
                         let d1 = Drive::named("d1");
                         assert!(s.attachment(&d1).unwrap().is_none());
                         assert_eq!(s.backend(&d1).unwrap(), Backend::None);
@@ -1382,7 +2267,7 @@ pub(crate) mod tests {
     /// that names it, and not one that does not read.
     #[test]
     fn local_reads_no_host_toml() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             attach(&accounts, "acct-1", REFUSING, &["local"]);
             std::fs::create_dir_all(accounts.join("acct-2")).unwrap();
@@ -1390,10 +2275,35 @@ pub(crate) mod tests {
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     assert!(s.attachment(&Drive::local()).unwrap().is_none());
                     s.commit(&Drive::local(), vec![landed("o/r")]).unwrap();
                     assert_eq!(s.backend(&Drive::local()).unwrap(), Backend::None);
+                })
+                .await;
+            stores.shut().await;
+        });
+    }
+
+    /// A submitter in a folder whose name is long and mixes capitals, small
+    /// letters and digits is no secret: neither its clone nor its worktree has
+    /// its submit refused.
+    #[test]
+    fn a_submitter_in_a_folder_with_a_long_mixed_name_is_taken() {
+        run(|kit| async move {
+            let (host, _) = folders(&kit);
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
+            let s = stores.clone();
+            kit.tasks()
+                .core(move |_| {
+                    let folder = "/w/fix--PROJ-1234-the-queue-forgets-a-branch";
+                    let form =
+                        crate::published::file_of("sluice-host-store", 1, "SubmitterRecorded");
+                    let mut new = form["examples"][0].clone();
+                    new["repository_path"] = folder.into();
+                    new["worktree_path"] = folder.into();
+                    let new = sluice_events::host::Event::write("v1.SubmitterRecorded", new);
+                    s.host_store().keep(vec![new.unwrap()]).unwrap();
                 })
                 .await;
             stores.shut().await;
@@ -1406,7 +2316,7 @@ pub(crate) mod tests {
     /// beside it, holds no claim.
     #[test]
     fn the_store_of_the_host_reads_no_host_toml() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             attach(&accounts, "acct-1", REFUSING, &["d1", HOST]);
             std::fs::create_dir_all(accounts.join("acct-2")).unwrap();
@@ -1414,7 +2324,7 @@ pub(crate) mod tests {
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let (s, at) = (stores.clone(), host.clone());
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let claimed = Event::WorktreeClaimed(v5::WorktreeClaimed {
                         worktree: v5::Path("/w/change--x".into()),
                         branch: v5::Branch("change/x".into()),
@@ -1446,13 +2356,13 @@ pub(crate) mod tests {
     /// names it serves it.
     #[test]
     fn the_drive_host_is_no_drive() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             attach(&accounts, "acct-1", REFUSING, &["d1", HOST]);
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let (s, at) = (stores.clone(), host.clone());
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let failed = s.commit(&Drive::named(HOST), vec![landed("o/r")]);
                     let failed = format!("{:#}", failed.unwrap_err());
                     for named in ["the drive host", "sluice_host", "store of the host"] {
@@ -1476,7 +2386,7 @@ pub(crate) mod tests {
     /// the order of the accounts' ids gives it.
     #[test]
     fn the_first_account_that_names_the_drive_gives_it() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             attach(&accounts, "acct-c", "http://127.0.0.1:7", &["d1"]);
             attach(&accounts, "acct-a", "http://127.0.0.1:5", &["d0"]);
@@ -1484,7 +2394,7 @@ pub(crate) mod tests {
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let given = s.attachment(&Drive::named("d1")).unwrap().unwrap();
                     assert_eq!(given.host_toml, first);
                     assert_eq!(s.backend(&Drive::named("d1")).unwrap(), cloud(REFUSING));
@@ -1501,7 +2411,7 @@ pub(crate) mod tests {
     /// and names the drive opens it all the same.
     #[test]
     fn a_host_toml_that_does_not_read_opens_no_store() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             attach(&accounts, "acct-1", REFUSING, &["d0"]);
             let later = accounts.join("acct-2/host.toml");
@@ -1513,7 +2423,7 @@ pub(crate) mod tests {
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     let failed = format!("{:#}", s.commit(&d1, vec![landed("o/r")]).unwrap_err());
                     for named in [later.display().to_string(), "sluice_d1".to_string()] {
@@ -1541,12 +2451,12 @@ pub(crate) mod tests {
     /// committed before and after.
     #[test]
     fn a_store_takes_its_new_backend_at_its_next_commit() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     s.commit(&d1, vec![landed("o/a")]).unwrap();
                     assert_eq!(s.backend(&d1).unwrap(), Backend::None);
@@ -1573,7 +2483,7 @@ pub(crate) mod tests {
     /// again from its event log, and every row stays.
     #[test]
     fn a_store_of_version_1_opens_with_the_previews_table() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
             let submitted = Event::Submitted(v1::Submitted {
                 repository: v1::Repository("o/r".into()),
@@ -1604,18 +2514,21 @@ pub(crate) mod tests {
             .await
             .unwrap();
             earlier
-                .commit(vec![submitted.into(), landed("o/r").into()])
+                .commit(vec![
+                    submitted.input().unwrap(),
+                    landed("o/r").input().unwrap(),
+                ])
                 .await
                 .unwrap();
             earlier.shut().await.unwrap();
             drop(earlier);
-            scope.stop().await;
+            scope.stop(STOPS_WITHIN).await.unwrap();
 
             let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let s = stores.clone();
             let read = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     let count = |table: &str| {
                         s.rows(&d1, &format!("select count(*) as n from \"{table}\""))
@@ -1640,16 +2553,11 @@ pub(crate) mod tests {
     /// row stays, and no ask is made up.
     #[test]
     fn a_store_of_versions_1_and_2_opens_with_the_asks_table() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
-            let started = Event::PreviewStarted(v2::PreviewStarted {
-                repository: v2::Repository("o/r".into()),
-                branch: v2::Branch("main".into()),
-                preview: v2::Preview("7c9e6679-7425-40de-944b-e07fc1f90ae7".into()),
-                revision: v2::Revision("9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into()),
-                addresses: Default::default(),
-                started_at: "2026-11-30T09:26:10Z".into(),
-            });
+            let example = &crate::published::file(8, "PreviewStarted")["examples"][0];
+            let started = serde_json::from_value(example.clone()).unwrap();
+            let started = Event::V8PreviewStarted(started);
             let scope = kit.tasks().scope();
             let earlier = weir_resident::store::open(
                 Opening::new(
@@ -1666,18 +2574,21 @@ pub(crate) mod tests {
             .await
             .unwrap();
             earlier
-                .commit(vec![landed("o/r").into(), started.into()])
+                .commit(vec![
+                    landed("o/r").input().unwrap(),
+                    started.input().unwrap(),
+                ])
                 .await
                 .unwrap();
             earlier.shut().await.unwrap();
             drop(earlier);
-            scope.stop().await;
+            scope.stop(STOPS_WITHIN).await.unwrap();
 
             let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let s = stores.clone();
             let read = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     let count = |table: &str| {
                         s.rows(&d1, &format!("select count(*) as n from \"{table}\""))
@@ -1701,7 +2612,7 @@ pub(crate) mod tests {
     /// reads the delivery after it in its log's order.
     #[test]
     fn a_store_of_versions_1_to_3_takes_a_delivery() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
             let scope = kit.tasks().scope();
             let earlier = weir_resident::store::open(
@@ -1718,10 +2629,13 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-            earlier.commit(vec![landed("o/r").into()]).await.unwrap();
+            earlier
+                .commit(vec![landed("o/r").input().unwrap()])
+                .await
+                .unwrap();
             earlier.shut().await.unwrap();
             drop(earlier);
-            scope.stop().await;
+            scope.stop(STOPS_WITHIN).await.unwrap();
 
             let delivery = v4::Delivery {
                 format: v4::DeliveryFormat::WeirDelivery3,
@@ -1735,7 +2649,7 @@ pub(crate) mod tests {
             let s = stores.clone();
             let names = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     s.commit(&d1, vec![Event::Delivery(delivery)])?;
                     Ok::<_, anyhow::Error>(
@@ -1757,7 +2671,7 @@ pub(crate) mod tests {
     /// is empty.
     #[test]
     fn a_store_of_versions_1_to_4_opens_with_the_claims_table() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
             let scope = kit.tasks().scope();
             let earlier = weir_resident::store::open(
@@ -1776,29 +2690,29 @@ pub(crate) mod tests {
             .unwrap();
             let example =
                 |version, event| crate::published::file(version, event)["examples"][0].clone();
-            let started: v2::PreviewStarted =
-                serde_json::from_value(example(2, "PreviewStarted")).unwrap();
-            let asked: v3::PreviewAsked =
-                serde_json::from_value(example(3, "PreviewAsked")).unwrap();
+            let started: v8::PreviewStarted =
+                serde_json::from_value(example(8, "PreviewStarted")).unwrap();
+            let asked: v8::PreviewRequested =
+                serde_json::from_value(example(8, "PreviewRequested")).unwrap();
             let delivery: v4::Delivery = serde_json::from_value(example(4, "Delivery")).unwrap();
             earlier
                 .commit(vec![
-                    landed("o/r").into(),
-                    Event::PreviewStarted(started).into(),
-                    Event::PreviewAsked(asked).into(),
-                    Event::Delivery(delivery).into(),
+                    landed("o/r").input().unwrap(),
+                    Event::V8PreviewStarted(started).input().unwrap(),
+                    Event::PreviewRequested(asked).input().unwrap(),
+                    Event::Delivery(delivery).input().unwrap(),
                 ])
                 .await
                 .unwrap();
             earlier.shut().await.unwrap();
             drop(earlier);
-            scope.stop().await;
+            scope.stop(STOPS_WITHIN).await.unwrap();
 
             let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let s = stores.clone();
             let (counts, names) = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     let mut counts = Vec::new();
                     for table in ["landings", "previews", "preview_asks", "claims"] {
@@ -1823,8 +2737,8 @@ pub(crate) mod tests {
                 names,
                 [
                     "v1.Landed",
-                    "v2.PreviewStarted",
-                    "v3.PreviewAsked",
+                    "v8.PreviewStarted",
+                    "v8.PreviewRequested",
                     "v4.Delivery"
                 ]
             );
@@ -1837,51 +2751,51 @@ pub(crate) mod tests {
     /// `quarantine` is empty.
     #[test]
     fn a_store_of_versions_1_to_5_opens_with_the_quarantine_table() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
             let scope = kit.tasks().scope();
-            let earlier = weir_resident::store::open(
-                Opening::new(
-                    &store_folders(&host),
-                    STORE,
-                    "d1",
-                    tables::schema_of_version_5(),
-                    SPOKEN,
-                    build(),
-                ),
-                scope.tracker(),
-                scope.token().child_token(),
-            )
-            .await
-            .unwrap();
+            let mut opening = Opening::new(
+                &store_folders(&host),
+                STORE,
+                "d1",
+                tables::schema_of_version_5(),
+                SPOKEN,
+                build(),
+            );
+            // That sluice kept its claims, with their paths, in this store.
+            opening.fields = host_fields();
+            let earlier =
+                weir_resident::store::open(opening, scope.tracker(), scope.token().child_token())
+                    .await
+                    .unwrap();
             let example =
                 |version, event| crate::published::file(version, event)["examples"][0].clone();
-            let started: v2::PreviewStarted =
-                serde_json::from_value(example(2, "PreviewStarted")).unwrap();
-            let asked: v3::PreviewAsked =
-                serde_json::from_value(example(3, "PreviewAsked")).unwrap();
+            let started: v8::PreviewStarted =
+                serde_json::from_value(example(8, "PreviewStarted")).unwrap();
+            let asked: v8::PreviewRequested =
+                serde_json::from_value(example(8, "PreviewRequested")).unwrap();
             let delivery: v4::Delivery = serde_json::from_value(example(4, "Delivery")).unwrap();
             let claimed: v5::WorktreeClaimed =
                 serde_json::from_value(example(5, "WorktreeClaimed")).unwrap();
             earlier
                 .commit(vec![
-                    landed("o/r").into(),
-                    Event::PreviewStarted(started).into(),
-                    Event::PreviewAsked(asked).into(),
-                    Event::Delivery(delivery).into(),
-                    Event::WorktreeClaimed(claimed).into(),
+                    landed("o/r").input().unwrap(),
+                    Event::V8PreviewStarted(started).input().unwrap(),
+                    Event::PreviewRequested(asked).input().unwrap(),
+                    Event::Delivery(delivery).input().unwrap(),
+                    Event::WorktreeClaimed(claimed).input().unwrap(),
                 ])
                 .await
                 .unwrap();
             earlier.shut().await.unwrap();
             drop(earlier);
-            scope.stop().await;
+            scope.stop(STOPS_WITHIN).await.unwrap();
 
             let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let s = stores.clone();
             let (counts, names) = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     let mut counts = Vec::new();
                     for table in [
@@ -1913,8 +2827,8 @@ pub(crate) mod tests {
                 names,
                 [
                     "v1.Landed",
-                    "v2.PreviewStarted",
-                    "v3.PreviewAsked",
+                    "v8.PreviewStarted",
+                    "v8.PreviewRequested",
                     "v4.Delivery",
                     "v5.WorktreeClaimed"
                 ]
@@ -1928,7 +2842,7 @@ pub(crate) mod tests {
     /// ids that reads and names it; a file that does not read serves none.
     #[test]
     fn served_names_each_drive_a_host_toml_names_with_its_host() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             const A: &str = "hst-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
             const B: &str = "hst-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -2020,13 +2934,13 @@ pub(crate) mod tests {
     /// commit, and holds no event.
     #[test]
     fn a_served_drive_opens_with_no_commit() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             attach(&accounts, "acct-1", REFUSING, &["d1"]);
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     assert!(!s.folder(&d1).exists());
                     let served = s.serve();
@@ -2051,12 +2965,12 @@ pub(crate) mod tests {
     /// its backend with no commit after the file.
     #[test]
     fn a_host_toml_written_later_serves_its_drive_with_its_backend() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     s.commit(&d1, vec![landed("o/a")]).unwrap();
                     assert_eq!(s.serve(), []);
@@ -2065,7 +2979,10 @@ pub(crate) mod tests {
                     attach(&accounts, "acct-1", REFUSING, &["d1"]);
                     assert_eq!(s.serve().len(), 1);
                     let open = s.open.lock().unwrap();
-                    assert_eq!(*open[&Of::Drive(d1.clone())].backend(), cloud(REFUSING));
+                    assert_eq!(
+                        *open[&Of::Drive(d1.clone())].store.backend(),
+                        cloud(REFUSING)
+                    );
                     drop(open);
                     assert_eq!(s.events(&d1).unwrap().len(), 1, "no commit after the file");
                 })
@@ -2077,18 +2994,32 @@ pub(crate) mod tests {
     /// The preview id of the asks the tests commit.
     const ASKED: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 
+    /// The id of the event of each ask the tests commit.
+    const REQUEST: &str = "0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91";
+
     /// An ask of the preview `preview` naming the host `host`.
     fn asked(preview: &str, host: &str) -> Event {
-        Event::PreviewAsked(v3::PreviewAsked {
-            preview: v3::Preview(preview.into()),
-            repository: v3::Repository("o/r".into()),
-            branch: v3::Branch("main".into()),
-            revision: v3::Revision("9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into()),
-            host: v3::Host(host.into()),
-            member: v3::Member("mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into()),
-            asked_at: "2026-12-08T10:00:00Z".into(),
+        Event::PreviewRequested(v8::PreviewRequested {
+            at: "2026-12-08T10:00:00Z".into(),
+            branch: "main".into(),
+            branch_has_remote: true,
+            cause: Some("the cloud's request".into()),
+            event_id: REQUEST.into(),
             expires_at: "2026-12-08T12:00:00Z".into(),
+            host: None,
+            preview_id: preview.into(),
+            repository: "o/r".into(),
+            requested_by_member_id: "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into(),
+            requested_host_id: host.into(),
+            revision: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into(),
         })
+    }
+
+    /// The open ask of [`ASKED`] in `d1`'s store, as the watch reads it.
+    fn open_ask(stores: &Stores, preview: &str) -> PreviewAsk {
+        let mut watch = stores.open_asks(&Drive::named("d1"), HOST_ID).unwrap();
+        let open = watch.seen().into_iter().find(|ask| ask.preview == preview);
+        open.expect("the ask is open")
     }
 
     /// The stores of the kit's host folder, `d1`'s watch of its open asks
@@ -2099,7 +3030,7 @@ pub(crate) mod tests {
         let s = stores.clone();
         let watch = kit
             .tasks()
-            .core(move || s.open_asks(&Drive::named("d1"), HOST_ID))
+            .core(move |_| s.open_asks(&Drive::named("d1"), HOST_ID))
             .await
             .unwrap();
         (stores, watch)
@@ -2109,7 +3040,7 @@ pub(crate) mod tests {
     async fn commit_d1(kit: &Kit, stores: &Arc<Stores>, events: Vec<Event>) {
         let s = stores.clone();
         kit.tasks()
-            .core(move || s.commit(&Drive::named("d1"), events))
+            .core(move |_| s.commit(&Drive::named("d1"), events))
             .await
             .unwrap();
     }
@@ -2117,17 +3048,16 @@ pub(crate) mod tests {
     /// Whether `watch` wakes before half the minute passes.
     async fn wakes(watch: &mut AsksWatch) -> bool {
         let stop = CancellationToken::new();
-        tokio::time::timeout(std::time::Duration::from_secs(30), watch.changed(&stop))
-            .await
-            .map(|ended| ended.unwrap())
-            .is_ok()
+        let half = std::time::Duration::from_secs(30);
+        let woke = tokio::time::timeout(half, watch.changed(&stop)).await;
+        woke.map(|ended| ended.unwrap()).is_ok()
     }
 
     /// An ask committed that names the watch's host wakes the watch, which
     /// then holds it.
     #[test]
     fn the_watch_of_open_asks_wakes_on_an_ask_for_its_host() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (stores, mut watch) = watching(&kit).await;
             assert_eq!(watch.seen(), []);
             commit_d1(&kit, &stores, vec![asked(ASKED, HOST_ID)]).await;
@@ -2143,7 +3073,9 @@ pub(crate) mod tests {
             let stop = CancellationToken::new();
             let at = tokio::time::Instant::now();
             watch.changed(&stop).await.unwrap();
-            assert_eq!(at.elapsed(), weir_resident::wait::BACKSTOP);
+            // The clock's timers go by whole milliseconds.
+            let past = at.elapsed().checked_sub(weir_resident::wait::BACKSTOP);
+            assert!(past.is_some_and(|past| past.as_millis() <= 1), "{past:?}");
             drop(watch);
             stores.shut().await;
         });
@@ -2153,7 +3085,7 @@ pub(crate) mod tests {
     /// it.
     #[test]
     fn an_ask_for_another_host_is_not_watched() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (stores, mut watch) = watching(&kit).await;
             commit_d1(
                 &kit,
@@ -2171,7 +3103,7 @@ pub(crate) mod tests {
     /// An ask declined, or ended, leaves the watch's open asks.
     #[test]
     fn an_ask_declined_or_ended_leaves_the_watch() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             const OTHER: &str = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
             let (stores, mut watch) = watching(&kit).await;
             commit_d1(
@@ -2184,7 +3116,10 @@ pub(crate) mod tests {
             assert_eq!(watch.seen().len(), 2);
             let s = stores.clone();
             kit.tasks()
-                .core(move || assert!(s.decline(&Drive::named("d1"), "o/r", ASKED, "no table")))
+                .core(move |_| {
+                    let ask = open_ask(&s, ASKED);
+                    assert!(s.decline(&Drive::named("d1"), &ask, "no table"));
+                })
                 .await;
             assert!(wakes(&mut watch).await);
             assert_eq!(
@@ -2197,7 +3132,10 @@ pub(crate) mod tests {
             );
             let s = stores.clone();
             kit.tasks()
-                .core(move || assert!(s.end_unstarted(&Drive::named("d1"), "o/r", OTHER)))
+                .core(move |_| {
+                    let ask = open_ask(&s, OTHER);
+                    assert!(s.end_ask(&Drive::named("d1"), &ask, None));
+                })
                 .await;
             assert!(wakes(&mut watch).await);
             assert_eq!(watch.seen(), []);
@@ -2206,28 +3144,35 @@ pub(crate) mod tests {
         });
     }
 
-    /// A decline's words are cut to 500 characters at a character's end,
-    /// and its time is the stores' clock.
+    /// A decline's words are cut to 500 characters at a character's end, with
+    /// how many were left out, and its time is the stores' clock.
     #[test]
     fn a_decline_is_cut_at_500_characters() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
             let at: chrono::DateTime<chrono::Utc> = "2026-12-08T10:00:02Z".parse().unwrap();
-            let stores =
-                Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()).clocked(move || at));
+            let stores = Arc::new(
+                Stores::new(&host, kit.tasks(), SPOKEN, build())
+                    .clocked(move || at)
+                    .named("studio".into()),
+            );
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
                     s.commit(&d1, vec![asked(ASKED, HOST_ID)]).unwrap();
                     let words = "é".repeat(600);
-                    assert!(s.decline(&d1, "o/r", ASKED, &words));
+                    assert!(s.decline(&d1, &open_ask(&s, ASKED), &words));
                     let events = s.events(&d1).unwrap();
                     let (name, args) = events.last().unwrap();
-                    assert_eq!(name, "v3.PreviewDeclined");
-                    assert_eq!(args["lacks"].as_str().unwrap(), "é".repeat(500));
-                    assert_eq!(args["declined_at"], "2026-12-08T10:00:02Z");
-                    assert_eq!(args["preview"], ASKED);
+                    assert_eq!(name, "v8.PreviewDeclined");
+                    let words = args["error_message"].as_str().unwrap();
+                    assert_eq!(words, format!("{}… (120 more)", "é".repeat(480)));
+                    assert_eq!(args["at"], "2026-12-08T10:00:02Z");
+                    assert_eq!(args["preview_id"], ASKED);
+                    assert_eq!(args["cause"], REQUEST);
+                    assert_eq!(args["host"], "studio");
+                    assert_eq!(args["branch_has_remote"], true);
                     let rows = s.rows(&d1, "select declined_at from preview_asks").unwrap();
                     assert_eq!(rows[0]["declined_at"], "2026-12-08T10:00:02Z");
                 })
@@ -2236,26 +3181,34 @@ pub(crate) mod tests {
         });
     }
 
-    /// The end of an ask whose preview never started is `v2.PreviewEnded`
-    /// naming `released`, which closes its row and writes no preview.
+    /// The end of an ask whose preview never started is `v8.PreviewEnded`,
+    /// `stopped`, whose cause is the ask's stop. It closes the ask's row and
+    /// writes no preview.
     #[test]
     fn an_unstarted_asks_end_closes_its_row() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
             let at: chrono::DateTime<chrono::Utc> = "2026-12-08T10:30:01Z".parse().unwrap();
             let stores =
                 Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()).clocked(move || at));
             let s = stores.clone();
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     let d1 = Drive::named("d1");
-                    s.commit(&d1, vec![asked(ASKED, HOST_ID)]).unwrap();
-                    assert!(s.end_unstarted(&d1, "o/r", ASKED));
+                    let stop = &crate::published::file(8, "PreviewStopRequested")["examples"][0];
+                    let mut stop: v8::PreviewStopRequested =
+                        serde_json::from_value(stop.clone()).unwrap();
+                    stop.preview_id = ASKED.into();
+                    let stopped = stop.event_id.clone();
+                    let events = vec![asked(ASKED, HOST_ID), Event::PreviewStopRequested(stop)];
+                    s.commit(&d1, events).unwrap();
+                    assert!(s.end_ask(&d1, &open_ask(&s, ASKED), None));
                     let events = s.events(&d1).unwrap();
                     let (name, args) = events.last().unwrap();
-                    assert_eq!(name, "v2.PreviewEnded");
-                    assert_eq!(args["how"], "released");
-                    assert_eq!(args["ended_at"], "2026-12-08T10:30:01Z");
+                    assert_eq!(name, "v8.PreviewEnded");
+                    assert_eq!(args["reason"], "stopped");
+                    assert_eq!(args["cause"], stopped);
+                    assert_eq!(args["at"], "2026-12-08T10:30:01Z");
                     let rows = s
                         .rows(&d1, "select started_at, ended_at from preview_asks")
                         .unwrap();

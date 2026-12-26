@@ -1,7 +1,7 @@
-# .config/sluice.toml: many hosts as peers, with no server. The queue for
-# every branch with a remote lives on origin under refs/sluice/; the
-# operator's standing executors take main's runs, one per system, and the
-# session hosts take the feature branches'. main must pass cli:build on three
+# .config/sluice.toml: many hosts as peers, attached to one drive that
+# syncs, which holds the queue of every branch; the operator's standing
+# executors take main's runs, one per system, and the session hosts take the
+# feature branches'. main must pass cli:build on three
 # systems, and cli:build costs a host eight cores and 12G.
 
 [tests]

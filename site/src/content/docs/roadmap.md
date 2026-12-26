@@ -3,8 +3,8 @@ title: Roadmap
 description: What is built, and what is designed and not yet built.
 ---
 
-Each host runs its own queue until a policy names signers; then hosts
-share one queue on the git remote. sluice lands its own `main` on one
+Each host runs its own queue, and hosts share one queue through a drive
+that syncs. sluice lands its own `main` on one
 host, gated on every test tier in a sandbox.
 
 ## Built
@@ -19,10 +19,9 @@ host, gated on every test tier in a sandbox.
 | An agent's own test runs, under the host's allocation of cores and memory | ✓ | ✓ |
 | Previews of what a branch landed, held until released | ✓ | ✓ |
 | Telemetry over OTLP, opt-in | ✓ | ✓ |
-| Many hosts sharing one queue on the git remote, with signed results: [executors and systems](/guides/executors-and-systems/) | ✓ | ✓ |
+| Many hosts sharing one queue through a drive that syncs, with signed results: [executors and systems](/guides/executors-and-systems/) | ✓ | ✓ |
 | A check required on several systems | ✓ | ✓ |
 | Runs no host takes, on GitHub Actions, signed by the workflow itself: [pools](/guides/pools/#github-actions) | ✓ | ✓ |
-| A queue's checks on a CodeBuild fleet of your own, signed by a key in AWS KMS: [pools](/guides/pools/#a-codebuild-fleet) | ✓ | ✓ |
 
 ## Designed, not built
 

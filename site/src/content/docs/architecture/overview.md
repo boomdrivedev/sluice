@@ -9,8 +9,8 @@ A small core that knows git, and five seams it reaches everything else
 through: where a combination is checked out, how its checks run and what
 holds them, how the branch moves, how agents submit, and where the state
 lives. Each seam is bound by a profile, so one core works with moon or a
-plain command, a sandbox or none, local refs or a forge, files on one
-host or refs on a shared remote.
+plain command, a sandbox or none, local refs or a forge, a store on one
+host or one that several hosts share.
 
 ## The statement
 
@@ -27,13 +27,14 @@ around in code.
 The core forms combinations, keeps the chain and how many are tested at
 once, records results, blames failures and lands, using git alone. It is
 a step function over the state:
-a round reads a branch's state and the seams' answers, decides the next
-actions, performs them, writes the state back, and holds nothing between
-rounds. Every effect is written to the state before it is performed, so
-a round that crashes at any point is finished correctly by the next one.
+a round reads a branch's record and the seams' answers, and one function
+decides each change of the branch. Each decision is an event in the store.
+Each act outside it, such as a merge, a push or a post, begins and ends as
+events too, so a round that stops at any point is finished correctly by
+the next one.
 
-A round takes the branch's lock, so two rounds never act on one branch
-at once. sluice's own process on the host runs them, one task for each
+A decision stands only where nothing it read has changed since, so two
+rounds never decide the same thing. sluice's own process on the host runs them, one task for each
 repository with work: the first command that needs the host's queues
 moved starts it, and it ends once none has work. `sluice step` asks it for one
 round of a branch, and a waiting `sluice submit` or `sluice wait`
@@ -48,7 +49,7 @@ round.
 | **the check** | which tasks a combination affects; a run of them in a checkout, each task with its key, outcome and whether it was replayed; and the run held to the limits the policy states, by an executor that reports what it enforced | moon, or one command; executors `open`, `sandbox` (Seatbelt on macOS; bubblewrap and Landlock on Linux, planned) and `container` |
 | **the branch** | its current revision; a merge tree of the branch and a head; a move from an expected revision to a new one, refused if the branch is elsewhere; protection against every other writer | local refs, with a `reference-transaction` hook; pushed refs on a forge, with the forge's protection and sluice's identity the only bypass |
 | **the driver** | submit, withdraw, amend, state, and telling the agent the outcome | `sluice submit` from any shell; `wt submit` through worktrunk; a tool's own merge stage calling the same |
-| **the state** | a branch's state as last written, with its version; a write from that version, refused when the version moved | local files under the git directory; refs on the shared remote, for peers; a server's files, projected to the remote |
+| **the state** | a branch's record as it stands; a decision added to it, refused when what it was decided on has changed | the drive's store on the host: events in one order, which a drive that syncs carries to the other hosts ([state](/reference/state/#the-drives-store)) |
 
 The core names no tool: `moon`, `wt`, `devenv` and the rest appear only
 in profiles, and a profile implements its seam's interface and nothing
@@ -63,9 +64,9 @@ of the core.
 - **It runs no check of its own and changes nothing a gate requires.**
   The policy is the repository's, read from the branch's current
   revision, never from a submission.
-- **It holds nothing a reader needs in a running process.** Every record
-  is readable with no sluice process running, with plain tools, from
-  every host that submits to its branch.
+- **It keeps nothing that matters in memory alone.** Every decision is in
+  the store on disk before it is acted on, so sluice's process may stop at
+  any time and the next one goes on from there.
 - **It never moves a branch past what passed,** and never from a
   revision other than the one the combination was tested on.
 - **It takes no word.** Whether work may be submitted at all, approval

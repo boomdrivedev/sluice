@@ -201,19 +201,6 @@ fn main() {
             std::process::exit(3);
         }
     };
-    // A sign job's record writes the records as the app its environment
-    // names; a CodeBuild pool's sign build reads them, and fetches the
-    // combination, as that app too.
-    let instance = match &cli.command {
-        Some(Command::Job {
-            command:
-                sluice::JobCommand::Record { .. } | sluice::JobCommand::Sign { build: Some(_), .. },
-        }) => sluice::job::with_app_from_env(instance).unwrap_or_else(|e| {
-            eprintln!("sluice: {e:#}");
-            std::process::exit(3);
-        }),
-        _ => instance,
-    };
     // A pool's run job on a machine made for its one run says so, and
     // holds the policy's sandbox by the machine.
     let instance = sluice::job::bound_instance(cli.command.as_ref(), instance);
@@ -259,13 +246,6 @@ fn main() {
         let program = std::env::current_exe()?;
         let programs = programs.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
         let bound = Bound::open_with(&dir, program, instance, retry.clone(), programs)?;
-        // A command asks sluice's host process for results.
-        let bound = Bound {
-            state: bound.state.map(|records| {
-                records.reading_results(sluice::profiles::records::ResultsFrom::Asked)
-            }),
-            ..bound
-        };
         // A pool's job is its runner's one work, and holds its run's room in
         // its own process, of no host's bound.
         let common = bound.branch.common_dir()?;

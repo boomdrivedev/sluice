@@ -261,7 +261,7 @@ testing bolt/concurrent-units + #12 + #13 · 4 tasks to run, 29 replayed
 failed: tests:t-batch-cards
   on bolt/concurrent-units + #12 + #13 (e20a6f9)
   #12 passed on its own, so the failure is from this submission
-  log of tests:t-batch-cards: .git/sluice/.logs/bolt/concurrent-units/c7/tests:t-batch-cards.log
+  log of tests:t-batch-cards: ~/.local/state/sluice/host/files/5c0e97aa…d1.d/tests:t-batch-cards.log
 the agent working in unit/batch-review fixes it there and submits again
 ```
 
@@ -284,39 +284,32 @@ would conflict: plugin/lib/plan.py with #12 (crw-1-unit-1, unit/touches)
 
 ## 6. What keeps the queue moving
 
-`wt submit` keeps the queue moving itself while it waits: every few seconds
-it runs one round of sluice's work and checks whether its own submission is
-decided. A round is: read the queue, start tests if there is room, read
-finished tests, blame a failure, land what passed, write the queue back,
-exit. Any number of waiting agents can do this at once; a lock lets only one
-round run at a time.
+`wt submit` tells sluice's own process on the host, starting it if none is
+running, and follows it. Every few seconds that process runs one round of
+sluice's work for each branch with work. A round is: read the queue, start
+tests if there is room, read finished tests, blame a failure, land what
+passed. The process ends once no branch has work.
 
-Two commands do the same thing without submitting anything:
+One command asks for a round by hand:
 
 ```sh
 sluice step bolt/concurrent-units   # one round, for one branch, then exit
-sluice run                          # rounds for every branch with a queue, until stopped
 ```
 
 `sluice step` is for a tool that already has a loop of its own, such as
-crew's conductor. `sluice run` is for anyone who wants the queue to move
-when no agent is waiting.
+crew's conductor.
 
 ## 7. Where sluice keeps its state
 
-In the repository's git directory, never committed and never pushed, readable
-with plain tools whether or not sluice is running:
+In a store on the host, under `~/.local/state/sluice/host/stores/`, never
+committed and never pushed to the repository. Each thing that sluice decides
+is an event there. `sluice status` and `sluice overview` read it. What a
+failed run printed is in files beside it, for the last 20 failed
+combinations:
 
 ```
-.git/sluice/bolt/concurrent-units/
-  version              57: bumped on every write, so two rounds never both write
-  submissions/12.json
-  submissions/13.json
-  log.jsonl            every submission, test run, result, blame and landing, in order
-.git/sluice/.logs/bolt/concurrent-units/<candidate>/<task>.log
-                       what each failed test printed, for the last 20 failed combinations
-.git/sluice/results.jsonl
-                       every test result of the repository, with its executor
+~/.local/state/sluice/host/files/<digest>.d/run.out     what the run printed
+~/.local/state/sluice/host/files/<digest>.d/<task>.log  what each failed test printed
 ```
 
 A submission:
@@ -336,8 +329,7 @@ A submission:
   "tested": { "combination": "e20a6f9b48", "on": "c41e8f2d90", "submissions": [12, 13] },
   "result": "failed",
   "failed": [ { "task": "tests:t-batch-cards", "hash": "5c0e97aa21",
-               "log": ".git/sluice/.logs/bolt/concurrent-units/c7/tests:t-batch-cards.log" } ],
-  "told": "2026-10-11T09:21:55Z"
+               "log": "~/.local/state/sluice/host/files/5c0e97aa…d1.d/tests:t-batch-cards.log" } ]
 }
 ```
 
@@ -358,15 +350,15 @@ like a pass, and a replayed result is logged as a replay, never as a run:
 ```
 
 `landing` is written before the branch moves and `landed` after, so a round
-that crashes between the two is finished correctly by the next one. The full
-files are beside this walkthrough under `state/`.
+that stops between the two is finished correctly by the next one. More
+examples of each document are beside this walkthrough under `state/`.
 
 ## 8. What a landing looks like in history
 
 One merge commit per submission: first parent the branch, second parent the
 agent's head, so the agent's commits stay in history and `wt list` shows its
 worktree as merged. What was tested rides along as trailers, which outlive
-the state files:
+the store:
 
 ```console
 $ git log -1 bolt/concurrent-units

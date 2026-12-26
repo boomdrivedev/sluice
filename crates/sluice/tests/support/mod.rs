@@ -11,7 +11,6 @@
 //! through a command, has its stop command given to the kit, which runs it
 //! at its end, so that no process the test started outlives it.
 
-pub mod aws;
 pub mod fake_host;
 pub mod fake_http;
 pub mod folders;
@@ -26,12 +25,16 @@ pub use kit::*;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+#[cfg(feature = "tools")]
+use std::process::Stdio;
+use std::process::{Command, Output};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sluice::programs::Programs;
-use weir_resident::children::{Call, Child};
+use weir_resident::children::Call;
+#[cfg(feature = "tools")]
+use weir_resident::children::Child;
 use weir_resident::kit::Kit;
 
 /// The environment of a `sluice` a test starts in the kit: this
@@ -105,9 +108,10 @@ pub fn kit_sluice(kit: &Kit) -> PathBuf {
 pub fn sluice_call(env: &[(OsString, OsString)], args: &[&str]) -> Call {
     let mut command = Command::new(env!("CARGO_BIN_EXE_sluice"));
     command.args(args).env_clear().envs(env.iter().cloned());
-    Call::new("sluice", command)
+    Call::new("sluice", command, sluice::programs::LONGEST)
 }
 
+#[cfg(feature = "tools")]
 /// Gives the kit `sluice host --stop` in `env`: the stop command of each
 /// `sluice host` that a command of the test starts there, in a session of
 /// its own, which the kit runs at its end. The kit keeps a stop command
@@ -118,7 +122,7 @@ pub fn stops_host(kit: &Kit, env: &[(OsString, OsString)]) {
     let handle = tokio::runtime::Handle::current();
     let mut none = handle
         .block_on(kit.serve(
-            Call::new("true", Command::new("true")),
+            Call::new("true", Command::new("true"), sluice::programs::LONGEST),
             sluice_call(env, &["host", "--stop"]),
         ))
         .expect("the kit keeps the host's stop command");
@@ -152,9 +156,13 @@ struct Fenced<R> {
 }
 
 impl<R: weir_resident::children::Run> weir_resident::children::Run for Fenced<R> {
-    fn output(&self, mut call: Call) -> std::io::Result<weir_resident::children::Ended> {
+    fn output(
+        &self,
+        mut call: Call,
+        halt: &weir_resident::children::Halt,
+    ) -> std::io::Result<weir_resident::children::Ended> {
         fenced_git(call.command_mut(), &self.kit);
-        self.run.output(call)
+        self.run.output(call, halt)
     }
 }
 
@@ -165,7 +173,11 @@ impl<R: weir_resident::children::Run> weir_resident::children::Run for Fenced<R>
 pub fn no_programs(kit: &Kit) -> Programs {
     struct Refused;
     impl weir_resident::children::Run for Refused {
-        fn output(&self, call: Call) -> std::io::Result<weir_resident::children::Ended> {
+        fn output(
+            &self,
+            call: Call,
+            _: &weir_resident::children::Halt,
+        ) -> std::io::Result<weir_resident::children::Ended> {
             panic!(
                 "the child `{}` ({:?}) was started",
                 call.what(),
@@ -191,7 +203,7 @@ pub fn started(kit: &Kit, what: &str, mut command: Command) -> Child {
     let children = handle.block_on(kit.children());
     fenced_git(&mut command, kit);
     handle
-        .block_on(children.start(Call::new(what, command)))
+        .block_on(children.start(Call::new(what, command, sluice::programs::LONGEST)))
         .unwrap_or_else(|e| panic!("the child `{what}` did not start: {e}"))
 }
 
@@ -325,6 +337,7 @@ impl Watched {
         }
     }
 
+    #[cfg(feature = "tools")]
     /// Blocks until the file `path`, under the kit's state folder, holds
     /// `words`.
     pub fn until_holds(&self, path: &Path, words: &str) {
@@ -401,6 +414,7 @@ pub fn start(
     tests.start(request, part)
 }
 
+#[cfg(feature = "tools")]
 /// A git that counts its starts: a folder of the kit's holding a
 /// `git` script that appends the pid of the process that started it and
 /// its arguments, one line per start, to a log, then runs the git found
@@ -411,6 +425,7 @@ pub struct CountingGit {
     dir: PathBuf,
 }
 
+#[cfg(feature = "tools")]
 impl CountingGit {
     /// The counting git in the kit's folder `name`.
     pub fn new(kit: &Kit, name: &str) -> CountingGit {
@@ -456,7 +471,6 @@ impl CountingGit {
         c.env("PATH", std::env::join_paths(path).unwrap())
     }
 
-    #[cfg(feature = "tools")]
     /// Each push of a submitted head waits `seconds` from now on, or, with
     /// none, at once again: a submit that sluice host makes slowly, as a
     /// push to a remote is on a loaded host.
@@ -468,13 +482,11 @@ impl CountingGit {
         }
     }
 
-    #[cfg(feature = "tools")]
     /// Each start so far, its arguments as one line.
     pub fn starts(&self) -> Vec<String> {
         self.parented().into_iter().map(|(_, args)| args).collect()
     }
 
-    #[cfg(feature = "tools")]
     /// Each start so far: the pid of the process that started it, and its
     /// arguments as one line.
     pub fn parented(&self) -> Vec<(u32, String)> {
@@ -488,13 +500,13 @@ impl CountingGit {
             .collect()
     }
 
-    #[cfg(feature = "tools")]
     /// How many times it has started.
     pub fn count(&self) -> usize {
         self.starts().len()
     }
 }
 
+#[cfg(feature = "tools")]
 /// A repository on disk whose `main` holds a policy, driven through the
 /// binary with the host's config and state its own, folders of the kit's,
 /// and git counting its starts. The kit holds the stop command of the
@@ -505,10 +517,10 @@ pub struct OnDisk {
     pub git: CountingGit,
     pub config: PathBuf,
     pub state: PathBuf,
-    #[cfg(feature = "tools")]
     pub sessions: PathBuf,
 }
 
+#[cfg(feature = "tools")]
 impl OnDisk {
     /// `policy` committed on `main` of a repository in the kit's folder
     /// `name`, the branch checked out.
@@ -532,7 +544,6 @@ impl OnDisk {
             git: CountingGit::new(kit, &format!("{name}-git")),
             config,
             state,
-            #[cfg(feature = "tools")]
             sessions: folder(kit, &format!("{name}-sessions")),
         };
         stops_host(kit, &env_of(&d.command(d.repo.dir())));
@@ -570,7 +581,6 @@ impl OnDisk {
             .expect("the command ran")
     }
 
-    #[cfg(feature = "tools")]
     /// The binary run in the repository with `args`, its pauses between
     /// rounds skipped.
     pub fn sluice(&self, args: &[&str]) -> Output {
@@ -579,14 +589,12 @@ impl OnDisk {
         self.output(c)
     }
 
-    #[cfg(feature = "tools")]
     /// A session's worktree on `unit/<name>` off `main`, with one commit
     /// of its own file: its directory.
     pub fn session(&self, name: &str) -> PathBuf {
         self.session_with(name, &[])
     }
 
-    #[cfg(feature = "tools")]
     /// [`OnDisk::session`], its commit also writing `files`.
     pub fn session_with(&self, name: &str, files: &[(&str, &str)]) -> PathBuf {
         let dir = self.sessions.join(name);
@@ -609,14 +617,12 @@ impl OnDisk {
         dir
     }
 
-    #[cfg(feature = "tools")]
     /// [`OnDisk::session`] submitted to `main` and waited on until it
     /// landed.
     pub fn land(&self, name: &str) {
         self.land_with(name, &[]);
     }
 
-    #[cfg(feature = "tools")]
     /// [`OnDisk::session_with`] submitted to `main` and waited on until it
     /// landed.
     pub fn land_with(&self, name: &str, files: &[(&str, &str)]) {
@@ -634,6 +640,7 @@ impl OnDisk {
     }
 }
 
+#[cfg(feature = "tools")]
 /// `sluice daemon`, `like`'s program run in `like`'s folder with what a
 /// command of `like`'s environment gives the host process it starts, and
 /// kept running until the kit ends, once it answers: a read starts no
@@ -658,7 +665,7 @@ pub fn daemon_like(kit: &Kit, like: &Command) -> Child {
         .stderr(Stdio::null());
     let child = tokio::runtime::Handle::current()
         .block_on(kit.serve(
-            Call::new("sluice", c),
+            Call::new("sluice", c, sluice::programs::LONGEST),
             sluice_call(&env, &["host", "--stop"]),
         ))
         .expect("the daemon starts");
@@ -676,6 +683,7 @@ pub fn daemon_like(kit: &Kit, like: &Command) -> Child {
     child
 }
 
+#[cfg(feature = "tools")]
 /// The environment `c` runs with: the test's own, with what `c` sets and
 /// removes.
 pub fn env_of(c: &Command) -> Vec<(OsString, OsString)> {
@@ -693,6 +701,7 @@ pub fn env_of(c: &Command) -> Vec<(OsString, OsString)> {
     env.into_iter().collect()
 }
 
+#[cfg(feature = "tools")]
 /// sluice's binary copied into `bin`: another sluice, at its own path.
 pub fn copied(bin: &Path) -> PathBuf {
     let copy = bin.join("sluice");
@@ -700,6 +709,7 @@ pub fn copied(bin: &Path) -> PathBuf {
     std::fs::canonicalize(&copy).unwrap()
 }
 
+#[cfg(feature = "tools")]
 /// A copy of sluice in the kit's folder `name`, with `version` written
 /// beside it in `sluice.version`, as the package that installs it would,
 /// where one is given.
@@ -794,12 +804,14 @@ impl Repo {
         &self.programs
     }
 
+    #[cfg(feature = "tools")]
     /// From now on, the hook of its git reaches the `sluice host` of the
     /// settings folder `config` and the state folder `state`.
     pub fn with_host(&self, config: &Path, state: &Path) {
         *self.host.lock().unwrap() = Some((config.to_path_buf(), state.to_path_buf()));
     }
 
+    #[cfg(feature = "tools")]
     /// A bare clone of this repository, in the kit's folder named after
     /// it, added as its remote `origin`: a remote to git as a forge is.
     /// Its folder.
@@ -828,13 +840,14 @@ impl Repo {
     /// A bare clone of `remote` made at `bare`, a path under `kit`'s state
     /// folder, with a tracking branch for each of its branches and no
     /// branch of its own, as a runner makes the host's one clone.
-    pub fn bare_clone_of(kit: &Kit, remote: &Path, bare: &Path) {
+    pub fn bare_clone_of(kit: &Kit, remote: &Path, bare: &Path) -> Repo {
         std::fs::create_dir_all(bare).unwrap();
         let repo = Repo::at(kit, bare.to_path_buf());
         repo.git(&["init", "-q", "--bare", "-b", "main"]);
         no_credentials(bare, kit, &repo.programs);
         repo.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
         repo.git(&["fetch", "-q", "origin"]);
+        repo
     }
 
     #[cfg(feature = "tools")]
@@ -1296,7 +1309,6 @@ pub fn moon_checks(kit: &Kit, common: &Path) -> sluice::profiles::checks::Checks
             caches: Vec::new(),
             expire_after: sluice_core::EXPIRE_AFTER,
             telemetry: None,
-            aws: Default::default(),
             managed: false,
             clones: Default::default(),
             early_check: None,
@@ -1458,13 +1470,4 @@ pub fn tls_containers_engine(dir: &Path) -> Engine {
         }
     });
     engine
-}
-
-impl aws::FakeAws {
-    /// The fake served on HTTP at an address the system picks, as the
-    /// SDK's calls reach it over a connection: the end-to-end set's.
-    pub fn serve(&self) -> fake_http::Fake {
-        let aws = self.clone();
-        fake_http::Fake::start(move |r| aws.take(r))
-    }
 }

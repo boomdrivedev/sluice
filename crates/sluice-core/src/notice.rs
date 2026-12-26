@@ -55,6 +55,8 @@ pub fn notice(id: u64, branch: &str, decided: &Decided) -> String {
             }
             if !paths.is_empty() {
                 text.push_str(&format!(" in {}", paths.join(", ")));
+            } else if with.is_empty() {
+                text.push_str(": it shares no commit with it");
             }
             text.push_str(&format!(". sluice wait {id} shows it."));
             text

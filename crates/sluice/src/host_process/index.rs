@@ -100,6 +100,13 @@ impl Index {
         Ok(listed)
     }
 
+    /// The names of each registered repository whose clone is there and does
+    /// not read.
+    pub(crate) fn unread(&self) -> Vec<String> {
+        let of = self.registered.iter();
+        of.flat_map(|registered| registered.unread()).collect()
+    }
+
     /// Every repository the file lists, read in `folder`.
     fn list_in(&self, folder: &Folder) -> Result<Vec<PathBuf>> {
         match folder.read(NAME) {
@@ -156,6 +163,43 @@ impl Index {
     }
 }
 
+/// Tells `stores` of each clone that `index` lists, so that a round of one
+/// knows the others from the start, whichever is opened first. One whose name
+/// does not read is known once it is opened.
+pub(crate) fn know_clones(index: &Index, stores: &crate::profiles::Stores) -> Result<()> {
+    know(&index.list()?, stores);
+    Ok(())
+}
+
+/// Tells `stores` of each of `clones` that it does not know, and has it end
+/// the runs of each repository that has none left. A clone whose name does not
+/// read can be of any repository, so none is ended while there is one.
+///
+/// `unread` names the repositories of the registered clones that are there and
+/// do not read.
+pub(crate) fn end_with_no_clone(
+    clones: &[PathBuf],
+    unread: &[String],
+    stores: &crate::profiles::Stores,
+) -> Result<()> {
+    know(clones, stores);
+    if !clones.iter().all(|clone| stores.is_known_clone(clone)) {
+        stores.clones_unread();
+        return Ok(());
+    }
+    let gone = crate::profiles::repository_gone;
+    stores.end_with_no_clone(gone, unread, std::time::Instant::now())
+}
+
+fn know(clones: &[PathBuf], stores: &crate::profiles::Stores) {
+    for clone in clones.iter().filter(|clone| !stores.is_known_clone(clone)) {
+        let refs = crate::profiles::local_refs::LocalRefs::open(clone);
+        if let Ok(name) = refs.and_then(|refs| refs.repository_name()) {
+            stores.knows_clone(&name, clone);
+        }
+    }
+}
+
 /// Whether the repository at the common git directory `repository` still
 /// has sluice: it is not gone, and its records list a branch, or a
 /// revision the host holds, its own branches' or a remote's tracking
@@ -172,7 +216,7 @@ pub fn has_sluice(repository: &Path, programs: &crate::programs::Programs) -> Re
         Arc::new(crate::retry::Policy::command().recording_where_set()),
         programs,
     )?;
-    if !sluice_seams::State::branches(&bound.state)?.is_empty() {
+    if !bound.state.branches()?.is_empty() {
         return Ok(true);
     }
     let tips = bound.tips()?;
@@ -222,7 +266,7 @@ pub fn in_play(
         &sluice_core::SystemClock,
         asked.map(|asked| (asked, repository)),
     );
-    let stale = bound.state.stale_all();
+    let stale = bound.stale_all();
     Ok(super::tasks::Looked {
         refused: stale.values().next().map(ToString::to_string),
         stale,
@@ -372,6 +416,56 @@ mod tests {
         })
     }
 
+    /// A host that starts knows each clone on its list before it opens it, so
+    /// the round that comes first finds the files of the other clone's run.
+    #[test]
+    fn a_starting_host_knows_each_clone_on_its_list() {
+        crate::in_kit(|kit, programs| {
+            let s = Scratch::new(kit.state(), "clones");
+            let index = s.host();
+            let policy = [(".config/sluice.toml", "")];
+            // Two folders of one name are two clones of one repository.
+            let one = repository(&s.0.join("a/shop"), &policy);
+            let two = repository(&s.0.join("b/shop"), &policy);
+            index.note(&one).unwrap();
+            index.note(&two).unwrap();
+            let stores = Arc::new(crate::profiles::Stores::new(
+                &s.0.join("host"),
+                kit.tasks(),
+                sluice_store::drive::SPOKEN,
+                crate::store_build(),
+            ));
+            know_clones(&index, &stores).unwrap();
+            let bound = Bound::open_holding(
+                &two,
+                PathBuf::from("/opt/sluice/bin/sluice"),
+                crate::instance::Instance::from_file(None, 1).unwrap(),
+                Arc::new(crate::retry::Policy::command()),
+                &crate::profiles::Tokens::default(),
+                Some(&stores),
+                &programs,
+            )
+            .unwrap();
+            let seams = bound.seams();
+            let others = seams.state.other_clones().unwrap();
+            assert_eq!(others, std::slice::from_ref(&one));
+            let place = "sluice/try/main/c1/0";
+            assert!(!seams.tests.held_in(place, &others).unwrap());
+            // As the supervisor of a run writes it.
+            let run = one.join("sluice/.runs").join(crate::runs::flat_name(place));
+            std::fs::create_dir_all(&run).unwrap();
+            std::fs::write(run.join("request.json"), "{}").unwrap();
+            assert!(seams.tests.held_in(place, &others).unwrap());
+            std::fs::remove_dir_all(&run).unwrap();
+            // And as a checkout that no run was started in yet.
+            let made = one.join("sluice/.places");
+            std::fs::create_dir_all(&made).unwrap();
+            let made = made.join(format!("{}.json", crate::runs::flat_name(place)));
+            std::fs::write(made, "{}").unwrap();
+            assert!(seams.tests.held_in(place, &others).unwrap());
+        })
+    }
+
     /// An index whose folder is gone is written nowhere, and the folder is
     /// not made again.
     #[test]
@@ -472,8 +566,7 @@ mod tests {
                           [branches.main]\nrequired = [\"#gate\"]\ntrust = [\"a\"]\n\
                           remote = \"origin\"\n\n\
                           [branches.main.pull_requests]\nreviews = 0\n";
-            // `main`'s records with a submission in them, as another host
-            // wrote them to the remote.
+            // A submission to `main`, as another host decided it.
             let f = sluice_fakes::Fakes::new();
             let tip = f
                 .world
@@ -493,18 +586,7 @@ mod tests {
                 })
                 .unwrap()
                 .unwrap();
-            let files: Vec<(String, String)> = f
-                .world
-                .files("main")
-                .into_iter()
-                .map(|(path, bytes)| (path, String::from_utf8(bytes).unwrap()))
-                .collect();
-            let files: Vec<(&str, &str)> = files
-                .iter()
-                .map(|(p, c)| (p.as_str(), c.as_str()))
-                .collect();
-
-            // This host's clone, both as last fetched, its remote a GitHub
+            // This host's clone, as last fetched, its remote a GitHub
             // repository git reaches at a folder that is not there.
             let repo = crate::scratch_repo::ScratchRepo::at(&s.0.join("repo"));
             repo.config(&format!(
@@ -516,10 +598,6 @@ mod tests {
             let main = repo.commit(&[], &[(sluice_core::policy::POLICY_PATH, policy)]);
             repo.set_ref("refs/heads/main", &main);
             repo.set_ref("refs/remotes/origin/main", &main);
-            repo.set_ref(
-                "refs/sluice-fetched/origin/state/main",
-                &repo.commit(&[], &files),
-            );
             let common = std::fs::canonicalize(repo.git_dir()).unwrap();
 
             let instance = || Instance {
@@ -542,6 +620,8 @@ mod tests {
                 crate::store_build(),
             ));
             let tokens = crate::profiles::Tokens::default();
+            let bound = held_in(&common, instance(), &stores, &programs);
+            written(&*bound.state, f.world.events());
             let before = programs_called(&kit);
             state(&common, instance(), &tokens, &stores, &programs).unwrap();
             let called = programs_called(&kit)[before.len()..].to_vec();
@@ -551,10 +631,59 @@ mod tests {
                     || c.contains("not-there")),
                 "{called:?}"
             );
-            // The submission is in the records that it read.
+            // The submission is in the queue that it read.
             let looked = in_play(&common, instance(), &tokens, &stores, &programs, None).unwrap();
             assert!(looked.in_play, "{looked:?}");
         })
+    }
+
+    /// The repository at `common` bound over `stores`, as sluice host binds
+    /// it.
+    fn held_in(
+        common: &Path,
+        instance: crate::instance::Instance,
+        stores: &Arc<crate::profiles::Stores>,
+        programs: &crate::programs::Programs,
+    ) -> Bound {
+        Bound::open_holding(
+            common,
+            std::env::current_exe().unwrap(),
+            instance,
+            Arc::new(crate::retry::Policy::command()),
+            &crate::profiles::Tokens::default(),
+            Some(stores),
+            programs,
+        )
+        .unwrap()
+    }
+
+    /// The published example of the event `name`, the `n`th of a test and of
+    /// `main`, with the fields of `with` in place of its own.
+    fn event(n: u32, name: &str, with: serde_json::Value) -> sluice_events::Event {
+        let mut args = crate::published::file(8, name)["examples"][0].clone();
+        let every = serde_json::json!({
+            "event_id": format!("0190b1c2-{n:04}-7c3e-9e21-4f0d6b7c8a91"),
+            "repository": "scratch", "branch": "main", "branch_has_remote": false,
+            "host": "this-host", "cause": null, "at": "2026-12-12T09:00:00Z",
+        });
+        let fields = args.as_object_mut().unwrap();
+        for more in [every, with] {
+            fields.extend(more.as_object().unwrap().clone());
+        }
+        sluice_events::Event::read(&format!("v8.{name}"), args).unwrap()
+    }
+
+    /// Commits `events` of `main`, as another command made them, to the store
+    /// that `state` reads.
+    fn written(state: &dyn sluice_seams::State, events: Vec<sluice_events::Event>) {
+        let _lock = state.wait_lock("main").unwrap();
+        let commit = sluice_seams::StoreCommit {
+            read_at: state.read("main").unwrap().version,
+            events,
+            ..Default::default()
+        };
+        let written = state.commit("main", commit).unwrap();
+        assert!(matches!(written, sluice_seams::Written::Written(_)));
     }
 
     /// Each program the kit's scripted child call was asked for so far,
@@ -575,8 +704,7 @@ mod tests {
     #[test]
     fn a_look_pushes_no_held_landing() {
         use sluice_core::line::Line;
-        use sluice_core::records::{LandingIntent, LandingRefused};
-        use sluice_seams::{Branch as _, State as _};
+        use sluice_seams::Branch as _;
         crate::in_kit(|kit, programs| {
             let s = Scratch::new(kit.state(), "held-landing");
             let policy = (
@@ -589,34 +717,6 @@ mod tests {
             repo.set_ref("refs/heads/main", &root);
             let common = std::fs::canonicalize(repo.git_dir()).unwrap();
             let instance = || crate::instance::Instance::from_file(None, 1).unwrap();
-            let bound = Bound::open_with(
-                &common,
-                std::env::current_exe().unwrap(),
-                instance(),
-                Arc::new(crate::retry::Policy::command()),
-                &programs,
-            )
-            .unwrap();
-            {
-                let _lock = bound.state.wait_lock("main").unwrap();
-                let mut line = Line::load("main", bound.state.read("main").unwrap()).unwrap();
-                line.doc.landing = Some(LandingIntent {
-                    ids: Vec::new(),
-                    from: root.clone(),
-                    to: landing,
-                    commits: Vec::new(),
-                    beside: false,
-                    covering: None,
-                    refused: Some(LandingRefused {
-                        words: "push declined".into(),
-                        at: "2026-12-12T09:00:00Z".into(),
-                    }),
-                });
-                bound
-                    .state
-                    .write("main", line.version, line.changes())
-                    .unwrap();
-            }
             let host = kit.state().join("host");
             std::fs::create_dir_all(&host).unwrap();
             let stores = Arc::new(crate::profiles::Stores::new(
@@ -625,6 +725,68 @@ mod tests {
                 sluice_store::drive::SPOKEN,
                 crate::store_build(),
             ));
+            let bound = held_in(&common, instance(), &stores, &programs);
+            let claim = "0190b1c2-0005-7c3e-9e21-4f0d6b7c8a91";
+            let passed = serde_json::json!([{
+                "check": "a:test", "cache_key": "k1", "outcome": "passed",
+                "outcome_for_gate": "passed", "not_counted_reason": null, "from_cache": false,
+                "never_cached": false, "failed_dependencies": [], "missing_input_file": null,
+                "error_message": null, "duration_ms": 9, "attempt_count": 1, "cpu_ms": null,
+                "peak_memory_bytes": null, "failed_tests": [], "failed_test_count": 0,
+                "quarantined_tests_passed": [], "quarantined_tests_failed": [],
+                "test_report_sha256": null,
+            }]);
+            let events = [
+                ("LeadAcquired", serde_json::json!({ "lead_term": 1 })),
+                (
+                    "WorkSubmitted",
+                    serde_json::json!({
+                        "submission_id": "s1", "source_branch": "x", "head_revision": landing,
+                    }),
+                ),
+                (
+                    "CombinationFormed",
+                    serde_json::json!({
+                        "combination_id": "c1", "branch_revision": root,
+                        "combined_revision": landing, "submission_ids": ["s1"], "lead_term": 1,
+                    }),
+                ),
+                (
+                    "RunPlanned",
+                    serde_json::json!({
+                        "run_id": "r1", "combination_id": "c1", "checks": ["a:test"],
+                        "lead_term": 1,
+                    }),
+                ),
+                ("RunClaimed", serde_json::json!({ "run_id": "r1" })),
+                (
+                    "RunFinished",
+                    serde_json::json!({
+                        "run_id": "r1", "claim_event_id": claim, "check_results": passed,
+                    }),
+                ),
+                (
+                    "LandingStarted",
+                    serde_json::json!({
+                        "landing_id": "l1", "from_revision": root, "to_revision": landing,
+                        "commits": [{
+                            "submission_id": "s1", "landed_revision": landing,
+                            "combination_id": "c1",
+                        }],
+                        "lead_term": 1,
+                    }),
+                ),
+                (
+                    "LandingPushRejected",
+                    serde_json::json!({
+                        "landing_id": "l1", "error_message": "push declined", "lead_term": 1,
+                    }),
+                ),
+            ];
+            let events = (1..).zip(events);
+            let events = events.map(|(n, (name, with))| event(n, name, with));
+            let events = events.collect();
+            written(&*bound.state, events);
             let tokens = crate::profiles::Tokens::default();
             let looked = in_play(&common, instance(), &tokens, &stores, &programs, None).unwrap();
             assert!(looked.held, "{looked:?}");

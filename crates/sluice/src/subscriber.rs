@@ -20,7 +20,7 @@ use std::time::Duration;
 use anyhow::Result;
 use sluice_core::Clock;
 
-use crate::host_process::client::NoneRuns;
+use crate::host_process::client::{NoLine, NoneRuns};
 use crate::host_process::protocol::{Added, FollowKind, SubscriptionLine};
 use crate::host_process::{Here, HostProcess, Subscription};
 use crate::overview::{no_sluice, untimed};
@@ -39,6 +39,9 @@ struct Reached<'a> {
     /// Whether the host process's absence was said since the subscription
     /// was last open: said once, not at each tick.
     said: bool,
+    /// Why the subscription was let go, where the host process gave no line
+    /// within the client's bound: it hangs, and what follows it ends.
+    hangs: Option<anyhow::Error>,
 }
 
 impl<'a> Reached<'a> {
@@ -53,6 +56,7 @@ impl<'a> Reached<'a> {
             folders,
             open: None,
             said: false,
+            hangs: None,
         }
     }
 
@@ -108,8 +112,15 @@ impl<'a> Reached<'a> {
             .map_or_else(crate::host_process::asked_only, |s| s.asked_only())
     }
 
+    /// Fails where the host process hangs: it gave no line within the
+    /// client's bound for one since this was last asked.
+    fn answers(&mut self) -> Result<()> {
+        self.hangs.take().map_or(Ok(()), Err)
+    }
+
     /// Each line that came, waiting `wait` for the first; the subscription
-    /// let go where the host process ended under it.
+    /// let go where the host process ended under it, or hangs
+    /// ([`Reached::answers`]).
     fn lines(&mut self, wait: Duration) -> Vec<SubscriptionLine> {
         let mut lines = Vec::new();
         let Some(open) = self.open() else {
@@ -120,8 +131,11 @@ impl<'a> Reached<'a> {
             match open.next(wait) {
                 Ok(Some(line)) => lines.push(line),
                 Ok(None) => break,
-                Err(_) => {
+                Err(e) => {
                     self.open = None;
+                    if e.is::<NoLine>() {
+                        self.hangs = Some(e);
+                    }
                     break;
                 }
             }
@@ -198,6 +212,7 @@ pub fn watch<'a>(
                 return Ok(0);
             }
         }
+        sub.answers()?;
         if INTERRUPTED.load(Ordering::SeqCst) || !pause.pause() {
             return Ok(STOPPED);
         }
@@ -297,7 +312,8 @@ fn fed(
         };
         match &ask {
             SubscriptionAsk::Add { add: folder, .. }
-            | SubscriptionAsk::Worktree { worktree: folder } => {
+            | SubscriptionAsk::Worktree { worktree: folder }
+            | SubscriptionAsk::State { state: folder, .. } => {
                 folders.insert(folder.clone());
             }
             SubscriptionAsk::Remove { remove } => {
@@ -343,7 +359,8 @@ impl Lines for Subscribed<'_> {
 /// are taken only when asked, `asked_only`, a pass of each repository a
 /// document named at each tick. Stopped by Ctrl-C at a tick, exit
 /// 130. Where the lines end, exit 0 where `ended` marks that the input
-/// ended; otherwise `sluice host` ended, and the watch fails.
+/// ended; otherwise `sluice host` ended, and the watch fails, as it does
+/// where `sluice host` hangs.
 fn printed(
     lines: &mut dyn Lines,
     asked_only: bool,
@@ -393,7 +410,7 @@ fn printed(
                 }
             }
             Err(e) => {
-                if ended.load(Ordering::SeqCst) {
+                if ended.load(Ordering::SeqCst) && !e.is::<NoLine>() {
                     return Ok(0);
                 }
                 anyhow::bail!("sluice's host process did not answer: {e:#}");
@@ -480,6 +497,10 @@ impl<'a> Runner<'a> {
                 }
             }
         }
+        // Its rounds go on: the host process is reached again at the next.
+        if let Err(e) = self.reached.answers() {
+            telemetry::warn(&format!("sluice: warning: {e:#}"));
+        }
         let report = self.waiting.pop_front();
         if let Some(r) = &report {
             self.idle = !r.in_play;
@@ -531,6 +552,13 @@ impl<'a> Waiter<'a> {
             seen: 0,
             served: false,
         }
+    }
+
+    /// Fails where `sluice host` hangs, in the words that say it gave no
+    /// line within the client's bound: a wait bounds its wait for each line,
+    /// never the whole.
+    pub fn answers(&mut self) -> Result<()> {
+        self.reached.answers()
     }
 
     /// The last document that `sluice host` sent; `None` before the first.
@@ -666,6 +694,8 @@ impl<'a> Waiter<'a> {
                 }
                 SubscriptionLine::Forecast(_)
                 | SubscriptionLine::Worktree(_)
+                | SubscriptionLine::State(_)
+                | SubscriptionLine::Alive(_)
                 | SubscriptionLine::Error(_) => {}
             }
         }
@@ -790,6 +820,158 @@ mod tests {
         );
         let (code, _) = watched(&mut Given::new(vec![]), false, true);
         assert_eq!(code.unwrap(), 0);
+    }
+
+    /// A host process that answers each subscription, sends `lines` on it
+    /// and then gives none within the client's bound.
+    struct Hangs {
+        lines: usize,
+    }
+
+    /// Its subscription, with the lines still to come.
+    struct Hanging(usize);
+
+    fn no_line() -> NoLine {
+        NoLine {
+            within: Duration::from_secs(60),
+            sluice: "sluice 0.72.0".into(),
+            pid: 7,
+        }
+    }
+
+    impl Subscription for Hanging {
+        fn asked_only(&self) -> bool {
+            false
+        }
+
+        fn say(&mut self, _: &SubscriptionAsk) -> Result<()> {
+            Ok(())
+        }
+
+        fn next(&mut self, _: Duration) -> Result<Option<SubscriptionLine>> {
+            if self.0 == 0 {
+                return Err(no_line().into());
+            }
+            self.0 -= 1;
+            Ok(Some(SubscriptionLine::Document(Document {
+                folder: "/w/a".into(),
+                overview: serde_json::json!({ "repository": "/r", "branches": [] }),
+            })))
+        }
+    }
+
+    impl HostProcess for Hangs {
+        fn asked_only(&self) -> bool {
+            false
+        }
+
+        fn note(&self, _: &Here<'_, '_>) -> Result<()> {
+            unreachable!("a follower notes nothing")
+        }
+
+        fn serve(&self, _: &Here<'_, '_>) -> Result<()> {
+            unreachable!("a follower gives no work")
+        }
+
+        fn reach(&self, _: &Here<'_, '_>) -> Result<()> {
+            unreachable!("a follower subscribes")
+        }
+
+        fn step(&self, _: &Here<'_, '_>, _: &str) -> Result<serde_json::Value> {
+            unreachable!("a follower takes no round")
+        }
+
+        fn pass(&self, _: &Here<'_, '_>) -> Result<crate::host_process::pass::Report> {
+            unreachable!("passes are not taken only when asked")
+        }
+
+        fn read(
+            &self,
+            _: &Here<'_, '_>,
+            _: bool,
+        ) -> Result<crate::host_process::protocol::Reading> {
+            unreachable!("a follower asks no reading")
+        }
+
+        fn hold<'a>(
+            &'a self,
+            _: &Here<'a, '_>,
+            _: &crate::host_process::protocol::PartAsk,
+        ) -> Result<Box<dyn crate::host_process::Holding + 'a>> {
+            unreachable!("a follower holds no room")
+        }
+
+        fn room(
+            &self,
+            _: &Here<'_, '_>,
+        ) -> Result<
+            Option<(
+                crate::host_process::protocol::Named,
+                crate::host_process::protocol::RoomView,
+            )>,
+        > {
+            unreachable!("a follower reads no room")
+        }
+
+        fn subscribe<'a>(
+            &'a self,
+            _: Option<&'a Here<'a, 'a>>,
+            _: Vec<Added>,
+        ) -> Result<Box<dyn Subscription + 'a>> {
+            Ok(Box::new(Hanging(self.lines)))
+        }
+
+        fn wait(
+            &self,
+            _: Option<&Here<'_, '_>>,
+            _: &Path,
+            _: &crate::host_process::protocol::WaitAsk,
+        ) -> Result<crate::host_process::protocol::WaitStep> {
+            unreachable!("a follower takes no step")
+        }
+
+        fn pass_of(
+            &self,
+            _: Option<&Here<'_, '_>>,
+            _: &Path,
+            _: &dyn Clock,
+        ) -> Result<crate::host_process::pass::Report> {
+            unreachable!("passes are not taken only when asked")
+        }
+    }
+
+    /// branch-reads' "sluice host hangs": a wait whose host process gives
+    /// no line within the bound ends, saying so, with the lines that came
+    /// before it read; and a watch of the input's folders fails so too,
+    /// its input ended or not.
+    #[test]
+    fn a_host_that_hangs_ends_what_follows_it() {
+        let hangs = Hangs { lines: 1 };
+        let mut waiter = Waiter::new(&hangs, None, "/w/a".into());
+        waiter.answers().unwrap();
+        waiter.look();
+        assert!(waiter.document().is_some(), "what came is read");
+        let said = waiter.answers().unwrap_err().to_string();
+        assert_eq!(
+            said,
+            "sluice's host process, sluice 0.72.0 (pid 7), gave no line within 60s"
+        );
+        waiter.answers().expect("said once for each");
+
+        struct Silent;
+        impl Lines for Silent {
+            fn line(&mut self, _: Duration) -> Result<Option<SubscriptionLine>> {
+                Err(no_line().into())
+            }
+
+            fn pass(&self, _: &Path) {}
+        }
+        for ended in [false, true] {
+            let mut out = Vec::new();
+            let code = printed(&mut Silent, false, &AtomicBool::new(ended), &mut out);
+            let e = format!("{:#}", code.unwrap_err());
+            assert!(e.contains("gave no line within 60s"), "{ended}: {e}");
+        }
     }
 
     /// A forecast is printed as one line naming its folder and branch

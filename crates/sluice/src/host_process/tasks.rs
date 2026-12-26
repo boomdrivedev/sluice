@@ -956,7 +956,7 @@ impl Tasks {
     /// or a state folder gone. It waits [`FINISH_FOR`] at most.
     pub async fn stop_all(&self) {
         let running = locked(&self.0.running).clone();
-        let _ = tokio::time::timeout(FINISH_FOR, running.stop()).await;
+        let _ = running.stop(FINISH_FOR).await;
         locked(&self.0.repos).clear();
     }
 
@@ -1836,7 +1836,7 @@ impl Scheduler {
         let scope = self.scope.clone();
         let join = self
             .scope
-            .spawn(move |_| async move { scope.core(move || look(&repository)).await });
+            .spawn(move |_| async move { scope.core(move |_| look(&repository)).await });
         self.looking = Some(join);
     }
 
@@ -1860,7 +1860,7 @@ impl Scheduler {
         let scope = self.scope.clone();
         self.reading_state = Some(
             self.scope
-                .spawn(move |_| async move { scope.core(move || state(&repository)).await }),
+                .spawn(move |_| async move { scope.core(move |_| state(&repository)).await }),
         );
     }
 
@@ -2098,7 +2098,7 @@ async fn worker(
     changing: Changing,
 ) -> WorkerEnd {
     let binding = scope
-        .core(move || {
+        .core(move |_| {
             let mut held = bind(&repository)?;
             let in_play = asked_only && held.in_play();
             Ok::<_, String>((held, in_play))
@@ -2139,7 +2139,7 @@ async fn worker(
             if apart.begin_release() {
                 let (tasks, apart) = (scope.clone(), apart.clone());
                 releasing = Some(scope.spawn(move |_| async move {
-                    if let Err(p) = tasks.core_caught(move || apart.release()).await {
+                    if let Err(p) = tasks.core_caught(move |_| apart.release()).await {
                         log(&format!("sluice host: a release panicked: {p}"));
                     }
                 }));
@@ -2147,7 +2147,7 @@ async fn worker(
         }
         let changing = changing.clone();
         let (back, gone) = scope
-            .core(move || {
+            .core(move |_| {
                 if held.gone() {
                     return (held, true);
                 }
@@ -2174,7 +2174,7 @@ async fn worker(
     for task in keeper.into_iter().chain(releasing) {
         let _ = task.await;
     }
-    scope.core(move || drop(held)).await;
+    scope.core(move |_| drop(held)).await;
     end
 }
 
@@ -2192,14 +2192,14 @@ async fn keep_alive(tasks: Resident, alive: Arc<dyn Beside>, stop: CancellationT
         }
         next = Instant::now() + alive.alive_every();
         let shows = alive.clone();
-        if let Err(p) = tasks.core_caught(move || shows.show_alive()).await {
+        if let Err(p) = tasks.core_caught(move |_| shows.show_alive()).await {
             log(&format!(
                 "sluice host: showing this host alive panicked: {p}"
             ));
         }
     }
     // The binding it holds is let go on the pool for blocking work.
-    let _ = tasks.core_caught(move || drop(alive)).await;
+    let _ = tasks.core_caught(move |_| drop(alive)).await;
 }
 
 /// The host's settings as the host process holds them, and how many
@@ -2509,7 +2509,7 @@ impl Worker for RepositoryWorker {
         // A release whose words no pass has told yet keeps the worker, so
         // the next pass tells them.
         let report = report.map(|r| {
-            let stale = self.bound.state.stale_all();
+            let stale = self.bound.stale_all();
             crate::host_process::pass::Report {
                 refused: r
                     .refused
@@ -2746,9 +2746,6 @@ fn bind(
     )?;
     Ok(Bound {
         tests: bound.tests.with_room(RoomHandle::Here(room.clone())),
-        state: bound
-            .state
-            .map(|records| records.reading_results(crate::profiles::records::ResultsFrom::Indexed)),
         host_process: Box::new(Inside {
             room: room.clone(),
             named: named.clone(),
@@ -5076,16 +5073,18 @@ mod tests {
     }
 
     /// A repository's worker whose passes are the core's rounds of `main`
-    /// over the fakes `f`, on their clock: work is in play while the branch
-    /// has any; each pass marks `moved`.
+    /// over the fakes `f`, on `clock`, as the host `peer`: work is in play while
+    /// the branch has any; each pass marks `moved`.
     struct Rounds {
         f: Arc<sluice_fakes::Fakes>,
         moved: Moved,
+        clock: Box<dyn Clock + Send>,
+        peer: sluice_core::Peer,
     }
 
     impl Rounds {
         fn sluice(&self) -> Sluice<'_> {
-            Sluice::new(self.f.seams(), &self.f.clock)
+            Sluice::new(self.f.seams(), &*self.clock).as_peer(self.peer.clone())
         }
     }
 
@@ -5185,7 +5184,7 @@ mod tests {
         fn remote(
             &self,
             remote: &str,
-        ) -> anyhow::Result<Box<dyn crate::profiles::github::request_refs::RemoteRefs + '_>>
+        ) -> anyhow::Result<Box<dyn crate::profiles::github::request_refs::ForgeRefs + '_>>
         {
             self.remote_url(remote)?;
             Ok(Box::new(GitHubsGit(self)))
@@ -5195,7 +5194,7 @@ mod tests {
     /// GitHub's git as the pull request driver fetches from it.
     struct GitHubsGit<'a>(&'a GitHub);
 
-    impl crate::profiles::github::request_refs::RemoteRefs for GitHubsGit<'_> {
+    impl crate::profiles::github::request_refs::ForgeRefs for GitHubsGit<'_> {
         fn name(&self) -> &str {
             "origin"
         }
@@ -5845,6 +5844,8 @@ mod tests {
                     Ok(Box::new(Rounds {
                         f: f.clone(),
                         moved: moved.clone(),
+                        clock: Box::new(f.clock.clone()),
+                        peer: sluice_core::Peer::default(),
                     }) as Box<dyn Worker>)
                 })
             };
@@ -5896,6 +5897,243 @@ mod tests {
                 assert!(passes < 6, "six places released in {passes} more passes");
             }
             assert_eq!(f.world.released_places(), places);
+        });
+    }
+    /// Two hosts of one branch on a remote, whose clones are apart, over the
+    /// fakes: `a` and `b`, of which `b` is this one, with its tasks.
+    struct Pair {
+        f: Arc<sluice_fakes::Fakes>,
+        /// The calls to the remote, through `b`'s fetcher.
+        remote: Arc<Remote>,
+        tasks: Tasks,
+        repo: PathBuf,
+    }
+
+    /// The world's time, which only the test moves.
+    struct WorldClock(sluice_fakes::World);
+
+    impl Clock for WorldClock {
+        fn now(&self) -> chrono::DateTime<chrono::Utc> {
+            self.0.now()
+        }
+    }
+
+    /// How long a host of [`Pair`] may be away while it leads.
+    const LEASE: Duration = Duration::from_secs(300);
+
+    impl Pair {
+        fn new(kit: &Kit) -> Pair {
+            let f = Arc::new(sluice_fakes::Fakes::new());
+            let policy = "[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\n\
+                          [branches.main]\nrequired = [\"#gate\"]\ntrust = [\"box\"]\n\
+                          remote = \"origin\"\n";
+            let policy_path = sluice_core::policy::POLICY_PATH;
+            f.world
+                .init("main", &[(policy_path, policy), ("a/lib", "1")]);
+            f.world.task("a:test", "a/");
+            f.world.on_remote("main");
+            f.world.signs_as("box");
+            f.world.hosts_apart(true);
+            let remote = Arc::new(Remote::default());
+            let fetcher = crate::profiles::fetches::Fetcher::new(crate::profiles::fetches::FLOOR);
+            f.world.fetch_through({
+                let remote = remote.clone();
+                Arc::new(move |call: &mut dyn FnMut() -> anyhow::Result<()>| {
+                    fetcher.ask(None, || remote.call(call))
+                })
+            });
+            let bind: Bind = {
+                let f = f.clone();
+                Arc::new(move |_: &Path| {
+                    Ok(Box::new(Rounds {
+                        f: f.clone(),
+                        moved: Moved::default(),
+                        clock: Box::new(WorldClock(f.world.clone())),
+                        peer: peer("b"),
+                    }) as Box<dyn Worker>)
+                })
+            };
+            let look: InPlay = {
+                let f = f.clone();
+                Arc::new(move |_: &Path| {
+                    let clock = WorldClock(f.world.clone());
+                    let s = Sluice::new(f.seams(), &clock).as_peer(peer("b"));
+                    Looked {
+                        in_play: s.in_play("main").unwrap_or(true),
+                        ..Looked::default()
+                    }
+                })
+            };
+            Pair {
+                f,
+                remote,
+                tasks: Tasks::new(bind, look, Arc::new(|_: &Path| Ok(())), kit.tasks()),
+                repo: PathBuf::from("/host/shared.git"),
+            }
+        }
+
+        /// `act` done on the host `name`, and then this host is `b` again.
+        fn on<T>(&self, name: &str, act: impl FnOnce(&Sluice<'_>) -> T) -> T {
+            self.f.world.be_host(name);
+            let clock = WorldClock(self.f.world.clone());
+            let done = act(&Sluice::new(self.f.seams(), &clock).as_peer(peer(name)));
+            self.f.world.be_host("b");
+            done
+        }
+
+        /// The head of work that `a` submits.
+        fn submitted_on_a(&self) -> Rev {
+            use sluice_core::ops::{SubmitHead, SubmitRequest};
+            let world = &self.f.world;
+            world.be_host("a");
+            let head = world.work(&world.tip("main"), &[("a/lib", Some("2"))]);
+            world.session("unit/a", "agent", &head);
+            let asked = SubmitRequest {
+                head: SubmitHead::Worktree("unit/a".into()),
+                branch: "main".into(),
+                after: Vec::new(),
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            };
+            self.on("a", |s| s.submit(&asked)).unwrap().unwrap();
+            head
+        }
+
+        /// The seconds until `done`, both clocks moved one at a time.
+        async fn seconds_until(&self, done: impl Fn(&Pair) -> bool) -> u64 {
+            for second in 0..1000 {
+                self.tasks
+                    .settled(&self.repo, Duration::from_secs(30))
+                    .await;
+                settled().await;
+                if done(self) {
+                    return second;
+                }
+                self.f.world.advance(chrono::Duration::seconds(1));
+                tokio::time::advance(Duration::from_secs(1)).await;
+            }
+            panic!("it never came");
+        }
+    }
+
+    fn peer(name: &str) -> sluice_core::Peer {
+        sluice_core::Peer {
+            name: name.into(),
+            repository: "this-repository".into(),
+            signer: Some("box".into()),
+            lease: LEASE,
+            ..sluice_core::Peer::default()
+        }
+    }
+
+    /// `residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@3d0e00e2473a`:
+    /// what another host writes of an idle repository is acted on as its
+    /// store brings it, long before the minute, and hundreds of events that
+    /// come together have it read once. A repository that no event names is
+    /// left alone.
+    #[test]
+    fn an_event_of_another_host_has_its_idle_repository_read_at_once() {
+        use sluice_events::{v8, Event};
+        use sluice_store::drive::{Drive, SPOKEN};
+        kit::run(crate::kit_setup(), |kit| async move {
+            let fakes = Fakes::default();
+            let tasks = fakes.tasks(&kit);
+            let (named, other) = (PathBuf::from("/host/r.git"), PathBuf::from("/host/s.git"));
+            let host = kit.state().join("host");
+            std::fs::create_dir_all(&host).unwrap();
+            let stores = Stores::new(&host, kit.tasks(), SPOKEN, crate::store_build());
+            let stores = Arc::new(stores.clocked(crate::kit_clock(&kit)));
+            stores.knows_clone("o/r", &named);
+            stores.knows_clone("o/s", &other);
+            super::super::read_at_news(&stores, &tasks, kit.tasks());
+            for r in [&named, &other] {
+                tasks.look(r);
+            }
+            until(&fakes.seen.moved, &[], || {
+                fakes.seen.looks(&named) == 1 && fakes.seen.looks(&other) == 1
+            })
+            .await;
+            settled().await;
+
+            let began = tokio::time::Instant::now();
+            let events = (0..300).map(|n| {
+                Event::SubmissionNumberingStarted(v8::SubmissionNumberingStarted {
+                    at: "2026-12-26T15:34:01Z".into(),
+                    branch: format!("bolt/{n}"),
+                    branch_has_remote: true,
+                    cause: None,
+                    event_id: format!("0190b1c2-{n:04}-7c3e-9e21-4f0d6b7c8a91"),
+                    first_submission_number: 1,
+                    host: "mac-studio".into(),
+                    repository: "o/r".into(),
+                })
+            });
+            let (of, events) = (stores.clone(), events.collect::<Vec<_>>());
+            kit.tasks()
+                .core(move |_| of.commit(&Drive::named("d1"), events))
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            settled().await;
+            assert!(began.elapsed() < Duration::from_secs(10), "no minute");
+            assert_eq!(fakes.seen.looks(&named), 2, "read once for all of them");
+            assert_eq!(fakes.seen.looks(&other), 1);
+            stores.shut().await;
+        });
+    }
+
+    /// A head that another host pushed within the floor of the last fetch is
+    /// not in that fetch's answer. The rounds go on while its submission
+    /// waits, and the first ask past the floor, one call, brings it.
+    #[test]
+    fn a_head_that_comes_within_the_floor_is_fetched_at_the_floors_end() {
+        use crate::profiles::fetches::FLOOR;
+        kit::run(crate::kit_setup(), |kit| async move {
+            let pair = Pair::new(&kit);
+            pair.on("b", |s| s.step("main")).unwrap();
+            // The last fetch begins now.
+            tokio::time::advance(FLOOR).await;
+            pair.on("b", |_| pair.f.seams().branch.ask("main")).unwrap();
+            let calls = pair.remote.made();
+            let head = pair.submitted_on_a();
+            pair.tasks.event(&pair.repo);
+            pair.tasks
+                .settled(&pair.repo, Duration::from_secs(30))
+                .await;
+            settled().await;
+            assert!(!pair.f.world.held_on("b", &head), "not in that answer");
+            assert_eq!(pair.remote.made(), calls);
+
+            let waited = pair
+                .seconds_until(|pair| pair.f.world.held_on("b", &head))
+                .await;
+            let most = (FLOOR + tick(false)).as_secs();
+            assert!((FLOOR.as_secs()..=most).contains(&waited), "{waited}");
+            assert_eq!(pair.remote.made(), calls + 1);
+        });
+    }
+
+    /// A lead that went away while its branch has work is followed by this
+    /// host once the lease is over by who is connected, a tick later at most,
+    /// and not at the next minute.
+    #[test]
+    fn a_lead_that_left_is_followed_as_its_lease_ends() {
+        kit::run(crate::kit_setup(), |kit| async move {
+            let pair = Pair::new(&kit);
+            pair.f.world.hold_runs(true);
+            pair.submitted_on_a();
+            pair.on("a", |s| s.step("main")).unwrap();
+            let lead = |pair: &Pair| pair.on("b", |s| s.lead_of("main")).unwrap();
+            assert_eq!(lead(&pair).as_deref(), Some("a"));
+            pair.tasks.event(&pair.repo);
+            // `a` is heard of no more.
+            let waited = pair
+                .seconds_until(|pair| lead(pair).as_deref() == Some("b"))
+                .await;
+            let most = (LEASE + tick(false)).as_secs();
+            assert!((LEASE.as_secs()..=most).contains(&waited), "{waited}");
         });
     }
 }

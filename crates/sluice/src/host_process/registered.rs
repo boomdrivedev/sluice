@@ -65,6 +65,8 @@ struct Kept {
     files: BTreeMap<PathBuf, Vec<Registration>>,
     /// Each cause that stands, by what it is of, as it was last said.
     said: BTreeMap<PathBuf, String>,
+    /// The names of each repository whose clone is there and does not read.
+    unread: Vec<String>,
 }
 
 impl Registered {
@@ -90,6 +92,12 @@ impl Registered {
     pub(crate) fn served(&self) -> Vec<PathBuf> {
         let kept = self.kept.locked();
         kept.clones.iter().map(|(_, c)| c.clone()).collect()
+    }
+
+    /// The names of each registered repository whose clone was there at the
+    /// last read and did not read: its earlier names too.
+    pub(crate) fn unread(&self) -> Vec<String> {
+        self.kept.locked().unread.clone()
     }
 
     /// The common git directory of each clone under `[clones] root` whose
@@ -122,7 +130,7 @@ impl Registered {
         let last = self.kept.locked().clone();
         let mut causes = BTreeMap::new();
         let files = files(accounts, &last, &mut causes);
-        let clones = self.found(&files, &last, &mut causes);
+        let (clones, unread) = self.found(&files, &last, &mut causes);
         for (of, cause) in &causes {
             if last.said.get(of) != Some(cause) {
                 (self.say)(&format!("sluice host: {cause}"));
@@ -132,29 +140,40 @@ impl Registered {
             clones,
             files,
             said: causes,
+            unread,
         };
     }
 
     /// The clone of each registration of `files` that has sluice, each
-    /// once. One that `last` kept is not opened again.
+    /// once, and the names of each whose clone is there and does not read.
+    /// One that `last` kept is not opened again.
     fn found(
         &self,
         files: &BTreeMap<PathBuf, Vec<Registration>>,
         last: &Kept,
         causes: &mut BTreeMap<PathBuf, String>,
-    ) -> Vec<(PathBuf, PathBuf)> {
+    ) -> (Vec<(PathBuf, PathBuf)>, Vec<String>) {
         let mut registrations = files.values().flatten().peekable();
         if registrations.peek().is_none() {
-            return Vec::new();
+            return Default::default();
         }
         let Some(root) = self.settings.instance().clones.root else {
             causes.insert(PathBuf::from("[clones] root"), NO_ROOT.to_string());
-            return Vec::new();
+            return Default::default();
         };
         let listed = clones(&root);
         let mut found: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut unread = Vec::new();
+        let names = |of: &Registration| -> Vec<String> {
+            std::iter::once(&of.name).chain(&of.was).cloned().collect()
+        };
         for registration in registrations {
             let Some(clone) = clone_of(registration, &listed) else {
+                let named = names(registration);
+                let mut places = named.iter().filter_map(|name| place(&root, name));
+                if places.any(|bare| !crate::profiles::repository_gone(&bare)) {
+                    unread.extend(names(registration));
+                }
                 continue;
             };
             if found.iter().any(|(bare, _)| *bare == clone.bare) {
@@ -168,6 +187,7 @@ impl Registered {
                 Ok(Some(common)) => found.push((clone.bare.clone(), common)),
                 Ok(None) => {}
                 Err(e) => {
+                    unread.extend(names(registration));
                     causes.insert(
                         clone.bare.clone(),
                         format!(
@@ -179,7 +199,7 @@ impl Registered {
                 }
             }
         }
-        found
+        (found, unread)
     }
 
     /// The common git directory of the clone at `bare`, as a command notes
@@ -229,6 +249,12 @@ fn files(
     files
 }
 
+/// Where the clone of the repository `name`, `<owner>/<name>`, is under `root`.
+fn place(root: &Path, name: &str) -> Option<PathBuf> {
+    let (_, short) = name.rsplit_once('/')?;
+    Some(root.join(name).join(format!("{short}.git")))
+}
+
 /// The clone of `registration` among `listed`: the one under its name, else
 /// under the first of its earlier names that has one, each in any case.
 fn clone_of<'a>(registration: &Registration, listed: &'a [Listed]) -> Option<&'a Listed> {
@@ -265,6 +291,7 @@ pub(crate) mod tests {
         fn output(
             &self,
             call: weir_resident::children::Call,
+            _: &weir_resident::children::Halt,
         ) -> std::io::Result<weir_resident::children::Ended> {
             self.0.fetch_add(1, Ordering::SeqCst);
             Err(std::io::Error::other(format!(
@@ -300,7 +327,7 @@ pub(crate) mod tests {
             let registered = Registered::new(
                 Some(Accounts {
                     folder: accounts.clone(),
-                    keys: Arc::new(sluice_store::drive::HostCredentials),
+                    keys: Arc::new(crate::profiles::github::cloud::tests::MemoryKeys::default()),
                     words: sluice_store::drive::host_calls(),
                 }),
                 settings.clone(),
@@ -443,6 +470,35 @@ pub(crate) mod tests {
             let atlas = host.clone_of("acme", "atlas", POLICY);
             assert_eq!(host.read(), [atlas]);
             assert!(host.said().is_empty(), "{:?}", host.said());
+        })
+    }
+
+    /// A registered clone that this process may not read is not served, and is
+    /// told apart from one that is gone.
+    #[test]
+    fn a_registered_clone_that_does_not_read_is_still_there() {
+        use std::os::unix::fs::PermissionsExt;
+        if nix::unistd::geteuid().is_root() {
+            return;
+        }
+        crate::in_kit(|kit, _| {
+            let host = Host::new(&kit, "registered-unread");
+            host.registers("acct-1", "[\"acme/atlas\"]");
+            let atlas = host.clone_of("acme", "atlas", POLICY);
+            let may = |mode| {
+                let mode = std::fs::Permissions::from_mode(mode);
+                std::fs::set_permissions(&atlas, mode).unwrap();
+            };
+            may(0o000);
+            let served = host.read();
+            may(0o700);
+            assert!(served.is_empty(), "{served:?}");
+            assert_eq!(host.registered.unread(), ["acme/atlas"]);
+            assert_eq!(host.read(), std::slice::from_ref(&atlas));
+            assert!(host.registered.unread().is_empty());
+            std::fs::remove_dir_all(&atlas).unwrap();
+            host.read();
+            assert!(host.registered.unread().is_empty(), "it is gone");
         })
     }
 

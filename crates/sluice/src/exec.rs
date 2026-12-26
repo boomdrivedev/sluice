@@ -38,20 +38,15 @@ pub trait Host {
     /// The child call a command's own programs run through: `sluice
     /// host`'s, where every command but a pool's job runs.
     fn programs(&self) -> anyhow::Result<crate::programs::Programs>;
-    /// How a command reaches AWS for a CodeBuild pool: as the host's
-    /// `[aws]` settings, `settings`, name it.
-    fn aws(&self, settings: &crate::instance::Aws) -> crate::profiles::codebuild::sdk::Chain {
-        crate::profiles::codebuild::sdk::Chain::of(settings)
-    }
-
     /// sluice's host process, as this command asks it: through its socket,
     /// or, in the host process's own tasks and the tests' host, in place.
     fn host_process(&self) -> &dyn crate::host_process::HostProcess;
     /// Each run of `branch` a pool's job holds whose run ended with its
-    /// sign job done, recorded by this host from what the job left on its
-    /// run, before the branch's round reads its claims
-    /// (`the-leading-host-records-a-pools-signed-result`): what it said,
-    /// one line each. A host with no pool it can ask records none.
+    /// sign job done, recorded by this host from the signed result that the
+    /// job left with its workflow run, before the branch's round reads its
+    /// claims
+    /// (`the-leading-host-records-a-pools-signed-result@493f8781b50e`): what
+    /// it said, one line each. A host with no pool it can ask records none.
     fn record_pool_ends(&self, _s: &Sluice<'_>, _branch: &str) -> Vec<String> {
         Vec::new()
     }
@@ -211,7 +206,7 @@ pub fn tell_releases(out: &mut dyn Write, json: bool, releases: &[ReleaseOutcome
     for r in releases {
         let name = &r.place;
         let text = match &r.how {
-            Releasing::Released | Releasing::Accepted(_) => continue,
+            Releasing::Released | Releasing::NothingRun | Releasing::Accepted(_) => continue,
             Releasing::Gone { ran, failed } => format!(
                 "freed {name}: it no longer exists; {}; its runs ended, its ports free",
                 gone_release(*ran, failed.as_deref())
@@ -236,7 +231,9 @@ pub fn releases_json(releases: &[ReleaseOutcome]) -> Vec<serde_json::Value> {
         .iter()
         .filter_map(|r| {
             let (how, failed, tries) = match &r.how {
-                Releasing::Released | Releasing::Accepted(_) => return None,
+                Releasing::Released | Releasing::NothingRun | Releasing::Accepted(_) => {
+                    return None
+                }
                 Releasing::Gone { failed, .. } => ("gone", failed.as_ref(), None),
                 Releasing::Failed { failed, tries, .. } => ("failed", Some(failed), Some(tries)),
                 Releasing::Held { failed, tries } => ("held", Some(failed), Some(tries)),
@@ -489,6 +486,20 @@ impl Following {
 #[derive(Debug)]
 pub struct HandedOver(pub Box<Carried>);
 
+/// The error a `sluice exec` ends with where its caller stopped it while it
+/// only waited for the store, and was answered then: nobody hears it, and it
+/// does nothing more on the worktree, which may have a newer run.
+#[derive(Debug)]
+pub struct Parted;
+
+impl std::fmt::Display for Parted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("its caller was answered before its results were recorded")
+    }
+}
+
+impl std::error::Error for Parted {}
+
 impl std::fmt::Display for HandedOver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -623,7 +634,7 @@ impl Exec<'_> {
         let forecast = s.session_forecast(&plan, &session).ok().flatten();
         if let Some(f) = &forecast {
             if matches!(f.forecast, Forecast::Conflict { .. }) {
-                say(out, json, &crate::forecast_text(&f.forecast, &self.branch))?;
+                say(out, json, &crate::forecast_text(f, &self.branch))?;
             }
         }
         let forecast = forecast.as_ref().map(crate::forecast_json);
@@ -690,12 +701,47 @@ impl Exec<'_> {
     /// run followed, and what it finished with recorded, the replays it
     /// left unproven run again. Where the host process hands over at a
     /// pause, it ends with [`HandedOver`], where it had got.
+    ///
+    /// Where the run again never finished, what the first run ran itself is
+    /// recorded all the same.
     fn carry_on(
         &self,
         s: &Sluice<'_>,
         out: &mut dyn Write,
         plan: &SessionPlan,
         mut c: Carried,
+    ) -> Result<i32> {
+        let ended = self.to_its_end(s, out, plan, &mut c);
+        let goes_on = matches!(&ended, Err(e) if e.is::<HandedOver>());
+        if let Some(mut first) = c.first.filter(|_| !goes_on) {
+            if !first.finished.unrecorded.is_empty() {
+                let mut answer = match &ended {
+                    Ok(code) => self.parting(&c.session.head, None, *code),
+                    Err(e) => crate::host_process::reads::failed(&format!("{e:#}"), self.json),
+                };
+                if ended.is_err() {
+                    answer.stderr.push(self.not_yet(&c.session.head));
+                }
+                self.pause.may_part(answer);
+            }
+            let recorded = s.record_rest(plan, &c.session.head, &mut first.finished);
+            if self.pause.parted() {
+                return Err(unheard(&first.finished.recorded));
+            }
+            if recorded {
+                // The run ended already, whoever still hears this.
+                let _ = self.recorded(out, &c.session.head, first.finished.recorded);
+            }
+        }
+        ended
+    }
+
+    fn to_its_end(
+        &self,
+        s: &Sluice<'_>,
+        out: &mut dyn Write,
+        plan: &SessionPlan,
+        c: &mut Carried,
     ) -> Result<i32> {
         let json = self.json;
         let command = !self.command.is_empty();
@@ -719,7 +765,7 @@ impl Exec<'_> {
                             say(out, json, words)?;
                             return Ok(STOPPED);
                         }
-                        Started::HandedOver => return Err(HandedOver(Box::new(c)).into()),
+                        Started::HandedOver => return Err(HandedOver(Box::new(c.clone())).into()),
                     }
                 }
             };
@@ -742,7 +788,7 @@ impl Exec<'_> {
                         false,
                         None,
                         &following.place.env,
-                        &c,
+                        c,
                         FAILED,
                         (&[], None),
                     )?;
@@ -750,7 +796,7 @@ impl Exec<'_> {
                 }
                 Followed::HandedOver => {
                     c.at = At::Running(following);
-                    return Err(HandedOver(Box::new(c)).into());
+                    return Err(HandedOver(Box::new(c.clone())).into());
                 }
             };
             // Recorded only when the worktree holds exactly its
@@ -762,10 +808,10 @@ impl Exec<'_> {
                 place: following.place.clone(),
                 run: following.run.clone(),
             };
-            let (place, run, finished) = match c.first.take() {
+            let (place, run, finished) = match c.first.clone() {
                 None => {
                     let mut finished =
-                        s.finish_session(plan, &c.session, &started, command, &report)?;
+                        s.read_session(plan, &c.session, &started, command, &report)?;
                     // A replay no pass the gate counts proved runs again, here,
                     // with no replay, waiting for room as the first run did
                     // (`a-replay-counts-only-through-a-trusted-pass-for-its-key`);
@@ -780,7 +826,7 @@ impl Exec<'_> {
                         let again = SessionWork::Again(
                             finished.unproven.iter().map(|u| u.task.clone()).collect(),
                         );
-                        say(out, json, &opening(&again, &self.branch, &plan.base))?;
+                        let opening = opening(&again, &self.branch, &plan.base);
                         c.work = again;
                         c.first = Some(FirstRun {
                             place: following.place,
@@ -790,17 +836,19 @@ impl Exec<'_> {
                         c.at = At::Waiting {
                             told: Default::default(),
                         };
+                        say(out, json, &opening)?;
                         continue;
                     }
                     (following.place, following.run, finished)
                 }
                 Some(first) => {
                     let finished =
-                        s.finish_again(plan, &c.session, &started, &report, &first.finished)?;
+                        s.read_run_again(plan, &c.session, &started, &report, &first.finished)?;
+                    c.first = None;
                     (first.place, first.run, finished)
                 }
             };
-            return self.conclude(s, out, &c, &place, &run, finished);
+            return self.conclude(s, out, plan, c, &place, &run, finished);
         }
     }
 
@@ -819,32 +867,127 @@ impl Exec<'_> {
     }
 
     /// What a finished run is told with, by its first run, `place` and
-    /// `run`: its summary, what it recorded, and its exit.
+    /// `run`: its summary, what it recorded, and its exit. The store may keep
+    /// it waiting, so the summary comes before the store is given anything.
+    #[allow(clippy::too_many_arguments)]
     fn conclude(
         &self,
         s: &Sluice<'_>,
         out: &mut dyn Write,
+        plan: &SessionPlan,
         c: &Carried,
         place: &Place,
         run: &RunHandle,
-        finished: Finished,
+        mut finished: Finished,
     ) -> Result<i32> {
         let json = self.json;
         let command = !self.command.is_empty();
-        let report = finished.report;
+        let report = finished.report.clone();
         // Told before the place can be released, while the runner's records
         // in it stand.
         spans(s.seams().tests, run, &self.branch, &report);
-        self.summary(out, &report, command, &finished.quarantined)?;
+        let told = self.summary(out, &report, command, &finished.quarantined);
         // The list could not be read, so each failure counted, and that is
         // said with the run.
-        if let Some(why) = &finished.quarantine_unread {
-            say(out, json, &words::quarantine_unread(why))?;
+        let told = told.and_then(|()| match &finished.quarantine_unread {
+            Some(why) => say(out, json, &words::quarantine_unread(why)),
+            None => Ok(()),
+        });
+        let told = told.and_then(|()| Ok(out.flush()?));
+        let code = match command {
+            true => self
+                .host
+                .run_dir(run)
+                .and_then(|d| crate::runs::ended(&d).ok().flatten())
+                .and_then(|e| (!e.timed_out).then_some(e.exit).flatten())
+                .unwrap_or(if passed(&report) { LANDED } else { FAILED }),
+            false if passed(&report) => LANDED,
+            false => FAILED,
+        };
+        let missing = report.missing.clone();
+        let (quarantined, unread) = (
+            finished.quarantined.clone(),
+            finished.quarantine_unread.clone(),
+        );
+        let document = |recorded: bool| {
+            self.document(
+                Some(&report),
+                &missing,
+                recorded,
+                Some(report.timed_out),
+                &place.env,
+                c,
+                code,
+                (&quarantined, unread.as_deref()),
+            )
+        };
+        let head = &c.session.head;
+        if !finished.unrecorded.is_empty() {
+            let answer = self.parting(head, Some(document(false)), code);
+            self.pause.may_part(answer);
         }
+        // Recorded though nobody hears it any more.
+        let recorded = s.record_rest(plan, head, &mut finished);
+        if self.pause.parted() {
+            return Err(unheard(&finished.recorded));
+        }
+        if recorded {
+            s.leave_recorded(plan, &c.session, &place.name, &mut finished);
+        }
+        told?;
         unkept(finished.unkept.map_or(Ok(()), |e| Err(anyhow::anyhow!(e))));
-        let recorded = match finished.recorded {
+        let recorded = self.recorded(out, head, finished.recorded)?;
+        if json {
+            writeln!(out, "{}", crate::json::line(&document(recorded)))?;
+        }
+        Ok(code)
+    }
+
+    /// What a caller is told that stops the command while the store has not
+    /// taken the results of its run at `head` yet.
+    fn not_yet(&self, head: &Rev) -> String {
+        let mut words = format!(
+            "not recorded yet: the store has not taken the results for {}; sluice host goes on \
+             recording them",
+            head.short()
+        );
+        if self.release {
+            words += "; the worktree is not released: run sluice release in it";
+        }
+        words
+    }
+
+    /// The answer for that caller: those words, `document` where the command
+    /// has one, and the exit `code` of the checks.
+    fn parting(
+        &self,
+        head: &Rev,
+        document: Option<serde_json::Value>,
+        code: i32,
+    ) -> crate::host_process::protocol::Output {
+        let words = self.not_yet(head);
+        let (stdout, stderr) = match (self.json, document) {
+            (false, _) => (format!("{words}\n"), Vec::new()),
+            (true, None) => (String::new(), vec![words]),
+            (true, Some(mut document)) => {
+                document["not_recorded_yet"] = serde_json::json!(words);
+                (format!("{}\n", crate::json::line(&document)), vec![words])
+            }
+        };
+        crate::host_process::protocol::Output {
+            stdout,
+            stderr,
+            code,
+            pass: None,
+        }
+    }
+
+    /// Says what was recorded of a run at `head`, and whether all of it was.
+    fn recorded(&self, out: &mut dyn Write, head: &Rev, recorded: Recorded) -> Result<bool> {
+        let json = self.json;
+        Ok(match recorded {
             Recorded::Written(n) => {
-                let head = c.session.head.short();
+                let head = head.short();
                 let text = match n {
                     0 => format!("recorded already under their keys for {head}"),
                     1 => format!("recorded 1 result under its key for {head}"),
@@ -858,38 +1001,20 @@ impl Exec<'_> {
                 false
             }
             Recorded::Changed { moved_to, paths } => {
-                say(
-                    out,
-                    json,
-                    &changed_text(&c.session.head, moved_to.as_ref(), &paths),
-                )?;
+                say(out, json, &changed_text(head, moved_to.as_ref(), &paths))?;
+                false
+            }
+            Recorded::Refused { kept, why } => {
+                let text = match kept {
+                    0 => format!("not recorded: {why}"),
+                    1 => format!("not all recorded, 1 result stands: {why}"),
+                    n => format!("not all recorded, {n} results stand: {why}"),
+                };
+                say(out, json, &text)?;
                 false
             }
             Recorded::Nothing => false,
-        };
-        let code = match command {
-            true => self
-                .host
-                .run_dir(run)
-                .and_then(|d| crate::runs::ended(&d).ok().flatten())
-                .and_then(|e| (!e.timed_out).then_some(e.exit).flatten())
-                .unwrap_or(if passed(&report) { LANDED } else { FAILED }),
-            false if passed(&report) => LANDED,
-            false => FAILED,
-        };
-        let missing = report.missing.clone();
-        self.finish(
-            out,
-            Some(&report),
-            &missing,
-            recorded,
-            Some(report.timed_out),
-            &place.env,
-            c,
-            code,
-            (&finished.quarantined, finished.quarantine_unread.as_deref()),
-        )?;
-        Ok(code)
+        })
     }
 
     /// Room for a run of `work` asked of the host process, which holds the
@@ -1098,7 +1223,7 @@ impl Exec<'_> {
             say(
                 out,
                 json,
-                &format!("  {}", words::failed_by(&f.task, &f.by)),
+                &format!("  {}", words::failed_by(&f.task, &f.by, 0)),
             )?;
         }
         if !report.missing.is_empty() {
@@ -1161,9 +1286,34 @@ impl Exec<'_> {
         code: i32,
         (quarantined, quarantine_unread): (&[sluice_core::verdict::QuarantinedCheck], Option<&str>),
     ) -> Result<()> {
-        if !self.json {
-            return Ok(());
+        if self.json {
+            let document = self.document(
+                report,
+                missing,
+                recorded,
+                timed_out,
+                env,
+                c,
+                code,
+                (quarantined, quarantine_unread),
+            );
+            writeln!(out, "{}", crate::json::line(&document))?;
         }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn document(
+        &self,
+        report: Option<&RunReport>,
+        missing: &[String],
+        recorded: bool,
+        timed_out: Option<bool>,
+        env: &std::collections::BTreeMap<String, String>,
+        c: &Carried,
+        code: i32,
+        (quarantined, quarantine_unread): (&[sluice_core::verdict::QuarantinedCheck], Option<&str>),
+    ) -> serde_json::Value {
         let results = |of: &[sluice_seams::TaskResult]| -> Vec<serde_json::Value> {
             of.iter()
                 .map(|t| {
@@ -1213,9 +1363,17 @@ impl Exec<'_> {
         if let Some(why) = quarantine_unread {
             doc["quarantine_unread"] = serde_json::json!(why);
         }
-        writeln!(out, "{}", crate::json::line(&doc))?;
-        Ok(())
+        doc
     }
+}
+
+/// The end of a run whose caller was answered before `recorded` came: only
+/// the host's log still says where its results were refused.
+fn unheard(recorded: &Recorded) -> anyhow::Error {
+    if let Recorded::Refused { kept, why } = recorded {
+        tracing::warn!(kept, "a run's results were not all recorded: {why}");
+    }
+    Parted.into()
 }
 
 /// `sluice release`: release the session's place of the worktree `dir`, at
@@ -1288,7 +1446,7 @@ pub fn release(
     let (name, policy) = match &adopted {
         Some(adopted) => {
             if accept {
-                let freed = s.accept_session(&worktree)?;
+                let freed = s.accept_session(&worktree, crate::BY_HAND)?;
                 host.end_session(&worktree)?;
                 if freed {
                     say(

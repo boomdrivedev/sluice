@@ -21,8 +21,8 @@ use livestore_schema::Event as _;
 use sluice_seams::{Deliveries, Guard, NumberedEvent, StoreEvent};
 
 use crate::drive::{Drive, Stores, HOST, STORE};
-use crate::events::v4;
-use crate::written::Event;
+use sluice_core::deliveries::StoreKey;
+use sluice_events::{v4, Event};
 
 /// The four events of a delivery, by their name in the seam and in the
 /// store.
@@ -81,38 +81,56 @@ fn written(event: &StoreEvent) -> Result<Event> {
     })
 }
 
-impl Deliveries for StoreDeliveries {
-    /// Each drive whose folder `host/stores/sluice_<drive>/` is there, by
-    /// its id, whether or not its store is open. The folder `sluice_host`
-    /// is the store of the host, which is no drive's
-    /// (`a-hosts-own-bookkeeping-stays-apart-from-every-drive@b134ed8b4a89`),
-    /// so it is left out.
-    fn kept(&self) -> Result<Vec<String>> {
-        let folder = self.stores.folder(&Drive::local());
-        let stores = folder.parent().expect("a store's folder is in the stores'");
-        let entries = match std::fs::read_dir(stores) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("listing the stores in {}", stores.display()))
-            }
-        };
-        let prefix = format!("{STORE}_");
-        let mut kept = Vec::new();
-        for entry in entries {
-            let entry =
-                entry.with_context(|| format!("listing the stores in {}", stores.display()))?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            match name.strip_prefix(&prefix) {
-                Some(drive) if entry.path().is_dir() && !drive.is_empty() && drive != HOST => {
-                    kept.push(drive.to_owned());
-                }
-                _ => {}
-            }
+/// Each drive whose folder `host/stores/sluice_<drive>/` is there, by
+/// its id, whether or not its store is open. The folder `sluice_host`
+/// is the store of the host, which is no drive's
+/// (`a-hosts-own-bookkeeping-stays-apart-from-every-drive@b134ed8b4a89`),
+/// so it is left out.
+pub(crate) fn kept(stores: &Stores) -> Result<Vec<String>> {
+    let folder = stores.folder(&Drive::local());
+    let all = folder.parent().expect("a store's folder is in the stores'");
+    let entries = match std::fs::read_dir(all) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(e).with_context(|| format!("listing the stores in {}", all.display()))
         }
-        kept.sort();
-        Ok(kept)
+    };
+    let prefix = format!("{STORE}_");
+    let mut kept = Vec::new();
+    for entry in entries {
+        let entry = entry.with_context(|| format!("listing the stores in {}", all.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        match name.strip_prefix(&prefix) {
+            Some(drive) if entry.path().is_dir() && !drive.is_empty() && drive != HOST => {
+                kept.push(drive.to_owned());
+            }
+            _ => {}
+        }
+    }
+    kept.sort();
+    Ok(kept)
+}
+
+/// The highest number of a submission that a delivery of the repository
+/// `name` in the store of `drive` is of, on any branch and with the name in
+/// any case; 0 where it holds none.
+pub(crate) fn highest_number(stores: &Stores, drive: &Drive, name: &str) -> Result<u64> {
+    if !stores.folder(drive).is_dir() {
+        return Ok(0);
+    }
+    let log = stores
+        .log(drive, Some(&[v4::Delivery::NAME]))
+        .with_context(|| format!("{} could not be read", drive.store()))?;
+    let keys = log.iter().filter_map(|logged| logged.args["key"].as_str());
+    let of = keys.filter_map(StoreKey::read);
+    let of = of.filter(|key| key.repository.eq_ignore_ascii_case(name));
+    Ok(of.map(|key| key.id).max().unwrap_or(0))
+}
+
+impl Deliveries for StoreDeliveries {
+    fn kept(&self) -> Result<Vec<String>> {
+        kept(&self.stores)
     }
 
     /// The store's log narrowed to the four events of version 4, in its
@@ -130,13 +148,15 @@ impl Deliveries for StoreDeliveries {
             .with_context(|| format!("{} could not be read", d.store()))?;
         Ok(log
             .into_iter()
-            .filter_map(|(number, name, args)| {
-                let (seam, _) = NAMES.iter().find(|(_, stored)| *stored == name)?;
+            .filter_map(|logged| {
+                let (seam, _) = NAMES.iter().find(|(_, stored)| *stored == logged.name)?;
                 Some(NumberedEvent {
-                    number,
+                    number: logged.number,
+                    client: logged.client,
+                    settled: logged.settled,
                     event: StoreEvent {
                         name: (*seam).to_owned(),
-                        args,
+                        args: logged.args,
                     },
                 })
             })
@@ -180,6 +200,14 @@ impl Deliveries for StoreDeliveries {
     fn say(&self, line: &str) {
         self.stores.say(line);
     }
+
+    fn failed_at(&self, drive: &str, key: &str) -> Option<String> {
+        self.stores.memory.delivery_failed(drive, key)
+    }
+
+    fn note_failed(&self, drive: &str, key: &str, at: Option<&str>) {
+        self.stores.memory.note_delivery(drive, key, at);
+    }
 }
 
 #[cfg(test)]
@@ -187,10 +215,10 @@ mod tests {
     use std::path::PathBuf;
 
     use serde_json::json;
-    use weir_resident::kit::{self, Kit, Setup};
+    use weir_resident::kit::Kit;
 
     use super::*;
-    use crate::events::v1;
+    use sluice_events::v1;
 
     fn host(kit: &Kit) -> PathBuf {
         let host = kit.state().join("host");
@@ -247,7 +275,7 @@ mod tests {
     /// the number its leader gives it, among the store's other events.
     #[test]
     fn a_drives_deliveries_read_back_with_the_stores_numbers() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let stores = Arc::new(Stores::new(
                 &host(&kit),
                 kit.tasks(),
@@ -257,7 +285,7 @@ mod tests {
             let d = StoreDeliveries::new(stores.clone());
             let read = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let none = d.read("local")?;
                     d.stores.commit(&Drive::local(), vec![landed()])?;
                     let key = "o/r:main:12:landed";
@@ -280,7 +308,7 @@ mod tests {
     /// again.
     #[test]
     fn the_numbers_stand_after_the_store_opens_again() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let host = host(&kit);
             let stores = Arc::new(Stores::new(
                 &host,
@@ -291,7 +319,7 @@ mod tests {
             let d = StoreDeliveries::new(stores.clone());
             let first = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     d.add("local", &[delivery("o/r:main:12:landed")])?;
                     d.add("local", &[delivery("o/r:bolt/x:14:failed")])?;
                     d.read("local")
@@ -308,7 +336,7 @@ mod tests {
                 crate::drive::tests::build(),
             ));
             let d = StoreDeliveries::new(stores.clone());
-            let again = kit.tasks().core(move || d.read("local")).await.unwrap();
+            let again = kit.tasks().core(move |_| d.read("local")).await.unwrap();
             assert_eq!(
                 named(&first),
                 [(1, "Delivery".into()), (2, "Delivery".into())]
@@ -322,7 +350,7 @@ mod tests {
     /// open again, before any commit opens it.
     #[test]
     fn each_kept_store_is_read_after_the_stores_open_again() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let host = host(&kit);
             let stores = Arc::new(Stores::new(
                 &host,
@@ -332,7 +360,7 @@ mod tests {
             ));
             let d = StoreDeliveries::new(stores.clone());
             kit.tasks()
-                .core(move || {
+                .core(move |_| {
                     d.add("d1", &[delivery("o/r:main:15:landed")])?;
                     d.add("local", &[delivery("o/r:main:12:landed")])
                 })
@@ -350,7 +378,7 @@ mod tests {
             let d = StoreDeliveries::new(stores.clone());
             let (kept, d1) = kit
                 .tasks()
-                .core(move || Ok::<_, anyhow::Error>((d.kept()?, d.read("d1")?)))
+                .core(move |_| Ok::<_, anyhow::Error>((d.kept()?, d.read("d1")?)))
                 .await
                 .unwrap();
             assert_eq!(kept, ["d1", "local"]);
@@ -364,7 +392,7 @@ mod tests {
     /// and `sluice_d1`, the folder `sluice_host` is no drive's.
     #[test]
     fn the_store_of_the_host_is_kept_for_no_drive() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let host = host(&kit);
             for store in ["sluice_host", "sluice_local", "sluice_d1"] {
                 std::fs::create_dir_all(host.join("stores").join(store)).unwrap();
@@ -376,7 +404,7 @@ mod tests {
                 crate::drive::tests::build(),
             ));
             let d = StoreDeliveries::new(stores.clone());
-            let kept = kit.tasks().core(move || d.kept()).await.unwrap();
+            let kept = kit.tasks().core(move |_| d.kept()).await.unwrap();
             assert_eq!(kept, ["d1", "local"]);
             stores.shut().await;
         });
@@ -386,7 +414,7 @@ mod tests {
     /// adds none of its events.
     #[test]
     fn an_add_to_a_store_that_cannot_be_written_adds_nothing() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let host = host(&kit);
             let stores = Arc::new(Stores::new(
                 &host,
@@ -400,7 +428,7 @@ mod tests {
             let d = StoreDeliveries::new(stores.clone());
             let (refused, read) = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let key = "o/r:main:12:landed";
                     let refused = d.add("d1", &[delivery(key), handover(key)]).unwrap_err();
                     std::fs::remove_file(&folder)?;
@@ -419,12 +447,12 @@ mod tests {
     /// adapter, as `sluice host` opens the store.
     #[test]
     fn a_drives_store_passes_weirs_pack() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let tasks = kit.tasks().clone();
             let state = kit.state().to_path_buf();
             let verdicts = kit
                 .tasks()
-                .core(move || {
+                .core(move |_| {
                     let mut case = 0;
                     Ok::<_, anyhow::Error>(weir_pack::conform_deliveries(
                         &weir_pack::Pack::embedded(),

@@ -81,6 +81,7 @@ pub mod refresh;
 mod registered;
 pub mod results;
 pub mod room;
+pub mod state;
 pub mod subscription;
 pub mod tasks;
 pub mod transaction;
@@ -948,9 +949,9 @@ pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Resul
                 let stop = waiting.token().clone();
                 let (paths, folder, successor) = (paths.clone(), folder.clone(), successor.clone());
                 let placed = waiting
-                    .core(move || take_place(&paths, &folder, &successor, &stop))
+                    .core(move |_| take_place(&paths, &folder, &successor, &stop))
                     .await;
-                waiting.stop().await;
+                let _ = waiting.stop(tasks::FINISH_FOR).await;
                 placed.context("waiting for the host's place")
             })?;
             match placed {
@@ -1359,6 +1360,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     // The host's clock decides the times its stores commit and when an
     // ask's lease ends.
     let host_clock = clock::TokioClock::new();
+    let peer = instance.peers.name.clone();
+    let peer = peer.unwrap_or_else(crate::profiles::checks::hostname);
     let stores = {
         let _entered = runtime.enter();
         crate::profiles::Stores::new(
@@ -1372,6 +1375,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             tracing::warn!("{line}");
         })
         .clocked(move || sluice_core::Clock::now(&host_clock))
+        .named(peer)
     };
     let accounts = crate::instance::flume_accounts_in(|name| {
         successor
@@ -1380,17 +1384,6 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.clone())
     });
-    let stores = Arc::new(match accounts.clone() {
-        Some(folder) => stores.attached(sluice_store::drive::Accounts {
-            folder,
-            keys: Arc::new(sluice_store::drive::HostCredentials),
-            words: sluice_store::drive::host_calls(),
-        }),
-        None => stores,
-    });
-    // The cloud's asks of the host's previews, read from the store of each
-    // drive a `host.toml` names ([`asks`]).
-    let asks = asks::Asks::new(stores.clone(), move || sluice_core::Clock::now(&host_clock));
     let ending = runtime.block_on(async {
         // Its children, owned on its folder before its first worker, as a
         // scope of its tasks: the sweep of what a stopped host process left
@@ -1412,6 +1405,20 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             weir_resident::children::Children::own(&paths.dir, &owning, BLOCKING_THREADS)
                 .await
                 .with_context(|| format!("owning the children of {}", paths.dir.display()))?;
+        // The stores' reads of the host's key are children of the host process.
+        let stores = Arc::new(match accounts.clone() {
+            Some(folder) => stores.attached(sluice_store::drive::Accounts {
+                folder,
+                keys: Arc::new(sluice_store::drive::HostCredentials::new(Arc::new(
+                    children.clone(),
+                ))),
+                words: sluice_store::drive::host_calls(),
+            }),
+            None => stores,
+        });
+        // The cloud's asks of the host's previews, read from the store of each
+        // drive a `host.toml` names ([`asks`]).
+        let asks = asks::Asks::new(stores.clone(), move || sluice_core::Clock::now(&host_clock));
         // Each run's supervisor is started on its edge, as a task of the
         // runs' scope, and the run's scheduler is told how its start went.
         let told_to: Arc<std::sync::OnceLock<tasks::Tasks>> = Arc::default();
@@ -1599,6 +1606,9 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         }
         // And those its drives register, though no command ran in them here.
         index.renew();
+        if let Err(e) = index::know_clones(&index, &hosting.stores) {
+            log(&format!("sluice host: reading the index: {e:#}"));
+        }
         // Each `sluice exec` its last image passed on is followed on from
         // where it had got.
         for (connection, doc) in passed {
@@ -1619,13 +1629,13 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         let _ = std::fs::remove_file(&hosting.paths.socket);
         // A stop ends its children, each with its grace: a run that ended
         // so has no outcome (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
-        let _ = tokio::time::timeout(tasks::FINISH_FOR, owning.stop()).await;
-        let _ = tokio::time::timeout(Duration::from_secs(1), hosting.connected.stop()).await;
+        let _ = owning.stop(tasks::FINISH_FOR).await;
+        let _ = hosting.connected.stop(Duration::from_secs(1)).await;
         // Every task has had its last round: each drive's store it opened
         // is shut, so the process after it finds every event committed.
         hosting.stores.shut().await;
         // Every task left of the host process is stopped and waited for.
-        let _ = tokio::time::timeout(tasks::FINISH_FOR, hosting.resident.stop()).await;
+        let _ = hosting.resident.stop(tasks::FINISH_FOR).await;
         log(&format!(
             "sluice {} {} ends",
             if hosting.named.daemon {
@@ -1640,6 +1650,9 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     if let Some(t) = telemetry {
         t.finish();
     }
+    // The lock goes with the process: a command that takes it, as `sluice
+    // host --stop` does, finds none running.
+    std::mem::forget(lock);
     ending.map(|_| 0)
 }
 
@@ -1746,7 +1759,7 @@ impl TakeUp {
                 let tasks = hosting.resident.clone();
                 let binding = hosting.resident.spawn(move |_| async move {
                     tasks
-                        .core(move || {
+                        .core(move |_| {
                             binds(&checked, &repositories, &tokens, &stores, &programs)
                                 .map_err(|e| format!("{e:#}"))
                         })
@@ -1867,7 +1880,7 @@ fn binds(
 async fn start_lock(tasks: &Resident, folder: &Arc<Folder>) -> Result<File> {
     let folder = folder.clone();
     tasks
-        .core_caught(move || folder.lock(START_LOCK))
+        .core_caught(move |_| folder.lock(START_LOCK))
         .await
         .unwrap_or_else(|panicked| Err(anyhow::anyhow!("waiting for the start lock: {panicked}")))
 }
@@ -2110,6 +2123,7 @@ async fn serve(
     // The store of each drive a `host.toml` names is open from its start,
     // and its asks followed.
     serve_asks(hosting);
+    read_at_news(&hosting.stores, &hosting.tasks, &hosting.resident);
     // The refresh of the clones, on its own timer, which asks nothing
     // while the host's settings leave it off.
     clones::Refresh {
@@ -2523,7 +2537,7 @@ fn serve_asks(hosting: &Arc<Hosting>) {
     let held = hosting.clone();
     hosting.resident.spawn(move |_| async move {
         let stores = held.stores.clone();
-        let served = held.resident.core(move || stores.serve()).await;
+        let served = held.resident.core(move |_| stores.serve()).await;
         if served.is_empty() {
             return;
         }
@@ -2535,6 +2549,27 @@ fn serve_asks(hosting: &Arc<Hosting>) {
             }
         });
         held.asks.serve(served, find, wake, &held.resident);
+    });
+}
+
+/// Has `tasks` read each repository that an event of another computer names,
+/// and each of a drive in the cloud when who is connected changes, as at a
+/// file event, for as long as `resident` runs: once for all that comes
+/// together
+/// (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@3d0e00e2473a`).
+fn read_at_news(
+    stores: &Arc<crate::profiles::Stores>,
+    tasks: &tasks::Tasks,
+    resident: &weir_resident::tasks::Tasks,
+) {
+    let (stores, tasks) = (stores.clone(), tasks.clone());
+    resident.spawn(move |stop| async move {
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => return,
+                clones = stores.news() => clones.iter().for_each(|clone| tasks.event(clone)),
+            }
+        }
     });
 }
 
@@ -2858,7 +2893,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
                 let claims = hosting.claims.clone();
                 hosting
                     .connected
-                    .core_caught(move || {
+                    .core_caught(move |_| {
                         claims
                             .standing_now()
                             .ok()
@@ -2872,7 +2907,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         };
         let output = hosting
             .connected
-            .core_caught(move || guarded(&state, asked, claim))
+            .core_caught(move |_| guarded(&state, asked, claim))
             .await
             .unwrap_or_else(|panicked| protocol::Output {
                 stdout: String::new(),
@@ -2939,6 +2974,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         | Request::ForgeCheck { .. }
         | Request::Init { .. }
         | Request::PoolCheck { .. }
+        | Request::MarkEarlier { .. }
         | Request::ReferenceTransaction { .. }
         | Request::Claim { .. }
         | Request::ReleaseClaim { .. }
@@ -2950,12 +2986,13 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             caller,
             wait,
         } => {
-            let answer = reads::wait(hosting, folder, caller, wait).await;
-            send(&mut writer, &answer).await
+            // A line every ten seconds while the step lasts, then its
+            // answer.
+            reads::wait_on(hosting, folder, caller, wait, &mut writer).await
         }
-        Request::Subscribe { folders } => {
+        Request::Subscribe { folders, alive } => {
             drop(asking);
-            subscribe(hosting, folders, lines, writer).await
+            subscribe(hosting, folders, alive, lines, writer).await
         }
         Request::Serve { repository } => {
             note(hosting, &repository);
@@ -3004,7 +3041,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             let held = hosting.clone();
             let results = hosting
                 .connected
-                .core_caught(move || results_of(&held, &repository, &branch, &wants))
+                .core_caught(move |_| results_of(&held, &repository, &branch, &wants))
                 .await
                 .unwrap_or_else(|panicked| Err(anyhow::anyhow!("reading the results: {panicked}")));
             let answer = match results {
@@ -3021,7 +3058,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             let held = hosting.clone();
             let measured = hosting
                 .connected
-                .core_caught(move || measured_of(&held, &repository, &branch, &tasks))
+                .core_caught(move |_| measured_of(&held, &repository, &branch, &tasks))
                 .await
                 .unwrap_or_else(|panicked| Err(anyhow::anyhow!("reading the results: {panicked}")));
             let answer = match measured {
@@ -3143,6 +3180,7 @@ impl subscription::Serves for Subscribed {
     type Guard = tasks::Follower;
     type Worktree = protocol::WorktreeLine;
     type Following = worktrees::Following;
+    type Stating = tokio_util::sync::DropGuard;
 
     async fn serve(
         &self,
@@ -3240,13 +3278,25 @@ impl subscription::Serves for Subscribed {
     fn unfollowed(&self, line: &protocol::WorktreeLine) -> bool {
         !line.set_up && line.error.is_none()
     }
+
+    /// The state of the repository that holds `folder`, followed.
+    fn state(
+        &self,
+        folder: PathBuf,
+        after: std::collections::BTreeMap<String, u64>,
+        works: Vec<String>,
+    ) -> subscription::Stated<serde_json::Value, tokio_util::sync::DropGuard> {
+        state::follow(&self.0, folder, after, works)
+    }
 }
 
 /// Serve a subscription on the connection, until the client closes it or
-/// the host process stops.
+/// the host process stops, with a line every ten seconds where the client
+/// asked for them, `alive`.
 async fn subscribe(
     hosting: &Arc<Hosting>,
     folders: Vec<protocol::Added>,
+    alive: bool,
     lines: Lines,
     writer: tokio::net::unix::OwnedWriteHalf,
 ) -> Result<()> {
@@ -3258,6 +3308,7 @@ async fn subscribe(
         folders,
         lines,
         sink,
+        alive.then_some(changes::STILL_MAKING),
         hosting.connected.token().child_token(),
     )
     .await
@@ -3283,10 +3334,7 @@ fn results_of(
         Some(&hosting.stores),
         &hosting.programs,
     )?;
-    let state = bound
-        .state
-        .map(|records| records.reading_results(crate::profiles::records::ResultsFrom::Indexed));
-    sluice_seams::State::results_for(&state, branch, ask)
+    bound.state.results_for(branch, ask)
 }
 
 /// What each of `tasks` measured in the last results on `branch` that this
@@ -3307,14 +3355,7 @@ fn measured_of(
         Some(&hosting.stores),
         &hosting.programs,
     )?;
-    let logs: Vec<_> = bound
-        .state
-        .records()
-        .own_results(branch)?
-        .iter()
-        .map(|log| results::of(log))
-        .collect();
-    results::measured(&logs, branch, tasks)
+    results::measured(&*bound.state, branch, tasks)
 }
 
 /// Note `repository` in the index, for a change: the host serves it
@@ -4175,7 +4216,7 @@ mod tests {
             )
             .attached(sluice_store::drive::Accounts {
                 folder: accounts.clone(),
-                keys: Arc::new(sluice_store::drive::HostCredentials),
+                keys: Arc::new(crate::profiles::github::cloud::tests::MemoryKeys::default()),
                 words: sluice_store::drive::host_calls(),
             });
             assert!(!attached(&stores), "no accounts folder");

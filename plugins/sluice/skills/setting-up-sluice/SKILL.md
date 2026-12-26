@@ -48,10 +48,7 @@ Check `~/.local/bin` is on `PATH`, then `sluice --version` again.
 
 A sluice built from source with cargo, or installed from the flake alone,
 has no version: its package writes no `sluice.version`. It runs every
-command but two: `sluice init codebuild` and `sluice pool check` write
-or read what downloads the release of the writing sluice's version, and
-refuse a sluice of no version. For those, install from the release
-tarball, or a flake input's `withVersion`.
+command all the same.
 
 After an upgrade, run `sluice hand-over`. Where sluice's host process
 runs an older sluice, it starts afresh as the new one and keeps the tests
@@ -64,6 +61,12 @@ test that still runs, of every repository on the host, and exits `0` once
 none is left. Restart then: the next host process takes tests again, and
 starts what waited. Where no restart follows, `sluice undrain` opens the
 host. An upgrade needs no drain.
+
+One upgrade needs an empty queue: that from a sluice that kept its queue
+in files or refs to the first one that has `sluice mark-earlier`. Do not
+install over it. Follow [its
+steps](https://sluice.boomdrive.dev/guides/upgrade-to-the-store/) in their
+order.
 
 An upgrade leaves sluice's Claude Code plugins at the tag they were
 installed at. After one, tell the person to add the marketplace at the
@@ -296,9 +299,9 @@ its combination passes." Never stand in for one, such as by counting code
 owners into `reviews`: sluice would land a pull request the team's own
 rule would have held.
 
-Write what the user confirms. A branch that takes pull requests keeps its
-state on its remote, where the host that keeps it takes its requests in,
-so propose `[signers]` with the table where the policy names none: a
+Write what the user confirms. The host that leads a branch takes its pull
+requests in, and a policy says which hosts may lead by its signers, so
+propose `[signers]` with the table where the policy names none: a
 signer for the hosts whose runs count on the branch, and `trust` naming
 it ([peers](references/profiles/peers.md) sets up the keys). Without
 signers, sluice refuses the branch alone: `main takes pull requests,
@@ -356,9 +359,9 @@ ruleset with the button left on.
 | sluice's identity on GitHub (host `[forge]`) | a GitHub App | [github-app](references/profiles/github-app.md) |
 | how work reaches the queue | straight from a worktree, or pull requests | [pull-requests](references/profiles/pull-requests.md) |
 | running copies of landed revisions (`[preview]`) | a command per repository | [previews](references/profiles/previews.md) |
-| more than one host, or more than one system (`[signers]`, `[systems]`) | peers on the git remote, standing hosts signing with SSH keys | [peers](references/profiles/peers.md) |
+| more than one host, or more than one system (`[signers]`, `[systems]`) | peers on one drive that syncs, standing hosts signing with SSH keys | [peers](references/profiles/peers.md) |
 | where each check may run (`[runs_on]`) | the branch's hosts, a pool, some of the hosts as a pool, or several of them; anywhere where it names none | [where a check may run](#where-a-check-may-run) |
-| runs no standing host takes, a burst or a system none runs (`[pools]`) | a pool on GitHub Actions, set up by `sluice init actions`; or a CodeBuild fleet in the project's own AWS account, set up by `sluice init codebuild`, which takes the runs of a branch whose `trust` names its signer beside the signer the hosts that may run its queue sign as: that signer's `systems` name their system where agents run their checks on them, and are `systems = []` only for hosts that run the queue alone, which leaves the fleet every run | [running checks on a pool](https://agentplot.github.io/sluice/guides/pools/) |
+| runs no standing host takes, a burst or a system none runs (`[pools]`) | a pool on GitHub Actions, set up by `sluice init actions` | [running checks on a pool](https://agentplot.github.io/sluice/guides/pools/) |
 
 The rules per branch (`require`, `parallel`, `batch`, `hold`, `flaky`,
 `timeout`, `release_retries`, `follow_base`, `trust`) and `[landing]
@@ -467,8 +470,9 @@ runners = { linux-x64 = "ubuntu-24.04", macos-arm64 = "macos-15" }
 
 - A key names a check as a `[costs]` key does, and never reaches a task the
   gate requires only through a tag. A value lists `"hosts"`, the branch's
-  hosts, and pools of `[pools]` by name. sluice refuses an empty list, a
-  name that is neither, and a name twice.
+  hosts, and pools of `[pools]` by name. sluice refuses an empty list
+  and a name twice. It reads a list without a name that is neither, and
+  `sluice status` names it.
 - Where several keys name one check, it runs only where every one lets it.
   sluice refuses a branch that requires a check its keys leave nowhere.
 - To keep a check to a machine set aside for checks, name that machine as a
@@ -478,7 +482,7 @@ runners = { linux-x64 = "ubuntu-24.04", macos-arm64 = "macos-15" }
   runs `sluice host` and takes the runs itself, and no other host does. The
   check waits for it, up to the branch's `timeout`. `"hosts"` still means
   every host, that machine among them.
-- A check kept to a pool on GitHub or CodeBuild goes to its pool at once,
+- A check kept to a pool on GitHub goes to its pool at once,
   with no wait for a host. `sluice exec` leaves out a check that may not run
   on its own host, and says so. A pull request's run on the
   pool runs only the checks that may run there.
@@ -613,8 +617,8 @@ What the file holds:
 | `[runs]` `cores`, `memory`, `max`, `reserved` | the gate's allocation of cores and memory, the even share, the even shares kept for submissions | always; each has a default |
 | `[runs] systems` | the systems the host runs | it runs only some of the policy's systems |
 | `[forge]` | the GitHub App sluice pushes as, by its key or by a command that gives its token | it lands on a branch on GitHub ([github-app](references/profiles/github-app.md)) |
-| `[signing]` | its signer and SSH key | it runs checks for a branch whose state is on its remote ([peers](references/profiles/peers.md)) |
-| `[peers]` | `lease`, `alive`, `name` | it shares a branch's remote with other hosts |
+| `[signing]` | its signer and SSH key | it runs checks for a branch with signers ([peers](references/profiles/peers.md)) |
+| `[peers]` | `lease`, `alive`, `name` | it shares a branch's queue with other hosts |
 | `[[caches]]` | the caches every run on the host shares | its builds share a cache ([checkout](references/profiles/checkout.md)) |
 
 The caches a run shares are the host's, never a policy's: each `[[caches]]`
@@ -672,7 +676,7 @@ manager keeps one, start `sluice daemon` in a terminal of its own, then
 run the check again.
 
 For more than one host or system, follow [peers](references/profiles/peers.md)'s
-"Set it up, in order": a signing key per host, `[signing]` in each host's
+"Set it up, in order": each host on one drive, a signing key per host, `[signing]` in each host's
 file (checked first on each host, as *The host's file* says), then one
 landing that adds `[signers]` and rewrites `trust`, then each standing
 executor started as that page says.
@@ -683,15 +687,16 @@ names `[signers]`; each workflow run spends the repository's Actions
 minutes, so the hosts take runs first. In a working copy of the branch
 the workflow runs from, run `sluice init actions`: it writes
 `.github/workflows/sluice.yml` and `sluice-pr.yml`, each job one step of
-sluice's action, `boomdrivedev/sluice-action@v1` or its `sign`, and
+sluice's action, `boomdrivedev/sluice-action@v3` or its `sign`, and
 appends `[signers.github]` and `[pools.github]` where the policy names
 no pool on GitHub. The pool names `setup = "proto"` where the
 repository's root holds `.prototools`, and no setup where it doesn't, so
-its checks run in the job's own environment. Add `github` to each
+its checks run in the job's own environment. Its signed results are left
+as an artifact of the workflow run, and need no key. Add `github` to each
 branch's `trust` and name its `systems`. Then ask the user to give the
 app Actions read and write; there is no `sluice` environment to make,
 since the workflows hold no key of the app's. Land the files, then
-`sluice forge check <branch>` reads all of it back. The `checks` job
+`sluice forge check <branch>` reads the rest back. The `checks` job
 leaves room, between its two `# sluice:` lines after the action's step,
 for the project's own steps after the checks, such as pushing what they
 built to a shared cache, run in the checkout the checks ran in,
@@ -700,30 +705,10 @@ built to a shared cache, run in the checkout the checks ran in,
 steps after the checks](https://agentplot.github.io/sluice/guides/pools/#your-own-steps-after-the-checks)
 says how.
 
-For a queue whose every run goes to a pool, offer a CodeBuild fleet in
-the project's own AWS account, once the app is set up and the policy
-names `[signers]`; its instances bill while they run, each for an hour
-at least. In a working copy of the branch, run `sluice init codebuild`:
-it writes `.config/sluice-codebuild.yml`, a fleet and a run project for
-each Linux system `[systems]` names, and prints the deploy command and
-the secret to fill. Ask the user to deploy the stack and fill the
-secret, and to name, on each host that may run the branch's queue, the
-profile that assumes the stack's start role as `[aws] profile`. Then
-`sluice init codebuild --stack <name>` appends `[signers.codebuild]`
-and `[pools.codebuild]`. Give the signer those hosts sign as `systems`
-naming their system where agents run their checks on them, so the gate
-counts their passes and the fleet takes only the runs they have no room
-for; give it `systems = []`, so they claim no run, only where the hosts
-run the queue alone. `sluice exec` refuses an agent's checks on a host
-whose signer may not claim its system. Set each branch's `trust` to
-that signer and `codebuild`, with `batch = false` and `parallel` at the
-fleet's maximum. Land the policy, then `sluice pool check <branch>`
-reads the pool back from AWS. Each run project's buildspec leaves room,
-between its two `# sluice:` lines, for the project's own commands after
-the checks, in `SLUICE_CHECKOUT`, under the managed policies the deploy
-gives as `RunPolicies`; `sluice init codebuild --force` keeps them.
-[Your own commands after the checks](https://agentplot.github.io/sluice/guides/pools/#your-own-commands-after-the-checks)
-says how.
+To push what passed checks built with GitHub's registry, name the command
+in `[cache] push` instead: the job that signs runs it, and no code of the
+combination runs there. sluice refuses `packages: write` in the `checks`
+job.
 
 A pattern with `remote = "origin"` needs no push by hand: `sluice branch
 create <branch> --from main` makes each branch under it there as the app,

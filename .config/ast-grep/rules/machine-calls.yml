@@ -1,0 +1,45 @@
+# The function that decides each change of a branch calls nothing outside it
+# (`each-branchs-queue-is-a-state-machine-built-from-its-events@5dd71e94416f`):
+# what it needs of a clock, of Git, of a runner or of a forge is read before
+# the turn and comes with the message. So no file of `machine/` names a seam
+# that reaches outside, sluice's own hold of the seams, a clock or a process.
+# A clock is barred by its own name, whatever path it is named with: a length
+# of time, or a time that the message gives, reads none.
+# The cases are under tests/.
+id: machine-calls
+language: Rust
+severity: error
+message: the function that decides names a seam, a clock or a process
+note: |-
+  crates/sluice-core/src/machine/ decides from a branch's state and a message
+  alone. Read what the decision needs before the turn, and carry it in the
+  message with the revision that it was read at.
+files:
+  - crates/sluice-core/src/machine/**
+rule:
+  any:
+    - kind: type_identifier
+      regex: '^(Checkout|Tests|Driver|Deliveries|Approvals|Quarantine|Seams|Sluice|Clock|SystemClock|Command|SystemTime|Instant|Utc|Local)$'
+    - kind: identifier
+      regex: '^(Checkout|Tests|Driver|Deliveries|Approvals|Quarantine|Seams|Sluice|Clock|SystemClock|Command|SystemTime|Instant|Utc|Local)$'
+    - kind: scoped_identifier
+      regex: '^(std::(process|fs|net|env|thread))(::|$)'
+    - kind: scoped_use_list
+      has:
+        field: path
+        regex: '^(std::(process|fs|net|env|thread))(::|$)'
+    # The branch and the records are types of the function's own names, so
+    # their seams are known by the path that they are named with.
+    - kind: scoped_type_identifier
+      regex: '^sluice_seams::(Branch|State)$'
+    - kind: identifier
+      regex: '^(Branch|State)$'
+      inside:
+        kind: use_list
+        inside:
+          kind: scoped_use_list
+          has:
+            field: path
+            regex: '^sluice_seams$'
+    - kind: scoped_identifier
+      regex: '^sluice_seams::(Branch|State)$'

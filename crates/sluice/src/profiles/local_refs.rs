@@ -24,7 +24,8 @@ use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
 use gix::refs::Target;
 use gix::ObjectId;
 use sluice_seams::{
-    Branch, ContestingCommit, Formed, HostCopy, LandingCommit, Merges, Moved, Named, Rev,
+    Branch, ContestingCommit, Formed, Holder, HostCopy, Landed, LandingCommit, Merges, Moved,
+    Named, Over, Rev, Taken,
 };
 
 use crate::identity::Author;
@@ -553,15 +554,12 @@ impl LocalRefs {
     /// One ref edit, as sluice; a ref found other than `change` expects is
     /// reported, never retried blind.
     fn transact(&self, name: &str, change: Change) -> Result<Moved> {
-        let edit = RefEdit {
-            change,
-            name: name
-                .to_string()
-                .try_into()
-                .map_err(|e| anyhow!("{name} is not a ref name: {e}"))?,
-            deref: false,
-        };
-        let branch = name;
+        self.transact_together(name, vec![edit_of(name, change)?])
+    }
+
+    /// `edits` made in one transaction, all or none, `branch` the ref that a
+    /// failure names.
+    fn transact_together(&self, branch: &str, edits: Vec<RefEdit>) -> Result<Moved> {
         let who = signature(
             &Author::sluice(),
             std::time::SystemTime::now()
@@ -572,7 +570,7 @@ impl LocalRefs {
         let mut buf = gix::date::parse::TimeBuf::default();
         match self
             .repo()
-            .edit_references_as([edit], Some(who.to_ref(&mut buf)))
+            .edit_references_as(edits, Some(who.to_ref(&mut buf)))
         {
             Ok(_) => Ok(Moved::Moved),
             Err(e) => {
@@ -588,7 +586,7 @@ impl LocalRefs {
                     .downcast_any_ref::<std::io::Error>()
                     .is_some_and(|io| io.kind() == std::io::ErrorKind::AlreadyExists)
                 {
-                    Err(anyhow!("git holds the lock on {name}: {e}"))
+                    Err(anyhow!("git holds the lock on {branch}: {e}"))
                 } else {
                     Err(anyhow!("moving {branch}: {e}"))
                 }
@@ -757,10 +755,10 @@ impl LocalRefs {
             .map_err(|e| anyhow!("the merge base of {a} and {b}: {e}"))
     }
 
-    fn write_commit(
+    fn write_commit<const N: usize>(
         &self,
         tree: ObjectId,
-        parents: [ObjectId; 2],
+        parents: [ObjectId; N],
         message: &str,
         author: &Author,
         seconds: i64,
@@ -783,10 +781,32 @@ impl LocalRefs {
         Ok(Rev::new(id.to_string()))
     }
 
+    /// A commit with no parent whose tree holds `file` alone, of `bytes`,
+    /// written with no process as sluice at the epoch, so the same bytes are
+    /// one commit wherever and whenever they are written.
+    pub fn root_commit(&self, file: &str, bytes: &[u8], message: &str) -> Result<Rev> {
+        let repo = self.repo();
+        let blob = repo
+            .write_blob(bytes)
+            .map_err(|e| anyhow!("writing a blob: {e}"))?
+            .detach();
+        let mut tree = repo
+            .edit_tree(ObjectId::empty_tree(gix::hash::Kind::Sha1))
+            .map_err(|e| anyhow!("making a tree: {e}"))?;
+        tree.upsert(file, gix::objs::tree::EntryKind::Blob, blob)
+            .map_err(|e| anyhow!("putting {file} in a tree: {e}"))?;
+        let tree = tree
+            .write()
+            .map_err(|e| anyhow!("writing a tree: {e}"))?
+            .detach();
+        self.write_commit(tree, [], message, &Author::sluice(), 0)
+    }
+
     /// The git command, for what gix has no equivalent of. Its identity,
     /// [`Author::sluice`], since no command it runs writes a commit, and
     /// its configuration are pinned, nothing it inherits from a hook or a
-    /// session points it elsewhere, and it reads nothing from stdin.
+    /// session points it elsewhere, and it reads nothing from stdin. It has
+    /// [`sluice_seams::MERGE_WITHIN`], since its branch waits for it.
     fn git(&self, args: &[&str]) -> Result<Output> {
         let sluice = Author::sluice();
         let programs = self.programs.as_ref().ok_or_else(|| {
@@ -813,7 +833,7 @@ impl LocalRefs {
             .env("GIT_COMMITTER_EMAIL", &sluice.email)
             .stdin(Stdio::null());
         programs
-            .output("git", command)
+            .output_within("git", command, sluice_seams::MERGE_WITHIN)
             .with_context(|| format!("running git {}", args.join(" ")))
     }
 }
@@ -825,6 +845,18 @@ fn signature(author: &Author, seconds: i64) -> gix::actor::Signature {
         email: author.email.as_str().into(),
         time: gix::date::Time { seconds, offset: 0 },
     }
+}
+
+/// The edit that makes `change` of the ref `name` itself.
+fn edit_of(name: &str, change: Change) -> Result<RefEdit> {
+    Ok(RefEdit {
+        change,
+        name: name
+            .to_string()
+            .try_into()
+            .map_err(|e| anyhow!("{name} is not a ref name: {e}"))?,
+        deref: false,
+    })
 }
 
 fn full_name(branch: &str) -> String {
@@ -873,6 +905,63 @@ fn merged(stdout: &[u8], code: Option<i32>) -> Option<Merged> {
 /// Whether `text` is hexadecimal digits alone.
 fn is_hex(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+impl LocalRefs {
+    /// The tip of each branch of `remote` as last fetched. Its `HEAD` names
+    /// one of them, or one that is gone, so it is left out.
+    pub fn tips_of(&self, remote: &str) -> Result<Vec<Rev>> {
+        let prefix = format!("refs/remotes/{remote}/");
+        let repo = self.repo();
+        let refs = repo
+            .references()
+            .map_err(|e| anyhow!("reading {prefix}: {e}"))?;
+        let refs = refs
+            .prefixed(prefix.as_str())
+            .map_err(|e| anyhow!("reading {prefix}: {e}"))?;
+        let mut tips = Vec::new();
+        for r in refs {
+            let r = r.map_err(|e| anyhow!("reading {prefix}: {e}"))?;
+            if let gix::refs::TargetRef::Object(id) = r.target() {
+                tips.push(Rev::new(id.to_string()));
+            }
+        }
+        Ok(tips)
+    }
+
+    /// The highest number of a submission that a landing on the first-parent
+    /// line of one of `tips` names in its trailers, none where none does. The
+    /// whole of each line is read, and what they share is read once.
+    pub fn highest_submission(&self, tips: &[&Rev]) -> Result<Option<i64>> {
+        let repo = self.repo();
+        let ids = tips.iter().map(|tip| self.id(tip));
+        let walk = repo
+            .rev_walk(ids.collect::<Result<Vec<_>>>()?)
+            .first_parent_only()
+            .all()
+            .map_err(|e| anyhow!("the commits of {tips:?}: {e}"))?;
+        let mut highest = None;
+        for commit in walk {
+            let id = commit
+                .map_err(|e| anyhow!("the commits of {tips:?}: {e}"))?
+                .id;
+            let commit = repo
+                .find_commit(id)
+                .map_err(|e| anyhow!("reading the commit {id}: {e}"))?;
+            let message = commit.message_raw_sloppy().to_string();
+            highest = highest.max(submission_in(&message));
+        }
+        Ok(highest)
+    }
+}
+
+/// The number that a landing's `message` names in its last paragraph.
+fn submission_in(message: &str) -> Option<i64> {
+    let (_, trailers) = message.trim_end().rsplit_once("\n\n")?;
+    let numbers = trailers
+        .lines()
+        .filter_map(|line| line.strip_prefix("Sluice-Submission: "));
+    numbers.filter_map(|n| n.trim().parse().ok()).max()
 }
 
 impl Branch for LocalRefs {
@@ -1093,13 +1182,24 @@ impl Branch for LocalRefs {
         Ok(Some(Rev::new(oldest.to_string())))
     }
 
-    fn move_to(&self, branch: &str, expected: &Rev, to: &Rev) -> Result<Moved> {
+    fn remote(&self, _: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    /// A branch in the host's own refs has no lead ref: no other host can
+    /// move it.
+    fn lead(&self, _: &str) -> Result<Option<Holder>> {
+        Ok(None)
+    }
+
+    fn take_lead(&self, _: &str, _: &Holder, _: Over<'_>) -> Result<Taken> {
+        Ok(Taken::Named)
+    }
+
+    fn move_to(&self, branch: &str, _: &Holder, expected: &Rev, to: &Rev) -> Result<Landed> {
         let from = self.id(expected)?;
-        self.edit(
-            branch,
-            PreviousValue::MustExistAndMatch(Target::Object(from)),
-            to,
-        )
+        let expected = PreviousValue::MustExistAndMatch(Target::Object(from));
+        self.edit(branch, expected, to).map(Landed::from)
     }
 
     fn make(&self, branch: &str, at: &Rev) -> Result<Moved> {
@@ -1114,17 +1214,46 @@ impl Branch for LocalRefs {
         }
     }
 
-    fn remove(&self, branch: &str, expected: &Rev) -> Result<Moved> {
+    fn remove(&self, branch: &str, _: &Holder, expected: &Rev) -> Result<Landed> {
         let from = self.id(expected)?;
         let change = Change::Delete {
             expected: PreviousValue::MustExistAndMatch(Target::Object(from)),
             log: RefLog::AndReference,
         };
         match self.transact(&full_name(branch), change) {
-            Ok(Moved::Moved) => Ok(Moved::Moved),
+            Ok(Moved::Moved) => Ok(Landed::Moved),
             other => match self.held(branch)? {
-                found if found.as_ref() != Some(expected) => Ok(Moved::Elsewhere(found)),
-                _ => other,
+                found if found.as_ref() != Some(expected) => Ok(Landed::Elsewhere(found)),
+                _ => other.map(Landed::from),
+            },
+        }
+    }
+
+    fn set_aside(&self, branch: &str, to: &str, _: &Holder, expected: &Rev) -> Result<Landed> {
+        let at = Target::Object(self.id(expected)?);
+        let made = Change::Update {
+            log: LogChange {
+                mode: RefLog::AndReference,
+                force_create_reflog: false,
+                message: format!("sluice: move {branch} aside").into(),
+            },
+            expected: PreviousValue::MustNotExist,
+            new: at.clone(),
+        };
+        let gone = Change::Delete {
+            expected: PreviousValue::MustExistAndMatch(at),
+            log: RefLog::AndReference,
+        };
+        let old = full_name(branch);
+        let edits = vec![edit_of(&full_name(to), made)?, edit_of(&old, gone)?];
+        match self.transact_together(&old, edits) {
+            Ok(Moved::Moved) => Ok(Landed::Moved),
+            other => match self.held(branch)? {
+                found if found.as_ref() != Some(expected) => Ok(Landed::Elsewhere(found)),
+                _ => match other {
+                    Err(e) => Err(e),
+                    Ok(_) => bail!("{to} is there already, so {branch} stays where it was"),
+                },
             },
         }
     }
@@ -1135,7 +1264,16 @@ mod tests {
     use super::*;
 
     use crate::scratch_repo::ScratchRepo;
-    use sluice_seams::{HostCopy, Merges, Moved};
+    use sluice_seams::{HostCopy, Merges};
+
+    /// Who moves a branch, which one in the host's own refs reads nothing of.
+    fn by() -> Holder {
+        Holder {
+            client: "client-host".into(),
+            host: "host".into(),
+            take: 1,
+        }
+    }
 
     /// A repository whose `main` is a root commit, with `bolt/x` one
     /// commit on from it: the repository, `main` and `bolt/x`.
@@ -1146,6 +1284,23 @@ mod tests {
         repo.set_ref("refs/heads/main", &main);
         repo.set_ref("refs/heads/bolt/x", &x);
         (repo, main, x)
+    }
+
+    /// A branch moves aside whole: its new name is at its commit and its old
+    /// one is free. One found elsewhere stays, and no new name is made.
+    #[test]
+    fn a_branch_moves_aside_whole_or_not_at_all() {
+        crate::in_kit(|kit, _| {
+            let (repo, main, x) = two_branches(kit.state(), "aside");
+            let r = LocalRefs::open(repo.path()).unwrap();
+            let stale = r.set_aside("bolt/x", "ended/bolt/x", &by(), &main);
+            assert_eq!(stale.unwrap(), Landed::Elsewhere(Some(x.clone())));
+            assert_eq!(r.held("ended/bolt/x").unwrap(), None);
+            let moved = r.set_aside("bolt/x", "ended/bolt/x", &by(), &x);
+            assert_eq!(moved.unwrap(), Landed::Moved);
+            assert_eq!(r.held("bolt/x").unwrap(), None);
+            assert_eq!(r.held("ended/bolt/x").unwrap(), Some(x));
+        })
     }
 
     /// An existing, a missing and a packed branch are read.
@@ -1231,24 +1386,27 @@ mod tests {
             let (repo, _, old) = two_branches(kit.state(), "move");
             let new = repo.commit(&[&old], &[("b", "2\n")]);
             let r = LocalRefs::open(repo.path()).unwrap();
-            assert_eq!(r.move_to("bolt/x", &old, &new).unwrap(), Moved::Moved);
+            assert_eq!(
+                r.move_to("bolt/x", &by(), &old, &new).unwrap(),
+                Landed::Moved
+            );
             assert_eq!(r.held("bolt/x").unwrap(), Some(new.clone()));
             let log =
                 std::fs::read_to_string(repo.git_dir().join("logs/refs/heads/bolt/x")).unwrap();
             assert!(log.contains("sluice: land on bolt/x"), "{log}");
             assert_eq!(
-                r.move_to("bolt/x", &old, &old).unwrap(),
-                Moved::Elsewhere(Some(new.clone()))
+                r.move_to("bolt/x", &by(), &old, &old).unwrap(),
+                Landed::Elsewhere(Some(new.clone()))
             );
             assert_eq!(r.held("bolt/x").unwrap(), Some(new.clone()));
             let lock = repo.git_dir().join("refs/heads/bolt/x.lock");
             std::fs::write(&lock, "").unwrap();
-            assert!(r.move_to("bolt/x", &new, &old).is_err());
+            assert!(r.move_to("bolt/x", &by(), &new, &old).is_err());
             std::fs::remove_file(&lock).unwrap();
             std::fs::remove_file(repo.git_dir().join("refs/heads/bolt/x")).unwrap();
             assert_eq!(
-                r.move_to("bolt/x", &new, &old).unwrap(),
-                Moved::Elsewhere(None)
+                r.move_to("bolt/x", &by(), &new, &old).unwrap(),
+                Landed::Elsewhere(None)
             );
             assert_eq!(r.held("bolt/x").unwrap(), None);
         })
@@ -1270,14 +1428,14 @@ mod tests {
                     std::thread::spawn(move || {
                         let r = LocalRefs::open(&dir).unwrap();
                         start.wait();
-                        r.move_to("bolt/x", &old, &to)
+                        r.move_to("bolt/x", &by(), &old, &to)
                     })
                 })
                 .collect();
             let results: Vec<_> = moves.into_iter().map(|h| h.join().unwrap()).collect();
             let moved = results
                 .iter()
-                .filter(|r| matches!(r, Ok(Moved::Moved)))
+                .filter(|r| matches!(r, Ok(Landed::Moved)))
                 .count();
             assert_eq!(moved, 1, "{results:?}");
         })
@@ -1297,7 +1455,10 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
             let r = LocalRefs::open(repo.path()).unwrap();
-            assert_eq!(r.move_to("bolt/x", &old, &new).unwrap(), Moved::Moved);
+            assert_eq!(
+                r.move_to("bolt/x", &by(), &old, &new).unwrap(),
+                Landed::Moved
+            );
         })
     }
 
@@ -1522,6 +1683,82 @@ mod tests {
             }
             assert_eq!(commit.message_raw().unwrap(), "sluice candidate\n");
         })
+    }
+
+    /// A landing of `head` on `onto` in `r`, whose message ends with the
+    /// paragraph `trailers`.
+    fn landing(r: &LocalRefs, onto: &Rev, head: &Rev, trailers: &str) -> Rev {
+        let commit = LandingCommit {
+            tree_of: head.clone(),
+            parent: onto.clone(),
+            head: head.clone(),
+            message: format!("chore(land): a unit\n\n{trailers}"),
+        };
+        r.commit_as(&commit, &Author::sluice()).unwrap()
+    }
+
+    /// The highest submission of a branch is the highest that any landing on
+    /// its line names, the newest or not, whatever commits that name none lie
+    /// between them; a line whose commits name none has none, and a revision
+    /// that this host lacks is an error.
+    #[test]
+    fn the_highest_submission_is_of_every_landing_on_the_line() {
+        crate::in_kit(|kit, _| {
+            let (repo, main, x) = two_branches(kit.state(), "highest");
+            let r = LocalRefs::open(repo.path()).unwrap();
+            assert_eq!(r.highest_submission(&[&main]).unwrap(), None);
+            assert_eq!(r.highest_submission(&[&x]).unwrap(), None);
+            let seven = landing(&r, &main, &x, "Sluice-Submission: 7\n");
+            assert_eq!(r.highest_submission(&[&seven]).unwrap(), Some(7));
+            let twelve = landing(&r, &seven, &x, "Sluice-Submission: 12\n");
+            let plain = repo.commit(&[&twelve], &[("a", "2\n")]);
+            let nine = landing(&r, &plain, &x, "Sluice-Submission: 9\n");
+            let top = repo.commit(&[&nine], &[("a", "3\n")]);
+            assert_eq!(r.highest_submission(&[&top]).unwrap(), Some(12));
+            let missing = Rev::new("0123456789abcdef0123456789abcdef01234567");
+            assert!(r.highest_submission(&[&missing]).is_err());
+        })
+    }
+
+    /// A landing on another branch, which a landing brings in by its second
+    /// parent, is none of this branch's: its number does not count.
+    #[test]
+    fn a_landing_on_a_merged_branch_names_no_submission_of_this_one() {
+        crate::in_kit(|kit, _| {
+            let (repo, main, x) = two_branches(kit.state(), "highest-merged");
+            let r = LocalRefs::open(repo.path()).unwrap();
+            let bolt = landing(&r, &x, &main, "Sluice-Submission: 90\n");
+            assert_eq!(r.highest_submission(&[&bolt]).unwrap(), Some(90));
+            let three = landing(&r, &main, &bolt, "Sluice-Submission: 3\n");
+            assert_eq!(r.highest_submission(&[&three]).unwrap(), Some(3));
+            let unnamed = landing(&r, &main, &bolt, "Reviewed-By: a person\n");
+            assert_eq!(r.highest_submission(&[&unnamed]).unwrap(), None);
+        })
+    }
+
+    /// A message's number is the highest of its trailers, which are its last
+    /// paragraph alone; a message of one paragraph, a line that only holds
+    /// the trailer's words and a value that is no number name none.
+    #[test]
+    fn a_landings_number_is_read_from_its_trailers_alone() {
+        let several = "chore(land): a train\n\nSluice-Submission: 4\n\
+                       Sluice-Submission: 11\nSluice-Submission: 5\n\
+                       Sluice-Judged-At: 0123456\n";
+        assert_eq!(submission_in(several), Some(11));
+        assert_eq!(
+            submission_in("Land\n\nSluice-Submission: 8\n\nSluice-Submission: 2\n\n"),
+            Some(2)
+        );
+        for none in [
+            "",
+            "Land #7",
+            "Sluice-Submission: 7",
+            "Land\n\nSluice-Submission: 7\n\nSluice-From: agent (unit/u)\n",
+            "Land\n\nNames Sluice-Submission: 7\n",
+            "Land\n\nSluice-Submission: seven\n",
+        ] {
+            assert_eq!(submission_in(none), None, "{none:?}");
+        }
     }
 
     /// A revision this host lacks is an error before anything is merged,
@@ -1767,6 +2004,47 @@ mod tests {
             let mut both = vec![own, take];
             both.sort();
             assert_eq!(lacked, both);
+        })
+    }
+
+    /// `a-call-that-can-wait-never-holds-a-queue@86cf773b3995`: a merge that
+    /// hangs is ended after five minutes, and fails with git's own command,
+    /// so its branch goes on.
+    #[test]
+    fn a_merge_that_hangs_is_ended_at_its_limit() {
+        use weir_resident::children::{Call, Ended, Halt, Run, Stopped};
+        /// A git that never ends: its limit ends it.
+        struct Hangs(Mutex<Vec<std::time::Duration>>);
+        impl Run for Hangs {
+            fn output(&self, call: Call, _: &Halt) -> std::io::Result<Ended> {
+                self.0.lock().unwrap().push(call.limit());
+                Ok(Ended {
+                    status: None,
+                    stopped: Some(Stopped::AtLimit),
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                    stdout_cut: false,
+                    stderr_cut: false,
+                })
+            }
+        }
+        crate::in_kit(|kit, _| {
+            let (repo, main, x) = two_branches(kit.state(), "hangs");
+            let hangs = std::sync::Arc::new(Hangs(Mutex::default()));
+            let r = LocalRefs::open(repo.path())
+                .unwrap()
+                .running(crate::programs::Programs::new(
+                    hangs.clone(),
+                    None,
+                    crate::runs::fake::Unscripted::given(),
+                ));
+            let said = format!("{:#}", r.form(&main, &x).unwrap_err());
+            assert!(
+                said.contains("merge-tree") && said.contains("AtLimit"),
+                "{said}"
+            );
+            let five = std::time::Duration::from_secs(300);
+            assert_eq!(*hangs.0.lock().unwrap(), [five]);
         })
     }
 

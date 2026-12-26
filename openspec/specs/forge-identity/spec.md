@@ -330,26 +330,6 @@ It SHALL ask for no environment and no key of the app's.
   (`forge_check_asks_for_no_environment` in
   `crates/sluice/src/profiles/github/tests.rs`)
 
-### Requirement: A commit pushed as the app names the app's bot
-Each landing commit sluice writes for a branch it pushes to GitHub as
-its app, and each records commit it writes on a remote it pushes to as
-its app, SHALL have the app's bot as its author and committer: the
-bot's login, the app's slug followed by `[bot]`, at
-`<bot user id>+<login>@users.noreply.github.com` (record 0019 as
-amended 2026-11-18).
-
-#### Scenario: A landing and its records pushed as the app
-- **WHEN** a request lands on `main` on GitHub, the host's `[forge]` naming the app whose bot GitHub names `sluice[bot]` with user id 900042
-- **THEN** the landing commit on `main` and the commit on `refs/sluice/state/main` each have `sluice[bot] <900042+sluice[bot]@users.noreply.github.com>` as their author and committer
-  (`a_landing_and_its_records_name_the_apps_bot` in
-  `crates/sluice/tests/profiles/pull_requests.rs`)
-
-#### Scenario: A records commit pushed as the identity
-- **WHEN** a host that reaches the records' remote as an identity writes a branch's state
-- **THEN** the commit on `refs/sluice/state/<branch>` names the identity's author as its author and committer, and a host that reaches the remote with its own credentials names `sluice <sluice@localhost>`
-  (`a_records_commit_names_whoever_pushes_it` in
-  `crates/sluice/tests/remote_refs.rs`)
-
 ### Requirement: A commit sluice does not push as the app names sluice
 A commit sluice writes on a branch in the host's own refs, on a branch
 or a records remote it pushes to with the host's own credentials, or on
@@ -452,16 +432,19 @@ own words and that its pools went unread, and exit non-zero (record
   `crates/sluice/tests/profiles/forge.rs`)
 
 ### Requirement: git sends no header its configuration stores
+
 A fetch or push sluice makes as its app SHALL send the remote no header
 git's configuration stores for the remote's address in place of the
 app's token, as `actions/checkout` stores its job's token (record 0019
 as amended 2026-11-18).
 
 #### Scenario: A job's token the checkout stored
-- **WHEN** the repository's config holds `http.https://github.com/.extraheader` with the job's own token, and `sluice job record` pushes the run's record as the app
-- **THEN** the push carries the app's token alone, and GitHub records it by the app
-  (`a_header_gits_configuration_holds_is_never_sent_as_the_identity` in
-  `crates/sluice/tests/pushed_refs.rs`)
+
+- **WHEN** the repository's config holds
+  `http.https://github.com/.extraheader` with the job's own token, and
+  sluice pushes a landing with the app's token
+- **THEN** the push carries the app's token alone, and GitHub records it
+  by the app
 
 ### Requirement: A refusal of git's own credential names it
 A call the remote refused on a credential git sent of its own, never
@@ -594,3 +577,20 @@ or the cloud changes.
 #### Scenario: A host the cloud removed
 - **WHEN** the cloud refuses the ask with `401` and `removed`
 - **THEN** the call fails with `asking the cloud for o/r's token through <host.toml>`, followed by weir's words holding `removed` and the cloud's words (`a_repository_no_drive_holds_and_a_removed_host_are_refused_naming_it`)
+
+### Requirement: A landing pushed as the app names the app's bot
+
+Each landing commit sluice writes for a branch it pushes to GitHub as
+its app SHALL have the app's bot as its author and committer: the bot's
+login, the app's slug followed by `[bot]`, at `<bot user
+id>+<login>@users.noreply.github.com` (record 0019 as amended
+2026-11-18).
+
+#### Scenario: A landing pushed as the app
+
+- **WHEN** a request lands on `main` on GitHub, the host's `[forge]`
+  naming the app whose bot GitHub names `sluice[bot]` with user id
+  900042
+- **THEN** the landing commit on `main` has `sluice[bot]
+  <900042+sluice[bot]@users.noreply.github.com>` as its author and
+  committer

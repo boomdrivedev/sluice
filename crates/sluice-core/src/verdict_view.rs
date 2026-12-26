@@ -32,7 +32,7 @@ impl Sluice<'_> {
         let snapshot = self.state_read(branch)?;
         let log = Line::read_log(&snapshot)?;
         let line = Line::load(branch, snapshot)?;
-        let sub = match line.subs.get(&id) {
+        let mut sub = match line.subs.get(&id) {
             Some(s) => s.clone(),
             None => match self.finished_sub(branch, id)? {
                 Some(s) => s,
@@ -55,6 +55,7 @@ impl Sluice<'_> {
             true => Vec::new(),
             false => parse_lines(&self.seams.state.results_for(branch, &ask)?)?,
         };
+        self.explain(branch, &mut sub);
         let mut view = verdict_view(&sub, &ahead, &results, &log);
         if view.standing == Standing::Testing {
             let candidate = line
@@ -314,6 +315,7 @@ fn rows(sub: &Submission, combination: &Rev, results: &[ResultLine]) -> Vec<Row>
                     .map(|k| contradicted(&k.other)),
                 not_run: None,
                 failed_by: Vec::new(),
+                failed_by_left_out: 0,
                 unsigned: failed.and_then(|f| f.unsigned.clone()),
                 unsigned_pass: failed.and_then(|f| f.unsigned_pass.clone()),
                 settings: Vec::new(),
@@ -358,6 +360,7 @@ fn rows(sub: &Submission, combination: &Rev, results: &[ResultLine]) -> Vec<Row>
             flaky: f.flaky.as_ref().map(|k| contradicted(&k.other)),
             not_run: f.not_run.clone(),
             failed_by: f.failed_by.clone(),
+            failed_by_left_out: f.failed_by_left_out,
             unsigned: f.unsigned.clone(),
             unsigned_pass: f.unsigned_pass.clone(),
             settings: f.settings.clone(),

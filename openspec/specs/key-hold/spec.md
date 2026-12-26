@@ -23,14 +23,14 @@ run again while it holds (C.6, 17, 20).
   under `a:test`, and the branch holds on `a:test` and `a/settings`
   with #1, logged once
   (`a_key_naming_a_file_the_tree_lacks_blames_no_one_and_holds_the_branch`
-  in `crates/sluice-conformance/tests/key_hold.rs`)
+  in `crates/sluice-conformance/tests/conformance/key_hold.rs`)
 
 #### Scenario: Rounds while it holds
 
 - **WHEN** five rounds run while the branch holds on #1
 - **THEN** no run starts and the hold is logged once
   (`a_held_entry_is_not_run_again_while_the_branch_holds` in
-  `crates/sluice-conformance/tests/key_hold.rs`)
+  `crates/sluice-conformance/tests/conformance/key_hold.rs`)
 
 #### Scenario: The check profile names the file
 
@@ -57,14 +57,14 @@ on the branch (10, 140).
   not read
 - **THEN** the hold stands and nothing is formed
   (`a_move_that_does_not_change_the_checks_inputs_keeps_the_hold` in
-  `crates/sluice-conformance/tests/key_hold.rs`)
+  `crates/sluice-conformance/tests/conformance/key_hold.rs`)
 
 #### Scenario: A revision that changes its inputs
 
 - **WHEN** the branch moves to a revision that adds `a/settings`
 - **THEN** the hold ends at that revision, and #1 is tested and lands
   (`a_revision_that_changes_the_checks_inputs_takes_the_entries_again`
-  in `crates/sluice-conformance/tests/key_hold.rs`)
+  in `crates/sluice-conformance/tests/conformance/key_hold.rs`)
 
 ### Requirement: Work not yet tried is tested while the branch holds
 
@@ -80,7 +80,7 @@ blamed for nothing (6, 10).
   holds on #1
 - **THEN** #2 is tested and lands, the hold ends, and #1 lands after it
   (`an_entry_that_changes_the_checks_inputs_lands_and_ends_the_hold` in
-  `crates/sluice-conformance/tests/key_hold.rs`)
+  `crates/sluice-conformance/tests/conformance/key_hold.rs`)
 
 #### Scenario: Work refused alike
 
@@ -88,7 +88,7 @@ blamed for nothing (6, 10).
   holds on #1
 - **THEN** #2 is tested once, blamed for nothing, and joins the hold
   (`an_entry_refused_alike_joins_the_hold` in
-  `crates/sluice-conformance/tests/key_hold.rs`)
+  `crates/sluice-conformance/tests/conformance/key_hold.rs`)
 
 #### Scenario: Work that fails while the branch holds
 
@@ -97,7 +97,7 @@ blamed for nothing (6, 10).
   `a/settings`
 - **THEN** #2 is blamed for `b:test` alone, and the hold keeps #1 alone
   (`an_entry_that_fails_while_the_branch_holds_is_blamed` in
-  `crates/sluice-conformance/tests/key_hold.rs`)
+  `crates/sluice-conformance/tests/conformance/key_hold.rs`)
 
 ### Requirement: A held submission stays its submitter's
 
@@ -110,7 +110,7 @@ submission it holds is left (5, 67).
 - **WHEN** the operator withdraws #1, the one submission the hold holds
 - **THEN** #1 is withdrawn and the hold ends
   (`a_held_entry_is_withdrawn_and_the_hold_ends_with_its_last` in
-  `crates/sluice-conformance/tests/key_hold.rs`)
+  `crates/sluice-conformance/tests/conformance/key_hold.rs`)
 
 ### Requirement: The branch's status says the hold
 
@@ -130,7 +130,7 @@ hold as `key_held` (26).
   (`a_hold_on_a_key_is_said_with_its_check_file_and_entries` in
   `crates/sluice/src/words.rs`;
   `a_key_naming_a_file_the_tree_lacks_blames_no_one_and_holds_the_branch`
-  in `crates/sluice-conformance/tests/key_hold.rs`)
+  in `crates/sluice-conformance/tests/conformance/key_hold.rs`)
 
 ### Requirement: A failure is reported before a hold
 
@@ -149,7 +149,7 @@ run (`a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`).
   `1:failed` naming `a:format`, nothing is recorded under `a:test`'s
   key, and the log holds no `key_held` line
   (`a_failure_beside_a_key_the_tree_lacks_is_told_and_holds_nothing` in
-  `crates/sluice-conformance/tests/key_hold.rs`)
+  `crates/sluice-conformance/tests/conformance/key_hold.rs`)
 
 #### Scenario: The work behind the one blamed
 
@@ -158,7 +158,7 @@ run (`a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`).
 - **THEN** #1 is blamed for `a:format`, #2 is tested again without #1
   and blamed for nothing, and the branch then holds with #2 alone
   (`the_work_behind_a_failure_holds_alone` in
-  `crates/sluice-conformance/tests/key_hold.rs`)
+  `crates/sluice-conformance/tests/conformance/key_hold.rs`)
 
 #### Scenario: A run past its time limit
 
@@ -166,7 +166,7 @@ run (`a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`).
   key that names `a/settings`
 - **THEN** #1 is blamed as timed out, and the branch does not hold
   (`a_run_past_its_time_limit_holds_nothing` in
-  `crates/sluice-conformance/tests/key_hold.rs`)
+  `crates/sluice-conformance/tests/conformance/key_hold.rs`)
 
 ### Requirement: Each waiting submission's session is told once of a hold
 
@@ -185,7 +185,7 @@ outcome is, under a key of that hold. It SHALL decide no outcome
   its own submission, `a:test` and `a/settings`, and all three are
   waiting and blamed for nothing
   (`a_hold_is_told_once_to_each_waiting_session` in
-  `crates/sluice-conformance/tests/key_hold.rs`)
+  `crates/sluice-conformance/tests/conformance/key_hold.rs`)
 
 #### Scenario: A submission that joins the hold
 
@@ -193,14 +193,14 @@ outcome is, under a key of that hold. It SHALL decide no outcome
   session was told
 - **THEN** #2's session is told once, and #1's is told nothing more
   (`an_entry_that_joins_a_hold_is_told_alone` in
-  `crates/sluice-conformance/tests/key_hold.rs`)
+  `crates/sluice-conformance/tests/conformance/key_hold.rs`)
 
 #### Scenario: A submission queued after a held one
 
 - **WHEN** #2 is submitted after #1, which the branch holds on
 - **THEN** #2 is not tested, and its session is told once of the hold
   (`an_entry_queued_after_a_held_one_is_told` in
-  `crates/sluice-conformance/tests/key_hold.rs`)
+  `crates/sluice-conformance/tests/conformance/key_hold.rs`)
 
 #### Scenario: A second hold
 
@@ -208,7 +208,7 @@ outcome is, under a key of that hold. It SHALL decide no outcome
   takes it
 - **THEN** #1's session is told once of the second hold, under another
   key (`a_second_hold_is_told_again` in
-  `crates/sluice-conformance/tests/key_hold.rs`)
+  `crates/sluice-conformance/tests/conformance/key_hold.rs`)
 
 #### Scenario: The words
 
@@ -235,8 +235,8 @@ given as the submission's outcome (50, 51).
 - **THEN** it gives #1 with `state` `waiting`, a `notice` naming
   `a:test` and `a/settings`, and a `delivery` under the hold's key
   (`a_holds_notice_is_collected_while_it_stands` in
-  `crates/sluice-conformance/tests/key_hold.rs`;
-  `a_hold_on_a_key_is_given_by_the_inbox` in `crates/sluice/tests/cli.rs`)
+  `crates/sluice-conformance/tests/conformance/key_hold.rs`;
+  `a_hold_on_a_key_is_given_by_the_inbox` in `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: The hold has ended
 
@@ -244,7 +244,7 @@ given as the submission's outcome (50, 51).
   ends, and #1 lands
 - **THEN** its inbox gives its landing under `1:landed` and nothing
   under the hold's key (`an_ended_holds_notice_is_handed_over_no_more`
-  in `crates/sluice-conformance/tests/key_hold.rs`)
+  in `crates/sluice-conformance/tests/conformance/key_hold.rs`)
 
 ### Requirement: The operator is told once of a hold
 
@@ -259,7 +259,7 @@ blamed, whichever host's run opened the hold
   joins the hold, and five more rounds run
 - **THEN** the host's log has one line naming the branch, `a:test` and
   `a/settings` (`a_hold_is_said_once_on_the_hosts_log` in
-  `crates/sluice-conformance/tests/key_hold.rs`)
+  `crates/sluice-conformance/tests/conformance/key_hold.rs`)
 
 ### Requirement: A pull request's check says that it waits on a hold
 

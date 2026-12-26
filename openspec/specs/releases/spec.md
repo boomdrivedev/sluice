@@ -124,7 +124,7 @@ words of timber's `dist.sh`, and pack nothing.
   compiler, `/usr/bin/c++` and `/usr/bin/ar`, and with no `SDKROOT`,
   `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET` or `NIX_LDFLAGS`
   ("a_macos_build_links_with_apples_toolchain_and_not_the_shells" in
-  `crates/sluice/tests/dist.rs`)
+  `crates/sluice/tests/in_process/dist.rs`)
 
 #### Scenario: A macOS binary that links a Nix library
 

@@ -56,9 +56,8 @@ task runner reads every check as affected, as the command runner does.
 
 #### Scenario: State that names no covering result
 
-- **WHEN** the branch's state says its revision is covered, as a sluice
-  from before this change wrote it, naming no result, and a submission
-  changes only docs
+- **WHEN** the branch's records say its revision is covered, naming no
+  result, and a submission changes only docs
 - **THEN** it takes the queue and lands through it, and the next docs
   submission after that landing lands beside, covered by the result at
   that landing
@@ -101,7 +100,7 @@ by no result
   then submits a change only to docs
 - **THEN** the docs land beside, covered by that combination's result
   (`a_combination_behind_a_landing_that_adds_a_check_runs_it_before_it_lands`
-  in `crates/sluice-conformance/tests/verdicts.rs`)
+  in `crates/sluice-conformance/tests/conformance/verdicts.rs`)
 
 ### Requirement: A combination under test keeps its result and lands with the work
 
@@ -328,3 +327,18 @@ nothing.
 - **THEN** the next round lands nothing of it, and once a second of
   `main`'s approvers approves its head, the round after lands it beside
   the queue, with nothing run
+
+### Requirement: A combination stands while git fails for a while
+
+Where git fails to merge the work landed beside a combination with it, the
+combination SHALL stand with its runs, land nothing, and be tried again at
+each round. Once git has failed so for ten minutes, the combination SHALL be
+formed again. A conflict SHALL have it formed again at once.
+
+#### Scenario: A disk that is full for a moment
+
+- **WHEN** work landed beside a combination under test, and git fails to
+  merge the two for less than ten minutes
+- **THEN** the combination lands with the runs that it has
+  (`a_combination_stands_while_git_fails_for_a_while` in
+  `crates/sluice-conformance/tests/conformance/beside.rs`)

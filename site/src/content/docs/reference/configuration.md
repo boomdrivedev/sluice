@@ -43,7 +43,7 @@ trust = ["confined", "sandbox"]
 |---|---|---|
 | `runner` | `"moon"` | Run moon tasks. sluice asks moon which tasks the combination affects and runs only those; a task whose inputs did not change replays its earlier result instead of running. |
 | | `"command"` | Run one command; exit 0 passes. Every test runs every time. For a repository without moon. |
-| `command` | a command | With `runner = "command"`, the command to run, e.g. `"tests/suite"`. |
+| `command` | a command | With `runner = "command"`, the command to run, e.g. `"tests/suite"`. Its one check is named by the command. A command of more than 128 characters, of several lines, or with a path of the computer or a secret in it is named by a shorter form of its words, which the status shows. |
 | `release` | a command | The release command: what removes what the tests handed to another process to keep, a container above all. It runs once a checkout is released, under the same executor, toolchain and environment as the tests, ports included. It runs for a worktree too when `sluice release` runs in it, whether or not sluice holds anything for it. In a worktree sluice holds nothing for, the default branch's command runs, with no ports. One that fails holds the checkout; see [`release_retries`](#release_retries). A list, the command first, or a string run by `sh -c`. |
 | `toolchain` | a command | Prints the shell the tests run in, e.g. `["devenv", "print-dev-env"]`. It is the first step of [equipping](#equipping-a-checkout) the checkout: it runs there, outside the sandbox, and every later step and the tests run inside it with what it printed. sluice reads nothing from it. A toolchain that fails runs nothing: no result is recorded, the checkout is released, and the combination is tested again, blaming nobody. After three runs in a row whose tests could not run, the combination is not passed, and each test is named with the toolchain's exit and what it printed. |
 | `not_run` | an exit or a list of them | Exits by which a test says it could not run here, e.g. `[77]`. A test that exits with one has no result. Unset, every exit but `0` is a fail. A test that needs a container engine, a database or a stack starts it, waits for it within the branch's [`timeout`](#timeout), and exits with one of these when it could not set up. |
@@ -124,7 +124,7 @@ however often it's tried, and `sluice status` names the host, the step
 that failed and its words. A command
 given to `sluice exec` after `--` is not held to `not_run`.
 
-On a branch whose state is on its remote, a test that passed counts only
+On a branch with signers, a test that passed counts only
 where moon's manifest of it is in the store moon keeps it in. sluice
 reads the manifest in the store moon's settings give the run and, where
 that store lacks it, in the checkout's own `.moon/cache`, which only that
@@ -298,12 +298,11 @@ never with a second name for one system.
 
 ## `[signers."<name>"]`: who may sign results
 
-A policy with signers keeps the state of every branch with a `remote`
-on that remote, so every host that submits to it reads and writes the
-same queue ([Executors and systems](/guides/executors-and-systems/)).
-A result counts there only when a signer the branch trusts signed it.
-A policy with no `[signers]` keeps every branch's state on the host,
-as before.
+On a branch with a `remote`, in a policy with signers, a result counts
+only when a signer the branch trusts signed it, whichever host ran it.
+Hosts that share a queue need this, and so do a pool and pull requests
+([Executors and systems](/guides/executors-and-systems/)). Any other
+branch counts the results recorded in its own store, unsigned.
 
 ```toml
 [signers.box]
@@ -319,11 +318,10 @@ ssh = ".config/sluice.sessions"
 |---|---|
 | `ssh` | An SSH public key in `allowed_signers` form, or the path in the repository of a file of them, one per host. A host signs with the private half its own [`[signing]`](#signing) names. |
 | `github` | A workflow's own identity on GitHub Actions: `{ workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }`, the workflow and the branch it runs from, in the repository the branch's remote is. A result counts only when that workflow on that branch signed it, checked against the roots sluice carries ([Running checks on a pool](/guides/pools/#github-actions)). |
-| `kms` | A key in AWS KMS: `{ key = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-...", public = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE..." }`, the key by its ARN, never an alias, and its public half, the base64 of its DER public key as KMS gives it, an `ECC_NIST_P256` key. A result counts only when that key signed it, which every host verifies with the public half, asking AWS nothing. A CodeBuild pool's sign build signs with it ([Running checks on a pool](/guides/pools/#a-codebuild-fleet)). |
 | `confined` | Whether results it signs may count as confined: no agent could reach the checkout or what the test wrote. Say it only of a host that runs no agents; sluice never works it out. The default is `false`. |
-| `systems` | The systems its results may say they ran on. The default is every system. An empty list, `systems = []`, claims no run and counts for no result, whatever the run's system. It is for hosts that only run a branch's queue. A branch trusts such a signer so that its hosts may run the queue and none of its checks, as a branch on a CodeBuild fleet trusts the hosts that run its queue. A host where agents run their checks signs as a signer that names its system, or `sluice exec` refuses its checks ([Running checks on a pool](/guides/pools/#test-side-by-side)). |
+| `systems` | The systems its results may say they ran on. The default is every system. An empty list, `systems = []`, claims no run and counts for no result, whatever the run's system. It is for hosts that only run a branch's queue. A branch trusts such a signer so that its hosts may run the queue and none of its checks, as where a pool takes every run. A host where agents run their checks signs as a signer that names its system, or `sluice exec` refuses its checks ([Running checks on a pool](/guides/pools/#when-a-pool-takes-a-run)). |
 
-A signer has exactly one `ssh`, one `github` or one `kms`.
+A signer has exactly one `ssh` or one `github`.
 
 ### `ssh`: one key, or a file of them
 
@@ -356,7 +354,7 @@ the signer. A host prints its own line with
 
 ## `[pools."<name>"]`: machines for a run no host takes
 
-A pool on GitHub or CodeBuild starts a machine for a run no host could
+A pool on GitHub starts a machine for a run no host could
 take now, none of its system having room or being there at all. A
 [pool of hosts](#hosts-a-pool-of-your-own-hosts) starts nothing: it names
 some of your own hosts, so a check can be kept to them. Either way, a
@@ -372,20 +370,14 @@ github = { workflow = ".github/workflows/sluice.yml" }
 signer = "github"
 runners = { linux-x64 = "ubuntu-24.04", macos-arm64 = "macos-15" }
 setup = "proto"
-
-[pools.codebuild]
-codebuild = { region = "us-east-1", sign = "sluice-sign" }
-signer = "codebuild"
-runners = { linux-x64 = "sluice-run-linux-x64" }
 ```
 
 | key | meaning |
 |---|---|
 | `github` | A pool on GitHub Actions: the workflow sluice starts for each run, which `sluice init actions` writes. Its signer is a `github` signer. While sluice's release is stuck, `action` names the commit of sluice's action that installs its fix build, by its full hash, and `sluice init actions` writes both workflows at it. |
-| `codebuild` | A pool on CodeBuild fleets: `region`, where its projects are, and `sign`, the project of the build that signs each run, which `sluice init codebuild` writes. Its signer is a `kms` signer. |
 | `hosts` | A [pool of hosts](#hosts-a-pool-of-your-own-hosts), always written `hosts = {}`. Its signer is an `ssh` signer. |
 | `signer` | The signer its results are signed as, one `[signers]` names, of the pool's kind. |
-| `runners` | For a pool that starts machines, and for each system it takes runs of, by `[systems]`'s names, the runner a GitHub pool asks for, or the run project of a CodeBuild pool's. A run of a system it names no runner for waits for a host. |
+| `runners` | For a pool that starts machines, and for each system it takes runs of, by `[systems]`'s names, the runner it asks for. A run of a system it names no runner for waits for a host. |
 | `setup` | For a pool on GitHub, the [setup](#setup-the-tools-on-a-pools-machine) of its machines: `proto`, `nix` or `devenv`, or a list of them. With none, its checks run in the job's own environment. |
 
 [Running checks on a pool](/guides/pools/) sets one up.
@@ -416,7 +408,7 @@ Each machine of the pool runs `sluice host`, signs with a key the signer
 lists, and takes runs itself, as any host does. sluice starts no job for
 the pool. The pool names no `runners`, since a machine runs the systems
 its signer may claim, and no `setup`, since its tools are its own. sluice
-refuses either one, and any key in `hosts`.
+refuses each of them, and any key in `hosts`.
 
 Give a pool a signer of its own. Every host that signs as the pool's
 signer is one of its machines, so a pool that signs as `sessions`, the
@@ -484,9 +476,7 @@ Name `nix` or `devenv` only for a pool whose checks build Nix packages.
 A pool whose checks build none names neither, so its machine installs no
 Nix.
 
-Only a pool on GitHub names a setup. A CodeBuild pool's runs keep
-`[tests] toolchain`, and sluice refuses a `setup` on one. sluice also
-refuses a setup it does not know, a name given twice, and a value of
+Only a pool on GitHub names a setup. sluice refuses a setup it does not know, a name given twice, and a value of
 another form, and names the setups it knows. A sluice older than the
 release that reads `setup` refuses a pool that names it, as it refuses
 every key it does not know. Name it once each host runs a newer sluice.
@@ -552,12 +542,14 @@ it is submitted again.
 sluice refuses, naming `[runs_on]` and the check:
 
 - a value that isn't a list of names, or an empty list;
-- a name that is neither `"hosts"` nor a pool of the policy, naming the
-  policy's pools;
 - a list that names one place twice;
 - a list that names `"hosts"` in a policy with a pool named `hosts`,
   which could mean either;
 - a key that names no check.
+
+A list may name a pool that the policy doesn't have. sluice reads the
+list without that name, and `sluice status` names the fault. A check left
+with no place runs nowhere, and nobody is blamed for it.
 
 sluice also refuses a policy whose branch requires a check that the keys
 naming it leave no place in common, naming the branch, the check and
@@ -813,7 +805,7 @@ when unset, so four tries in all, and `0` holds it after the first.
 Read from the branch's current revision, as the rest of its rules are.
 A held checkout never holds the branch: the queue goes on in other
 checkouts. `sluice status <branch>` lists it, and `sluice release
-sluice/try/<branch>/<n>` runs its release again or, with
+sluice/try/<branch>/<id>` runs its release again or, with
 `--accept-failure`, frees it without
 ([commands](/reference/commands/#checkouts-held-because-their-release-failed)).
 A preview's release is tried the same number of times.
@@ -839,7 +831,7 @@ the repository runs a sluice that reads it.
 
 Which results satisfy this branch.
 
-On a branch whose state is on its remote, in a policy with `[signers]`,
+On a branch with a `remote`, in a policy with `[signers]`,
 `trust` lists signer names: a result counts only when one of them signed
 it. Without `trust`, such a branch trusts no signer, and its policy's
 author names them.
@@ -861,7 +853,7 @@ its list may name a pool that only some of them trust. sluice starts no run
 of a branch in a pool it doesn't trust, and another place on the list runs
 the check.
 
-On a branch whose state is on this host, `trust` lists `"confined"` (no
+On any other branch, `trust` lists `"confined"` (no
 agent could reach the run) and executors (`"open"`, `"sandbox"`,
 `"container"`), and the results sluice starts here count unsigned. A
 branch without `trust` accepts every run sluice starts; one whose executor can never
@@ -874,9 +866,9 @@ let any replay count, is ignored, and `sluice status` warns of it.
 
 ### `confined`
 
-On a branch whose state is on its remote, `confined = true` counts only
-results whose signer has `confined = true`. On a branch whose state is
-on this host, list `"confined"` in `trust` instead; sluice refuses
+On a branch with a `remote`, in a policy with `[signers]`,
+`confined = true` counts only results whose signer has `confined = true`.
+On any other branch, list `"confined"` in `trust` instead; sluice refuses
 `confined` there.
 
 ### `systems`
@@ -913,10 +905,10 @@ tests on what the remote holds. A
 landing is a push that the remote takes only if its branch has not moved
 since the combination was formed. The local branch is then moved to
 match. A push the remote refuses because someone else pushed is
-reported, and the next round tests again on the new revision. Only the
-branch is pushed, and the state stays on the host, unless the policy
-has [`[signers]`](#signersname-who-may-sign-results): then the state is
-on the remote too, under `refs/sluice/`. A branch without
+reported, and the next round tests again on the new revision. Beside
+the branch, sluice pushes only the commits that hosts exchange and the
+ref that names the branch's lead, under `refs/sluice/`
+([state](/reference/state/#a-branch-on-a-remote)). A branch without
 `remote` is a local branch, and a `remote` the repository has no remote
 of that name for lands nothing and says so. A branch must be on its
 remote before anything is submitted to it: `sluice branch create
@@ -957,11 +949,10 @@ changes `.config/sluice.toml` can't loosen its own. They decide when
 sluice takes a pull request, never what it tests: that is `require`.
 The table needs `remote`, and sluice refuses a policy that has it
 without one. It needs
-[`[signers]`](#signersname-who-may-sign-results) too: then the branch's
-state is on its remote, and the host that keeps the branch there takes
-its pull requests in. In a policy with no `[signers]`, each host keeps
-its own state, so sluice refuses the branch alone, and reads every other
-branch as before:
+[`[signers]`](#signersname-who-may-sign-results) too, and the host that
+leads the branch takes its pull requests in. In a policy with no
+`[signers]`, sluice refuses the branch alone, and reads every other
+branch:
 
 ```text
 main takes pull requests, which only the host that keeps it on origin takes in, and its state is each host's own: name [signers] in .config/sluice.toml so its state is kept on origin, as `sluice init actions` names a pool's signer (137)
@@ -1045,10 +1036,12 @@ tasks:
 
 ### The list's records
 
-The list's records are version 7 of sluice's store's schema, as
-boomdrive-cloud defines it. A quarantine's record keeps each approval
-that its gate counted as the approval's own record holds it: the test
-it approves, its approver, when it was approved, and its signature.
+The list's records are events of the drive's store. The host that leads
+the default branch decides on the list, and a host that finds a flaky
+test and doesn't lead it asks for the test's quarantine. A quarantine's
+record keeps each approval that its gate counted as the approval's own
+record holds it: the test it approves, its approver, when it was
+approved, and its signature.
 
 ## `[costs]`: what a check costs a host
 
@@ -1124,8 +1117,14 @@ the run's files, so write it where your command takes that folder.
 sluice refuses a `[cache]` with no `push`, a `push` that isn't a string or
 has no `{folder}`, and any other key, naming `[cache]` and the key.
 
-This version of sluice reads the table and runs no push. Each branch's
-rules are the same with the table as without it.
+A [pool on GitHub](/guides/pools/#github-actions) runs the push, in the
+job that signs the run and before it signs. It pushes the files that the
+run's passed checks made, each named by its check's key, and runs none of
+the combination's code. The command is the one named at the commit that the
+workflow runs from, `GITHUB_SHA`, and runs in a checkout of that commit. So
+a push named on the branch of the signer's `ref`, such as `main`, serves the
+runs of every branch. A push that fails fails the job, so nothing of the run is
+signed. A host runs no push.
 
 A sluice older than the release that reads `[cache]` refuses the whole
 policy for it, as it refuses every table it does not know. Add the table
@@ -1185,9 +1184,6 @@ discovery = "60s"                # default: 60s; how often it asks for pull requ
 signer = "box"                   # the policy's name for this host's key
 key = "~/.config/sluice/signing" # an SSH private key on this host
 
-[aws]
-profile = "sluice-start"         # the AWS profile a CodeBuild pool is reached as
-
 [peers]
 lease = "5m"   # how long a quiet host keeps a branch
 alive = "2m"   # how often this host shows it is alive
@@ -1223,9 +1219,8 @@ early_check_interval = "5m" # default: 5m; a minute at least
 | [`[runs]`](#runs) | How many runs share the host's cores at once, how many of its cores they use, and how many runs are kept for submissions. | Always; each key has a default. |
 | [`[runs] systems`](#runs-systems) | The systems the host runs. | It runs only some of the systems a policy names. |
 | [`[forge]`](#forge) | The GitHub App sluice pushes as, its key or a command that gives its token, and how often sluice asks GitHub for a branch's pull requests. | It lands on a branch whose remote is on GitHub. |
-| [`[signing]`](#signing) | The signer the host signs its results as, and its key. | It runs checks for a branch whose state is on its remote. |
-| [`[aws]`](#aws) | The AWS profile sluice reaches a CodeBuild pool as. | It may run the queue of a branch whose runs go to a CodeBuild pool. |
-| [`[peers]`](#peers) | How long a quiet host keeps a branch, how often this host shows it is alive, and its name among the hosts. | It shares a branch's remote with other hosts. |
+| [`[signing]`](#signing) | The signer the host signs its results as, and its key. | It runs checks for a branch with signers. |
+| [`[peers]`](#peers) | How long a quiet host keeps a branch, how often this host shows it is alive, and its name among the hosts. | It shares a branch's queue with other hosts. |
 | [`[deliveries]`](#deliveries) | How long an outcome is owed to its worktree before it shows as expired. | Its agents confirm their outcomes sooner or later than in a week. |
 | [`[daemon]`](#daemon) | Whether the host's service manager keeps `sluice daemon` running, so no command starts sluice's host process. | A service manager keeps `sluice daemon` running for the user. |
 | [`[[caches]]`](#caches) | The caches every run on the host shares. | Its builds share a cache, a compile server's or the task runner's. |
@@ -1338,8 +1333,8 @@ and through another flake's module that imports it: it declares
 or run its checks, each have a file of their own, set up on each host in
 one of the two ways above. Each holds what is that host's alone: its own
 signer and key in `[signing]`, the systems it runs in `[runs] systems`,
-its own bound in `[runs]`, and `[peers] name` where two hosts share a
-name. Each host that lands a branch on GitHub names the app in its own
+its own bound in `[runs]`, and `[peers] name` where the host attached to
+the drive under another name than its host name. Each host that lands a branch on GitHub names the app in its own
 `[forge]`, with the app's key on that host. What the hosts share is the
 branch's policy, whose [`[signers]`](#signersname-who-may-sign-results)
 list each host's public key. The guide
@@ -1501,32 +1496,22 @@ policy's [`[signers]`](#signersname-who-may-sign-results), and the path
 of its SSH private key, `key`, whose public half the policy lists.
 sluice refuses a key file anyone but its owner may read, as it does
 `[forge] key`. A host with no `[signing]` records no result on a branch
-whose state is on its remote, and says so on every run. Make the key
+with signers, and says so on every run. Make the key
 with `ssh-keygen -t ed25519 -f ~/.config/sluice/signing -N ""`.
-
-### `[aws]`
-
-The AWS profile, `profile`, every call sluice makes to a CodeBuild pool
-on this host uses, as the AWS tools read it: its credentials, and its
-SSO session or credential command, from your AWS config. sluice uses it
-whatever profile the command that started sluice names, so a host that
-runs the queue of a branch on a fleet always reaches AWS as the role you
-gave it, the stack's start role. Without `[aws]`, sluice finds credentials as the
-AWS tools do, from the environment or the profile it names. sluice keeps
-no credential between calls.
 
 ### `[peers]`
 
-How long a branch whose state is on its remote stays with the host
-that last wrote it, and how often this host shows it is alive. The same
+How long a branch on a remote stays with the host that leads it, and how
+often this host shows it is alive. Both matter between hosts of one drive
+that syncs. The same
 for every branch the host serves, and never a branch's: a policy that
 sets either is refused.
 
 | key | meaning |
 |---|---|
-| `lease` | How long this host waits, having seen a branch's state stand unchanged, before it takes the branch from a host that has gone quiet. It counts by its own clock, never by the time another host wrote. The default is `"5m"`. |
-| `alive` | How long this host's sign of life may stand unchanged. While a repository has work in play, `sluice host` rewrites it at least twice in this time, however long a round or a release takes. A claim on a run lapses once its host's sign of life has stood unchanged this long, and another host runs it. It must be shorter than `lease`. The default is `"2m"`. |
-| `name` | What this host is called among the hosts that share a remote: in a branch's state as the host that runs its queue, and on the runs it claims. The default is the host's own name; give two instances on one machine a name each. |
+| `lease` | How long this host waits, having not seen a branch's lead connected to the store, before it takes the lead. It counts by its own clock, never by the time another host wrote. The default is `"5m"`. |
+| `alive` | How long a host may be away from the store before its claims lapse. `sluice host` stays connected to the drive's store while it runs, however long a round or a release takes, and that connection is its sign of life. A claim on a run lapses once its host has not been connected for this long, and another host runs it. It must be shorter than `lease`. The default is `"2m"`. |
+| `name` | What this host is called among the hosts that share a queue: as the lead of a branch, and on the runs it claims. The default is the host's own name. On a drive that syncs it must be the name that this computer attached under, because the cloud refuses any other; `sluice status` then gives the line to write. Where two hosts share a name, attach one again under a name of its own. |
 
 ### `[deliveries]`
 
@@ -1749,7 +1734,7 @@ At the start of each interval, the refresh lists the clones under the
 root and spreads its fetches across the interval, so no two start
 together. With four clones and an interval of four minutes, it fetches
 one each minute. Each fetch is the one a command makes, of every branch
-and of sluice's state, through the one fetch each repository has. A
+and of sluice's refs, through the one fetch each repository has. A
 command that asks while it runs, or within ten seconds of its start,
 gets its answer, and a refused fetch holds back the next for the wait
 after a refusal. The refresh passes over a clone that a command fetched

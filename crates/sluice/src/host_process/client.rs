@@ -13,7 +13,9 @@
 //! one uses the process as it is. The process that hands over starts afresh in
 //! place as the command's own executable, and the command uses the image
 //! started afresh. A host process of an older sluice can end instead, and the
-//! command then starts its own.
+//! command then starts its own. A command that starts a process, or has one
+//! start afresh, says at the terminal which records of an earlier sluice its
+//! repository holds ([`crate::earlier`]).
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -91,6 +93,50 @@ impl std::fmt::Display for Unanswered {
 
 impl std::error::Error for Unanswered {}
 
+/// How long a command waits for each line of what lasts, an act, a refresh
+/// or a wait, and never for the whole of it: six times the ten seconds
+/// after which `sluice host` sends a line
+/// (`sluice-host-sends-a-line-every-ten-seconds-while-it-makes-a-change`),
+/// and what flume waits for each.
+pub const LINE_WITHIN: Duration = Duration::from_secs(60);
+
+/// A host process that gave no line of what lasts within a command's bound
+/// for one: it hangs, and the command ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoLine {
+    pub within: Duration,
+    /// The host process's sluice, as words name it.
+    pub sluice: String,
+    pub pid: u32,
+}
+
+impl std::fmt::Display for NoLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "sluice's host process, {} (pid {}), gave no line within {:?}",
+            self.sluice, self.pid, self.within
+        )
+    }
+}
+
+impl std::error::Error for NoLine {}
+
+/// How long a command waits for each line of `request`: a bound where
+/// `sluice host` sends one while the request lasts, and none for a read,
+/// which it answers with one line.
+fn line_within(request: &Request) -> Option<Duration> {
+    let lasts = super::changes::is_change(request)
+        || matches!(request, Request::Refresh { .. } | Request::Wait { .. });
+    lasts.then_some(LINE_WITHIN)
+}
+
+/// Whether `e` is a read of the socket that ran out of its time.
+fn timed_out(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<std::io::Error>()
+        .is_some_and(|io| matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut))
+}
+
 /// A submit whose ask reached a host process, and whose answer could not
 /// be read: whether its submission was made is unknown, never refused, and
 /// `sluice status` of its branch reads it
@@ -155,6 +201,9 @@ pub struct Connection {
     writer: UnixStream,
     /// The process that answered.
     pub named: Named,
+    /// On a subscription, how long the wait for each line is at most, and
+    /// when the last came.
+    follows: Option<(Duration, Instant)>,
 }
 
 /// What `log` holds past its first `from` bytes, its lines joined, at
@@ -298,11 +347,12 @@ impl Client {
         let Ok(named) = receive::<Named>(&mut reader) else {
             return Ok(None);
         };
-        reader.get_ref().set_read_timeout(None)?;
+        wait_at_most(reader.get_ref(), None)?;
         Ok(Some(Connection {
             reader,
             writer,
             named,
+            follows: None,
         }))
     }
 
@@ -407,7 +457,10 @@ impl Client {
                 &self.program,
                 &self.paths.log(),
             ) {
-                Handing::Use => return answered.context("the host process that answers").map(Some),
+                Handing::Use => {
+                    crate::earlier::say_at_start();
+                    return answered.context("the host process that answers").map(Some);
+                }
                 Handing::Start if starts => return self.start().map(Some),
                 Handing::Start => return Ok(None),
                 Handing::Fail(words) => bail!(words),
@@ -451,10 +504,11 @@ impl Client {
                 &self.paths.log(),
             ) {
                 Handing::Use => {
+                    crate::earlier::say_at_start();
                     return Ok(Some((
                         asked,
                         answered.context("the host process that answers")?,
-                    )))
+                    )));
                 }
                 Handing::Fail(words) => bail!(words),
                 Handing::Start | Handing::Wait => {}
@@ -577,6 +631,7 @@ impl Client {
                     if let Some(mut child) = child.take() {
                         std::thread::spawn(move || child.wait());
                     }
+                    crate::earlier::say_at_start();
                     return answered.context("the host process that answers");
                 }
                 Starting::Fail(words) => {
@@ -906,6 +961,16 @@ fn ended(named: &Named, why: &anyhow::Error) -> anyhow::Error {
     )
 }
 
+/// Each read of `stream` waits `most` at the longest. macOS refuses to set
+/// it on a stream whose other end closed, `EINVAL`: a read of that one waits
+/// for nothing, and what was sent before the close is still to be read.
+fn wait_at_most(stream: &UnixStream, most: Option<Duration>) -> std::io::Result<()> {
+    match stream.set_read_timeout(most) {
+        Err(e) if e.kind() == ErrorKind::InvalidInput => Ok(()),
+        set => set,
+    }
+}
+
 impl Connection {
     /// A read's output on this connection: what the command prints and its
     /// exit code. Each `stderr` line that the host process sends before it,
@@ -914,16 +979,17 @@ impl Connection {
     /// comes first among the output's lines of standard error. A host
     /// process that ends before it answers, or answers with an error, is an
     /// error, in its words and naming its version. One that sends no line
-    /// `within`, where given, is an [`Unanswered`].
+    /// `within`, where given, is an [`Unanswered`], and one that sends none
+    /// of what lasts within [`LINE_WITHIN`] is a [`NoLine`].
     fn output(&mut self, request: &Request, within: Option<Duration>) -> Result<Output> {
         let named = self.named.clone();
         send(&mut self.writer, request)?;
-        self.reader.get_ref().set_read_timeout(within)?;
+        let bound = within.or_else(|| line_within(request));
         let mut said = Vec::new();
-        let mut answer = receive::<Answer>(&mut self.reader);
+        let mut answer = self.heard(bound);
         while let Ok(Answer::Stderr(line)) = answer {
             said.push(line);
-            answer = receive::<Answer>(&mut self.reader);
+            answer = self.heard(bound);
         }
         match answer {
             Ok(Answer::Output(mut output)) => {
@@ -937,24 +1003,66 @@ impl Connection {
                 named.pid
             ),
             Ok(other) => Err(unexpected(other)),
-            Err(e)
-                if within.is_some()
-                    && e.downcast_ref::<std::io::Error>().is_some_and(|io| {
-                        matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
-                    }) =>
-            {
-                Err(Unanswered {
-                    within: within.unwrap_or_default(),
+            Err(e) if e.is::<NoLine>() => Err(match within {
+                Some(within) => Unanswered {
+                    within,
                     sluice: named.naming(),
                     pid: named.pid,
                 }
-                .into())
-            }
+                .into(),
+                None => e,
+            }),
             Err(e) => bail!(
                 "sluice's host process, {} (pid {}), ended before it answered: {e:#}",
                 named.naming(),
                 named.pid
             ),
+        }
+    }
+
+    /// The next line of what this connection asked, waited for `within`
+    /// where given: past it, the error is a [`NoLine`].
+    fn heard(&mut self, within: Option<Duration>) -> Result<Answer> {
+        wait_at_most(self.reader.get_ref(), within)?;
+        receive::<Answer>(&mut self.reader).map_err(|e| match within {
+            Some(within) if timed_out(&e) => NoLine {
+                within,
+                sluice: self.named.naming(),
+                pid: self.named.pid,
+            }
+            .into(),
+            _ => e,
+        })
+    }
+
+    /// A wait's step on this connection, each line that the host process
+    /// sends while it takes the step given to `said` as it comes, and each
+    /// waited for `within` at most.
+    fn waited(
+        &mut self,
+        request: &Request,
+        within: Duration,
+        said: &mut dyn FnMut(&str),
+    ) -> Result<super::protocol::WaitStep> {
+        let named = self.named.clone();
+        send(&mut self.writer, request)?;
+        loop {
+            match self.heard(Some(within)) {
+                Ok(Answer::Stderr(line)) => said(&line),
+                Ok(Answer::Waited(step)) => return Ok(step),
+                Ok(Answer::Error(words)) => bail!(
+                    "sluice's host process, {} (pid {}), did not answer: {words}",
+                    named.naming(),
+                    named.pid
+                ),
+                Ok(other) => return Err(unexpected(other)),
+                Err(e) if e.is::<NoLine>() => return Err(e),
+                Err(e) => bail!(
+                    "sluice's host process, {} (pid {}), ended before it answered: {e:#}",
+                    named.naming(),
+                    named.pid
+                ),
+            }
         }
     }
 
@@ -1034,34 +1142,23 @@ impl Client {
         self.reach()?.submitted(request, err)
     }
 
-    /// A wait's step of `ask`, from `folder`, as `output` answers a read.
+    /// A wait's step of `ask`, from `folder`, as `output` answers a read:
+    /// each line that the host process sends while the step lasts is said on
+    /// standard error, and waited for [`LINE_WITHIN`] at most.
     pub fn wait(
         &self,
         folder: &Path,
         ask: &super::protocol::WaitAsk,
     ) -> Result<super::protocol::WaitStep> {
-        let mut c = self.reach()?;
-        let named = c.named.clone();
         let request = Request::Wait {
             folder: folder.to_path_buf(),
             caller: crate::caller::here(),
             wait: ask.clone(),
         };
-        send(&mut c.writer, &request)?;
-        match receive::<Answer>(&mut c.reader) {
-            Ok(Answer::Waited(step)) => Ok(step),
-            Ok(Answer::Error(words)) => bail!(
-                "sluice's host process, {} (pid {}), did not answer: {words}",
-                named.naming(),
-                named.pid
-            ),
-            Ok(other) => Err(unexpected(other)),
-            Err(e) => bail!(
-                "sluice's host process, {} (pid {}), ended before it answered: {e:#}",
-                named.naming(),
-                named.pid
-            ),
-        }
+        let mut c = self.reach()?;
+        c.waited(&request, LINE_WITHIN, &mut |line| {
+            crate::telemetry::say(line)
+        })
     }
 
     /// Tell the host process `repository` has work: it holds it and
@@ -1154,7 +1251,12 @@ impl Client {
             },
             false => self.reach()?,
         };
-        send(&mut c.writer, &Request::Subscribe { folders })?;
+        let subscribe = Request::Subscribe {
+            folders,
+            alive: true,
+        };
+        send(&mut c.writer, &subscribe)?;
+        c.follows = Some((LINE_WITHIN, Instant::now()));
         Ok(c)
     }
 }
@@ -1164,9 +1266,10 @@ impl Connection {
     /// it: `sluice submit --status`, a read, asks it of a host
     /// that answers. Each `stderr` line the host process sends while it
     /// makes the change is said on `err` as it comes
-    /// (`sluice-host-sends-a-line-every-ten-seconds-while-it-makes-a-change`).
-    /// A submit whose ask was sent and whose answer cannot be read fails as
-    /// an [`Unsettled`].
+    /// (`sluice-host-sends-a-line-every-ten-seconds-while-it-makes-a-change`),
+    /// and waited for [`LINE_WITHIN`] at most. A submit whose ask was sent
+    /// and whose answer cannot be read, or does not come, fails as an
+    /// [`Unsettled`].
     pub fn submitted(
         mut self,
         request: &Request,
@@ -1182,7 +1285,7 @@ impl Connection {
             _ => None,
         };
         loop {
-            match receive::<Answer>(&mut c.reader) {
+            match c.heard(line_within(request)) {
                 Ok(Answer::Stderr(line)) => {
                     let _ = writeln!(err, "{line}");
                     let _ = err.flush();
@@ -1203,6 +1306,7 @@ impl Connection {
                             cause: format!("{e:#}"),
                         }
                         .into(),
+                        None if e.is::<NoLine>() => e,
                         None => anyhow!(
                             "sluice's host process, {} (pid {}), ended before it answered: {e:#}",
                             named.naming(),
@@ -1229,7 +1333,7 @@ impl Connection {
     /// The next answer on the connection, waiting up to `wait`
     /// where given: `None` where none came within it.
     pub fn next(&mut self, wait: Option<Duration>) -> Result<Option<Answer>> {
-        self.reader.get_ref().set_read_timeout(wait)?;
+        wait_at_most(self.reader.get_ref(), wait)?;
         match receive::<Answer>(&mut self.reader) {
             Ok(a) => Ok(Some(a)),
             Err(e) => {
@@ -1244,23 +1348,56 @@ impl Connection {
         }
     }
 
-    /// The next line on a subscription, waiting up to `wait` where given:
-    /// `None` where none came within it.
+    /// The next line on a subscription that says something, waiting up to
+    /// `wait` where given: `None` where none came within it. A line that
+    /// says only that the host process lives is passed over. Where no line
+    /// at all came within [`LINE_WITHIN`] of the last, the host process
+    /// hangs, and the error is a [`NoLine`].
     pub fn line(
         &mut self,
         wait: Option<Duration>,
     ) -> Result<Option<super::protocol::SubscriptionLine>> {
-        self.reader.get_ref().set_read_timeout(wait)?;
-        match receive(&mut self.reader) {
-            Ok(line) => Ok(Some(line)),
-            Err(e) => {
-                let timed_out = e.downcast_ref::<std::io::Error>().is_some_and(|io| {
-                    matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
-                });
-                match timed_out {
-                    true => Ok(None),
-                    false => Err(e),
+        use super::protocol::SubscriptionLine;
+        let until = wait.map(|wait| Instant::now() + wait);
+        loop {
+            let now = Instant::now();
+            let left = until.map(|until| until.saturating_duration_since(now));
+            let bound = self
+                .follows
+                .map(|(within, last)| (last + within).saturating_duration_since(now));
+            // A socket takes no time of zero.
+            let read = left
+                .into_iter()
+                .chain(bound)
+                .min()
+                .map(|read| read.max(Duration::from_millis(1)));
+            wait_at_most(self.reader.get_ref(), read)?;
+            match receive::<SubscriptionLine>(&mut self.reader) {
+                Ok(line) => {
+                    if let Some((_, last)) = &mut self.follows {
+                        *last = Instant::now();
+                    }
+                    if !matches!(line, SubscriptionLine::Alive(_)) {
+                        return Ok(Some(line));
+                    }
                 }
+                Err(e) if timed_out(&e) => {
+                    if let Some((within, _)) = self
+                        .follows
+                        .filter(|(within, last)| last.elapsed() >= *within)
+                    {
+                        return Err(NoLine {
+                            within,
+                            sluice: self.named.naming(),
+                            pid: self.named.pid,
+                        }
+                        .into());
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+            if until.is_some_and(|until| Instant::now() >= until) {
+                return Ok(None);
             }
         }
     }
@@ -1763,6 +1900,7 @@ mod tests {
             reader: BufReader::new(ours.try_clone().unwrap()),
             writer: ours,
             named: named(version, 7, "2026-11-22T00:00:00Z"),
+            follows: None,
         };
         (c, host)
     }
@@ -1836,6 +1974,128 @@ mod tests {
         assert_eq!(
             failed.to_string(),
             "sluice's host process, sluice 0.72.0 (pid 7), did not answer within 50 ms"
+        );
+    }
+
+    /// branch-reads' "Something that lasts says so every ten seconds": a
+    /// client bounds its wait for each line, and never the whole. A wait's
+    /// step, and an act, that last longer than the bound are answered, each
+    /// line said; a host process that gives no line within it ends the ask,
+    /// which says so.
+    #[test]
+    fn a_client_bounds_the_wait_for_a_line() {
+        let wait = || Request::Wait {
+            folder: PathBuf::from("/w/a"),
+            caller: Default::default(),
+            wait: super::super::protocol::WaitAsk::default(),
+        };
+        let done = Output {
+            stdout: "#7 landed\n".into(),
+            stderr: Vec::new(),
+            code: 0,
+            pass: None,
+        };
+        // Six lines a quarter of a second apart, under a bound of one second.
+        let slowly = |answer: Answer| {
+            move |mut theirs: UnixStream, _: Request| {
+                for n in 1..=6 {
+                    std::thread::sleep(Duration::from_millis(250));
+                    send(&mut theirs, &Answer::Stderr(format!("line {n}"))).unwrap();
+                }
+                send(&mut theirs, &answer).unwrap();
+            }
+        };
+        let within = Duration::from_secs(1);
+        let lines: Vec<String> = (1..=6).map(|n| format!("line {n}")).collect();
+
+        let ended = super::super::protocol::WaitStep::Ended(done.clone());
+        let (mut slow, host) = connected("0.72.0", slowly(Answer::Waited(ended.clone())));
+        let mut said = Vec::new();
+        let step = slow
+            .waited(&wait(), within, &mut |line| said.push(line.to_string()))
+            .expect("the wait goes on past the bound");
+        host.join().unwrap();
+        assert_eq!((step, said), (ended, lines.clone()));
+
+        let act = Request::Protected {
+            folder: PathBuf::from("/w/a"),
+            json: true,
+        };
+        let (mut slow, host) = connected("0.72.0", slowly(Answer::Output(done)));
+        let output = slow.output(&act, Some(within)).expect("the act is made");
+        host.join().unwrap();
+        assert_eq!(output.stderr, lines);
+
+        // A host process that hangs.
+        let (done, waiting) = std::sync::mpsc::channel::<()>();
+        let (mut hangs, host) = connected("0.72.0", move |theirs, _| {
+            let _ = waiting.recv();
+            drop(theirs);
+        });
+        let failed = hangs
+            .waited(&wait(), Duration::from_millis(50), &mut |_| {})
+            .unwrap_err();
+        done.send(()).unwrap();
+        host.join().unwrap();
+        assert_eq!(
+            failed.to_string(),
+            "sluice's host process, sluice 0.72.0 (pid 7), gave no line within 50ms"
+        );
+
+        // What lasts is bounded by itself, each line by more than the ten
+        // seconds between two; a read, answered in one line, is not.
+        for lasts in [submit_ask("main", false), wait()] {
+            assert_eq!(line_within(&lasts), Some(LINE_WITHIN));
+        }
+        assert!(LINE_WITHIN > super::super::changes::STILL_MAKING);
+        let read = Request::Status {
+            folder: PathBuf::from("/w/a"),
+            caller: Default::default(),
+            target: None,
+            all: false,
+            json: true,
+            branch: None,
+        };
+        assert_eq!(line_within(&read), None);
+    }
+
+    /// A subscription's client bounds its wait for a line too: lines that
+    /// say only that the host process lives keep it past the bound and are
+    /// given to no reader, and a host process that gives none within it
+    /// hangs, which is said.
+    #[test]
+    fn a_subscription_bounds_the_wait_for_a_line() {
+        use super::super::protocol::SubscriptionLine;
+        let subscribe = || Request::Subscribe {
+            folders: Vec::new(),
+            alive: true,
+        };
+        let (done, waiting) = std::sync::mpsc::channel::<()>();
+        let (mut c, host) = connected("0.72.0", move |mut theirs, _| {
+            for n in 1..=6 {
+                std::thread::sleep(Duration::from_millis(250));
+                send(&mut theirs, &SubscriptionLine::Alive(n)).unwrap();
+            }
+            let told = serde_json::json!({ "folder": "/r" });
+            send(&mut theirs, &SubscriptionLine::State(told)).unwrap();
+            let _ = waiting.recv();
+            drop(theirs);
+        });
+        send(&mut c.writer, &subscribe()).unwrap();
+        c.follows = Some((Duration::from_secs(1), Instant::now()));
+        assert_eq!(c.line(Some(Duration::from_millis(400))).unwrap(), None);
+        assert_eq!(
+            c.line(None).unwrap(),
+            Some(SubscriptionLine::State(
+                serde_json::json!({ "folder": "/r" })
+            ))
+        );
+        let failed = c.line(None).unwrap_err();
+        done.send(()).unwrap();
+        host.join().unwrap();
+        assert_eq!(
+            failed.to_string(),
+            "sluice's host process, sluice 0.72.0 (pid 7), gave no line within 1s"
         );
     }
 
@@ -1975,6 +2235,7 @@ mod tests {
             reader: BufReader::new(ours.try_clone().unwrap()),
             writer: ours,
             named: named("0.72.0", 7, "2026-11-07T00:00:00Z"),
+            follows: None,
         };
         host.join().unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -2004,6 +2265,7 @@ mod tests {
             reader: BufReader::new(ours.try_clone().unwrap()),
             writer: ours,
             named: named("0.72.0", pid, "2026-12-20T00:00:00Z"),
+            follows: None,
         };
         (c, host)
     }

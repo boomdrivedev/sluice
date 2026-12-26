@@ -232,7 +232,7 @@ async fn served(hosting: &Arc<Hosting>, repository: &Path) -> bool {
     let repository = repository.to_path_buf();
     hosting
         .connected
-        .core_caught(move || super::index::has_sluice(&repository, &programs).unwrap_or(false))
+        .core_caught(move |_| super::index::has_sluice(&repository, &programs).unwrap_or(false))
         .await
         .unwrap_or(false)
 }
@@ -285,7 +285,7 @@ fn reader(hosting: Arc<Hosting>, folder: PathBuf) -> Read {
             let held = hosting.clone();
             hosting
                 .connected
-                .core_caught(move || {
+                .core_caught(move |_| {
                     let held_counts = || kept.lock().unwrap_or_else(|e| e.into_inner());
                     let mut counts = std::mem::take(&mut *held_counts());
                     let read = line(

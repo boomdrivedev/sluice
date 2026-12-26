@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/sluice-seams",
   "crates/sluice-setup",
+  "crates/sluice-events",
   "crates/sluice-core",
   "crates/sluice-fakes",
   "crates/sluice-forge",
@@ -17,6 +18,14 @@ edition = "2021"
 # Each user takes sluice under one of the two licenses, LICENSE-MIT or
 # LICENSE-APACHE (`each-tool-is-licensed-mit-or-apache-2-0`).
 license = "MIT OR Apache-2.0"
+
+# A failed test names its line, and no build writes more than that for a
+# debugger: each build and each link is smaller.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [workspace.dependencies]
 gix = { version = "0.89", default-features = false, features = [
@@ -146,9 +155,10 @@ backon = { version = "1.6", default-features = false, features = [
 # `sluices-outcomes-are-events-of-its-store`): weir's form, its calls
 # and its pack. A try of a call to a remote runs no longer than the
 # family's limit, and is ended with everything it started, through
-# weir's crate for it. Every weir crate is taken at one revision of
-# weir's main, d9d6029e, weir v0.2.2, the revision that flume's main
-# takes: weir-attach reads the `stores` that flume writes for each drive
+# weir's crate for it. Every weir crate is taken at one revision,
+# the one that flume takes, by which a store's sync says what its host is and
+# hears who else is connected, and a request may write to the store of its
+# host alone: weir-attach reads the `stores` that flume writes for each drive
 # of a `host.toml` from v0.60.1, and a drive's store syncs only where
 # its drive lists it; weir-resident names each store's tables by the
 # build that filled them, and rebases a push that meets a server ahead.
@@ -172,13 +182,13 @@ backon = { version = "1.6", default-features = false, features = [
 # client id, and limits the open of the store's sync socket to the
 # family's limit, `weir-bounded`'s `TRY_FOR`. weir-attach signs the
 # upgrade of a host's socket.
-weir-delivery = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
-weir-pack = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
-weir-bounded = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
+weir-delivery = { git = "https://github.com/boomdrivedev/weir", rev = "f107dcc803e152a323a99ec2b5c2397ef47299c4" }
+weir-pack = { git = "https://github.com/boomdrivedev/weir", rev = "f107dcc803e152a323a99ec2b5c2397ef47299c4" }
+weir-bounded = { git = "https://github.com/boomdrivedev/weir", rev = "f107dcc803e152a323a99ec2b5c2397ef47299c4" }
 # The check that the store's committed Rust is what weir's generator writes
 # from the published schema that devenv.yaml pins, with no weir binary and no
 # Node.
-weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
+weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "f107dcc803e152a323a99ec2b5c2397ef47299c4" }
 # Each drive's store, opened through weir's one way for a tool to open its
 # store and synced while an account's `host.toml` names its drive and lists
 # the store
@@ -189,11 +199,21 @@ weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f
 # which also signs the ask of each repository's forge token on a host
 # attached to the cloud
 # (`a-repositorys-forge-tokens-come-from-the-control-plane-of-its-account`).
-weir-resident = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
-weir-attach = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
+weir-resident = { git = "https://github.com/boomdrivedev/weir", rev = "f107dcc803e152a323a99ec2b5c2397ef47299c4" }
+weir-attach = { git = "https://github.com/boomdrivedev/weir", rev = "f107dcc803e152a323a99ec2b5c2397ef47299c4" }
+# The types of a decision, which the function that decides each change of a
+# branch takes and answers: it depends on nothing.
+weir-decide = { git = "https://github.com/boomdrivedev/weir", rev = "f107dcc803e152a323a99ec2b5c2397ef47299c4" }
+# The cases of a stop at each point of a turn and of an act, which a tool's
+# function, records and acts pass: a test's alone.
+weir-testing = { git = "https://github.com/boomdrivedev/weir", rev = "f107dcc803e152a323a99ec2b5c2397ef47299c4" }
+# What finds a secret or a path of the computer in words and puts a stand-in
+# in its place, by the patterns that a store refuses an event by. It depends
+# on nothing.
+weir-words = { git = "https://github.com/boomdrivedev/weir", rev = "f107dcc803e152a323a99ec2b5c2397ef47299c4" }
 # The one check of an event against its schema version, which the Rust
 # that weir's generator writes for the store calls.
-weir-instance = { git = "https://github.com/boomdrivedev/weir", rev = "d9d6029e01f858e326396da167ea8517b31f0780" }
+weir-instance = { git = "https://github.com/boomdrivedev/weir", rev = "f107dcc803e152a323a99ec2b5c2397ef47299c4" }
 # The time weir-attach's forge token call is asked at, given from sluice's
 # own clock: the crate reads no clock of its own.
 time = { version = "0.3", default-features = false }
@@ -210,11 +230,11 @@ time = { version = "0.3", default-features = false }
 # takes them: each upgrade's headers, a sync URL that keeps its path, and a
 # limit on a socket's open.
 # Its sync backend comes through weir-resident. Only sluice-store names it.
-livestore = { git = "https://github.com/afterthought/livestore-contrib", rev = "fc59ceea48433714d97ba23bd27273d40aac11a2" }
-livestore-schema = { git = "https://github.com/afterthought/livestore-contrib", rev = "fc59ceea48433714d97ba23bd27273d40aac11a2" }
-livestore-sync = { git = "https://github.com/afterthought/livestore-contrib", rev = "fc59ceea48433714d97ba23bd27273d40aac11a2" }
+livestore = { git = "https://github.com/afterthought/livestore-contrib", rev = "edeedc8a6522c08229500c429f71e0ccf4d11b4f" }
+livestore-schema = { git = "https://github.com/afterthought/livestore-contrib", rev = "edeedc8a6522c08229500c429f71e0ccf4d11b4f" }
+livestore-sync = { git = "https://github.com/afterthought/livestore-contrib", rev = "edeedc8a6522c08229500c429f71e0ccf4d11b4f" }
 # Its leader's event log, read whole for a store's delivery events in order.
-livestore-sqlite = { git = "https://github.com/afterthought/livestore-contrib", rev = "fc59ceea48433714d97ba23bd27273d40aac11a2" }
+livestore-sqlite = { git = "https://github.com/afterthought/livestore-contrib", rev = "edeedc8a6522c08229500c429f71e0ccf4d11b4f" }
 
 # Keyless signatures: a GitHub Actions job's bundle verified against the
 # trusted roots the crate carries, the public-good instance's and GitHub's,
@@ -228,48 +248,9 @@ sigstore-trust-root = { version = "=0.15.1", default-features = false, features 
   "aws-lc-rs",
 ] }
 
-# A key-service signer's records: ECDSA P-256 over a DSSE envelope's
-# encoding, as timber's key-service signer signs, verified from the public
-# half the policy lists. Pinned exactly, two weeks old at the least.
-p256 = { version = "=0.13.2", default-features = false, features = [
-  "ecdsa",
-  "pkcs8",
-] }
-
-# A CodeBuild pool: CodeBuild, S3, KMS and STS reached through the AWS
-# SDK's own chain at each call, as timber's KMS signer reaches KMS, at the
-# versions timber pins and the services' of the same release, over rustls
-# on ring, on a current-thread runtime the profile enters for each
-# call alone.
-aws-config = { version = "1.13", default-features = false, features = [
-  "rt-tokio",
-  "behavior-version-latest",
-  "sso",
-  "credentials-process",
-] }
-aws-sdk-codebuild = { version = "1.143", default-features = false, features = [
-  "rt-tokio",
-  "behavior-version-latest",
-] }
-aws-sdk-kms = { version = "1.126", default-features = false, features = [
-  "rt-tokio",
-  "behavior-version-latest",
-] }
-aws-sdk-s3 = { version = "1.155", default-features = false, features = [
-  "rt-tokio",
-  "behavior-version-latest",
-] }
-aws-sdk-sts = { version = "1.122", default-features = false, features = [
-  "rt-tokio",
-  "behavior-version-latest",
-] }
-aws-runtime = "1.10"
-aws-types = "1.7"
-aws-smithy-types = "1.9"
 http = "1"
-# The CodeBuild pool's template read back as YAML by its tests.
+# The workflows that sluice writes, read back as YAML.
 yaml-rust2 = "0.11"
-aws-smithy-http-client = { version = "1.5", features = ["rustls-ring"] }
 tokio = { version = "1", default-features = false, features = [
   "rt",
   "rt-multi-thread",
@@ -294,8 +275,8 @@ futures-util = { version = "0.3", default-features = false, features = [
 ] }
 notify-debouncer-full = "=0.6.0"
 
-# A CodeBuild run build's hand-over, a zip CodeBuild uploads, read and
-# never written by sluice. Pinned exactly, two weeks old at the least.
+# A pool's run job's artifact, a zip that GitHub makes, read and never
+# written by sluice. Pinned exactly, two weeks old at the least.
 zip = { version = "=9.2.1", default-features = false, features = [
   "deflate-flate2-zlib-rs",
 ] }

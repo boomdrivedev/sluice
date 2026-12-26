@@ -81,7 +81,7 @@ container engine. With `<base>` that branch:
 - once your work is committed and before it is submitted to `<base>`,
   the gate's checks: `sluice exec <base>`;
 - while iterating, a crate's tests or a slow test:
-  `sluice exec <base> -- cargo test -p sluice --test moon a_key`.
+  `sluice exec <base> -- cargo nextest run -p sluice --test in_process a_key`.
 
 Every build, check or test you run, a quick, narrow one such as
 `cargo check` or one unit test among them, runs as

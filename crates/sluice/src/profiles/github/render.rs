@@ -441,7 +441,10 @@ fn info(r: &Row, markdown: bool) -> String {
                 false => t.clone(),
             })
             .collect();
-        parts.push(format!("failed by {}", crate::words::and_list(&named)));
+        parts.push(format!(
+            "failed by {}",
+            crate::words::and_list(&crate::words::and_more(&named, r.failed_by_left_out))
+        ));
     }
     parts.join(" · ")
 }
@@ -665,6 +668,7 @@ mod tests {
             flaky: None,
             not_run: None,
             failed_by: Vec::new(),
+            failed_by_left_out: 0,
             unsigned: None,
             unsigned_pass: None,
             settings: Vec::new(),

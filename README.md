@@ -60,9 +60,7 @@ view beside your agents' panes. It is not released yet.
 App](https://sluice.boomdrive.dev/guides/github-app/) set up,
 `sluice init actions` lets GitHub Actions take the runs your own hosts
 don't, a burst or a system none of them runs, each signed by the
-workflow itself. `sluice init codebuild` sets up a CodeBuild fleet in
-your own AWS account instead, which can take every run of a branch,
-each signed by a key in AWS KMS: [running checks on a
+workflow itself: [running checks on a
 pool](https://sluice.boomdrive.dev/guides/pools/).
 
 **By hand.** Start from a repository laid out with a working copy per
@@ -137,8 +135,8 @@ combination passes.
   records. A machine that runs queues for other hosts may keep `sluice
   daemon` running, the same host process, which never ends for being
   idle; nothing needs it. What a preview leaves up, the repository's own
-  tools keep until its release. Every decision is written to plain files
-  before it is acted on, so a crash at any point resumes cleanly.
+  tools keep until its release. Every decision is written to a store on
+  the host before it is acted on, so a crash at any point resumes cleanly.
 
 ## Install
 
@@ -160,7 +158,7 @@ echo "${tag#v}" > ~/.local/bin/sluice.version
 
 On ARM Linux take `sluice-aarch64-linux.tar.gz`, and on a Mac
 `sluice-aarch64-darwin.tar.gz`. A sluice reads its version from `sluice.version` beside it, which the
-install writes: the pools' setup needs it.
+install writes.
 
 **With cargo** (Rust 1.99 or later), a sluice of no version:
 
@@ -271,7 +269,7 @@ or, when this submission broke the combination:
 failed: tests:t-cards
   on main + #2 + #3 (5b81d07)
   #2 passed on its own, so the failure is from this submission
-  log of tests:t-cards: /…/sluice/.logs/main/c4/tests:t-cards.log
+  log of tests:t-cards: /…/sluice/host/files/5c0e97aa…d1.d/tests:t-cards.log
 the agent working in cards fixes it there and submits again
 ```
 
@@ -285,9 +283,9 @@ A complete setup, with moon, a sandbox, a build cache and two tiers of
 branches, is walked through in [docs/examples](docs/examples/README.md).
 
 **4. On many hosts**, when agents on several machines submit to one
-branch, or a check must pass on Linux and macOS: name signers in the
-policy, and the branch's queue moves to its git remote, shared by every
-host, with no server. Each host signs the results it runs; another host
+branch, or a check must pass on Linux and macOS: attach the hosts to one
+drive that syncs, which carries the queue between them, and name signers
+in the policy. Each host signs the results it runs; another host
 whose sluice is moving its queues takes the checks, and an agent can
 submit and switch its machine off. [Executors and
 systems](https://sluice.boomdrive.dev/guides/executors-and-systems/)
@@ -314,7 +312,7 @@ sets it up.
 | `sluice preview <branch> <revision>` | Bring up a revision the branch has landed, at the addresses the policy's `[preview]` names, until it is released. `--wait`, `--json`. |
 | `sluice previews` | Every preview on the host, with its addresses and state. |
 | `sluice release <preview>` | Release a preview, by its name or its revision. `--json` for scripts. |
-| `sluice branch create <branch> --from <branch>` | Make a branch sluice lands on, such as a feature branch, on its remote when its policy names one; `sluice branch delete <branch>` deletes it once it has landed into `main`; `sluice branch accept <branch> <revision>` accepts the revision a held branch is read at, which lacks its last landing. |
+| `sluice branch create <branch> --from <branch>` | Make a branch sluice lands on, such as a feature branch, on its remote when its policy names one; `sluice branch delete <branch>` deletes it once it has landed into `main`; `sluice branch accept <branch> <revision>` accepts the revision a held branch is read at, which lacks its last landing; `sluice branch set-aside <branch>` moves a branch whose work ended aside, so its name is free; `sluice branch lead <branch>` says which host leads one on a remote. |
 
 A submit, `amend`, `withdraw`, `protect`, `branch`, `previews` and the
 release of a preview are made by sluice's host process: the command
@@ -364,7 +362,7 @@ Setting up a host to receive it: [docs/telemetry.md](docs/telemetry.md).
 | Sandboxed checks | ✓ Seatbelt | planned: bubblewrap, Landlock |
 
 Several hosts, macOS and Linux among them, share one branch's queue as
-peers through its git remote, with no server: see *On many hosts* under
+peers through a drive that syncs: see *On many hosts* under
 [Quick start](#quick-start).
 
 ## How it is built

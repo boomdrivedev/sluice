@@ -127,7 +127,8 @@ pub struct Added {
 pub type SubscriptionAsk = super::subscription::Ask<FollowKind>;
 
 /// A line `sluice host` sends on a subscription: a folder's `document`, a
-/// folder's `pass`, a forecast, a followed worktree's line, or an error.
+/// folder's `pass`, a forecast, a followed worktree's line, a part of a
+/// followed state, a line that says it lives, or an error.
 pub type SubscriptionLine = super::subscription::Sent<serde_json::Value, Report, WorktreeLine>;
 
 /// A followed worktree, as `sluice host` reads it with gix.
@@ -353,6 +354,60 @@ pub struct SubmitAsk {
     pub confirm: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirm_landing: bool,
+    /// What Flume submits for; no command of a person names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<LaunchAsk>,
+}
+
+/// The launch, its lease and the submission, by Flume's own numbers. `sluice
+/// host` makes the submission's id of the launch, the place, the lease and the
+/// submission's number, so the same submission asked again makes no second one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchAsk {
+    #[serde(default)]
+    pub launch_id: Option<String>,
+    #[serde(default)]
+    pub place_id: Option<String>,
+    #[serde(default)]
+    pub lease_number: Option<u64>,
+    #[serde(default)]
+    pub launch_event_number: Option<u64>,
+    #[serde(default)]
+    pub submission_number: Option<u64>,
+}
+
+impl LaunchAsk {
+    /// What it names, or the words that refuse it.
+    pub fn read(self) -> Result<sluice_core::ops::Launched, String> {
+        for (field, id) in [("launch_id", &self.launch_id), ("place_id", &self.place_id)] {
+            if let Some(id) = id {
+                sluice_core::told::asked(&format!("the launch's {field}"), id)?;
+            }
+        }
+        for (field, number) in [
+            ("lease_number", self.lease_number),
+            ("launch_event_number", self.launch_event_number),
+            ("submission_number", self.submission_number),
+        ] {
+            if number.is_some_and(|n| n > sluice_core::told::MOST.unsigned_abs()) {
+                let most = sluice_core::told::MOST;
+                return Err(format!("the submit's {field} is more than {most}"));
+            }
+        }
+        let missing = |field| format!("the submit's launch names no {field}");
+        if self.lease_number.is_some() && self.launch_id.is_none() {
+            return Err("the submit's launch names a lease_number and no launch_id".into());
+        }
+        Ok(sluice_core::ops::Launched {
+            launch: self.launch_id,
+            place: self.place_id.ok_or_else(|| missing("place_id"))?,
+            lease: self.lease_number,
+            launch_event: self.launch_event_number,
+            submission: self
+                .submission_number
+                .ok_or_else(|| missing("submission_number"))?,
+        })
+    }
 }
 
 /// What `sluice check` asks of `sluice host`: its command's arguments.
@@ -620,7 +675,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         json: bool,
     },
-    /// `sluice init actions` or `sluice init codebuild`, run in `sluice
+    /// `sluice init actions`, run in `sluice
     /// host` with the caller's `AWS_PROFILE` and `AWS_REGION`.
     Init {
         folder: PathBuf,
@@ -635,8 +690,16 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         caller: BTreeMap<String, String>,
         branch: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        profile: Option<String>,
+    },
+    /// `sluice mark-earlier`, run in `sluice host`, whose git pushes the
+    /// marks.
+    MarkEarlier {
+        folder: PathBuf,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        caller: BTreeMap<String, String>,
+        /// The remotes to mark though no policy names them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        remotes: Vec<String>,
     },
     /// `sluice guard`: why the Claude Code guard refuses the Bash call
     /// `command`, run in `folder`, as `sluice host` judges it.
@@ -781,10 +844,14 @@ pub enum Request {
         json: bool,
     },
     /// Serve `folders`, and the folders that the client adds after on the
-    /// connection, each with its newest overview.
+    /// connection, each with its newest overview. With `alive`, a line comes
+    /// every ten seconds too, whatever changes, so the client can bound its
+    /// wait for one.
     Subscribe {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         folders: Vec<Added>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        alive: bool,
     },
     /// The repository has work: hold it, and pass it at once.
     Serve { repository: PathBuf },
@@ -1014,6 +1081,65 @@ mod tests {
     #[serde(tag = "ask", rename_all = "kebab-case")]
     enum Older {
         HandOver,
+    }
+
+    /// What Flume names of a launch is read whole, or refused with the words
+    /// that say what is wrong with it.
+    #[test]
+    fn a_submits_launch_is_read_or_refused_with_words() {
+        let read = |launch: serde_json::Value| {
+            let ask = serde_json::json!({"branch": "main", "launch": launch});
+            let ask: SubmitAsk = serde_json::from_value(ask).unwrap();
+            ask.launch.expect("a launch").read()
+        };
+        let whole = serde_json::json!({
+            "launch_id": "l-1", "place_id": "p-1", "lease_number": 2,
+            "launch_event_number": 7, "submission_number": 3
+        });
+        let launched = sluice_core::ops::Launched {
+            launch: Some("l-1".into()),
+            place: "p-1".into(),
+            lease: Some(2),
+            launch_event: Some(7),
+            submission: 3,
+        };
+        assert_eq!(read(whole.clone()), Ok(launched));
+        let none = serde_json::json!({
+            "launch_id": null, "place_id": "p-1", "lease_number": null,
+            "launch_event_number": null, "submission_number": 3
+        });
+        assert_eq!(read(none).unwrap().launch, None);
+        for (field, value, words) in [
+            ("place_id", serde_json::json!(null), "no place_id"),
+            (
+                "place_id",
+                serde_json::json!(" "),
+                "place_id is refused: it is empty",
+            ),
+            (
+                "launch_id",
+                serde_json::json!("/a"),
+                "launch_id is refused: it holds a path",
+            ),
+            (
+                "submission_number",
+                serde_json::json!(null),
+                "no submission_number",
+            ),
+            ("launch_id", serde_json::json!(null), "no launch_id"),
+            (
+                "lease_number",
+                serde_json::json!(1u64 << 53),
+                "lease_number is more than",
+            ),
+        ] {
+            let mut wrong = whole.clone();
+            wrong[field] = value;
+            let why = read(wrong).unwrap_err();
+            assert!(why.contains(words), "{field}: {why}");
+        }
+        let ask: SubmitAsk = serde_json::from_str(r#"{"branch": "main"}"#).unwrap();
+        assert_eq!(ask.launch, None);
     }
 
     /// A newer sluice's command has a daemon start afresh in place: a
@@ -1372,6 +1498,7 @@ mod tests {
                 folder: "/w/feat".into(),
                 kind: FollowKind::Wait,
             }],
+            alive: false,
         };
         let line = serde_json::to_string(&subscribe).unwrap();
         assert_eq!(
@@ -1381,7 +1508,17 @@ mod tests {
         assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), subscribe);
         assert_eq!(
             serde_json::from_str::<Request>(r#"{"ask":"subscribe"}"#).unwrap(),
-            Request::Subscribe { folders: vec![] }
+            Request::Subscribe {
+                folders: vec![],
+                alive: false
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<Request>(r#"{"ask":"subscribe","alive":true}"#).unwrap(),
+            Request::Subscribe {
+                folders: vec![],
+                alive: true
+            }
         );
         let add: SubscriptionAsk = serde_json::from_str(r#"{"add":"/w/feat"}"#).unwrap();
         assert_eq!(

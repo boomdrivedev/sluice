@@ -63,7 +63,10 @@ Where the policy has a `[quarantine]` table, sluice reads each ran task's
 JUnit report to find its failed and flaky tests. A task declares the report
 among its `outputs`, a file path ending in `.xml`; a glob names no report.
 sluice reads a declared file only where the run wrote it, never one an
-earlier run left in the checkout, and never for a replay.
+earlier run left in the checkout, and never for a replay. Where a task
+declares several reports and the run wrote only some, sluice reads none of
+them, and the task's failure counts. What a task does after its tests, such
+as doc tests, no report tells: give it a task of its own.
 
 For cargo-nextest, give a profile retries and a JUnit path, run the task
 under it, and declare the file the profile writes:

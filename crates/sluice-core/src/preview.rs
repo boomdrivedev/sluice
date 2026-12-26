@@ -13,11 +13,12 @@
 
 use anyhow::Result;
 use sluice_seams::{
-    Asked, GoneRelease, Limits, Part, Place, PreviewPlace, Progress, Rev, RunHandle, RunRequest,
+    Asked, GoneRelease, Limits, Part, Place, PreviewEnd, PreviewPlace, Progress, Rev, RunHandle,
+    RunReport, RunRequest,
 };
 
 use crate::policy::{Policy, Preview};
-use crate::records::Event;
+use crate::release::Releasing;
 use crate::{Sluice, OUTPUT};
 
 /// The names of a preview begin so.
@@ -125,6 +126,10 @@ pub struct Dropped {
     pub held: bool,
 }
 
+/// Who waived a cleanup that a stopped process left unfinished: only a person
+/// waives one, by hand, and the preview's record does not say who.
+const BY_HAND: &str = "operator";
+
 impl Sluice<'_> {
     /// A preview's name: its revision's first twelve characters.
     pub fn preview_name(revision: &Rev) -> String {
@@ -222,14 +227,14 @@ impl Sluice<'_> {
         }
     }
 
-    /// Release the preview `name` made for the cloud's ask, at its stop or
-    /// its lease's end, as `sluice release` releases a preview: only one
-    /// whose record holds a lease, so no stop ends a caller's preview
+    /// Release the preview `name` made for the cloud's ask, at `end`, its
+    /// stop or its lease's end, as `sluice release` releases a preview: only
+    /// one whose record holds a lease, so no stop ends a caller's preview
     /// (`sluice-starts-a-preview-only-at-the-clouds-asking`). It takes its
     /// branch's lock, never waiting for it, and leaves a preview whose
     /// branch a round holds to a later pass. A release that fails is an
     /// error, and the profile keeps the preview held with its failure.
-    pub fn release_asked(&self, name: &str) -> Result<AskRelease> {
+    pub fn release_asked(&self, name: &str, end: PreviewEnd) -> Result<AskRelease> {
         let Some(p) = self
             .seams
             .checkout
@@ -243,7 +248,7 @@ impl Sluice<'_> {
             return Ok(AskRelease::Left);
         };
         let retries = self.release_retries(&p.branch);
-        match self.seams.checkout.release_preview(name, None, retries)? {
+        match self.seams.checkout.release_preview(name, end, retries)? {
             true => Ok(AskRelease::Released),
             false => Ok(AskRelease::NotAsked),
         }
@@ -274,15 +279,54 @@ impl Sluice<'_> {
 
     /// Start a preview's command in `part`, the room in the host's bound
     /// its caller holds for it, which it holds while it runs as a session's
-    /// run does.
+    /// run does. Its caller holds the branch's lock too, and may have waited
+    /// for it, so a preview that was let go meanwhile starts nothing.
     pub fn start_preview(&self, plan: &PreviewPlan, place: Place, part: Part) -> Result<RunHandle> {
         let name = place.name.clone();
+        let mut previews = self.seams.checkout.previews()?.into_iter();
+        if !previews.any(|p| p.name == name) {
+            anyhow::bail!("{name} was released before its command started");
+        }
         let run = self
             .seams
             .tests
             .start(&Sluice::preview_request(plan, place), part)?;
         self.seams.checkout.preview_run(&name, &run)?;
         Ok(run)
+    }
+
+    /// What the task of the preview's run `run` printed of its own, or else
+    /// the run's output, and that it timed out where `report` says so: the end
+    /// of it, or with `whole` all of it.
+    fn printed(&self, run: &RunHandle, report: &RunReport, whole: bool) -> Result<String> {
+        let task = report.tasks.first().map(|t| t.task.clone());
+        let task = [task.unwrap_or_else(|| "preview".into())];
+        let logs = match whole {
+            true => self.seams.tests.whole_logs(run, &task)?,
+            false => self.seams.tests.logs(run, &task)?,
+        };
+        let own = logs.tasks.into_iter().map(|l| l.text).next();
+        let mut text = own.or(logs.run).unwrap_or_default();
+        if report.timed_out {
+            text.push_str("timed out\n");
+        }
+        Ok(text)
+    }
+
+    /// What the command of a preview that failed said last, as an event may
+    /// hold it. All that it printed is cleaned before anything is cut: a cut
+    /// can split a secret, and what is left of one looks like none.
+    fn last_words(&self, p: &PreviewPlace, output: &str) -> Result<Option<String>> {
+        let whole = match &p.run {
+            Some(run) => match self.seams.tests.progress(run)? {
+                Progress::Finished(r) => Some(self.printed(run, &r, true)?),
+                _ => None,
+            },
+            None => None,
+        };
+        // Of a run that was lost sluice's own words say so.
+        let words = whole.as_deref().unwrap_or(output);
+        Ok(shown(words, LAST_WORDS, Keeps::Last))
     }
 
     /// A preview's state, read now.
@@ -305,29 +349,13 @@ impl Sluice<'_> {
                 if !r.timed_out && !r.failed() {
                     PreviewState::Up
                 } else {
-                    let task = r
-                        .tasks
-                        .first()
-                        .map(|t| t.task.clone())
-                        .unwrap_or_else(|| "preview".into());
-                    // What the task printed of its own, or else the run's
-                    // output.
-                    let logs = self.seams.tests.logs(run, &[task])?;
-                    let text = logs
-                        .tasks
-                        .into_iter()
-                        .map(|l| l.text)
-                        .next()
-                        .or(logs.run)
-                        .unwrap_or_default();
+                    // What it printed last, for the person.
+                    let text = self.printed(run, &r, false)?;
                     let start = text.len().saturating_sub(KEPT);
                     let start = (start..=text.len())
                         .find(|i| text.is_char_boundary(*i))
                         .unwrap_or(text.len());
-                    let mut output = text[start..].to_string();
-                    if r.timed_out {
-                        output.push_str("timed out\n");
-                    }
+                    let output = text[start..].to_string();
                     PreviewState::Failed(output)
                 }
             }
@@ -344,8 +372,8 @@ impl Sluice<'_> {
         Ok(out)
     }
 
-    /// Release the preview `name` at its caller's asking; `false` when
-    /// there is none.
+    /// Release the preview `name` at its caller's asking, under its branch's
+    /// lock, as its start is; `false` when there is none.
     pub fn release_preview(&self, name: &str) -> Result<bool> {
         let branch = self
             .seams
@@ -354,19 +382,24 @@ impl Sluice<'_> {
             .into_iter()
             .find(|p| p.name == name)
             .map(|p| p.branch);
-        let retries = match branch {
-            Some(b) => self.release_retries(&b),
-            None => crate::step::RELEASE_RETRIES,
+        let (_lock, retries) = match branch {
+            Some(b) => {
+                let lock = self.seams.state.wait_lock(&b)?;
+                (Some(lock), self.release_retries(&b))
+            }
+            None => (None, crate::step::RELEASE_RETRIES),
         };
-        self.seams.checkout.release_preview(name, None, retries)
+        self.seams
+            .checkout
+            .release_preview(name, PreviewEnd::Released, retries)
     }
 
     /// Free the preview `name` at its caller's accepting that its
     /// release failed: nothing run in its name, its checkout removed and
     /// its ports and names let go; logged `released` with what was
     /// accepted in its branch's records, under the branch's lock. `false`
-    /// when there is none.
-    pub fn accept_preview(&self, name: &str) -> Result<bool> {
+    /// when there is none. `by` is who accepted it.
+    pub fn accept_preview(&self, name: &str, by: &str) -> Result<bool> {
         let Some(p) = self
             .seams
             .checkout
@@ -381,7 +414,8 @@ impl Sluice<'_> {
         // Where its branch keeps a log, as its release is logged.
         if self.seams.state.branches()?.contains(&p.branch) {
             let failed = p.release_failed.map(|f| f.failed);
-            self.log_accepted(&p.branch, name, None, failed)?;
+            let how = Releasing::Accepted(failed);
+            self.say_released(&p.branch, name, None, how, Some(by))?;
         }
         Ok(true)
     }
@@ -393,15 +427,19 @@ impl Sluice<'_> {
     /// [`Sluice::release_unusable_previews`] and
     /// [`Sluice::record_previews_up`] would take, read from the previews'
     /// places and their runs alone, with no process started, so an idle tick
-    /// reads them. A preview recorded up, waiting for room, kept as failed,
+    /// reads them. So is one of which an event is still to be written, or whose
+    /// release the host stopped in. A preview being released now, recorded up, waiting for room, kept as failed,
     /// or held with its checkout in place is none.
     pub fn previews_in_play(&self) -> Result<bool> {
+        if self.seams.checkout.owes_events()? {
+            return Ok(true);
+        }
         for p in self.seams.checkout.previews()? {
             let held = p.release_failed.as_ref().is_some_and(|f| f.stopped);
-            if p.failed.is_some() || (held && !p.gone) {
+            if p.releasing || p.failed.is_some() || (held && !p.gone) {
                 continue;
             }
-            if p.gone {
+            if p.gone || stopped_release(&p).is_some() {
                 return Ok(true);
             }
             let Some(run) = &p.run else {
@@ -423,8 +461,11 @@ impl Sluice<'_> {
     /// records it, and once (`sluices-store-records-a-preview-by-its-start-its-up-and-its-end`).
     /// Each takes its branch's lock, never waiting for it: a preview whose
     /// branch a round holds, or whose branch cannot be read, is left to a
-    /// later read. The names of the previews it recorded up.
+    /// later read. Each event that a store still lacks of a preview is
+    /// written first. The names of the previews it recorded up.
     pub fn record_previews_up(&self) -> Result<Vec<String>> {
+        // First, so that one pass asks a store that refuses once.
+        self.seams.checkout.write_events()?;
         let mut recorded = Vec::new();
         for p in self.seams.checkout.previews()? {
             if p.up.is_some() || p.failed.is_some() {
@@ -447,6 +488,39 @@ impl Sluice<'_> {
         Ok(recorded)
     }
 
+    /// Finishes the release of `p` that somebody asked for, for `end`, and
+    /// that the host stopped in: an accepted failure by freeing it, with
+    /// nothing run. One whose branch a round holds is left to a later pass.
+    fn finish_release(&self, p: &PreviewPlace, end: PreviewEnd) -> Result<()> {
+        let checkout = self.seams.checkout;
+        let logged = self.seams.state.branches()?.contains(&p.branch);
+        let Some(_lock) = self.release_lock(&p.branch, logged) else {
+            return Ok(());
+        };
+        let done = match end {
+            PreviewEnd::CleanupWaived => checkout.free(&p.name).and_then(|()| match logged {
+                true => {
+                    let failed = p.release_failed.clone().map(|f| f.failed);
+                    self.say_released(
+                        &p.branch,
+                        &p.name,
+                        None,
+                        Releasing::Accepted(failed),
+                        Some(BY_HAND),
+                    )
+                }
+                false => Ok(()),
+            }),
+            end => checkout
+                .release_preview(&p.name, end, self.release_retries(&p.branch))
+                .map(drop),
+        };
+        if let Err(e) = done {
+            tracing::warn!(sluice.preview = %p.name, "releasing a preview failed: {e:#}");
+        }
+        Ok(())
+    }
+
     /// Release every preview nobody can use: one whose command failed,
     /// timed out or was lost, kept with what it printed, and one whose
     /// checkout is gone, its stored release run once from its scratch
@@ -461,12 +535,19 @@ impl Sluice<'_> {
     /// preview whose branch a round holds, or whose branch cannot be read,
     /// is left to a later pass. One that fails is reported and the rest go
     /// on, and so is one released whose line cannot be written.
+    ///
+    /// A release that somebody asked for and that the host stopped in is
+    /// finished here too, whatever the preview's state reads.
     pub fn release_unusable_previews(&self) -> Result<Vec<Dropped>> {
         let mut out = Vec::new();
         let checkout = self.seams.checkout;
         for p in checkout.previews()? {
             let held = p.release_failed.as_ref().is_some_and(|f| f.stopped);
-            if p.failed.is_some() || (held && !p.gone) {
+            if p.releasing || p.failed.is_some() || (held && !p.gone) {
+                continue;
+            }
+            if let Some(end) = stopped_release(&p) {
+                self.finish_release(&p, end)?;
                 continue;
             }
             let failed = match p.gone {
@@ -475,6 +556,13 @@ impl Sluice<'_> {
                     PreviewState::Failed(output) => Some(output),
                     _ => continue,
                 },
+            };
+            let host_restarted = match &p.run {
+                Some(run) if !p.gone => {
+                    self.seams.tests.progress(run)? == Progress::Lost
+                        && self.seams.tests.lost_with_its_host(run)?
+                }
+                _ => false,
             };
             // Where its branch keeps a log, as its release is logged.
             let logged = self.seams.state.branches()?.contains(&p.branch);
@@ -490,7 +578,14 @@ impl Sluice<'_> {
                 }),
                 Some(output) => {
                     let retries = self.release_retries(&p.branch);
-                    checkout.release_preview(&p.name, Some(output), retries)
+                    let end = match host_restarted {
+                        true => PreviewEnd::HostRestarted(output.clone()),
+                        false => PreviewEnd::CommandFailed {
+                            output: output.clone(),
+                            words: self.last_words(&p, output)?,
+                        },
+                    };
+                    checkout.release_preview(&p.name, end, retries)
                 }
             };
             let (released, error) = match done {
@@ -525,35 +620,23 @@ impl Sluice<'_> {
                     output
                 );
             }
-            let event = match (&failed, &kept) {
-                (_, Some(f)) => Some(Event::ReleaseFailed {
-                    place: p.name.clone(),
-                    failed: f.failed.clone(),
-                    tries: f.tries,
-                    held: f.stopped,
-                }),
+            let how = match (&failed, &kept) {
+                (_, Some(f)) => Some(Err(f.clone())),
                 _ if !released => None,
                 (None, None) => {
                     let g = gone.clone().unwrap_or_default();
-                    Some(Event::Gone {
-                        place: p.name.clone(),
-                        worktree: None,
+                    Some(Ok(Releasing::Gone {
                         ran: g.ran,
                         failed: g.failed,
-                    })
+                    }))
                 }
-                (Some(_), None) => Some(Event::Released {
-                    place: p.name.clone(),
-                    worktree: None,
-                    accepted: None,
-                }),
+                (Some(_), None) => Some(Ok(Releasing::Released)),
             };
-            if let Some(event) = event.filter(|_| logged) {
-                let now = self.now();
-                let written = self.update(&p.branch, |l| {
-                    l.log(&now, event.clone());
-                    Ok(())
-                });
+            if let Some(how) = how.filter(|_| logged) {
+                let written = match how {
+                    Ok(how) => self.say_released(&p.branch, &p.name, None, how, None),
+                    Err(failed) => self.say_kept(&p.branch, &p.name, &failed),
+                };
                 // Released all the same; the profile let it go.
                 if let Err(e) = written {
                     tracing::warn!(
@@ -574,6 +657,59 @@ impl Sluice<'_> {
         }
         Ok(out)
     }
+}
+
+/// Why `p` ends, where somebody asked for its release and the host stopped in
+/// it; one whose checkout went meanwhile is freed as gone, but for an accepted
+/// failure, which is freed as it is.
+fn stopped_release(p: &PreviewPlace) -> Option<PreviewEnd> {
+    let asked = p.end.clone().filter(|end| !end.found());
+    asked.filter(|end| !p.gone || *end == PreviewEnd::CleanupWaived)
+}
+
+/// The most characters of what a failed preview's command said last that its
+/// event holds.
+const LAST_WORDS: usize = 2000;
+
+/// Which part of words that are too long is kept.
+#[derive(Clone, Copy)]
+pub enum Keeps {
+    First,
+    Last,
+}
+
+/// `text` as an event shows it: with a stand-in for each secret and each path
+/// of this computer, and within `most` characters, how many were left out at
+/// the end. It has to be given the whole text. None for words that say
+/// nothing.
+///
+/// Cleaned words hold no secret and no path in any beginning of them, but an
+/// end of them can: the rest of a digest whose name the cut took off reads as
+/// a secret, and the rest of a web address as a path. The store would refuse
+/// such words at every try, so they are cleaned once more as they are shown.
+pub fn shown(text: &str, most: usize, keeps: Keeps) -> Option<String> {
+    let clean = |words: &str| weir_words::clean(words, &weir_words::Known::default()).words;
+    let words = clean(text.trim());
+    let all = words.chars().count();
+    if all <= most {
+        return Some(words).filter(|words| !words.is_empty());
+    }
+    // The count takes room itself, at most that of the whole length, and so
+    // does the stand-in of what the cut left, which can be longer than it.
+    let count = format!("… ({all} more)<secret>").chars().count();
+    let room = most.saturating_sub(count);
+    let more = all - room;
+    let cut = match keeps {
+        Keeps::First => format!(
+            "{}… ({more} more)",
+            words.chars().take(room).collect::<String>()
+        ),
+        Keeps::Last => format!(
+            "…{} ({more} more)",
+            words.chars().skip(more).collect::<String>()
+        ),
+    };
+    Some(clean(&cut))
 }
 
 /// `argv` as one `sh -c` command line, each word quoted where it needs it.
@@ -602,9 +738,9 @@ pub fn shell_line(argv: &[String]) -> String {
 mod tests {
     use chrono::{DateTime, TimeZone, Utc};
     use sluice_fakes::Fakes;
-    use sluice_seams::{Asked, Checkout, PreviewPlace, RunKind, State as _, Tests};
+    use sluice_seams::{Asked, Checkout, PreviewEnd, PreviewPlace, RunKind, State as _, Tests};
 
-    use super::{AskRelease, PreviewRefusal};
+    use super::{shown, AskRelease, Keeps, PreviewRefusal};
     use crate::policy::POLICY_PATH;
     use crate::{Clock, Seams, Sluice};
 
@@ -808,6 +944,57 @@ mod tests {
         assert_eq!(callers, before);
     }
 
+    /// A release by name waits for its branch's lock, which a start holds, and
+    /// a start that waited for a release starts nothing: no command runs for
+    /// a preview whose record is gone.
+    #[test]
+    fn a_release_by_name_and_a_start_never_cross() {
+        let f = Fakes::new();
+        let name = started(&f);
+        let s = sluice(&f);
+        let lock = f.state.lock("main").unwrap().expect("the branch is free");
+        // The fakes have one thread, so a wait for a held lock is an error.
+        s.release_preview(&name).unwrap_err();
+        assert!(f.world.release_attempts().is_empty());
+        assert_eq!(f.checkout.previews().unwrap().len(), 1);
+        drop(lock);
+        assert!(s.release_preview(&name).unwrap());
+
+        let ran = f.world.requests().len();
+        let plan = s.preview_plan("main", &f.world.tip("main"));
+        let plan = plan.unwrap().unwrap();
+        let (place, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
+        assert!(s.release_preview(&made.name).unwrap());
+        let cost = &sluice_seams::DeclaredCost::EVEN_SHARE;
+        let part = f.tests.hold(RunKind::Session, "main", cost);
+        let part = part.unwrap().unwrap();
+        s.start_preview(&plan, place, part).unwrap_err();
+        assert_eq!(f.world.requests().len(), ran, "no command ran");
+    }
+
+    /// Words cut inside a digest's name, or right before a folder of a web
+    /// address, hold nothing that the store would refuse, wherever the cut
+    /// falls in them, and keep to their length.
+    #[test]
+    fn words_are_clean_where_the_cut_falls() {
+        let digest = "sha256-qX9tR4kE7mZ2wB8nV5cL1pD6sH3gJ0fA9yU4iO7eT2r=";
+        for held in [digest, "https://acme.example/home/jo/shop/a.json"] {
+            for at in 0..held.len() {
+                let rest = "x ".repeat(1000);
+                let words = format!("{} {held} {rest}", "y ".repeat(1000));
+                assert_eq!(weir_words::find(&words), None, "whole, it holds nothing");
+                // The cut falls before the character `at` of what is held.
+                let most = rest.trim_end().len() + 1 + held.len() - at;
+                let count = format!("… ({} more)<secret>", words.trim().len());
+                let most = most + count.chars().count();
+                let shown = shown(&words, most, Keeps::Last).unwrap();
+                assert_eq!(weir_words::find(&shown), None, "{at}: {held}");
+                assert!(shown.chars().count() <= most, "{at}: {held}");
+                assert!(shown.ends_with(" more)"));
+            }
+        }
+    }
+
     /// The release of a preview made for an ask ends it, as `sluice
     /// release` does; a caller's preview is no ask's, and is left.
     #[test]
@@ -815,14 +1002,23 @@ mod tests {
         let f = Fakes::new();
         let name = asked_and_started(&f);
         let s = sluice(&f);
-        assert_eq!(s.release_asked(&name).unwrap(), AskRelease::Released);
+        assert_eq!(
+            s.release_asked(&name, PreviewEnd::StopRequested).unwrap(),
+            AskRelease::Released
+        );
         assert!(f.checkout.previews().unwrap().is_empty());
-        assert_eq!(s.release_asked(&name).unwrap(), AskRelease::NotAsked);
+        assert_eq!(
+            s.release_asked(&name, PreviewEnd::StopRequested).unwrap(),
+            AskRelease::NotAsked
+        );
 
         let f = Fakes::new();
         let name = started(&f);
         let s = sluice(&f);
-        assert_eq!(s.release_asked(&name).unwrap(), AskRelease::NotAsked);
+        assert_eq!(
+            s.release_asked(&name, PreviewEnd::StopRequested).unwrap(),
+            AskRelease::NotAsked
+        );
         assert_eq!(f.checkout.previews().unwrap().len(), 1);
     }
 
@@ -834,9 +1030,15 @@ mod tests {
         let name = asked_and_started(&f);
         let s = sluice(&f);
         let lock = f.state.lock("main").unwrap().expect("the branch is free");
-        assert_eq!(s.release_asked(&name).unwrap(), AskRelease::Left);
+        assert_eq!(
+            s.release_asked(&name, PreviewEnd::StopRequested).unwrap(),
+            AskRelease::Left
+        );
         assert_eq!(f.checkout.previews().unwrap().len(), 1);
         drop(lock);
-        assert_eq!(s.release_asked(&name).unwrap(), AskRelease::Released);
+        assert_eq!(
+            s.release_asked(&name, PreviewEnd::StopRequested).unwrap(),
+            AskRelease::Released
+        );
     }
 }

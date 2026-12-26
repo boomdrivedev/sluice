@@ -1,92 +1,70 @@
-//! `sluice job`, a pool's job as `sluice.yml` runs it: `setup` names the
-//! setup the pool's machines install before the checks; `run`, in the run
-//! job, starts the run its claim holds, or a pull request's head, and hands
-//! what it reported and what proves its keys to the sign job in a
-//! directory, recording nothing, writing no state and holding no key, and
-//! keeps its checkout for the job's own steps, which `release` releases
-//! after them (`a-pools-job-releases-its-checkout-before-it-ends`); `sign`,
-//! in the sign job, keeps of that report only the keys the combination's
-//! tree bears out, running nothing of it, and writes the subjects and the
-//! predicate `actions/attest` signs
-//! (`a-launched-run-runs-in-one-job-and-is-signed-in-another`).
+//! `sluice job`, a pool's job as `sluice.yml` runs it, in five commands.
+//!
+//! - `setup` names the setup that the pool's machines install before the
+//!   checks, or for a sign job what that job installs.
+//! - `run`, in the run job, starts the run that the job's inputs state, or a
+//!   pull request's head, and leaves what it reported and what proves its
+//!   keys for the sign job in a directory. It reads and writes no record and
+//!   holds no key. It keeps its checkout for the job's own steps.
+//! - `release` releases that checkout after them
+//!   (`a-pools-job-releases-its-checkout-before-it-ends`).
+//! - `sign`, in the sign job, keeps of that report only what the tree of the
+//!   combination bears out, running nothing of it, pushes the files of the
+//!   checks that passed by the push of its workflow's own commit, and writes what `actions/attest` signs
+//!   (`a-launched-run-runs-in-one-job-and-is-signed-in-another@021fb0b865e3`).
+//! - `bundle` says whether the bundle that `actions/attest` made is one that
+//!   the host that leads the branch can record, before the job leaves it.
+//!
+//! The host that leads the branch records it from there, [`record_ended`].
+//! `docs/pool-hand-over.md` states each document.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::io::Write;
-use std::path::Path;
+use std::io::{Read as _, Write};
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use sluice_core::{Clock, JobStart, Seams, Sluice, Started, Unsigned};
+use sluice_core::machine::report::GONE;
+use sluice_core::policy::{Policy, Pool};
+use sluice_core::step::GivenRun;
+use sluice_core::{Clock, JobRead, JobStart, Seams, Sluice, Started, Unsigned};
 use sluice_seams::{
-    Carried, Changes, Guard, Progress, ReadRefused, ResultAsk, Rev, RunHandle, RunLogs, RunReport,
-    Snapshot, StartFailed, State, TaskProgress, Written,
+    Enforced, NotRun, Outcome, Progress, Rev, RunHandle, RunReport, StartFailed, Tests,
 };
 
-use crate::profiles::checks::Handed;
+use crate::pool_hand_over::{
+    self as documents, FailedStart, HandOver, Of, RunEnd, RunInputs, SignedRun, Start, Unstarted,
+    FILES, PROOF,
+};
+use crate::profiles::checks::{Asked, Gone, Handed};
+use crate::signing::runs::bundled_run;
+use crate::signing::statement::{Claims, Held, Run, RunResult};
 use crate::{JobCommand, Pause, FAILED, INTERNAL, STOPPED};
 
-pub mod codebuild;
-
-/// The file of a run job's directory holding its run's report, as JSON.
-pub const REPORT: &str = "report.json";
-
-/// The directory of a run job's directory holding what proves its keys, in
-/// the check profile's own form.
-pub const PROOF: &str = "proof";
-
-/// The file of a run job's directory saying why it holds no report.
-pub const WHY: &str = "why";
-
-/// The file of a run job's directory naming the step its run's start failed
-/// at, on one line, beside [`WHY`], where the run could not start.
-pub const STEP: &str = "step";
-
-/// The file of a run job's directory holding what its tree's settings check
-/// refused, beside [`WHY`], which says it in words: no signed word, so the
-/// host that leads the branch reads the tree itself before it blames for it.
-pub const SETTINGS: &str = "settings.json";
-
-/// What the words of a start that failed begin with in [`WHY`].
+/// What the words of a start that failed begin with.
 const COULD_NOT_START: &str = "could not start: ";
 
-/// The start that failed which `dir`, a run job's directory whose `why`
-/// says that its run could not start, names: the step in `step`, or `start`
-/// where it names none that sluice knows, as an older sluice's job, and
-/// the step's own words.
-fn failed_start(dir: &Path, why: &str) -> StartFailed {
-    let named = std::fs::read_to_string(dir.join(STEP)).unwrap_or_default();
-    let step = StartFailed::OF_A_JOB
-        .into_iter()
-        .find(|step| *step == named.trim())
-        .unwrap_or(StartFailed::START);
-    let why = why.trim();
-    StartFailed {
-        step: step.into(),
-        words: why.strip_prefix(COULD_NOT_START).unwrap_or(why).into(),
-    }
-}
-
-/// Why a run job's run that started holds no report: its executor stopped
-/// before it reported, or its job was stopped before the run ended. Each is
-/// a run that was lost, which counts toward the runs in a row
-/// (`a-run-whose-executor-stopped-has-no-outcome`); every other why a run
-/// job gives says its tests never began, which counts toward nothing
-/// (`a-run-whose-gate-never-started-blames-no-one`).
-const EXECUTOR_STOPPED: &str = "the run's executor stopped before it reported";
+/// Why a run that its machine stopped has no report.
 const JOB_STOPPED: &str = "the job was stopped before its run ended";
 
-/// Why a run whose job handed over no report and no why has no outcome: a
-/// lapsed claim (`a-pools-job-start-is-its-claim-and-a-lost-job-lapses`).
-const KEPT_NO_REPORT: &str = "the run job kept no report";
+/// Why a run whose executor went away has no report.
+const EXECUTOR_STOPPED: &str = "the run's executor stopped before it reported";
 
-/// Whether a run job's `why` says its run started and was lost, by its
-/// first line, below which a release that failed adds its own.
-fn lost(why: &str) -> bool {
-    matches!(
-        why.lines().next().map(str::trim),
-        Some(EXECUTOR_STOPPED | JOB_STOPPED)
-    )
-}
+/// Why a run whose runner had no room for it did not start.
+const NO_ROOM: &str = "the runner had no room for the run";
+
+/// Why a run whose report the sign job signed nothing of ended so.
+const NOTHING_SIGNED: &str = "the sign job signed no key the combination's tree bears out";
+
+/// Why a check that a signed result says nothing of has no result.
+const UNSIGNED: &str = "the sign job signed no outcome for it";
+
+/// How long a pool says that a run's signed result is gone before the run is
+/// lost: it is asked again once this is over.
+const GONE_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The most bytes read of a bundle that `actions/attest` made: more than a
+/// record holds of one.
+const BUNDLE_MOST: u64 = 4 * 1024 * 1024;
 
 /// The files of a sign job's directory `actions/attest` reads: the
 /// subjects, as `sha256sum` writes them, the predicate, and its type.
@@ -99,10 +77,10 @@ pub const PREDICATE_TYPE: &str = "predicate-type";
 /// A pool's job runs on a machine no sluice host serves, in a checkout
 /// that holds none of sluice's refs and may hold no revision of the branch
 /// whose policy names its remote: a GitHub runner's checks out one
-/// revision, and a CodeBuild sign build's repository is empty. Every
-/// command but `release` asks each remote of that checkout once, first,
-/// and reads the branch, its records and the run its claim holds from what
-/// that ask brought, since a read fetches nothing
+/// revision. It reads and writes no record
+/// ([`crate::profiles::no_records::NoRecords`]). Every command but `release` asks each remote of that checkout once, first,
+/// and reads the branch from what that ask brought, since a read fetches
+/// nothing
 /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@bc314639bc63`,
 /// `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them@31f5f6683fe2`).
 /// `release` reads only the checkout the job kept.
@@ -117,9 +95,10 @@ pub fn run(
     if !matches!(command, JobCommand::Release { .. }) {
         seams.branch.ask_every_remote()?;
     }
+    let s = Sluice::new(seams, clock).as_peer(host.peer());
     match command {
         JobCommand::Run {
-            claim,
+            event,
             head,
             branch,
             system,
@@ -128,278 +107,747 @@ pub fn run(
             // Read before the repository is bound, by `bound_instance`.
             machine: _,
         } => {
-            let unwritten = Unwritten::over(seams.state);
-            // On a pool on GitHub, the run enters the setup that its tree
-            // names for the pool, in place of `[tests] toolchain`
-            // (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`).
-            let reading = Sluice::new(
-                Seams {
-                    state: &unwritten,
-                    ..seams
+            let work = match (event, head, branch, dir) {
+                (Some(event), None, None, Some(dir)) => Work::Given {
+                    given: Box::new(Given::of_event(&s, &event)?),
+                    dir,
                 },
-                clock,
-            )
-            .as_peer(host.peer());
-            let under_test = UnderTest::of(claim.as_deref(), head.as_deref());
-            let entering = match pool_toolchain(&reading, host, &branch, under_test)? {
-                Toolchain::Policy => None,
-                Toolchain::Setup(argv) => Some(entering::Entering::new(seams.tests, argv)),
-                Toolchain::Unread(why) => {
-                    let why = format!("{COULD_NOT_START}{why}");
-                    return no_report(&dir, &why, Some(StartFailed::SETUP), out);
-                }
-            };
-            let seams = Seams {
-                tests: entering
-                    .as_ref()
-                    .map_or(seams.tests, |e| e as &dyn sluice_seams::Tests),
-                ..seams
-            };
-            let (tests, checkout) = (seams.tests, seams.checkout);
-            let stopped = std::cell::Cell::new(false);
-            let s = Sluice::new(
-                Seams {
-                    state: &unwritten,
-                    ..seams
+                (None, Some(head), Some(branch), None) => Work::Head {
+                    head: Rev::new(head),
+                    branch,
+                    system,
                 },
-                clock,
-            )
-            .as_peer(host.peer());
-            let started = match (&claim, &head) {
-                (Some(claim), None) => {
-                    let mut releases = Vec::new();
-                    s.start_claimed(&branch, claim, &mut releases)?
-                        .ok_or_else(|| {
-                            format!("no run of {branch} waits for its job under {claim}")
-                        })
-                }
-                // A head's run holds only the checks that may run in the
-                // branch's pool on GitHub, the pool `sluice job setup` finds
-                // for it (`a-policy-lists-where-a-check-may-run@840893b4924b`).
-                (None, Some(head)) => match head_pool(&s, &branch)? {
-                    Ok(pool) => {
-                        Ok(s.start_head(&branch, &Rev::new(head), system.as_deref(), &pool)?)
-                    }
-                    Err(why) => Err(why),
-                },
-                _ => bail!("sluice job run: give --claim or --head, not both"),
+                _ => bail!("sluice job run: give --event with --out, or --head with --branch"),
             };
-            let run = match started {
-                Ok(Started::Running(run)) => run,
-                Ok(Started::AtBound) => {
-                    let why = "the runner had no room for the run";
-                    return no_report(&dir, why, Some(StartFailed::ROOM), out);
-                }
-                Ok(Started::Refused(refused)) => return refused_settings(&dir, &refused, out),
-                Ok(Started::NotRun { why, failed }) => {
-                    return no_report(&dir, &why, Some(&failed.step), out)
-                }
-                Ok(Started::Unmade(why)) => {
-                    return no_report(&dir, &why, Some(StartFailed::CHECKOUT), out)
-                }
-                Err(why) => return no_report(&dir, &why, Some(StartFailed::START), out),
-            };
-            let ended = (|| loop {
-                match tests.progress(&run)? {
-                    Progress::Running => {
-                        if !pause.pause() {
-                            stopped.set(true);
-                            no_report(&dir, JOB_STOPPED, None, out)?;
-                            return Ok(STOPPED);
-                        }
-                    }
-                    Progress::Lost => return no_report(&dir, EXECUTOR_STOPPED, None, out),
-                    Progress::Finished(report) => {
-                        return hand_over(&dir, tests, &run, &report, out);
-                    }
-                }
-            })();
-            // The checkout the job made is kept, with its ports and scratch,
-            // whatever its run came to, for the job's own steps, and named in
-            // `kept` for `sluice job release`
-            // (`a-pools-job-releases-its-checkout-before-it-ends`). Stopped,
-            // it is released at once, everything started in it ended first,
-            // by the release the policy names
-            // (`a-release-ends-everything-started-in-its-place`), and no file
-            // is written. A release that fails is said, and decides nothing
-            // of the run's outcome.
-            let place = match (&claim, &head) {
-                (Some(claim), _) => s
-                    .seams()
-                    .state
-                    .read(&branch)
-                    .and_then(|snap| sluice_core::line::Line::load(&branch, snap))?
-                    .runs()
-                    .find(|(_, _, r)| r.holder() == Some(claim.as_str()))
-                    .and_then(|(_, _, r)| r.place.clone()),
-                (None, Some(head)) => Some(sluice_core::step::head_place(&Rev::new(head))),
-                (None, None) => None,
-            };
-            if let Some(place) = place {
-                match checkout.path(&place)? {
-                    Some(path) if !stopped.get() => keep_checkout(&kept, &path, &place, out)?,
-                    _ => {
-                        release_checkout(checkout, &place, Some(&dir), "sluice job run", out)?;
-                    }
-                }
-            }
-            ended
+            work.run(seams, host, clock, pause, &kept, out)
         }
         JobCommand::Setup {
             branch,
-            claim,
+            event,
             head,
+            sign,
             json,
         } => {
-            let unwritten = Unwritten::over(seams.state);
-            let s = Sluice::new(
-                Seams {
-                    state: &unwritten,
-                    ..seams
-                },
-                clock,
-            )
-            .as_peer(host.peer());
-            let under_test = UnderTest::of(claim.as_deref(), head.as_deref());
-            setup(&s, host, &branch, under_test, json, out)
+            let under_test = match (event, branch) {
+                (Some(event), _) if sign => {
+                    let given = Given::of_event(&s, &event)?;
+                    UnderTest::Own(Own::here(&s)?, given.pool.name)
+                }
+                (Some(event), _) => UnderTest::Given(Box::new(Given::of_event(&s, &event)?)),
+                (None, Some(branch)) => UnderTest::Head { head, branch },
+                (None, None) => bail!("sluice job setup: give --event or --branch"),
+            };
+            setup(&s, host, &under_test, json, out)
         }
         JobCommand::Release {
             checkout: kept,
-            out: dir,
             // Read before the repository is bound, by `bound_instance`.
             machine: _,
-        } => release(seams.checkout, &kept, dir.as_deref(), out),
+        } => release(seams.checkout, &kept, out),
         JobCommand::Sign {
-            claim,
-            head,
-            build,
-            branch,
-            system,
+            event,
             from,
             out: dir,
         } => {
-            let unwritten = Unwritten::over(seams.state);
-            let s = Sluice::new(
-                Seams {
-                    state: &unwritten,
-                    ..seams
-                },
-                clock,
-            )
-            .as_peer(host.peer());
-            if let Some(build) = &build {
-                let chain = host.aws(&crate::instance::Aws::default());
-                return codebuild::sign(&s, build, &dir, clock, &chain, out);
-            }
-            let (Some(branch), Some(from)) = (branch, from) else {
-                bail!("sluice job sign: give --branch and --from, or --build");
-            };
-            let target = match (&claim, &head) {
-                (Some(claim), None) => claimed(&s, &branch, claim)?,
-                (None, Some(head)) => Signed {
-                    base: base_of(&s, &branch)?,
-                    revision: Rev::new(head),
-                    system: system.clone(),
-                    claim: None,
-                },
-                _ => bail!("sluice job sign: give --claim or --head, not both"),
-            };
-            sign(&s, &branch, &target, &from, &dir, clock, out)
+            let given = Given::of_event(&s, &event)?;
+            sign(&s, host, &given, &Own::here(&s)?, &from, &dir, clock, out)
         }
-        JobCommand::Record {
-            claim,
-            head,
-            build,
+        JobCommand::Bundle { event, bundle } => {
+            let given = Given::of_event(&s, &event)?;
+            check_bundle(&given, &bundle, out)
+        }
+    }
+}
+
+/// A claimed run as its job was given it, with the policy and the pool that
+/// decide it, read at the base that the run names
+/// (`a-branchs-gate-is-read-from-its-current-revision@53ce3bf5686b`).
+struct Given {
+    start: Start,
+    policy: Policy,
+    pool: Pool,
+}
+
+impl Given {
+    /// The run that `event`, the event that started this workflow run,
+    /// gives. Refused where the branch on the remote does not hold the base
+    /// it names, so no policy but one that landed decides a run, and where
+    /// that policy names no such pool on GitHub.
+    fn of_event(s: &Sluice<'_>, event: &Path) -> Result<Given> {
+        let start = Start::of_event(event)?;
+        let RunInputs { branch, base, .. } = &start.run;
+        let tip = base_of(s, branch)?;
+        if !s
+            .seams()
+            .branch
+            .contains(&tip, base)
+            .with_context(|| format!("reading whether {branch} holds {base}"))?
+        {
+            bail!("the run's base {base} is no revision of {branch}, which is at {tip}");
+        }
+        let policy = s
+            .policy_at(base)?
+            .with_context(|| format!("{branch}'s revision {base} has no policy"))?;
+        let name = pool_of_claim(&start.claim)?;
+        let pool = pool_on_github(&policy, branch, Some(name))
+            .map_err(anyhow::Error::msg)?
+            .clone();
+        let runner = &start.runner;
+        let named = match &start.run.system {
+            Some(system) => pool.runners.get(system) == Some(runner),
+            None => pool.runners.values().any(|r| r == runner),
+        };
+        if !named {
+            bail!("[pools.{name}] names no runner {runner} for the run's system at {base}");
+        }
+        Ok(Given {
+            start,
+            policy,
+            pool,
+        })
+    }
+
+    /// The commit the checks run on, fetched by its combination's ref where
+    /// this machine lacks it.
+    fn tree(&self, s: &Sluice<'_>) -> Result<&Rev> {
+        let RunInputs {
             branch,
-            bundle,
-            from,
-        } => {
-            let s = Sluice::new(seams, clock).as_peer(host.peer());
-            if let Some(build) = &build {
-                let from = from.ok_or_else(|| anyhow::anyhow!("--build needs --from"))?;
-                let chain = host.aws(&crate::instance::Aws::default());
-                return codebuild::record(&s, build, &from, &chain, out);
-            }
-            let Some(branch) = branch else {
-                bail!("sluice job record: give --branch, or --build");
-            };
-            match (claim, head, bundle) {
-                (Some(claim), None, bundle) => {
-                    let handed = Handed {
-                        report: from,
-                        bundle,
-                        refused: None,
-                        at: actions_run(),
-                    };
-                    record(&s, &branch, &claim, &handed, out)
-                }
-                (None, Some(head), Some(bundle)) => {
-                    record_head(&s, &branch, &Rev::new(head), &bundle, out)
-                }
-                _ => bail!("sluice job record: give --claim, or --head with --bundle"),
-            }
+            combination,
+            revision,
+            ..
+        } = &self.start.run;
+        let at = s.seams().branch;
+        if at.holds(revision)? {
+            return Ok(revision);
+        }
+        let Some(id) = combination else {
+            bail!("the run's revision {revision} is not in the repository");
+        };
+        s.seams().state.fetch_candidate(branch, id)?;
+        if !at.holds(revision)? {
+            bail!("the combination {id} of {branch} is not at the run's revision {revision}");
+        }
+        Ok(revision)
+    }
+
+    /// Whether the run was given `task`. A run given no check by name runs
+    /// every test that the policy names. The tasks that a `#tag` holds are
+    /// known only by running the tree's own runner, which a sign job never
+    /// does. So a run given one holds every task, and the host that leads
+    /// the branch leaves out what the tag does not hold.
+    fn holds(&self, task: &str) -> bool {
+        let checks = &self.start.run.checks;
+        checks.is_empty() || checks.iter().any(|c| c == task || c.starts_with('#'))
+    }
+
+    fn ran<'a>(&'a self, executor: &'a Enforced) -> Ran<'a> {
+        let run = &self.start.run;
+        Ran {
+            branch: &run.branch,
+            revision: &run.revision,
+            system: run.system.as_deref(),
+            claim: &self.start.claim,
+            executor,
+        }
+    }
+
+    fn of(&self) -> Of<'_> {
+        let run = &self.start.run;
+        Of {
+            claim: &self.start.claim,
+            branch: &run.branch,
+            revision: &run.revision,
+            system: run.system.as_deref(),
+            checks: &run.checks,
+            bases: std::slice::from_ref(&run.base),
+            sinces: run.since.as_slice(),
         }
     }
 }
 
-/// What a pool's job on GitHub runs, whose tree names the job's setup
-/// (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`, point 12).
-#[derive(Clone, Copy)]
-enum UnderTest<'a> {
-    /// The combination of the run this claim holds, or the landed revision
-    /// that checks are asked for at.
-    Claim(&'a str),
-    /// A pull request's head.
-    Head(&'a str),
-    /// The commit checked out in the folder the command runs in, where
-    /// sluice's action checks a pull request's head out.
-    Here,
+/// The commit that this job's workflow runs from, `GITHUB_SHA`, and the
+/// policy there. What a sign job runs, what it installs and where its
+/// credentials go come from it alone. Where it has no policy, or one that does
+/// not name the run's pool, the sign job installs and pushes nothing, and
+/// signs what ran on a runner that it takes ([`Own::takes`]). The run's inputs say what the run was
+/// asked, and the policy at their base what its gate asks.
+struct Own {
+    at: Rev,
+    policy: Option<Policy>,
 }
 
-impl<'a> UnderTest<'a> {
-    fn of(claim: Option<&'a str>, head: Option<&'a str>) -> Self {
-        match (claim, head) {
-            (Some(claim), _) => Self::Claim(claim),
-            (None, Some(head)) => Self::Head(head),
-            (None, None) => Self::Here,
+impl Own {
+    fn here(s: &Sluice<'_>) -> Result<Own> {
+        let at = Rev::new(github("GITHUB_SHA")?);
+        if !s.seams().branch.holds(&at)? {
+            bail!("the workflow runs from {at}, which is not in the repository");
         }
+        let policy = s.policy_at(&at)?;
+        Ok(Own { at, policy })
     }
 
-    /// The name of the claim's pool, or none for a head, whose pool is the
-    /// branch's one pool on GitHub.
-    fn pool(self) -> Result<Option<&'a str>> {
+    /// Refuses `start` where this commit has a policy and no pool on GitHub of
+    /// it, by whatever name, names the start's runner for the run's system:
+    /// what is signed as a system's ran on a machine that this commit names for
+    /// it. With no policy here, the one at the run's base decides
+    /// ([`Given::of_event`]).
+    fn takes(&self, start: &Start) -> Result<()> {
+        let Some(policy) = &self.policy else {
+            return Ok(());
+        };
+        let system = start.run.system.as_deref();
+        let names = |p: &Pool| {
+            let mut runners = p.runners.iter();
+            p.kind.0 == "github"
+                && runners.any(|(s, r)| *r == start.runner && system.is_none_or(|of| of == s))
+        };
+        if !policy.pools.iter().any(names) {
+            bail!(
+                "no pool on GitHub at {} names the runner {} for {}; nothing is signed",
+                self.at,
+                start.runner,
+                system.unwrap_or("any system")
+            );
+        }
+        Ok(())
+    }
+
+    /// Its policy, where that names `pool` on GitHub.
+    fn policy_of(&self, pool: &str) -> Option<&Policy> {
+        let named = |p: &&Policy| pool_on_github(p, "the workflow", Some(pool)).is_ok();
+        self.policy.as_ref().filter(named)
+    }
+}
+
+/// What GitHub says of this job in its variable `name`.
+fn github(name: &str) -> Result<String> {
+    crate::caller::var(name)
+        .filter(|v| !v.is_empty())
+        .with_context(|| format!("{name} is not set, so this is no job of a workflow run"))
+}
+
+/// What a run job runs.
+enum Work {
+    /// The claimed run its inputs state, whose hand-over is left in `dir`.
+    Given { given: Box<Given>, dir: PathBuf },
+    /// A pull request's head, which nothing signs or records: its job shows
+    /// what it came to
+    /// (`a-pull-requests-head-run-counts-for-no-merge@44a73a522223`).
+    Head {
+        head: Rev,
+        branch: String,
+        system: Option<String>,
+    },
+}
+
+impl Work {
+    /// Run it to its end, and keep its checkout, named in `kept`.
+    fn run(
+        &self,
+        seams: Seams<'_>,
+        host: &dyn crate::exec::Host,
+        clock: &dyn Clock,
+        pause: &dyn Pause,
+        kept: &Path,
+        out: &mut dyn Write,
+    ) -> Result<i32> {
+        // On a pool on GitHub, the run enters the setup that its tree names
+        // for the pool, in place of `[tests] toolchain`
+        // (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`).
+        let s = Sluice::new(seams, clock).as_peer(host.peer());
+        let entering = match self.toolchain(&s, host)? {
+            Toolchain::Policy => None,
+            Toolchain::Setup(argv) => Some(entering::Entering::new(seams.tests, argv)),
+            Toolchain::Unread(why) => return self.unstarted(StartFailed::SETUP, &why, out),
+        };
+        let seams = Seams {
+            tests: entering.as_ref().map_or(seams.tests, |e| e as &dyn Tests),
+            ..seams
+        };
+        let s = Sluice::new(seams, clock).as_peer(host.peer());
+        let run = match self.start(&s)? {
+            Ok(Started::Running(run)) => run,
+            Ok(Started::AtBound) => return self.unstarted(StartFailed::ROOM, NO_ROOM, out),
+            Ok(Started::Refused(refused)) => return self.refused(refused, out),
+            Ok(Started::NotRun { failed, .. }) => {
+                return self.unstarted(&failed.step, &failed.words, out)
+            }
+            Ok(Started::Unmade(why)) => return self.unstarted(StartFailed::CHECKOUT, &why, out),
+            Err(why) => return self.unstarted(StartFailed::START, &why, out),
+        };
+        let stopped = std::cell::Cell::new(false);
+        let ended = (|| loop {
+            match seams.tests.progress(&run)? {
+                Progress::Running => {
+                    if !pause.pause() {
+                        stopped.set(true);
+                        self.lost(JOB_STOPPED, out)?;
+                        return Ok(STOPPED);
+                    }
+                }
+                Progress::Lost => return self.lost(EXECUTOR_STOPPED, out),
+                Progress::Finished(report) => {
+                    return self.reported(seams.tests, &run, &report, out);
+                }
+            }
+        })();
+        // The checkout the job made is kept, with its ports and scratch,
+        // whatever its run came to, for the job's own steps, and named in
+        // `kept` for `sluice job release`
+        // (`a-pools-job-releases-its-checkout-before-it-ends`). Stopped, it
+        // is released at once, everything started in it ended first, by the
+        // release the policy names
+        // (`a-release-ends-everything-started-in-its-place`), and no file is
+        // written. A release that fails is said, and decides nothing of the
+        // run's outcome.
+        let place = self.place();
+        match seams.checkout.path(&place)? {
+            Some(path) if !stopped.get() => keep_checkout(kept, &path, &place, out)?,
+            _ => {
+                release_checkout(seams.checkout, &place, "sluice job run", out)?;
+            }
+        }
+        ended
+    }
+
+    /// Start it, or why nothing was started.
+    fn start(&self, s: &Sluice<'_>) -> Result<std::result::Result<Started, String>> {
         match self {
-            Self::Claim(claim) => pool_of_claim(claim).map(Some),
-            Self::Head(_) | Self::Here => Ok(None),
+            Work::Given { given, .. } => {
+                let run = &given.start.run;
+                s.start_given(&GivenRun {
+                    claim: &given.start.claim,
+                    branch: &run.branch,
+                    base: &run.base,
+                    combination: run.combination.as_deref(),
+                    revision: &run.revision,
+                    checks: &run.checks,
+                    since: run.since.as_ref(),
+                    system: run.system.as_deref(),
+                    no_replay: run.no_replay,
+                })
+                .map(Ok)
+            }
+            // A head's run holds only the checks that may run in the
+            // branch's pool on GitHub, the pool `sluice job setup` finds for
+            // it (`a-policy-lists-where-a-check-may-run@840893b4924b`).
+            Work::Head {
+                head,
+                branch,
+                system,
+            } => match head_pool(s, branch)? {
+                Ok(pool) => s.start_head(branch, head, system.as_deref(), &pool).map(Ok),
+                Err(why) => Ok(Err(why)),
+            },
         }
     }
 
-    /// The revision of the tree, a claim's combination fetched by its own
-    /// ref where this machine lacks it; or why there is none.
-    fn tree(
-        self,
+    /// What equips it: on a pool on GitHub, the setup that the tree under
+    /// test names for the pool, in place of `[tests] toolchain`, read as
+    /// `sluice job setup` reads it, so the run enters the setup that the
+    /// action installed. A head whose branch has no one pool on GitHub keeps
+    /// `[tests]` as the policy writes it, and the run's start then refuses
+    /// it.
+    fn toolchain(&self, s: &Sluice<'_>, host: &dyn crate::exec::Host) -> Result<Toolchain> {
+        let (tree, pool) = match self {
+            Work::Given { given, .. } => (given.tree(s)?, given.pool.name.clone()),
+            Work::Head { head, branch, .. } => match head_pool(s, branch)? {
+                Ok(pool) => (head, pool),
+                Err(_) => return Ok(Toolchain::Policy),
+            },
+        };
+        let setup = match s.setup_at(tree, &pool)? {
+            Ok(setup) => setup,
+            Err(why) => return Ok(Toolchain::Unread(why)),
+        };
+        // A chain of several commands runs in the bash that sources the
+        // run's toolchain, named on the PATH the run keeps, the job's.
+        let bash =
+            || -> Result<PathBuf> { Ok(crate::profiles::checks::runs_bash(&host.programs()?)?) };
+        Ok(Toolchain::Setup(sluice_setup::entering(&setup, bash)?))
+    }
+
+    /// The name of the place that its checkout is.
+    fn place(&self) -> String {
+        match self {
+            Work::Given { given, .. } => sluice_core::step::given_place(&given.start.claim),
+            Work::Head { head, .. } => sluice_core::step::head_place(head),
+        }
+    }
+
+    /// It started none of its checks, since its start failed at `step`. A
+    /// claimed run says so in its hand-over and its job ends with success,
+    /// so its sign job runs and the host that leads the branch learns why
+    /// (`a-run-whose-gate-never-started-blames-no-one`).
+    fn unstarted(&self, step: &str, words: &str, out: &mut dyn Write) -> Result<i32> {
+        let words = words.strip_prefix(COULD_NOT_START).unwrap_or(words);
+        match self {
+            Work::Given { given, dir } => {
+                writeln!(out, "sluice job run: {COULD_NOT_START}{words}")?;
+                let failed = FailedStart {
+                    step: step.into(),
+                    words: words.into(),
+                };
+                leave(dir, given, RunEnd::Unstarted(Unstarted::Failed(failed)))
+            }
+            Work::Head { .. } => {
+                writeln!(out, "sluice job run: {COULD_NOT_START}{words}")?;
+                Ok(INTERNAL)
+            }
+        }
+    }
+
+    /// Its tree fails the settings check for `refused`, so it started none
+    /// of its checks. No start of the pool's failed.
+    fn refused(
+        &self,
+        refused: Vec<sluice_seams::SettingsRefusal>,
+        out: &mut dyn Write,
+    ) -> Result<i32> {
+        match self {
+            Work::Given { given, dir } => {
+                writeln!(out, "sluice job run: {}", settings_words(&refused))?;
+                leave(dir, given, RunEnd::Unstarted(Unstarted::Settings(refused)))
+            }
+            Work::Head { .. } => {
+                writeln!(out, "sluice job run: {}", settings_words(&refused))?;
+                Ok(INTERNAL)
+            }
+        }
+    }
+
+    /// It started and was lost, for `why`. A claimed run leaves nothing: its
+    /// job fails, nothing is signed, and its claim lapses
+    /// (`a-pools-job-start-is-its-claim-and-a-lost-job-lapses`).
+    fn lost(&self, why: &str, out: &mut dyn Write) -> Result<i32> {
+        writeln!(out, "sluice job run: no report: {why}")?;
+        Ok(INTERNAL)
+    }
+
+    /// It ran, and reported `report`. A claimed run's job ends with success
+    /// even where a check failed, since the sign job signs that too; a
+    /// head's fails, since only the job shows it.
+    fn reported(
+        &self,
+        tests: &dyn Tests,
+        run: &RunHandle,
+        report: &RunReport,
+        out: &mut dyn Write,
+    ) -> Result<i32> {
+        match self {
+            Work::Given { given, dir } => {
+                std::fs::create_dir_all(dir)
+                    .with_context(|| format!("making the job's directory {}", dir.display()))?;
+                tests.keep_proof(run, report, &dir.join(PROOF))?;
+                if given.policy.cache.is_some() {
+                    tests.keep_files(run, report, &dir.join(FILES))?;
+                }
+                shown(report, out)?;
+                leave(dir, given, RunEnd::Reported(Box::new(report.clone())))
+            }
+            Work::Head { .. } => {
+                shown(report, out)?;
+                let passed = report.tasks.iter().all(|t| t.outcome == Outcome::Pass)
+                    && report.missing.is_empty()
+                    && report.not_run.is_empty()
+                    && report.failed_by.is_empty()
+                    && !report.timed_out;
+                Ok(if passed { 0 } else { FAILED })
+            }
+        }
+    }
+}
+
+/// How `given`'s run ended, left in `dir` for its sign job.
+fn leave(dir: &Path, given: &Given, end: RunEnd) -> Result<i32> {
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("making the job's directory {}", dir.display()))?;
+    HandOver {
+        claim: given.start.claim.clone(),
+        end,
+    }
+    .write(dir)?;
+    Ok(0)
+}
+
+/// What `report` says of each check, a line each.
+fn shown(report: &RunReport, out: &mut dyn Write) -> Result<()> {
+    for t in &report.tasks {
+        let how = match t.outcome {
+            Outcome::Pass => "passed",
+            Outcome::Fail => "failed",
+        };
+        writeln!(out, "{how}: {}", t.task)?;
+    }
+    for n in &report.not_run {
+        writeln!(out, "without a result: {}: {}", n.task, n.reason)?;
+    }
+    for task in &report.missing {
+        writeln!(out, "without a result: {task}")?;
+    }
+    if report.timed_out {
+        writeln!(out, "the run was ended by its time limit")?;
+    }
+    Ok(())
+}
+
+/// Why a tree that the settings check refused for `refused` ran nothing.
+fn settings_words(refused: &[sluice_seams::SettingsRefusal]) -> String {
+    let said: Vec<String> = refused.iter().map(ToString::to_string).collect();
+    format!("the tree fails the settings check: {}", said.join("; "))
+}
+
+/// The run and the executor that a signed result is of.
+struct Ran<'a> {
+    branch: &'a str,
+    revision: &'a Rev,
+    system: Option<&'a str>,
+    claim: &'a str,
+    executor: &'a Enforced,
+}
+
+/// `ran`'s run as a pool's sign job signs it, with its `results`, and
+/// whether it `pushed` the files they name.
+fn run_of(ran: Ran<'_>, results: Vec<RunResult>, pushed: Option<bool>, clock: &dyn Clock) -> Run {
+    let e = ran.executor;
+    let held = Held {
+        memory: e.memory,
+        network: e.network,
+        docker: e.docker,
+        grant: e.grant.clone(),
+    };
+    Run {
+        results,
+        claims: Claims {
+            executor: e.kind.clone(),
+            confined: e.confined,
+            system: ran.system.unwrap_or_default().into(),
+        },
+        branch: ran.branch.into(),
+        combination: ran.revision.clone(),
+        claim: Some(ran.claim.into()),
+        at: clock
+            .now()
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        held: (held != Held::default()).then_some(held),
+        pushed,
+    }
+}
+
+/// `sluice job sign --event <file> --from <artifact> --out <dir>`: what the
+/// run job left in `from`, the artifact as GitHub gives it, read as data and
+/// none of it run. The results that the tree of the run's revision bears out
+/// are written in `dir` as `actions/attest` signs them, with what the host
+/// that leads the branch needs beside them, or with why the run started
+/// nothing (`a-launched-run-runs-in-one-job-and-is-signed-in-another@021fb0b865e3`).
+///
+/// It signs the result of its own attempt, whatever else is known of the
+/// combination: the leading host alone leaves out a result that came late.
+#[allow(clippy::too_many_arguments)]
+fn sign(
+    s: &Sluice<'_>,
+    host: &dyn crate::exec::Host,
+    given: &Given,
+    own: &Own,
+    from: &Path,
+    dir: &Path,
+    clock: &dyn Clock,
+    out: &mut dyn Write,
+) -> Result<i32> {
+    own.takes(&given.start)?;
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("making the job's directory {}", dir.display()))?;
+    let unpacked = tempfile::tempdir_in(dir).context("making a folder for the run's artifact")?;
+    let artifact = unpacked.path().join("artifact");
+    let zip = std::fs::File::open(from).with_context(|| format!("reading {}", from.display()))?;
+    documents::unpack(zip, &artifact)?;
+    let revision = given.tree(s)?;
+    let signed = match HandOver::read_in(&artifact, &given.start.claim)?.end {
+        RunEnd::Unstarted(why) => {
+            let kind = given.policy.limits.executor.as_deref().unwrap_or("open");
+            let none = Enforced {
+                kind: kind.into(),
+                confined: false,
+                processors: None,
+                memory: None,
+                network: None,
+                docker: false,
+                grant: None,
+            };
+            let run = run_of(given.ran(&none), Vec::new(), None, clock);
+            SignedRun::unstarted(run, &given.start.run, why)
+        }
+        RunEnd::Reported(report) => {
+            let tests = &given.policy.tests;
+            let proof =
+                s.seams()
+                    .tests
+                    .proven_from(&artifact.join(PROOF), revision, tests, &report)?;
+            let (mut results, left) =
+                documents::results_of(&report, &proof, &|task| given.holds(task));
+            for n in &left {
+                writeln!(out, "not signed: {}: {}", n.task, n.reason)?;
+            }
+            let pushed = push_files(
+                s,
+                host,
+                given,
+                own,
+                &artifact.join(FILES),
+                &mut results,
+                out,
+            )?;
+            let run = run_of(given.ran(&report.executor), results, pushed, clock);
+            SignedRun::reported(run, &given.start.run, left, &report)
+        }
+    };
+    signed.to_sign()?.write(dir)?;
+    writeln!(
+        out,
+        "signs {} results that the tree of {revision} bears out",
+        signed.run.results.len()
+    )?;
+    Ok(0)
+}
+
+/// Push the files in `folder` that bear the key of a check that ran and
+/// passed, by the command that the policy of the job's `own` commit names, and
+/// name each in `results`; whether it pushed any, `None` where there was none.
+/// The command runs in a checkout of that commit. A push
+/// that fails is an error, so its run is not signed
+/// (`a-run-ends-with-the-push-of-its-cache-entries@62a8b66bb680`).
+fn push_files(
+    s: &Sluice<'_>,
+    host: &dyn crate::exec::Host,
+    given: &Given,
+    own: &Own,
+    folder: &Path,
+    results: &mut [RunResult],
+    out: &mut dyn Write,
+) -> Result<Option<bool>> {
+    let Some((policy, cache)) = own
+        .policy_of(&given.pool.name)
+        .and_then(|p| Some((p, p.cache.as_ref()?)))
+    else {
+        return Ok(None);
+    };
+    for dropped in documents::keep_files(folder, results)? {
+        writeln!(out, "not pushed: {dropped}")?;
+    }
+    let files: usize = results.iter().map(|r| r.files.len()).sum();
+    if files == 0 {
+        return Ok(None);
+    }
+    let checkout = s.seams().checkout;
+    let name = format!(
+        "{}/push",
+        sluice_core::step::given_place(&given.start.claim)
+    );
+    let pushed = checkout
+        .materialize(&name, &own.at, &policy.checkout)
+        .and_then(|place| {
+            let programs = host.programs()?;
+            let mut command = programs.command("/bin/sh");
+            command
+                .arg("-c")
+                .arg(cache.push.replace("{folder}", &shell_word(folder)))
+                .current_dir(&place.path)
+                .envs(&place.env);
+            let ended = programs.output("the push of the run's files", command)?;
+            if !ended.status.success() {
+                bail!(
+                    "{}, {}: {}",
+                    cache.push,
+                    ended.status,
+                    String::from_utf8_lossy(&ended.stderr).trim()
+                );
+            }
+            Ok(())
+        })
+        .context("pushing the run's files");
+    release_checkout(checkout, &name, "sluice job sign", out)?;
+    pushed?;
+    writeln!(out, "pushed {files} files")?;
+    Ok(Some(true))
+}
+
+/// `path` as one word of a shell's command.
+fn shell_word(path: &Path) -> String {
+    let path = path.display().to_string();
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-');
+    match path.bytes().all(plain) {
+        true => path,
+        false => format!("'{}'", path.replace('\'', "'\\''")),
+    }
+}
+
+/// `sluice job bundle --event <file> --bundle <file>`: whether the bundle that
+/// `actions/attest` made is one that the host that leads the branch can record.
+/// Refused where it is of another run than the one this job was given, and
+/// where its proof is larger than a record holds, with its size.
+fn check_bundle(given: &Given, bundle: &Path, out: &mut dyn Write) -> Result<i32> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(bundle)
+        .and_then(|f| f.take(BUNDLE_MOST).read_to_end(&mut bytes))
+        .with_context(|| format!("reading {}", bundle.display()))?;
+    let statement = serde_json::from_slice(&documents::statement_in(&bytes)?)
+        .context("the statement of the signed result")?;
+    SignedRun::of_statement(statement)?.is_of(&given.of())?;
+    bundled_run(&given.pool.signer, &bytes)?;
+    writeln!(
+        out,
+        "the signed result of {}'s run can be recorded",
+        given.start.claim
+    )?;
+    Ok(0)
+}
+
+/// Whose tree names a job's setup
+/// (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`, point 12).
+enum UnderTest {
+    /// The run that the job's inputs state, for its run job.
+    Given(Box<Given>),
+    /// The commit that a sign job's workflow runs from, for the pool of the
+    /// run, by its name.
+    Own(Own, String),
+    /// A pull request's head, or with none the commit checked out in the
+    /// folder the command runs in, where sluice's action checks a pull
+    /// request's head out; and the branch it lands on, whose one pool on
+    /// GitHub it runs in.
+    Head {
+        head: Option<String>,
+        branch: String,
+    },
+}
+
+impl UnderTest {
+    /// Whether it is a sign job's own commit, which does not name the pool.
+    fn names_no_pool(&self) -> bool {
+        matches!(self, Self::Own(own, pool) if own.policy_of(pool).is_none())
+    }
+
+    /// The pool and the tree, or why there is none.
+    fn read(
+        &self,
         s: &Sluice<'_>,
         host: &dyn crate::exec::Host,
-        branch: &str,
-    ) -> Result<std::result::Result<Rev, String>> {
-        match self {
-            Self::Claim(claim) => {
-                let state = s.seams().state;
-                let line = sluice_core::line::Line::load(branch, state.read(branch)?)?;
-                let Some((c, _)) = held_under(&line, claim) else {
-                    return Ok(Err(format!("no run of {branch} is held under {claim}")));
-                };
-                if !s.seams().branch.holds(&c.revision)? {
-                    state.fetch_candidate(branch, &c.id)?;
-                }
-                Ok(Ok(c.revision))
-            }
-            Self::Head(head) => Ok(Ok(Rev::new(head))),
-            Self::Here => Ok(host
-                .revision("HEAD")?
-                .map(Rev::new)
-                .ok_or_else(|| "no commit is checked out here; give --claim or --head".into())),
-        }
+    ) -> Result<std::result::Result<(String, Rev), String>> {
+        let (head, branch) = match self {
+            Self::Given(given) => return Ok(Ok((given.pool.name.clone(), given.tree(s)?.clone()))),
+            Self::Own(own, pool) => return Ok(Ok((pool.clone(), own.at.clone()))),
+            Self::Head { head, branch } => (head, branch),
+        };
+        let pool = match head_pool(s, branch)? {
+            Ok(pool) => pool,
+            Err(why) => return Ok(Err(why)),
+        };
+        let tree = match head {
+            Some(head) => Some(head.clone()),
+            None => host.revision("HEAD")?,
+        };
+        Ok(tree
+            .map(|tree| (pool, Rev::new(tree)))
+            .ok_or_else(|| "no commit is checked out here; give --event or --head".into()))
     }
 }
 
@@ -413,44 +861,6 @@ enum Toolchain {
     Setup(Option<Vec<String>>),
     /// Nothing: the tree's setup cannot be read, and why.
     Unread(String),
-}
-
-/// What a run of `branch` is equipped by: on a pool on GitHub, the claim's
-/// pool or for a head the branch's one pool on GitHub, the setup that the
-/// tree under test names for it, in place of `[tests] toolchain`. A
-/// CodeBuild pool's run keeps `[tests]` as the policy writes it, with
-/// nothing read of its tree, and so does a claim that holds no run, which
-/// the run's start then refuses. Read as `sluice job setup` reads it, so
-/// the run enters the setup the action installed.
-fn pool_toolchain(
-    s: &Sluice<'_>,
-    host: &dyn crate::exec::Host,
-    branch: &str,
-    under_test: UnderTest<'_>,
-) -> Result<Toolchain> {
-    let Ok(name) = under_test.pool() else {
-        return Ok(Toolchain::Policy);
-    };
-    let at = base_of(s, branch)?;
-    let Some(policy) = s.policy_at(&at)? else {
-        return Ok(Toolchain::Policy);
-    };
-    let Ok(pool) = pool_on_github(&policy, branch, name) else {
-        return Ok(Toolchain::Policy);
-    };
-    let Ok(tree) = under_test.tree(s, host, branch)? else {
-        return Ok(Toolchain::Policy);
-    };
-    let setup = match s.setup_at(&tree, &pool.name)? {
-        Ok(setup) => setup,
-        Err(why) => return Ok(Toolchain::Unread(why)),
-    };
-    // A chain of several commands runs in the bash that sources the run's
-    // toolchain, named on the PATH the run keeps, the job's.
-    let bash = || -> Result<std::path::PathBuf> {
-        Ok(crate::profiles::checks::runs_bash(&host.programs()?)?)
-    };
-    Ok(Toolchain::Setup(sluice_setup::entering(&setup, bash)?))
 }
 
 mod entering {
@@ -545,6 +955,10 @@ mod entering {
             self.inner.bound()
         }
 
+        fn cannot_ask(&self, kind: &str) -> Option<String> {
+            self.inner.cannot_ask(kind)
+        }
+
         fn platform(&self) -> Result<Platform> {
             self.inner.platform()
         }
@@ -583,6 +997,10 @@ mod entering {
             self.inner.keep_proof(run, report, dir)
         }
 
+        fn keep_files(&self, run: &RunHandle, report: &RunReport, dir: &Path) -> Result<()> {
+            self.inner.keep_files(run, report, dir)
+        }
+
         fn proven_from(
             &self,
             dir: &Path,
@@ -599,6 +1017,10 @@ mod entering {
 
         fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
             self.inner.logs(run, tasks)
+        }
+
+        fn whole_logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
+            self.inner.whole_logs(run, tasks)
         }
 
         fn tasks(&self, run: &RunHandle) -> Result<Vec<TaskProgress>> {
@@ -651,48 +1073,6 @@ mod entering {
     }
 }
 
-/// The run a signed record's statement holds, read without verifying it:
-/// the readers of the signer's runs verify it
-/// (`a-run-counts-only-through-a-signer-the-gate-trusts`). A Sigstore
-/// bundle's, or a `kms` signer's DSSE envelope's.
-fn bundled_run(bytes: &[u8]) -> Result<crate::signing::statement::Run> {
-    use crate::signing::statement::Statement;
-    let text = std::str::from_utf8(bytes).context("the bundle is no JSON")?;
-    let v: serde_json::Value = serde_json::from_str(text).context("the bundle is no JSON")?;
-    if v.get("dsseEnvelope").is_none() && v.get("payloadType").is_some() {
-        let envelope: crate::signing::dsse::Envelope =
-            serde_json::from_value(v).context("the record is no DSSE envelope")?;
-        return Ok(Statement::from_envelope(&envelope)
-            .context("the envelope's statement is no run's")?
-            .predicate);
-    }
-    let statement = crate::profiles::github::keyless::statement_of(text)?;
-    let st: Statement = serde_json::from_value(statement)
-        .context("the bundle's statement is no run's")
-        .and_then(Statement::checked)?;
-    Ok(st.predicate)
-}
-
-/// The signer of `branch`'s pool `pool`, or of its one pool on GitHub where
-/// `pool` is `None`, from its policy at `at`.
-fn pool_signer(s: &Sluice<'_>, branch: &str, at: &Rev, pool: Option<&str>) -> Result<String> {
-    let policy = s
-        .policy_at(at)?
-        .ok_or_else(|| anyhow::anyhow!("{branch}'s revision {at} has no policy"))?;
-    let mut on_github = policy
-        .pools
-        .iter()
-        .filter(|p| pool.map_or(p.kind.0 == "github", |n| p.name == n));
-    match (on_github.next(), on_github.next()) {
-        (Some(p), None) => Ok(p.signer.clone()),
-        (None, _) => bail!(
-            "{branch}'s policy names no pool {}",
-            pool.unwrap_or("on GitHub")
-        ),
-        (Some(_), Some(_)) => bail!("{branch}'s policy names more than one pool on GitHub"),
-    }
-}
-
 /// The pool a claim names: `<pool>` of `pool/<pool>/<n>-<revision>`.
 fn pool_of_claim(claim: &str) -> Result<&str> {
     claim
@@ -733,13 +1113,13 @@ fn pool_on_github<'p>(
             None => format!("{branch}'s policy names no pool on GitHub"),
         }),
         (Some(_), Some(_)) => Err(format!(
-            "{branch}'s policy names more than one pool on GitHub; give the run's --claim"
+            "{branch}'s policy names more than one pool on GitHub; give the run's --event"
         )),
     }
 }
 
 /// `sluice job setup`: the setups that the tree under test names for the
-/// pool of its claim, or for `branch`'s one pool on GitHub, resolved by
+/// pool of its claim, or for the branch's one pool on GitHub, resolved by
 /// sluice's setup crate with that same tree, so sluice's action installs
 /// each from the release and digest the crate holds before the checks, and
 /// reads no policy itself
@@ -747,40 +1127,28 @@ fn pool_on_github<'p>(
 /// `a-pool-names-the-setup-of-its-machines@6ba3a963658c`). Each setup is
 /// answered in order, with each release it installs, the command that
 /// enters it, or the earlier setup that gives it. Which pool it is, and
-/// every other part of the pool, stays `branch`'s current revision's, so no
-/// submission changes the checks that judge it
-/// (`a-branchs-gate-is-read-from-its-current-revision@53ce3bf5686b`).
-/// Where the policy names no such pool, the claim holds no run, the tree's
-/// setup cannot be read, or the tree names a version the crate holds no
-/// release of, it prints nothing, says why and exits 1.
+/// every other part of the pool, stays the branch's own, at the base of a
+/// claimed run and else at its current revision, so no submission changes
+/// the checks that judge it
+/// (`a-branchs-gate-is-read-from-its-current-revision@53ce3bf5686b`). A sign
+/// job runs none of the tree under test, and installs what the commit that
+/// its workflow runs from names, [`Own`].
+/// Where the policy names no such pool, the tree's setup cannot be read, or
+/// the tree names a version the crate holds no release of, it prints
+/// nothing, says why and exits 1.
 fn setup(
     s: &Sluice<'_>,
     host: &dyn crate::exec::Host,
-    branch: &str,
-    under_test: UnderTest<'_>,
+    under_test: &UnderTest,
     json: bool,
     out: &mut dyn Write,
 ) -> Result<i32> {
     type Found = (String, Rev, Vec<&'static sluice_setup::Setup>);
-    let found = (|| -> Result<std::result::Result<Found, String>> {
-        let name = match under_test.pool() {
-            Ok(name) => name,
-            Err(e) => return Ok(Err(format!("{e:#}"))),
-        };
-        let at = base_of(s, branch)?;
-        let Some(policy) = s.policy_at(&at)? else {
-            return Ok(Err(format!("{branch}'s revision {at} has no policy")));
-        };
-        let pool = match pool_on_github(&policy, branch, name) {
-            Ok(pool) => pool.name.clone(),
-            Err(why) => return Ok(Err(why)),
-        };
-        let tree = match under_test.tree(s, host, branch)? {
-            Ok(tree) => tree,
-            Err(why) => return Ok(Err(why)),
-        };
-        Ok(s.setup_at(&tree, &pool)?.map(|setup| (pool, tree, setup)))
-    })()?;
+    let found: std::result::Result<Found, String> = match under_test.read(s, host)? {
+        Ok((pool, tree)) if under_test.names_no_pool() => Ok((pool, tree, Vec::new())),
+        Ok((pool, tree)) => s.setup_at(&tree, &pool)?.map(|setup| (pool, tree, setup)),
+        Err(why) => Err(why),
+    };
     let (pool, tree, setup) = match found {
         Ok(found) => found,
         Err(why) => {
@@ -831,251 +1199,22 @@ fn setup(
     Ok(0)
 }
 
-/// Where a signed record of `run` of `combination` is kept among its
-/// signer's runs: by its combination, its system and its own digest.
-fn record_path(combination: &Rev, system: Option<&str>, bytes: &[u8]) -> String {
-    format!(
-        "{combination}/{}/{}.json",
-        system.filter(|s| !s.is_empty()).unwrap_or("any"),
-        &crate::profiles::remote_refs::sha256_hex(bytes)[..16]
-    )
-}
-
-/// A pull request's head run's bundle, added among the pool's signer's
-/// runs, where its results count by key once read
-/// (`a-pull-requests-head-run-counts-by-its-key`); no state is written,
-/// since a head's run is no combination's.
-fn record_head(
-    s: &Sluice<'_>,
-    branch: &str,
-    head: &Rev,
-    bundle: &Path,
-    out: &mut dyn Write,
-) -> Result<i32> {
-    let bytes = std::fs::read(bundle)
-        .with_context(|| format!("reading the bundle {}", bundle.display()))?;
-    let run = bundled_run(&bytes)?;
-    if run.claim.is_some() || run.combination != *head {
-        bail!(
-            "the bundle is of {} under {}, not of the head {head} under no claim",
-            run.combination,
-            run.claim.as_deref().unwrap_or("no claim")
-        );
-    }
-    let at = base_of(s, branch)?;
-    let signer = pool_signer(s, branch, &at, None)?;
-    let system = Some(run.claims.system.as_str());
-    let path = record_path(head, system, &bytes);
-    s.seams().state.add_signed(branch, &signer, &path, &bytes)?;
-    writeln!(
-        out,
-        "added {signer}'s {} signed results of the head {head}",
-        run.results.len()
-    )?;
-    Ok(0)
-}
-
-/// The end of the run `claim` holds, as its sign job left it, `handed`:
-/// its bundle, where it signed one, added to the pool's signer's runs, then
-/// the run written ended, from the bundle's results, and closed in one
-/// write; with no bundle, ended with no outcome, saying why the signed
-/// result was refused where it was, and else why nothing was signed. A run
-/// whose job handed over no report and no why, a lapsed claim, or whose
-/// why says its run started and was lost, counts toward the runs in a row,
-/// its words naming where the pool keeps its log
-/// (`a-pools-job-start-is-its-claim-and-a-lost-job-lapses`); one whose why
-/// says its tests never began counts toward nothing
-/// and is kept as the pool's fault, with the step the job names in `step`
-/// (`a-run-whose-gate-never-started-blames-no-one`). Where the claim no
-/// longer holds the run, nothing is written and the record is refused
-/// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`); where it
-/// lapses between the two, the bundle stays among the signer's runs, which
-/// a run's keys count by alone (`a-signers-run-records-are-only-added-to`).
-/// The sign job's record and the leading host's end the run through this
-/// one end (`the-leading-host-records-a-pools-signed-result`).
-fn record(
-    s: &Sluice<'_>,
-    branch: &str,
-    claim: &str,
-    handed: &Handed,
-    out: &mut dyn Write,
-) -> Result<i32> {
-    let bundle = handed.bundle.as_deref();
-    let from = handed.report.as_deref();
-    let refused = handed.refused.as_deref();
-    let snap = s.seams().state.read(branch)?;
-    let line = sluice_core::line::Line::load(branch, snap)?;
-    let Some((c, r)) = held_under(&line, claim) else {
-        writeln!(
-            out,
-            "sluice job record: {claim} no longer holds a run of {branch}; nothing is recorded"
-        )?;
-        return Ok(FAILED);
-    };
-    // Each check of the run job's report that the sign job left out, since
-    // the combination's tree does not bear out its key, judged again here
-    // as it judged it, by the combination's tree alone, so that check is
-    // left without a result rather than lost.
-    let ran = from.map(handed_dir).filter(|d| d.join(REPORT).exists());
-    let kept = match &ran {
-        Some(dir) => Some(kept(s, branch, &claimed(s, branch, claim)?, dir)?),
-        None => None,
-    };
-    let left = kept.as_ref().map(|k| k.left.clone()).unwrap_or_default();
-    let planned_none = kept
-        .as_ref()
-        .is_some_and(|k| passed_with_no_task(&k.report));
-    let start = handed_start(bundle.is_some() || ran.is_some(), from);
-    let (signed, why, unsigned) = match bundle {
-        Some(path) => {
-            let bytes = std::fs::read(path)
-                .with_context(|| format!("reading the bundle {}", path.display()))?;
-            let run = bundled_run(&bytes)?;
-            if run.claim.as_deref() != Some(claim) || run.combination != c.revision {
-                bail!(
-                    "the bundle is of {} under {}, not of {claim}'s run of {}",
-                    run.combination,
-                    run.claim.as_deref().unwrap_or("no claim"),
-                    c.revision
-                );
-            }
-            let base = line
-                .doc
-                .base
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("{branch}'s records hold no revision yet"))?;
-            let pool = pool_of_claim(claim)?;
-            let signer = pool_signer(s, branch, &base, Some(pool))?;
-            let path = record_path(&c.revision, r.system.as_deref(), &bytes);
-            s.seams().state.add_signed(branch, &signer, &path, &bytes)?;
-            let signed: Vec<sluice_core::SignedResult> = run
-                .results
-                .iter()
-                .map(|r| sluice_core::SignedResult {
-                    check: r.check.clone(),
-                    outcome: r.outcome,
-                    replayed: r.replayed,
-                })
-                .collect();
-            (
-                signed,
-                "the sign job signed no outcome for it".to_string(),
-                Unsigned::Uncounted,
-            )
-        }
-        None if refused.is_some() => (
-            Vec::new(),
-            refused.unwrap_or_default().to_string(),
-            Unsigned::Uncounted,
-        ),
-        None if planned_none => (
-            Vec::new(),
-            NOTHING_SIGNED.to_string(),
-            Unsigned::PlannedNone,
-        ),
-        None if ran.is_some() => (Vec::new(), NOTHING_SIGNED.to_string(), Unsigned::Uncounted),
-        None => {
-            let dir = from.map(handed_dir);
-            let why = dir.as_deref().and_then(handed_why);
-            let refused = dir.as_deref().and_then(handed_settings);
-            let unsigned = match (why.as_deref(), refused) {
-                (Some(_), Some(refused)) => Unsigned::Settings(refused),
-                (None, _) => Unsigned::Lost,
-                (Some(why), None) if lost(why) => Unsigned::Lost,
-                (Some(_), None) => Unsigned::Uncounted,
-            };
-            let why = why.unwrap_or_else(|| KEPT_NO_REPORT.into());
-            let why = match (&handed.at, &unsigned) {
-                (Some(at), Unsigned::Lost) => format!("{}; its log is at {at}", why.trim_end()),
-                _ => why,
-            };
-            (Vec::new(), why, unsigned)
-        }
-    };
-    let read = sluice_core::JobRead {
-        report: kept.as_ref().map(|k| &k.report),
-        at: handed.at.as_deref(),
-        start: start.as_start(),
-    };
-    if !s.end_read(branch, claim, &signed, &left, &why, unsigned, read)? {
-        writeln!(
-            out,
-            "sluice job record: {claim}'s claim lapsed before its run's end was written"
-        )?;
-        return Ok(FAILED);
-    }
-    let passed = signed
-        .iter()
-        .filter(|r| !r.replayed && r.outcome == sluice_seams::Outcome::Pass)
-        .count();
-    writeln!(
-        out,
-        "ended {claim}'s run of {}: {passed} of {} signed results passed",
-        c.revision,
-        signed.len()
-    )?;
-    for n in &left {
-        writeln!(out, "left without a result: {}: {}", n.task, n.reason)?;
-    }
-    Ok(0)
-}
-
-/// The `why` of a run job's directory, where it says one.
-fn handed_why(dir: &Path) -> Option<String> {
-    let why = std::fs::read_to_string(dir.join(WHY)).ok()?;
-    (!why.trim().is_empty()).then_some(why)
-}
-
-/// What a run job's hand-over says of its run's start, as [`JobStart`]
-/// holds it for the record.
-#[derive(Debug, PartialEq, Eq)]
-enum HandedStart {
-    Unsaid,
-    Started,
-    Failed(StartFailed),
-}
-
-impl HandedStart {
-    fn as_start(&self) -> JobStart<'_> {
-        match self {
-            HandedStart::Unsaid => JobStart::Unsaid,
-            HandedStart::Started => JobStart::Started,
-            HandedStart::Failed(failed) => JobStart::Failed(failed),
-        }
-    }
-}
-
-/// What the run job that handed over `from`, where it did, says of its
-/// run's start: it started where it reported or its results were signed,
-/// `ran`, or its `why` says that it was lost, and could not start for any
-/// other why. With neither, nothing says; nor does a tree the settings check
-/// refused, which is no fault of the pool.
-fn handed_start(ran: bool, from: Option<&Path>) -> HandedStart {
-    if ran {
-        return HandedStart::Started;
-    }
-    let Some(dir) = from.map(handed_dir) else {
-        return HandedStart::Unsaid;
-    };
-    match handed_why(&dir) {
-        None => HandedStart::Unsaid,
-        Some(_) if handed_settings(&dir).is_some() => HandedStart::Unsaid,
-        Some(why) if lost(&why) => HandedStart::Started,
-        Some(why) => HandedStart::Failed(failed_start(&dir, &why)),
-    }
-}
-
 /// The host that leads `branch` records each run of it that a pool's job
-/// holds whose run ended with its sign job done, from what the job left
-/// on its run, as `sluice job record` would have from the sign job
-/// (`the-leading-host-records-a-pools-signed-result`): no repository keeps
-/// a key of sluice's App for it. Each run is asked of its pool through
+/// holds whose run ended with its sign job done, from the signed result that
+/// the job left with its workflow run
+/// (`the-leading-host-records-a-pools-signed-result@493f8781b50e`): no
+/// repository keeps a key of sluice's App for it. Each run is asked of its
+/// pool through
 /// `checks`, the policy at the branch's revision naming the pool and its
 /// signer; a run still going, one whose sign job did not succeed, which
-/// lapses as a job ended with no record, and a pool whose own jobs record
-/// are passed over. What it said, each run's end or why it could not be
+/// lapses as a job ended with no record, and a pool of hosts, whose machines
+/// record their own runs, are passed over. What it said, each run's end or why it could not be
 /// recorded this time, one line each; a run that could not be recorded is
-/// asked again at the next round.
+/// asked again at the next round. What a pool answered in place of a result
+/// is in the branch's status from the first time. A run whose result is gone,
+/// also when it is asked for again [`GONE_FOR`] later, is lost. One that the
+/// pool refuses to this host waits, blaming nobody, until the right is there or
+/// the work is withdrawn, and so does one whose pool gives no answer.
 pub fn record_ended(
     s: &Sluice<'_>,
     checks: &crate::profiles::checks::Checks,
@@ -1096,6 +1235,7 @@ pub fn record_ended(
         .filter(|h| h.starts_with("pool/"))
         .map(String::from)
         .collect();
+    s.note_results_read(branch, |claim| claims.iter().any(|c| c == claim));
     let Some(base) = line.doc.base.clone().filter(|_| !claims.is_empty()) else {
         return Ok(Vec::new());
     };
@@ -1116,36 +1256,64 @@ pub fn record_ended(
         let Some(signer) = policy.signers.get(&pool.signer) else {
             continue;
         };
-        let into = tempfile::tempdir().context("making a folder for a pool's hand-over")?;
-        let handed = match checks.handed(
-            &pool.kind,
-            &signer.identity,
-            &claim,
-            remote.as_deref(),
-            into.path(),
-        ) {
-            Ok(Some(handed)) => handed,
-            Ok(None) => continue,
+        // The machines of a pool of hosts record their runs themselves.
+        if pool.kind.0 != "github" {
+            continue;
+        }
+        let Some((owner, held)) = held_under(&line, &claim) else {
+            continue;
+        };
+        let gives = s.gives(&line, &owner, &held)?;
+        let read = checks.handed(&Asked {
+            kind: &pool.kind,
+            signer: &signer.identity,
+            remote: remote.as_deref(),
+            of: Of {
+                claim: &claim,
+                branch,
+                revision: &owner.revision,
+                system: held.system.as_deref(),
+                checks: &gives.checks,
+                bases: &gives.bases,
+                sinces: &gives.sinces,
+            },
+        });
+        let handed = match read {
+            Ok(handed) => {
+                s.note_results_read(branch, |c| c != claim);
+                match handed {
+                    Some(handed) => handed,
+                    None => continue,
+                }
+            }
             Err(e) => {
+                let why = format!("{e:#}");
                 said.push(format!(
-                    "{claim}'s run of {branch} could not be read from its pool: {e:#}"
+                    "{claim}'s run of {branch} could not be read from its pool: {why}"
                 ));
+                if s.note_result_unread(branch, &claim, &why, e.is::<Gone>(), GONE_FOR)? {
+                    let why = format!("{GONE}{why}");
+                    let read = JobRead::default();
+                    if s.end_read(branch, &claim, &[], &[], &why, Unsigned::Refused, read)? {
+                        said.push(format!("{claim}'s run of {branch} is lost: {why}"));
+                    }
+                }
                 continue;
             }
         };
-        let mut out: Vec<u8> = Vec::new();
-        let recorded = record(s, branch, &claim, &handed, &mut out);
         let at = handed
             .at
             .as_deref()
             .map(|at| format!(" (its log is at {at})"))
             .unwrap_or_default();
-        match recorded {
-            Ok(_) => said.extend(
-                String::from_utf8_lossy(&out)
-                    .lines()
-                    .map(|l| format!("{l}{at}")),
-            ),
+        let to = Recorded {
+            branch,
+            claim: &claim,
+            signer: &pool.signer,
+            revision: &owner.revision,
+        };
+        match record(s, &to, &handed) {
+            Ok(lines) => said.extend(lines.into_iter().map(|l| format!("{l}{at}"))),
             Err(e) => said.push(format!(
                 "{claim}'s run of {branch} could not be recorded{at}: {e:#}"
             )),
@@ -1154,142 +1322,104 @@ pub fn record_ended(
     Ok(said)
 }
 
-/// Where GitHub keeps the log of the workflow run this command runs in, as
-/// GitHub Actions names that run to each of its jobs: the run whose run job
-/// the sign job's record ends. `None` outside a workflow run.
-fn actions_run() -> Option<String> {
-    let var = |name| crate::caller::var(name).filter(|v| !v.is_empty());
-    Some(format!(
-        "{}/{}/actions/runs/{}",
-        var("GITHUB_SERVER_URL")?,
-        var("GITHUB_REPOSITORY")?,
-        var("GITHUB_RUN_ID")?
-    ))
+/// The run that a signed result is recorded for, as the branch's records
+/// hold it, and the signer it is kept under.
+struct Recorded<'a> {
+    branch: &'a str,
+    claim: &'a str,
+    signer: &'a str,
+    revision: &'a Rev,
 }
 
-/// Why a run whose report the sign job signed nothing of ended so.
-const NOTHING_SIGNED: &str = "the sign job signed no key the combination's tree bears out";
-
-/// Whether `report` passed and names no task at all, its runner having
-/// planned none, so there is nothing of it to sign.
-fn passed_with_no_task(report: &RunReport) -> bool {
-    !report.timed_out
-        && report.tasks.is_empty()
-        && report.dependencies.is_empty()
-        && report.missing.is_empty()
-        && report.not_run.is_empty()
-        && report.failed_by.is_empty()
-}
-
-/// Why a check of the run job's report that nothing it handed over proves
-/// was left out, where the check profile gave no why of its own.
-const UNPROVEN_KEY: &str = "nothing the run job handed over proves its key";
-
-/// What a sign job keeps of a run job's report, read from `from`, the run
-/// job's directory: `results`, each key the tree of `target.revision` bears
-/// out by the proof the job kept, and `left`, each check of the report it
-/// keeps no result of, with why.
-struct Kept {
-    report: RunReport,
-    results: Vec<crate::signing::statement::RunResult>,
-    refused: Vec<sluice_seams::Refused>,
-    unkept: Vec<sluice_seams::NotRun>,
-    left: Vec<sluice_seams::NotRun>,
-}
-
-/// [`Kept`] of the report in `from`, judged by the policy at
-/// `target.base`, running nothing of the combination.
-fn kept(s: &Sluice<'_>, branch: &str, target: &Signed, from: &Path) -> Result<Kept> {
-    use crate::signing::statement::RunResult;
-    let report: RunReport = serde_json::from_slice(
-        &std::fs::read(from.join(REPORT)).context("reading the run job's report")?,
-    )
-    .context("the run job's report")?;
-    let policy = s
-        .policy_at(&target.base)?
-        .ok_or_else(|| anyhow::anyhow!("{branch}'s revision {} has no policy", target.base))?;
-    let proof =
-        s.seams()
-            .tests
-            .proven_from(&from.join(PROOF), &target.revision, &policy.tests, &report)?;
-    let proven = |t: &&sluice_seams::TaskResult| proof.proven.contains(&t.task);
-    // A task a check depends on is signed only where it failed it
-    // (`a-task-that-failed-a-check-fails-it-under-its-own-key`).
-    let failed_by = |t: &&sluice_seams::TaskResult| t.outcome == sluice_seams::Outcome::Fail;
-    let results: Vec<RunResult> = report
-        .tasks
-        .iter()
-        .filter(proven)
-        .chain(report.dependencies.iter().filter(proven).filter(failed_by))
-        .map(|t| RunResult {
-            check: t.task.clone(),
-            key: t.hash.clone(),
-            outcome: t.outcome,
-            replayed: matches!(t.source, sluice_seams::Source::Replayed { .. }),
-            files: BTreeMap::new(),
-            took_ms: t.took_ms,
-            attempts: t.attempts,
-            // Signed with the outcome; a replay records no test.
-            tests: match t.source {
-                sluice_seams::Source::Ran { .. } => t
-                    .tests
-                    .as_ref()
-                    .map(sluice_core::records::RecordedTests::of),
-                sluice_seams::Source::Replayed { .. } => None,
-            },
-            // Signed with the outcome; a replay measured nothing.
-            figures: match t.source {
-                sluice_seams::Source::Ran { .. } => t.figures.clone(),
-                sluice_seams::Source::Replayed { .. } => Default::default(),
-            },
-        })
-        .collect();
-    let left = report
-        .tasks
-        .iter()
-        .filter(|t| !proof.proven.contains(&t.task))
-        .map(|t| {
-            let why = proof
-                .refused
-                .iter()
-                .find(|r| r.task == t.task)
-                .map(|r| r.why.clone())
-                .or_else(|| {
-                    proof
-                        .unkept
-                        .iter()
-                        .find(|u| u.task == t.task)
-                        .map(|u| u.reason.clone())
-                })
-                .unwrap_or_else(|| UNPROVEN_KEY.into());
-            sluice_seams::NotRun {
-                task: t.task.clone(),
-                reason: why,
-                key: Some(t.hash.clone()),
+/// The end of a pool's run, from what its sign job left: the run ended and
+/// closed in one commit, which records each result that the sign job signed
+/// and its signature beside them, where it signed any. A sign job that ended with success
+/// and left no result that counts ends the run too, with no outcome and
+/// saying why, since no later read of its pool would answer otherwise. What
+/// it said, one line each.
+fn record(s: &Sluice<'_>, to: &Recorded<'_>, handed: &Handed) -> Result<Vec<String>> {
+    let Recorded {
+        branch,
+        claim,
+        signer,
+        revision,
+    } = to;
+    let mut said = Vec::new();
+    // What a landing verifies again, whole. One that no record can hold ends
+    // the run, since no later read of it would be smaller.
+    let signature = match &handed.signed {
+        Ok(got) if !got.run.run.results.is_empty() => match bundled_run(signer, &got.bundle) {
+            Ok(signature) => Some(signature),
+            Err(e) => {
+                let why = format!("{e:#}");
+                let read = JobRead {
+                    at: handed.at.as_deref(),
+                    ..JobRead::default()
+                };
+                s.end_read(branch, claim, &[], &[], &why, Unsigned::Refused, read)?;
+                return Ok(vec![format!("{claim}'s run of {revision} is lost: {why}")]);
             }
-        })
-        .collect();
-    Ok(Kept {
-        report,
-        results,
-        refused: proof.refused,
-        unkept: proof.unkept,
-        left,
-    })
-}
-
-/// What a sign job signs for: the combination's revision, or a head's,
-/// the branch's revision whose policy it reads, the run's system and its
-/// claim.
-struct Signed {
-    base: Rev,
-    revision: Rev,
-    system: Option<String>,
-    claim: Option<String>,
+        },
+        Ok(_) | Err(_) => None,
+    };
+    let (signed, left, why, unsigned, report, failed) = match &handed.signed {
+        Ok(got) => {
+            let run = &got.run;
+            let signed = run.signed();
+            let why = match &run.unstarted {
+                Some(Unstarted::Failed(f)) => format!("{COULD_NOT_START}{}", f.words),
+                Some(Unstarted::Settings(refused)) => settings_words(refused),
+                None if signed.is_empty() => NOTHING_SIGNED.into(),
+                None => UNSIGNED.into(),
+            };
+            (
+                signed,
+                run.left.clone(),
+                why,
+                run.unsigned(),
+                run.report(),
+                run.failed_start(),
+            )
+        }
+        Err(why) => {
+            said.push(format!("{claim}'s run of {revision}: {why}"));
+            let none: Vec<NotRun> = Vec::new();
+            // Its job ended and no later one is read otherwise, so it counts
+            // toward the runs in a row, as a job that kept no record does.
+            (Vec::new(), none, why.clone(), Unsigned::Lost, None, None)
+        }
+    };
+    let read = JobRead {
+        report: report.as_ref(),
+        at: handed.at.as_deref(),
+        start: match (&failed, &report) {
+            (Some(failed), _) => JobStart::Failed(failed),
+            (None, Some(_)) => JobStart::Started,
+            (None, None) => JobStart::Unsaid,
+        },
+        signature: signature.as_ref(),
+    };
+    if !s.end_read(branch, claim, &signed, &left, &why, unsigned, read)? {
+        said.push(format!(
+            "{claim}'s claim lapsed before the end of its run was written"
+        ));
+        return Ok(said);
+    }
+    let passed = signed
+        .iter()
+        .filter(|r| !r.replayed && r.outcome == Outcome::Pass)
+        .count();
+    said.push(format!(
+        "ended {claim}'s run of {revision}: {passed} of {} signed results passed",
+        signed.len()
+    ));
+    let left = left.iter();
+    said.extend(left.map(|n| format!("left without a result: {}: {}", n.task, n.reason)));
+    Ok(said)
 }
 
 /// `branch`'s current revision, whose gate a head's run is held to
-/// (`a-branchs-gate-is-read-from-its-current-revision`).
+/// (`a-branchs-gate-is-read-from-its-current-revision@53ce3bf5686b`).
 fn base_of(s: &Sluice<'_>, branch: &str) -> Result<Rev> {
     s.seams()
         .branch
@@ -1312,174 +1442,6 @@ fn held_under(
     Some((owner, run))
 }
 
-/// The run `claim` holds on `branch`, read from its records, the
-/// combination fetched by its own ref: never what the run job says of it.
-fn claimed(s: &Sluice<'_>, branch: &str, claim: &str) -> Result<Signed> {
-    let snap = s.seams().state.read(branch)?;
-    let line = sluice_core::line::Line::load(branch, snap)?;
-    let base = line
-        .doc
-        .base
-        .clone()
-        .ok_or_else(|| anyhow::anyhow!("{branch}'s records hold no revision yet"))?;
-    let (c, r) = held_under(&line, claim)
-        .ok_or_else(|| anyhow::anyhow!("no run of {branch} is held under {claim}"))?;
-    s.seams().state.fetch_candidate(branch, &c.id)?;
-    Ok(Signed {
-        base,
-        revision: c.revision.clone(),
-        system: r.system.clone(),
-        claim: Some(claim.to_string()),
-    })
-}
-
-/// The run job's directory under `from`: `from` itself where it holds the
-/// report or says why it holds none, else its one directory that does, as
-/// a download of one artifact by pattern leaves it.
-fn handed_dir(from: &Path) -> std::path::PathBuf {
-    let holds = |d: &Path| d.join(REPORT).exists() || d.join(WHY).exists();
-    if holds(from) {
-        return from.to_path_buf();
-    }
-    let inner: Vec<_> = std::fs::read_dir(from)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir() && holds(p))
-        .collect();
-    match &inner[..] {
-        [one] => one.clone(),
-        _ => from.to_path_buf(),
-    }
-}
-
-/// The keys of the run job's report the tree of `target.revision` bears
-/// out, by the proof the job kept, with nothing of the combination run
-/// (`a-launched-run-runs-in-one-job-and-is-signed-in-another`), written as
-/// the subjects and the run's predicate for `actions/attest`; a report
-/// that is missing, or whose every key is refused, writes no subjects, and
-/// the record that follows ends the run with no outcome or with what was signed.
-fn sign(
-    s: &Sluice<'_>,
-    branch: &str,
-    target: &Signed,
-    from: &Path,
-    dir: &Path,
-    clock: &dyn Clock,
-    out: &mut dyn Write,
-) -> Result<i32> {
-    use crate::signing::statement::RUN_PREDICATE;
-    let from = handed_dir(from);
-    std::fs::create_dir_all(dir)
-        .with_context(|| format!("making the job's directory {}", dir.display()))?;
-    let _ = std::fs::remove_file(dir.join(SUBJECTS));
-    if !from.join(REPORT).exists() {
-        let why = std::fs::read_to_string(from.join(WHY))
-            .unwrap_or_else(|_| "the run job handed over nothing".into());
-        writeln!(out, "sluice job sign: nothing to sign: {why}")?;
-        return Ok(0);
-    }
-    let Kept {
-        report,
-        results,
-        refused,
-        unkept,
-        ..
-    } = kept(s, branch, target, &from)?;
-    for r in &refused {
-        writeln!(out, "not signed: {} ({}): {}", r.task, r.key, r.why)?;
-    }
-    for u in &unkept {
-        writeln!(out, "not signed: {}: {}", u.task, u.reason)?;
-    }
-    if results.is_empty() {
-        writeln!(out, "sluice job sign: no key the tree bears out")?;
-        return Ok(0);
-    }
-    let statement = statement_of(branch, target, &report, results, clock);
-    let subjects: String = statement
-        .subject
-        .iter()
-        .map(|s| format!("{}  {}\n", s.digest["sha256"], s.name))
-        .collect();
-    std::fs::write(
-        dir.join(PREDICATE),
-        serde_json::to_vec(&statement.predicate)?,
-    )?;
-    std::fs::write(dir.join(PREDICATE_TYPE), RUN_PREDICATE)?;
-    std::fs::write(dir.join(SUBJECTS), subjects)?;
-    writeln!(
-        out,
-        "signs {} keys the tree of {} bears out",
-        statement.subject.len(),
-        target.revision
-    )?;
-    Ok(0)
-}
-
-/// The statement a pool's job signs of `report`'s `results` for `target`,
-/// as the run's executor held it.
-fn statement_of(
-    branch: &str,
-    target: &Signed,
-    report: &RunReport,
-    results: Vec<crate::signing::statement::RunResult>,
-    clock: &dyn Clock,
-) -> crate::signing::statement::Statement {
-    use crate::signing::statement::{Claims, Held, Run, Statement};
-    let e = &report.executor;
-    let held = Held {
-        memory: e.memory,
-        network: e.network,
-        docker: e.docker,
-        grant: e.grant.clone(),
-    };
-    Statement::of(Run {
-        results,
-        claims: Claims {
-            executor: e.kind.clone(),
-            confined: e.confined,
-            system: target.system.clone().unwrap_or_default(),
-        },
-        branch: branch.to_string(),
-        combination: target.revision.clone(),
-        claim: target.claim.clone(),
-        at: clock
-            .now()
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        held: (held != Held::default()).then_some(held),
-        pushed: None,
-    })
-}
-
-/// The run's report, and what proves its keys, kept in `dir` for the sign job.
-fn hand_over(
-    dir: &Path,
-    tests: &dyn sluice_seams::Tests,
-    run: &RunHandle,
-    report: &RunReport,
-    out: &mut dyn Write,
-) -> Result<i32> {
-    std::fs::create_dir_all(dir)
-        .with_context(|| format!("making the job's directory {}", dir.display()))?;
-    tests.keep_proof(run, report, &dir.join(PROOF))?;
-    std::fs::write(dir.join(REPORT), serde_json::to_vec_pretty(report)?)?;
-    let (passed, failed): (Vec<_>, Vec<_>) = report
-        .tasks
-        .iter()
-        .partition(|t| t.outcome == sluice_seams::Outcome::Pass);
-    writeln!(
-        out,
-        "{} passed, {} failed, {} without a result; its report is in {}",
-        passed.len(),
-        failed.len(),
-        report.missing.len() + report.not_run.len(),
-        dir.join(REPORT).display()
-    )?;
-    Ok(0)
-}
-
 /// The checkout `place` at `path`, kept for the job's own steps, named in
 /// `file`, its path on the first line and its place's name on the second.
 fn keep_checkout(file: &Path, path: &Path, place: &str, out: &mut dyn Write) -> Result<()> {
@@ -1498,12 +1460,10 @@ fn keep_checkout(file: &Path, path: &Path, place: &str, out: &mut dyn Write) -> 
 }
 
 /// The run's checkout `place` released, or why it was not, said in
-/// `command`'s output and, beside the report, in the hand-over's `why`
-/// where `dir` is given. Whether it was.
+/// `command`'s output. Whether it was.
 fn release_checkout(
     checkout: &dyn sluice_seams::Checkout,
     place: &str,
-    dir: Option<&Path>,
     command: &str,
     out: &mut dyn Write,
 ) -> Result<bool> {
@@ -1515,15 +1475,6 @@ fn release_checkout(
         Err(e) => {
             let why = format!("its checkout {place} was not released: {e:#}");
             writeln!(out, "{command}: {why}")?;
-            if let Some(dir) = dir {
-                std::fs::create_dir_all(dir)
-                    .with_context(|| format!("making the job's directory {}", dir.display()))?;
-                let mut file = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(dir.join(WHY))?;
-                writeln!(file, "{why}")?;
-            }
             Ok(false)
         }
     }
@@ -1533,15 +1484,9 @@ fn release_checkout(
 /// released after the job's own steps by the release the policy names, its
 /// ports and scratch freed, and `file` removed
 /// (`a-pools-job-releases-its-checkout-before-it-ends`). A release that
-/// fails is said, and in `dir`'s `why` where given, exiting 1 with `file`
-/// kept, and decides nothing of the run's outcome; with no `file`, nothing
-/// is released.
-fn release(
-    checkout: &dyn sluice_seams::Checkout,
-    file: &Path,
-    dir: Option<&Path>,
-    out: &mut dyn Write,
-) -> Result<i32> {
+/// fails is said, exiting 1 with `file` kept, and decides nothing of the
+/// run's outcome; with no `file`, nothing is released.
+fn release(checkout: &dyn sluice_seams::Checkout, file: &Path, out: &mut dyn Write) -> Result<i32> {
     let named = match std::fs::read_to_string(file) {
         Ok(named) => named,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -1560,86 +1505,11 @@ fn release(
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .ok_or_else(|| anyhow::anyhow!("{} names no place on its second line", file.display()))?;
-    if !release_checkout(checkout, place, dir, "sluice job release", out)? {
+    if !release_checkout(checkout, place, "sluice job release", out)? {
         return Ok(FAILED);
     }
     std::fs::remove_file(file).with_context(|| format!("removing {}", file.display()))?;
     Ok(0)
-}
-
-/// A run job whose run reported nothing says why in `dir`, which the sign
-/// job records as a run that ended with no outcome, and beside it `step`,
-/// the step its start failed at, where it could not start.
-fn no_report(dir: &Path, why: &str, step: Option<&str>, out: &mut dyn Write) -> Result<i32> {
-    std::fs::create_dir_all(dir)
-        .with_context(|| format!("making the job's directory {}", dir.display()))?;
-    std::fs::write(dir.join(WHY), why)?;
-    if let Some(step) = step {
-        std::fs::write(dir.join(STEP), format!("{step}\n"))?;
-    }
-    writeln!(out, "sluice job run: no report: {why}")?;
-    Ok(INTERNAL)
-}
-
-/// A run job whose tree fails the settings check hands over what was
-/// `refused` in `dir`, with why, in place of a report: no task of it
-/// started, and nothing of it is signed.
-fn refused_settings(
-    dir: &Path,
-    refused: &[sluice_seams::SettingsRefusal],
-    out: &mut dyn Write,
-) -> Result<i32> {
-    let said: Vec<String> = refused.iter().map(ToString::to_string).collect();
-    let why = format!("the tree fails the settings check: {}", said.join("; "));
-    let status = no_report(dir, &why, None, out)?;
-    std::fs::write(dir.join(SETTINGS), serde_json::to_vec(refused)?)?;
-    Ok(status)
-}
-
-/// The refusals of the settings check a run job handed over in `dir`; none
-/// where it handed over none, or a file that does not read as them.
-fn handed_settings(dir: &Path) -> Option<Vec<sluice_seams::SettingsRefusal>> {
-    let bytes = std::fs::read(dir.join(SETTINGS)).ok()?;
-    let refused: Vec<sluice_seams::SettingsRefusal> = serde_json::from_slice(&bytes).ok()?;
-    (!refused.is_empty()).then_some(refused)
-}
-
-/// The variables a sign job's record names sluice's app by, from the
-/// `sluice` environment: its id, and its private key's text.
-pub const APP_ID_VAR: &str = "SLUICE_APP_ID";
-pub const APP_KEY_VAR: &str = "SLUICE_APP_KEY";
-
-/// `instance`, where it names no app, given the app the sign job's
-/// environment names, its key kept in a file only this user reads for the
-/// command's life, so `sluice job record` writes the branch's records as
-/// sluice; as it was where the environment names none.
-pub fn with_app_from_env(
-    mut instance: crate::instance::Instance,
-) -> Result<crate::instance::Instance> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let key = std::env::var(APP_KEY_VAR).unwrap_or_default();
-    if instance.forge.is_some() || key.trim().is_empty() {
-        return Ok(instance);
-    }
-    let app_id: u64 = std::env::var(APP_ID_VAR)
-        .with_context(|| format!("{APP_KEY_VAR} is set, and {APP_ID_VAR} names no app"))?
-        .trim()
-        .parse()
-        .with_context(|| format!("{APP_ID_VAR} is no app's id"))?;
-    let path = std::env::temp_dir().join(format!("sluice-app-{}.pem", std::process::id()));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .with_context(|| format!("keeping the app's key in {}", path.display()))?;
-    file.write_all(key.as_bytes())?;
-    instance.forge = Some(crate::instance::Forge {
-        app_id,
-        source: crate::instance::Source::Key(path),
-        discovery: crate::instance::DISCOVERY,
-    });
-    Ok(instance)
 }
 
 /// The instance a pool's job binds, from its parsed `command`: on the run's
@@ -1664,183 +1534,6 @@ pub fn bound_instance(
     }
 }
 
-/// A branch's records as a pool's run job reads them: read through, and
-/// written nowhere. What a start writes is held here for the rest of the
-/// command and goes no further, so the job holds the records only as they
-/// were read; whatever is recorded or kept is dropped.
-pub struct Unwritten<'a> {
-    inner: &'a dyn State,
-    written: RefCell<BTreeMap<String, Snapshot>>,
-}
-
-impl<'a> Unwritten<'a> {
-    pub fn over(inner: &'a dyn State) -> Self {
-        Unwritten {
-            inner,
-            written: RefCell::new(BTreeMap::new()),
-        }
-    }
-
-    fn overlaid(&self, branch: &str, read: impl FnOnce() -> Result<Snapshot>) -> Result<Snapshot> {
-        match self.written.borrow().get(branch) {
-            Some(s) => Ok(s.clone()),
-            None => read(),
-        }
-    }
-}
-
-impl State for Unwritten<'_> {
-    fn lock<'b>(&'b self, branch: &str) -> Result<Option<Box<dyn Guard + 'b>>> {
-        self.inner.lock(branch)
-    }
-
-    fn wait_lock<'b>(&'b self, branch: &str) -> Result<Box<dyn Guard + 'b>> {
-        self.inner.wait_lock(branch)
-    }
-
-    fn read(&self, branch: &str) -> Result<Snapshot> {
-        self.overlaid(branch, || self.inner.read(branch))
-    }
-
-    fn read_held(&self, branch: &str) -> Result<Snapshot> {
-        self.overlaid(branch, || self.inner.read_held(branch))
-    }
-
-    fn stale(&self, branch: &str) -> Option<ReadRefused> {
-        self.inner.stale(branch)
-    }
-
-    fn refusal(&self, branch: &str) -> Result<Option<Vec<u8>>> {
-        self.inner.refusal(branch)
-    }
-
-    fn intake_refusal(&self, branch: &str) -> Result<Option<Vec<u8>>> {
-        self.inner.intake_refusal(branch)
-    }
-
-    fn pool_refusal(&self, branch: &str) -> Result<Option<Vec<u8>>> {
-        self.inner.pool_refusal(branch)
-    }
-
-    fn beats(&self) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
-        self.inner.beats()
-    }
-
-    fn observed_beat(&self, host: &str) -> Result<Option<(String, String)>> {
-        self.inner.observed_beat(host)
-    }
-
-    fn observed(&self, branch: &str) -> Result<Option<(u64, String)>> {
-        self.inner.observed(branch)
-    }
-
-    fn held_pushed(&self, branch: &str) -> Result<Option<String>> {
-        self.inner.held_pushed(branch)
-    }
-
-    fn pool_waits(&self, branch: &str) -> Result<BTreeMap<String, String>> {
-        self.inner.pool_waits(branch)
-    }
-
-    fn keep_pool_waits(&self, branch: &str, waits: &BTreeMap<String, String>) -> Result<()> {
-        self.inner.keep_pool_waits(branch, waits)
-    }
-
-    fn fetch_work(&self, branch: &str) -> Result<()> {
-        self.inner.fetch_work(branch)
-    }
-
-    fn fetch_candidate(&self, branch: &str, id: &str) -> Result<()> {
-        self.inner.fetch_candidate(branch, id)
-    }
-
-    fn carry(&self, _branch: &str) -> Result<Carried> {
-        Ok(Carried::default())
-    }
-
-    fn closed_homes(&self, branch: &str) -> Result<Vec<String>> {
-        self.inner.closed_homes(branch)
-    }
-
-    fn read_in(&self, branch: &str, home: &str) -> Result<Snapshot> {
-        self.inner.read_in(branch, home)
-    }
-
-    fn read_finished_in(&self, branch: &str, home: &str, name: &str) -> Result<Option<Vec<u8>>> {
-        self.inner.read_finished_in(branch, home, name)
-    }
-
-    fn read_finished(&self, branch: &str, name: &str) -> Result<Option<Vec<u8>>> {
-        self.inner.read_finished(branch, name)
-    }
-
-    fn read_finished_held(&self, branch: &str, name: &str) -> Result<Option<Vec<u8>>> {
-        self.inner.read_finished_held(branch, name)
-    }
-
-    fn read_all_finished(&self, branch: &str) -> Result<BTreeMap<String, Vec<u8>>> {
-        self.inner.read_all_finished(branch)
-    }
-
-    /// Held here, onto the records as read, and written nowhere.
-    fn write(&self, branch: &str, read_at: u64, changes: Changes) -> Result<Written> {
-        let mut snap = self.read(branch)?;
-        if snap.version != read_at {
-            return Ok(Written::Refused);
-        }
-        for (path, bytes) in changes.put {
-            snap.files.insert(path, bytes);
-        }
-        for (path, bytes) in changes.append {
-            snap.files.entry(path).or_default().extend(bytes);
-        }
-        for path in changes.remove {
-            snap.files.remove(&path);
-        }
-        snap.version += 1;
-        let version = snap.version;
-        self.written.borrow_mut().insert(branch.to_string(), snap);
-        Ok(Written::Written(version))
-    }
-
-    fn branches(&self) -> Result<Vec<String>> {
-        self.inner.branches()
-    }
-
-    fn allocate_id(&self, branch: &str) -> Result<u64> {
-        bail!("a pool's run job numbers nothing of {branch}")
-    }
-
-    fn results_for(&self, branch: &str, ask: &ResultAsk) -> Result<Vec<u8>> {
-        self.inner.results_for(branch, ask)
-    }
-
-    fn verifies_own(&self, branch: &str, at: &Rev) -> Result<bool> {
-        self.inner.verifies_own(branch, at)
-    }
-
-    fn record_results(&self, _lines: &[u8]) -> Result<()> {
-        Ok(())
-    }
-
-    fn keep_logs(&self, _branch: &str, _candidate: &str, logs: &RunLogs) -> Result<RunLogs> {
-        Ok(logs.clone())
-    }
-
-    fn progress(&self, branch: &str) -> Result<BTreeMap<String, Vec<TaskProgress>>> {
-        self.inner.progress(branch)
-    }
-
-    fn put_progress(
-        &self,
-        _branch: &str,
-        _candidate: &str,
-        _tasks: Option<&[TaskProgress]>,
-    ) -> Result<()> {
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1852,6 +1545,95 @@ mod tests {
         crate::Cli::try_parse_from(std::iter::once("sluice").chain(words.iter().copied())).unwrap()
     }
 
+    /// The folder of a run's files is one word of the push command, whatever
+    /// its path holds.
+    #[test]
+    fn a_folder_is_one_word_of_the_push_command() {
+        for (path, word) in [
+            ("/tmp/run-1/files", "/tmp/run-1/files"),
+            ("/tmp/my run/files", "'/tmp/my run/files'"),
+            ("/tmp/it's/$(x)", "'/tmp/it'\\''s/$(x)'"),
+        ] {
+            assert_eq!(shell_word(Path::new(path)), word);
+        }
+    }
+
+    /// A sign job leaves no bundle but one of the run it was given, and none
+    /// whose proof is larger than a record holds: it fails with the size.
+    #[test]
+    fn a_bundle_of_another_run_or_too_large_a_one_is_refused() {
+        use base64::Engine as _;
+        let policy = Policy::parse(
+            "[branches.main]\nremote = \"origin\"\n\
+             \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\n\
+             \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\n\
+             signer = \"forge\"\n\
+             runners = { linux-x64 = \"ubuntu-24.04\" }\n\
+             \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n",
+        )
+        .unwrap();
+        let rev = |c: &str| Rev::new(c.repeat(40));
+        let given = Given {
+            start: Start {
+                claim: "pool/forge/8-bbbbbbbbbbbb".into(),
+                runner: "ubuntu-24.04".into(),
+                run: RunInputs {
+                    branch: "main".into(),
+                    base: rev("a"),
+                    combination: Some("c8".into()),
+                    revision: rev("b"),
+                    checks: vec!["#gate".into()],
+                    since: None,
+                    system: Some("linux-x64".into()),
+                    no_replay: false,
+                },
+            },
+            pool: policy.pools[0].clone(),
+            policy,
+        };
+        let none = Enforced {
+            kind: "open".into(),
+            confined: false,
+            processors: None,
+            memory: None,
+            network: None,
+            docker: false,
+            grant: None,
+        };
+        let own = given.start.claim.as_str();
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("bundle.json");
+        let checked = |claim: &str, proof: usize| {
+            let why = Unstarted::Failed(FailedStart {
+                step: StartFailed::ROOM.into(),
+                words: NO_ROOM.into(),
+            });
+            let ran = Ran {
+                claim,
+                ..given.ran(&none)
+            };
+            let run = run_of(ran, Vec::new(), None, &sluice_core::SystemClock);
+            let signed = SignedRun::unstarted(run, &given.start.run, why);
+            let payload = base64::engine::general_purpose::STANDARD
+                .encode(signed.statement().unwrap().to_string());
+            let held = serde_json::json!({
+                "dsseEnvelope": {
+                    "payload": payload,
+                    "payloadType": "application/vnd.in-toto+json",
+                    "signatures": [{ "sig": "c2ln" }],
+                },
+                "verificationMaterial": "x".repeat(proof),
+            });
+            std::fs::write(&bundle, held.to_string()).unwrap();
+            check_bundle(&given, &bundle, &mut Vec::new()).map_err(|e| format!("{e:#}"))
+        };
+        assert_eq!(checked(own, 9_000), Ok(0));
+        let why = checked("pool/forge/9-bbbbbbbbbbbb", 9_000).unwrap_err();
+        assert!(why.contains("pool/forge/9"), "{why}");
+        let why = checked(own, 60_000).unwrap_err();
+        assert!(why.contains("characters, more than 64,000"), "{why}");
+    }
+
     /// A claim's pool is all that stands before its last `/`, whether its
     /// last segment is a number, as an older sluice wrote it, or a number
     /// and its combination's revision.
@@ -1861,78 +1643,6 @@ mod tests {
             assert_eq!(pool_of_claim(claim).unwrap(), "forge", "{claim}");
         }
         assert!(pool_of_claim("build-1").is_err());
-    }
-
-    /// What a run job hands over says whether its run started, for each row
-    /// of the table that the record reads by: the step is the one it names,
-    /// `start` where it names none or one that is not in the list, and the
-    /// words those of `why` alone.
-    #[test]
-    fn a_hand_over_says_whether_its_run_started() {
-        let words = "proto install: could not be run: No such file or directory";
-        let not = format!("{COULD_NOT_START}{words}");
-        let failed = |step: &str, words: &str| {
-            HandedStart::Failed(StartFailed {
-                step: step.into(),
-                words: words.into(),
-            })
-        };
-        let lost = |why: &str| format!("{why}\nits checkout p was not released: no such place");
-        let rows = [
-            (true, None, None, HandedStart::Started),
-            (true, Some(not.clone()), Some("equip"), HandedStart::Started),
-            (
-                false,
-                Some(EXECUTOR_STOPPED.into()),
-                None,
-                HandedStart::Started,
-            ),
-            (false, Some(lost(JOB_STOPPED)), None, HandedStart::Started),
-            (
-                false,
-                Some(not.clone()),
-                Some("equip\n"),
-                failed("equip", words),
-            ),
-            (
-                false,
-                Some("the runner had no room for the run".into()),
-                Some("room"),
-                failed("room", "the runner had no room for the run"),
-            ),
-            (
-                false,
-                Some(not.clone()),
-                Some("setup"),
-                failed("setup", words),
-            ),
-            (false, Some(not.clone()), None, failed("start", words)),
-            (false, Some(not), Some("dispatch"), failed("start", words)),
-            (false, None, None, HandedStart::Unsaid),
-            (
-                false,
-                Some(" \n".into()),
-                Some("equip"),
-                HandedStart::Unsaid,
-            ),
-        ];
-        for (ran, why, step, says) in rows {
-            let dir = tempfile::tempdir().unwrap();
-            if let Some(why) = &why {
-                std::fs::write(dir.path().join(WHY), why).unwrap();
-            }
-            if let Some(step) = step {
-                std::fs::write(dir.path().join(STEP), step).unwrap();
-            }
-            let read = handed_start(ran, Some(dir.path()));
-            assert_eq!(read, says, "{ran} {why:?} {step:?}");
-        }
-        assert_eq!(handed_start(false, None), HandedStart::Unsaid);
-        // A tree its settings check refused: no start of the pool's failed.
-        let dir = tempfile::tempdir().unwrap();
-        let refused = [sluice_seams::SettingsRefusal::default()];
-        refused_settings(dir.path(), &refused, &mut Vec::new()).unwrap();
-        assert_eq!(handed_start(false, Some(dir.path())), HandedStart::Unsaid);
     }
 
     /// What the inner seam of [`entering::Entering`] was asked of a tree's
@@ -2049,6 +1759,13 @@ mod tests {
         fn logs(&self, _: &sluice_seams::RunHandle, _: &[String]) -> Result<sluice_seams::RunLogs> {
             unreachable!()
         }
+        fn whole_logs(
+            &self,
+            _: &sluice_seams::RunHandle,
+            _: &[String],
+        ) -> Result<sluice_seams::RunLogs> {
+            unreachable!()
+        }
         fn tasks(&self, _: &sluice_seams::RunHandle) -> Result<Vec<sluice_seams::TaskProgress>> {
             unreachable!()
         }
@@ -2130,10 +1847,8 @@ mod tests {
         let run = [
             "job",
             "run",
-            "--claim",
-            "pool/forge/3",
-            "--branch",
-            "main",
+            "--event",
+            "event.json",
             "--out",
             "run",
             "--checkout",
@@ -2175,17 +1890,15 @@ mod tests {
             let run = [
                 "job",
                 "run",
-                "--claim",
-                "pool/forge/3",
-                "--branch",
-                "main",
+                "--event",
+                "event.json",
                 "--out",
                 "run",
                 "--checkout",
                 "checkout",
                 "--own-machine",
             ];
-            let release = ["job", "release", "--checkout", "checkout", "--out", "run"];
+            let release = ["job", "release", "--checkout", "checkout"];
             let own = [&release[..], &["--own-machine"]].concat();
             assert_eq!(bound(&own), bound(&run), "the instance the run bound");
             assert_eq!(bound(&own).machine, Machine::RunsOwn);
@@ -2235,11 +1948,11 @@ mod tests {
     }
 
     /// Only `sluice job run` and `sluice job release` take `--own-machine`:
-    /// `setup`, `sign` and `record` run no check and no release command, so
+    /// `setup`, `sign` and `push` run no check and no release command, so
     /// each refuses the flag, and binds the instance as the host's settings
     /// read it
     /// (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@0ca915b0a864`,
-    /// `a-launched-run-runs-in-one-job-and-is-signed-in-another@f2ca38c4e15a`).
+    /// `a-launched-run-runs-in-one-job-and-is-signed-in-another@021fb0b865e3`).
     #[test]
     fn only_run_and_release_take_the_runs_own_machine() {
         let host = Instance::from_text("", None, 4, 4, HostMemory::all(16 << 30), None).unwrap();
@@ -2248,22 +1961,18 @@ mod tests {
             &[
                 "job",
                 "sign",
-                "--claim",
-                "pool/forge/3",
-                "--branch",
-                "main",
+                "--event",
+                "event.json",
                 "--from",
-                "run",
+                "run.zip",
                 "--out",
                 "sign",
             ],
             &[
                 "job",
-                "record",
-                "--claim",
-                "pool/forge/3",
-                "--branch",
-                "main",
+                "bundle",
+                "--event",
+                "event.json",
                 "--bundle",
                 "bundle.json",
             ],

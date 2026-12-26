@@ -1,5 +1,5 @@
 #!/bin/sh
-# Two fences, each of which fails the scan, naming the file and the line:
+# Three fences, each of which fails the scan, naming the file and the line:
 #
 # - sluice's calls to a remote
 #   (`a-host-fetches-only-for-an-act-even-under-load@19964faff924`): only the
@@ -9,6 +9,10 @@
 #   (`a-tool-builds-each-schema-only-from-its-pinned-set@1efdfff8b3be`): no
 #   JSON file holds the key `x-permission`, by which
 #   .config/ast-grep/rules/own-store-schema.yml knows an event's file.
+# - what the function that decides each change of a branch names
+#   (`each-branchs-queue-is-a-state-machine-built-from-its-events@5dd71e94416f`):
+#   no file of crates/sluice-core/src/machine/ names a seam, a clock or a
+#   process, by .config/ast-grep/rules/machine-calls.yml.
 #
 # Each rule is proven first by its cases (.config/ast-grep/tests/): each
 # rule has its cases, and each case names a rule, since ast-grep passes a

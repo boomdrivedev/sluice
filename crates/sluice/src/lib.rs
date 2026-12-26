@@ -15,6 +15,7 @@ pub mod caller;
 pub mod cgroups;
 pub mod check;
 pub mod costs;
+pub mod earlier;
 pub mod equip;
 pub mod exec;
 pub mod guard;
@@ -31,11 +32,15 @@ pub mod json;
 pub mod overview;
 pub mod own_steps;
 pub mod pool;
+pub mod pool_hand_over;
 pub mod preview;
 pub mod profiles;
 pub mod programs;
 pub mod progress;
 pub mod protect;
+#[cfg(test)]
+#[path = "../../sluice-events/tests/published/mod.rs"]
+mod published;
 pub mod refresh;
 pub mod retry;
 pub mod runs;
@@ -127,6 +132,21 @@ pub const VERSION_LINE: &str = concat!(
     ", built by ",
     env!("SLUICE_BUILD")
 );
+
+/// The highest whole number that the store takes: every reader of JSON holds
+/// it exactly.
+const MOST_WHOLE: i64 = sluice_core::told::MOST;
+
+/// Why `command` can not take `priority`, which an ask of `sluice host` gives
+/// past the check of the command's own arguments; none where it can.
+fn priority_refused(command: &str, priority: i64) -> Option<String> {
+    (priority.unsigned_abs() > MOST_WHOLE.unsigned_abs()).then(|| {
+        format!(
+            "sluice {command}: --priority {priority} is not between {} and {MOST_WHOLE}",
+            -MOST_WHOLE
+        )
+    })
+}
 
 /// The root's help: examples, and the telemetry flags every command takes,
 /// listed here alone so they do not repeat in each command's help.
@@ -305,7 +325,7 @@ pub(crate) fn in_kit<T: Send + 'static>(
     weir_resident::kit::run(kit_setup(), |kit| async move {
         let programs = kit_programs(&kit);
         let given = kit.clone();
-        kit.tasks().core(move || test(given, programs)).await
+        kit.tasks().core(move |_| test(given, programs)).await
     })
 }
 
@@ -463,7 +483,7 @@ pub enum Command {
         #[arg(long, value_delimiter = ',')]
         after: Vec<u64>,
         /// Higher lands sooner; equal ones go in the order submitted.
-        #[arg(long, default_value_t = 0)]
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(i64).range(-MOST_WHOLE..=MOST_WHOLE))]
         priority: i64,
         /// Return once submitted.
         #[arg(long)]
@@ -512,6 +532,9 @@ pub enum Command {
         /// a landing whose worktree it removes.
         #[arg(long, hide = true)]
         confirm_landing: bool,
+        /// What Flume submits for, which only an ask of `sluice host` names.
+        #[arg(skip)]
+        launch: Option<host_process::protocol::LaunchAsk>,
     },
     /// Wait for a submission's outcome, running sluice's rounds meanwhile
     /// unless `sluice run` drives the repository on this host, as a waiting
@@ -738,7 +761,7 @@ pub enum Command {
         #[arg(long, value_delimiter = ',')]
         after: Option<Vec<u64>>,
         /// Its new priority: higher lands sooner.
-        #[arg(long)]
+        #[arg(long, value_parser = clap::value_parser!(i64).range(-MOST_WHOLE..=MOST_WHOLE))]
         priority: Option<i64>,
         /// Who asks: `planner`, `operator`, or a session's agent.
         #[arg(long = "as", default_value = "planner")]
@@ -923,10 +946,12 @@ pub enum Command {
     ///
     /// Run it before you restart the machine or the service that keeps
     /// `sluice daemon`; a new sluice needs none, since `sluice hand-over`
-    /// keeps the checks that run. A drain ends no check and has no time
-    /// limit: it names each check it waits for, of every repository on the
-    /// host, and exits 0 once none is left. What is submitted or asked for
-    /// meanwhile waits. Ctrl-C ends the wait alone, and the host stays
+    /// keeps the checks that run. The one that first keeps the queue in the
+    /// drive's store needs an empty queue instead:
+    /// https://sluice.boomdrive.dev/guides/upgrade-to-the-store/. A drain
+    /// ends no check and has no time limit: it names each check it waits
+    /// for, of every repository on the host, and exits 0 once none is left.
+    /// What is submitted or asked for meanwhile waits. Ctrl-C ends the wait alone, and the host stays
     /// drained. The restart opens the host again; so does `sluice
     /// undrain`.
     #[command(after_help = "Examples:\n  $ sluice drain\n  $ sluice drain --no-wait --json")]
@@ -1002,18 +1027,18 @@ pub enum Command {
         #[command(subcommand)]
         command: InitCommand,
     },
-    /// The pools a branch's runs go to, read back from where they run.
+    /// The pools a branch's runs go to.
     #[command(after_help = "Example:\n  $ sluice pool check main")]
     Pool {
         #[command(subcommand)]
         command: PoolCommand,
     },
     /// Run by the workflow `sluice init actions` writes: a pool's job's
-    /// run, its signature and its record
+    /// run, and its signed result
     /// (`a-launched-run-runs-in-one-job-and-is-signed-in-another`).
     #[command(
         hide = true,
-        after_help = "Example:\n  $ sluice job run --claim pool/forge/3 --branch main --out \"$RUNNER_TEMP/sluice-run\" --checkout \"$RUNNER_TEMP/sluice-checkout\""
+        after_help = "Example:\n  $ sluice job run --event \"$GITHUB_EVENT_PATH\" --out \"$RUNNER_TEMP/sluice-run\" --checkout \"$RUNNER_TEMP/sluice-checkout\""
     )]
     Job {
         #[command(subcommand)]
@@ -1023,6 +1048,21 @@ pub enum Command {
     /// `credential get`, git's credential protocol on stdin.
     #[command(hide = true)]
     Credential { operation: String },
+    /// Mark each record that an earlier sluice left of a branch, so that
+    /// sluice refuses the branch there and lands nothing beside this one.
+    ///
+    /// A step of the upgrade from a sluice that kept its queue in files or
+    /// refs: https://sluice.boomdrive.dev/guides/upgrade-to-the-store/. Run
+    /// it once every host's older sluice has stopped, in each clone. It marks
+    /// the records in the clone, and those on each remote that a policy here
+    /// names or that this clone fetched a record from. It names every other
+    /// remote and leaves it, goes on past one that refuses, and names that.
+    #[command(after_help = "Examples:\n  $ sluice mark-earlier\n  $ sluice mark-earlier upstream")]
+    MarkEarlier {
+        /// A remote to mark though no policy here names it.
+        #[arg(value_name = "REMOTE")]
+        remotes: Vec<String>,
+    },
 }
 
 /// Who pushes a branch that lives on a remote, for `sluice status`.
@@ -1642,6 +1682,19 @@ pub enum BranchCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Move a branch whose work ended aside, so that a new branch can take its
+    /// name: to `ended/<branch>`, with a number after it where that is taken,
+    /// here and on its remote, with every commit on it. Refused while the
+    /// branch has an open submission, a worktree or a live lead on another
+    /// host.
+    #[command(after_help = "Example:\n  $ sluice branch set-aside feature/x")]
+    SetAside {
+        /// The branch to move.
+        branch: String,
+        /// One JSON document on stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Accept the revision a held branch is read at, which lacks its last
     /// landing, as the one it stands on: the next round forms the queue on
     /// it. The operator's to do, never a session's.
@@ -1655,27 +1708,36 @@ pub enum BranchCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Say which host leads the branch, as its remote names it, or, with
+    /// `--from`, move the lead to this host from the one named, whose store
+    /// does not sync with this one's. What is open in that store stays there.
+    /// The operator's to do, never a session's.
+    #[command(
+        after_help = "Examples:\n  $ sluice branch lead main\n  $ sluice branch lead main --from box"
+    )]
+    Lead {
+        /// The branch.
+        branch: String,
+        /// The host that leads it now, as this command names it.
+        #[arg(long)]
+        from: Option<String>,
+        /// One JSON document on stdout.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
 pub enum PoolCommand {
-    /// Read each CodeBuild pool the policy at the branch's revision names
-    /// back from AWS: who the host reaches it as, each run project on a
-    /// reserved-capacity fleet of its system with the buildspec this
-    /// release writes and a timeout longer than the branch's, the sign
-    /// project's buildspec, and the key against the policy's half. Exits 1
-    /// naming each that fails; says where the branch does not test side by
-    /// side at the fleets' size.
-    #[command(
-        after_help = "Examples:\n  $ sluice pool check main\n  $ sluice pool check main --profile ops"
-    )]
+    /// Whether the policy at the branch's revision gives its queue what runs
+    /// it: a trusted signer that a host signs as, and, for each required
+    /// check that runs only in pools of hosts, one that the branch trusts.
+    /// Names each pool of hosts by its signer; `sluice forge check` reads a
+    /// pool on GitHub. Exits 1 naming each that fails.
+    #[command(after_help = "Example:\n  $ sluice pool check main")]
     Check {
         /// The branch whose policy names the pools.
         branch: String,
-        /// The AWS profile to read the pools as; else the host's
-        /// [aws] profile, else the AWS chain's.
-        #[arg(long)]
-        profile: Option<String>,
     },
 }
 
@@ -1709,72 +1771,49 @@ pub enum InitCommand {
         #[arg(long)]
         force: bool,
     },
-    /// Write the CloudFormation template of a pool on a CodeBuild fleet,
-    /// its fleets, projects, key, bucket, rule and roles, and say how to
-    /// deploy it; a template that differs is left, exit 1, unless --force.
-    /// With --stack, read the deployed stack's key and append its signer
-    /// and pool to the policy where it names neither.
-    #[command(
-        after_help = "Examples:\n  $ sluice init codebuild\n  $ sluice init codebuild --systems linux-x64 linux-arm64\n  $ sluice init codebuild --stack sluice --region us-east-1"
-    )]
-    Codebuild {
-        /// The working copy to set up.
-        #[arg(long, default_value = ".")]
-        worktree: PathBuf,
-        /// The systems to run, by the policy's names; else each its
-        /// [systems] names that CodeBuild runs on Linux.
-        #[arg(long, num_args = 1..)]
-        systems: Vec<String>,
-        /// Write a template that differs from what sluice writes.
-        #[arg(long, conflicts_with = "stack")]
-        force: bool,
-        /// The stack the template was deployed as: its key read and the
-        /// pool named in the policy.
-        #[arg(long)]
-        stack: Option<String>,
-        /// With --stack, the stack's region; else the AWS chain's.
-        #[arg(long, requires = "stack")]
-        region: Option<String>,
-        /// With --stack, the AWS profile to read the stack's key as; else
-        /// the AWS chain's.
-        #[arg(long, requires = "stack")]
-        profile: Option<String>,
-    },
 }
 
 #[derive(Subcommand, Debug)]
 pub enum JobCommand {
-    /// Start the run a claim holds, or a pull request's head, and keep its
-    /// report and what proves its keys in --out; records nothing, writes
-    /// no state and holds no key. Keeps the checkout it made, with its
-    /// ports and scratch, whatever its run came to, for the job's own steps
-    /// after it, and names it in --checkout's file: the checkout's path on
-    /// its first line, its place's name on its second; `sluice job release`
-    /// releases it after those steps. Where it made no checkout it writes
-    /// no file; stopped, by Ctrl-C or SIGTERM, it releases the checkout at
-    /// once and writes none. Exits 0 once the report is kept, and 3 where
-    /// the run reported nothing, with why in --out's `why` and, where the
-    /// run could not start, the step it failed at in --out's `step`: equip,
-    /// runner, executor, checkout, room, setup or start.
+    /// Start a pool's run, or a pull request's head, in its run job. With
+    /// --event, the run is the one that the job's inputs state: no record is
+    /// read or written and no key held, and how the run ended, what proves
+    /// its keys and the files its checks made are left in --out for the sign
+    /// job. Exits 0 once it says how the run ended, a check that failed and
+    /// a run that could not start among them, and 3 where the run was lost,
+    /// leaving nothing. With --head, a pull request's head, which nothing
+    /// signs or records: it prints each check and exits 1 where one did not
+    /// pass. Keeps the checkout it made, with its ports and scratch, for the
+    /// job's own steps after it, and names it in --checkout's file: the
+    /// checkout's path on its first line, its place's name on its second;
+    /// `sluice job release` releases it after those steps. Where it made no
+    /// checkout it writes no file; stopped, by Ctrl-C or SIGTERM, it releases
+    /// the checkout at once and writes none.
     #[command(
-        after_help = "Examples:\n  $ sluice job run --claim pool/forge/3 --branch main --out run --checkout checkout\n  $ sluice job run --claim pool/forge/3 --branch main --out run --checkout checkout --own-machine\n  $ sluice job run --head 4f2c9e1 --branch main --system linux-x64 --out run --checkout checkout"
+        after_help = "Examples:\n  $ sluice job run --event \"$GITHUB_EVENT_PATH\" --out run --checkout checkout\n  $ sluice job run --event \"$GITHUB_EVENT_PATH\" --out run --checkout checkout --own-machine\n  $ sluice job run --head 4f2c9e1 --branch main --system linux-x64 --checkout checkout"
     )]
     Run {
-        /// The claim the pool's job runs under, `pool/<pool>/<n>-<revision>`.
-        #[arg(long, conflicts_with = "head")]
-        claim: Option<String>,
+        /// The event that started the workflow run, whose inputs state the
+        /// run: the file at `GITHUB_EVENT_PATH`.
+        #[arg(long, requires = "out", conflicts_with_all = ["head", "branch", "system"])]
+        event: Option<PathBuf>,
         /// A pull request's head, run with no claim.
-        #[arg(long, required_unless_present = "claim")]
+        #[arg(
+            long,
+            requires = "branch",
+            required_unless_present = "event",
+            conflicts_with = "out"
+        )]
         head: Option<String>,
-        /// The branch the run's combination, or the head, lands on.
-        #[arg(long)]
-        branch: String,
+        /// With --head, the branch that the head lands on.
+        #[arg(long, requires = "head")]
+        branch: Option<String>,
         /// With --head, the system the policy names the runner as.
         #[arg(long, requires = "head")]
         system: Option<String>,
-        /// The directory the run's report and proof are kept in.
+        /// The directory that what the run came to is left in.
         #[arg(long)]
-        out: PathBuf,
+        out: Option<PathBuf>,
         /// The file that names the checkout kept for the job's own steps,
         /// which `sluice job release --checkout` reads.
         #[arg(long)]
@@ -1785,32 +1824,37 @@ pub enum JobCommand {
     // The setup is the tree's under test, and the gate the branch's
     // (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`,
     // `a-branchs-gate-is-read-from-its-current-revision@53ce3bf5686b`).
-    /// Print the setups that the tree under test names for the claim's
-    /// pool, or with no claim for the branch's one pool on GitHub, in the
-    /// order of their install: each on its own line with the releases it
-    /// installs, or the earlier setup that gives it, and no line where the
-    /// tree names none. The tree is the combination of the run --claim
-    /// holds, --head's, or with neither the commit checked out in this
-    /// folder. Which pool it is, and the checks, are read from the branch's
-    /// current revision. Writes nothing. Where the branch's policy names no such pool on
-    /// GitHub, no run is held under the claim, or the tree's setup cannot
-    /// be read, it prints nothing, says why and exits 1.
+    /// Print the setups that the tree under test names for the run's pool,
+    /// or with no --event for the branch's one pool on GitHub, in the order
+    /// of their install: each on its own line with the releases it installs,
+    /// or the earlier setup that gives it, and no line where the tree names
+    /// none. The tree is the revision that --event's inputs name, --head's,
+    /// or with neither the commit checked out in this folder. Which pool it
+    /// is, and the checks, are the branch's own, at the base that the inputs
+    /// name or else at its current revision. Writes nothing. Where the
+    /// branch's policy names no such pool on GitHub, or the tree's setup
+    /// cannot be read, it prints nothing, says why and exits 1.
     #[command(
-        after_help = "Examples:\n  $ sluice job setup --claim pool/github/3-4f2c9e1 --branch main\n  proto 0.64.2\n  $ sluice job setup --head 4f2c9e1 --branch main\n  devenv 2.4.0, with nix 2.36.0\n  proto, given by devenv\n  $ sluice job setup --branch main --json\n  {\"pool\":\"github\",\"setup\":[]}"
+        after_help = "Examples:\n  $ sluice job setup --event \"$GITHUB_EVENT_PATH\"\n  proto 0.64.2\n  $ sluice job setup --head 4f2c9e1 --branch main\n  devenv 2.4.0, with nix 2.36.0\n  proto, given by devenv\n  $ sluice job setup --branch main --json\n  {\"pool\":\"github\",\"setup\":[]}"
     )]
     Setup {
         /// The branch whose policy names the pool.
-        #[arg(long)]
-        branch: String,
-        /// The claim the pool's job runs under, `pool/<pool>/<n>-<revision>`,
-        /// whose run's combination names the setup.
-        #[arg(long, conflicts_with = "head")]
-        claim: Option<String>,
+        #[arg(long, required_unless_present = "event")]
+        branch: Option<String>,
+        /// The event that started the workflow run, whose inputs state the
+        /// run: the file at `GITHUB_EVENT_PATH`.
+        #[arg(long, conflicts_with_all = ["branch", "head"])]
+        event: Option<PathBuf>,
         /// A pull request's head, which names the setup, for the branch's
-        /// one pool on GitHub; with no --claim either, the commit checked
+        /// one pool on GitHub; with no --event either, the commit checked
         /// out in this folder.
         #[arg(long)]
         head: Option<String>,
+        /// With --event, what the workflow's sign job installs: read from the
+        /// commit that the workflow runs from, `GITHUB_SHA`, and not from the
+        /// tree under test, of which that job runs nothing.
+        #[arg(long, requires = "event")]
+        sign: bool,
         /// Print `{"pool":"<name>","setup":[...]}`, each setup with its
         /// releases, archives and SHA-256.
         #[arg(long)]
@@ -1820,103 +1864,57 @@ pub enum JobCommand {
     /// file, after the job's own steps, whatever they came to: by the
     /// release the policy names, its ports and scratch freed, and the file
     /// removed. Run in the clone `sluice job run` ran in. A release that
-    /// fails is said, and appended to --out's `why` where it is given,
-    /// exiting 1, deciding nothing of the run's outcome. Where the file
-    /// does not exist it releases nothing, says so and exits 0.
+    /// fails is said, exiting 1, deciding nothing of the run's outcome.
+    /// Where the file does not exist it releases nothing, says so and exits 0.
     #[command(
-        after_help = "Examples:\n  $ sluice job release --checkout \"$RUNNER_TEMP/sluice-checkout\" --out \"$RUNNER_TEMP/sluice-run\"\n  $ sluice job release --checkout \"$RUNNER_TEMP/sluice-checkout\" --out \"$RUNNER_TEMP/sluice-run\" --own-machine"
+        after_help = "Examples:\n  $ sluice job release --checkout \"$RUNNER_TEMP/sluice-checkout\"\n  $ sluice job release --checkout \"$RUNNER_TEMP/sluice-checkout\" --own-machine"
     )]
     Release {
         /// The file `sluice job run --checkout` named its checkout in.
         #[arg(long)]
         checkout: PathBuf,
-        /// The run job's directory, whose `why` a release that fails is
-        /// appended to.
-        #[arg(long)]
-        out: Option<PathBuf>,
         #[command(flatten)]
         machine: JobMachine,
     },
-    /// Keep of a run job's report only the keys the combination's tree
-    /// bears out, running nothing of it, and write the subjects and the
-    /// predicate `actions/attest` signs to --out; where none is borne out,
-    /// or the run job kept no report, it writes no subjects. With --build,
-    /// a CodeBuild pool's run build is read from CodeBuild, its hand-over
-    /// kept in --out's `run` only as CodeBuild recorded it, and what the
-    /// tree bears out signed with the pool's key in KMS into --out's
-    /// `record.json`.
+    /// Keep of a run job's artifact, --from, only the results that the tree
+    /// of the run's revision bears out, running nothing of it, push the
+    /// files of the checks that passed by the `[cache]` push that the policy
+    /// names at the commit the workflow runs from, `GITHUB_SHA`, in a checkout
+    /// of that commit, and write the subjects and the predicate that `actions/attest`
+    /// signs to --out. A run that could not start is signed too, with why.
+    /// It fails, writing nothing to sign, where the artifact is not in its
+    /// form, the run's base is no revision of the branch, or the push fails.
     #[command(
-        after_help = "Examples:\n  $ sluice job sign --claim pool/forge/3 --branch main --from run --out sign\n  $ sluice job sign --build \"$SLUICE_RUN_BUILD\" --out sign"
+        after_help = "Examples:\n  $ sluice job sign --event \"$GITHUB_EVENT_PATH\" --from sluice-run.zip --out sign"
     )]
     Sign {
-        /// The claim the pool's job ran under.
-        #[arg(long, conflicts_with_all = ["head", "build"])]
-        claim: Option<String>,
-        /// A pull request's head, signed with no claim.
-        #[arg(long, required_unless_present_any = ["claim", "build"], conflicts_with = "build")]
-        head: Option<String>,
-        /// A CodeBuild pool's run build, by its ARN: its claim and branch
-        /// are read from it.
+        /// The event that started the workflow run, whose inputs state the
+        /// run: the file at `GITHUB_EVENT_PATH`.
         #[arg(long)]
-        build: Option<String>,
-        /// The branch the run's combination, or the head, lands on.
-        #[arg(long, required_unless_present = "build", conflicts_with = "build")]
-        branch: Option<String>,
-        /// With --head, the system the head's run job ran as.
-        #[arg(long, requires = "head")]
-        system: Option<String>,
-        /// The run job's directory, as `sluice job run --out` kept it.
-        #[arg(long, required_unless_present = "build", conflicts_with = "build")]
-        from: Option<PathBuf>,
-        /// The directory the subjects and the predicate are written to.
+        event: PathBuf,
+        /// The run job's artifact, as the zip that GitHub gives.
+        #[arg(long)]
+        from: PathBuf,
+        /// The directory that what is to be signed is written to.
         #[arg(long)]
         out: PathBuf,
     },
-    /// Add the sign job's bundle to the signer's runs and write the run
-    /// ended and closed under its claim in one write; with no bundle, the
-    /// run ended with no outcome. A run whose run job handed over no
-    /// report and no why, or says its run was lost, counts toward the runs
-    /// in a row, naming the workflow run where GitHub keeps its log; one
-    /// whose tests never began counts toward nothing, and is kept as the
-    /// pool's fault at the step that --from's `step` names, `setup` where
-    /// the machine's setup could not be installed. Refused, exit 1 with
-    /// nothing written, where the claim no longer holds the run. With
-    /// --head, a pull request's head run's bundle is added, under no claim,
-    /// writing no state.
-    /// With --build, a CodeBuild pool's run build's claim and branch are
-    /// read from CodeBuild again, and --from is the sign build's directory,
-    /// whose `record.json`, where it holds one, is added.
+    /// Say whether the bundle that `actions/attest` made of the run's result is
+    /// one that the host that leads the branch can record, before the job
+    /// leaves it as the artifact `sluice-signed`. It fails where the bundle is
+    /// of another run than the one that the inputs state, and where the proof of
+    /// its signature has more than 64,000 characters.
     #[command(
-        after_help = "Examples:\n  $ sluice job record --claim pool/forge/3 --branch main --bundle attestation.json\n  $ sluice job record --head 4f2c9e1 --branch main --bundle attestation.json\n  $ sluice job record --build \"$SLUICE_RUN_BUILD\" --from sign"
+        after_help = "Examples:\n  $ sluice job bundle --event \"$GITHUB_EVENT_PATH\" --bundle attestation.json"
     )]
-    Record {
-        /// The claim the pool's job ran under.
-        #[arg(long, conflicts_with_all = ["head", "build"])]
-        claim: Option<String>,
-        /// A pull request's head, whose signed results are added with no
-        /// claim.
-        #[arg(
-            long,
-            required_unless_present_any = ["claim", "build"],
-            requires = "bundle",
-            conflicts_with = "build"
-        )]
-        head: Option<String>,
-        /// A CodeBuild pool's run build, by its ARN: its claim and branch
-        /// are read from it, and --from is the sign build's directory.
-        #[arg(long, requires = "from", conflicts_with = "bundle")]
-        build: Option<String>,
-        /// The branch the run's combination lands on.
-        #[arg(long, required_unless_present = "build", conflicts_with = "build")]
-        branch: Option<String>,
+    Bundle {
+        /// The event that started the workflow run, whose inputs state the
+        /// run: the file at `GITHUB_EVENT_PATH`.
+        #[arg(long)]
+        event: PathBuf,
         /// The bundle `actions/attest` made of the run's statement.
         #[arg(long)]
-        bundle: Option<PathBuf>,
-        /// The run job's directory: each check of its report the sign job
-        /// left out ends with no result, and where it holds no report it
-        /// says why.
-        #[arg(long)]
-        from: Option<PathBuf>,
+        bundle: PathBuf,
     },
 }
 
@@ -1929,7 +1927,7 @@ pub struct JobMachine {
     /// The machine was made for this one run and is gone after it, as
     /// a runner GitHub hosts is: it holds the policy's sandbox, so the
     /// checks and the release command run under the open executor, and
-    /// a memory or network limit is refused. sluice's action passes it
+    /// a memory limit is refused. sluice's action passes it
     /// to `sluice job run` and `sluice job release` on a runner GitHub
     /// hosts alone.
     #[arg(long)]
@@ -1938,14 +1936,14 @@ pub struct JobMachine {
 
 impl JobCommand {
     /// Whether the command states the run's own machine, `--own-machine`.
-    /// `setup`, `sign` and `record` run no check and no release command,
+    /// `setup`, `sign` and `bundle` run no check and no release command,
     /// so they take no machine.
     pub fn own_machine(&self) -> bool {
         match self {
             JobCommand::Run { machine, .. } | JobCommand::Release { machine, .. } => {
                 machine.own_machine
             }
-            JobCommand::Setup { .. } | JobCommand::Sign { .. } | JobCommand::Record { .. } => false,
+            JobCommand::Setup { .. } | JobCommand::Sign { .. } | JobCommand::Bundle { .. } => false,
         }
     }
 }
@@ -1959,6 +1957,17 @@ pub trait Pause {
     /// `sluice exec` then passes its run on at its next pause
     /// ([`exec::HandedOver`]). Never, for a command run in its own process.
     fn handing_over(&self) -> bool {
+        false
+    }
+
+    /// The command told what it found, and waits from now on for what may
+    /// never come. Where its caller stops it meanwhile, `answer` is its
+    /// answer at once, and the work goes on with nobody to hear it. Never,
+    /// for a command run in its own process, which ends with its caller.
+    fn may_part(&self, _answer: host_process::protocol::Output) {}
+
+    /// The wait is over. True where its caller was given that answer.
+    fn parted(&self) -> bool {
         false
     }
 }
@@ -2144,14 +2153,15 @@ impl Cli {
                 Command::Branch { command } => match command {
                     BranchCommand::Create { .. } => "branch create",
                     BranchCommand::Delete { .. } => "branch delete",
+                    BranchCommand::SetAside { .. } => "branch set-aside",
                     BranchCommand::Accept { .. } => "branch accept",
+                    BranchCommand::Lead { .. } => "branch lead",
                 },
                 Command::Forge { command } => match command {
                     ForgeCommand::Check { .. } => "forge check",
                 },
                 Command::Init { command } => match command {
                     InitCommand::Actions { .. } => "init actions",
-                    InitCommand::Codebuild { .. } => "init codebuild",
                 },
                 Command::Pool { command } => match command {
                     PoolCommand::Check { .. } => "pool check",
@@ -2160,10 +2170,11 @@ impl Cli {
                     JobCommand::Run { .. } => "job run",
                     JobCommand::Setup { .. } => "job setup",
                     JobCommand::Sign { .. } => "job sign",
-                    JobCommand::Record { .. } => "job record",
+                    JobCommand::Bundle { .. } => "job bundle",
                     JobCommand::Release { .. } => "job release",
                 },
                 Command::Credential { .. } => "credential",
+                Command::MarkEarlier { .. } => "mark-earlier",
             },
         };
         format!("sluice {words}")
@@ -2206,7 +2217,9 @@ impl Cli {
                     command:
                         BranchCommand::Create { json, .. }
                         | BranchCommand::Delete { json, .. }
-                        | BranchCommand::Accept { json, .. },
+                        | BranchCommand::SetAside { json, .. }
+                        | BranchCommand::Accept { json, .. }
+                        | BranchCommand::Lead { json, .. },
                 },
             ) => *json,
             Some(_) => false,
@@ -2416,6 +2429,7 @@ pub fn submit_run(
         json,
         confirm,
         confirm_landing,
+        launch,
         ..
     }) = cli.command
     else {
@@ -2434,6 +2448,7 @@ pub fn submit_run(
         json,
         confirm,
         confirm_landing,
+        launch,
     };
     let mut made = None;
     telemetry::command(caller.as_ref(), &words, || {
@@ -2545,6 +2560,7 @@ fn dispatch(
             json,
             confirm,
             confirm_landing,
+            launch,
         } => {
             let ask = host_process::protocol::SubmitAsk {
                 branch,
@@ -2559,6 +2575,7 @@ fn dispatch(
                 json,
                 confirm,
                 confirm_landing,
+                launch,
             };
             match submit_command(&here, pushers, ask, check, trace, out)? {
                 Submitted::Done(code) => Ok(code),
@@ -2634,41 +2651,6 @@ fn dispatch(
         Command::Init {
             command: InitCommand::Actions { worktree, force },
         } => init::actions(&caller::path(&worktree), force, out),
-        Command::Init {
-            command:
-                InitCommand::Codebuild {
-                    worktree,
-                    systems,
-                    force,
-                    stack: None,
-                    ..
-                },
-        } => init::codebuild(
-            &caller::path(&worktree),
-            host.version(),
-            &systems,
-            force,
-            out,
-        ),
-        Command::Init {
-            command:
-                InitCommand::Codebuild {
-                    worktree,
-                    systems,
-                    stack: Some(stack),
-                    region,
-                    profile,
-                    ..
-                },
-        } => init::codebuild_stack(
-            &caller::path(&worktree),
-            host.version(),
-            &systems,
-            &stack,
-            region.as_deref(),
-            host.aws(&instance::Aws { profile }),
-            out,
-        ),
         Command::Step { branch, json } => {
             // The host process's round of the branch, between its passes,
             // printed as a step prints it.
@@ -2749,6 +2731,8 @@ fn dispatch(
             Ok(id) => match lookup_here(&s, &cli.worktree, id, branch.as_deref())? {
                 (Lookup::Unfound(unread), branch) if unread.is_empty() => {
                     let (text, next) = no_such(id, branch.as_deref());
+                    let copies = copies_of(&s, host, branch.as_deref())?;
+                    let (text, next) = words::found_none(&text, &copies, next);
                     told::tell(out, json, Kind::NotFound, &text, &next)?;
                     Ok(1)
                 }
@@ -2762,31 +2746,11 @@ fn dispatch(
                     if let Some(d) = s.delivery_of(&sub)? {
                         doc["delivery"] = d.to_json();
                     }
-                    // Left for its host in a closed remote home.
-                    if let Some((home, host)) = s.left_for_host(&sub.branch, sub.id)? {
-                        doc["left_for"] = serde_json::json!({ "home": home, "host": host });
-                    }
                     with_checks(&s, &sub, &mut doc);
                     writeln!(out, "{}", crate::json::pretty(&doc)?)?;
                     Ok(0)
                 }
                 (Lookup::Found(sub), _) => {
-                    // Carried under another number, named as it is now
-                    // (`a-carried-submission-keeps-its-number-where-the-new-home-holds-none`).
-                    if sub.id != id {
-                        let from = sub
-                            .carried_from
-                            .as_deref()
-                            .unwrap_or(sluice_core::records::HERE);
-                        writeln!(
-                            out,
-                            "submission {id} is #{} now: {}'s queue moved, and carried it from {} under the next number",
-                            sub.id,
-                            sub.branch,
-                            sluice_core::home::describe(from)
-                        )?;
-                    }
-                    let left = s.left_for_host(&sub.branch, sub.id)?;
                     let branch = sub.branch.clone();
                     let pusher = pushers.pusher(&branch)?;
                     let room = s.room(host.reserved())?;
@@ -2836,14 +2800,6 @@ fn dispatch(
                     for w in ways {
                         writeln!(out, "{w}")?;
                     }
-                    // A submission its host has not taken home says so.
-                    if let Some((home, host)) = left {
-                        writeln!(
-                            out,
-                            "#{id} is in {home}'s closed home, waiting for {} to take it home",
-                            host.as_deref().unwrap_or("the host that made it")
-                        )?;
-                    }
                     Ok(0)
                 }
             },
@@ -2864,6 +2820,8 @@ fn dispatch(
                         .map(|b| format!("sluice status {b}"))
                         .chain(["sluice overview".to_string()])
                         .collect();
+                    let copies = copies_of(&s, host, Some(&target))?;
+                    let (text, next) = words::found_none(&text, &copies, next);
                     told::tell(out, json, Kind::NotFound, &text, &next)?;
                     return Ok(FAILED);
                 }
@@ -2871,7 +2829,7 @@ fn dispatch(
                 // records too, only when asked
                 // (`live-reads-take-the-live-records-and-the-index-alone`).
                 let shown: Vec<Submission> = if all {
-                    s.history(&target)?
+                    s.explained_history(&target)?
                 } else {
                     in_queue(&status.submissions).cloned().collect()
                 };
@@ -2915,7 +2873,10 @@ fn dispatch(
                     let earlier =
                         (status.submissions.len() + status.finished).saturating_sub(shown.len());
                     if shown.is_empty() {
-                        writeln!(out, "nothing in the queue")?;
+                        let copies = copies_of(&s, host, Some(&target))?;
+                        let (text, _) =
+                            words::found_none("nothing in the queue", &copies, Vec::new());
+                        writeln!(out, "{text}")?;
                     }
                     if earlier > 0 {
                         writeln!(
@@ -2948,6 +2909,10 @@ fn dispatch(
             json,
             mut branch,
         } => {
+            if let Some(why) = priority.and_then(|p| priority_refused("amend", p)) {
+                writeln!(out, "{why}")?;
+                return Ok(USAGE);
+            }
             let amend = |b: Option<&str>| match b {
                 Some(b) => s.amend_on(b, id, &requester(&by), after.clone(), priority),
                 None => s.amend(id, &requester(&by), after.clone(), priority),
@@ -2972,10 +2937,13 @@ fn dispatch(
                 Ok(()) if json => {
                     serve();
                     // Another branch may take the number between the amend
-                    // and this read, which then finds none.
+                    // and this read, which then finds none. What was asked
+                    // stands once the branch's lead answers it.
                     let doc = match state(&s, id, branch.as_deref())? {
                         Some(sub) => serde_json::json!({
-                            "id": id, "after": sub.after, "priority": sub.priority,
+                            "id": id,
+                            "after": after.clone().unwrap_or(sub.after),
+                            "priority": priority.unwrap_or(sub.priority),
                         }),
                         None => serde_json::json!({ "id": id }),
                     };
@@ -3074,17 +3042,31 @@ fn dispatch(
             match withdrew {
                 Ok(withdrew) => {
                     serve();
-                    let already = withdrew == Withdrew::Already;
+                    let (state, beside) = match &withdrew {
+                        Withdrew::Now => (State::Withdrawn, None),
+                        Withdrew::Already => (State::Withdrawn, Some("already")),
+                        Withdrew::Asked { state, .. } => (*state, Some("asked")),
+                    };
                     if json {
-                        let mut doc = serde_json::json!({ "id": id, "state": "withdrawn" });
-                        if already {
-                            doc["already"] = true.into();
+                        let mut doc = serde_json::json!({ "id": id, "state": state.word() });
+                        if let Some(beside) = beside {
+                            doc[beside] = true.into();
                         }
                         writeln!(out, "{}", crate::json::line(&doc))?;
-                    } else if already {
-                        writeln!(out, "#{id} was already withdrawn")?;
-                    } else {
-                        writeln!(out, "withdrew #{id}")?;
+                        return Ok(0);
+                    }
+                    match withdrew {
+                        Withdrew::Already => writeln!(out, "#{id} was already withdrawn")?,
+                        Withdrew::Now => writeln!(out, "withdrew #{id}")?,
+                        Withdrew::Asked {
+                            branch: of,
+                            state,
+                            lead,
+                        } => {
+                            let why = words::asked_out(id, &of, state, lead.as_deref());
+                            let wait = asked("sluice wait", id, branch.as_deref());
+                            writeln!(out, "{why}\n{wait}")?;
+                        }
                     }
                     Ok(0)
                 }
@@ -3340,13 +3322,15 @@ fn dispatch(
             Ok(0)
         }
         Command::Branch { command } => {
-            // A branch made, accepted or removed changes what the host
+            // A branch made, accepted, moved or removed changes what the host
             // process reads of the repository.
             let changes = matches!(
                 command,
                 BranchCommand::Create { .. }
                     | BranchCommand::Accept { .. }
                     | BranchCommand::Delete { .. }
+                    | BranchCommand::SetAside { .. }
+                    | BranchCommand::Lead { from: Some(_), .. }
             );
             let code = branch::run(&s, command, out)?;
             if changes && code == 0 {
@@ -3355,14 +3339,8 @@ fn dispatch(
             Ok(code)
         }
         Command::Pool {
-            command: PoolCommand::Check { branch, profile },
-        } => {
-            let aws = match profile {
-                Some(p) => instance::Aws { profile: Some(p) },
-                None => instance::Instance::read()?.aws,
-            };
-            pool::check(&s, host.version(), &branch, &host.aws(&aws), out)
-        }
+            command: PoolCommand::Check { branch },
+        } => pool::check(&s, &branch, out),
         Command::Forge {
             command: ForgeCommand::Check { branch, json },
         } => profiles::forge_check(
@@ -3376,6 +3354,9 @@ fn dispatch(
         Command::Credential { operation } => {
             identity::helper(&operation, &mut std::io::stdin().lock(), out)?;
             Ok(0)
+        }
+        Command::MarkEarlier { remotes } => {
+            earlier::mark(&caller::folder()?, &remotes, &host.programs()?, out)
         }
         // The hook binds no repository: it asks `sluice host`
         // (`the-git-hook-asks-sluice-host`).
@@ -3437,8 +3418,27 @@ pub fn submit_command(
         json,
         confirm,
         confirm_landing,
+        launch,
     } = ask;
     let confirms = Confirms::of(confirm, confirm_landing);
+    if let Some(why) = priority_refused("submit", priority) {
+        writeln!(out, "{why}")?;
+        return Ok(Submitted::Done(USAGE));
+    }
+    let launch = match launch.map(host_process::protocol::LaunchAsk::read) {
+        Some(Err(why)) => {
+            writeln!(out, "sluice submit: {why}")?;
+            return Ok(Submitted::Done(USAGE));
+        }
+        Some(Ok(_)) if worktree.len() > 1 => {
+            writeln!(
+                out,
+                "sluice submit: a launch names one submission; give one worktree with it"
+            )?;
+            return Ok(Submitted::Done(USAGE));
+        }
+        launch => launch.transpose().unwrap_or_default(),
+    };
     // A submit by name reads no worktree, and has no last submission of
     // one to report (`a-submission-by-name-is-the-branchs-own-work`).
     if head.is_some() && !check {
@@ -3516,6 +3516,7 @@ pub fn submit_command(
             subjects: subject,
             trace,
             drive,
+            launch: None,
         };
         if takes_pulls(s, &req.branch)? {
             return submit_pull_group(s, host, pulls, clock, req, no_wait, json, out);
@@ -3566,6 +3567,7 @@ pub fn submit_command(
                 trace,
                 drive,
             },
+            launch,
             no_wait,
             json,
             confirms,
@@ -3589,7 +3591,7 @@ pub fn submit_command(
     }
     if status {
         return Ok(Submitted::Done(submitted(
-            s, clock, &worktree, &branch, json, out,
+            s, host, clock, &worktree, &branch, json, out,
         )?));
     }
     submit(
@@ -3607,6 +3609,7 @@ pub fn submit_command(
             trace,
             drive,
         },
+        launch,
         no_wait,
         json,
         confirms,
@@ -3630,6 +3633,25 @@ pub(crate) fn refused_landing_line(
         refused.at,
         refused.words
     )
+}
+
+/// An event that the store refused, as a status says it.
+fn store_refused_line(refused: &sluice_seams::StoreRefused) -> String {
+    format!(
+        "the store refuses the event {} since {}: {}; it is tried again later",
+        refused.event, refused.tries.since, refused.words
+    )
+}
+
+/// The pushes of a landing that had no answer, as a status says them.
+fn unanswered_line(pushes: &sluice_seams::Tries) -> String {
+    let (times, since) = (pushes.times, &pushes.since);
+    format!("the last {times} pushes of the landing had no answer, since {since}; the next waits")
+}
+
+/// A decision that waits for the store's order, as a status says it.
+pub(crate) fn waits_line(waits: &sluice_seams::Waits) -> String {
+    format!("{} waits for the cloud since {}", waits.what, waits.since)
 }
 
 /// A branch held because the revision it is read at lacks its last
@@ -3848,8 +3870,18 @@ fn refusal(
             )
         }
         SubmitRefusal::NoBranch => return no_branch(branch, pushers),
+        SubmitRefusal::LongName => format!(
+            "refused: the name of the branch {branch} has {} characters, and a branch that sluice \
+             lands on has at most {}",
+            branch.chars().count(),
+            sluice_core::ops::BRANCH_NAME
+        ),
+        SubmitRefusal::Unfit(why) => format!("refused: {why}"),
         SubmitRefusal::NotManaged => {
             format!("refused: no [branches] table in .config/sluice.toml on {branch} names it")
+        }
+        SubmitRefusal::KeptMoving => {
+            format!("refused: {branch} moved each time that it was read for this submit")
         }
         SubmitRefusal::UnknownAfter(ids) => {
             format!(
@@ -3878,6 +3910,11 @@ fn refusal(
             base,
             takes,
         } => words::take_open_refusal(work, base, takes),
+        SubmitRefusal::Led(holder) => format!(
+            "refused: {host} leads {branch}, and its store does not sync with this one: submit \
+             there, or move the lead here: sluice branch lead {branch} --from {host}",
+            host = holder.host
+        ),
     })
 }
 
@@ -3907,18 +3944,25 @@ fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
         SubmitRefusal::Dirty(_) | SubmitRefusal::Settings { .. } => {
             vec![format!("sluice submit {branch}")]
         }
-        SubmitRefusal::Detached => vec![],
+        SubmitRefusal::Detached | SubmitRefusal::LongName | SubmitRefusal::Unfit(_) => vec![],
         SubmitRefusal::NoBranch => vec![
             format!("sluice branch create {branch} --from main"),
             "sluice overview".into(),
         ],
         SubmitRefusal::NotManaged => vec!["sluice overview".into()],
+        SubmitRefusal::KeptMoving => vec![format!("sluice status {branch}")],
         SubmitRefusal::UnknownAfter(_) => vec![format!("sluice status {branch}")],
         SubmitRefusal::NoHead(_) => vec!["sluice overview".into()],
         SubmitRefusal::ToItself => vec![],
         SubmitRefusal::NotLandedOn => vec!["sluice overview".into()],
         SubmitRefusal::NamedTwice(_) => vec![],
         SubmitRefusal::KeptOut(_) => vec![format!("sluice status {branch}")],
+        SubmitRefusal::Led(holder) => {
+            vec![format!(
+                "sluice branch lead {branch} --from {}",
+                holder.host
+            )]
+        }
         // The newest take is decided last, and a wait on it follows any
         // take that replaces it.
         SubmitRefusal::TakeOpen {
@@ -3939,11 +3983,12 @@ fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
 /// nothing, where that reader keeps its tick and its read holds all the
 /// forecast forms from. Otherwise the forecast forms on every branch as the
 /// host holds it since the host process's reading, fetching nothing; where
-/// the host lacks what it forms from, it asks a reading afresh once. A
-/// branch that current reading still brings no revision of is no branch,
-/// refused as one (exit 2); anything else still lacking, or a branch
-/// lacking where the reading was not current or a remote refused it, is a
-/// read it could not make, exit 3.
+/// the host lacks a branch it forms on, or its forecast left out a
+/// submission whose head the host lacks, it asks a reading afresh once and
+/// forms again. A branch that current reading still brings no revision of
+/// is no branch, refused as one (exit 2); a branch lacking where the
+/// reading was not current or a remote refused it is a read it could not
+/// make, exit 3; a head still lacking is left out, and named.
 #[allow(clippy::too_many_arguments)]
 fn forecast(
     here: &host_process::Here<'_, '_>,
@@ -3965,8 +4010,15 @@ fn forecast(
             None => s.forecast(worktree, branch, after)?,
         })
     };
-    let got = match formed() {
-        Err(e) if e.downcast_ref::<sluice_core::Unheld>().is_some() => {
+    let first = formed();
+    // A head left out may be on the remote, which a reading afresh brings.
+    let again = match &first {
+        Err(e) => e.downcast_ref::<sluice_core::Unheld>().is_some(),
+        Ok(Ok(f)) => !f.left_out.is_empty(),
+        Ok(Err(_)) => false,
+    };
+    let got = match first {
+        _ if again => {
             let reading = host_process::ask::read(here, true);
             let whole = reading.is_some_and(|r| r.current && r.refused.is_none());
             match formed() {
@@ -4003,7 +4055,7 @@ fn forecast(
     if json {
         writeln!(out, "{}", crate::json::line(&forecast_json(&f)))?;
     } else {
-        writeln!(out, "{}", forecast_text(&f.forecast, branch))?;
+        writeln!(out, "{}", forecast_text(&f, branch))?;
     }
     Ok(match f.forecast {
         Forecast::Clear => LANDED,
@@ -4012,21 +4064,40 @@ fn forecast(
 }
 
 /// A forecast as `submit --check --json` and `exec --json` print it: its
-/// conflict, or null, and what it was formed from.
+/// conflict, or null, what it was formed from, and each submission it
+/// left out, with the host that holds its head.
 pub(crate) fn forecast_json(f: &Forecasted) -> serde_json::Value {
     let conflict = match &f.forecast {
         Forecast::Clear => serde_json::Value::Null,
         Forecast::Conflict { paths, with } => serde_json::json!({ "paths": paths, "with": with }),
     };
+    let left_out: Vec<_> = f
+        .left_out
+        .iter()
+        .map(|l| serde_json::json!({ "id": l.id, "host": l.host }))
+        .collect();
     serde_json::json!({
         "conflict": conflict,
         "head": f.head,
         "onto": f.onto,
         "ahead": f.ahead,
+        "left_out": left_out,
     })
 }
 
-pub(crate) fn forecast_text(f: &Forecast, branch: &str) -> String {
+/// A forecast as a person reads it: whether it would conflict, then a line
+/// for each submission it left out.
+pub(crate) fn forecast_text(f: &Forecasted, branch: &str) -> String {
+    let mut lines = vec![conflict_text(&f.forecast, branch)];
+    lines.extend(
+        f.left_out
+            .iter()
+            .map(|l| words::left_out(l.id, l.host.as_deref())),
+    );
+    lines.join("\n")
+}
+
+fn conflict_text(f: &Forecast, branch: &str) -> String {
     match f {
         Forecast::Clear => format!("no conflict with {branch} or anything queued"),
         Forecast::Conflict { paths, with } => {
@@ -4055,12 +4126,13 @@ fn submit(
     pulls: &dyn PullRequests,
     clock: &dyn Clock,
     req: SubmitRequest,
+    launch: Option<sluice_core::ops::Launched>,
     no_wait: bool,
     json: bool,
     confirms: Confirms,
     out: &mut dyn Write,
 ) -> Result<Submitted> {
-    let accepted = match s.submit(&req)? {
+    let accepted = match s.submit_launched(&req, launch)? {
         Ok(a) => a,
         Err(r) => {
             let named = head_name(s, &req.head);
@@ -4084,6 +4156,8 @@ fn submit(
         // branch holds its number (`a-number-two-branches-hold-names-neither-alone`).
         let mut doc = serde_json::json!({
             "id": id,
+            "submission_id": accepted.submission_id,
+            "head_revision": accepted.head,
             "branch": req.branch,
             "ahead": accepted.ahead,
             "wait": wait_command(id, &req.branch),
@@ -4210,6 +4284,8 @@ fn submit_group(
             .map(|(w, a)| {
                 let mut doc = serde_json::json!({
                     "id": a.id,
+                    "submission_id": a.submission_id,
+                    "head_revision": a.head,
                     "worktree": w,
                     "ahead": a.ahead,
                     "wait": wait_command(a.id, branch),
@@ -4736,7 +4812,10 @@ pub fn wait_step(
                 Ok(id) => match lookup_here(s, worktree, id, named)?.0 {
                     Lookup::Found(sub) => sub,
                     Lookup::Unfound(unread) if unread.is_empty() => {
-                        let (text, next) = no_such(id, named);
+                        let (_, next) = no_such(id, named);
+                        let text = no_such_in_drive(s, id, named)?;
+                        let copies = copies_of(s, host, named)?;
+                        let (text, next) = words::found_none(&text, &copies, next);
                         told::tell(out, json, Kind::NotFound, &text, &next)?;
                         return Ok(WaitStepped::Ended(FAILED));
                     }
@@ -4770,7 +4849,9 @@ pub fn wait_step(
                     Ok(sub) => sub,
                     Err(from) => {
                         let text = format!("nothing submitted from {from} to {target}");
-                        let next = [format!("sluice submit {target}")];
+                        let next = vec![format!("sluice submit {target}")];
+                        let copies = copies_of(s, host, Some(target))?;
+                        let (text, next) = words::found_none(&text, &copies, next);
                         told::tell(out, json, Kind::NotFound, &text, &next)?;
                         return Ok(WaitStepped::Ended(FAILED));
                     }
@@ -5103,6 +5184,7 @@ fn follow_pull(
     // reader's document has it.
     let reports = waiter.tick(clock);
     tell_released(&reports, &branch, json, out)?;
+    waiter.answers()?;
     if !json {
         let view = waiter.document().and_then(|doc| branch_in(doc, &branch));
         let hold = view.as_ref().and_then(|v| v.held.as_ref());
@@ -5201,6 +5283,7 @@ fn follow_submission(
     // What each pass before the first document released is said first, so
     // a document that ends the wait ends it after them.
     tell_released(&waiter.look(), &branch, json, out)?;
+    waiter.answers()?;
     loop {
         // The document: the submission it follows as it holds it, or a
         // step where it holds it no longer.
@@ -5213,7 +5296,9 @@ fn follow_submission(
             let held = view
                 .as_ref()
                 .and_then(|v| v.submissions.iter().find(|x| x.id == follows.id))
-                .filter(|x| sluice_core::home::same_work(x, &follows))
+                // A document may hold another store's queue, which gives
+                // the number to other work.
+                .filter(|x| sluice_core::same_work(x, &follows))
                 .cloned();
             // One held after the forge refused its landing is, as a
             // decided one, a step's to end.
@@ -5303,6 +5388,7 @@ fn follow_submission(
         };
         first = false;
         tell_released(&reports, &branch, json, out)?;
+        waiter.answers()?;
         if INTERRUPTED.load(Ordering::SeqCst) {
             return undecided(STOPPED, ask, out);
         }
@@ -5849,9 +5935,9 @@ fn taken_in(ask: &host_process::protocol::WaitAsk) -> Vec<u64> {
 fn record(s: &Sluice<'_>, id: u64, branch: &str) -> Result<Submission> {
     match s.lookup_on(branch, id)? {
         Lookup::Found(sub) => Ok(sub),
-        Lookup::Unfound(unread) if unread.is_empty() => Err(anyhow::anyhow!(
-            "submission {id} is no longer in {branch}'s records"
-        )),
+        Lookup::Unfound(unread) if unread.is_empty() => {
+            Err(anyhow::anyhow!(no_such_in_drive(s, id, Some(branch))?))
+        }
         Lookup::Unfound(unread) => {
             Err(anyhow::anyhow!("{}", unfound_lines(id, &unread).join("; ")))
         }
@@ -6029,7 +6115,8 @@ fn report(
                 }
             }
             for f in &failed_by {
-                writeln!(out, "  {}", words::failed_by(&failed_name(f), &f.failed_by))?;
+                let (by, more) = (&f.failed_by, f.failed_by_left_out);
+                writeln!(out, "  {}", words::failed_by(&failed_name(f), by, more))?;
             }
             if !not_run.is_empty() {
                 writeln!(out, "not run: {}", not_run.join(", "))?;
@@ -6129,7 +6216,10 @@ fn report(
         }
         State::Conflict => {
             let c = sub.conflict.clone().expect("a conflicting submission");
-            writeln!(out, "conflict: {}", c.paths.join(", "))?;
+            match c.paths.is_empty() && c.with.is_empty() {
+                true => writeln!(out, "conflict: it shares no commit with {branch}")?,
+                false => writeln!(out, "conflict: {}", c.paths.join(", "))?,
+            }
             for w in &c.with {
                 writeln!(
                     out,
@@ -6843,9 +6933,34 @@ fn no_submission(id: u64, branch: Option<&str>) -> (String, Vec<String>) {
     }
 }
 
-/// What `sluice wait <n>` and `sluice status <n>` say of a number that
-/// names no submission, on the branch they were given, or on any, every
-/// branch read, and the command that moves their reader on.
+/// The copies that a read of `branch` that finds no submission read: that
+/// of the branch's remote, or none for a branch kept on this host alone;
+/// each copy, where no branch is named or this host cannot tell which of
+/// them holds it, as for a name that no copy knows.
+fn copies_of(
+    s: &Sluice<'_>,
+    host: &dyn exec::Host,
+    branch: Option<&str>,
+) -> Result<Vec<profiles::fetches::CopyAge>> {
+    let copies = host.copies()?;
+    let Some(branch) = branch else {
+        return Ok(copies);
+    };
+    if s.seams().branch.held(branch)?.is_none() {
+        return Ok(copies);
+    }
+    let Ok(remote) = s.remote_of(branch) else {
+        return Ok(copies);
+    };
+    Ok(copies
+        .into_iter()
+        .filter(|copy| remote.as_ref() == Some(&copy.remote))
+        .collect())
+}
+
+/// What `sluice status <n>` says of a number that names no submission, on
+/// the branch it was given, or on any, every branch read, and the command
+/// that moves its reader, or a wait's, on.
 fn no_such(id: u64, branch: Option<&str>) -> (String, Vec<String>) {
     match branch {
         Some(b) => (
@@ -6857,6 +6972,17 @@ fn no_such(id: u64, branch: Option<&str>) -> (String, Vec<String>) {
             vec!["sluice overview".into()],
         ),
     }
+}
+
+/// What a wait says of a number that names no submission, on the branch it
+/// was given, or on any: that the drive that holds the repository's queue
+/// has none, since an older number may be another drive's, whose record did
+/// not move with the repository
+/// (`a-repository-moves-to-another-drive-only-with-empty-queues@4d604cbacd3e`).
+fn no_such_in_drive(s: &Sluice<'_>, id: u64, branch: Option<&str>) -> Result<String> {
+    let drive = s.seams().quarantine.drive()?;
+    let on = branch.map_or(String::new(), |b| format!(" on {b}"));
+    Ok(format!("the drive {drive} holds no submission {id}{on}"))
 }
 
 /// Submission `id` as last written, read on `branch` alone where the
@@ -7102,6 +7228,7 @@ fn with_sends(
 
 fn submitted(
     s: &Sluice<'_>,
+    host: &dyn exec::Host,
     clock: &dyn Clock,
     worktree: &str,
     branch: &str,
@@ -7112,7 +7239,9 @@ fn submitted(
         Ok(sub) => sub,
         Err(from) => {
             let text = format!("nothing submitted from {from} to {branch}");
-            let next = [format!("sluice submit {branch}")];
+            let next = vec![format!("sluice submit {branch}")];
+            let copies = copies_of(s, host, Some(branch))?;
+            let (text, next) = words::found_none(&text, &copies, next);
             told::tell(out, json, Kind::NotFound, &text, &next)?;
             return Ok(1);
         }
@@ -8439,6 +8568,15 @@ fn write_status(
             "{remote} could not be reached: this is the state last fetched from it"
         )?;
     }
+    if let Some(waits) = &status.waits {
+        writeln!(out, "{}", waits_line(waits))?;
+    }
+    for refused in &status.store_refused {
+        writeln!(out, "{}", store_refused_line(refused))?;
+    }
+    if let Some(pushes) = &status.pushes_unanswered {
+        writeln!(out, "{}", unanswered_line(pushes))?;
+    }
     if let Some(hold) = &status.held {
         writeln!(out, "{}", held_line(&status.branch, hold))?;
     }
@@ -8447,7 +8585,7 @@ fn write_status(
         writeln!(out, "{}", words::key_held(&status.branch, hold))?;
     }
     if let Some(hold) = &status.gate_held {
-        writeln!(out, "{}", words::gate_held(&status.branch, hold))?;
+        writeln!(out, "{}", words::gate_held(hold))?;
     }
     // The queue's own fault: runs that could not start, each host's or
     // pool's, with its next try.
@@ -8512,6 +8650,22 @@ fn write_status(
     for s in subs {
         // A row's own number stands alone in its detail.
         let mut said = BTreeSet::from([s.id]);
+        let mut shown = detail(
+            &status.branch,
+            s,
+            status.landing_refused.as_ref(),
+            Some(names),
+            &mut said,
+        );
+        // A head only its host holds, which this host waits for it to push
+        // (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
+        if let Some(host) = status.waits_for_head.get(&s.id) {
+            let waits = words::waits_for_head(host);
+            shown = match shown.is_empty() {
+                true => waits,
+                false => format!("{shown} · {waits}"),
+            };
+        }
         let line = format!(
             "  #{:<iw$} {:<nw$}  {:<8}  {:<aw$}  {:<ww$}   {}",
             s.id,
@@ -8519,13 +8673,7 @@ fn write_status(
             s.state.word(),
             s.from.agent,
             s.from.worktree,
-            detail(
-                &status.branch,
-                s,
-                status.landing_refused.as_ref(),
-                Some(names),
-                &mut said
-            ),
+            shown,
         );
         writeln!(out, "{}", line.trim_end())?;
     }
@@ -8680,6 +8828,9 @@ fn status_json(
         "submissions": submissions,
         "warnings": status.warnings,
         "stale": status.stale,
+        "waits": status.waits,
+        "store_refused": status.store_refused,
+        "pushes_unanswered": status.pushes_unanswered,
         "held": status.held.as_ref().map(held_json),
         "key_held": status.key_held,
         "gate_held": status.gate_held,
@@ -8744,10 +8895,15 @@ fn quarantine_status_lines(q: &sluice_core::ops::QuarantineView) -> Vec<String> 
     lines
 }
 
-/// The names of a combination's checkout begin so: `sluice/try/<branch>/<n>`.
+/// Who lets a checkout go with `sluice release`, as `sluice withdraw` names
+/// whoever runs it by hand.
+pub(crate) const BY_HAND: &str = "operator";
+
+/// The names of a combination's checkout begin so: `sluice/try/<branch>/<id>`,
+/// `<id>` of its run.
 const CHECKOUT: &str = "sluice/try/";
 
-/// `sluice release sluice/try/<branch>/<n>`: the held checkout of that
+/// `sluice release sluice/try/<branch>/<id>`: the held checkout of that
 /// name on this host, its release run once more under its branch's lock,
 /// or with `accept` freed with nothing run. Exits 1, saying what failed,
 /// when its release fails again
@@ -8763,12 +8919,12 @@ fn release_checkout(
     let branch = name
         .strip_prefix(CHECKOUT)
         .and_then(|rest| rest.rsplit_once('/'))
-        .filter(|(b, n)| !b.is_empty() && !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+        .filter(|(b, n)| !b.is_empty() && !n.is_empty() && n.bytes().all(|c| c.is_ascii_hexdigit()))
         .map(|(b, _)| b);
     let outcome = match branch {
         Some(b) => {
             let _lock = s.seams().state.wait_lock(b)?;
-            s.release_held(b, name, accept)?
+            s.release_held(b, name, accept, BY_HAND)?
         }
         None => None,
     };
@@ -8781,7 +8937,7 @@ fn release_checkout(
     };
     let text = match &how {
         None => "nothing to release".to_string(),
-        Some(Releasing::Released) => {
+        Some(Releasing::Released | Releasing::NothingRun) => {
             format!("released {name}: the release command run, its checkout removed, its ports free")
         }
         Some(Releasing::Gone { ran, failed }) => format!(
@@ -9569,6 +9725,115 @@ mod tests {
             );
             assert!(api.requests().is_empty(), "{:?}", api.requests());
         })
+    }
+
+    /// A forecast's text names each submission it left out with the host
+    /// that holds its head, after whether it would conflict, and its
+    /// `--json` carries them as `left_out`, each its `id` and `host`
+    /// (`a-forecast-forms-what-a-submit-would-and-changes-nothing`).
+    #[test]
+    fn a_forecast_names_what_it_left_out() {
+        let f = Forecasted {
+            head: Rev::new("h"),
+            onto: Rev::new("o"),
+            ahead: vec![3],
+            forecast: Forecast::Clear,
+            left_out: vec![
+                sluice_core::LeftOut {
+                    id: 4,
+                    host: Some("deneb".into()),
+                },
+                sluice_core::LeftOut { id: 6, host: None },
+            ],
+        };
+        assert_eq!(
+            forecast_text(&f, "main"),
+            "no conflict with main or anything queued\n\
+             left out #4: its head is on deneb\n\
+             left out #6: its head is on another host"
+        );
+        let json = forecast_json(&f);
+        assert_eq!(json["ahead"], serde_json::json!([3]));
+        assert_eq!(
+            json["left_out"],
+            serde_json::json!([{"id": 4, "host": "deneb"}, {"id": 6, "host": null}])
+        );
+        let none = Forecasted {
+            left_out: Vec::new(),
+            ..f
+        };
+        assert_eq!(
+            forecast_text(&none, "main"),
+            "no conflict with main or anything queued"
+        );
+        assert_eq!(forecast_json(&none)["left_out"], serde_json::json!([]));
+    }
+
+    /// `sluice status` of a branch, on a host that lacks the head of a
+    /// submission another host made and that no combination holds, says it
+    /// waits for its head from that host; the host that holds it says
+    /// nothing of it
+    /// (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
+    #[test]
+    fn a_submission_waiting_for_its_head_names_its_host() {
+        use sluice_conformance::{policy, Harness, Rig, BRANCH};
+        let p = policy(false, "fail", 4).replace(
+            "trust = [\"open\", \"sandbox\", \"container\"]\n",
+            "trust = [\"box\"]\nremote = \"origin\"\n",
+        ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n";
+        let h = Harness::new(&p);
+        h.w().signs_as("box");
+        h.w().hosts_apart(true);
+        let on = |host: &str| {
+            h.w().be_host(host);
+            h.sluice().as_peer(sluice_core::Peer {
+                name: host.into(),
+                signer: Some("box".into()),
+                ..sluice_core::Peer::default()
+            })
+        };
+        h.w().be_host("a");
+        h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        h.w().from_host("unit/a", "a");
+        let id = on("a")
+            .submit(&sluice_core::SubmitRequest {
+                head: sluice_core::SubmitHead::Worktree(h.place("unit/a")),
+                branch: BRANCH.into(),
+                after: Vec::new(),
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            })
+            .unwrap()
+            .expect("accepted")
+            .id;
+        assert!(h.w().remote_heads().is_empty(), "a's head stays on a");
+        assert!(on("b").keeps(BRANCH).unwrap());
+        let status = on("b").status(BRANCH).unwrap();
+        assert_eq!(
+            status.waits_for_head,
+            BTreeMap::from([(id, "a".to_string())])
+        );
+        let names = status_names(&status, &[]);
+        let mut out = Vec::new();
+        write_status(
+            &status,
+            None,
+            &[],
+            &status.submissions,
+            &names,
+            None,
+            &mut out,
+        )
+        .unwrap();
+        let said = String::from_utf8(out).unwrap();
+        let row = said
+            .lines()
+            .find(|l| l.contains(&format!("#{id}")))
+            .unwrap_or_else(|| panic!("no row of #{id}: {said}"));
+        assert!(row.contains("waits for its head from a"), "{row}");
+        assert!(on("a").status(BRANCH).unwrap().waits_for_head.is_empty());
     }
 
     /// A branch whose revision cannot be read is refused, saying how to

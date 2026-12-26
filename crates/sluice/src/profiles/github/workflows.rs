@@ -1,11 +1,13 @@
 //! The workflows `sluice init actions` writes: `sluice.yml`, a pool's run in
-//! The workflows `sluice init actions` writes: `sluice.yml`, a pool's run in
 //! two jobs, a run job on the runner its system names that holds no key, no
-//! identity token and no secret, and a sign job that runs none of the
-//! combination's code and signs the keys its tree bears out with the job's
-//! own identity (`a-launched-run-runs-in-one-job-and-is-signed-in-another`);
+//! identity token and no permission that writes, and a sign job that runs
+//! none of the combination's code and signs the keys its tree bears out with
+//! the job's own identity
+//! (`a-launched-run-runs-in-one-job-and-is-signed-in-another@021fb0b865e3`);
 //! and `sluice-pr.yml`, a pull request's head run on each system the pool's
-//! runners name. Each job is one step of sluice's own action, which names
+//! runners name, which nobody signs
+//! (`a-pull-requests-head-run-counts-for-no-merge@44a73a522223`). Each job
+//! is one step of sluice's own action, which names
 //! the release of sluice it installs, so neither workflow names a version
 //! (`a-tool-runs-in-a-workflow-only-as-one-step-of-its-own-action`,
 //! `sluice-runs-in-a-workflow-by-its-own-action`). `sluice.yml`'s template
@@ -19,7 +21,9 @@ use std::sync::OnceLock;
 use anyhow::{bail, Context, Result};
 use sluice_core::policy::POLICY_PATH;
 
-use crate::own_steps::{self, Carry, Layout, Leaves, OwnLine, Reading};
+use yaml_rust2::{Yaml, YamlLoader};
+
+use crate::own_steps::{self, Carry, Layout, Leaves, Reading};
 
 /// Where the workflows live in a repository.
 pub const DIR: &str = ".github/workflows";
@@ -59,8 +63,7 @@ fn job_at(lines: &[&str], at: usize) -> String {
 /// The job a workflow's line at `at` is in, as its rooms are carried: the
 /// job [`job_at`] names, except that a job named `run`, the run job as an
 /// earlier sluice named it, is read as the template's run job, [`run_job`],
-/// so its own steps and its `packages: write` are carried into the job that
-/// runs the checks now.
+/// so its own steps are carried into the job that runs the checks now.
 fn job_of(lines: &[&str], at: usize) -> String {
     let name = job_at(lines, at);
     match name.as_str() {
@@ -101,7 +104,7 @@ pub fn run_job() -> &'static str {
 }
 
 /// The name `sluice.yml`'s template gives its sign job, the job that needs
-/// the run job, signs its keys and records the run's end.
+/// the run job, signs its keys and leaves the signed result with the workflow run.
 pub fn sign_job() -> &'static str {
     &template_jobs().1
 }
@@ -111,31 +114,22 @@ fn steps_of(job: &str) -> Vec<own_steps::Seg> {
     own_steps::keys(&["jobs", job, "steps"])
 }
 
-/// What a workflow's rooms are, and its run job's `packages: write`, the
-/// line the repository may add directly after `contents: read` in the run
-/// job's `permissions` for a store on GitHub's registry, and no other, since
-/// the run job holds no key
-/// (`a-launched-run-runs-in-one-job-and-is-signed-in-another`). The run job
-/// is the job that holds the room for the repository's own steps, under the
-/// name the template gives it, [`run_job`].
+/// What a workflow's rooms are: one in its run job, by the name the template
+/// gives it, [`run_job`]. Nothing else of the workflow is the repository's.
+/// So the run job asks for no permission that sluice does not write, since
+/// it runs the combination's code
+/// (`a-launched-run-runs-in-one-job-and-is-signed-in-another@021fb0b865e3`).
 fn layout() -> Layout<'static> {
-    layout_of(run_job(), &job_of)
+    layout_of(&job_of)
 }
 
-/// The [`layout`] of a workflow whose run job is `run`, each of its lines in
-/// the job `key` names.
-fn layout_of<'a>(run: &'a str, key: &'a dyn Fn(&[&str], usize) -> String) -> Layout<'a> {
+/// The [`layout`] of a workflow, each of its lines in the job `key` names.
+fn layout_of(key: &dyn Fn(&[&str], usize) -> String) -> Layout<'_> {
     Layout {
         open: ROOM_OPEN,
         close: ROOM_CLOSE,
         key,
         list: &steps_of,
-        own_line: Some(OwnLine {
-            line: "packages: write",
-            after: "contents: read",
-            key: run,
-            at: own_steps::keys(&["jobs", run, "permissions"]),
-        }),
     }
 }
 
@@ -149,8 +143,7 @@ pub fn read(had: &str, wants: &str) -> Result<Reading> {
 /// How a workflow stands to the one of its name that has landed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Beside {
-    /// The same, but for the repository's own steps and the run job's
-    /// `packages: write`.
+    /// The same, but for the repository's own steps.
     Same,
     /// The same but for steps of the repository's own that leave their job.
     Leaves(Leaves),
@@ -158,19 +151,14 @@ pub enum Beside {
     Other,
 }
 
-/// How `had` stands to `landed`, whichever sluice wrote that one: its run
-/// job is the job that holds its room, by the name it has there. One with
-/// no room, or that is not YAML, is the same by its bytes alone.
+/// How `had` stands to `landed`, whichever sluice wrote that one, its jobs
+/// by the names they have there. One with no room, or that is not YAML, is
+/// the same by its bytes alone.
 pub fn beside(had: &str, landed: &str) -> Beside {
     if had == landed {
         return Beside::Same;
     }
-    let lines: Vec<&str> = landed.lines().collect();
-    let Some(room) = lines.iter().position(|l| l.trim() == ROOM_OPEN) else {
-        return Beside::Other;
-    };
-    let run = job_at(&lines, room);
-    let layout = layout_of(&run, &job_at);
+    let layout = layout_of(&job_at);
     let Some(written) = own_steps::emptied(landed, &layout) else {
         return Beside::Other;
     };
@@ -185,25 +173,73 @@ pub fn beside(had: &str, landed: &str) -> Beside {
 /// said after "as sluice writes it" or "written".
 pub fn holds(reading: &Reading) -> &'static str {
     match reading {
-        Reading::AsWritten { rooms, own_line } => match (rooms.is_empty(), *own_line) {
-            (true, false) => "",
-            (false, false) => ", with the repository's own steps",
-            (true, true) => ", with the run job's packages: write",
-            (false, true) => ", with the repository's own steps and the run job's packages: write",
-        },
+        Reading::AsWritten { rooms } if !rooms.is_empty() => ", with the repository's own steps",
         _ => "",
     }
 }
 
 /// `wants` with the repository's own steps in `had` carried into its run
-/// job's room, by the job, and its run job's `packages: write`.
+/// job's room, by the job.
 pub fn carry(had: &str, wants: &str) -> Result<Carry> {
     own_steps::carry(had, wants, &layout())
 }
 
+/// The run job of `had`, by its name there, and each right of its token that
+/// the run job of `wants` has not, as a workflow states it. The repository's
+/// own steps run in that job, so a step that needs such a right fails.
+pub fn lost_rights(had: &str, wants: &str) -> Option<(String, Vec<String>)> {
+    let (job, before) = run_rights(had)?;
+    let (_, now) = run_rights(wants)?;
+    let level = |rights: &BTreeMap<String, String>, of: &str| {
+        let named = rights.get(of).or_else(|| rights.get("all"));
+        match named.map(String::as_str) {
+            Some("write") => 2,
+            Some("read") => 1,
+            _ => 0,
+        }
+    };
+    let lost = before
+        .iter()
+        .filter(|(of, _)| level(&before, of) > level(&now, of));
+    let lost: Vec<String> = lost
+        .map(|(of, right)| match of.as_str() {
+            "all" => format!("{right}-all"),
+            _ => format!("{of}: {right}"),
+        })
+        .collect();
+    (!lost.is_empty()).then_some((job, lost))
+}
+
+/// The run job of `workflow`, the one whose steps hold the room, and the
+/// rights that its token has: its own, else the workflow's. `read-all` and
+/// `write-all` are the right `all`.
+fn run_rights(workflow: &str) -> Option<(String, BTreeMap<String, String>)> {
+    let lines: Vec<&str> = workflow.lines().collect();
+    let room = lines.iter().position(|l| l.trim() == ROOM_OPEN)?;
+    let job = job_at(&lines, room);
+    let read = YamlLoader::load_from_str(workflow).ok()?;
+    let whole = read.first()?;
+    let rights = match &whole["jobs"][job.as_str()]["permissions"] {
+        Yaml::BadValue => &whole["permissions"],
+        own => own,
+    };
+    let rights = match rights {
+        Yaml::Hash(named) => named
+            .iter()
+            .filter_map(|(of, right)| Some((of.as_str()?.into(), right.as_str()?.into())))
+            .collect(),
+        Yaml::String(all) => {
+            let right = all.strip_suffix("-all")?;
+            BTreeMap::from([("all".into(), right.into())])
+        }
+        _ => BTreeMap::new(),
+    };
+    Some((job, rights))
+}
+
 /// sluice's action as the templates name it, at its released major.
 pub const ACTION: &str = "boomdrivedev/sluice-action";
-const RELEASED: &str = "@v1";
+const RELEASED: &str = "@v3";
 
 /// `sluice.yml` as this sluice writes it.
 pub fn sluice() -> String {
@@ -465,9 +501,9 @@ mod tests {
     }
 
     /// A workflow is the landed one where its bytes are, or where it differs
-    /// in the repository's own steps or the run job's `packages: write`
-    /// alone, whichever sluice wrote the landed one and whatever it names
-    /// its run job; a step that leaves its job is told by its line.
+    /// in the repository's own steps alone, whichever sluice wrote the
+    /// landed one and whatever it names its run job; a step that leaves its
+    /// job is told by its line.
     #[test]
     fn a_file_is_the_landed_one_but_for_the_repositorys_own() {
         let earlier = include_str!("../../../tests/profiles/github/earlier-sluice.yml");
@@ -483,13 +519,12 @@ mod tests {
                 assert_eq!(beside(&written, landed), Beside::Same);
 
                 let read = "      contents: read\n";
-                let packages =
-                    |file: &str| file.replacen(read, &format!("{read}      packages: write\n"), 1);
-                assert_eq!(beside(&packages(&own), landed), Beside::Same);
-                assert_eq!(beside(&own, &packages(landed)), Beside::Same);
-                // In the sign job, it is no line of the repository's.
+                // No permission is the repository's, in either job.
+                let writes = "      packages: write\n";
+                let runs = own.replacen(read, &format!("{read}{writes}"), 1);
+                assert_eq!(beside(&runs, landed), Beside::Other);
                 let at = own.rfind(read).unwrap() + read.len();
-                let signs = format!("{}      packages: write\n{}", &own[..at], &own[at..]);
+                let signs = format!("{}{writes}{}", &own[..at], &own[at..]);
                 assert_eq!(beside(&signs, landed), Beside::Other);
 
                 let moved = own.replacen("runs-on: ubuntu-latest", "runs-on: ours", 1);
@@ -534,25 +569,24 @@ mod tests {
             let named = format!("boomdrivedev/{step}@{AT}");
             assert_eq!(w.matches(&named).count(), 1, "{named}: {w}");
         }
-        assert!(!w.contains("@v1"), "{w}");
-        assert_eq!(w.replace(AT, "v1"), sluice());
+        assert!(!w.contains("@v3"), "{w}");
+        assert_eq!(w.replace(AT, "v3"), sluice());
         let pr = sluice_pr_at(&runners(), Some(AT));
         assert!(
             pr.contains(&format!("boomdrivedev/sluice-action@{AT}")),
             "{pr}"
         );
-        assert_eq!(pr.replace(AT, "v1"), sluice_pr(&runners()));
+        assert_eq!(pr.replace(AT, "v3"), sluice_pr(&runners()));
         assert!(is_full_hash(AT));
         assert!(!is_full_hash("1d8f0b5"));
         assert!(!is_full_hash(&AT.to_uppercase()));
     }
 
     /// Each job of both workflows is one step of sluice's own action: the
-    /// `checks` job of `sluice.yml` runs on a dispatch alone, on the runner
-    /// it names, `boomdrivedev/sluice-action@v1` then its room; the `sign`
-    /// job needs it and runs unless the workflow run is cancelled, on a
-    /// dispatch and on the end of a `sluice-pr` run,
-    /// `boomdrivedev/sluice-action/sign@v1`; `sluice-pr.yml`'s `checks` job
+    /// `checks` job of `sluice.yml` runs on the runner its input names,
+    /// `boomdrivedev/sluice-action@v3` then its room; the `sign` job needs
+    /// it, and runs only once it succeeded,
+    /// `boomdrivedev/sluice-action/sign@v3`; `sluice-pr.yml`'s `checks` job
     /// runs once for each of the pool's runners, the action naming its
     /// system. Neither workflow installs anything, runs a command of
     /// sluice's, or names a version of sluice's
@@ -561,7 +595,6 @@ mod tests {
     #[test]
     fn each_job_is_one_step_of_sluices_action() {
         let w = sluice();
-        assert!(w.contains("workflows: [sluice-pr]"), "{w}");
         let j = jobs(&w);
         assert_eq!(
             j.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -569,24 +602,23 @@ mod tests {
             "{w}"
         );
         let checks = &j["checks"];
-        for needed in [
-            "    if: github.event_name == 'workflow_dispatch'\n",
-            "    runs-on: ${{ inputs.runner }}\n",
-        ] {
-            assert!(checks.contains(needed), "checks lacks {needed}: {checks}");
-        }
+        assert!(
+            checks.contains("    runs-on: ${{ inputs.runner }}\n"),
+            "{checks}"
+        );
         assert_eq!(
             steps(checks),
-            ["- uses: boomdrivedev/sluice-action@v1\nid: sluice\n"],
+            ["- uses: boomdrivedev/sluice-action@v3\nid: sluice\n"],
             "{checks}"
         );
         let sign = &j["sign"];
-        for needed in ["    needs: checks\n", "    if: ${{ !cancelled() }}\n"] {
-            assert!(sign.contains(needed), "sign lacks {needed}: {sign}");
-        }
+        assert!(sign.contains("    needs: checks\n"), "{sign}");
+        // A job that needs another runs only where that one succeeded, and an
+        // `if:` could say otherwise.
+        assert!(!w.contains("    if:"), "{w}");
         assert_eq!(
             steps(sign),
-            ["- uses: boomdrivedev/sluice-action/sign@v1\n"],
+            ["- uses: boomdrivedev/sluice-action/sign@v3\n"],
             "{sign}"
         );
 
@@ -608,7 +640,7 @@ mod tests {
         );
         assert_eq!(
             steps(checks),
-            ["- uses: boomdrivedev/sluice-action@v1\nid: sluice\nwith:\nsystem: ${{ matrix.system }}\n"],
+            ["- uses: boomdrivedev/sluice-action@v3\nid: sluice\nwith:\nsystem: ${{ matrix.system }}\n"],
             "{checks}"
         );
 
@@ -642,19 +674,16 @@ mod tests {
 
     /// The `checks` job runs the claimed run on the runner its system
     /// names, reading the repository alone: no environment, no identity
-    /// token, no attestation and no secret; the `sign` job follows it
-    /// whatever it came to, with the identity token and attestations, and
-    /// no environment and no secret, since it signs with the workflow's own
-    /// identity and writes nothing
-    /// (`a-launched-run-runs-in-one-job-and-is-signed-in-another`). The pull
-    /// requests' workflow runs a `checks` job per runner with neither.
+    /// token, no attestation, no secret and no permission that writes; the
+    /// `sign` job follows it with the identity token and
+    /// the packages, and no environment and no secret, since it signs with
+    /// the workflow's own identity
+    /// (`a-launched-run-runs-in-one-job-and-is-signed-in-another@021fb0b865e3`).
+    /// The pull requests' workflow runs a `checks` job per runner with none.
     #[test]
     fn the_run_job_holds_no_identity_and_the_sign_job_runs_no_check() {
         let w = sluice();
-        assert!(w.contains("run-name: sluice ${{ inputs.claim"), "{w}");
-        for input in ["claim:", "branch:", "combination:", "system:", "runner:"] {
-            assert!(w.contains(&format!("      {input}")), "input {input}");
-        }
+        assert!(w.contains("run-name: sluice ${{ inputs.claim }}\n"), "{w}");
         let pr = sluice_pr(&runners());
         for (name, w) in [("sluice.yml", &w), ("sluice-pr.yml", &pr)] {
             let checks = &jobs(w)["checks"];
@@ -662,7 +691,7 @@ mod tests {
                 checks.contains("    permissions:\n      contents: read\n    steps:\n"),
                 "{name}'s checks job holds contents: read alone: {checks}"
             );
-            for held in ["environment:", "id-token", "attestations", "secrets."] {
+            for held in ["environment:", ": write", "secrets."] {
                 assert!(
                     !checks.contains(held),
                     "{name}'s checks job holds {held}: {checks}"
@@ -672,8 +701,8 @@ mod tests {
         let sign = &jobs(&w)["sign"];
         assert!(
             sign.contains(
-                "    permissions:\n      contents: read\n      actions: read\n      \
-                 id-token: write\n      attestations: write\n    steps:\n"
+                "    permissions:\n      actions: read\n      contents: read\n      \
+                 id-token: write\n      packages: write\n    steps:\n"
             ),
             "the sign job holds its four permissions alone: {sign}"
         );
@@ -684,6 +713,57 @@ mod tests {
             !sign.contains("sluice-action@"),
             "the sign job runs no check: {sign}"
         );
+    }
+
+    /// satisfies: `a-pull-requests-head-run-counts-for-no-merge@44a73a522223`:
+    /// a pull request's workflow is one job, which shows its checks, and the
+    /// workflow that signs is started by a dispatch alone, so no end of a
+    /// pull request's run starts it.
+    #[test]
+    fn init_actions_writes_nothing_that_signs_a_pull_requests_run() {
+        let pool = Pool::Named {
+            name: "forge".into(),
+            runners: runners(),
+            setup: false,
+            action: None,
+        };
+        let [(_, pool), (_, pr)] = pool.files();
+        let on = |w: &str| -> Vec<String> {
+            let lines = w.lines().skip_while(|l| !l.starts_with("on:"));
+            let first = lines.clone().take(1);
+            let events = lines.skip(1).take_while(|l| l.starts_with(' '));
+            let events = events.filter(|l| !l.starts_with("   "));
+            first.chain(events).map(String::from).collect()
+        };
+        assert_eq!(on(&pool), ["on:", "  workflow_dispatch:"]);
+        assert_eq!(on(&pr), ["on: pull_request"]);
+        assert_eq!(jobs(&pr).keys().collect::<Vec<_>>(), ["checks"]);
+        for signs in ["/sign@", "id-token", "attestations", "packages", ": write"] {
+            assert!(!pr.contains(signs), "sluice-pr.yml holds {signs}: {pr}");
+        }
+        assert!(!pool.contains("sluice-pr"), "{pool}");
+    }
+
+    /// satisfies: pool-hand-over, "The repository's own steps are the run
+    /// job's": a step of the repository's own is carried into the job that
+    /// runs the checks, and stands in the sign job in no form.
+    #[test]
+    fn a_repositorys_own_steps_are_the_run_jobs() {
+        let open = format!("      {ROOM_OPEN}\n");
+        let own = sluice().replacen(&open, &format!("{open}      - run: echo mine\n"), 1);
+        let Carry::Carried { text, dropped } = carry(&own, &sluice()).unwrap() else {
+            panic!("its own step stays in its job");
+        };
+        assert!(dropped.is_empty(), "{dropped:?}");
+        assert_eq!(text, own);
+        let held = jobs(&text);
+        assert_eq!(steps(&held["checks"])[1], "- run: echo mine\n");
+        assert_eq!(steps(&held["sign"]).len(), 1);
+
+        // In the sign job, it is no step that sluice leaves.
+        let signs = format!("{}      - run: echo mine\n", sluice());
+        let read = read(&signs, &sluice()).unwrap();
+        assert!(matches!(read, Reading::Differs(_)), "{read:?}");
     }
 
     /// Each `checks` job, `sluice.yml`'s and `sluice-pr.yml`'s, leaves its
@@ -713,7 +793,7 @@ mod tests {
                 .position(|l| l.starts_with("      - "))
                 .unwrap_or_else(|| panic!("{name}: no step: {checks}"));
             assert_eq!(
-                lines[step], "      - uses: boomdrivedev/sluice-action@v1",
+                lines[step], "      - uses: boomdrivedev/sluice-action@v3",
                 "{name}"
             );
             assert!(

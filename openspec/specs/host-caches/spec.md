@@ -134,7 +134,7 @@ agent's shell (35).
   cache's `env`
 - **THEN** the command prints the declared variables
   (`sluice_exec_gets_the_hosts_cache_environment` in
-  `crates/sluice/tests/exec.rs`)
+  `crates/sluice/tests/in_process/exec.rs`)
 
 ### Requirement: A test the policy marks cold is given no cache
 

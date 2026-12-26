@@ -199,7 +199,7 @@ impl Refresh {
                 }
             };
             let start = Instant::now();
-            let listed = match resident.core_caught(move || clones(&root)).await {
+            let listed = match resident.core_caught(move |_| clones(&root)).await {
                 Ok(listed) => listed,
                 Err(panicked) => {
                     (self.say)(&format!("sluice host: listing the clones: {panicked}"));
@@ -231,7 +231,7 @@ impl Refresh {
                     self.say.clone(),
                 );
                 let asked = resident
-                    .core_caught(move || ask(&clone, interval, &instance, &open, &memory, &say))
+                    .core_caught(move |_| ask(&clone, interval, &instance, &open, &memory, &say))
                     .await;
                 if let Err(panicked) = asked {
                     (self.say)(&format!("sluice host: refreshing {name}: {panicked}"));
@@ -455,7 +455,7 @@ mod tests {
         async fn act(&self, kit: &weir_resident::kit::Kit, bare: &Path) -> Result<()> {
             let (open, bare) = (self.open(), bare.to_path_buf());
             kit.tasks()
-                .core(move || open(&settings(None, None), &bare, "origin")?.ask())
+                .core(move |_| open(&settings(None, None), &bare, "origin")?.ask())
                 .await
         }
 

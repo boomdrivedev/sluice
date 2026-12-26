@@ -10,14 +10,14 @@ S77).
 
 ### Requirement: sluice confirm confirms an outcome by its key
 
-`sluice confirm <key>...`, run in a worktree, SHALL commit in the store
-holding the key's delivery a confirmation by its reader, one the
-worktree reads as, moving that reader's position there forward to the
-delivery and making its name known where it was not. A key is
+`sluice confirm <key>...`, run in a worktree, SHALL commit, in the store
+of the key's delivery, a confirmation by its reader, one the worktree
+reads as. It SHALL move that reader's position for the host that made
+the delivery forward to it, and make its name known. A key is
 `<id>:<outcome>` as a notice names it, of the worktree's repository. It
 SHALL print `confirmed <key>` with the outcome's submission, branch and
-state, and exit 0 (51). An expired outcome SHALL be confirmed as an
-owed one.
+state, and exit 0 (51). An expired outcome SHALL be confirmed as an owed
+one.
 
 #### Scenario: A landing confirmed
 
@@ -43,7 +43,8 @@ owed one.
 #### Scenario: Confirming a later delivery confirms the earlier
 
 - **WHEN** `unit-a` is owed `12:landed` and, after it in the store,
-  `15:landed`, and `sluice confirm 15:landed` runs there
+  `15:landed`, both made by one host, and `sluice confirm 15:landed`
+  runs there
 - **THEN** it exits 0, and `sluice inbox` there hands over neither 12
   nor 15
 
@@ -62,8 +63,8 @@ delivery it stands at and its branch, and exit 0.
 
 #### Scenario: A delivery a later confirmation passed
 
-- **WHEN** `unit-a` confirmed `15:landed`, which passed `12:landed` in
-  the store, and `sluice confirm 12:landed` runs there
+- **WHEN** `unit-a` confirmed `15:landed`, which passed `12:landed` of
+  the same host in the store, and `sluice confirm 12:landed` runs there
 - **THEN** it says `unit-a`'s position stands at `15:landed`, writes
   nothing, and exits 0
 

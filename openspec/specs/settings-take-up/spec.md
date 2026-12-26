@@ -90,7 +90,7 @@ core.54).
 - **AND** the host process's log says once that the file is refused and
   it keeps the settings it holds, naming the file and the key
   (`the_host_process_keeps_its_settings_when_the_new_ones_do_not_bind`
-  in `crates/sluice/tests/instance.rs`)
+  in `crates/sluice/tests/in_process/instance.rs`)
 
 ### Requirement: A run keeps the settings it started under
 
@@ -107,7 +107,7 @@ have (rule core.54).
 - **THEN** that run was given all the cores sluice may use, keeps them
   to its end, is not started again, and its submission lands
   (`the_host_process_takes_up_a_changed_bound_at_its_next_pass` in
-  `crates/sluice/tests/instance.rs`)
+  `crates/sluice/tests/in_process/instance.rs`)
 
 ### Requirement: The host process keeps its repositories across a take-up
 
@@ -185,7 +185,7 @@ rule core.54).
   going, and is given the cores sluice may use divided by two, and both
   submissions land
   (`the_host_process_takes_up_a_changed_bound_at_its_next_pass` in
-  `crates/sluice/tests/instance.rs`)
+  `crates/sluice/tests/in_process/instance.rs`)
 
 #### Scenario: A file written after the host process started
 
@@ -219,7 +219,7 @@ holds SHALL be taken up silently, with nothing bound afresh.
 - **THEN** its log says exactly once `sluice: took up the host's
   settings in <path>: [runs] changed`
   (`the_host_process_takes_up_a_changed_bound_at_its_next_pass` in
-  `crates/sluice/tests/instance.rs`)
+  `crates/sluice/tests/in_process/instance.rs`)
 
 #### Scenario: Which tables changed
 
@@ -271,7 +271,7 @@ SHALL not say again what it said before.
   over what it carries, and follows on from what it handed over
 - **THEN** it ends after two passes more
   (`a_run_handed_over_keeps_following_and_counts_its_passes` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: A kept sluice run whose start afresh fails keeps what it holds
 

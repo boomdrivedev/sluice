@@ -12,7 +12,7 @@ Another process can change a state that a test of sluice reads. The test SHALL r
 #### Scenario: A landing that another host made
 
 - **WHEN** a second host lands a first host's submission on the remote
-- **THEN** the test reads the submission's state on the first host until it is `landed`, for one minute at most (`a_host_whose_own_main_is_refused_counts_the_remotes_signers` in `crates/sluice/tests/peers.rs`)
+- **THEN** the test reads the submission's state on the first host until it is `landed`, for one minute at most (`a_host_whose_own_main_is_refused_counts_the_remotes_signers` in `crates/sluice/src/profiles/records.rs`)
 
 #### Scenario: A source that the watcher starts again
 
@@ -107,7 +107,7 @@ A test of sluice that reads the parents of a process SHALL read them where that 
 #### Scenario: A release under dash
 
 - **WHEN** `/bin/sh` is dash, and a test reads which process started a worktree's release
-- **THEN** the release is a list, its parent is `sluice host`, and the test finds `sluice host` among the parents (`a_worktrees_release_runs_in_sluice_host` in `crates/sluice/tests/exec.rs`)
+- **THEN** the release is a list, its parent is `sluice host`, and the test finds `sluice host` among the parents (`a_worktrees_release_runs_in_sluice_host` in `crates/sluice/tests/in_process/exec.rs`)
 
 ### Requirement: The crate's test tasks run under the leak script
 

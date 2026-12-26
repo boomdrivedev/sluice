@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
+use sluice_core::records::RecordedTests;
+use sluice_seams::too_large::ResultTooLarge;
 use sluice_seams::{Network, Outcome, Rev};
 
 use super::dsse::{Envelope, IN_TOTO};
@@ -16,6 +18,15 @@ pub const STATEMENT_TYPE: &str = "https://in-toto.io/Statement/v1";
 
 /// What a run's predicate is.
 pub const RUN_PREDICATE: &str = "https://agentplot.github.io/sluice/run/v1";
+
+/// The most bytes that a statement's JSON holds, so that its base64 fits in
+/// one event of the store, of 900,000.
+pub const MOST_BYTES: usize = 600_000;
+
+/// The most flaky tests that a result names. Their names tell a reader and
+/// decide nothing. The failed ones are named whole: whether each is on the
+/// list of quarantined tests decides the check.
+pub const MOST_FLAKY: usize = 50;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,13 +121,17 @@ pub struct RunResult {
     /// `None` for a replay, a task with no report, and every statement
     /// signed before tests were.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tests: Option<sluice_core::records::RecordedTests>,
+    pub tests: Option<RecordedTests>,
     /// What the check's processes measured as it ran, its CPU time and its
     /// peak memory, or why they were not, signed beside its time; none for
     /// a replay. No verifier or verdict reads them
     /// (`a-runners-own-figures-are-shown-and-never-read@15463dbdf7a0`).
     #[serde(flatten)]
     pub figures: sluice_seams::CheckFigures,
+    /// How many tests were flaky, where `tests` names the first
+    /// [`MOST_FLAKY`] of them alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flaky_test_count: Option<u64>,
 }
 
 /// What the signer claims of the run; each counts only when the policy
@@ -151,9 +166,37 @@ impl Statement {
         }
     }
 
-    /// An unsigned envelope of the statement.
+    /// An unsigned envelope of the statement, which every signature is made
+    /// over. A statement past [`MOST_BYTES`] is refused here, before anybody
+    /// signs it, naming its size and the check that takes most of it, as a
+    /// [`ResultTooLarge`].
     pub fn envelope(&self) -> Result<Envelope> {
-        Ok(Envelope::new(IN_TOTO, &serde_json::to_vec(self)?))
+        let body = serde_json::to_vec(self)?;
+        if body.len() > MOST_BYTES {
+            return Err(ResultTooLarge(self.too_large(body.len())?).into());
+        }
+        Ok(Envelope::new(IN_TOTO, &body))
+    }
+
+    /// Whether it is within [`MOST_BYTES`]. One that does not write is told
+    /// by its envelope.
+    pub fn fits(&self) -> bool {
+        serde_json::to_vec(self).map_or(true, |body| body.len() <= MOST_BYTES)
+    }
+
+    /// Why the statement, of `bytes`, is not signed.
+    fn too_large(&self, bytes: usize) -> Result<String> {
+        let mut largest = (0, "");
+        for r in &self.predicate.results {
+            largest = largest.max((serde_json::to_vec(r)?.len(), r.check.as_str()));
+        }
+        let (of_it, check) = largest;
+        let checks = self.predicate.results.len();
+        Ok(format!(
+            "the results of {checks} check{} make a statement of {bytes} bytes, and one of \
+             more than {MOST_BYTES} is not signed: {check} alone takes {of_it}",
+            if checks == 1 { "" } else { "s" }
+        ))
     }
 
     /// The statement an envelope holds, checked for being a run's: its
@@ -185,6 +228,20 @@ impl Statement {
             bail!("the statement's subjects are not its results and their files");
         }
         Ok(s)
+    }
+}
+
+impl RunResult {
+    /// The result with the first [`MOST_FLAKY`] of its flaky tests and their
+    /// count, or as it is where it names no more.
+    pub fn bounded(mut self) -> RunResult {
+        if let Some(RecordedTests::Read { flaky, .. }) = &mut self.tests {
+            if flaky.len() > MOST_FLAKY {
+                self.flaky_test_count = Some(flaky.len() as u64);
+                flaky.truncate(MOST_FLAKY);
+            }
+        }
+        self
     }
 }
 
@@ -273,6 +330,7 @@ pub(crate) mod tests {
                     attempts: Some(2),
                     tests: None,
                     figures: Default::default(),
+                    flaky_test_count: None,
                 },
                 RunResult {
                     check: "cli:test".into(),
@@ -284,6 +342,7 @@ pub(crate) mod tests {
                     attempts: None,
                     tests: None,
                     figures: Default::default(),
+                    flaky_test_count: None,
                 },
             ],
             claims: Claims {
@@ -366,6 +425,33 @@ pub(crate) mod tests {
         let e = Envelope::new(IN_TOTO, &serde_json::to_vec(&old).unwrap());
         let read = Statement::from_envelope(&e).unwrap();
         assert_eq!(read.predicate.results[0].took_ms, None);
+    }
+
+    /// A statement of exactly the most bytes has an envelope, and one byte
+    /// more has none: its refusal names the size and the check that takes
+    /// most of it.
+    #[test]
+    fn a_statement_past_the_most_bytes_is_refused() {
+        let sized = |more: usize| {
+            let mut run = run();
+            run.results[1].tests = Some(RecordedTests::Read {
+                failed: vec!["t".repeat(more)],
+                flaky: vec![],
+            });
+            Statement::of(run)
+        };
+        let bytes = |s: &Statement| serde_json::to_vec(s).unwrap().len();
+        let fits = MOST_BYTES - bytes(&sized(0));
+        let most = sized(fits);
+        assert_eq!(bytes(&most), 600_000);
+        let envelope = most.envelope().unwrap();
+        assert_eq!(envelope.payload.len(), 800_000);
+
+        let said = sized(fits + 1).envelope().unwrap_err().to_string();
+        for named in ["cli:test", "600001 bytes", "more than 600000"] {
+            assert!(said.contains(named), "{named}: {said}");
+        }
+        assert!(!said.contains("cli:build"), "{said}");
     }
 
     /// A signed run that names a file, and its statement decoded.

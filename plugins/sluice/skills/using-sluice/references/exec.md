@@ -71,7 +71,7 @@ recorded 1 result under its key for 8d41b6c
   never confined. A later submission reuses it only on a branch that trusts
   `"open"`.
   Otherwise it says `not recorded: worktree is not clean`.
-- On a branch whose records are on its remote, refuses the tests where
+- On a branch with signers, refuses the tests where
   this host signs as a signer the branch trusts that may not claim this
   host's system, its `systems = []` or naming others: the branch's gate
   would count none of their passes. Nothing runs or is recorded; it says

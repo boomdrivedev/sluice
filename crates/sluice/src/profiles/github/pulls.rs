@@ -51,10 +51,11 @@ use sluice_core::{
     SubmitRequest, SubmittedHead, Withdrew,
 };
 use sluice_seams::{
-    Branch, CoveringVerdict, Decided, Delivery, Formed, HostCopy, LandingCommit, Moved,
-    Notification, Rev, Session, Submitter,
+    Branch, CoveringVerdict, Decided, Delivery, Formed, Holder, HostCopy, Landed, LandingCommit,
+    Moved, Notification, Over, Rev, Session, Submitter,
 };
 
+use super::acts::Acting;
 use super::app::Repo;
 use super::forge::{
     approvals, Check, Forge, Lists, Posted, Posting, Pull, Request, Review, Standing, Status,
@@ -62,7 +63,7 @@ use super::forge::{
 };
 use super::kept::{Follow, Kept, Reading, Readings};
 use super::render;
-use super::request_refs::{RemoteRefs, RequestRefs};
+use super::request_refs::{ForgeRefs, RequestRefs};
 use crate::retry;
 use crate::Locked as _;
 use crate::{Across, AcrossRow, Ahead, Followed, GroupRefused, Opened, Queue, Short, TakenInBy};
@@ -318,7 +319,7 @@ pub struct Pulls {
     refs: Arc<dyn RequestRefs>,
     /// Where intake's lock files are kept.
     locks: PathBuf,
-    forge: Option<Arc<dyn Forge>>,
+    forge: Option<Arc<dyn Forge + Send + Sync>>,
     /// The pull requests the last intake read, by place.
     known: Mutex<BTreeMap<String, Known>>,
     /// Every pull request entry of the branches intake read, by id.
@@ -523,7 +524,7 @@ impl Pulls {
     pub fn new(
         refs: Arc<dyn RequestRefs>,
         common: &Path,
-        forge: Option<Arc<dyn Forge>>,
+        forge: Option<Arc<dyn Forge + Send + Sync>>,
         kept: Kept,
         discovery: Duration,
         peer: sluice_core::Peer,
@@ -561,7 +562,8 @@ impl Pulls {
     }
 
     fn forge(&self, branch: &str) -> Result<&dyn Forge> {
-        self.forge.as_deref().ok_or_else(|| {
+        let forge = self.forge.as_deref().map(|forge| forge as &dyn Forge);
+        forge.ok_or_else(|| {
             anyhow!(
                 "{branch} takes pull requests, which sluice reads and posts as its GitHub App, \
                  and this host's config has no [forge] table naming it: see the guide \
@@ -570,7 +572,7 @@ impl Pulls {
         })
     }
 
-    fn pushed(&self, remote: &str) -> Result<Box<dyn RemoteRefs + '_>> {
+    fn pushed(&self, remote: &str) -> Result<Box<dyn ForgeRefs + '_>> {
         self.refs.remote(remote)
     }
 
@@ -780,7 +782,11 @@ impl Pulls {
         let Some(held) = self.target(s, branch)? else {
             return Ok(false);
         };
-        let forge = self.forge(branch)?;
+        let forge = &Acting {
+            forge: self.forge(branch)?,
+            sluice: s,
+            branch,
+        };
         // Another process of the host takes this pass; intake's one lock
         // and the records' one lead make one taker.
         let Some(_lock) = self.lock(branch)? else {
@@ -1117,7 +1123,11 @@ impl Pulls {
         if sent_back.is_empty() {
             return Ok(());
         }
-        let forge = self.forge(branch)?;
+        let forge = &Acting {
+            forge: self.forge(branch)?,
+            sluice: s,
+            branch,
+        };
         let status = s.status(branch)?;
         let log = Line::read_log(&s.seams().state.read(branch)?)?;
         let names = names(&status.submissions);
@@ -1394,7 +1404,7 @@ impl Pulls {
         s: &Sluice<'_>,
         forge: &dyn Forge,
         t: &Target,
-        pushed: &dyn RemoteRefs,
+        pushed: &dyn ForgeRefs,
         branch: &str,
         p: &Pull,
         latest: Option<&Submission>,
@@ -1662,7 +1672,7 @@ impl Pulls {
         s: &Sluice<'_>,
         forge: &dyn Forge,
         t: &Target,
-        pushed: &dyn RemoteRefs,
+        pushed: &dyn ForgeRefs,
         branch: &str,
         pulls: &[&Pull],
         latest: &BTreeMap<String, Submission>,
@@ -1749,6 +1759,7 @@ impl Pulls {
                     // A pull request's submission carries no drive, as it carries no
                     // trace context, and stays on the host's drive `local`.
                     drive: None,
+                    launch: None,
                 };
                 match s.submit_group(&req)? {
                     Ok(accepted) => {
@@ -1894,6 +1905,7 @@ impl Pulls {
             // A pull request's submission carries no drive, as it carries no
             // trace context, and stays on the host's drive `local`.
             drive: None,
+            launch: None,
         };
         let accepted = match s.submit_group(&req)? {
             Ok(accepted) => accepted,
@@ -1971,7 +1983,7 @@ impl Pulls {
     /// through a base re-set, a close and a reopen, while the branch holds
     /// that head. A head that moved is refused only where the commit the
     /// API names cannot be fetched.
-    fn fetch_head(&self, pushed: &dyn RemoteRefs, p: &Pull) -> Result<Rev> {
+    fn fetch_head(&self, pushed: &dyn ForgeRefs, p: &Pull) -> Result<Rev> {
         let local = self.head_ref(pushed.name(), p.number);
         if let Some(r) = pushed.read_ref(&local)? {
             if r.0 == p.head {
@@ -2230,7 +2242,13 @@ fn refusal_word(r: &SubmitRefusal) -> String {
         SubmitRefusal::Dirty(_) => "its head holds more than its commits".into(),
         SubmitRefusal::Detached => "its head is on no branch".into(),
         SubmitRefusal::NoBranch => "its branch is gone".into(),
+        SubmitRefusal::LongName => format!(
+            "the name of its branch has more than {} characters",
+            sluice_core::ops::BRANCH_NAME
+        ),
+        SubmitRefusal::Unfit(why) => why.clone(),
         SubmitRefusal::NotManaged => "no [branches] table names its branch".into(),
+        SubmitRefusal::KeptMoving => "its branch moved each time that it was read".into(),
         SubmitRefusal::UnknownAfter(_) => "it names an unknown submission".into(),
         SubmitRefusal::NoHead(_) => "its head's branch is gone".into(),
         SubmitRefusal::ToItself => "its head is the branch it lands on".into(),
@@ -2250,6 +2268,10 @@ fn refusal_word(r: &SubmitRefusal) -> String {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join("; ")
+        ),
+        SubmitRefusal::Led(holder) => format!(
+            "{} leads its branch, and that host's store does not sync with this one's",
+            holder.host
         ),
         // No pull request's work is a branch's, so none is refused so; the
         // arm keeps the match whole.
@@ -2998,6 +3020,11 @@ fn outcome_shown(branch: &str, o: &Outcome, names: &BTreeMap<u64, String>, queue
             "held: the forge refused its landing".to_string(),
             format!("Passed; the forge refused its landing on {branch}, and it is held: {words}"),
         ),
+        Outcome::Conflict { paths, with } if paths.is_empty() && with.is_empty() => (
+            Status::Failure,
+            format!("{CONFLICTED}shares no commit with {branch}"),
+            format!("It shares no commit with {branch}, so git can not merge it."),
+        ),
         Outcome::Conflict { paths, with } => (
             Status::Failure,
             format!("{CONFLICTED}{}", paths.join(", ")),
@@ -3085,6 +3112,12 @@ fn comment(
                      and then ready for review to submit the same commits again."
                 ),
             };
+            if paths.is_empty() && with.is_empty() {
+                return Some(format!(
+                    "sluice sent this pull request back: it shares no commit with {branch}, so \
+                     git can not merge it.\n\n{way}"
+                ));
+            }
             Some(format!(
                 "sluice sent this pull request back: it no longer merges with what is ahead of \
                  it. `{}` conflicts with {}.\n\n{way}",
@@ -3203,16 +3236,36 @@ impl Branch for FetchedOnce<'_> {
         self.branch.landed_by(tip, rev)
     }
 
-    fn move_to(&self, branch: &str, expected: &Rev, to: &Rev) -> Result<Moved> {
-        self.branch.move_to(branch, expected, to)
+    fn remote(&self, branch: &str) -> Result<Option<String>> {
+        self.branch.remote(branch)
+    }
+
+    fn lead(&self, branch: &str) -> Result<Option<Holder>> {
+        self.branch.lead(branch)
+    }
+
+    fn take_lead(&self, branch: &str, by: &Holder, over: Over<'_>) -> Result<sluice_seams::Taken> {
+        self.branch.take_lead(branch, by, over)
+    }
+
+    fn move_to(&self, branch: &str, by: &Holder, expected: &Rev, to: &Rev) -> Result<Landed> {
+        self.branch.move_to(branch, by, expected, to)
     }
 
     fn make(&self, branch: &str, at: &Rev) -> Result<Moved> {
         self.branch.make(branch, at)
     }
 
-    fn remove(&self, branch: &str, expected: &Rev) -> Result<Moved> {
-        self.branch.remove(branch, expected)
+    fn remove(&self, branch: &str, by: &Holder, expected: &Rev) -> Result<Landed> {
+        self.branch.remove(branch, by, expected)
+    }
+
+    fn revisions_of(&self, name: &str) -> Result<Vec<Rev>> {
+        self.branch.revisions_of(name)
+    }
+
+    fn set_aside(&self, branch: &str, to: &str, by: &Holder, expected: &Rev) -> Result<Landed> {
+        self.branch.set_aside(branch, to, by, expected)
     }
 }
 
@@ -4233,10 +4286,19 @@ impl Pulls {
                 .filter(|e| e.head != *head || (n == 1 && e.priority != priority))
             {
                 // Landing since it was read: it lands, and the new head waits.
-                if let Ok(Withdrew::Now) =
-                    s.withdraw_on(&e.branch, e.id, &Requester::Session(e.from.agent.clone()))?
-                {
-                    said.push_str(&format!(" · withdrew its submission {}", e.id));
+                match s.withdraw_on(&e.branch, e.id, &Requester::Session(e.from.agent.clone()))? {
+                    Ok(Withdrew::Now) => {
+                        said.push_str(&format!(" · withdrew its submission {}", e.id));
+                    }
+                    Ok(Withdrew::Asked {
+                        branch,
+                        state,
+                        lead,
+                    }) => {
+                        let why = crate::words::asked_out(e.id, &branch, state, lead.as_deref());
+                        said.push_str(&format!(" · {why}"));
+                    }
+                    Ok(Withdrew::Already) | Err(_) => {}
                 }
             }
             let latest = s
@@ -4556,6 +4618,7 @@ mod tests {
             flaky: None,
             not_run: None,
             failed_by: Vec::new(),
+            failed_by_left_out: 0,
             unsigned: None,
             unsigned_pass: None,
             settings: Vec::new(),

@@ -20,7 +20,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
-use base64::Engine as _;
 use serde::Deserialize;
 use sluice_seams::{Cost, Limits, Network, Setting, Settings};
 
@@ -68,7 +67,8 @@ pub struct Policy {
     pub costs: BTreeMap<String, Cost>,
     /// `[runs_on]`: where each check may run, the branch's hosts or a pool
     /// of the policy, by a key read as a `[costs]` key is, by [`names`],
-    /// each list as written
+    /// each list as written, less each pool that is not there, which is a
+    /// fault ([`Fault::absent`])
     /// (`a-policy-lists-where-a-check-may-run@840893b4924b`). The table's
     /// old name `[place]` is read as it, with a warning.
     pub runs_on: BTreeMap<String, Vec<CheckPlace>>,
@@ -279,6 +279,18 @@ pub struct Fault {
     /// The table and the key: `[pools.github] setup`.
     pub key: String,
     pub why: String,
+    /// The pool that is not there, where the key is a `[runs_on]` list that
+    /// names one.
+    pub absent: Option<AbsentPool>,
+}
+
+/// A pool that a `[runs_on]` list names and the policy does not have. The
+/// list is read without it, never with a place that it does not name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AbsentPool {
+    /// The list's key: a check, a task, a pattern of tasks or a `#tag`.
+    pub check: String,
+    pub pool: String,
 }
 
 /// `[pools.<name>] setup`: one setup's name, or a list of names in the
@@ -827,6 +839,13 @@ struct PullRequestsForm {
 }
 
 impl Policy {
+    /// Each pool that is not there of a `[runs_on]` list that names `check`,
+    /// with why.
+    pub fn absent_pools(&self, check: &str) -> Vec<&Fault> {
+        let of = |f: &&Fault| f.absent.as_ref().is_some_and(|a| names(&a.check, check));
+        self.faults.iter().filter(of).collect()
+    }
+
     /// Whether sluice cannot read the setup this policy names for the pool
     /// `pool`.
     pub fn setup_unread(&self, pool: &str) -> bool {
@@ -857,6 +876,13 @@ impl Policy {
     fn parse_whole(text: &str) -> Result<Policy> {
         let form: FileForm = toml::from_str(text).context("reading .config/sluice.toml")?;
         let tests = settings(form.tests, "[tests]")?;
+        // The suite's command, which `require` may name as its check.
+        let suite = match (tests.get("runner"), tests.get("command")) {
+            (Some(Setting::Text(runner)), Some(Setting::Text(command))) if runner == "command" => {
+                Some(command)
+            }
+            _ => None,
+        };
         // The checkout cache was once sluice's own, not a profile's, and
         // the host's shared caches replaced it
         // (`shared-caches-are-the-hosts-and-change-no-outcome`), so the
@@ -919,8 +945,12 @@ impl Policy {
                 known(&at, s)?;
             }
             let identity = one(table, &at, "identity")?;
-            if identity.0 == "kms" {
-                kms_identity(&identity.1, &format!("[signers.{name}] kms"))?;
+            if !POOL_SIGNERS.iter().any(|(_, s)| *s == identity.0) {
+                bail!(
+                    "{at} is a {} signer, a kind that sluice does not know; it knows {}",
+                    identity.0,
+                    kinds(|(_, signer)| signer)
+                );
             }
             signers.insert(
                 name,
@@ -964,20 +994,22 @@ impl Policy {
             };
             let setup = table.remove("setup");
             let kind = one(table, &at, "kind")?;
+            if !POOL_SIGNERS.iter().any(|(p, _)| *p == kind.0) {
+                bail!(
+                    "{at} is a {} pool, a kind that sluice does not know; it knows {}",
+                    kind.0,
+                    kinds(|(pool, _)| pool)
+                );
+            }
             let setup = match setup {
                 None => Vec::new(),
-                Some(_) if kind.0 != "github" => bail!(
-                    "{at} setup: only a pool on GitHub names a setup, of {}; a {} pool's runs \
-                     keep [tests] toolchain",
-                    sluice_setup::known(),
-                    kind.0
-                ),
                 // Read of the tree under test for each run, so the gate of
                 // the branch's own revision holds without it.
                 Some(v) => setups(v, &at).unwrap_or_else(|e| {
                     faults.push(Fault {
                         key: format!("{at} setup"),
                         why: format!("{e:#}"),
+                        absent: None,
                     });
                     Vec::new()
                 }),
@@ -1001,9 +1033,6 @@ impl Policy {
                         .collect::<Vec<_>>()
                         .join(" and ")
                 );
-            }
-            if kind.0 == "codebuild" {
-                codebuild_pool(&kind.1, &format!("{at} codebuild"))?;
             }
             let names: Vec<String> = runners.keys().cloned().collect();
             known(&format!("{at} runners"), &names)?;
@@ -1231,7 +1260,13 @@ impl Policy {
             branches.push((
                 pattern,
                 Rules {
-                    require: require.into_iter().map(|e| e.into_inner()).collect(),
+                    require: require
+                        .into_iter()
+                        .map(|e| match suite == Some(e.get_ref()) {
+                            true => command_check(e.get_ref()),
+                            false => e.into_inner(),
+                        })
+                        .collect(),
                     require_lines,
                     policy,
                     approvers,
@@ -1305,7 +1340,7 @@ impl Policy {
             }
             (t, None) => ("[runs_on]", t.unwrap_or_default()),
         };
-        let runs_on = runs_on(table, written, &pools)?;
+        let (runs_on, absent) = runs_on(table, written, &pools)?;
         let stands: BTreeMap<String, BTreeSet<CheckPlace>> = signers
             .iter()
             .map(|(name, s)| {
@@ -1320,8 +1355,10 @@ impl Policy {
         for (pattern, rules) in &mut branches {
             rules.runs_on = runs_on.clone();
             rules.stands = stands.clone();
-            no_check_left_no_place(table, pattern, rules)?;
+            no_check_left_no_place(table, pattern, rules, &absent)?;
         }
+        faults.extend(absent);
+        held_by_the_store(&branches, &pools, &systems)?;
         Ok(Policy {
             tests,
             checkout,
@@ -1801,126 +1838,15 @@ fn strings(v: toml::Value, at: &str) -> Result<Vec<String>> {
 }
 
 /// Each kind of pool and the kind of signer it signs as: a forge's job
-/// keylessly as its workflow, a CodeBuild fleet's sign build with its key in
-/// KMS, and a pool of hosts by its machines' own keys, which the signer
-/// lists (`a-pools-type-decides-its-signers-type@86d32ddbc38a`).
-pub const POOL_SIGNERS: &[(&str, &str)] =
-    &[("github", "github"), ("codebuild", "kms"), (HOSTS, "ssh")];
+/// keylessly as its workflow, and a pool of hosts by its machines' own keys,
+/// which the signer lists
+/// (`a-pools-type-decides-its-signers-type@86d32ddbc38a`).
+pub const POOL_SIGNERS: &[(&str, &str)] = &[("github", "github"), (HOSTS, "ssh")];
 
-/// `[signers.<name>] kms = { key, public }`: `key` a key's ARN, which
-/// timber's key-service signer takes as the signer's one name, and
-/// `public` its public half as KMS's `GetPublicKey` answers it, read here
-/// by its form alone; the records profile reads the key itself.
-fn kms_identity(setting: &Setting, at: &str) -> Result<()> {
-    let Setting::Tables(tables) = setting else {
-        bail!("{at} must be a table: kms = {{ key = \"arn:aws:kms:…:key/…\", public = \"…\" }}");
-    };
-    let table = &tables[0];
-    if let Some(k) = table
-        .keys()
-        .find(|k| !["key", "public"].contains(&k.as_str()))
-    {
-        bail!("{at} names {k}; a kms signer names its key and public half");
-    }
-    let text = |field: &str| -> Result<&str> {
-        match table.get(field) {
-            Some(Setting::Text(t)) => Ok(t),
-            Some(_) => bail!("{at}.{field} must be a string"),
-            None => bail!(
-                "{at}.{field} is missing; a kms signer names its key by its ARN and lists its \
-                 public half"
-            ),
-        }
-    };
-    let key = text("key")?;
-    if !is_key_arn(key) {
-        bail!(
-            "{at}.key is {key:?}, which is no key's ARN; a kms signer names its key as \
-             arn:<partition>:kms:<region>:<account>:key/<id>, never an alias or a bare id"
-        );
-    }
-    let public = text("public")?;
-    let der = base64::engine::general_purpose::STANDARD
-        .decode(public)
-        .map_err(|e| anyhow::anyhow!("{at}.public is not base64: {e}"))?;
-    if !is_p256_spki(&der) {
-        bail!(
-            "{at}.public is no P-256 public key: it is the base64 of a DER \
-             SubjectPublicKeyInfo on prime256v1, as KMS's GetPublicKey answers an \
-             ECC_NIST_P256 key"
-        );
-    }
-    Ok(())
-}
-
-/// `arn:<partition>:kms:<region>:<account>:key/<id>`.
-fn is_key_arn(arn: &str) -> bool {
-    let parts: Vec<&str> = arn.splitn(6, ':').collect();
-    let [scheme, partition, service, region, account, resource] = parts[..] else {
-        return false;
-    };
-    scheme == "arn"
-        && !partition.is_empty()
-        && service == "kms"
-        && !region.is_empty()
-        && account.len() == 12
-        && account.bytes().all(|b| b.is_ascii_digit())
-        && resource
-            .strip_prefix("key/")
-            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
-}
-
-/// A DER SubjectPublicKeyInfo whose algorithm is `id-ecPublicKey` with the
-/// parameters `prime256v1`: a sequence of that algorithm identifier and a
-/// bit string, read by its form alone.
-fn is_p256_spki(der: &[u8]) -> bool {
-    // SEQUENCE { OID 1.2.840.10045.2.1, OID 1.2.840.10045.3.1.7 }
-    const ALGORITHM: &[u8] = &[
-        0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86,
-        0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
-    ];
-    let [0x30, len, rest @ ..] = der else {
-        return false;
-    };
-    if *len as usize != rest.len() || *len >= 0x80 {
-        return false;
-    }
-    let Some(rest) = rest.strip_prefix(ALGORITHM) else {
-        return false;
-    };
-    // BIT STRING, no unused bits, an uncompressed (65) or compressed (33) point.
-    match rest {
-        [0x03, n, 0x00, point @ ..] if *n as usize == point.len() + 1 => {
-            matches!(
-                (point.first(), point.len()),
-                (Some(0x04), 65) | (Some(0x02 | 0x03), 33)
-            )
-        }
-        _ => false,
-    }
-}
-
-/// `[pools.<name>] codebuild = { region, sign }`: where the projects are
-/// and the sign project; `runners` names each system's run project.
-fn codebuild_pool(setting: &Setting, at: &str) -> Result<()> {
-    let Setting::Tables(tables) = setting else {
-        bail!("{at} must be a table: codebuild = {{ region = \"…\", sign = \"…\" }}");
-    };
-    let table = &tables[0];
-    if let Some(k) = table
-        .keys()
-        .find(|k| !["region", "sign"].contains(&k.as_str()))
-    {
-        bail!("{at} names {k}; a codebuild pool names its region and sign project");
-    }
-    for field in ["region", "sign"] {
-        match table.get(field) {
-            Some(Setting::Text(t)) if !t.is_empty() => {}
-            Some(_) => bail!("{at}.{field} must be a string"),
-            None => bail!("{at}.{field} is missing; a codebuild pool names its region and the project that signs its runs"),
-        }
-    }
-    Ok(())
+/// The kinds that sluice knows, `of` each pair of [`POOL_SIGNERS`].
+fn kinds(of: impl Fn(&(&'static str, &'static str)) -> &'static str) -> String {
+    let kinds: Vec<&str> = POOL_SIGNERS.iter().map(of).collect();
+    kinds.join(" and ")
 }
 
 /// `[pools.<name>] hosts = {}`, in the pool's `table`: a pool of hosts takes
@@ -2035,13 +1961,17 @@ fn costs(table: BTreeMap<String, toml::Value>) -> Result<BTreeMap<String, Cost>>
 /// list of names, an empty list, a name that is neither, a name twice, an
 /// empty key, and `"hosts"` where a pool is named `hosts` are refused,
 /// naming the table and the check
-/// (`a-policy-lists-where-a-check-may-run@840893b4924b`).
+/// (`a-policy-lists-where-a-check-may-run@840893b4924b`). A pool that is not
+/// there is a [`Fault`] beside the lists: its list is read without it, and
+/// one that names no other place is empty, so its check runs nowhere.
+#[allow(clippy::type_complexity)]
 fn runs_on(
     name: &str,
     table: BTreeMap<String, toml::Value>,
     pools: &[Pool],
-) -> Result<BTreeMap<String, Vec<CheckPlace>>> {
+) -> Result<(BTreeMap<String, Vec<CheckPlace>>, Vec<Fault>)> {
     let mut runs_on = BTreeMap::new();
+    let mut absent: Vec<Fault> = Vec::new();
     for (check, value) in table {
         let at = format!("{name} {check:?}");
         if check.trim().is_empty() {
@@ -2060,6 +1990,7 @@ fn runs_on(
             );
         }
         let mut list: Vec<CheckPlace> = Vec::new();
+        let mut lacks: Vec<String> = Vec::new();
         for name in names {
             let toml::Value::String(name) = name else {
                 bail!("{at} must list the names of places, not {name}");
@@ -2075,16 +2006,28 @@ fn runs_on(
             } else if pools.iter().any(|p| p.name == name) {
                 CheckPlace::Pool(name)
             } else {
+                if lacks.contains(&name) {
+                    bail!("{at} names {name} twice");
+                }
                 let pool_names: Vec<String> = pools.iter().map(|p| p.name.clone()).collect();
-                bail!(
-                    "{at} names {name:?}, which is neither \"{HOSTS}\" nor a pool of the policy; \
-                     {}",
-                    if pool_names.is_empty() {
-                        "the policy names no pool".to_owned()
-                    } else {
-                        format!("its pools are{}", listed(pool_names.iter()))
-                    }
-                );
+                absent.push(Fault {
+                    key: at.clone(),
+                    why: format!(
+                        "{at} names {name:?}, which is neither \"{HOSTS}\" nor a pool of the \
+                         policy; {}",
+                        if pool_names.is_empty() {
+                            "the policy names no pool".to_owned()
+                        } else {
+                            format!("its pools are{}", listed(pool_names.iter()))
+                        }
+                    ),
+                    absent: Some(AbsentPool {
+                        check: check.clone(),
+                        pool: name.clone(),
+                    }),
+                });
+                lacks.push(name);
+                continue;
             };
             if list.contains(&p) {
                 bail!("{at} names {p} twice");
@@ -2093,16 +2036,26 @@ fn runs_on(
         }
         runs_on.insert(check, list);
     }
-    Ok(runs_on)
+    Ok((runs_on, absent))
 }
 
 /// Refuses `rules`, the gate of the branches `pattern` names, where it
 /// requires a check that the keys naming it, of the table the file names
 /// `table`, leave no place in common: the check could never run, and every combination of the branch
 /// would end with no outcome. The refusal names the branch, the check and
-/// each of those keys.
-fn no_check_left_no_place(table: &str, pattern: &str, rules: &Rules) -> Result<()> {
-    for check in &rules.require {
+/// each of those keys. A check that a list of `absent` names is passed by:
+/// it lacks a pool that is not there, which is its list's own fault.
+fn no_check_left_no_place(
+    table: &str,
+    pattern: &str,
+    rules: &Rules,
+    absent: &[Fault],
+) -> Result<()> {
+    let lacks = |check: &str| {
+        let mut lists = absent.iter().filter_map(|f| f.absent.as_ref());
+        lists.any(|a| names(&a.check, check))
+    };
+    for check in rules.require.iter().filter(|c| !lacks(c)) {
         if rules.places_of(check).is_some_and(|p| p.is_empty()) {
             let keys: Vec<String> = rules
                 .place_keys_of(check)
@@ -2127,10 +2080,64 @@ fn no_check_left_no_place(table: &str, pattern: &str, rules: &Rules) -> Result<(
 
 /// Whether the key `key`, of `[costs]` or of any table that names checks
 /// by task, pattern or tag, names the check `check` as a run holds it: the
-/// same task or tag, or a pattern that matches it. The one matcher of a
-/// key to a check.
+/// same task or tag, a pattern that matches it, or the command that the
+/// check is named by ([`command_check`]). The one matcher of a key to a
+/// check.
 pub fn names(key: &str, check: &str) -> bool {
-    key == check || (key.contains('*') && glob(key, check))
+    key == check || (key.contains('*') && glob(key, check)) || command_check(key) == check
+}
+
+/// Refuses a name of the policy that no event of sluice's can hold: it is
+/// never changed, so nothing of the branch could be written.
+fn held_by_the_store(
+    branches: &[(String, Rules)],
+    pools: &[Pool],
+    systems: &BTreeMap<String, System>,
+) -> Result<()> {
+    let asked =
+        |field: String, name: &str| crate::told::asked(&field, name).map_err(|e| anyhow!(e));
+    for (pattern, rules) in branches {
+        asked("a pattern of [branches]".into(), pattern)?;
+        let at = format!("[branches.\"{pattern}\"]");
+        for check in &rules.require {
+            asked(format!("{at} require: a check"), check)?;
+        }
+        for approver in &rules.approvers {
+            asked(format!("{at} approvers: a member id"), approver)?;
+        }
+    }
+    for pool in pools {
+        asked("the name of a pool of [pools]".into(), &pool.name)?;
+        asked("the name of a signer of [signers]".into(), &pool.signer)?;
+    }
+    for system in systems.keys() {
+        asked("the name of a system of [systems]".into(), system)?;
+    }
+    Ok(())
+}
+
+/// The most characters of a check's name in the store.
+const CHECK_NAME: usize = 128;
+
+/// The name of the one check that the suite `command` is, under `[tests]
+/// runner = "command"`: the command, where the store takes it as a name. The
+/// store takes one line of [`CHECK_NAME`] characters at most, with no path of
+/// the computer and no secret. Any other command is named by its words with a
+/// stand-in for each of those, on one line, cut where they are too long, and
+/// by the start of their digest, so two long commands have two names.
+pub fn command_check(command: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let words = weir_words::clean(command, &weir_words::Known::default()).words;
+    let fits = !words.is_empty() && !words.contains(['\n', '\r']);
+    if fits && words.chars().count() <= CHECK_NAME {
+        return words;
+    }
+    let digest = Sha256::digest(words.as_bytes());
+    let digest: String = digest[..6].iter().map(|b| format!("{b:02x}")).collect();
+    let line = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let room = CHECK_NAME - digest.len() - "… ()".chars().count();
+    let kept: String = line.chars().take(room).collect();
+    format!("{kept}… ({digest})")
 }
 
 /// `"512M"`, `"8G"`: bytes, in powers of 1024.
@@ -2264,8 +2271,8 @@ pub(crate) mod tests {
             a_signer_has_exactly_one_identity,
             an_unknown_system_is_refused_by_name,
             a_pool_runner_its_signer_may_not_claim_is_refused,
-            a_kms_signer_needs_a_key_arn_and_a_p256_public_half,
-            a_codebuild_pool_names_its_region_sign_project_and_runners,
+            a_kms_signer_is_refused_as_an_unknown_kind,
+            a_codebuild_pool_is_refused_as_an_unknown_kind,
             a_pool_signs_as_its_kinds_signer,
             a_setup_sluice_does_not_know_is_refused,
             a_remote_branch_with_signers_trusts_signers_by_name,
@@ -2374,6 +2381,8 @@ hold = "5m"
         assert!(names("cli:build", "cli:build"));
         assert!(!names("cli:dist-*", "#check-static"));
         assert!(!names("cli:build", "cli:build-docs"));
+        let long = format!("cargo test {}", "--exclude a ".repeat(20));
+        assert!(names(&long, &command_check(&long)));
     }
 
     /// A policy with a pool on GitHub of each name in `pools`, `main`
@@ -2558,6 +2567,9 @@ hold = "5m"
         }
         let no_pool = refused(&[], "\"cli:dist-*\" = [\"forge\"]");
         assert!(no_pool.contains("names no pool"), "{no_pool}");
+        // ...one that it names twice.
+        let twice = refused(&["github"], "\"cli:build\" = [\"forge\", \"forge\"]");
+        assert!(twice.contains("forge twice"), "{twice}");
         // An empty list.
         let empty = refused(&["github"], "\"cli:build\" = []");
         for w in ["[runs_on]", "cli:build", "no place"] {
@@ -2592,6 +2604,68 @@ hold = "5m"
             key.contains("[runs_on]") && key.contains("names no check"),
             "{key}"
         );
+    }
+
+    /// gate-mend's "One of two places is there": a list is read without a
+    /// pool that is not there, never with a place that it does not name, and
+    /// the fault names the list, the pool and those there are.
+    #[test]
+    fn a_list_reads_without_a_pool_that_is_not_there() {
+        let read = |place: &str| {
+            let text = placed(&["studio"], &["cli:dist", "cli:build"], place);
+            Policy::read(text.as_bytes()).unwrap()
+        };
+        let p = read("\"cli:dist\" = [\"forge\", \"studio\"]");
+        let main = p.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.places_of("cli:dist"), places(&["studio"]));
+        let dist = ["cli:dist".to_string()];
+        assert!(main.may_run_in_pool(&dist, "studio"));
+        assert!(!main.may_run_in_pool(&dist, "forge") && !main.may_run_on(&dist, None));
+        // A check that no list names may run anywhere, as before.
+        assert_eq!(main.places_of("cli:build"), None);
+        let [fault] = &p.faults[..] else {
+            panic!("one fault: {:?}", p.faults);
+        };
+        assert_eq!(fault.key, "[runs_on] \"cli:dist\"");
+        let absent = AbsentPool {
+            check: "cli:dist".into(),
+            pool: "forge".into(),
+        };
+        assert_eq!(fault.absent, Some(absent));
+        assert!(
+            fault.why.contains("\"forge\"") && fault.why.contains("studio"),
+            "{}",
+            fault.why
+        );
+        assert_eq!(p.absent_pools("cli:dist"), [fault]);
+        assert!(p.absent_pools("cli:build").is_empty());
+
+        // Two pools that are not there are two faults.
+        let p = read("\"cli:dist\" = [\"forge\", \"hosts\", \"mill\"]");
+        let main = p.rules_for("main").unwrap().unwrap();
+        assert_eq!(main.places_of("cli:dist"), places(&[HOSTS]));
+        let pools: Vec<&str> = p
+            .faults
+            .iter()
+            .filter_map(|f| f.absent.as_ref())
+            .map(|a| a.pool.as_str())
+            .collect();
+        assert_eq!(pools, ["forge", "mill"]);
+
+        // A list under the table's old name is told by that name.
+        let text = placed(&["studio"], &["cli:dist"], "\"cli:dist\" = [\"forge\"]");
+        let old = Policy::read(text.replace("[runs_on]", "[place]").as_bytes()).unwrap();
+        assert_eq!(old.faults[0].key, "[place] \"cli:dist\"");
+
+        // Lists that leave a check no place with every pool there are still
+        // refused.
+        let apart = placed(
+            &["studio"],
+            &["cli:dist"],
+            "\"cli:*\" = [\"hosts\"]\n\"cli:dist\" = [\"studio\"]\n\"cli:x\" = [\"forge\"]",
+        );
+        let e = Policy::read(apart.as_bytes()).expect_err("no place in common");
+        assert!(format!("{e:#}").contains("no place in common"), "{e:#}");
     }
 
     /// check-places' "Two keys" and "A task under a tag": a check may run
@@ -2711,6 +2785,34 @@ hold = "5m"
             both.contains("[place]") && both.contains("[runs_on]"),
             "{both}"
         );
+    }
+
+    /// The store takes a check's name of one line and 128 characters at most,
+    /// with no path of the computer: a command that is none is named within
+    /// that, as the check of its run and as a branch's `require` names it.
+    #[test]
+    fn a_command_the_store_takes_as_no_name_gets_one_it_takes() {
+        assert_eq!(command_check("cargo test"), "cargo test");
+        let long = |last: &str| format!("cargo test {} {last}", "--exclude a".repeat(20));
+        for command in [
+            long("b"),
+            "set -e\ncargo test".to_string(),
+            "sh /Users/someone/run.sh".to_string(),
+            String::new(),
+        ] {
+            let name = command_check(&command);
+            assert!((1..=128).contains(&name.chars().count()), "{name}");
+            assert!(!name.contains(['\n', '\r']), "{name}");
+            assert_eq!(weir_words::find(&name), None, "{name}");
+        }
+        assert_ne!(command_check(&long("b")), command_check(&long("c")));
+        let text = format!(
+            "[tests]\nrunner = \"command\"\ncommand = {0:?}\n\n[branches.main]\nrequire = [{0:?}]\n",
+            long("b")
+        );
+        let policy = Policy::parse(&text).unwrap();
+        let rules = policy.rules_for("main").unwrap().unwrap();
+        assert_eq!(rules.require, [command_check(&long("b"))]);
     }
 
     /// A policy whose `main` keeps its records on its remote, requires
@@ -3728,6 +3830,34 @@ hold = "5m"
 
     /// A `[checkout]` that still declares a cache, in any shape, is refused,
     /// saying what replaced it; one that declares none reads as before.
+    /// A name that can stand in no event is refused with its field and why,
+    /// and a secret in it is not repeated.
+    #[test]
+    fn refuses_a_name_that_the_store_can_not_hold() {
+        let refusal = |pattern: &str, check: &str| {
+            let text = format!(
+                "[tests]\nrunner = \"moon\"\n[branches.{pattern:?}]\nrequire = [{check:?}]\n"
+            );
+            Policy::parse(&text).err().map(|e| format!("{e:#}"))
+        };
+        assert_eq!(refusal("main", "a:test"), None);
+        let secret = format!("ghp_{}", "aB3".repeat(12));
+        let long = "x".repeat(crate::told::NAME + 1);
+        for (check, why) in [
+            ("a:/Users/ann/x", "holds a path"),
+            (long.as_str(), "more than 500 characters"),
+            (secret.as_str(), "holds a secret"),
+        ] {
+            let said = refusal("main", check).unwrap();
+            assert!(
+                said.contains("[branches.\"main\"] require") && said.contains(why),
+                "{said}"
+            );
+            assert!(!said.contains(&secret), "{said}");
+        }
+        assert!(refusal("/x", "a:test").unwrap().contains("a pattern of"));
+    }
+
     #[test]
     fn refuses_a_checkout_cache() {
         let refused = |text: &str| format!("{:#}", Policy::parse(text).unwrap_err());
@@ -3968,103 +4098,28 @@ checks = ["codeql"]
         );
     }
 
-    /// A P-256 key's SubjectPublicKeyInfo, as KMS's `GetPublicKey` answers it.
-    const P256: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEg44RRacS1htcK8s6X92E7lTYn8f6s5LC4GIxCQv+9fg1UWxDvETlpCR7yLWZ337t0Q/nT0nGEvEP5rLDBHhtTg==";
-    /// The same of a P-384 key.
-    const P384: &str = "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEPTyTx8dQ8U/5GmCq156JtNYFjdGXQOegWmbS/BjaQw5/sMksjG5C1m0o8c0HeeZSn0SqMDOyeTahr3mYeaWvgGozr9JvJsPHC54Y7VTuIEK+vb23eVh3O2cuDbl4dJTB";
-    const KEY_ARN: &str =
-        "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
-
-    fn with_kms(kms: &str) -> String {
-        format!("{PEERS}\n[signers.codebuild]\nkms = {kms}\nsystems = [\"linux-x64\"]\n")
-    }
-
-    fn kms(key: &str, public: &str) -> String {
-        format!("{{ key = \"{key}\", public = \"{public}\" }}")
-    }
-
     #[test]
-    fn a_kms_signer_names_its_key_and_public_half() {
-        let p = Policy::parse(&with_kms(&kms(KEY_ARN, P256))).unwrap();
-        let s = &p.signers["codebuild"];
-        assert_eq!(s.identity.0, "kms");
-        let Setting::Tables(t) = &s.identity.1 else {
-            panic!("{:?}", s.identity.1)
-        };
-        assert_eq!(t[0]["key"], Setting::Text(KEY_ARN.into()));
-        assert_eq!(t[0]["public"], Setting::Text(P256.into()));
-        assert!(s.may_claim("linux-x64") && !s.may_claim("macos-arm64"));
-        // Another partition's key is a key all the same.
-        Policy::parse(&with_kms(&kms(
-            "arn:aws-us-gov:kms:us-gov-west-1:111122223333:key/mrk-1234abcd",
-            P256,
-        )))
-        .unwrap();
-    }
-
-    #[test]
-    fn a_kms_signer_needs_a_key_arn_and_a_p256_public_half() {
-        for (kms_table, field) in [
-            (
-                kms("arn:aws:kms:us-east-1:111122223333:alias/sluice-sign", P256),
-                "kms.key",
-            ),
-            (kms("1234abcd-12ab-34cd-56ef-1234567890ab", P256), "kms.key"),
-            (kms("alias/sluice-sign", P256), "kms.key"),
-            (format!("{{ key = \"{KEY_ARN}\" }}"), "kms.public"),
-            (format!("{{ public = \"{P256}\" }}"), "kms.key"),
-            (kms(KEY_ARN, P384), "kms.public"),
-            (kms(KEY_ARN, "not base64!"), "kms.public"),
-            (kms(KEY_ARN, "AAAA"), "kms.public"),
-            (format!("\"{KEY_ARN}\""), "kms"),
-        ] {
-            let e = refused(&with_kms(&kms_table));
-            assert!(
-                e.contains("[signers.codebuild]") && e.contains(field),
-                "{kms_table}: {e}"
-            );
-        }
-    }
-
-    const CODEBUILD: &str = "\n[pools.codebuild]\ncodebuild = { region = \"us-east-1\", sign = \"sluice-sign\" }\nsigner = \"codebuild\"\nrunners = { linux-x64 = \"sluice-run-linux-x64\" }\n";
-
-    #[test]
-    fn a_codebuild_pool_names_its_region_sign_project_and_runners() {
-        let p = Policy::parse(&format!("{}{CODEBUILD}", with_kms(&kms(KEY_ARN, P256)))).unwrap();
-        let pool = p.pools.iter().find(|p| p.name == "codebuild").unwrap();
-        assert_eq!(pool.kind.0, "codebuild");
-        let Setting::Tables(t) = &pool.kind.1 else {
-            panic!("{:?}", pool.kind.1)
-        };
-        assert_eq!(t[0]["region"], Setting::Text("us-east-1".into()));
-        assert_eq!(t[0]["sign"], Setting::Text("sluice-sign".into()));
-        assert_eq!(pool.signer, "codebuild");
-        assert_eq!(pool.runners["linux-x64"], "sluice-run-linux-x64");
-        for (from, to, field) in [
-            (", sign = \"sluice-sign\"", "", "codebuild.sign"),
-            ("region = \"us-east-1\", ", "", "codebuild.region"),
-            (
-                "sign = \"sluice-sign\"",
-                "sign = \"s\", fleet = \"f\"",
-                "fleet",
-            ),
-        ] {
-            let e = refused(&format!(
-                "{}{}",
-                with_kms(&kms(KEY_ARN, P256)),
-                CODEBUILD.replace(from, to)
-            ));
-            assert!(e.contains("[pools.codebuild]") && e.contains(field), "{e}");
-        }
-        // A run project for a system the signer may not claim.
+    fn a_kms_signer_is_refused_as_an_unknown_kind() {
         let e = refused(&format!(
-            "{}{}",
-            with_kms(&kms(KEY_ARN, P256)),
-            CODEBUILD.replace("linux-x64 = ", "linux-arm64 = ")
+            "{PEERS}\n[signers.key]\nkms = {{ key = \"k\" }}\n"
         ));
-        assert!(
-            e.contains("[pools.codebuild]") && e.contains("linux-arm64"),
-            "{e}"
+        assert_eq!(
+            e,
+            "[signers.key] is a kms signer, a kind that sluice does not know; it knows github \
+             and ssh"
+        );
+    }
+
+    #[test]
+    fn a_codebuild_pool_is_refused_as_an_unknown_kind() {
+        let e = refused(&format!(
+            "{PEERS}\n[pools.aws]\ncodebuild = {{ region = \"us-east-1\" }}\nsigner = \"forge\"\n\
+             runners = {{ linux-x64 = \"run\" }}\n"
+        ));
+        assert_eq!(
+            e,
+            "[pools.aws] is a codebuild pool, a kind that sluice does not know; it knows github \
+             and hosts"
         );
     }
 
@@ -4076,12 +4131,12 @@ checks = ["codeql"]
     fn a_signer_that_may_claim_no_system_claims_nothing() {
         let p = Policy::parse(
             &format!(
-                "{}\n[signers.lead]\nssh = \"lead ssh-ed25519 AAAA\"\nsystems = []\n",
-                with_kms(&kms(KEY_ARN, P256))
+                "{PEERS}\n[signers.lead]\nssh = \"lead ssh-ed25519 AAAA\"\nsystems = []\n\n\
+                 [signers.studio]\nssh = \"studio ssh-ed25519 BBBB\"\nsystems = [\"linux-x64\"]\n"
             )
             .replace(
                 "trust = [\"box\", \"forge\"]\nconfined = true\n",
-                "trust = [\"lead\", \"codebuild\", \"sessions\"]\n",
+                "trust = [\"lead\", \"studio\", \"sessions\"]\n",
             ),
         )
         .unwrap();
@@ -4091,9 +4146,9 @@ checks = ["codeql"]
             assert!(!main.may_claim("lead", system), "{system:?}");
             assert!(!main.trusts_signed("lead", false, system), "{system:?}");
         }
-        assert!(main.may_claim("codebuild", Some("linux-x64")));
-        assert!(main.may_claim("codebuild", None));
-        assert!(!main.may_claim("codebuild", Some("macos-arm64")));
+        assert!(main.may_claim("studio", Some("linux-x64")));
+        assert!(main.may_claim("studio", None));
+        assert!(!main.may_claim("studio", Some("macos-arm64")));
         assert!(
             main.may_claim("sessions", None) && main.may_claim("sessions", Some("macos-arm64"))
         );
@@ -4110,44 +4165,16 @@ checks = ["codeql"]
                 && e.contains("a github pool's jobs sign as a github signer"),
             "{e}"
         );
-        // A github pool signing as a kms signer.
-        let e = refused(
-            &with_kms(&kms(KEY_ARN, P256)).replace("signer = \"forge\"", "signer = \"codebuild\""),
-        );
-        assert!(
-            e.contains("[pools.forge] is a github pool") && e.contains("is a kms signer"),
-            "{e}"
-        );
-        // A codebuild pool signing as a github signer.
+        // A pool of hosts signing as a github signer.
         let e = refused(&format!(
-            "{}{}",
-            with_kms(&kms(KEY_ARN, P256)),
-            CODEBUILD
-                .replace("signer = \"codebuild\"", "signer = \"forge\"")
-                .replace("linux-x64 = ", "linux-arm64 = ")
+            "{PEERS}\n[pools.studio]\nhosts = {{}}\nsigner = \"forge\"\n"
         ));
         assert!(
-            e.contains("[pools.codebuild] is a codebuild pool")
+            e.contains("[pools.studio] is a hosts pool")
                 && e.contains("its signer forge is a github signer")
-                && e.contains("a codebuild pool's jobs sign as a kms signer"),
+                && e.contains("a hosts pool's machines sign as an ssh signer"),
             "{e}"
         );
-        // A pool of hosts signing as a github or a kms signer.
-        let studio = |signer: &str| {
-            let kms = with_kms(&kms(KEY_ARN, P256));
-            refused(&format!(
-                "{kms}\n[pools.studio]\nhosts = {{}}\nsigner = \"{signer}\"\n"
-            ))
-        };
-        for (signer, kind) in [("forge", "github"), ("codebuild", "kms")] {
-            let e = studio(signer);
-            assert!(
-                e.contains("[pools.studio] is a hosts pool")
-                    && e.contains(&format!("its signer {signer} is a {kind} signer"))
-                    && e.contains("a hosts pool's machines sign as an ssh signer"),
-                "{e}"
-            );
-        }
         // A kind sluice does not know.
         let e = refused(&PEERS.replace(
             "github = { workflow = \".github/workflows/sluice.yml\" }\nsigner",
@@ -4275,21 +4302,6 @@ checks = ["codeql"]
                 "{other}: {e}"
             );
         }
-        // A setup on a CodeBuild pool.
-        let e = refused(&format!(
-            "{}{}",
-            with_kms(&kms(KEY_ARN, P256)),
-            CODEBUILD.replace(
-                "signer = \"codebuild\"\n",
-                "signer = \"codebuild\"\nsetup = \"proto\"\n"
-            )
-        ));
-        assert!(
-            e.contains("[pools.codebuild] setup")
-                && e.contains("only a pool on GitHub names a setup")
-                && e.contains(known),
-            "{e}"
-        );
     }
 
     #[test]
