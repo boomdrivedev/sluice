@@ -2603,6 +2603,11 @@ fn s1_two_heads_pass_and_land_in_order_with_the_records_on_the_remote() {
 /// `worktree`'s head submitted to the branch through `s`, a session's
 /// sluice on its host.
 fn submit_through(h: &Harness, s: Sluice<'_>, worktree: &str) -> u64 {
+    submit_for(h, s, worktree, None)
+}
+
+/// [`submit_through`], for the drive `drive`.
+fn submit_for(h: &Harness, s: Sluice<'_>, worktree: &str, drive: Option<&str>) -> u64 {
     s.submit(&SubmitRequest {
         head: SubmitHead::Worktree(h.place(worktree)),
         branch: BRANCH.into(),
@@ -2610,7 +2615,7 @@ fn submit_through(h: &Harness, s: Sluice<'_>, worktree: &str) -> u64 {
         priority: 0,
         subject: None,
         trace: None,
-        drive: None,
+        drive: drive.map(str::to_string),
     })
     .expect("submit runs")
     .expect("accepted")
@@ -3568,6 +3573,32 @@ fn a_round_that_only_tells_an_outcome_asks_the_remote_nothing() {
     }
     assert_eq!(h.w().delivered().len(), 1);
     assert_eq!((h.w().fetches(), h.doc().take), (asked, take));
+}
+
+/// A lead that died before it told what it owes a drive has it told by the next
+/// one, also where the branch is gone from the remote since.
+#[test]
+fn what_a_dead_lead_owes_a_drive_is_told_though_its_branch_is_gone() {
+    let h = unsigned();
+    h.w().hold_runs(false);
+    h.w().fail_store_adds("d1", Some("the store is locked"));
+    h.work("unit/a", "agent-a", &[("a/lib", Some("2"))]);
+    let landed = submit_for(&h, on(&h, "a"), "unit/a", Some("d1"));
+    for _ in 0..6 {
+        on(&h, "a").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.sub(landed).state, State::Landed);
+    assert!(h.w().delivered().is_empty());
+
+    h.w().fail_store_adds("d1", None);
+    h.w().delete_branch(BRANCH);
+    for _ in 0..3 {
+        on(&h, "b").round(BRANCH).unwrap();
+        h.w().advance(chrono::TimeDelta::minutes(6));
+    }
+    assert_eq!(h.doc().lead.as_deref(), Some("b"));
+    assert_eq!(h.w().delivered().len(), 1);
+    assert!(!on(&h, "b").in_play(BRANCH).unwrap());
 }
 
 fn ends_what_it_claimed(started: bool) {

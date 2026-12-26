@@ -877,8 +877,8 @@ impl Sluice<'_> {
             Some(tip) if !self.may_lead(&line, &tip, self.signs()?.as_ref())? => return Ok(false),
             Some(_) => {}
             // What waits on a branch that is gone is ended by its lead, as any
-            // decision is.
-            None if waits() => {}
+            // decision is, and what is owed for a drive is told by it.
+            None if waits() || self.owes_a_drive(&line) => {}
             None => return Ok(true),
         }
         if self.leads_now(&line) {
@@ -2043,10 +2043,16 @@ impl Sluice<'_> {
         Ok(self.has_open(line)
             || doc.asked.iter().any(|a| !a.ended())
             || doc.landing.is_some()
-            // One that names no drive is in the store of one computer alone,
-            // so no other can tell whether it is owed still.
-            || self.undelivered_as(line, true).iter().any(|o| o.drive.is_some())
+            || self.owes_a_drive(line)
             || self.owed_take(line)?.is_some())
+    }
+
+    /// Whether the lead of `line`'s branch owes an outcome for a drive. One
+    /// that names no drive is in the store of one computer alone, so no other
+    /// can tell whether it is owed still.
+    fn owes_a_drive(&self, line: &Line) -> bool {
+        let owed = self.undelivered_as(line, true);
+        owed.iter().any(|o| o.drive.is_some())
     }
 
     /// The delivery of `item`, `sub`'s outcome on `branch`: recorded with
