@@ -8,6 +8,7 @@ mod branch_tables;
 pub mod deliveries;
 pub mod drive;
 pub mod files;
+pub mod host_events;
 mod identifiers;
 pub mod previewed;
 #[cfg(test)]

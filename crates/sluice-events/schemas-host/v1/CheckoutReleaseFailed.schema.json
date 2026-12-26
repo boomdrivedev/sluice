@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Sluice could not let go of a checkout, so its folder and its ports stay held. The branch's work goes on.",
+  "x-permission": "boomdrive.host.report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_id",
+    "repository_path",
+    "branch",
+    "at",
+    "checkout_name",
+    "error_message",
+    "failed_count",
+    "will_retry"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "repository_path": {
+      "type": "string",
+      "description": "The folder of the clone on this computer."
+    },
+    "branch": {
+      "type": "string"
+    },
+    "at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "checkout_name": {
+      "type": "string",
+      "description": "The name that `sluice status` shows, and by which a person lets it go."
+    },
+    "error_message": {
+      "type": "string",
+      "description": "What failed, with no credential."
+    },
+    "failed_count": {
+      "type": "integer",
+      "description": "How many times in a row it has failed.",
+      "maximum": 9007199254740991
+    },
+    "will_retry": {
+      "type": "boolean",
+      "description": "False once it failed as often as the branch's settings allow, and for a worktree of a person's own, which no round tries again."
+    }
+  },
+  "examples": [
+    {
+      "event_id": "0190b1c2-0002-7c3e-9e21-4f0d6b7c8a91",
+      "repository_path": "/Users/ada/shop",
+      "branch": "main",
+      "at": "2026-12-25T09:20:00Z",
+      "checkout_name": "sluice/try/main/3",
+      "error_message": "The command `docker compose down` exited with 1.",
+      "failed_count": 2,
+      "will_retry": true
+    },
+    {
+      "event_id": "0190b1c2-0002-7c3e-9e21-4f0d6b7c8a91",
+      "repository_path": "/Users/ada/shop",
+      "branch": "main",
+      "at": "2026-12-25T09:20:00Z",
+      "checkout_name": "sluice/try/main/3",
+      "error_message": "The command `docker compose down` exited with 1.",
+      "failed_count": 5,
+      "will_retry": false
+    }
+  ]
+}

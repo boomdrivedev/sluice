@@ -5,4 +5,5 @@
 #[path = "../published/mod.rs"]
 mod published;
 
+mod host;
 mod schema;

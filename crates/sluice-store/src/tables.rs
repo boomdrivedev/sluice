@@ -978,6 +978,30 @@ mod tests {
         });
     }
 
+    /// A worktree and a socket whose folder is named by its branch, with
+    /// capitals, small letters and a digit, is no secret.
+    #[test]
+    fn a_claim_of_a_worktree_with_a_long_mixed_name_is_taken() {
+        crate::drive::tests::run(|kit| async move {
+            let store = host_store(&kit).await;
+            let folder = "/w/fix--PROJ-1234-the-queue-forgets-a-branch";
+            let (mut claimed, mut released) = (claimed(), released());
+            claimed.worktree = v5::Path(folder.into());
+            claimed.socket = v5::Path(format!("{folder}/host.sock"));
+            released.worktree = claimed.worktree.clone();
+            released.socket = claimed.socket.clone();
+            let events = vec![
+                Event::WorktreeClaimed(claimed),
+                Event::WorktreeReleased(released),
+            ];
+            commit(&store, events).await;
+            let rows = rows(&store, "claims");
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["worktree"], folder);
+            assert_eq!(rows[0]["released_why"], "released");
+        });
+    }
+
     /// A release that names another socket than the claim's ends no claim.
     #[test]
     fn a_release_for_another_socket_ends_no_claim() {

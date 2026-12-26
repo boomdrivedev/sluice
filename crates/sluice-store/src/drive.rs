@@ -68,7 +68,7 @@ use weir_resident::sync::{Attached, AttachedTokens, Backend};
 use weir_resident::tasks::Tasks;
 use weir_resident::wait::{Ended, Watch};
 
-use crate::{identifiers, tables};
+use crate::{host_events, identifiers, tables};
 use weir_resident::queues::Tables;
 
 use crate::files::HostFiles;
@@ -126,6 +126,10 @@ const OLDER: &[(&str, &str)] = &[
     ("v4.Handover", "/reader"),
     ("v4.Known", "/reader"),
     ("v5.WorktreeClaimed", "/branch"),
+    ("v5.WorktreeClaimed", "/socket"),
+    ("v5.WorktreeClaimed", "/worktree"),
+    ("v5.WorktreeReleased", "/socket"),
+    ("v5.WorktreeReleased", "/worktree"),
     ("v7.QuarantinedTestRan", "/branch"),
     ("v7.QuarantinedTestRan", "/task"),
     ("v7.QuarantinedTestRan", "/test"),
@@ -1104,17 +1108,22 @@ impl Stores {
             let opened = open.remove(of).expect("just found");
             self.runtime.block_on(opened.shut())?;
         }
+        let schema = crate::branch::branches(tables::schema(), self.files());
+        let (schema, spoken) = match of {
+            Of::Host => (host_events::host_events(schema), host_events::spoken()),
+            Of::Drive(_) => (schema, self.spoken),
+        };
         let mut opening = Opening::new(
             &store_folders(&self.host),
             STORE,
             of.id(),
-            crate::branch::branches(tables::schema(), self.files()),
-            self.spoken,
+            schema,
+            spoken,
             self.build.clone(),
         );
         opening.attached = attaching.map(|(attached, _)| attached);
         opening.fields = match of {
-            Of::Host => host_fields(),
+            Of::Host => host_events::fields(host_fields()),
             Of::Drive(_) => fields(),
         };
         let scope = self

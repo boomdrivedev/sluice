@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Something of a branch's work fails on this computer alone. It is written once for each cause, and not at each try. A cause is the reason, what was asked, and the message.",
+  "x-permission": "boomdrive.host.report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_id",
+    "repository_path",
+    "branch",
+    "at",
+    "problem_id",
+    "reason",
+    "asked_of",
+    "asked_for",
+    "failed_step",
+    "error_message",
+    "local_revision",
+    "landed_revision"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "repository_path": {
+      "type": "string",
+      "description": "The folder of the clone on this computer."
+    },
+    "branch": {
+      "type": "string"
+    },
+    "at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "problem_id": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string",
+      "enum": [
+        "remote_not_read",
+        "pull_requests_not_read",
+        "pool_not_read",
+        "local_branch_not_updated",
+        "checks_not_listed",
+        "passes_not_proven"
+      ],
+      "description": "local_branch_not_updated: this computer's own branch is behind the last landing; checks_not_listed: the program that lists the checks did not start; passes_not_proven: checks passed, and the task runner kept no proof of it."
+    },
+    "asked_of": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The remote or the pool that was asked, by its name; each pool is a problem of its own; null for the other reasons."
+    },
+    "asked_for": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "What was asked for, such as a ref or a job; null where nothing was asked."
+    },
+    "failed_step": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The step that failed, for checks_not_listed."
+    },
+    "error_message": {
+      "type": "string",
+      "description": "What failed, with no credential."
+    },
+    "local_revision": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+      "description": "Where this computer's own branch stands, for local_branch_not_updated."
+    },
+    "landed_revision": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+      "description": "The landing that it lacks, for local_branch_not_updated."
+    }
+  },
+  "examples": [
+    {
+      "event_id": "0190b1c2-0004-7c3e-9e21-4f0d6b7c8a91",
+      "repository_path": "/Users/ada/shop",
+      "branch": "main",
+      "at": "2026-12-25T09:20:00Z",
+      "problem_id": "h4",
+      "reason": "remote_not_read",
+      "asked_of": "origin",
+      "asked_for": "refs/heads/main",
+      "failed_step": null,
+      "error_message": "Could not read from remote repository.",
+      "local_revision": null,
+      "landed_revision": null
+    },
+    {
+      "event_id": "0190b1c2-0004-7c3e-9e21-4f0d6b7c8a91",
+      "repository_path": "/Users/ada/shop",
+      "branch": "main",
+      "at": "2026-12-25T09:20:00Z",
+      "problem_id": "h4",
+      "reason": "pool_not_read",
+      "asked_of": "github",
+      "asked_for": null,
+      "failed_step": null,
+      "error_message": "The pool did not answer in 30 seconds.",
+      "local_revision": null,
+      "landed_revision": null
+    },
+    {
+      "event_id": "0190b1c2-0004-7c3e-9e21-4f0d6b7c8a91",
+      "repository_path": "/Users/ada/shop",
+      "branch": "main",
+      "at": "2026-12-25T09:20:00Z",
+      "problem_id": "h4",
+      "reason": "local_branch_not_updated",
+      "asked_of": null,
+      "asked_for": null,
+      "failed_step": null,
+      "error_message": "The branch is checked out with edits that are not committed.",
+      "local_revision": "9b2d7c1e0f3a4b5c6d7e8f901a2b3c4d5e6f7a8b",
+      "landed_revision": "4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f"
+    },
+    {
+      "event_id": "0190b1c2-0004-7c3e-9e21-4f0d6b7c8a91",
+      "repository_path": "/Users/ada/shop",
+      "branch": "main",
+      "at": "2026-12-25T09:20:00Z",
+      "problem_id": "h4",
+      "reason": "checks_not_listed",
+      "asked_of": null,
+      "asked_for": null,
+      "failed_step": "moon query projects",
+      "error_message": "The program `moon` was not found.",
+      "local_revision": null,
+      "landed_revision": null
+    }
+  ]
+}

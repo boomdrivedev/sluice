@@ -79,6 +79,10 @@ _: {
     # weir's own printer: rustfmt would lay them out again, and the store's
     # test compares them byte for byte with what weir writes.
     "crates/sluice-events/src/generated/**"
+    "crates/sluice-events/src/generated-host/**"
+    # The Rust above holds the bytes of these files.
+    "crates/sluice-events/schemas/**"
+    "crates/sluice-events/schemas-host/**"
   ];
 
   programs.rustfmt.enable = true;

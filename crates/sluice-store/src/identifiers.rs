@@ -1,5 +1,6 @@
 //! The fields of a branch's events that hold an identifier, in which a long
-//! mixed word is no secret: a digest, a key, a signature or a name.
+//! mixed word is no secret: a digest, a key, a signature, a name, an address,
+//! an id or a path. Every field whose form is not words is one.
 
 /// Those that each event of version 8 has.
 const EACH: [&str; 4] = ["/repository", "/branch", "/host", "/cause"];
@@ -85,6 +86,10 @@ const OWN: &[(&str, &[&str])] = &[
         "v8.ExternalCallStarted",
         &["/call_id", "/target", "/run_id", "/moved_to_ref"],
     ),
+    (
+        "v8.FlakyTestFound",
+        &["/check", "/test", "/found_on_branch", "/combination_id"],
+    ),
     ("v8.LandingCancelled", &["/landing_id"]),
     ("v8.LandingCompleted", &["/landing_id"]),
     ("v8.LandingPushRejected", &["/landing_id"]),
@@ -105,6 +110,26 @@ const OWN: &[(&str, &[&str])] = &[
         ],
     ),
     ("v8.MissingLandingAcceptRequested", &["/requested_by"]),
+    ("v8.PreviewDeclined", &["/preview_id"]),
+    ("v8.PreviewEnded", &["/preview_id"]),
+    ("v8.PreviewReady", &["/preview_id"]),
+    (
+        "v8.PreviewRequested",
+        &["/preview_id", "/requested_by_member", "/requested_host"],
+    ),
+    (
+        "v8.PreviewStarted",
+        &[
+            "/preview_id",
+            "/addresses/*",
+            "/addresses/*/label",
+            "/addresses/*/url",
+        ],
+    ),
+    (
+        "v8.PreviewStopRequested",
+        &["/preview_id", "/requested_by_member"],
+    ),
     ("v8.ReorderRefused", &["/submission_id"]),
     (
         "v8.ReorderRequested",
@@ -128,6 +153,7 @@ const OWN: &[(&str, &[&str])] = &[
             "/executor_grant",
             "/signature_event_ids/*",
             "/file_host",
+            "/pool_job_url",
             "/check_results/*/check",
             "/check_results/*/cache_key",
             "/check_results/*/failed_dependencies/*",
@@ -137,7 +163,10 @@ const OWN: &[(&str, &[&str])] = &[
             "/check_results/*/quarantined_tests_failed/*",
         ],
     ),
-    ("v8.RunLost", &["/run_id", "/failed_step", "/file_host"]),
+    (
+        "v8.RunLost",
+        &["/run_id", "/failed_step", "/file_host", "/pool_job_url"],
+    ),
     (
         "v8.RunPlanned",
         &[
@@ -183,6 +212,27 @@ const OWN: &[(&str, &[&str])] = &[
     ),
     ("v8.SubmissionWithdrawn", &["/submission_id"]),
     (
+        "v8.TestQuarantineRequested",
+        &[
+            "/check",
+            "/test",
+            "/requested_by",
+            "/found_on_branch",
+            "/combination_id",
+        ],
+    ),
+    (
+        "v8.TestQuarantined",
+        &[
+            "/check",
+            "/test",
+            "/approved_by/*",
+            "/approvals/*/approved_by",
+            "/approvals/*/signature",
+        ],
+    ),
+    ("v8.TestReleased", &["/check", "/test"]),
+    (
         "v8.WithdrawalRequested",
         &["/submission_id", "/requested_by"],
     ),
@@ -201,8 +251,8 @@ const OWN: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// The fields of every event of version 8 but for `Decided` and the events of
-/// a preview or a quarantined test, and those of `others`.
+/// The fields of every event of version 8 but for `Decided`, and those of
+/// `others`.
 pub(crate) fn with(others: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
     let names = sluice_events::NAMES.iter();
     let names = names.filter(|name| name.starts_with("v8.") && **name != "v8.SubmitterKept");
@@ -219,12 +269,19 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    use crate::host_events;
 
-    /// The texts, which can hold a secret that somebody printed.
-    const TEXTS: [&str; 3] = ["error_message", "title", "pool_job_url"];
+    /// The words, which can hold a secret that somebody printed. A preview's
+    /// `reason` is its decline's; every other reason is one of a few.
+    const WORDS: [&str; 4] = ["error_message", "title", "command", "reason"];
 
-    /// Each field of `schema` at `at` that takes any text.
+    /// Each field of `schema` at `at` that takes any text. The newest forms say
+    /// each field in its place, so one that is said elsewhere, or in one of
+    /// several ways, would be passed over here.
     fn free(schema: &Value, at: &str, found: &mut Vec<String>) {
+        for key in ["$ref", "$defs", "oneOf", "anyOf", "allOf"] {
+            assert!(schema[key].is_null(), "{at} has {key}, which is not read");
+        }
         for (name, field) in schema["properties"].as_object().into_iter().flatten() {
             free(field, &format!("{at}/{name}"), found);
         }
@@ -244,22 +301,37 @@ mod tests {
         }
     }
 
-    /// A field that is in neither list would have the store refuse an event for
-    /// a long name in it.
+    /// Every field of the newest forms, those of a drive's store and those of
+    /// the store of the host, is words or in its list. A field that is in
+    /// neither would have the store refuse an event for a long name in it. It
+    /// is read from the schemas, so a new field fails here until it is one.
     #[test]
-    fn each_field_of_an_event_is_an_identifier_or_a_text() {
-        let schemas = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sluice-events/schemas/v8");
-        let known = with(&[]);
-        for (name, _) in OWN {
-            let file = schemas.join(format!("{}.schema.json", &name[3..]));
-            let schema = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-            let mut found = Vec::new();
-            free(&schema, "", &mut found);
-            for field in found {
-                let text = TEXTS.iter().any(|t| field.ends_with(&format!("/{t}")));
-                let listed = known.iter().any(|(of, at)| of == name && *at == field);
-                assert!(text != listed, "{name}{field}");
+    fn each_field_of_the_newest_forms_is_words_or_an_identifier() {
+        let of_a_drive = ("schemas/v8", "v8", with(&[]));
+        let of_the_host = ("schemas-host/v1", "v1", host_events::IDENTIFIERS.to_vec());
+        for (folder, version, listed) in [of_a_drive, of_the_host] {
+            let events = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sluice-events");
+            let mut read = 0;
+            for file in std::fs::read_dir(events.join(folder)).unwrap() {
+                let file = file.unwrap().path();
+                let name = file.file_name().unwrap().to_str().unwrap();
+                let name = name.strip_suffix(".schema.json").unwrap();
+                // The old form goes with the rebuild's switch.
+                if ["shared", "Decided", "SubmitterKept"].contains(&name) {
+                    continue;
+                }
+                read += 1;
+                let schema = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+                let mut found = Vec::new();
+                free(&schema, "", &mut found);
+                let of = format!("{version}.{name}");
+                for field in found {
+                    let words = WORDS.iter().any(|w| field.ends_with(&format!("/{w}")));
+                    let listed = listed.iter().any(|(e, at)| *e == of && *at == field);
+                    assert!(words != listed, "{of}{field}");
+                }
             }
+            assert!(read >= 6, "{folder} holds {read} events");
         }
     }
 }

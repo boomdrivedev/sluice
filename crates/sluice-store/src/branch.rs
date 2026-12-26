@@ -445,7 +445,7 @@ fn submitter(kept: &v8::SubmitterKept) -> SqlStatement {
 }
 
 /// The tables as a materializer reads them.
-struct Before<'a, 'b>(&'a MaterializeContext<'b>);
+pub(crate) struct Before<'a, 'b>(pub(crate) &'a MaterializeContext<'b>);
 
 impl Rows for Before<'_, '_> {
     fn rows(&self, sql: &str, binds: &[SqlValue]) -> Result<Vec<Row>, String> {
