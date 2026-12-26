@@ -685,12 +685,33 @@ impl Exec<'_> {
     /// run followed, and what it finished with recorded, the replays it
     /// left unproven run again. Where the host process hands over at a
     /// pause, it ends with [`HandedOver`], where it had got.
+    ///
+    /// Where the run again never finished, what the first run ran itself is
+    /// recorded all the same.
     fn carry_on(
         &self,
         s: &Sluice<'_>,
         out: &mut dyn Write,
         plan: &SessionPlan,
         mut c: Carried,
+    ) -> Result<i32> {
+        let ended = self.to_its_end(s, out, plan, &mut c);
+        let goes_on = matches!(&ended, Err(e) if e.is::<HandedOver>());
+        if let Some(mut first) = c.first.filter(|_| !goes_on) {
+            if s.record_rest(plan, &c.session.head, &mut first.finished) {
+                // The run ended already, whoever still hears this.
+                let _ = self.recorded(out, &c.session.head, first.finished.recorded);
+            }
+        }
+        ended
+    }
+
+    fn to_its_end(
+        &self,
+        s: &Sluice<'_>,
+        out: &mut dyn Write,
+        plan: &SessionPlan,
+        c: &mut Carried,
     ) -> Result<i32> {
         let json = self.json;
         let command = !self.command.is_empty();
@@ -714,7 +735,7 @@ impl Exec<'_> {
                             say(out, json, words)?;
                             return Ok(STOPPED);
                         }
-                        Started::HandedOver => return Err(HandedOver(Box::new(c)).into()),
+                        Started::HandedOver => return Err(HandedOver(Box::new(c.clone())).into()),
                     }
                 }
             };
@@ -737,7 +758,7 @@ impl Exec<'_> {
                         false,
                         None,
                         &following.place.env,
-                        &c,
+                        c,
                         FAILED,
                         (&[], None),
                     )?;
@@ -745,7 +766,7 @@ impl Exec<'_> {
                 }
                 Followed::HandedOver => {
                     c.at = At::Running(following);
-                    return Err(HandedOver(Box::new(c)).into());
+                    return Err(HandedOver(Box::new(c.clone())).into());
                 }
             };
             // Recorded only when the worktree holds exactly its
@@ -757,10 +778,10 @@ impl Exec<'_> {
                 place: following.place.clone(),
                 run: following.run.clone(),
             };
-            let (place, run, finished) = match c.first.take() {
+            let (place, run, finished) = match c.first.clone() {
                 None => {
                     let mut finished =
-                        s.finish_session(plan, &c.session, &started, command, &report)?;
+                        s.read_session(plan, &c.session, &started, command, &report)?;
                     // A replay no pass the gate counts proved runs again, here,
                     // with no replay, waiting for room as the first run did
                     // (`a-replay-counts-only-through-a-trusted-pass-for-its-key`);
@@ -775,7 +796,7 @@ impl Exec<'_> {
                         let again = SessionWork::Again(
                             finished.unproven.iter().map(|u| u.task.clone()).collect(),
                         );
-                        say(out, json, &opening(&again, &self.branch, &plan.base))?;
+                        let opening = opening(&again, &self.branch, &plan.base);
                         c.work = again;
                         c.first = Some(FirstRun {
                             place: following.place,
@@ -785,17 +806,19 @@ impl Exec<'_> {
                         c.at = At::Waiting {
                             told: Default::default(),
                         };
+                        say(out, json, &opening)?;
                         continue;
                     }
                     (following.place, following.run, finished)
                 }
                 Some(first) => {
                     let finished =
-                        s.finish_again(plan, &c.session, &started, &report, &first.finished)?;
+                        s.read_run_again(plan, &c.session, &started, &report, &first.finished)?;
+                    c.first = None;
                     (first.place, first.run, finished)
                 }
             };
-            return self.conclude(s, out, &c, &place, &run, finished);
+            return self.conclude(s, out, plan, c, &place, &run, finished);
         }
     }
 
@@ -814,63 +837,38 @@ impl Exec<'_> {
     }
 
     /// What a finished run is told with, by its first run, `place` and
-    /// `run`: its summary, what it recorded, and its exit.
+    /// `run`: its summary, what it recorded, and its exit. The store may keep
+    /// it waiting, so the summary comes before the store is given anything.
+    #[allow(clippy::too_many_arguments)]
     fn conclude(
         &self,
         s: &Sluice<'_>,
         out: &mut dyn Write,
+        plan: &SessionPlan,
         c: &Carried,
         place: &Place,
         run: &RunHandle,
-        finished: Finished,
+        mut finished: Finished,
     ) -> Result<i32> {
         let json = self.json;
         let command = !self.command.is_empty();
-        let report = finished.report;
+        let report = finished.report.clone();
         // Told before the place can be released, while the runner's records
         // in it stand.
         spans(s.seams().tests, run, &self.branch, &report);
-        self.summary(out, &report, command, &finished.quarantined)?;
+        let told = self.summary(out, &report, command, &finished.quarantined);
         // The list could not be read, so each failure counted, and that is
         // said with the run.
-        if let Some(why) = &finished.quarantine_unread {
-            say(out, json, &words::quarantine_unread(why))?;
-        }
+        let told = told.and_then(|()| match &finished.quarantine_unread {
+            Some(why) => say(out, json, &words::quarantine_unread(why)),
+            None => Ok(()),
+        });
+        let told = told.and_then(|()| Ok(out.flush()?));
+        // Recorded though nobody hears it any more.
+        finished = s.record_ended(plan, &c.session, &place.name, finished);
+        told?;
         unkept(finished.unkept.map_or(Ok(()), |e| Err(anyhow::anyhow!(e))));
-        let recorded = match finished.recorded {
-            Recorded::Written(n) => {
-                let head = c.session.head.short();
-                let text = match n {
-                    0 => format!("recorded already under their keys for {head}"),
-                    1 => format!("recorded 1 result under its key for {head}"),
-                    n => format!("recorded {n} results under their keys for {head}"),
-                };
-                say(out, json, &text)?;
-                true
-            }
-            Recorded::NotClean => {
-                say(out, json, "not recorded: worktree is not clean")?;
-                false
-            }
-            Recorded::Changed { moved_to, paths } => {
-                say(
-                    out,
-                    json,
-                    &changed_text(&c.session.head, moved_to.as_ref(), &paths),
-                )?;
-                false
-            }
-            Recorded::Refused { kept, why } => {
-                let text = match kept {
-                    0 => format!("not recorded: {why}"),
-                    1 => format!("not all recorded, 1 result stands: {why}"),
-                    n => format!("not all recorded, {n} results stand: {why}"),
-                };
-                say(out, json, &text)?;
-                false
-            }
-            Recorded::Nothing => false,
-        };
+        let recorded = self.recorded(out, &c.session.head, finished.recorded)?;
         let code = match command {
             true => self
                 .host
@@ -894,6 +892,41 @@ impl Exec<'_> {
             (&finished.quarantined, finished.quarantine_unread.as_deref()),
         )?;
         Ok(code)
+    }
+
+    /// Says what was recorded of a run at `head`, and whether all of it was.
+    fn recorded(&self, out: &mut dyn Write, head: &Rev, recorded: Recorded) -> Result<bool> {
+        let json = self.json;
+        Ok(match recorded {
+            Recorded::Written(n) => {
+                let head = head.short();
+                let text = match n {
+                    0 => format!("recorded already under their keys for {head}"),
+                    1 => format!("recorded 1 result under its key for {head}"),
+                    n => format!("recorded {n} results under their keys for {head}"),
+                };
+                say(out, json, &text)?;
+                true
+            }
+            Recorded::NotClean => {
+                say(out, json, "not recorded: worktree is not clean")?;
+                false
+            }
+            Recorded::Changed { moved_to, paths } => {
+                say(out, json, &changed_text(head, moved_to.as_ref(), &paths))?;
+                false
+            }
+            Recorded::Refused { kept, why } => {
+                let text = match kept {
+                    0 => format!("not recorded: {why}"),
+                    1 => format!("not all recorded, 1 result stands: {why}"),
+                    n => format!("not all recorded, {n} results stand: {why}"),
+                };
+                say(out, json, &text)?;
+                false
+            }
+            Recorded::Nothing => false,
+        })
     }
 
     /// Room for a run of `work` asked of the host process, which holds the

@@ -5,6 +5,7 @@
 
 use crate::support;
 use std::cell::Cell;
+use std::sync::{Arc, Mutex};
 
 use clap::Parser;
 use sluice::profiles::github::workflows;
@@ -518,6 +519,120 @@ fn a_run_recorded_in_part_says_so() {
     let told = "not all recorded, 200 results stand: the store refused an event: it is too large\n";
     assert!(out.contains(told), "{out}");
     assert_eq!(recorded(&f).len(), 200);
+}
+
+/// What a command said, readable while it goes on, and what is done once it
+/// said that it runs replays again.
+struct Told {
+    said: Arc<Mutex<Vec<u8>>>,
+    again: Box<dyn Fn()>,
+}
+
+impl std::io::Write for Told {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.said.lock().unwrap().extend(bytes);
+        if String::from_utf8_lossy(bytes).contains("running them again") {
+            (self.again)();
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The checks of `unit/a`, where `a:test` has a pass under another grant alone
+/// and `b:test` never ran: the first is replayed and runs again.
+fn with_a_replay_and_a_run() -> Arc<Fakes> {
+    let f = setup(POLICY);
+    work(&f, &[("a/lib", Some("2"))]);
+    f.world.grant(Some("open:1"));
+    exec(&f, &[]);
+    f.world.grant(Some("open:2"));
+    work(&f, &[("a/lib", Some("2")), ("b/lib", Some("2"))]);
+    Arc::new(f)
+}
+
+/// `sluice exec` in `unit/a`, pausing as `pause` says, and doing `again` once
+/// it says that it runs replays again.
+fn exec_told(
+    f: &Fakes,
+    pause: &dyn Pause,
+    said: &Arc<Mutex<Vec<u8>>>,
+    again: impl Fn() + 'static,
+) -> i32 {
+    let host = support::FakeHost::new(f.world.clone(), 0);
+    let cli = Cli::try_parse_from(["sluice", "exec", BRANCH, "--worktree", "unit/a"]).unwrap();
+    let mut told = Told {
+        said: said.clone(),
+        again: Box::new(again),
+    };
+    run(
+        cli,
+        f.seams(),
+        &host,
+        &host,
+        &(),
+        &f.clock,
+        pause,
+        &mut told,
+    )
+    .unwrap()
+}
+
+/// The store takes nothing while its cloud is away, for however long that is.
+/// What the checks found is told and left on the worktree before the store is
+/// given anything, that of the run before the run again too.
+#[test]
+fn what_the_checks_found_is_told_before_the_store_is_given_it() {
+    let f = with_a_replay_and_a_run();
+    let said: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let given = Arc::new(Mutex::new(Vec::new()));
+    let (world, seen, notes) = (f.clone(), said.clone(), given.clone());
+    f.world.before_facts(move || {
+        let said = String::from_utf8(seen.lock().unwrap().clone()).unwrap();
+        let places = sluice_seams::Checkout::session_places(&world.checkout).unwrap();
+        let last = places[0].last_result.as_ref().map(|l| l.outcome);
+        notes.lock().unwrap().push((said, last));
+    });
+    let code = exec_told(&f, &rounds(), &said, || ());
+    assert_eq!(code, LANDED);
+    let given = given.lock().unwrap();
+    assert_eq!(given.len(), 2, "{given:?}");
+    for (said, last) in given.iter() {
+        assert!(said.contains("passed: 2 tasks\n"), "{said}");
+        assert_eq!(*last, Some(sluice_seams::RunOutcome::Pass));
+    }
+    let said = String::from_utf8(said.lock().unwrap().clone()).unwrap();
+    assert!(
+        said.contains("recorded 2 results under their keys"),
+        "{said}"
+    );
+    let places = sluice_seams::Checkout::session_places(&f.checkout).unwrap();
+    assert!(places[0].last_result.as_ref().unwrap().recorded);
+}
+
+/// The run again of a replay is stopped: what the run before it ran itself is
+/// recorded all the same, and the worktree's last result says that it stopped.
+#[test]
+fn a_stopped_run_again_leaves_what_the_run_before_it_ran() {
+    let f = with_a_replay_and_a_run();
+    let said: Arc<Mutex<Vec<u8>>> = Arc::default();
+    let stop = Rounds {
+        n: Cell::new(0),
+        rounds: 0,
+    };
+    let world = f.world.clone();
+    let code = exec_told(&f, &stop, &said, move || world.hold_runs(true));
+    let said = String::from_utf8(said.lock().unwrap().clone()).unwrap();
+    assert_eq!(code, STOPPED, "{said}");
+    assert!(said.contains("stopped: the run again was ended"), "{said}");
+    let pass = |task: &str| (task.to_string(), Outcome::Pass);
+    assert_eq!(recorded(&f), [pass("a:test"), pass("b:test")]);
+    let places = sluice_seams::Checkout::session_places(&f.checkout).unwrap();
+    let last = places[0].last_result.as_ref().unwrap();
+    assert_eq!(last.outcome, sluice_seams::RunOutcome::Stopped);
 }
 
 /// Ctrl-C on a session's checks, or a client killed while its checks run,

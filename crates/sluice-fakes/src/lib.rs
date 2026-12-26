@@ -729,6 +729,8 @@ struct Inner {
     synced: BTreeSet<String>,
     /// The drives whose store's reads fail from now, each with its words.
     store_read_fails: BTreeMap<String, String>,
+    /// What is done before the store takes facts that rest on nothing.
+    before_facts: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The words that each read of results fails with, from now.
     results_fail: Option<String>,
     /// The words that the branches' store refuses each fact with, from now.
@@ -2526,6 +2528,12 @@ impl World {
     /// Each event written so far, of every branch, in order.
     pub fn events(&self) -> Vec<Event> {
         self.0.locked().events.clone()
+    }
+
+    /// From now, `then` is done each time before the store of the branches
+    /// takes facts that rest on nothing, as while its cloud is away.
+    pub fn before_facts(&self, then: impl Fn() + Send + Sync + 'static) {
+        self.0.locked().before_facts = Some(Arc::new(then));
     }
 
     /// From now, each read of the results fails with `words`; with `None`,
@@ -6422,6 +6430,10 @@ impl State for FakeState {
     }
 
     fn note(&self, facts: Vec<Event>, files: Brought) -> Result<()> {
+        let before = self.0 .0.locked().before_facts.clone();
+        if let Some(before) = before {
+            before();
+        }
         let mut inner = self.0 .0.locked();
         if let Some(words) = &inner.refuses_facts {
             bail!("{words}");

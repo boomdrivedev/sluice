@@ -233,6 +233,9 @@ pub struct Finished {
     /// not and the run failed: each failure counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quarantine_unread: Option<String>,
+    /// The reports, as they ended, whose results are not recorded yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unrecorded: Vec<RunReport>,
 }
 
 /// A session's place freed because its worktree no longer exists, as the
@@ -490,9 +493,9 @@ impl Sluice<'_> {
     /// The run saves nothing of its place: what its tools built is shared
     /// through the host's caches, which its runs are given.
     ///
-    /// Every finished run, recorded or not, then leaves how it ended on its
-    /// place, after its results, so a reader that finds it recorded finds
-    /// the results. It decides nothing
+    /// Every finished run, recorded or not, leaves how it ended on its
+    /// place, and says that it is recorded once its results are, so a reader
+    /// that finds it recorded finds the results. It decides nothing
     /// (`a-sessions-place-keeps-its-last-runs-result`), so a failure to keep
     /// it is given back, never raised.
     ///
@@ -507,14 +510,28 @@ impl Sluice<'_> {
         command: bool,
         report: &RunReport,
     ) -> Result<Finished> {
-        self.finish_session_run(plan, session, started, command, report, None)
+        let finished = self.read_session(plan, session, started, command, report)?;
+        Ok(self.record_ended(plan, session, &started.place.name, finished))
     }
 
-    /// A run again of `first`'s unproven replays, finished as
-    /// [`Sluice::finish_session`] finishes a run, read and recorded on its
-    /// own; what the session is told and left on its place is the two runs
-    /// joined, this run's checks in place of the replays they ran.
-    pub fn finish_again(
+    /// [`Sluice::finish_session`] but for its results, which
+    /// [`Sluice::record_ended`] records once the session was told of them.
+    pub fn read_session(
+        &self,
+        plan: &SessionPlan,
+        session: &Session,
+        started: &SessionStart,
+        command: bool,
+        report: &RunReport,
+    ) -> Result<Finished> {
+        self.read_session_run(plan, session, started, command, report, None)
+    }
+
+    /// A run again of `first`'s unproven replays, read as
+    /// [`Sluice::read_session`] reads a run, its results its own; what the
+    /// session is told and left on its place is the two runs joined, this
+    /// run's checks in place of the replays they ran.
+    pub fn read_run_again(
         &self,
         plan: &SessionPlan,
         session: &Session,
@@ -522,10 +539,10 @@ impl Sluice<'_> {
         report: &RunReport,
         first: &Finished,
     ) -> Result<Finished> {
-        self.finish_session_run(plan, session, started, false, report, Some(first))
+        self.read_session_run(plan, session, started, false, report, Some(first))
     }
 
-    fn finish_session_run(
+    fn read_session_run(
         &self,
         plan: &SessionPlan,
         session: &Session,
@@ -538,7 +555,8 @@ impl Sluice<'_> {
             true => report.clone(),
             false => self.after_run(&started.run, &plan.policy.limits, report.clone())?,
         };
-        let recorded = self.record_finished(plan, session, started, command, report)?;
+        let recorded = self.may_record(session, started, command, report);
+        let to_record = matches!(recorded, Recorded::Written(_)).then(|| report.clone());
         let (report, unproven) = &match command {
             true => (report.clone(), Vec::new()),
             false => self.read_replays(plan, &session.head, report.clone()),
@@ -560,10 +578,66 @@ impl Sluice<'_> {
             None => (report.clone(), recorded),
             Some(f) => (
                 joined(&f.report, report),
-                joined_recorded(&f.recorded, recorded),
+                joined_recorded(&f.recorded, &recorded),
             ),
         };
         let recorded = recorded.clone();
+        let mut unrecorded = first.map_or_else(Vec::new, |f| f.unrecorded.clone());
+        unrecorded.extend(to_record);
+        let mut finished = Finished {
+            recorded,
+            report: report.clone(),
+            unkept: None,
+            unproven: unproven.clone(),
+            quarantined,
+            quarantine_unread,
+            unrecorded,
+        };
+        let place = &started.place.name;
+        finished.unkept = self.leave_finished(plan, session, place, command, &finished);
+        Ok(finished)
+    }
+
+    /// Records what `finished` still has to, and says so on `place`, where
+    /// how it ended is left already. Where the store's cloud is away this
+    /// waits for it, so what the checks found is told first.
+    pub fn record_ended(
+        &self,
+        plan: &SessionPlan,
+        session: &Session,
+        place: &str,
+        mut finished: Finished,
+    ) -> Finished {
+        if self.record_rest(plan, &session.head, &mut finished)
+            && matches!(finished.recorded, Recorded::Written(_))
+        {
+            finished.unkept = self.leave_finished(plan, session, place, false, &finished);
+        }
+        finished
+    }
+
+    /// Records the results that `finished` still has to, and leaves its place
+    /// as it is: what a run is owed whose run again never finished. False
+    /// where there are none.
+    pub fn record_rest(&self, plan: &SessionPlan, head: &Rev, finished: &mut Finished) -> bool {
+        let reports = std::mem::take(&mut finished.unrecorded);
+        for report in &reports {
+            let now = self.record_session(plan, head, report);
+            finished.recorded = joined_recorded(&finished.recorded, &now);
+        }
+        !reports.is_empty()
+    }
+
+    /// Leaves how `finished` ended on `place`, and says why where it cannot.
+    fn leave_finished(
+        &self,
+        plan: &SessionPlan,
+        session: &Session,
+        place: &str,
+        command: bool,
+        finished: &Finished,
+    ) -> Option<String> {
+        let report = &finished.report;
         let outcome = if report.timed_out {
             RunOutcome::TimedOut
         } else if passed(report) {
@@ -573,7 +647,8 @@ impl Sluice<'_> {
         } else {
             RunOutcome::NotRun
         };
-        let written = matches!(recorded, Recorded::Written(_));
+        let written =
+            finished.unrecorded.is_empty() && matches!(finished.recorded, Recorded::Written(_));
         // What the run is worth when its head is submitted: its passes,
         // recorded, under an executor the gate trusts, read as a ran result
         // is read, with the gate read from the branch's current revision. A
@@ -591,25 +666,9 @@ impl Sluice<'_> {
                     .iter()
                     .any(|t| t.outcome == Outcome::Pass && !report.never_cached.contains(&t.task)),
         });
-        let unkept = self
-            .leave_result(
-                &started.place.name,
-                &session.head,
-                command,
-                outcome,
-                written,
-                worth,
-            )
+        self.leave_result(place, &session.head, command, outcome, written, worth)
             .err()
-            .map(|e| format!("{e:#}"));
-        Ok(Finished {
-            recorded,
-            report: report.clone(),
-            unkept,
-            unproven: unproven.clone(),
-            quarantined,
-            quarantine_unread,
-        })
+            .map(|e| format!("{e:#}"))
     }
 
     /// A session run's own fails read against the repository's list as the
@@ -763,19 +822,20 @@ impl Sluice<'_> {
         self.seams.checkout.ran(place, &last)
     }
 
-    fn record_finished(
+    /// Whether the results of a finished run may be recorded: none written
+    /// yet where they may, and else why nothing is.
+    fn may_record(
         &self,
-        plan: &SessionPlan,
         session: &Session,
         started: &SessionStart,
         command: bool,
         report: &RunReport,
-    ) -> Result<Recorded> {
+    ) -> Recorded {
         if command || report.timed_out {
-            return Ok(Recorded::Nothing);
+            return Recorded::Nothing;
         }
         if !session.dirty.is_empty() {
-            return Ok(Recorded::NotClean);
+            return Recorded::NotClean;
         }
         let worktree = started.place.path.to_string_lossy();
         // The worktree must still hold exactly the head the run started on
@@ -785,19 +845,19 @@ impl Sluice<'_> {
         match self.seams.driver.session(&worktree) {
             Ok(now) if now.head == session.head && now.dirty.is_empty() => {}
             Ok(now) => {
-                return Ok(Recorded::Changed {
+                return Recorded::Changed {
                     moved_to: (now.head != session.head).then_some(now.head),
                     paths: now.dirty,
-                })
+                }
             }
             Err(_) => {
-                return Ok(Recorded::Changed {
+                return Recorded::Changed {
                     moved_to: None,
                     paths: Vec::new(),
-                })
+                }
             }
         }
-        Ok(self.record_session(plan, &session.head, report))
+        Recorded::Written(0)
     }
 
     /// A clean session run's observed results, recorded under their keys as
@@ -931,10 +991,21 @@ fn joined(first: &RunReport, again: &RunReport) -> RunReport {
 
 /// What two runs recorded, as one: their results written, counted
 /// together, or why the one that wrote none did not.
-fn joined_recorded(first: &Recorded, again: Recorded) -> Recorded {
+fn joined_recorded(first: &Recorded, again: &Recorded) -> Recorded {
     match (first, again) {
         (Recorded::Written(a), Recorded::Written(b)) => Recorded::Written(a + b),
-        (Recorded::Written(_), again) => again,
+        (Recorded::Written(a), Recorded::Refused { kept: b, why })
+        | (Recorded::Refused { kept: a, why }, Recorded::Refused { kept: b, .. }) => {
+            Recorded::Refused {
+                kept: a + b,
+                why: why.clone(),
+            }
+        }
+        (Recorded::Refused { kept, why }, Recorded::Written(b)) => Recorded::Refused {
+            kept: kept + b,
+            why: why.clone(),
+        },
+        (Recorded::Written(_), again) => again.clone(),
         (first, _) => first.clone(),
     }
 }
