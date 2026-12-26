@@ -4298,7 +4298,7 @@ impl Pulls {
                         lead,
                     }) => {
                         let why = crate::words::asked_out(e.id, &branch, state, lead.as_deref());
-                        said.push_str(&format!(" · {why}"));
+                        said.push_str(&format!(" · {why}; sluice wait {} tells its end", e.id));
                     }
                     Ok(Withdrew::Already) | Err(_) => {}
                 }

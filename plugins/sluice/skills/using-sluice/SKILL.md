@@ -497,3 +497,7 @@ sluice withdraw 14 --as "$me"
 `--as` must match the agent recorded on the submission (`from.agent`):
 `SLUICE_AGENT` when it was set at submit, else the branch name. A
 submission's order is fixed once it is under test.
+
+A withdrawal that answers `asked to withdraw #14` is not done yet: the
+submission is landing, or another host leads the branch. It can still land,
+so run `sluice wait 14`, which tells its end.
