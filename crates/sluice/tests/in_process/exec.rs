@@ -421,6 +421,33 @@ fn a_check_that_fails_while_the_system_stood_is_recorded_as_failed() {
     );
 }
 
+/// The store refuses the event of an agent's own run: the command says so in
+/// the store's words, and its exit is that of the checks, passed or failed.
+/// Once the store takes events again, the same run is recorded.
+#[test]
+fn a_run_that_the_store_refuses_ends_as_its_checks_did() {
+    let refused = "not recorded: the results were refused: the disk is full\n";
+    for (outcome, exit) in [(Outcome::Pass, LANDED), (Outcome::Fail, FAILED)] {
+        let f = setup(POLICY);
+        work(&f, &[("a/lib", Some("2"))]);
+        if outcome == Outcome::Fail {
+            f.world.fails_with("a:test", "a/lib", "2");
+        }
+        f.world.refuse_facts(Some("the disk is full"));
+        let (code, out) = exec(&f, &[]);
+        assert_eq!(code, exit, "{out}");
+        assert!(out.contains(refused), "{out}");
+        assert!(!out.contains("recorded 1 result"), "{out}");
+        assert_eq!(recorded(&f), []);
+
+        // Nothing proves a pass that the runner kept, so the check runs again.
+        f.world.refuse_facts(None);
+        let (code, out) = exec(&f, &[]);
+        assert_eq!(code, exit, "{out}");
+        assert_eq!(recorded(&f), [("a:test".to_string(), outcome)]);
+    }
+}
+
 /// Ctrl-C on a session's checks, or a client killed while its checks run,
 /// exec's part: a run stopped while it goes, as `sluice host` stops it when
 /// its client's side closes or its client is gone, is ended, its slot given
@@ -442,6 +469,7 @@ fn a_stopped_run_is_ended_and_left_on_the_worktree_as_stopped() {
         "{out}"
     );
     assert_eq!(f.world.results_log(), "");
+    assert!(f.world.events().is_empty(), "{:?}", f.world.events());
     assert_eq!(
         sluice_seams::Tests::running(&f.tests).unwrap().sessions,
         0,

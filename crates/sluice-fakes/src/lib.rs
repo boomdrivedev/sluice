@@ -729,6 +729,8 @@ struct Inner {
     synced: BTreeSet<String>,
     /// The drives whose store's reads fail from now, each with its words.
     store_read_fails: BTreeMap<String, String>,
+    /// The words that the branches' store refuses each fact with, from now.
+    refuses_facts: Option<String>,
     /// The drives whose store's adds fail from now, each with its words.
     store_add_fails: BTreeMap<String, String>,
     /// When each host last failed to record a delivery, by the host, the
@@ -2522,6 +2524,12 @@ impl World {
     /// Each event written so far, of every branch, in order.
     pub fn events(&self) -> Vec<Event> {
         self.0.locked().events.clone()
+    }
+
+    /// From now, the store of the branches refuses each fact that rests on
+    /// nothing, such as an agent's own run, with `words`; with `None`, none.
+    pub fn refuse_facts(&self, words: Option<&str>) {
+        self.0.locked().refuses_facts = words.map(str::to_string);
     }
 
     /// The words this host's reads of `branch`'s records are refused with.
@@ -6407,6 +6415,9 @@ impl State for FakeState {
 
     fn note(&self, facts: Vec<Event>, files: Brought) -> Result<()> {
         let mut inner = self.0 .0.locked();
+        if let Some(words) = &inner.refuses_facts {
+            bail!("{words}");
+        }
         for fact in facts {
             let mut none = BranchLine::load("", Snapshot::default())?;
             World::stands(&mut inner, &mut none, &fact, &files);

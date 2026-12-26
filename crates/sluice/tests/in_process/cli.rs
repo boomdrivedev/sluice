@@ -5331,7 +5331,7 @@ fn exec_records_a_clean_run_and_not_a_dirty_one() {
         assert_eq!(l.kind, sluice_core::records::ResultKind::Ran);
         assert_eq!(l.combination, head);
         assert_eq!(l.branch, BRANCH);
-        assert_eq!(l.worktree.as_deref(), Some("a"), "its folder's name");
+        assert_eq!(l.worktree.as_deref(), Some(""), "an agent's own");
         assert_eq!(l.host.as_deref(), Some("this-host"));
         let e = l.executor.as_ref().unwrap();
         assert_eq!((e.kind.as_str(), e.confined), ("open", false));
@@ -6508,7 +6508,7 @@ fn exec_names_a_check_failed_by_its_dependency() {
     assert!(!l.hash.is_empty());
     assert_eq!(l.kind, sluice_core::records::ResultKind::Ran);
     assert_eq!(l.combination, head);
-    assert_eq!(l.worktree.as_deref(), Some("a"), "its folder's name");
+    assert_eq!(l.worktree.as_deref(), Some(""), "an agent's own");
     let last = &overview_doc(&f, 0)["sessions"][0]["last_result"];
     assert_eq!(last["outcome"], "fail", "{last}");
     assert_eq!(last["recorded"], true, "{last}");

@@ -7,6 +7,7 @@
 
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
+use sluice_seams::too_large::result_too_large;
 use sluice_seams::{
     GoneRelease, Guard, LastResult, Limits, Outcome, Part, Place, ReleasePolicy, Rev, RunHandle,
     RunOutcome, RunReport, RunRequest, Session, SessionPlace, SessionRunKind, Source, TaskProgress,
@@ -196,6 +197,10 @@ pub enum Recorded {
     },
     /// Nothing: a command, or a run that hit its time limit.
     Nothing,
+    /// Not all of them: the store refused an event, or one result is larger
+    /// than a signature may hold, with these words. What the checks found
+    /// stands all the same.
+    Refused(String),
 }
 
 /// A finished session run: what it recorded, the report as it was read,
@@ -780,23 +785,21 @@ impl Sluice<'_> {
                 })
             }
         }
-        let n = self.record_session(plan, &session.head, &worktree, report)?;
-        Ok(Recorded::Written(n))
+        self.record_session(plan, &session.head, report)
     }
 
     /// A clean session run's observed results, recorded under their keys as
-    /// runs on `head` from `worktree`, a task a check was failed by as a
-    /// check (`a-task-that-failed-a-check-fails-it-under-its-own-key`); a
-    /// replay is never recorded as a run
+    /// runs on `head`, a task a check was failed by as a check
+    /// (`a-task-that-failed-a-check-fails-it-under-its-own-key`); a replay is
+    /// never recorded as a run
     /// (`an-outcome-is-observed-and-a-replay-says-it-is-one`). Returns how
-    /// many were written.
+    /// many were written, or the words that they were refused with.
     pub fn record_session(
         &self,
         plan: &SessionPlan,
         head: &Rev,
-        worktree: &str,
         report: &RunReport,
-    ) -> Result<usize> {
+    ) -> Result<Recorded> {
         let now = self.now();
         // Ask for the results of the keys this run observed alone, never
         // the whole log.
@@ -815,11 +818,6 @@ impl Sluice<'_> {
         // (`a-replay-counts-only-through-a-trusted-pass-for-its-key`); none
         // where the policy names no system for it.
         let system = self.home_system(&plan.base)?;
-        // Its folder's name alone: the results go to every copy of the store,
-        // and no path of this computer goes with them.
-        let folder = std::path::Path::new(worktree).file_name();
-        let folder = folder.map(|name| name.to_string_lossy().into_owned());
-        let folder = folder.unwrap_or_default();
         let mut lines = Vec::new();
         for t in report.tasks.iter().chain(&report.dependencies) {
             if !matches!(t.source, Source::Ran { .. }) {
@@ -831,7 +829,8 @@ impl Sluice<'_> {
                 &report.executor,
                 &plan.branch,
                 head,
-                Some(&folder),
+                // An agent's own, with no name: no event says its folder.
+                Some(""),
                 system.as_deref(),
             );
             if !have.iter().any(|x| x.same_as(&r)) {
@@ -839,7 +838,7 @@ impl Sluice<'_> {
             }
         }
         if lines.is_empty() {
-            return Ok(0);
+            return Ok(Recorded::Written(0));
         }
         // One event for each part of them that one holds, with its signature.
         let (mut facts, mut files) = (Vec::new(), sluice_seams::Brought::default());
@@ -847,7 +846,13 @@ impl Sluice<'_> {
             let mut signed = Vec::new();
             if plan.rules.signed {
                 let bytes: Vec<u8> = lines.iter().flat_map(crate::records::to_line).collect();
-                signed = self.seams.state.signed(&plan.branch, &bytes)?.runs;
+                signed = match self.seams.state.signed(&plan.branch, &bytes) {
+                    Ok(signed) => signed.runs,
+                    Err(e) => match result_too_large(&e) {
+                        Some(why) => return Ok(Recorded::Refused(why.to_string())),
+                        None => return Err(e),
+                    },
+                };
             }
             let of = results::AgentRun {
                 repository: &self.peer.repository,
@@ -862,8 +867,10 @@ impl Sluice<'_> {
             facts.extend(events);
             files.small.extend(brought.small);
         }
-        self.seams.state.note(facts, files)?;
-        Ok(lines.len())
+        Ok(match self.seams.state.note(facts, files) {
+            Ok(()) => Recorded::Written(lines.len()),
+            Err(why) => Recorded::Refused(format!("{why:#}")),
+        })
     }
 }
 
@@ -1329,6 +1336,136 @@ mod tests {
         assert_eq!(finished.report.tasks.len(), 2);
         assert!(last.recorded);
         assert_eq!(last.reused, Some(true));
+    }
+
+    /// The ends of the agents' own runs that `f`'s store holds, in order.
+    fn ends(f: &Fakes) -> Vec<sluice_events::v8::AgentRunFinished> {
+        let end = |event| match event {
+            sluice_events::Event::AgentRunFinished(end) => Some(end),
+            _ => None,
+        };
+        f.world.events().into_iter().filter_map(end).collect()
+    }
+
+    /// `an-outcome-is-observed-and-a-replay-says-it-is-one`: a run whose first
+    /// result is a replay records what it ran alone, under the grant and the
+    /// reach that held it, which are not those of the replay's own run.
+    #[test]
+    fn a_run_that_starts_with_a_replay_says_what_held_what_it_ran() {
+        let (f, head) = with_a_live_check();
+        f.world.task("a:test", "a/");
+        f.world.task("b:test", "b/");
+        f.world.grant(Some("open:1"));
+        exec(&f);
+
+        let next = f.world.work(&head, &[("b/lib", Some("1"))]);
+        f.world.session("/w/a", "agent-a", &next);
+        f.world.replays("a:live");
+        f.world.grant(Some("open:2"));
+        let (ran, _) = exec(&f);
+        assert!(
+            matches!(ran.report.tasks[0].source, Source::Replayed { .. }),
+            "{:?}",
+            ran.report.tasks
+        );
+        assert_eq!(ran.recorded, super::Recorded::Written(1));
+        let ends = ends(&f);
+        assert_eq!(ends.len(), 2);
+        assert_eq!(ends[0].executor_grant.as_deref(), Some("open:1"));
+        let end = &ends[1];
+        assert_eq!(end.executor_grant.as_deref(), Some("open:2"));
+        assert_eq!(end.revision, next.0);
+        let checks: Vec<_> = end.check_results.iter().collect();
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        assert_eq!(
+            (checks[0].check.as_str(), checks[0].from_cache),
+            ("b:test", false)
+        );
+    }
+
+    /// A run whose check gives no report, or one that nobody can read, is
+    /// recorded as it ended and names no test.
+    #[test]
+    fn a_run_with_no_report_names_no_test() {
+        use sluice_events::v8::AgentRunFinishedCheckResultsItemOutcome as Said;
+        let unread = sluice_seams::TaskTests::Unread {
+            why: "no such file".into(),
+        };
+        for report in [None, Some(unread)] {
+            let (f, _) = with_a_live_check();
+            f.world.flaky("a:live", &[Outcome::Fail]);
+            f.world.tests_of("a:live", report.clone());
+            let (finished, _) = exec(&f);
+            assert!(!super::passed(&finished.report));
+            assert_eq!(finished.recorded, super::Recorded::Written(1));
+            let end = ends(&f).remove(0);
+            let check = &end.check_results[0];
+            assert!(matches!(check.outcome, Said::Failed), "{check:?}");
+            assert!(check.failed_tests.is_empty());
+            assert_eq!(check.test_report_sha256.is_some(), report.is_some());
+            if report.is_some() {
+                assert_eq!(check.failed_test_count, None);
+            }
+        }
+    }
+
+    /// `a-keys-results-are-weighed-only-under-one-grant`: the pass that an
+    /// agent's own run recorded answers for a replay of its key under the
+    /// same grant, and for none under another.
+    #[test]
+    fn a_pass_of_a_run_counts_only_under_its_grant() {
+        let (f, _) = with_a_live_check();
+        f.world.task("a:test", "a/");
+        f.world.grant(Some("open:1"));
+        exec(&f);
+        f.world.replays("a:live");
+        let (alike, _) = exec(&f);
+        assert!(alike.unproven.is_empty(), "{:?}", alike.unproven);
+
+        f.world.grant(Some("open:2"));
+        let (other, _) = exec(&f);
+        let unproven: Vec<&str> = other.unproven.iter().map(|u| u.task.as_str()).collect();
+        assert_eq!(unproven, ["a:live", "a:test"]);
+        assert_eq!(ends(&f).len(), 1, "a replay is no run");
+    }
+
+    /// The store refuses the run's event: what the checks found stands, and
+    /// neither the store nor the worktree's last result says that it is kept.
+    #[test]
+    fn a_run_that_the_store_refuses_keeps_its_outcome() {
+        let (f, _) = with_a_live_check();
+        f.world.task("a:test", "a/");
+        f.world.refuse_facts(Some("the disk is full"));
+        let (finished, last) = exec(&f);
+        let refused = super::Recorded::Refused("the disk is full".into());
+        assert_eq!(finished.recorded, refused);
+        assert!(super::passed(&finished.report));
+        assert_eq!(last.outcome, sluice_seams::RunOutcome::Pass);
+        assert_eq!((last.recorded, last.reused), (false, Some(false)));
+        assert!(f.world.events().is_empty());
+    }
+
+    /// One result that no signature can hold: nothing of the run is recorded,
+    /// and what its checks found stands.
+    #[test]
+    fn a_run_with_a_result_too_large_to_sign_keeps_its_outcome() {
+        let f = Fakes::new();
+        let policy = signed(true, "box", "other", None, "");
+        let base = f
+            .world
+            .init("main", &[(POLICY_PATH, &policy), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        f.world.on_remote("main");
+        f.world.signs_as("box");
+        let head = f.world.work(&base, &[("a/lib", Some("2"))]);
+        f.world.session("/w/a", "agent-a", &head);
+        f.world.too_large(Some("a:test"));
+        let (finished, last) = exec(&f);
+        let refused = super::Recorded::Refused("the result of a:test is too large".into());
+        assert_eq!(finished.recorded, refused);
+        assert!(super::passed(&finished.report));
+        assert!(!last.recorded);
+        assert!(f.world.events().is_empty());
     }
 
     /// `each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`: an agent's

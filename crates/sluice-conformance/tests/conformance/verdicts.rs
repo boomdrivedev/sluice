@@ -924,7 +924,7 @@ fn a_session_run_records_what_it_ran_and_never_a_replay() {
             task(
                 "a:test",
                 Source::Ran {
-                    host: "here".into(),
+                    host: "this-host".into(),
                 },
             ),
             task("b:test", Source::Replayed { from_run_at: None }),
@@ -946,17 +946,18 @@ fn a_session_run_records_what_it_ran_and_never_a_replay() {
         refusals_unread: None,
         refused: None,
     };
-    assert_eq!(s.record_session(&plan, &head, "/w/a", &report).unwrap(), 1);
+    let record = || s.record_session(&plan, &head, &report).unwrap();
+    assert_eq!(record(), sluice_core::session::Recorded::Written(1));
     // The same run again is never recorded twice.
-    assert_eq!(s.record_session(&plan, &head, "/w/a", &report).unwrap(), 0);
+    assert_eq!(record(), sluice_core::session::Recorded::Written(0));
     let r = results(&h);
     assert_eq!(r.len(), 1);
     assert_eq!(r[0].task, "a:test");
     assert_eq!(r[0].kind, ResultKind::Ran);
     let e = r[0].executor.as_ref().unwrap();
     assert_eq!((e.kind.as_str(), e.confined), ("sandbox", false));
-    // Its folder's name, and no path of the computer.
-    assert_eq!(r[0].worktree.as_deref(), Some("a"));
+    // An agent's own, with no word of where: its event has no field for it.
+    assert_eq!(r[0].worktree.as_deref(), Some(""));
 }
 
 /// satisfies: `a-run-is-recorded-with-what-its-executor-enforced`,

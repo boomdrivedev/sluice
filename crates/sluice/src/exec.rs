@@ -860,6 +860,11 @@ impl Exec<'_> {
                 )?;
                 false
             }
+            Recorded::Refused(why) => {
+                let text = format!("not recorded: the results were refused: {why}");
+                say(out, json, &text)?;
+                false
+            }
             Recorded::Nothing => false,
         };
         let code = match command {
