@@ -495,9 +495,15 @@ impl Reads<'_> {
             self.make(line, &change);
         }
         self.make(line, &Change::BranchSetAside { to: to.into() });
-        let lead = line.doc.named.lead.take();
+        // What is known of the launches and the groups holds for a new branch of
+        // this name too. A group that is not whole by now never will be.
+        let mut before = std::mem::take(&mut line.doc.named);
+        before.broken.extend(before.groups.into_keys());
         line.doc.named = super::Named {
-            lead,
+            lead: before.lead,
+            leases: before.leases,
+            launches: before.launches,
+            broken: before.broken,
             ..super::Named::default()
         };
     }
@@ -943,8 +949,10 @@ impl Reads<'_> {
         line.doc.named.parts.remove(&e.run_id);
         // A part of the results is missing, so nothing of them is a pass.
         let whole = usize::try_from(e.check_result_count) == Ok(results.len());
+        // A tag names checks that only the results tell.
+        let every = r.checks.is_empty() || r.checks.iter().any(|c| c.starts_with('#'));
         let given = |c: &v8::RunFinishedCheckResultsItem| {
-            r.checks.is_empty() || r.checks.contains(&c.check) || c.cache_key.is_none()
+            every || r.checks.contains(&c.check) || c.cache_key.is_none()
         };
         let mut outcomes = BTreeMap::new();
         let mut failed = Vec::new();

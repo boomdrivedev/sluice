@@ -295,6 +295,51 @@ fn an_archived_branch_begins_anew_and_counts_on() {
     }
 }
 
+/// What is known of a launch and of a group holds over the archive of the
+/// branch, for a new branch of the same name.
+#[test]
+fn a_branch_made_again_knows_the_launches_and_the_groups_before_it() {
+    let mut w = waiting(&["a"], &["x"]);
+    let submit = |w: &mut World, work: &str, n, change: &dyn Fn(&mut v8::WorkSubmitted)| {
+        w.submit(A, work, n);
+        let last = w.hosts[A].waiting.iter_mut().rev();
+        let mut works = last.filter_map(|e| match e {
+            Event::WorkSubmitted(e) => Some(e),
+            _ => None,
+        });
+        change(works.next().unwrap());
+        w.order(A);
+    };
+    let of_group = |e: &mut v8::WorkSubmitted| {
+        e.group_id = Some("g1".into());
+        e.group_size = 2;
+    };
+    submit(&mut w, "y", 2, &of_group);
+    submit(&mut w, "z", 3, &|e| {
+        e.launch_id = Some("l1".into());
+        e.lease_number = Some(2);
+    });
+    w.make(A, Request::SetAside("refs/archive/main".into()));
+    let made = Made {
+        from: "trunk".into(),
+        at: commit("b0"),
+    };
+    w.make(A, Request::Made(made));
+    w.read_branch(A);
+    submit(&mut w, "v", 4, &of_group);
+    submit(&mut w, "z", 5, &|e| {
+        e.launch_id = Some("l1".into());
+        e.lease_number = Some(1);
+    });
+    w.make(A, Request::Answer);
+    assert_eq!(
+        (w.state(4), w.state(5)),
+        (State::Withdrawn, State::Withdrawn)
+    );
+    let reasons = w.reasons();
+    assert_eq!(reasons[&4], "GroupIncomplete");
+}
+
 /// The settings that the branch itself has wrong hold the submissions that
 /// meet them, blame nobody, and let them go once they are right.
 #[test]

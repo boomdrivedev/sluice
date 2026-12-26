@@ -7,7 +7,7 @@ use sluice_seams::{NotRun, RunHandle, SettingsRefusal, StartFailed};
 
 use super::checks::{
     empty, failing, gate_of, given_checks, in_a_row, lost, ours, placed_checks, read_runs,
-    seconds_between, waited_for, waits_there, with_none, RunsRead, AT_BOUND, LOST, NOT_RUN_BOUND,
+    still_waits, waited_for, waits_there, with_none, RunsRead, AT_BOUND, LOST, NOT_RUN_BOUND,
     NO_END, NO_LIVE_HOST, RESULT_REFUSED,
 };
 use super::forming::Gate;
@@ -285,11 +285,13 @@ pub(super) fn look(draft: &mut Draft, look: &Look) -> Result<(), Refusal> {
         // A run that a live executor may take is under no limit while it
         // waits: its limit counts from its own start.
         let opened = r.opened.as_deref().or(owner.opened.as_deref());
-        let waited = opened.and_then(|o| seconds_between(o, &draft.turn.at));
-        let over = rules
-            .timeout
-            .zip(waited)
-            .is_some_and(|(limit, waited)| waited >= limit.as_secs_f64());
+        // Where the clock went back, the limit counts from its new time to the
+        // old one, so a small step back ends no wait early and a large one
+        // prolongs none.
+        let over = rules.timeout.zip(opened).is_some_and(|(limit, opened)| {
+            let (limit, now) = (limit.as_secs_f64(), &draft.turn.at);
+            !still_waits(opened, limit, now) && !still_waits(now, limit, opened)
+        });
         // One that the branch's own lists leave nowhere to run waits for the
         // mend of them.
         let places = rules.run_places(&placed_checks(&owner, r, rules));

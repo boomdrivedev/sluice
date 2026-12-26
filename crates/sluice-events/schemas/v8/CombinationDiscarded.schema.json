@@ -59,7 +59,7 @@
         "branch_moved",
         "checks_changed"
       ],
-      "description": "Checks_changed: a landing asks for other checks while its runs were being planned; no_longer_merges: it does not merge with work that landed beside it; branch_moved: the branch moved, and Sluice did not move it."
+      "description": "checks_changed: a landing asks for other checks while its runs were being planned; no_longer_merges: it does not merge with work that landed beside it; branch_moved: the branch moved, and Sluice did not move it."
     },
     "lead_term": {
       "type": "integer",

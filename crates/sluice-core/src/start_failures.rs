@@ -11,6 +11,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use sluice_seams::{Rev, StartFailed};
 
+use crate::machine::checks::still_waits;
 use crate::records::{BranchDoc, Event, StartFailure};
 
 /// How long a host or pool waits after its first start that failed, in
@@ -152,7 +153,10 @@ fn time(at: &str) -> Option<DateTime<Utc>> {
 /// for a time that cannot be read.
 fn stands<'f>(f: &'f StartFailure, first: Option<&Rev>, now: &str) -> Option<&'f str> {
     let next = f.next_at.as_deref()?;
-    (time(now)? < time(next)? && f.first.as_ref() == first).then_some(next)
+    let wait = f.wait?;
+    let since = time(next)? - chrono::Duration::seconds(wait as i64);
+    let waits = still_waits(&since.to_rfc3339(), wait as f64, now);
+    (waits && f.first.as_ref() == first).then_some(next)
 }
 
 /// When `host`, a host or `pool/<pool>`, may next take a run of the branch
@@ -517,6 +521,7 @@ mod tests {
             let held = read(&standing, "pool/forge", x64, asked, Some(&one), &now);
             assert_eq!(held.as_deref(), Some(next.as_str()), "asked: {asked}");
         }
+        let back = "2020-01-01T00:00:00Z".to_string();
         for (host, system, first, now) in [
             ("pool/github", x64, Some(&one), &now),
             ("build-1", x64, Some(&one), &now),
@@ -526,6 +531,7 @@ mod tests {
             ("pool/forge", x64, None, &now),
             ("pool/forge", x64, Some(&one), &next),
             ("pool/forge", x64, Some(&one), &at(5, 0)),
+            ("pool/forge", x64, Some(&one), &back),
         ] {
             let held = read(&standing, host, system, false, first, now);
             assert_eq!(held, None, "{host} {system:?} {first:?} {now}");

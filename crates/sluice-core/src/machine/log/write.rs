@@ -1461,5 +1461,10 @@ mod tests {
         assert!(!names[0].contains("/Users/ann"), "{names:?}");
         assert!(names[0].starts_with("reads["), "{names:?}");
         assert_eq!(names[1], digest);
+        // Two names that differ in what is taken out stay two, and a kept name
+        // is kept as it is.
+        let other = named([&String::from("reads[/Users/ann/y.csv]")]);
+        assert_ne!(names[0], other[0]);
+        assert_eq!(named([&names[0]])[0], names[0]);
     }
 }

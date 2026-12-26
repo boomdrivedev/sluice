@@ -656,6 +656,12 @@ pub(crate) fn seconds_between(from: &str, to: &str) -> Option<f64> {
     Some((to - from).num_milliseconds() as f64 / 1000.0)
 }
 
+/// Whether a wait of `wait` seconds that began at `since` goes on at `now`. A
+/// clock that went back ends it, and so does a time that cannot be read.
+pub(crate) fn still_waits(since: &str, wait: f64, now: &str) -> bool {
+    seconds_between(since, now).is_some_and(|passed| (0.0..wait).contains(&passed))
+}
+
 /// How many candidates from the front of a chain may land: those that
 /// passed, in order; under deepest first, everything up to the deepest
 /// that passed with no failure ahead of it
@@ -689,15 +695,15 @@ pub(crate) fn held(
     hold: Option<std::time::Duration>,
     now: &str,
 ) -> Option<Held> {
-    let hold = chrono::Duration::from_std(hold?).ok()?;
+    let hold = hold?;
     let by = cands[n..].iter().rev().find(|c| c.state.under_test())?;
     let since = cands[..n]
         .iter()
         .filter_map(|c| c.passed_at.as_deref())
         .min()?;
-    let until = chrono::DateTime::parse_from_rfc3339(since).ok()? + hold;
-    let now = chrono::DateTime::parse_from_rfc3339(now).ok()?;
-    (now < until).then(|| Held {
+    let began = chrono::DateTime::parse_from_rfc3339(since).ok()?;
+    let until = began + chrono::Duration::from_std(hold).ok()?;
+    still_waits(since, hold.as_secs_f64(), now).then(|| Held {
         by: by.submissions.clone(),
         until: until
             .to_utc()

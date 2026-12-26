@@ -1417,6 +1417,30 @@ fn a_run_with_a_part_of_its_results_missing_has_not_passed() {
     assert_eq!(w.state(1), State::Testing);
 }
 
+/// Where the gate names a tag, the run is planned with the tag, and a check
+/// of it that failed fails the combination.
+#[test]
+fn a_failure_of_a_check_under_a_tag_lands_nothing() {
+    let mut w = World {
+        require: "#fast",
+        ..World::new(&["a"])
+    };
+    w.take_lead(A);
+    w.submit(A, "x", 1);
+    w.order(A);
+    w.form(A);
+    w.test(A, &[1], Outcomes::Fail);
+    let result = w.log.iter().find_map(|(event, _)| match event {
+        Event::RunFinished(e) => e.check_results.iter().find(|c| c.check == "a:test"),
+        _ => None,
+    });
+    assert!(result.is_some_and(|c| c.cache_key.is_some()));
+    w.judge(A, &[1]).unwrap();
+    w.order(A);
+    w.make(A, Request::Answer);
+    assert_eq!(w.state(1), State::Failed);
+}
+
 /// The branch moves by a push that no queue made. The lead says so once, and
 /// what it formed before is formed again there.
 #[test]
