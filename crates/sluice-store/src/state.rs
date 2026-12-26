@@ -873,18 +873,26 @@ impl State for StoreState {
         held.queues.work(&key, act, hand)
     }
 
-    /// A fact goes through its branch's queue, and rests on nothing.
+    /// A fact goes through its branch's queue, and rests on nothing. The
+    /// signatures of a run stand with its end, or neither does.
     fn note(&self, facts: Vec<Event>, files: Brought) -> Result<()> {
         let held = self.held()?;
         self.keep(&files)?;
-        for mut fact in facts {
+        let mut events = Vec::new();
+        let mut facts = facts.into_iter().peekable();
+        while let Some(mut fact) = facts.next() {
             let (of, _) = branch::branch_of(&fact, held.store.client_id())
                 .context("a fact of no branch is not for a branch's store")?;
             let key = self.key(&held, &of.branch)?;
             branch::place(&mut fact, &key);
+            let signature = matches!(fact, Event::RunResultSigned(_));
+            events.push(fact);
+            if signature && facts.peek().is_some() {
+                continue;
+            }
             let commit = Commit {
                 read_at: None,
-                events: vec![fact],
+                events: std::mem::take(&mut events),
                 brought: Brought::default(),
                 push_out: false,
             };

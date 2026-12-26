@@ -602,3 +602,29 @@ fn a_clone_knows_the_submitters_of_every_clone() {
         deneb.stores.shut().await;
     });
 }
+
+/// A run that the store does not take leaves no signature of it behind.
+#[test]
+fn a_signature_stands_with_its_result_or_not_at_all() {
+    run(|kit| async move {
+        let deneb = Computer::new(&kit);
+        let state = deneb.clone_of("one", OWN);
+        let own = json!({ "host": HOST });
+        let signed = |n| event(n, "RunResultSigned", OWN, json!({ "host": HOST }));
+        let taken = event(3, "AgentRunFinished", OWN, own);
+        let mut refused = event(5, "AgentRunFinished", OWN, json!({ "host": HOST }));
+        if let Event::AgentRunFinished(run) = &mut refused {
+            run.at = "no time".into();
+        }
+        let facts = vec![signed(1), signed(2), taken, signed(4), refused];
+        let note = |s: &StoreState| Ok(s.note(facts, Brought::default()).is_err());
+        assert!(deneb.ask(&state, note).await);
+        let stores = deneb.stores.clone();
+        let events = move |_: &StoreState| stores.events(&Drive::local());
+        let events = deneb.ask(&state, events).await;
+        let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+        let signed = "v8.RunResultSigned";
+        assert_eq!(names, [signed, signed, "v8.AgentRunFinished"]);
+        deneb.stores.shut().await;
+    });
+}
