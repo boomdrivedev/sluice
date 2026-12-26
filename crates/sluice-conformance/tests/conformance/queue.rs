@@ -56,8 +56,8 @@ fn launched(h: &Harness, lease: Option<u64>, event: Option<u64>, number: u64) ->
 
 /// `sluice-host-decides-each-branchs-events-in-turn`: a submit that its caller
 /// numbers is one submission however often it comes, while it waits, once it
-/// landed and with its place gone; its next number is another one, at the same
-/// head too.
+/// landed and with its place gone; its next number is another one where the
+/// head is new.
 #[test]
 fn the_same_numbered_submit_is_one_submission_after_its_landing_too() {
     let h = Harness::bolt();
@@ -80,15 +80,19 @@ fn the_same_numbered_submit_is_one_submission_after_its_landing_too() {
         (Some(2), Some(7))
     );
 
-    let next = launched(&h, Some(2), Some(7), 2);
-    assert_ne!(next.id, first.id, "another number is another submission");
+    // The same head is submitted once while it waits, whatever its number.
+    let same = launched(&h, Some(2), Some(7), 2);
+    assert_eq!((same.id, same.already_submitted), (first.id, true));
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a3"))]);
+    let next = launched(&h, Some(2), Some(7), 3);
+    assert_ne!(next.id, first.id, "newer work is another submission");
     assert_eq!(next.withdrew, vec![first.id]);
 
     h.settle();
     assert_eq!(h.sub(next.id).state, State::Landed);
     h.w().remove_worktree(&h.place("unit/a"));
     let written = h.w().events().len();
-    for (id, number) in [(first.id, 1), (next.id, 2)] {
+    for (id, number) in [(first.id, 1), (next.id, 3)] {
         let again = launched(&h, Some(2), Some(7), number);
         assert_eq!((again.id, again.already_submitted), (id, true));
     }
