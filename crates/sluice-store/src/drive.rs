@@ -143,9 +143,11 @@ const OLDER: &[(&str, &str)] = &[
     ("v7.TestReleased", "/task"),
     ("v7.TestReleased", "/test"),
     ("v8.SubmitterKept", "/branch"),
+    ("v8.SubmitterKept", "/repository"),
     ("v8.SubmitterKept", "/session"),
     ("v8.SubmitterKept", "/span"),
     ("v8.SubmitterKept", "/trace"),
+    ("v8.SubmitterKept", "/worktree"),
 ];
 
 /// What sluice says of the fields of a drive's events: none holds a path of
