@@ -329,7 +329,7 @@ Once sluice lets a preview go, the store of its drive SHALL hold one `v8.Preview
 
 ### Requirement: A preview's end says why
 
-The reason of a preview's end SHALL be `stopped` for a release by name or a member's stop, `expired` at its lease's end, `host_restarted` where its command was lost with the host process that ran it, `command_failed` where its command failed otherwise, `checkout_missing` where its checkout was gone, and `cleanup_waived` for a free with `--accept-failure`. The end of a failed command SHALL hold what the command said last, cleaned of secrets and paths and cut.
+The reason of a preview's end SHALL be `stopped` for a release by name or a member's stop, `expired` at its lease's end, `host_restarted` where its command was lost with the host process that ran it, `command_failed` where its command failed otherwise, `checkout_missing` where its checkout was gone, and `cleanup_waived` for a free with `--accept-failure`.
 
 #### Scenario: A command that fails
 
@@ -346,14 +346,33 @@ The reason of a preview's end SHALL be `stopped` for a release by name or a memb
 - **WHEN** an ask's preview is up and its lease's end passes
 - **THEN** the store holds its `v8.PreviewStarted`, `v8.PreviewReady` and `v8.PreviewEnded` naming `expired`, in that order
 
+### Requirement: A failed command's end holds its last words
+
+The end of a failed command SHALL hold what the command said last. All that it printed SHALL be cleaned of secrets and paths before anything is cut.
+
+#### Scenario: A secret that a cut would split
+
+- **WHEN** a preview's command prints a private key of 10,000 characters and then fails with `no such file`
+- **THEN** the `error_message` of its `v8.PreviewEnded` holds `no such file` and no part of the key
+
 ### Requirement: No end of a preview is lost
 
-A preview's record SHALL say why it ends before anything of the preview goes, and SHALL stay until the store holds the end. A later pass SHALL write an end that the store refused, or that the host stopped before, for the same reason.
+A preview's record SHALL say why it ends before anything of the preview goes, and SHALL stay until the store holds the end. A later pass SHALL finish a release that the host stopped in, and SHALL write an end that the store refused, for the same reason.
 
 #### Scenario: A host that stops in the middle of a release
 
 - **WHEN** a person releases a preview, the host stops once the preview's checkout is gone, and starts again
 - **THEN** the store holds one `v8.PreviewEnded` of it naming `stopped`
+
+#### Scenario: A host that stops once the release command ended
+
+- **WHEN** a person releases a preview that is up, and the host stops once the release command ended, and starts again
+- **THEN** its next pass finishes the release, and the store holds one `v8.PreviewEnded` of the preview naming `stopped`
+
+#### Scenario: A checkout that can't be removed
+
+- **WHEN** a person releases a preview whose checkout is a locked worktree, the release fails, and the worktree is then unlocked
+- **THEN** the next pass removes the checkout, and the store holds one `v8.PreviewEnded` of the preview naming `stopped`
 
 #### Scenario: A caller's end that the store refused
 
@@ -386,12 +405,17 @@ A preview's record SHALL say why it ends before anything of the preview goes, an
 
 ### Requirement: A store that fails holds up no preview
 
-A commit of a preview's event that fails SHALL leave the preview as its record has it, and `sluice host` SHALL say the failure on its log, naming the store and the preview. The preview's command, its state and its release SHALL go on as with no store.
+A commit of a preview's event that fails SHALL leave the preview as its record has it, and `sluice host` SHALL say the failure on its log, naming the store and the preview. The preview's command, its state and its release SHALL go on as with no store. The next pass SHALL try the store again, and after each further refusal a later pass, once a wait has passed that doubles up to ten minutes. The repository SHALL not be in play for it meanwhile.
 
 #### Scenario: A store that cannot be written
 
 - **WHEN** the folder of the drive's store cannot be written, and a caller runs `sluice preview main <R2> --wait`
 - **THEN** it prints the state `up` and exits 0, and the host's log names the store and the preview
+
+#### Scenario: A store that refuses for an hour
+
+- **WHEN** the store of a released preview refuses its end for an hour
+- **THEN** `sluice host` tries it fewer than twenty times in that hour, and writes the end within ten minutes once the store takes it
 
 ### Requirement: sluice host serves the store of each drive a host.toml names
 

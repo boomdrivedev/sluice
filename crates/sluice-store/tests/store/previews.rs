@@ -526,11 +526,13 @@ fn no_preview_event_holds_a_path_or_output() {
         holds_none(life, &p, output.trim());
     });
     in_life(move |life| {
-        let name = life.started(None);
+        life.fakes.world.preview_fails(true);
+        life.started(None);
         let p = life.previewed.previews().unwrap()[0].clone();
         let output = format!("boom in {}/a.txt", p.path.display());
-        let end = PreviewEnd::CommandFailed(output);
-        assert!(life.previewed.release_preview(&name, end, 0).unwrap());
+        life.fakes.world.preview_prints(&output);
+        life.fakes.world.complete_all();
+        life.sluice().release_unusable_previews().unwrap();
         holds_none(life, &p, "boom in");
     });
 }
@@ -608,14 +610,16 @@ fn the_forms_of_the_previews_events_are_the_clouds() {
 #[test]
 fn a_failed_commands_end_says_its_last_words() {
     in_life(|life| {
-        let name = life.started(None);
+        life.fakes.world.preview_fails(true);
+        life.started(None);
         let secret = format!("ghp_{}", "a1B2c3D4e5".repeat(4).split_at(36).0);
         let output = format!(
             "{}cannot open /Users/jo/work/shop/a.json with {secret}: no such file\n",
             "waiting for the data\n".repeat(150)
         );
-        let end = PreviewEnd::CommandFailed(output);
-        assert!(life.previewed.release_preview(&name, end, 0).unwrap());
+        life.fakes.world.preview_prints(&output);
+        life.fakes.world.complete_all();
+        life.sluice().release_unusable_previews().unwrap();
         let events = life.events("local");
         let words = events[1].1["error_message"].as_str().unwrap();
         assert!(words.contains("no such file"), "{words}");

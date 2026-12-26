@@ -1221,6 +1221,166 @@ mod tests {
             }
         }
 
+        /// What a failed command said last holds no part of a secret, wherever
+        /// the secret opened: a token that a cut would split, a private key
+        /// whose first line is further back than what is shown, and one whose
+        /// first line is further back than what sluice keeps of a log.
+        #[test]
+        fn a_failed_previews_words_hold_no_part_of_a_secret() {
+            let token = "ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
+            let wide = "\u{6f22}".repeat(1310);
+            let pad = "x".repeat(4000 - 30 - wide.len() - 15);
+            let split = format!("{token} {wide}{pad}\nno such file\n");
+            let key = |lines: usize| {
+                let body = "qX9+/tR4+/".repeat(6);
+                let body = format!("{body}\n").repeat(lines);
+                format!(
+                    "-----BEGIN RSA PRIVATE KEY-----\n{body}-----END RSA PRIVATE KEY-----\n\
+                     no such file\n"
+                )
+            };
+            for output in [split, key(100), key(2000)] {
+                in_kit(move |a| {
+                    a.f.world.preview_fails(true);
+                    a.f.world.preview_prints(&output);
+                    a.made(true);
+                    a.f.world.complete_all();
+                    a.release(true);
+                    let events = a.events();
+                    let words = events[1].1["error_message"].as_str().unwrap();
+                    assert!(words.contains("no such file"), "{words}");
+                    assert!(!words.contains("o5P6q7R8"), "{words}");
+                    assert!(!words.contains("qX9") && !words.contains("tR4"), "{words}");
+                    assert!(words.contains("<secret>") || words.contains(" more)"));
+                })
+            }
+        }
+
+        /// A release that somebody asked for and that the host stopped in, once
+        /// its command had ended, is finished by the next pass, though the
+        /// preview's own command still reads as passed; an accepted failure
+        /// with nothing run.
+        #[test]
+        fn a_stopped_release_of_a_preview_that_is_up_is_finished() {
+            for (waives, reason) in [(false, "stopped"), (true, "cleanup_waived")] {
+                in_kit(move |a| {
+                    let name = a.made(true);
+                    a.f.world.complete_all();
+                    a.release(true);
+                    assert!(!a.in_play(), "it is up");
+                    let a = a.stopped_in(StopInRelease::Command, |a| match waives {
+                        true => drop(a.s().accept_preview(&name)),
+                        false => drop(a.s().release_preview(&name)),
+                    });
+                    assert!(a.in_play());
+                    let tried = a.f.world.release_attempts().len();
+                    a.release(true);
+                    assert_eq!(a.previews(), 0);
+                    assert_eq!(a.ends(), [(reason.into(), None)]);
+                    let again = a.f.world.release_attempts().len() - tried;
+                    assert_eq!(again, usize::from(!waives));
+                    assert!(!a.in_play());
+                })
+            }
+        }
+
+        /// A release that goes on now is no stopped one: a pass meanwhile
+        /// leaves the preview to it.
+        #[test]
+        fn a_pass_leaves_a_release_that_goes_on() {
+            in_kit(|a| {
+                let name = a.made(true);
+                a.f.world.complete_all();
+                a.release(true);
+                let checkout = Fakes::of(a.f.world.clone()).checkout;
+                let on_a_remote = Arc::new(|_: &str| Ok(true));
+                let other = Previewed::new(checkout, "o/r", a.stores.clone(), on_a_remote);
+                let f = Fakes::of(a.f.world.clone());
+                let world = a.f.world.clone();
+                let once = std::sync::atomic::AtomicBool::new(true);
+                world.in_preview_release(Arc::new(move || {
+                    if once.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                        let seams = Seams {
+                            checkout: &other,
+                            ..f.seams()
+                        };
+                        let s = Sluice::new(seams, &f.clock);
+                        assert!(!s.previews_in_play().unwrap());
+                        s.release_unusable_previews().unwrap();
+                    }
+                }));
+                assert!(a.s().release_preview(&name).unwrap());
+                assert_eq!(a.f.world.release_attempts().len(), 1);
+                assert_eq!(a.ends(), [("stopped".into(), None)]);
+            })
+        }
+
+        /// A release whose checkout can't be removed keeps its reason: once it
+        /// can, the next pass ends the preview for it.
+        #[test]
+        fn a_release_whose_checkout_stays_keeps_its_reason() {
+            for (stop, hours, reason, cause) in [
+                (None, 0, "stopped", None),
+                (None, 2, "expired", Some(REQUEST)),
+                (Some("2026-12-08T10:30:00Z"), 0, "stopped", Some(STOP)),
+            ] {
+                in_kit(move |a| {
+                    let name = a.made(true);
+                    a.at(hours);
+                    a.asked(stop, true);
+                    a.f.world.lock_preview_checkout(&name, true);
+                    match cause {
+                        None => assert!(a.s().release_preview(&name).is_err()),
+                        Some(_) => a.release(true),
+                    }
+                    assert_eq!(a.ends(), []);
+                    a.f.world.lock_preview_checkout(&name, false);
+                    a.release(true);
+                    a.release(true);
+                    assert_eq!(a.ends(), [(reason.into(), cause.map(str::to_owned))]);
+                    assert_eq!(a.previews(), 0);
+                })
+            }
+        }
+
+        /// A store that refuses each write is tried again after a wait that
+        /// grows to ten minutes, and the repository is in play only then; an
+        /// event is written once the store takes it.
+        #[test]
+        fn a_store_that_always_refuses_is_tried_after_a_growing_wait() {
+            in_kit(|a| {
+                let name = a.made(true);
+                a.f.world.complete_all();
+                a.release(true);
+                let start = *a.now.lock().unwrap();
+                let at = |second: i64| {
+                    *a.now.lock().unwrap() = start + TimeDelta::seconds(second);
+                };
+                let mut tried = Vec::new();
+                a.refusing(|| {
+                    assert!(a.s().release_preview(&name).unwrap());
+                    for second in 0..4000 {
+                        at(second);
+                        if a.in_play() {
+                            tried.push(second);
+                            a.release(true);
+                        }
+                    }
+                });
+                assert_eq!(tried[0], 0, "at the next pass");
+                let waits: Vec<i64> = tried.windows(2).map(|w| w[1] - w[0]).collect();
+                assert!(waits.windows(2).all(|w| w[0] <= w[1]), "{waits:?}");
+                assert_eq!(waits.last(), Some(&600), "{waits:?}");
+                assert!(tried.len() < 15, "{tried:?}");
+                assert_eq!(a.ends(), []);
+                at(4000 + 600);
+                assert!(a.in_play());
+                a.release(true);
+                assert_eq!(a.ends(), [("stopped".into(), None)]);
+                assert!(!a.in_play());
+            })
+        }
+
         /// An ask is taken only while the store holds it open: a copy of it
         /// read before its preview started and was released starts nothing.
         #[test]

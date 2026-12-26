@@ -36,13 +36,13 @@ use sluice_seams::{
     CheckFigures, CheckedOut, Checkout, ContestingCommit, Cost, DeclaredCost, Deliveries, Delivery,
     Driver, Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, Hand, Holder,
     HostCopy, HostRun, KeptHere, KeptOutTask, Landed, LandingCommit, LastResult, Listed, Listing,
-    Looked, Merges, Moved, Network, NotRun, Notification, OpenAct, Outcome, Over, Part, Place,
-    PreviewEnd, PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure,
-    ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest,
-    Running, Session, SessionPlace, Setting, Settings, SettingsRefusal, Signed, SignedRun,
-    Snapshot, Source, StartFailed, State, Stopped, StoreCommit, StoreEvent, Submitter, Taken,
-    TaskLog, TaskProgress, TaskResult, TaskState, Tests, Tree as SettingsTree, TreeRead,
-    Unanswered, WorkflowsOf, Written,
+    Looked, Merges, Moved, Network, NextNumber, NotRun, Notification, OpenAct, Outcome, Over, Own,
+    Part, Place, PreviewEnd, PreviewPlace, Progress, Proof, Pushing, ReadRefused, Reading, Reads,
+    ReleaseFailure, ReleasePolicy, Released, RemoteSaid, RemoteWaits, ResultAsk, Rev, RunHandle,
+    RunKind, RunLogs, RunReport, RunRequest, Running, Session, SessionPlace, Setting, Settings,
+    SettingsRefusal, Signed, SignedRun, Snapshot, Source, StartFailed, State, Stopped, StoreCommit,
+    StoreEvent, Submitter, Taken, TaskLog, TaskProgress, TaskResult, TaskState, Tests,
+    Tree as SettingsTree, TreeRead, Unanswered, WorkflowsOf, Written,
 };
 
 thread_local! {
@@ -166,6 +166,9 @@ struct TaskDef {
 /// Where the host stops in the release of a preview, by what is gone then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopInRelease {
+    /// Nothing: its release command ended, and its run's folder still says
+    /// how its own command did.
+    Command,
     /// Its run's folder, and its checkout stands.
     Run,
     /// Its checkout too, and its record stands.
@@ -620,6 +623,12 @@ struct Inner {
     previews: BTreeMap<String, PreviewPlace>,
     /// The record of each preview that ended with its end noted, by its id.
     ended_previews: BTreeMap<String, PreviewPlace>,
+    /// What each preview's command prints; its place's own words where none.
+    preview_prints: Option<String>,
+    /// The previews whose checkout can't be removed.
+    locked_checkouts: BTreeSet<String>,
+    /// What the release command of a preview does first.
+    in_release: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Where the host stops in the next release of a preview.
     stop_in_release: Option<StopInRelease>,
     /// How many previews' ids were made: each id is the next number, so a
@@ -3349,6 +3358,26 @@ impl World {
         }
     }
 
+    /// From now each preview's command prints `output`.
+    pub fn preview_prints(&self, output: &str) {
+        self.0.locked().preview_prints = Some(output.into());
+    }
+
+    /// From now the checkout of the preview `name` is locked, so that it
+    /// can't be removed, or is no longer.
+    pub fn lock_preview_checkout(&self, name: &str, locked: bool) {
+        let held = &mut self.0.locked().locked_checkouts;
+        match locked {
+            true => held.insert(name.into()),
+            false => held.remove(name),
+        };
+    }
+
+    /// The release command of a preview does `first` from now.
+    pub fn in_preview_release(&self, first: Arc<dyn Fn() + Send + Sync>) {
+        self.0.locked().in_release = Some(first);
+    }
+
     /// The host stops once in the next release of a preview, a panic, once
     /// what `at` names is gone.
     pub fn stop_in_release(&self, at: StopInRelease) {
@@ -4905,6 +4934,39 @@ impl Drop for FakePart {
     }
 }
 
+impl FakeTests {
+    /// The run's output, `<run> printed`, and each task's own, unless the
+    /// world says it printed nothing of its own; nothing for a run whose
+    /// folder is gone.
+    fn logs_by(&self, run: &RunHandle, tasks: &[String], whole: bool) -> Result<RunLogs> {
+        let inner = self.0 .0.locked();
+        let gone = run
+            .0
+            .strip_prefix("run-")
+            .and_then(|n| n.parse::<usize>().ok())
+            .and_then(|n| inner.runs.get(n))
+            .is_some_and(|r| r.gone);
+        if gone {
+            return Ok(RunLogs::default());
+        }
+        Ok(RunLogs {
+            run: Some(format!("{} printed\n", run.0)),
+            tasks: tasks
+                .iter()
+                .filter(|t| !inner.silent.contains(*t))
+                .map(|t| TaskLog {
+                    task: t.clone(),
+                    text: match &inner.preview_prints {
+                        Some(output) if whole => output.clone(),
+                        Some(output) => sluice_seams::log_tail(output.as_bytes()),
+                        None => format!("{t} failed in {}\n", run.0),
+                    },
+                })
+                .collect(),
+        })
+    }
+}
+
 impl Tests for FakeTests {
     fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle> {
         // The part's room moves to the run, or back to the host where the
@@ -5381,31 +5443,12 @@ impl Tests for FakeTests {
         Ok(proof)
     }
 
-    /// The run's output, `<run> printed`, and each task's own, unless the
-    /// world says it printed nothing of its own; nothing for a run whose
-    /// folder is gone.
     fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
-        let inner = self.0 .0.locked();
-        let gone = run
-            .0
-            .strip_prefix("run-")
-            .and_then(|n| n.parse::<usize>().ok())
-            .and_then(|n| inner.runs.get(n))
-            .is_some_and(|r| r.gone);
-        if gone {
-            return Ok(RunLogs::default());
-        }
-        Ok(RunLogs {
-            run: Some(format!("{} printed\n", run.0)),
-            tasks: tasks
-                .iter()
-                .filter(|t| !inner.silent.contains(*t))
-                .map(|t| TaskLog {
-                    task: t.clone(),
-                    text: format!("{t} failed in {}\n", run.0),
-                })
-                .collect(),
-        })
+        self.logs_by(run, tasks, false)
+    }
+
+    fn whole_logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
+        self.logs_by(run, tasks, true)
     }
 
     fn tasks(&self, run: &RunHandle) -> Result<Vec<TaskProgress>> {
@@ -5683,6 +5726,34 @@ impl FakeCheckout {
             Some(m) => bail!("the release command of {name} ended exit status: 2: {m}"),
             None => Ok(()),
         }
+    }
+
+    /// Where the host stops in this release of the preview `name`; it stops
+    /// here where that is once its release command ended.
+    fn stops_after_its_command(&self, name: &str) -> Option<StopInRelease> {
+        let mut inner = self.0 .0.locked();
+        if !inner.previews.contains_key(name) {
+            return None;
+        }
+        let stops = inner.stop_in_release.take();
+        drop(inner);
+        if stops == Some(StopInRelease::Command) {
+            panic!("the host stops in the release of {name}");
+        }
+        stops
+    }
+
+    /// The checkout of the preview `name` goes, once its run's folder has; a
+    /// locked one stays.
+    fn removes_checkout(&self, name: &str) -> Result<()> {
+        let mut inner = self.0 .0.locked();
+        if !inner.locked_checkouts.contains(name) {
+            return Ok(());
+        }
+        for r in inner.runs.iter_mut() {
+            r.lost |= r.request.place.name == name;
+        }
+        bail!("the checkout of {name} is locked")
     }
 
     /// When the world's clock says it is.
@@ -5998,6 +6069,8 @@ impl Checkout for FakeCheckout {
     }
 
     fn free(&self, name: &str) -> Result<()> {
+        self.stops_after_its_command(name);
+        self.removes_checkout(name)?;
         // The worktree of a session's place is left as it is.
         self.drop_place_as(name, true);
         let mut inner = self.0 .0.locked();
@@ -6109,6 +6182,7 @@ impl Checkout for FakeCheckout {
             up: None,
             lease: asked.map(|asked| asked.lease.clone()),
             end: None,
+            releasing: false,
         };
         let id = match asked {
             Some(asked) => asked.preview.clone(),
@@ -6156,6 +6230,10 @@ impl Checkout for FakeCheckout {
 
     fn note_end(&self, name: &str, end: Option<PreviewEnd>) -> Result<()> {
         if let Some(p) = self.0 .0.locked().previews.get_mut(name) {
+            let asked = end.as_ref().is_some_and(|end| !end.found());
+            if let Some(failure) = p.release_failed.as_mut().filter(|_| asked) {
+                failure.stopped = false;
+            }
             p.end = end;
         }
         Ok(())
@@ -6176,15 +6254,27 @@ impl Checkout for FakeCheckout {
         let Some(p) = self.0 .0.locked().previews.get(name).cloned() else {
             return Ok(false);
         };
+        let first = self.0 .0.locked().in_release.clone();
+        if let Some(first) = first {
+            first();
+        }
         if let Err(e) = self.attempt(name) {
             // Kept with what failed, held once its tries are spent.
+            let failure = failed_again(p.release_failed.as_ref(), &e, self.now(), |t| t > retries);
+            if let Some(q) = self.0 .0.locked().previews.get_mut(name) {
+                q.release_failed = Some(failure);
+                q.end = None;
+            }
+            return Err(e);
+        }
+        let stops = self.stops_after_its_command(name);
+        if let Err(e) = self.removes_checkout(name) {
             let failure = failed_again(p.release_failed.as_ref(), &e, self.now(), |t| t > retries);
             if let Some(q) = self.0 .0.locked().previews.get_mut(name) {
                 q.release_failed = Some(failure);
             }
             return Err(e);
         }
-        let stops = self.0 .0.locked().stop_in_release.take();
         if let Some(at @ (StopInRelease::Run | StopInRelease::Checkout)) = stops {
             let mut inner = self.0 .0.locked();
             for r in inner.runs.iter_mut() {

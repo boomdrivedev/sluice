@@ -1490,6 +1490,14 @@ fn a_preview_naming_an_unlisted_port_is_refused() {
     })
 }
 
+/// The end of a preview whose command printed `output` and failed.
+fn failed(output: &str) -> PreviewEnd {
+    PreviewEnd::CommandFailed {
+        output: output.into(),
+        words: None,
+    }
+}
+
 /// A preview released because its command failed has its run's release
 /// command run, and keeps its record, holding nothing, with what the
 /// command printed, until it is released again.
@@ -1502,9 +1510,7 @@ fn a_failed_preview_is_kept_holding_nothing() {
         p.preview_run(&name, &sluice_seams::RunHandle(name.clone()))
             .unwrap();
 
-        assert!(p
-            .release_preview(&name, PreviewEnd::CommandFailed("broken\n".into()), 3)
-            .unwrap());
+        assert!(p.release_preview(&name, failed("broken\n"), 3).unwrap());
         assert_eq!(repo.runs.of(&name), ["release_keeping", "remove"]);
         left_behind(&repo, &place);
         let kept = p.previews().unwrap();
@@ -1534,9 +1540,9 @@ fn a_noted_end_waits_until_it_is_forgotten() {
             0,
         ),
         (
-            PreviewEnd::CommandFailed("broken".into()),
+            failed("broken"),
             |p| {
-                let end = PreviewEnd::CommandFailed("broken".into());
+                let end = failed("broken");
                 p.release_preview(&preview_name(&rev()), end, 0).unwrap();
             },
             1,
@@ -1577,6 +1583,53 @@ fn a_noted_end_waits_until_it_is_forgotten() {
             assert_eq!(p.previews().unwrap().len(), kept);
         })
     }
+}
+
+/// A release that fails once its command and its containers have ended keeps
+/// why the preview ends, for the next try, and is held once its tries are
+/// spent; one whose command failed says so no more. A release that somebody
+/// asks for lets a held one go on.
+#[test]
+fn a_noted_end_goes_only_where_the_release_itself_failed() {
+    crate::in_kit(|kit, _| {
+        let repo = Repo::new(kit.state(), "checkouts-preview-locked");
+        let p = repo.places();
+        let (name, place) = ported_preview(&p, &rev());
+        let lock = |why: Option<&str>| {
+            let mut list = repo.worktrees.list.locked();
+            let entry = list.get_mut(&FakeWorktrees::key(&place.path)).unwrap();
+            entry.locked = why.map(str::to_string);
+        };
+        let release = || p.release_preview(&name, PreviewEnd::Released, 1);
+        let kept = || p.previews().unwrap().remove(0);
+
+        p.note_end(&name, Some(PreviewEnd::Released)).unwrap();
+        lock(Some("kept"));
+        release().unwrap_err();
+        assert_eq!(kept().end, Some(PreviewEnd::Released));
+        assert!(!kept().release_failed.unwrap().stopped);
+        release().unwrap_err();
+        assert!(
+            kept().release_failed.unwrap().stopped,
+            "its tries are spent"
+        );
+
+        p.note_end(&name, Some(PreviewEnd::CleanupWaived)).unwrap();
+        assert!(!kept().release_failed.unwrap().stopped);
+        *repo.runs.failing.locked() = Some("exit status: 2".into());
+        release().unwrap_err();
+        assert_eq!(kept().end, None, "its release command failed");
+
+        *repo.runs.failing.locked() = None;
+        p.note_end(&name, Some(PreviewEnd::CleanupWaived)).unwrap();
+        p.free(&name).unwrap_err();
+        assert_eq!(kept().end, Some(PreviewEnd::CleanupWaived));
+        lock(None);
+        p.free(&name).unwrap();
+        assert!(p.previews().unwrap().is_empty());
+        let ended = p.ended_previews().unwrap();
+        assert_eq!(ended[0].end, Some(PreviewEnd::CleanupWaived));
+    })
 }
 
 /// A preview whose short revision would give a name another preview holds

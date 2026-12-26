@@ -888,6 +888,7 @@ impl Places {
             up: made.up.clone(),
             lease: made.lease.clone(),
             end: made.end.clone(),
+            releasing: false,
         })
     }
 
@@ -954,6 +955,23 @@ impl Places {
             return make(12);
         }
         Ok(names)
+    }
+
+    /// The checkout of the place `name`, its run's directory and what
+    /// [`Places::let_go`] lets go, removed with nothing run.
+    fn freed(&self, name: &str, made: Option<&Made>) -> Result<()> {
+        self.runs.discard(name)?;
+        if let Some(made) = made.filter(|m| m.kind != Kind::Session) {
+            match made.method.as_str() {
+                METHOD => self.remove_worktree(&self.worktree_path(name))?,
+                other => {
+                    bail!("place {name} was made by {other:?}, which this sluice cannot remove")
+                }
+            }
+        }
+        // A session's worktree stays
+        // (`a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`).
+        self.let_go(name, made)
     }
 
     /// Let go of what a place held beyond its checkout: the scratch
@@ -1798,21 +1816,21 @@ impl Checkout for Places {
         // while it holds its ports; one left keeps the preview whole, its
         // run's directory with it.
         if let Some(made) = made.as_ref().filter(|m| m.kind == Kind::Preview) {
-            self.runs.end_keeping(name)?;
-            self.end_containers(name, made)?;
-        }
-        self.runs.discard(name)?;
-        if let Some(made) = made.as_ref().filter(|m| m.kind != Kind::Session) {
-            match made.method.as_str() {
-                METHOD => self.remove_worktree(&self.worktree_path(name))?,
-                other => {
-                    bail!("place {name} was made by {other:?}, which this sluice cannot remove")
-                }
+            if let Err(e) = self
+                .runs
+                .end_keeping(name)
+                .and_then(|()| self.end_containers(name, made))
+            {
+                self.keep_failure(name, &e, |_| true);
+                self.note_end(name, None)?;
+                return Err(e);
             }
         }
-        // A session's worktree stays
-        // (`a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`).
-        self.let_go(name, made.as_ref())
+        let done = self.freed(name, made.as_ref());
+        if let (Err(e), true) = (&done, name.starts_with(PREVIEW)) {
+            self.keep_failure(name, e, |tries| tries > sluice_core::step::RELEASE_RETRIES);
+        }
+        done
     }
 
     fn release_gone(&self, name: &str) -> Result<GoneRelease> {
@@ -2115,6 +2133,10 @@ impl Checkout for Places {
         let _lock = self.lock_records()?;
         match self.read_record(name)? {
             Some(mut made) if made.kind == Kind::Preview => {
+                let asked = end.as_ref().is_some_and(|end| !end.found());
+                if let Some(failure) = made.release_failed.as_mut().filter(|_| asked) {
+                    failure.stopped = false;
+                }
                 made.end = end;
                 self.write_record(name, &made)
             }
@@ -2150,19 +2172,27 @@ impl Checkout for Places {
         // and its ports go; a release command that fails, or a container
         // left, keeps the preview, held once its tries are spent, and a
         // later try runs no release command that finished.
+        // Such a preview does not end, so its record says no more why it does;
+        // once those are done it does end, whatever of it can't go yet.
         if let Err(e) = self
             .runs
             .release_keeping(name)
             .and_then(|()| self.end_containers(name, &made))
-            .and_then(|()| self.runs.remove(name))
+        {
+            self.keep_failure(name, &e, |tries| tries > retries);
+            self.note_end(name, None)?;
+            return Err(e);
+        }
+        if let Err(e) = self
+            .runs
+            .remove(name)
+            .and_then(|()| self.remove_worktree(&self.worktree_path(name)))
+            .and_then(|()| remove_scratch(name, &made.scratch))
+            .and_then(|()| free_ports(&self.ports()?, &made.ports, &self.record(name)))
         {
             self.keep_failure(name, &e, |tries| tries > retries);
             return Err(e);
         }
-        self.remove_worktree(&self.worktree_path(name))?;
-        let tmp = made.scratch.clone();
-        remove_scratch(name, &tmp)?;
-        free_ports(&self.ports()?, &made.ports, &self.record(name))?;
         self.keep_ended(&made)?;
         match end.failed() {
             // Kept, holding nothing, with what its command printed.

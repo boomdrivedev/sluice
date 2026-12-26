@@ -4984,7 +4984,6 @@ dependencies = [
  "weir-resident",
  "weir-schema",
  "weir-testing",
- "weir-words",
 ]
 
 [[package]]

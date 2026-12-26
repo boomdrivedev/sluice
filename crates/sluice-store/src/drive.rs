@@ -71,10 +71,11 @@ use weir_resident::wait::{Ended, Watch};
 use crate::{host_events, identifiers, tables};
 use weir_resident::queues::Tables;
 
-use crate::decided::HostFiles;
-use crate::previewed::{lacking, reason, say, shown, Act, Keeps, OfPreview, Says};
+use crate::files::HostFiles;
+use crate::previewed::{lacking, reason, say, Act, OfPreview, Says};
 use crate::queues::{BranchQueues, Clock};
 use crate::state::{locked, Memory};
+use sluice_core::preview::{shown, Keeps};
 use sluice_events::{v8, Event};
 use sluice_seams::{PreviewEnd, PreviewPlace};
 
@@ -140,89 +141,6 @@ const OLDER: &[(&str, &str)] = &[
     ("v7.TestQuarantined", "/test"),
     ("v7.TestReleased", "/task"),
     ("v7.TestReleased", "/test"),
-    ("v8.Decided", "/branch"),
-    ("v8.Decided", "/changes/*/act"),
-    ("v8.Decided", "/changes/*/agent"),
-    ("v8.Decided", "/changes/*/ask"),
-    ("v8.Decided", "/changes/*/bundle/host"),
-    ("v8.Decided", "/changes/*/by"),
-    ("v8.Decided", "/changes/*/check"),
-    ("v8.Decided", "/changes/*/checks/*"),
-    ("v8.Decided", "/changes/*/checks/*/by"),
-    ("v8.Decided", "/changes/*/checks/*/check"),
-    ("v8.Decided", "/changes/*/checks/*/tasks/*"),
-    ("v8.Decided", "/changes/*/client"),
-    ("v8.Decided", "/changes/*/combination"),
-    ("v8.Decided", "/changes/*/commits/*/tested"),
-    ("v8.Decided", "/changes/*/detail/changed/*"),
-    ("v8.Decided", "/changes/*/drive"),
-    ("v8.Decided", "/changes/*/executor/grant"),
-    ("v8.Decided", "/changes/*/failed/*/failed_by/*"),
-    ("v8.Decided", "/changes/*/failed/*/flaky/host"),
-    ("v8.Decided", "/changes/*/failed/*/flaky/other/branch"),
-    ("v8.Decided", "/changes/*/failed/*/flaky/other/host"),
-    ("v8.Decided", "/changes/*/failed/*/hash"),
-    ("v8.Decided", "/changes/*/failed/*/system"),
-    ("v8.Decided", "/changes/*/failed/*/task"),
-    ("v8.Decided", "/changes/*/file"),
-    ("v8.Decided", "/changes/*/follows"),
-    ("v8.Decided", "/changes/*/forge_id"),
-    ("v8.Decided", "/changes/*/from"),
-    ("v8.Decided", "/changes/*/from_head"),
-    ("v8.Decided", "/changes/*/group"),
-    ("v8.Decided", "/changes/*/handed_over_to"),
-    ("v8.Decided", "/changes/*/handle"),
-    ("v8.Decided", "/changes/*/host"),
-    ("v8.Decided", "/changes/*/kept_out/*"),
-    ("v8.Decided", "/changes/*/key"),
-    ("v8.Decided", "/changes/*/made_from"),
-    ("v8.Decided", "/changes/*/never_cached/*"),
-    ("v8.Decided", "/changes/*/not_run/*/key"),
-    ("v8.Decided", "/changes/*/not_run/*/task"),
-    ("v8.Decided", "/changes/*/outcomes/*/check"),
-    ("v8.Decided", "/changes/*/outcomes/*/failed_by"),
-    ("v8.Decided", "/changes/*/output/host"),
-    ("v8.Decided", "/changes/*/paths/*"),
-    ("v8.Decided", "/changes/*/payload"),
-    ("v8.Decided", "/changes/*/payload_type"),
-    ("v8.Decided", "/changes/*/place"),
-    ("v8.Decided", "/changes/*/places/*"),
-    ("v8.Decided", "/changes/*/pool"),
-    ("v8.Decided", "/changes/*/quarantined/*/check"),
-    ("v8.Decided", "/changes/*/quarantined/*/tests/host"),
-    ("v8.Decided", "/changes/*/ref"),
-    ("v8.Decided", "/changes/*/remote"),
-    ("v8.Decided", "/changes/*/results/*/check"),
-    ("v8.Decided", "/changes/*/results/*/key"),
-    ("v8.Decided", "/changes/*/results/*/tests/host"),
-    ("v8.Decided", "/changes/*/run"),
-    ("v8.Decided", "/changes/*/runs/*/checks/*"),
-    ("v8.Decided", "/changes/*/runs/*/follows"),
-    ("v8.Decided", "/changes/*/runs/*/run"),
-    ("v8.Decided", "/changes/*/runs/*/system"),
-    ("v8.Decided", "/changes/*/signatures/*/keyid"),
-    ("v8.Decided", "/changes/*/signatures/*/sig"),
-    ("v8.Decided", "/changes/*/signer"),
-    ("v8.Decided", "/changes/*/step"),
-    ("v8.Decided", "/changes/*/system"),
-    ("v8.Decided", "/changes/*/systems/*"),
-    ("v8.Decided", "/changes/*/takes/branch"),
-    ("v8.Decided", "/changes/*/target"),
-    ("v8.Decided", "/changes/*/tests/host"),
-    ("v8.Decided", "/changes/*/uncounted/*/check"),
-    ("v8.Decided", "/changes/*/uncounted/*/host"),
-    ("v8.Decided", "/changes/*/unproven/*/check"),
-    ("v8.Decided", "/changes/*/unproven/*/key"),
-    ("v8.Decided", "/changes/*/unsigned/*"),
-    ("v8.Decided", "/changes/*/work"),
-    ("v8.Decided", "/changes/*/worktree"),
-    ("v8.Decided", "/computer"),
-    ("v8.Decided", "/owner"),
-    ("v8.Decided", "/read/*/act"),
-    ("v8.Decided", "/read/*/combination"),
-    ("v8.Decided", "/read/*/run"),
-    ("v8.Decided", "/read/*/work"),
-    ("v8.Decided", "/repository"),
     ("v8.SubmitterKept", "/branch"),
     ("v8.SubmitterKept", "/session"),
     ("v8.SubmitterKept", "/span"),
@@ -647,9 +565,6 @@ pub struct Served {
 /// The most characters that the words of a decline hold.
 pub const ERROR_MESSAGE: usize = 500;
 
-/// The most characters of what a failed preview's command said last.
-pub const LAST_WORDS: usize = 2000;
-
 /// An open ask of a preview, as the store's row of it holds it: one with
 /// no decline and no end.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
@@ -674,6 +589,32 @@ pub struct PreviewAsk {
     pub stop_event_id: Option<String>,
     /// When its preview started, where it did.
     pub started_at: Option<String>,
+}
+
+/// How long a store that refused a preview's event twice in a row is left, in
+/// seconds; each further refusal waits twice as long.
+const FIRST_WAIT: i64 = 5;
+
+/// The longest such wait, in seconds.
+const LONGEST_WAIT: i64 = 600;
+
+/// The refusals in a row of a preview's events, and when the last was.
+#[derive(Clone, Copy, Default)]
+struct Refused {
+    times: u32,
+    at: chrono::DateTime<chrono::Utc>,
+}
+
+/// A release that goes on, until dropped.
+pub(crate) struct Releases<'a> {
+    stores: &'a Stores,
+    preview: String,
+}
+
+impl Drop for Releases<'_> {
+    fn drop(&mut self) {
+        locked(&self.stores.releasing).remove(&self.preview);
+    }
 }
 
 /// What a drive's store holds of a preview before its next event, each empty
@@ -788,6 +729,10 @@ pub struct Stores {
     /// Held while the events that the store lacks of a preview are read and
     /// committed, so that no two threads write one.
     writing_preview: Mutex<()>,
+    /// The previews whose event a store refused last.
+    refused: Mutex<BTreeMap<String, Refused>>,
+    /// The previews that this process releases now.
+    releasing: Mutex<std::collections::BTreeSet<String>>,
     /// The time a decline or an ask's end names when it is committed.
     clock: Clock,
     /// The drives whose deliveries are held for one act, and the wait for a
@@ -822,6 +767,8 @@ impl Stores {
             say: Box::new(|line| tracing::warn!("{line}")),
             name: String::new(),
             writing_preview: Mutex::default(),
+            refused: Mutex::default(),
+            releasing: Mutex::default(),
             clock: Arc::new(chrono::Utc::now),
             holds: Arc::default(),
             memory: Memory::default(),
@@ -1029,6 +976,7 @@ impl Stores {
         };
         let event = Event::V8PreviewDeclined(say!(says, PreviewDeclined { error_message }));
         let committed = self.commit(drive, vec![event]);
+        self.answered(&ask.preview, committed.is_ok());
         if let Err(error) = &committed {
             self.say_refused(drive, &ask.preview, "decline", error);
         }
@@ -1047,7 +995,11 @@ impl Stores {
         let leased = chrono::DateTime::parse_from_rfc3339(&ask.expires_at);
         let failed = kept.and_then(|p| p.failed.clone());
         let end = match failed {
-            Some(output) => PreviewEnd::CommandFailed(output),
+            // It was cut before it was cleaned, so no event may hold it.
+            Some(output) => PreviewEnd::CommandFailed {
+                output,
+                words: None,
+            },
             None if ask.stop_asked_at.is_some() => PreviewEnd::StopRequested,
             None if leased.map_or(true, |ends| (self.clock)() >= ends) => PreviewEnd::Expired,
             None => PreviewEnd::HostRestarted(String::new()),
@@ -1061,6 +1013,7 @@ impl Stores {
             end: Some(&end),
         };
         let written = self.write_preview(&of, || Ok(ask.branch_has_remote));
+        self.answered(&ask.preview, written.is_ok());
         if let Err(error) = &written {
             self.say_refused(drive, &ask.preview, "end", error);
         }
@@ -1070,9 +1023,63 @@ impl Stores {
     /// Whether a preview may start for the ask `preview`: `drive`'s store
     /// holds it open and not started, whatever an earlier read of it said.
     pub fn may_start(&self, drive: &Drive, preview: &str) -> Result<bool> {
-        let known = self.known(drive, preview)?;
+        let known = self.known(drive, preview);
+        if known.is_err() {
+            self.answered(preview, false);
+        }
+        let known = known?;
         let over = [&known.declined_at, &known.started_at, &known.ended_at];
         Ok(known.request.is_some() && over.into_iter().all(Option::is_none))
+    }
+
+    /// Notes whether a store took what was asked of it for the preview
+    /// `preview`.
+    pub(crate) fn answered(&self, preview: &str, taken: bool) {
+        let mut refused = locked(&self.refused);
+        if taken {
+            refused.remove(preview);
+            return;
+        }
+        let row = refused.entry(preview.into()).or_default();
+        *row = Refused {
+            times: row.times.saturating_add(1),
+            at: (self.clock)(),
+        };
+    }
+
+    /// Whether a store refused what was last asked of it for the preview
+    /// `preview`.
+    pub(crate) fn refuses(&self, preview: &str) -> bool {
+        locked(&self.refused).contains_key(preview)
+    }
+
+    /// Whether the store that refused the preview `preview` is not asked
+    /// again yet: at once after the first refusal in a row, and then after a
+    /// wait that doubles up to [`LONGEST_WAIT`]. A clock that goes back ends
+    /// the wait.
+    pub fn waits(&self, preview: &str) -> bool {
+        let refused = locked(&self.refused).get(preview).copied();
+        let Some(Refused { times, at }) = refused.filter(|refused| refused.times > 1) else {
+            return false;
+        };
+        let doubled = FIRST_WAIT.saturating_mul(1 << (times - 2).min(16));
+        let until = at + chrono::TimeDelta::seconds(doubled.min(LONGEST_WAIT));
+        (at..until).contains(&(self.clock)())
+    }
+
+    /// Notes that this process releases the preview `preview`, until what it
+    /// gives is dropped.
+    pub(crate) fn releasing(&self, preview: &str) -> Releases<'_> {
+        locked(&self.releasing).insert(preview.into());
+        Releases {
+            stores: self,
+            preview: preview.into(),
+        }
+    }
+
+    /// Whether this process releases the preview `preview` now.
+    pub(crate) fn releases(&self, preview: &str) -> bool {
+        locked(&self.releasing).contains(preview)
     }
 
     /// Whether `drive`'s store lacks an event of the preview `of`.
@@ -1131,7 +1138,7 @@ impl Stores {
                     _ => None,
                 };
                 let error_message = match end {
-                    PreviewEnd::CommandFailed(output) => shown(output, LAST_WORDS, Keeps::Last),
+                    PreviewEnd::CommandFailed { words, .. } => words.clone(),
                     _ => None,
                 };
                 let reason = reason(end);
@@ -2581,7 +2588,7 @@ pub(crate) mod tests {
             at: "2026-12-08T10:00:00Z".into(),
             branch: "main".into(),
             branch_has_remote: true,
-            cause: "the cloud's request".into(),
+            cause: Some("the cloud's request".into()),
             event_id: REQUEST.into(),
             expires_at: "2026-12-08T12:00:00Z".into(),
             host: None,
@@ -2745,8 +2752,7 @@ pub(crate) mod tests {
                     let (name, args) = events.last().unwrap();
                     assert_eq!(name, "v8.PreviewDeclined");
                     let words = args["error_message"].as_str().unwrap();
-                    assert_eq!(words.chars().count(), 500);
-                    assert_eq!(words, format!("{}… (112 more)", "é".repeat(488)));
+                    assert_eq!(words, format!("{}… (120 more)", "é".repeat(480)));
                     assert_eq!(args["at"], "2026-12-08T10:00:02Z");
                     assert_eq!(args["preview_id"], ASKED);
                     assert_eq!(args["cause"], REQUEST);

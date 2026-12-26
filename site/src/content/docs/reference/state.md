@@ -351,11 +351,10 @@ below: `sluice submit`, `sluice preview` and `sluice outcomes` refuse
 
 Each preview that sluice starts belongs to the drive that its
 `sluice preview --drive <id>` names, and its events go to that drive's
-store, or to `sluice_local` where it names none. They are events of the
-schema's version 8. The host process adds `v8.PreviewStarted` once the
-preview's command starts, `v8.PreviewReady` once sluice first reads that
-the command exited 0, and `v8.PreviewEnded` once sluice lets the preview
-go. The end says why:
+store, or to `sluice_local` where it names none. The host process adds
+`PreviewStarted` once the preview's command starts, `PreviewReady` once
+sluice first reads that the command exited 0, and `PreviewEnded` once
+sluice lets the preview go. The end says why:
 
 - `stopped`: a person released it, or a member asked for its stop.
 - `expired`: its lease ended.
@@ -368,7 +367,10 @@ Each names the repository, the branch and the preview's id, which sluice
 gives the preview when it makes it. No event holds the preview's checkout
 or its ports. The end of a failed command holds what the command said
 last, with its secrets and paths taken out. Where the store refuses an
-event, or the host stops before it, the host process writes it later.
+event, or the host stops before it, the host process writes it later. It
+tries again at its next pass, and then after a wait that doubles up to ten
+minutes. A release that the host stopped in is finished at its next pass,
+and its end keeps its reason.
 
 Each outcome of a submission from a worktree or a pull request is an
 event of the store of its submission's drive, numbered by its place in
@@ -460,14 +462,14 @@ and `host/log` names the file and why, once. A `host.toml` that's gone
 registers nothing.
 
 The cloud asks a host for a preview through that store. The drive writes
-the cloud's ask of a preview, `v8.PreviewRequested`, and its stop,
-`v8.PreviewStopRequested`. The host writes its decline,
-`v8.PreviewDeclined`, which names the first thing the host lacks. The store keeps a table of the asks,
-`preview_asks`, one row for each by the preview's id. A row holds what
-the ask asks for and its lease's end. Once they come, it holds the stop,
-the decline and its words, and the preview's start and end. A preview
-made for an ask has the ask's id, so its other events are those above. An ask stopped before its preview started
-has an end and no start.
+the cloud's ask of a preview, `PreviewRequested`, and its stop,
+`PreviewStopRequested`. The host writes its decline, `PreviewDeclined`,
+which names the first thing the host lacks. The store keeps a table of
+the asks, `preview_asks`, one row for each by the preview's id. A row
+holds what the ask asks for and its lease's end. Once they come, it holds
+the stop, the decline and its words, and the preview's start and end. A
+preview made for an ask has the ask's id, so its other events are those
+above. An ask stopped before its preview started has an end and no start.
 
 Every command that shows or changes a queue asks the host process, which
 reads the store. A write to the store that fails changes nothing: the

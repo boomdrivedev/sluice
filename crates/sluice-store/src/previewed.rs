@@ -49,7 +49,7 @@ pub(crate) struct Says {
     pub at: String,
     pub branch: String,
     pub branch_has_remote: bool,
-    pub cause: String,
+    pub cause: Option<String>,
     pub host: String,
     pub preview_id: String,
     pub repository: String,
@@ -92,44 +92,13 @@ pub(crate) fn lacking<'a>(of: &OfPreview<'a>, known: &Known) -> Vec<Act<'a>> {
     acts.into_iter().flatten().collect()
 }
 
-/// Which part of words that are too long is kept.
-#[derive(Clone, Copy)]
-pub(crate) enum Keeps {
-    First,
-    Last,
-}
-
-/// `text` as an event shows it: with a stand-in for each secret and each path
-/// of this computer, and within `most` characters, how many were left out at
-/// the end. None for words that say nothing.
-pub(crate) fn shown(text: &str, most: usize, keeps: Keeps) -> Option<String> {
-    let words = weir_words::clean(text.trim(), &weir_words::Known::default()).words;
-    let all = words.chars().count();
-    if all <= most {
-        return Some(words).filter(|words| !words.is_empty());
-    }
-    // The count takes room itself, at most that of the whole length.
-    let room = most.saturating_sub(format!("… ({all} more)").chars().count());
-    let more = all - room;
-    Some(match keeps {
-        Keeps::First => format!(
-            "{}… ({more} more)",
-            words.chars().take(room).collect::<String>()
-        ),
-        Keeps::Last => format!(
-            "…{} ({more} more)",
-            words.chars().skip(more).collect::<String>()
-        ),
-    })
-}
-
 /// The reason that the event of `end` gives.
 pub(crate) fn reason(end: &PreviewEnd) -> Reason {
     match end {
         PreviewEnd::Released | PreviewEnd::StopRequested => Reason::Stopped,
         PreviewEnd::Expired => Reason::Expired,
         PreviewEnd::HostRestarted(_) => Reason::HostRestarted,
-        PreviewEnd::CommandFailed(_) => Reason::CommandFailed,
+        PreviewEnd::CommandFailed { .. } => Reason::CommandFailed,
         PreviewEnd::CheckoutMissing => Reason::CheckoutMissing,
         PreviewEnd::CleanupWaived => Reason::CleanupWaived,
     }
@@ -233,7 +202,8 @@ impl<C: Checkout> Previewed<C> {
     /// Lets go of the preview `name` by `act`, given why: `end`, noted on its
     /// record before anything goes, so that a host that stops in between
     /// leaves the reason. What the host then finds of such a preview ends it
-    /// for the reason noted. A release that fails ends nothing. A preview
+    /// for the reason noted. The checkout takes the note back where its
+    /// release command or the end of its containers failed. A preview
     /// whose command never started has no end, and one that failed has had
     /// it.
     fn let_go<T>(
@@ -252,11 +222,9 @@ impl<C: Checkout> Previewed<C> {
             Some(noted) if end.found() => noted,
             _ => end,
         };
+        let _releasing = store.stores.releasing(p.id.as_deref().unwrap_or_default());
         self.checkout.note_end(name, Some(end.clone()))?;
         let done = act(end);
-        if done.is_err() {
-            self.checkout.note_end(name, None)?;
-        }
         if let Err(error) = self.write_ended(store, true) {
             store.unread(&error);
         }
@@ -298,16 +266,27 @@ impl Store {
     /// Commits what the store of its drive lacks of the preview `p`, which
     /// ended for `end`, or stands; or says why it could not, naming the store
     /// and the preview: `always`, or where the same was not said before. It
-    /// gives whether nothing was refused. A record with no id has no event.
+    /// gives whether nothing was refused. But for `always`, one that was
+    /// refused waits its time first. A record with no id has no event.
     fn write(&self, p: &PreviewPlace, end: Option<&PreviewEnd>, always: bool) -> bool {
         let Some(id) = &p.id else {
             return true;
         };
+        if !always && self.stores.waits(id) {
+            return false;
+        }
         let drive = drive_of(p);
         let of = self.of(p, id, &drive, end);
         let written = self
             .stores
             .write_preview(&of, || (self.on_a_remote)(&p.branch));
+        match &written {
+            Ok(()) => self.stores.answered(id, true),
+            // An act's own write is no further try of a store that refused
+            // the pass's: the wait grows by the tries of the passes.
+            Err(_) if always && self.stores.refuses(id) => {}
+            Err(_) => self.stores.answered(id, false),
+        }
         if let Err(error) = &written {
             let line = format!(
                 "the store {} holds no event of {}'s preview {}, which stands: {error:#}",
@@ -328,6 +307,9 @@ impl Store {
         let Some(id) = &p.id else {
             return false;
         };
+        if self.stores.waits(id) {
+            return false;
+        }
         let drive = drive_of(p);
         let owes = self.stores.owes(&self.of(p, id, &drive, None));
         owes.unwrap_or(true)
@@ -457,7 +439,13 @@ impl<C: Checkout> Checkout for Previewed<C> {
     }
 
     fn previews(&self) -> Result<Vec<PreviewPlace>> {
-        self.checkout.previews()
+        let mut previews = self.checkout.previews()?;
+        if let Some(store) = &self.store {
+            for p in &mut previews {
+                p.releasing = p.id.as_ref().is_some_and(|id| store.stores.releases(id));
+            }
+        }
+        Ok(previews)
     }
 
     fn note_end(&self, name: &str, end: Option<PreviewEnd>) -> Result<()> {
@@ -476,7 +464,8 @@ impl<C: Checkout> Checkout for Previewed<C> {
         let Some(store) = &self.store else {
             return Ok(false);
         };
-        Ok(!self.checkout.ended_previews()?.is_empty()
+        let due = |p: &PreviewPlace| !p.id.as_ref().is_some_and(|id| store.stores.waits(id));
+        Ok(self.checkout.ended_previews()?.iter().any(due)
             || self.checkout.previews()?.iter().any(|p| store.owes(p)))
     }
 

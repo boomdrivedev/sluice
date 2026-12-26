@@ -951,6 +951,10 @@ mod entering {
             self.inner.logs(run, tasks)
         }
 
+        fn whole_logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
+            self.inner.whole_logs(run, tasks)
+        }
+
         fn tasks(&self, run: &RunHandle) -> Result<Vec<TaskProgress>> {
             self.inner.tasks(run)
         }
@@ -1663,6 +1667,13 @@ mod tests {
             unreachable!()
         }
         fn logs(&self, _: &sluice_seams::RunHandle, _: &[String]) -> Result<sluice_seams::RunLogs> {
+            unreachable!()
+        }
+        fn whole_logs(
+            &self,
+            _: &sluice_seams::RunHandle,
+            _: &[String],
+        ) -> Result<sluice_seams::RunLogs> {
             unreachable!()
         }
         fn tasks(&self, _: &sluice_seams::RunHandle) -> Result<Vec<sluice_seams::TaskProgress>> {

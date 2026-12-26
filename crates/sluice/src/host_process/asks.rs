@@ -157,6 +157,8 @@ pub fn todo(
         None if open.stopped() => Todo::End,
         None if ended => Todo::Nothing,
         None => Todo::Take,
+        // Its release goes on.
+        Some(p) if p.releasing => Todo::Nothing,
         Some(p) if p.failed.is_some() => Todo::WriteEnd,
         // A stop ends only a preview made for an ask
         // (`sluice-starts-a-preview-only-at-the-clouds-asking`), and a
@@ -464,6 +466,15 @@ impl Asks {
                     taking.contains(&open.ask.preview),
                     ended.iter().any(|p| of(p, &open)),
                 );
+                // What only the store can answer waits while it refuses.
+                let todo = match todo {
+                    Todo::Take | Todo::End | Todo::WriteEnd
+                        if self.stores.waits(&open.ask.preview) =>
+                    {
+                        Todo::Nothing
+                    }
+                    todo => todo,
+                };
                 (open, record, todo)
             })
             .collect())
@@ -746,7 +757,7 @@ mod tests {
             at: "2026-12-08T10:00:00Z".into(),
             branch: "main".into(),
             branch_has_remote: true,
-            cause: "the cloud's request".into(),
+            cause: Some("the cloud's request".into()),
             event_id: "0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91".into(),
             expires_at: lease.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             host: None,
@@ -1049,7 +1060,7 @@ mod tests {
                 at: "2026-12-08T10:00:05Z".into(),
                 branch: "main".into(),
                 branch_has_remote: true,
-                cause: "0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91".into(),
+                cause: Some("0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91".into()),
                 event_id: "0190b1c2-0064-7c3e-9e21-4f0d6b7c8a91".into(),
                 host: "studio".into(),
                 preview_id: ASKED.into(),

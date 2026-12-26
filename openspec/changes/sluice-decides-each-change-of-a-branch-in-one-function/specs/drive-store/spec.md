@@ -288,9 +288,8 @@ that the process after it finds every event that it committed.
 
 An event of sluice's store SHALL hold only the fields that its schema
 names. It SHALL hold no path on the host, no session, no trace context,
-no task's output and no file of the repository, but for what a failed
-preview's command said last, cleaned of secrets and paths and cut, in its
-end's `error_message`.
+no task's whole output and no file of the repository. Words from outside
+SHALL be cleaned of secrets and paths, then cut to 2,000 characters.
 
 #### Scenario: A submission from a worktree
 
@@ -301,11 +300,11 @@ end's `error_message`.
 
 #### Scenario: A preview whose command fails
 
-- **WHEN** a preview's command prints `boom` and its checkout's path, and
-  exits 1, in its checkout on the host
-- **THEN** no event of the preview holds that path or its ports'
-  variables, and `boom` is in the `error_message` of its
-  `v8.PreviewEnded` alone
+- **WHEN** a preview's command prints `boom` and exits 1, in its
+  checkout on the host
+- **THEN** its `v8.PreviewEnded` holds `boom` as its `error_message`, and
+  no event of the preview holds its checkout's path or its ports'
+  variables
 
 ### Requirement: A submission's drive is the one its submit names
 
@@ -448,164 +447,6 @@ and SHALL write none of them.
   `put`, `append`, `remove` and `written_at`; `v6.HostAlive` requires
   `repository`, `host`, `held`, `bound` and `at`; and `v6.RunsSigned`
   requires `repository`, `signer`, `signed_at` and `records`
-
-### Requirement: Each preview started is a started event
-
-Once sluice starts a preview's command, the store of the preview's drive
-SHALL hold one `v8.PreviewStarted` event for it. The event SHALL name the
-repository, the branch the preview was asked through, its revision, its
-id, each of its addresses by its label, and when its command started.
-
-#### Scenario: A preview's command starts
-
-- **WHEN** a caller runs `sluice preview main <R2>` in the repository
-  `o/r`, whose policy at `R2` names the address `web`, and its command
-  starts
-- **THEN** the store holds one `v8.PreviewStarted` event naming `o/r`,
-  `main`, `R2`, the preview's id and the address `web` filled in as
-  `sluice preview` prints it
-
-#### Scenario: Asked again
-
-- **WHEN** a caller asks for the preview of `R2` a second time, after its
-  command started
-- **THEN** the store still holds one `v8.PreviewStarted` event for it
-
-### Requirement: A preview read up is an up event
-
-Once sluice first reads that a preview's command exited 0, the store of
-its drive SHALL hold one `v8.PreviewReady` event naming the repository,
-the preview's id and when sluice read it so. `sluice preview`, `sluice
-previews` and the host's own pass SHALL each record it, whichever reads
-it first. A preview whose command exited 0 and whose up is not recorded
-SHALL be in play for the host's tick.
-
-#### Scenario: Up with no command run after it
-
-- **WHEN** a caller runs `sluice preview main <R2>` without `--wait`, it
-  returns while the command runs, the command then exits 0, and no
-  command of sluice runs after it
-- **THEN** the store holds one `v8.PreviewReady` event for the preview
-  after the host's next pass, after its `v8.PreviewStarted`
-
-#### Scenario: Read up twice
-
-- **WHEN** a preview's command exits 0, and `sluice previews` then runs
-  twice
-- **THEN** the store holds one `v8.PreviewReady` event for the preview
-
-#### Scenario: A failed command is never up
-
-- **WHEN** a preview's command exits 1
-- **THEN** the store holds no `v8.PreviewReady` event for the preview
-
-### Requirement: A preview let go is an ended event
-
-Once sluice lets a preview go, the store of its drive SHALL hold one
-`v8.PreviewEnded` event naming the repository, the preview's id, when,
-and its `reason`: `stopped` at its caller's asking or at a stop,
-`expired` at its lease's end, `command_failed`, `host_restarted` where
-its command stopped with the host, `checkout_missing`, or
-`cleanup_waived` for a free with `--accept-failure`. A release that fails
-SHALL end nothing.
-
-#### Scenario: Released at its caller's asking
-
-- **WHEN** a preview of `R2` is up and its caller runs `sluice release`
-  of it
-- **THEN** the store holds `v8.PreviewStarted`, `v8.PreviewReady` and
-  `v8.PreviewEnded` naming `stopped`, in that order
-
-#### Scenario: A command that fails
-
-- **WHEN** a preview's command exits 1, and sluice releases the preview
-  for it
-- **THEN** the store holds `v8.PreviewStarted` and then
-  `v8.PreviewEnded` naming `command_failed`
-
-#### Scenario: A checkout removed by hand
-
-- **WHEN** a preview's checkout is removed with `git worktree remove`,
-  and the next `sluice previews` frees it
-- **THEN** the store holds a `v8.PreviewEnded` event for it naming
-  `checkout_missing`
-
-#### Scenario: A release that fails, then accepted
-
-- **WHEN** a preview's release command fails, and the operator then runs
-  `sluice release <preview> --accept-failure`
-- **THEN** the store holds no `v8.PreviewEnded` event for the failed
-  release, and one naming `cleanup_waived` once it is freed
-
-#### Scenario: An ask's preview at its lease's end
-
-- **WHEN** an ask's preview is up and its lease's end passes
-- **THEN** the store holds its `v8.PreviewStarted`, `v8.PreviewReady` and
-  `v8.PreviewEnded` naming `expired`, in that order
-
-### Requirement: A preview's events go to the store of its drive
-
-`sluice host` SHALL commit each event of a preview to the store of the
-preview's drive alone, in the order of its acts, and those of a preview
-with no drive to `sluice_local`. An ask's preview SHALL belong to the
-drive whose store holds the ask. A preview whose command never started
-SHALL have no event, but for the end of an ask's preview stopped before
-it started.
-
-#### Scenario: A preview that names a drive
-
-- **WHEN** a caller runs `sluice preview main <R2> --drive d1`, the
-  preview comes up and its caller releases it
-- **THEN** `host/stores/sluice_d1/` holds its `v8.PreviewStarted`,
-  `v8.PreviewReady` and `v8.PreviewEnded`, and
-  `host/stores/sluice_local/` holds none of them
-
-#### Scenario: A preview that names no drive
-
-- **WHEN** a caller runs `sluice preview main <R2>` and its command
-  starts
-- **THEN** `host/stores/sluice_local/` holds its `v8.PreviewStarted`
-
-#### Scenario: A preview that never started
-
-- **WHEN** a caller is stopped while its preview waits for room in the
-  host's bound, and the preview is then released
-- **THEN** no store holds an event of that preview
-
-#### Scenario: An ask's preview
-
-- **WHEN** the store of `d1` holds an ask naming this host, and its
-  preview comes up
-- **THEN** `host/stores/sluice_d1/` holds its `v8.PreviewStarted` and
-  `v8.PreviewReady`, and `host/stores/sluice_local/` holds none of them
-
-### Requirement: The store keeps each ask with what became of it
-
-The store of a drive SHALL keep one row of each `v8.PreviewRequested`, by
-its preview's id: its repository, branch, revision, host, member, ask's
-time and lease's end, and, once its events come, its stop's time, its
-decline's time and words, its start's time and its end's time. Each SHALL
-keep its first write. An event of a preview that no ask named SHALL write
-no row of the asks.
-
-#### Scenario: An ask taken and stopped
-
-- **WHEN** the store of `d1` holds an ask of a preview, its
-  `v8.PreviewStarted`, a stop of it and its `v8.PreviewEnded`
-- **THEN** the store's row of the ask names its repository, branch,
-  revision, host, member, ask's time and lease's end, and holds the
-  stop's, the start's and the end's times, with no decline
-
-#### Scenario: A preview no ask named
-
-- **WHEN** a caller's `sluice preview main <R2> --drive d1` starts and is
-  released
-- **THEN** the store of `d1` holds no row of the asks
-
-#### Scenario: A second stop
-
-- **WHEN** the store holds two stops of one ask, at 10:30 and at 10:40
-- **THEN** the ask's row holds the stop's time 10:30
 
 ### Requirement: sluice's store of the host belongs to no drive and never syncs
 

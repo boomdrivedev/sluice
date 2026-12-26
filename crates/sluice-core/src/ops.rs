@@ -3028,6 +3028,10 @@ mod tests {
             unreachable!("a submit runs nothing")
         }
 
+        fn whole_logs(&self, _: &RunHandle, _: &[String]) -> Result<RunLogs> {
+            unreachable!("a submit runs nothing")
+        }
+
         fn tasks(&self, _: &RunHandle) -> Result<Vec<TaskProgress>> {
             unreachable!("a submit runs nothing")
         }

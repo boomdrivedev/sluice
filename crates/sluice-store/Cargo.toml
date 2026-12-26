@@ -23,8 +23,6 @@ tracing.workspace = true
 weir-resident.workspace = true
 weir-attach.workspace = true
 weir-bounded.workspace = true
-# What a preview's command said last, with a stand-in for each secret and path.
-weir-words.workspace = true
 
 [dev-dependencies]
 base64.workspace = true

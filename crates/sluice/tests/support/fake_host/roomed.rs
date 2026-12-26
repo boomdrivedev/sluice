@@ -212,6 +212,10 @@ impl Tests for Roomed<'_> {
         self.inner.logs(run, tasks)
     }
 
+    fn whole_logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
+        self.inner.whole_logs(run, tasks)
+    }
+
     fn tasks(&self, run: &RunHandle) -> Result<Vec<TaskProgress>> {
         self.inner.tasks(run)
     }

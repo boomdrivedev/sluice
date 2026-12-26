@@ -2307,6 +2307,42 @@ pub fn hostname() -> String {
         .unwrap_or_else(|_| "localhost".into())
 }
 
+impl Checks {
+    /// What `run` printed, and each of `tasks` of its own, each as `text_of`
+    /// reads it.
+    fn logs_by(
+        &self,
+        run: &RunHandle,
+        tasks: &[String],
+        text_of: impl Fn(&[u8]) -> String,
+    ) -> Result<RunLogs> {
+        let request = match self.runs.request(&run.0) {
+            Ok(request) => request,
+            Err(e) if gone(&e) => return Ok(RunLogs::default()),
+            Err(e) => return Err(e),
+        };
+        let meta: Meta = serde_json::from_value(request.meta)
+            .with_context(|| format!("reading run {}", run.0))?;
+        let out = std::fs::read(self.runs.dir(&run.0).join("out.log")).unwrap_or_default();
+        Ok(RunLogs {
+            run: Some(text_of(&out)),
+            tasks: tasks
+                .iter()
+                .filter_map(|task| {
+                    let own = match meta.runner.as_str() {
+                        "moon" => Moon.log(&meta.place, task),
+                        _ => None,
+                    }?;
+                    Some(TaskLog {
+                        task: task.clone(),
+                        text: text_of(&own),
+                    })
+                })
+                .collect(),
+        })
+    }
+}
+
 impl Tests for Checks {
     fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle> {
         // The run is given the cores of the cost its part holds
@@ -3162,30 +3198,11 @@ impl Tests for Checks {
     /// their own. A run whose folder or request is gone, as a lost run's
     /// may be, answers nothing.
     fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
-        let request = match self.runs.request(&run.0) {
-            Ok(request) => request,
-            Err(e) if gone(&e) => return Ok(RunLogs::default()),
-            Err(e) => return Err(e),
-        };
-        let meta: Meta = serde_json::from_value(request.meta)
-            .with_context(|| format!("reading run {}", run.0))?;
-        let out = std::fs::read(self.runs.dir(&run.0).join("out.log")).unwrap_or_default();
-        Ok(RunLogs {
-            run: Some(log_tail(&out)),
-            tasks: tasks
-                .iter()
-                .filter_map(|task| {
-                    let own = match meta.runner.as_str() {
-                        "moon" => Moon.log(&meta.place, task),
-                        _ => None,
-                    }?;
-                    Some(TaskLog {
-                        task: task.clone(),
-                        text: log_tail(&own),
-                    })
-                })
-                .collect(),
-        })
+        self.logs_by(run, tasks, log_tail)
+    }
+
+    fn whole_logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
+        self.logs_by(run, tasks, |all| String::from_utf8_lossy(all).into_owned())
     }
 
     /// Moon asked in the worktree as a run's place is set up, the run's
@@ -4208,6 +4225,23 @@ mod tests {
             let logs = checks.logs(&run, &["a:test".into()]).unwrap();
             assert_eq!(logs.run.as_deref(), Some("waiting for the data"));
             assert!(logs.tasks.is_empty(), "{logs:?}");
+        })
+    }
+
+    /// A log longer than what is kept of it is given by its end, and whole
+    /// where it is asked for so.
+    #[test]
+    fn a_long_log_is_whole_where_it_is_asked_for_so() {
+        crate::in_kit(|kit, programs| {
+            use sluice_seams::Tests as _;
+            let (host, checks) = checks_of(&kit, &programs, "run-logs-whole");
+            let long = format!("first{}last", "x".repeat(sluice_seams::LOG_LIMIT));
+            let place = host.dir("place");
+            let run = left_run(&checks, "p1", "command", &place, &[("out.log", &long)]);
+            let end = checks.logs(&run, &[]).unwrap().run.unwrap();
+            assert!(end.len() == sluice_seams::LOG_LIMIT && end.ends_with("last"));
+            let whole = checks.whole_logs(&run, &[]).unwrap().run.unwrap();
+            assert!(whole == long);
         })
     }
 

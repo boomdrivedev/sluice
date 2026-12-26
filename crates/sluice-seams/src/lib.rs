@@ -642,9 +642,11 @@ pub struct PreviewPlace {
     /// The end of its lease, for a preview made for the cloud's ask; none
     /// for one a caller asked for, and for a record an earlier sluice made.
     pub lease: Option<String>,
-    /// Why it ends, once its release began; none before, and none after a
-    /// release that failed.
+    /// Why it ends, once its release began; none before, and none after its
+    /// release command or the end of its containers failed.
     pub end: Option<PreviewEnd>,
+    /// This host process releases it now. A record never says so.
+    pub releasing: bool,
 }
 
 /// The cloud's ask of a preview, read from its drive's store: the id the
@@ -672,8 +674,14 @@ pub enum PreviewEnd {
     /// of it.
     HostRestarted(String),
     /// Its command failed, was lost while its host process went on, or did
-    /// not answer in time: what it printed.
-    CommandFailed(String),
+    /// not answer in time.
+    CommandFailed {
+        /// The end of what it printed, for the person of this computer.
+        output: String,
+        /// What it said last, as an event may hold it: all that it printed
+        /// cleaned of secrets and paths, and only then cut.
+        words: Option<String>,
+    },
     /// Its checkout was gone.
     CheckoutMissing,
     /// A person accepted that its release failed.
@@ -685,7 +693,9 @@ impl PreviewEnd {
     /// that is let go whole.
     pub fn failed(&self) -> Option<&str> {
         match self {
-            PreviewEnd::HostRestarted(output) | PreviewEnd::CommandFailed(output) => Some(output),
+            PreviewEnd::HostRestarted(output) | PreviewEnd::CommandFailed { output, .. } => {
+                Some(output)
+            }
             _ => None,
         }
     }
@@ -866,7 +876,8 @@ pub trait Checkout {
     /// Note on the record of the preview `name` why it ends, before anything
     /// of it is let go; or with none, that it does not. A preview that is let
     /// go with an end noted leaves its record among
-    /// [`Checkout::ended_previews`]. Nothing where there is no such preview.
+    /// [`Checkout::ended_previews`]. An end that somebody asks for lets a held
+    /// release go on. Nothing where there is no such preview.
     fn note_end(&self, name: &str, end: Option<PreviewEnd>) -> Result<()>;
 
     /// The record of each preview that ended, as it was with its end noted,
@@ -1632,6 +1643,10 @@ pub trait Tests {
     /// run printed names it. A run whose directory is gone answers nothing,
     /// never an error.
     fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs>;
+
+    /// [`Tests::logs`], each output whole: what is cleaned of secrets has to
+    /// be, since a cut can leave a part of one that nothing knows it by.
+    fn whole_logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs>;
 
     /// Where each task of a run still going has got, for a person to
     /// read; empty when the runner says nothing until the run ends.
@@ -4387,6 +4402,9 @@ mod tests {
             unreachable!()
         }
         fn logs(&self, _: &RunHandle, _: &[String]) -> Result<RunLogs> {
+            unreachable!()
+        }
+        fn whole_logs(&self, _: &RunHandle, _: &[String]) -> Result<RunLogs> {
             unreachable!()
         }
         fn tasks(&self, _: &RunHandle) -> Result<Vec<TaskProgress>> {
