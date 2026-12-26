@@ -3225,7 +3225,7 @@ impl Sluice<'_> {
             awaiting: awaiting.clone(),
         };
         for change in self.settle(line, now, Request::Clear(clear))? {
-            if let Change::CombinationDropped { combination } = change {
+            if let Change::CombinationDropped { combination, .. } = change {
                 self.seams
                     .state
                     .unpublish_candidate(&line.branch, &combination)?;
@@ -4256,7 +4256,7 @@ impl Sluice<'_> {
             let mut blamed = false;
             for change in &answer.changes {
                 match change {
-                    Change::CombinationDropped { combination } => {
+                    Change::CombinationDropped { combination, .. } => {
                         if tested.contains(combination) {
                             self.seams
                                 .state

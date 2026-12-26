@@ -4,18 +4,18 @@
 
 use std::collections::BTreeMap;
 
-use sluice_events::{v8, Event};
-use sluice_seams::{
-    ActKind, ActResult, Enforced, NotRun, Outcome, Rev, SignedRun, Source, TaskResult,
-};
-
 use super::super::checks::{RESULT_REFUSED, UNCOUNTED};
-use super::super::{wire, Change, Judged, RunRead, RunRef, Turn, WhyDropped};
+use super::super::{wire, Change, Discard, Judged, RunRead, RunRef, Turn, WhyDropped};
+use super::calls::Call;
 use super::Problem;
 use crate::line::{Line, RunOwner};
 use crate::records::{
     CandidateState, CheckOutcome, Ended, FailedTask, LandingIntent, RecordedTests, SystemRun,
     GROUP_BROKEN, NOT_NEEDED, NO_SUCH_ORDER, RESUBMISSION, SETTINGS_CHECK,
+};
+use sluice_events::{v8, Event};
+use sluice_seams::{
+    ActKind, ActResult, Enforced, NotRun, Outcome, Rev, SignedRun, Source, TaskResult,
 };
 
 /// The decision that `changes` are of.
@@ -235,6 +235,7 @@ impl Says<'_> {
                         lease_number: new.lease.map(number),
                         land_after_submission_ids: after,
                         priority: new.priority,
+                        drive_id: new.drive.clone(),
                         promotion_policy: v8::WorkSubmittedPromotionPolicy::Auto,
                         merges_base_branch: new.takes.clone(),
                         group_id: group,
@@ -459,11 +460,19 @@ impl Says<'_> {
                     );
                 }
             }
-            Change::CombinationDropped { combination } => {
+            Change::CombinationDropped { combination, why } => {
+                use v8::CombinationDiscardedReason as Why;
                 say!(
                     self,
                     CombinationDiscarded {
                         combination_id: combination.clone(),
+                        reason: match why {
+                            Discard::Left => Why::SubmissionLeft,
+                            Discard::Approval => Why::ApprovalMissing,
+                            Discard::Order => Why::OrderChanged,
+                            Discard::Unfit => Why::NoLongerMerges,
+                            Discard::Moved => Why::BranchMoved,
+                        },
                         lead_term: self.term(),
                     }
                 );
@@ -606,9 +615,10 @@ impl Says<'_> {
                     lead_term: self.term(),
                 }
             ),
-            Change::BranchDeleted => say!(
+            Change::BranchDeleted { revision } => say!(
                 self,
                 BranchDeleted {
+                    revision: revision.as_ref().map(|r| r.0.clone()),
                     lead_term: self.term(),
                 }
             ),
@@ -631,12 +641,17 @@ impl Says<'_> {
                     ActKind::Comment => Type::Comment,
                     ActKind::Report => Type::SendReport,
                 };
+                let call = Call::of(act.kind, &act.target, |run| self.run(&wire::run_ref(run)?));
                 say!(
                     self,
                     ExternalCallStarted {
                         call_id: act.id.clone(),
                         call_type,
-                        target: act.target.clone(),
+                        target: call.target,
+                        run_id: call.run,
+                        from_revision: call.from,
+                        to_revision: call.to,
+                        moved_to_ref: call.aside,
                         lead_term: self.term(),
                     }
                 );
@@ -1022,9 +1037,12 @@ impl Says<'_> {
                 self,
                 SettingsErrorFound {
                     combination_id: judged.combination.clone(),
-                    file: fault.file.clone(),
+                    file: Some(fault.file.clone()).filter(|file| !file.is_empty()),
                     line: fault.line.map(number),
                     check: fault.entry.clone(),
+                    branch_pattern: fault.gate.clone(),
+                    broken_rule: fault.rule.clone(),
+                    sluice_version: fault.sluice.clone(),
                     error_message: wire::kept(&fault.why),
                     lead_term: self.term(),
                 }

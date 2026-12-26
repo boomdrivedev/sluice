@@ -13,8 +13,10 @@ use sluice_seams::{
 use super::super::checks::read_runs;
 use super::super::record::{Files, Reading, Writer};
 use super::super::{
-    wire, Change, Detail, Judged, Landed, NewSubmission, RunRead, RunRef, WhyDropped,
+    things, wire, Change, Detail, Discard, Judged, Landed, NewSubmission, RunRead, RunRef,
+    WhyDropped,
 };
+use super::calls::Call;
 use super::{Accepts, Came, Claimed, Lead, Planned, Problem, Reorder};
 use crate::line::Line;
 use crate::records::{
@@ -299,9 +301,17 @@ impl Reads<'_> {
                 self.make(line, &change);
             }
             Event::CombinationDiscarded(e) => {
+                use v8::CombinationDiscardedReason as Why;
                 self.leads(line, e.lead_term)?;
                 let combination = line.candidate(&e.combination_id)?.id.clone();
-                self.make(line, &Change::CombinationDropped { combination });
+                let why = match e.reason {
+                    Why::SubmissionLeft => Discard::Left,
+                    Why::ApprovalMissing => Discard::Approval,
+                    Why::OrderChanged => Discard::Order,
+                    Why::NoLongerMerges => Discard::Unfit,
+                    Why::BranchMoved => Discard::Moved,
+                };
+                self.make(line, &Change::CombinationDropped { combination, why });
             }
             Event::RequiredChecksRemoved(e) => {
                 self.leads(line, e.lead_term)?;
@@ -317,11 +327,13 @@ impl Reads<'_> {
                 let settings = &mut line.doc.named.settings;
                 let faults = settings.entry(e.combination_id.clone()).or_default();
                 faults.push(SettingsRefusal {
-                    file: e.file.clone(),
+                    file: e.file.clone().unwrap_or_default(),
                     line: e.line.and_then(|n| usize::try_from(n).ok()),
+                    gate: e.branch_pattern.clone(),
                     entry: e.check.clone(),
                     why: e.error_message.clone(),
-                    ..SettingsRefusal::default()
+                    rule: e.broken_rule.clone(),
+                    sluice: e.sluice_version.clone(),
                 });
             }
             Event::ChecksSkipped(e) => self.skipped(line, e)?,
@@ -427,7 +439,14 @@ impl Reads<'_> {
                         Type::Comment => ActKind::Comment,
                         Type::SendReport => ActKind::Report,
                     },
-                    target: e.target.clone(),
+                    target: Call {
+                        target: e.target.clone(),
+                        run: e.run_id.clone(),
+                        from: e.from_revision.clone(),
+                        to: e.to_revision.clone(),
+                        aside: e.moved_to_ref.clone(),
+                    }
+                    .told(|run| Some(things::run_name(&run_of(line.doc.named.runs.get(run)?)))),
                 };
                 self.make(line, &Change::ActStarted(act));
             }
@@ -614,7 +633,7 @@ impl Reads<'_> {
             group: first,
             trace: None,
             span: None,
-            drive: None,
+            drive: e.drive_id.clone(),
             takes: e.merges_base_branch.clone(),
         };
         let lease = new.launch.clone().zip(new.lease);
@@ -701,7 +720,8 @@ impl Reads<'_> {
         let same = same.filter(|c| c.submissions == submissions);
         let same: Vec<String> = same.map(|c| c.id.clone()).collect();
         for combination in same {
-            self.make(line, &Change::CombinationDropped { combination });
+            let why = Discard::Order;
+            self.make(line, &Change::CombinationDropped { combination, why });
         }
         let change = Change::Combined {
             combination: e.combination_id.clone(),
@@ -1267,7 +1287,8 @@ impl Reads<'_> {
             });
         let gone: Vec<String> = gone.map(|c| c.id.clone()).collect();
         for combination in gone {
-            self.make(line, &Change::CombinationDropped { combination });
+            let why = Discard::Left;
+            self.make(line, &Change::CombinationDropped { combination, why });
         }
     }
 }

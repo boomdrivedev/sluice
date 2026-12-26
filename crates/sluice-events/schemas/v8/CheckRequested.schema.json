@@ -52,7 +52,8 @@
       "format": "date-time"
     },
     "check_request_id": {
-      "type": "string"
+      "type": "string",
+      "description": "One for each commit of a branch, so a later request for that commit adds its checks."
     },
     "revision": {
       "type": "string",
@@ -101,7 +102,7 @@
       "cause": "0190b1c2-0055-7c3e-9e21-4f0d6b7c8a91",
       "at": "2026-12-25T09:20:00Z",
       "check_request_id": "q5",
-      "revision": "4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f",
+      "revision": "9b2d7c1e0f3a4b5c6d7e8f901a2b3c4d5e6f7a8b",
       "check": "cli:test",
       "matching_checks": [
         "cli:test-unit",

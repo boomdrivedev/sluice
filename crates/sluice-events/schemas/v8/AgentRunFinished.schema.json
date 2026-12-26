@@ -251,7 +251,7 @@
         ],
         "additionalProperties": false
       },
-      "description": "One plain record per check, 200 at most; more go into CheckResultsRecorded first."
+      "description": "One plain record per check, 200 at most; a longer run is recorded as several runs, each with its own id and signature."
     },
     "check_result_count": {
       "type": "integer",
@@ -308,7 +308,7 @@
           "test_report_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
         }
       ],
-      "check_result_count": 2,
+      "check_result_count": 1,
       "signature_event_ids": []
     }
   ]

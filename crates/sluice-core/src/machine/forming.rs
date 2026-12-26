@@ -7,7 +7,7 @@ use weir_decide::Act;
 
 use super::act::{Job, Merge, Outcome};
 use super::checks::{gate_of, lacking_runs, open_runs, to_open};
-use super::{Change, Draft, Refusal, Taken};
+use super::{Change, Discard, Draft, Refusal, Taken};
 use crate::line::Line;
 use crate::policy::Rules;
 use crate::records::{Candidate, CandidateState, SystemRun};
@@ -181,6 +181,22 @@ fn standing(line: &Line, read: &Arrange) -> Vec<u64> {
     ids
 }
 
+/// Why the queue holds the combination `c` no more.
+pub(super) fn given_up(line: &Line, c: &Candidate, read: &Arrange) -> Discard {
+    let left = |id: &u64| line.subs.get(id).is_none_or(|s| s.state.is_out());
+    if c.submissions.iter().any(left) {
+        Discard::Left
+    } else if read.unfit.contains(&c.id) {
+        Discard::Unfit
+    } else if c.on != read.gate.at {
+        Discard::Moved
+    } else if c.submissions.iter().any(|id| read.awaiting.contains(id)) {
+        Discard::Approval
+    } else {
+        Discard::Order
+    }
+}
+
 /// The next merge of the queue; or, where each combination is formed, those
 /// that the queue no longer holds are dropped, and the newest submission of
 /// the first failed one is sent back.
@@ -194,16 +210,19 @@ pub(super) fn arrange(draft: &mut Draft, read: &Arrange) -> Result<(), Refusal> 
             .push(Act::new(id, MERGE_WITHIN, Job::Merge(merge)));
         return Ok(());
     }
-    let obsolete: Vec<String> = draft
+    // One that did not pass has its end already, which its event says.
+    let named = draft.named();
+    let ended = |c: &Candidate| named && c.state == CandidateState::NotPassed;
+    let obsolete: Vec<(String, Discard)> = draft
         .line
         .doc
         .candidates
         .iter()
-        .filter(|c| !chain.ids.contains(&c.id))
-        .map(|c| c.id.clone())
+        .filter(|c| !chain.ids.contains(&c.id) && !ended(c))
+        .map(|c| (c.id.clone(), given_up(&draft.line, c, read)))
         .collect();
-    for combination in obsolete {
-        draft.change(Change::CombinationDropped { combination });
+    for (combination, why) in obsolete {
+        draft.change(Change::CombinationDropped { combination, why });
     }
     // Each combination ahead of the failed one has its verdict
     // (`a-failed-candidate-blames-the-newest-entry-of-the-first-failed-candidate`).

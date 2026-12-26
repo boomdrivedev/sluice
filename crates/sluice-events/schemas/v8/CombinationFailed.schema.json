@@ -70,14 +70,15 @@
       "type": "array",
       "items": {
         "type": "string"
-      }
+      },
+      "description": "The first 50; the runs hold them all."
     },
     "unsigned_checks": {
       "type": "array",
       "items": {
         "type": "string"
       },
-      "description": "Passed, but without a valid signature."
+      "description": "Passed, but without a valid signature; the first 50."
     },
     "blames_submission": {
       "type": "boolean",

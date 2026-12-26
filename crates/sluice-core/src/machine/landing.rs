@@ -12,7 +12,7 @@ use super::act::{within, LandingPush};
 use super::checks::{held, judged_under, landable, Unaffected};
 use super::forming::Gate;
 use super::signed::unsigned_checks;
-use super::{Change, Draft, Job, Landed, Outcome, Pushing, Refusal, WhyDropped};
+use super::{Change, Discard, Draft, Job, Landed, Outcome, Pushing, Refusal, WhyDropped};
 use crate::line::Line;
 use crate::policy::Rules;
 use crate::records::{
@@ -47,15 +47,19 @@ pub(super) fn clear(draft: &mut Draft, clear: &Clear) {
                 .get(id)
                 .is_some_and(|s| s.state == State::Withdrawn)
     };
-    let obsolete: Vec<String> = line
+    let why = |c: &Candidate| match c.submissions.iter().all(|id| clear.awaiting.contains(id)) {
+        true => Discard::Approval,
+        false => Discard::Left,
+    };
+    let obsolete: Vec<(String, Discard)> = line
         .doc
         .candidates
         .iter()
         .filter(|c| c.state.under_test() && c.submissions.iter().any(gone))
-        .map(|c| c.id.clone())
+        .map(|c| (c.id.clone(), why(c)))
         .collect();
-    for combination in obsolete {
-        draft.change(Change::CombinationDropped { combination });
+    for (combination, why) in obsolete {
+        draft.change(Change::CombinationDropped { combination, why });
     }
 }
 

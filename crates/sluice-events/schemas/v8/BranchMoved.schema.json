@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "BranchMoved",
-  "description": "Someone else pushed to the branch.",
+  "description": "The branch moved, and Sluice did not move it.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
   "additionalProperties": false,

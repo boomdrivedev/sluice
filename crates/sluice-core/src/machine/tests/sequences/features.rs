@@ -268,7 +268,7 @@ fn an_archived_branch_begins_anew_and_counts_on() {
     for deleted in [true, false] {
         let mut w = waiting(&["a"], &["x"]);
         let gone = match deleted {
-            true => Request::Removed,
+            true => Request::Removed(Some(commit("b0"))),
             false => Request::SetAside("refs/archive/main".into()),
         };
         w.make(A, gone);
@@ -384,6 +384,78 @@ fn work_that_no_check_reads_lands_beside_what_is_tested() {
     assert_eq!(count(&w, |e| matches!(e, Event::RunPlanned(_))), planned);
 }
 
+/// A combination that is given up says why, and nobody is blamed for it.
+#[test]
+fn a_combination_given_up_says_why() {
+    use v8::CombinationDiscardedReason as Why;
+    type Gives = fn(&mut World) -> Arrange;
+    let cases: [(Gives, Why); 5] = [
+        (
+            |w| {
+                w.withdraw(A, 1);
+                w.order(A);
+                w.make(A, Request::Answer);
+                w.arrange(A)
+            },
+            Why::SubmissionLeft,
+        ),
+        (
+            |w| {
+                let mut read = w.arrange(A);
+                read.awaiting = BTreeSet::from([1]);
+                read
+            },
+            Why::ApprovalMissing,
+        ),
+        (
+            |w| {
+                w.make(A, amend(2, None, Some(5)));
+                w.make(A, Request::Answer);
+                w.arrange(A)
+            },
+            Why::OrderChanged,
+        ),
+        (
+            |w| {
+                let mut read = w.arrange(A);
+                read.unfit = BTreeSet::from([w.combination(A, &[1])]);
+                read
+            },
+            Why::NoLongerMerges,
+        ),
+        (
+            |w| {
+                w.push_by_hand("by-hand");
+                w.read_branch(A);
+                w.arrange(A)
+            },
+            Why::BranchMoved,
+        ),
+    ];
+    for (gives, why) in cases {
+        let mut w = waiting(&["a"], &["x", "y"]);
+        w.form(A);
+        let first = w.combination(A, &[1]);
+        let read = gives(&mut w);
+        // The queue is formed anew, whole.
+        for _ in 0..3 {
+            let acts = w.ask(A, Request::Arrange(read.clone())).unwrap();
+            for act in acts {
+                let merged = commit(act.id());
+                let end = Ends::Done(Outcome::Merged(merged));
+                w.hear(A, &Message::Ended { act, end }).unwrap();
+            }
+            w.order(A);
+        }
+        let given = w.log.iter().find_map(|(e, _)| match e {
+            Event::CombinationDiscarded(e) if e.combination_id == first => Some(&e.reason),
+            _ => None,
+        });
+        assert_eq!(format!("{given:?}"), format!("{:?}", Some(why)));
+        assert_eq!(count(&w, |e| matches!(e, Event::SubmissionRejected(_))), 0);
+    }
+}
+
 /// A call to the outside stands from its start to its end, whoever leads
 /// then.
 #[test]
@@ -391,13 +463,13 @@ fn a_call_to_the_outside_stands_until_its_end() {
     let mut w = waiting(&["a", "b"], &[]);
     let begin = Begin {
         kind: ActKind::Comment,
-        target: "o/r#7".into(),
+        target: "pull/7".into(),
     };
     w.make(A, Request::Begin(begin.clone()));
     w.take_lead(B);
     let open = w.line().doc.open_acts;
     assert_eq!(open.len(), 1);
-    assert_eq!(open[0].target, "o/r#7");
+    assert_eq!(open[0].target, "pull/7");
     // The same call is not begun again beside it.
     w.make(B, Request::Begin(begin));
     assert_eq!(w.line().doc.open_acts.len(), 1);
@@ -796,4 +868,45 @@ fn a_host_that_starts_again_has_no_failure() {
     w.turns += 600;
     w.test(A, &[1], Outcomes::Pass);
     assert!(w.line().doc.start_failures.is_empty());
+}
+
+/// Each kind of call reads back from its event as it was begun, and the event
+/// holds one thing alone as what it acts on.
+#[test]
+fn a_calls_event_tells_the_call_whole() {
+    let mut w = waiting(&["a"], &["x"]);
+    w.form(A);
+    let run = things::run_name(&w.last_run(A, &[1]));
+    let (b, c) = (commit("b"), commit("c"));
+    let aside = crate::acts::Aside {
+        to: "ended/main".into(),
+        at: b.clone(),
+    };
+    let calls = [
+        (crate::acts::push("main", &b, &c), "refs/heads/main"),
+        (crate::acts::set_aside("main", &aside), "refs/heads/main"),
+        (
+            Begin {
+                kind: ActKind::Dispatch,
+                target: format!("linux {run}"),
+            },
+            "linux",
+        ),
+        (
+            Begin {
+                kind: ActKind::Comment,
+                target: "pull/7".into(),
+            },
+            "pull/7",
+        ),
+    ];
+    for (begin, on) in calls {
+        w.make(A, Request::Begin(begin.clone()));
+        let Some((Event::ExternalCallStarted(e), _)) = w.log.last() else {
+            panic!("no call began");
+        };
+        assert_eq!(e.target, on);
+        assert_eq!(e.run_id.is_some(), begin.kind == ActKind::Dispatch);
+        assert_eq!(w.line().doc.open_acts.last().unwrap().target, begin.target);
+    }
 }

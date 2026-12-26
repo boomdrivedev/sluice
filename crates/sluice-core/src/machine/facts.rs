@@ -126,9 +126,10 @@ pub(super) fn set_aside(draft: &mut Draft, to: &str) {
 }
 
 /// No reader sees a hold on a branch that is gone.
-pub(super) fn removed(draft: &mut Draft) {
+pub(super) fn removed(draft: &mut Draft, at: &Option<Rev>) {
     if draft.named() {
-        draft.change(Change::BranchDeleted);
+        let revision = at.clone();
+        draft.change(Change::BranchDeleted { revision });
         return;
     }
     if draft.line.doc.held.is_some() {

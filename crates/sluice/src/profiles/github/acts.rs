@@ -108,7 +108,7 @@ impl Forge for Acting<'_> {
     ) -> Result<u64> {
         self.act(
             ActKind::CheckRun,
-            format!("{repo} {rev} {name}"),
+            rev.to_string(),
             |id: &u64| Some(id.to_string()),
             || self.forge.post_named(repo, rev, name, existing, posting),
         )
@@ -121,7 +121,7 @@ impl Forge for Acting<'_> {
     fn comment(&self, repo: &Repo, number: u64, body: &str) -> Result<u64> {
         self.act(
             ActKind::Comment,
-            format!("{repo}#{number}"),
+            format!("pull/{number}"),
             |id: &u64| Some(id.to_string()),
             || self.forge.comment(repo, number, body),
         )
@@ -130,7 +130,7 @@ impl Forge for Acting<'_> {
     fn edit_comment(&self, repo: &Repo, id: u64, body: &str) -> Result<()> {
         self.act(
             ActKind::Comment,
-            format!("{repo} comment {id}"),
+            format!("comment/{id}"),
             |(): &()| Some(id.to_string()),
             || self.forge.edit_comment(repo, id, body),
         )

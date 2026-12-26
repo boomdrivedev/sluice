@@ -54,7 +54,8 @@ use weir_decide::{Act, Decide, Decision, End, Message};
 pub use crate::turns::new_id;
 pub use act::{Job, Merge, Outcome};
 pub use change::{
-    Change, CheckRead, Detail, Judged, Landed, NewSubmission, RunRead, RunRef, Taken, WhyDropped,
+    Change, CheckRead, Detail, Discard, Judged, Landed, NewSubmission, RunRead, RunRef, Taken,
+    WhyDropped,
 };
 pub use record::{with_kept, Files};
 pub use sluice_seams::{ActCame, ActKind, ActResult, OpenAct};
@@ -242,8 +243,8 @@ pub enum Request {
     Accept(facts::Accept),
     /// To say that sluice made the branch.
     Made(facts::Made),
-    /// To say that sluice removed the branch.
-    Removed,
+    /// To say that sluice removed the branch, which was at this commit.
+    Removed(Option<sluice_seams::Rev>),
     /// To say that sluice moved the branch aside, to the ref of this full
     /// name.
     SetAside(String),
@@ -286,7 +287,7 @@ impl Request {
                 | Request::DropTakes(_)
                 | Request::Begin(_)
                 | Request::Made(_)
-                | Request::Removed
+                | Request::Removed(_)
                 | Request::SetAside(_)
         )
     }
@@ -493,7 +494,7 @@ impl Decide for Machine {
                     Request::KeepLead => facts::keep_lead(&mut draft),
                     Request::Accept(accept) => facts::accept(&mut draft, accept)?,
                     Request::Made(made) => facts::made(&mut draft, made),
-                    Request::Removed => facts::removed(&mut draft),
+                    Request::Removed(at) => facts::removed(&mut draft, at),
                     Request::SetAside(to) => facts::set_aside(&mut draft, to),
                     Request::Copied(copied) => facts::copied(&mut draft, copied),
                     Request::Protected(write) => facts::protected(&mut draft, write),

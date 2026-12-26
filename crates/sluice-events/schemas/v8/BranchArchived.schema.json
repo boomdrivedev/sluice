@@ -60,12 +60,12 @@
     {
       "event_id": "0190b1c2-004f-7c3e-9e21-4f0d6b7c8a91",
       "repository": "acme/shop",
-      "branch": "main",
+      "branch": "feature-1",
       "branch_has_remote": true,
       "host": "studio",
       "cause": "0190b1c2-0050-7c3e-9e21-4f0d6b7c8a91",
       "at": "2026-12-25T09:20:00Z",
-      "archive_ref": "refs/archive/feature-1",
+      "archive_ref": "refs/heads/ended/feature-1",
       "lead_term": 7
     }
   ]

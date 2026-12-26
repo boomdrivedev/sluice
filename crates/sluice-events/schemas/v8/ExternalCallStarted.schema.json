@@ -16,6 +16,10 @@
     "call_id",
     "call_type",
     "target",
+    "run_id",
+    "from_revision",
+    "to_revision",
+    "moved_to_ref",
     "lead_term"
   ],
   "properties": {
@@ -63,7 +67,37 @@
     },
     "target": {
       "type": "string",
-      "description": "The ref, pull request or run."
+      "description": "What the call acts on: the full name of a ref, a pull request, a commit, or the pool that runs a workflow."
+    },
+    "run_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The run that the workflow does; null for any other call."
+    },
+    "from_revision": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+      "description": "For push_ref, where the ref was; null where it was not there."
+    },
+    "to_revision": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+      "description": "For push_ref, where the ref goes; null for any other call."
+    },
+    "moved_to_ref": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "For push_ref, the ref that an old branch is moved aside to."
     },
     "lead_term": {
       "type": "integer",
@@ -84,6 +118,10 @@
       "call_id": "x21",
       "call_type": "comment",
       "target": "pull/88",
+      "run_id": null,
+      "from_revision": null,
+      "to_revision": null,
+      "moved_to_ref": null,
       "lead_term": 7
     }
   ]

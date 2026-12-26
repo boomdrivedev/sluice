@@ -277,7 +277,7 @@ impl Sluice<'_> {
                     // No reader sees a hold on a branch that is gone.
                     if self.read_line(branch)?.doc.held.is_some() {
                         self.update(branch, |l| {
-                            self.settle(l, &self.now(), Request::Removed)?;
+                            self.settle(l, &self.now(), Request::Removed(Some(tip.clone())))?;
                             Ok(())
                         })?;
                     }

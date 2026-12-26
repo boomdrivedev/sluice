@@ -674,7 +674,7 @@ impl Said {
                     submissions: submissions(&c.submissions),
                 });
             }
-            Change::CombinationDropped { combination } => {
+            Change::CombinationDropped { combination, .. } => {
                 self.changes.push(v8::Change::CombinationDropped {
                     combination: id(combination),
                     why: words("the queue does not hold it any more"),

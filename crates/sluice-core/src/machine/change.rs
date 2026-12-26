@@ -141,6 +141,21 @@ pub enum WhyDropped {
     Lost,
 }
 
+/// Why a combination is given up, with nobody blamed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Discard {
+    /// One of its submissions left the queue.
+    Left,
+    /// One of its submissions waits for an approval.
+    Approval,
+    /// The queue holds its submissions in another order.
+    Order,
+    /// It does not merge with work that landed beside it.
+    Unfit,
+    /// The branch moved, and sluice did not move it.
+    Moved,
+}
+
 /// One thing that an event changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -217,6 +232,8 @@ pub enum Change {
     CombinationDropped {
         /// Its id.
         combination: String,
+        /// Why.
+        why: Discard,
     },
     /// The runs of a combination were opened, and it is under test.
     TestBegan {
@@ -502,7 +519,10 @@ pub enum Change {
         by: String,
     },
     /// Sluice deleted the branch.
-    BranchDeleted,
+    BranchDeleted {
+        /// Its last commit; none where it was gone already.
+        revision: Option<Rev>,
+    },
     /// A person accepted a revision that lacks the last landing.
     BranchAccepted {
         /// The revision.

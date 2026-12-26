@@ -17,6 +17,9 @@
     "file",
     "line",
     "check",
+    "branch_pattern",
+    "broken_rule",
+    "sluice_version",
     "error_message",
     "lead_term"
   ],
@@ -54,7 +57,11 @@
       "type": "string"
     },
     "file": {
-      "type": "string"
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Null where the task runner refused to list the tasks."
     },
     "line": {
       "type": [
@@ -68,7 +75,29 @@
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "The check or the settings key that is wrong."
+    },
+    "branch_pattern": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The branch pattern whose settings are wrong."
+    },
+    "broken_rule": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The rule of Sluice that the settings break, by its name."
+    },
+    "sluice_version": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The version of Sluice that found it; an older one refuses what a newer one knows."
     },
     "error_message": {
       "type": "string"
@@ -93,6 +122,9 @@
       "file": ".config/sluice.toml",
       "line": 12,
       "check": "cli:test",
+      "branch_pattern": "bolt/*",
+      "broken_rule": null,
+      "sluice_version": "0.142.0",
       "error_message": "No task has this name.",
       "lead_term": 7
     }
