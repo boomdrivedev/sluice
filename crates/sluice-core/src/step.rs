@@ -5013,17 +5013,18 @@ impl Sluice<'_> {
         ahead: &[(u64, Rev)],
         head: &Rev,
     ) -> Result<Vec<Contested>> {
+        // What git can not merge at all names nobody.
         let conflicts = |onto: &Rev| -> Result<bool> {
             Ok(matches!(
-                self.seams.branch.form(onto, head)?,
-                Formed::Conflict { .. }
+                self.merged(onto, head)?,
+                Some(Formed::Conflict { .. })
             ))
         };
         let mut ids = Vec::new();
         if !conflicts(base)? {
             for (id, _) in ahead {
-                let alone = self.seams.branch.form(base, &work(*id)?.0)?;
-                if let Formed::Revision(r) = alone {
+                let alone = self.merged(base, &work(*id)?.0)?;
+                if let Some(Formed::Revision(r)) = alone {
                     if conflicts(&r)? {
                         ids.push(*id);
                     }
@@ -5058,9 +5059,9 @@ impl Sluice<'_> {
         }
         let mut tree = c.revision.clone();
         for head in &c.carries {
-            match self.seams.branch.form(&tree, head)? {
-                Formed::Revision(r) => tree = r,
-                Formed::Conflict { .. } => return Ok(None),
+            match self.merged(&tree, head)? {
+                Some(Formed::Revision(r)) => tree = r,
+                Some(Formed::Conflict { .. }) | None => return Ok(None),
             }
         }
         Ok(Some(tree))
@@ -5091,9 +5092,12 @@ impl Sluice<'_> {
         waiting_takes: &BTreeSet<u64>,
         now: &str,
     ) -> Result<bool> {
+        // What git could not merge is tried again as the queue is formed.
+        let mut passed_over: BTreeSet<u64> = awaiting.union(waiting_takes).copied().collect();
+        passed_over.extend(line.own.unmerged.keys());
         let mut read = landing::BesideRead {
             gate,
-            passed_over: awaiting.union(waiting_takes).copied().collect(),
+            passed_over,
             waiting_takes: waiting_takes.clone(),
             read: Vec::new(),
         };
@@ -5280,18 +5284,19 @@ impl Sluice<'_> {
         };
         for a in ahead {
             if let Some(Formed::Revision(alone)) = self.merged(tip, &a.head)? {
-                if let Formed::Conflict { .. } = branch.form(&alone, &sub.head)? {
+                if let Some(Formed::Conflict { .. }) = self.merged(&alone, &sub.head)? {
                     return Ok(Read::Behind(a.id, BesideWhy::Conflict));
                 }
             }
         }
         let mut merged = Vec::new();
         for (newest, tree) in formed {
-            match branch.form(tree, &sub.head)? {
-                Formed::Revision(m) => merged.push(m),
-                Formed::Conflict { .. } => {
+            match self.merged(tree, &sub.head)? {
+                Some(Formed::Revision(m)) => merged.push(m),
+                Some(Formed::Conflict { .. }) => {
                     return Ok(Read::Behind(*newest, BesideWhy::Conflict));
                 }
+                None => return Ok(Read::Chain),
             }
         }
         let mut pairs = vec![(tip.clone(), on_tip.clone())];

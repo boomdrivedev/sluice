@@ -403,8 +403,9 @@ struct Inner {
     reads_fail: Option<String>,
     /// Why the branch seam cannot say where two revisions part.
     merge_base_fails: Option<String>,
-    /// The head that no merge can be made of, and why.
-    form_fails: Option<(Rev, String)>,
+    /// The head that no merge can be made of, and why: onto any revision, or
+    /// onto the one named.
+    form_fails: Option<(Option<Rev>, Rev, String)>,
     /// Why no push of an outcome to a session goes through.
     carrier_fails: Option<String>,
     /// Every change the runner's affected reading was asked of.
@@ -1741,7 +1742,12 @@ impl World {
     /// Each merge of `head` fails from now, for `why`; `None` lets it be
     /// made again.
     pub fn form_fails(&self, head: &Rev, why: Option<&str>) {
-        self.0.locked().form_fails = why.map(|why| (head.clone(), why.into()));
+        self.0.locked().form_fails = why.map(|why| (None, head.clone(), why.into()));
+    }
+
+    /// Each merge of `head` onto `onto` alone fails from now, for `why`.
+    pub fn form_fails_onto(&self, onto: &Rev, head: &Rev, why: &str) {
+        self.0.locked().form_fails = Some((Some(onto.clone()), head.clone(), why.into()));
     }
 
     /// Each push of an outcome to a session fails from now, for `why`;
@@ -4604,7 +4610,11 @@ impl Branch for FakeBranch {
             }
         }
         inner.forms += 1;
-        if let Some((_, why)) = inner.form_fails.as_ref().filter(|(rev, _)| rev == head) {
+        let fails = inner
+            .form_fails
+            .as_ref()
+            .filter(|(at, rev, _)| rev == head && at.as_ref().is_none_or(|at| at == onto));
+        if let Some((_, _, why)) = fails {
             bail!("merging {head} onto {onto}: {why}");
         }
         if World::merge_base(&inner, onto, head).is_none() {

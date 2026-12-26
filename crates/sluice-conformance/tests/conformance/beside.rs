@@ -55,6 +55,32 @@ fn two_under_test(h: &Harness) -> (u64, u64) {
     (a, b)
 }
 
+/// Work that git merges onto the branch, and can not merge onto a combination
+/// under test, waits by itself: the combination lands, and the work after it.
+#[test]
+fn work_that_git_can_not_merge_onto_a_combination_holds_nobody_else() {
+    let h = verified();
+    let (a, b) = two_under_test(&h);
+    let tested = h.doc().candidates;
+    let deepest = tested.iter().max_by_key(|c| c.submissions.len()).unwrap();
+    let head = h.work("unit/d", "agent-d", &[("docs/guide.md", Some("guide"))]);
+    h.w()
+        .form_fails_onto(&deepest.revision, &head, "it took too long");
+    let d = h.submit("unit/d");
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(!h.sub(d).state.is_out(), "{:?}", h.sub(d).state);
+    h.w().hold_runs(false);
+    h.w().complete_all();
+    h.settle();
+    assert_eq!(h.sub(a).state, State::Landed);
+    assert_eq!(h.sub(b).state, State::Landed);
+    h.w().advance(chrono::TimeDelta::minutes(11));
+    h.settle();
+    assert_eq!(h.sub(d).state, State::Landed);
+}
+
 /// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,
 /// `a-candidate-is-the-branchs-revision-and-the-entries-ahead-in-order`,
 /// `a-landing-beside-names-its-own-verdict-passed-with-nothing-run`,
