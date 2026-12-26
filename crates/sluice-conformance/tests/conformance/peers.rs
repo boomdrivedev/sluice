@@ -484,10 +484,7 @@ fn a_place_left_by_a_lapsed_claim_is_released_by_its_host_as_the_lead() {
         "{} is left",
         left[0]
     );
-    assert!(h
-        .events()
-        .iter()
-        .any(|e| matches!(e, Event::Released { place, .. } if *place == left[0])));
+    assert_eq!(h.releases_of(&left[0]), 1);
     assert_eq!(
         runs(&h),
         [
@@ -501,7 +498,7 @@ fn a_place_left_by_a_lapsed_claim_is_released_by_its_host_as_the_lead() {
 /// `a-host-claims-no-run-while-a-place-it-left-stands`: an instance that
 /// does not lead the branch has one time for its ended runs' checkouts and
 /// those it left. With six of them and each release taking four seconds,
-/// one round tries three, writes once for them and claims no run; the next
+/// one round tries three and claims no run; the next
 /// tries the rest, and the instance then claims.
 #[test]
 fn an_instance_that_does_not_lead_has_one_time_for_every_release() {
@@ -546,8 +543,8 @@ fn an_instance_that_does_not_lead_has_one_time_for_every_release() {
     assert_eq!(h.w().released_places().len(), 3);
     assert_eq!(
         h.version() - before,
-        3 + 1,
-        "each run's end, then one write of the releases"
+        3,
+        "each run's end: its own checkouts are this computer's alone"
     );
     assert_eq!(claims(&h).len(), claimed, "b claimed a run");
 
@@ -2273,8 +2270,8 @@ fn lapses(h: &Harness) -> usize {
 /// satisfies: `a-lead-keeps-a-branch-only-by-writing-its-records`,
 /// `one-lead-advances-a-branch-at-a-time`: host a leads `bolt/x` and runs a
 /// combination that takes 25 minutes against a five-minute lease, while host
-/// b, which `bolt/x` accepts, steps every minute; a writes `kept` every half
-/// lease, so b never takes `bolt/x`, the run's claim stands, and a lands the
+/// b, which `bolt/x` accepts, steps every minute; a stays connected, so b
+/// never takes `bolt/x`, the run's claim stands, and a lands the
 /// combination once its run passes.
 #[test]
 fn a_lead_keeps_its_branch_through_a_run_longer_than_the_lease() {
@@ -2292,15 +2289,11 @@ fn a_lead_keeps_its_branch_through_a_run_longer_than_the_lease() {
     let one = h.submit("unit/a");
     on(&h, "a").step(BRANCH).unwrap();
     assert_eq!(h.w().live_runs(), 1, "a runs the combination");
-    let mut kept = Vec::new();
     for _ in 0..25 {
         h.w().advance(chrono::Duration::minutes(1));
         on(&h, "a").step(BRANCH).unwrap();
         assert_eq!(on(&h, "b").step(BRANCH).unwrap(), Step::Led);
-        kept.push(h.doc().kept);
     }
-    kept.dedup();
-    assert!(kept.len() >= 9, "kept every half lease: {kept:?}");
     assert_eq!(took(&h), [("a".to_string(), None)]);
     assert_eq!(lapses(&h), 0);
     h.w().complete_all();

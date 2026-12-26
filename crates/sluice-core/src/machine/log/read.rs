@@ -1010,6 +1010,10 @@ impl Reads<'_> {
         let mut failed: Vec<FailedTask> = dependencies
             .map(|c| failed_check(c, r.system.as_deref()))
             .collect();
+        let passed = |c: &v8::RunFinishedCheckResultsItem| {
+            gate_outcome(c) == CheckOutcome::Passed
+                && matches!(c.outcome, v8::RunFinishedCheckResultsItemOutcome::Passed)
+        };
         for c in results.iter().filter(|c| given(c) && !depended(c)) {
             let outcome = match gate_outcome(c) {
                 CheckOutcome::Passed if !whole => CheckOutcome::None {
@@ -1056,8 +1060,16 @@ impl Reads<'_> {
         if !unkept.is_empty() {
             let host = e.host.clone();
             self.make(line, &Change::ProofMissing { host, unkept });
+        } else if results.iter().any(|c| !c.from_cache && passed(c)) {
+            // The proof of a pass that ran was kept.
+            let host = e.host.clone();
+            self.make(line, &Change::ProofKept { host });
         }
-        let not_run = not_run(&outcomes);
+        let mut not_run = not_run(&outcomes);
+        for n in &mut not_run {
+            let said = results.iter().find(|c| c.check == n.task);
+            n.key = said.and_then(|c| c.cache_key.clone());
+        }
         let named_run = run.clone();
         // Where nothing failed and a planned check is missing, the end counts
         // toward the bound, whatever it says of that.
@@ -1144,15 +1156,12 @@ impl Reads<'_> {
                 f.failed_by.clone_from(&said.failed_by);
             }
         }
-        // Which file each check lacks, for the lead to hold the branch on.
+        // Which file each check lacks, for the lead to hold the branch on. The
+        // change that says what did not run has no place for it.
         let r = super::super::record::run_of(line, &named_run).map(|(_, r)| r);
-        for n in r
-            .and_then(|r| r.lost.as_mut())
-            .iter_mut()
-            .flat_map(|l| &mut l.not_run)
-        {
+        let lost = r.and_then(|r| r.lost.as_mut());
+        for n in lost.into_iter().flat_map(|l| &mut l.not_run) {
             let said = results.iter().find(|c| c.check == n.task);
-            n.key = said.and_then(|c| c.cache_key.clone());
             n.file = said.and_then(|c| c.missing_input_file.clone());
         }
         Some(())
@@ -1172,6 +1181,9 @@ impl Reads<'_> {
         let said = match &e.failed_step {
             // What a host lacks is said as it says it.
             Some(step) if step == StartFailed::EXECUTOR => why.clone(),
+            Some(step) if step == StartFailed::DISPATCH => {
+                format!("the forge refused its dispatch: {why}")
+            }
             Some(_) if !why.starts_with(NOT_STARTED) => format!("{NOT_STARTED}{why}"),
             _ => why.clone(),
         };

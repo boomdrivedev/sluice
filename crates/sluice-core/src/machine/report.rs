@@ -635,10 +635,21 @@ pub(super) fn job_ended(
         output: None,
         read: told.then(|| RunRead {
             executor: job.report.as_ref().map(|r| Box::new(r.executor.clone())),
+            checks: job.left.iter().filter_map(lacking).collect(),
             ..RunRead::default()
         }),
         page: job.at.clone(),
     }
+}
+
+/// What was read of a check that was left out for a file its key names.
+fn lacking(n: &NotRun) -> Option<(String, CheckRead)> {
+    let lacks = Some(n.file.clone()?);
+    let read = CheckRead {
+        lacks,
+        ..CheckRead::default()
+    };
+    Some((n.task.clone(), read))
 }
 
 /// Whether `job` left `check` out for a file that its key names and that the
