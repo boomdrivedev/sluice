@@ -86,7 +86,7 @@
     },
     "settings_refused": {
       "type": "boolean",
-      "description": "The pool's job refused the settings of the commit, so a computer reads them again."
+      "description": "The host or the pool's job that had the run refused the settings of the commit, so they are read again."
     },
     "output_sha256": {
       "type": [

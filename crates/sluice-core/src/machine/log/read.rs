@@ -1107,13 +1107,15 @@ impl Reads<'_> {
             estimate_ms: e.estimated_duration_ms.map(count),
             ..RunDetail::default()
         };
-        let detail = (!detail.is_empty()).then(|| Detail {
+        let kept_out = results.iter().filter(|c| is_kept_out(c));
+        let detail = Detail {
             system: e.platform.clone(),
             said: detail,
-            kept_out: Vec::new(),
-            refusals_unread: None,
-            refused: None,
-        });
+            kept_out: kept_out.map(|c| c.check.clone()).collect(),
+            refusals_unread: e.executor_report_error_message.clone(),
+            refused: e.executor_refusal.clone(),
+        };
+        let detail = detail.says().then_some(detail);
         let change = Change::RunEnded {
             run,
             ended: Box::new(ended),
@@ -1124,6 +1126,7 @@ impl Reads<'_> {
             read: Some(Box::new(RunRead {
                 detail: detail.map(Box::new),
                 unproven,
+                quarantine_unread: e.quarantine_list_error_message.clone(),
                 ..RunRead::default()
             })),
             page: e.pool_job_url.clone(),
@@ -1699,7 +1702,10 @@ fn failed_check(c: &v8::RunFinishedCheckResultsItem, system: Option<&str>) -> Fa
         // Words beside a key say why the key does not count, and without one
         // why the check has no result.
         unsigned: c.error_message.clone().filter(|_| c.cache_key.is_some()),
-        not_run: c.error_message.clone().filter(|_| c.cache_key.is_none()),
+        not_run: c
+            .error_message
+            .clone()
+            .filter(|_| c.cache_key.is_none() && !is_kept_out(c)),
         ..bare(&c.check)
     }
 }
@@ -1722,6 +1728,19 @@ fn printed(digest: &Option<String>, host: &Option<String>) -> Option<v8::FileOrN
         digest: v8::Digest(digest.clone()),
         host: v8::NameOrNone(host.clone()),
     })
+}
+
+/// The runner keeps it out of its CI mode, so it never ran, and the gate reads
+/// it as failed.
+fn is_kept_out(c: &v8::RunFinishedCheckResultsItem) -> bool {
+    use v8::{
+        RunFinishedCheckResultsItemOutcome as Said,
+        RunFinishedCheckResultsItemOutcomeForGate as Gate,
+    };
+    matches!(
+        (&c.outcome, &c.outcome_for_gate),
+        (Said::NoResult, Gate::Failed)
+    )
 }
 
 /// It passed, and its host kept no record of that, so nothing is recorded

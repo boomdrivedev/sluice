@@ -311,20 +311,14 @@ fn note_proof(draft: &mut Draft, host: &str, read: &Report) {
 /// verdict reads it (`a-runners-own-figures-are-shown-and-never-read`).
 fn detail(read: &Report) -> Option<Box<Detail>> {
     let report = &read.report;
-    let said = report.detail.clone().unwrap_or_default();
-    let nothing = said.is_empty()
-        && report.kept_out.is_empty()
-        && report.refusals_unread.is_none()
-        && report.refused.is_none();
-    (!nothing).then(|| {
-        Box::new(Detail {
-            system: read.system.clone(),
-            said,
-            kept_out: report.kept_out.clone(),
-            refusals_unread: report.refusals_unread.clone(),
-            refused: report.refused.clone(),
-        })
-    })
+    let detail = Detail {
+        system: read.system.clone(),
+        said: report.detail.clone().unwrap_or_default(),
+        kept_out: report.kept_out.clone(),
+        refusals_unread: report.refusals_unread.clone(),
+        refused: report.refused.clone(),
+    };
+    detail.says().then(|| Box::new(detail))
 }
 
 /// The tests of `report` that its runner never caches, as a run's end keeps

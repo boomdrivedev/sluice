@@ -273,7 +273,15 @@ mod tests {
 
     /// The words, which can hold a secret that somebody printed. A preview's
     /// `reason` is its decline's; every other reason is one of a few.
-    const WORDS: [&str; 4] = ["error_message", "title", "command", "reason"];
+    const WORDS: [&str; 7] = [
+        "error_message",
+        "title",
+        "command",
+        "reason",
+        "executor_refusal",
+        "executor_report_error_message",
+        "quarantine_list_error_message",
+    ];
 
     /// Each field of `schema` at `at` that takes any text. The newest forms say
     /// each field in its place, so one that is said elsewhere, or in one of

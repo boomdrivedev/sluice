@@ -1114,6 +1114,7 @@ impl Says<'_> {
         let printed = end.printed;
         let detail = end.read.and_then(|read| read.detail.as_ref());
         let said = detail.map(|d| &d.said);
+        let words = |text: Option<&str>| text.filter(|t| !t.is_empty()).map(wire::kept);
         let system = self.line.owner(&run.owner);
         let system = system.and_then(|c| c.runs.get(run.run)?.system.clone());
         say!(
@@ -1131,6 +1132,13 @@ impl Says<'_> {
                 docker_access: executor.map(|e| e.docker),
                 executor_grant: executor.and_then(|e| e.grant.clone()),
                 settings_refused: false,
+                executor_refusal: words(detail.and_then(|d| d.refused.as_deref())),
+                executor_report_error_message: words(
+                    detail.and_then(|d| d.refusals_unread.as_deref()),
+                ),
+                quarantine_list_error_message: words(
+                    end.read.and_then(|read| read.quarantine_unread.as_deref()),
+                ),
                 duration_ms: said.and_then(|d| d.took_ms).map(number),
                 estimated_duration_ms: said.and_then(|d| d.estimate_ms).map(number),
                 pool_job_url: end.page.map(str::to_string),
@@ -1294,6 +1302,10 @@ fn plans(change: &Change, combination: &str) -> usize {
     }
 }
 
+/// What the result of a check says that the runner keeps out of its CI mode, so
+/// it never ran and the gate reads it as failed.
+const KEPT_OUT: &str = "The task runner keeps this check out of CI.";
+
 /// What the other changes of a decision say of a run that it ends.
 struct End<'a> {
     /// The run gave a report.
@@ -1437,6 +1449,8 @@ pub(super) fn in_parts(
 fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem> {
     use v8::RunFinishedCheckResultsItemOutcome as Said;
     use v8::RunFinishedCheckResultsItemOutcomeForGate as Gate;
+    let detail = end.read.and_then(|read| read.detail.as_ref());
+    let kept_out = |check: &str| detail.is_some_and(|d| d.kept_out.iter().any(|k| k == check));
     let item = |check: &str, read: Option<&CheckOutcome>| {
         let result = end.results.iter().find(|r| r.task == check);
         let failed = end.failed.iter().find(|f| f.task == check);
@@ -1450,6 +1464,9 @@ fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem>
         let gave = result.map(|r| r.outcome);
         let (gate, reason, why) = match read {
             Some(CheckOutcome::Passed) => (Gate::Passed, None, None),
+            Some(CheckOutcome::Failed) if kept_out(check) => {
+                (Gate::Failed, None, Some(KEPT_OUT.into()))
+            }
             Some(CheckOutcome::Failed) => (Gate::Failed, None, None),
             Some(CheckOutcome::Unproven) => {
                 let unproven = end.read.iter().flat_map(|read| &read.unproven);
@@ -1483,6 +1500,7 @@ fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem>
             (Some(Outcome::Pass), _) | (None, Gate::Passed) => Said::Passed,
             // It passed, and its host kept no record of that.
             (None, Gate::NoResult) if beside.unkept.is_some() => Said::Passed,
+            (None, Gate::Failed) if kept_out(check) => Said::NoResult,
             (Some(Outcome::Fail), _) | (None, Gate::Failed) => Said::Failed,
             (None, Gate::NoResult) => Said::NoResult,
         };

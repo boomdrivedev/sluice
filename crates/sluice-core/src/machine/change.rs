@@ -127,6 +127,16 @@ pub struct Detail {
     pub refused: Option<String>,
 }
 
+impl Detail {
+    /// Whether it says anything beside the system.
+    pub fn says(&self) -> bool {
+        !self.said.is_empty()
+            || !self.kept_out.is_empty()
+            || self.refusals_unread.is_some()
+            || self.refused.is_some()
+    }
+}
+
 /// Why a landing that was begun does not go on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WhyDropped {
