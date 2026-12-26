@@ -530,6 +530,62 @@ fn a_lead_that_slept_before_its_push_acts_on_nothing() {
     });
 }
 
+/// The computer that holds a run loses its only clone, and stays connected for
+/// its other work: the lead waits for it as long as it is there. It ends the
+/// run itself, with no clone and no lead, and the other makes the run again.
+#[test]
+fn a_run_ends_whose_connected_computer_lost_its_only_clone() {
+    let fakes = world(SIGNED);
+    fakes.world.signs_as("box");
+    fakes.world.on_remote(BRANCH);
+    fakes.world.hold_runs(true);
+    let git = FakeGit::on_a_remote().signing_as("box");
+    git.trust(&["box"]);
+    let of = |_: &str| git.moving(Fakes::of(fakes.world.clone()).state);
+    with_two(of, |_, a, b, _| {
+        b.takes_the_lead(&fakes);
+        work(&fakes, "unit/a", &[("a/lib", Some("a2"))]);
+        submit(&sluice(&fakes, &b.state, b.peer()), "unit/a", None);
+        let runs = |computer: &Computer| -> Vec<(Option<String>, bool)> {
+            let read = computer.state.read(BRANCH).unwrap();
+            let line = sluice_core::line::Line::load(BRANCH, read).unwrap();
+            let runs = line.runs();
+            runs.map(|(_, _, r)| (r.holder().map(Into::into), r.ended.is_some()))
+                .collect()
+        };
+        fakes.world.be_host("b");
+        fakes.world.no_room();
+        until("the open run", || {
+            round(&fakes, b);
+            !runs(b).is_empty()
+        });
+        until("the run at a", || a.version() == b.version());
+        until("a's claim", || {
+            round(&fakes, a);
+            runs(a) == [(Some("a".into()), false)]
+        });
+        until("a's claim at b", || runs(b) == runs(a));
+
+        // While a has its clone, the run stays its own.
+        let ends = || a.stores.end_with_no_clone(|clone| !clone.is_dir());
+        ends().unwrap();
+        std::thread::sleep(HELD);
+        assert_eq!(runs(a), [(Some("a".into()), false)]);
+
+        std::fs::remove_dir(a._folder.path().join("clone")).unwrap();
+        round(&fakes, b);
+        assert_eq!(runs(b), [(Some("a".into()), false)], "b waits for it");
+        ends().unwrap();
+        until("the end at b", || runs(b)[0].1);
+        fakes.world.be_host("b");
+        fakes.world.has_room();
+        until("b's run", || {
+            round(&fakes, b);
+            runs(b).last() == Some(&(Some("b".into()), false))
+        });
+    });
+}
+
 /// A submit of `work` by `computer`, whose event no other computer has until
 /// the cloud lets its pushes go. The number that it is told in the end.
 fn submits_held(

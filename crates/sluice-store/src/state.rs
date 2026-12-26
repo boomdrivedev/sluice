@@ -158,6 +158,20 @@ impl Memory {
         of.insert(clone.to_path_buf());
     }
 
+    pub(crate) fn is_known_clone(&self, clone: &Path) -> bool {
+        let clones = locked(&self.clones);
+        clones.values().any(|of| of.contains(clone))
+    }
+
+    /// Each repository that has a clone here which is not `gone`.
+    pub(crate) fn repositories_here(&self, gone: impl Fn(&Path) -> bool) -> Vec<String> {
+        let clones = locked(&self.clones);
+        let there = clones
+            .iter()
+            .filter(|(_, of)| of.iter().any(|clone| !gone(clone)));
+        there.map(|(repository, _)| repository.clone()).collect()
+    }
+
     pub(crate) fn delivery_failed(&self, drive: &str, key: &str) -> Option<String> {
         let of = (drive.into(), key.into());
         locked(&self.deliveries).get(&of).cloned()

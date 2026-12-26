@@ -1332,6 +1332,40 @@ impl Stores {
         self.memory.knows_clone(repository, clone);
     }
 
+    /// Whether this process knows the clone `clone`, of whatever repository.
+    pub fn is_known_clone(&self, clone: &Path) -> bool {
+        self.memory.is_known_clone(clone)
+    }
+
+    /// Ends each run that this computer holds of a repository of which it has
+    /// no clone left, on a branch with a remote: no round here would read the
+    /// run again, and while this computer is connected no other host takes it.
+    /// A clone is left where this process knows it and it is not `gone`. Only
+    /// stores that are open are read, and nothing is ended where the drive of
+    /// a clone is not known.
+    pub fn end_with_no_clone(&self, gone: impl Fn(&Path) -> bool) -> Result<()> {
+        let mut served: BTreeMap<Drive, std::collections::BTreeSet<String>> = BTreeMap::new();
+        for repository in self.memory.repositories_here(gone) {
+            let (drive, name) = self.drive_of(&repository)?;
+            served.entry(drive).or_default().insert(name);
+        }
+        let open: Vec<_> = {
+            let open = locked(&self.open);
+            let drives = open.iter().filter_map(|(of, opened)| match of {
+                Of::Drive(drive) if opened.live.is_some() => {
+                    Some((drive.clone(), opened.queues.clone()?))
+                }
+                _ => None,
+            });
+            drives.collect()
+        };
+        for (drive, queues) in open {
+            let served = served.remove(&drive).unwrap_or_default();
+            queues.end_with_no_clone(&self.name, &served)?;
+        }
+        Ok(())
+    }
+
     /// Whether this process asks of `what` for the first time, for what it
     /// says once.
     pub fn first(&self, what: &str) -> bool {

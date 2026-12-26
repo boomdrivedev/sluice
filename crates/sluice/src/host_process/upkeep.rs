@@ -29,7 +29,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::index::Index;
+use super::index::{self, Index};
 use super::watch::{self, Bursts, Seen, Watch};
 use super::{log, Hosting};
 use crate::host_count::HostCount;
@@ -290,6 +290,18 @@ impl Keeper {
         }
         if let Some(listed) = &taken.listed {
             self.hosting.tasks.serve(listed);
+            let (clones, stores) = (listed.clone(), self.hosting.stores.clone());
+            let ended = self
+                .hosting
+                .resident
+                .core_caught(move |_| index::end_with_no_clone(&clones, &stores));
+            match ended.await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => log(&format!(
+                    "sluice host: the runs of repositories with no clone here: {e:#}"
+                )),
+                Err(panicked) => log(&format!("sluice host: its upkeep: {panicked}")),
+            }
         }
         *locked(&self.seeing) = taken.seeing;
         self.tell(taken.seen);

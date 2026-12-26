@@ -352,6 +352,10 @@ pub(crate) const UNCOUNTED: &str = "no result of it counts for the branch's gate
 /// no outcome.
 pub(crate) const LOST: &str = "its executor stopped before it reported";
 
+/// Why a run ended with no outcome on a host that lost each clone of the
+/// repository.
+pub(crate) const NO_CLONE: &str = "its host has no clone of the repository any more";
+
 /// Why a run that reported, and whose result the store did not take, ended
 /// with no outcome. The words hold nothing from outside, which the store can
 /// have refused.

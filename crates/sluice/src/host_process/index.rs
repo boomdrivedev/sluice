@@ -160,13 +160,31 @@ impl Index {
 /// knows the others from the start, whichever is opened first. One whose name
 /// does not read is known once it is opened.
 pub(crate) fn know_clones(index: &Index, stores: &crate::profiles::Stores) -> Result<()> {
-    for clone in index.list()? {
-        let refs = crate::profiles::local_refs::LocalRefs::open(&clone);
+    know(&index.list()?, stores);
+    Ok(())
+}
+
+/// Tells `stores` of each of `clones` that it does not know, and has it end
+/// the runs of each repository that has none left. A clone whose name does not
+/// read can be of any repository, so none is ended while there is one.
+pub(crate) fn end_with_no_clone(
+    clones: &[PathBuf],
+    stores: &crate::profiles::Stores,
+) -> Result<()> {
+    know(clones, stores);
+    if !clones.iter().all(|clone| stores.is_known_clone(clone)) {
+        return Ok(());
+    }
+    stores.end_with_no_clone(crate::profiles::repository_gone)
+}
+
+fn know(clones: &[PathBuf], stores: &crate::profiles::Stores) {
+    for clone in clones.iter().filter(|clone| !stores.is_known_clone(clone)) {
+        let refs = crate::profiles::local_refs::LocalRefs::open(clone);
         if let Ok(name) = refs.and_then(|refs| refs.repository_name()) {
-            stores.knows_clone(&name, &clone);
+            stores.knows_clone(&name, clone);
         }
     }
-    Ok(())
 }
 
 /// Whether the repository at the common git directory `repository` still

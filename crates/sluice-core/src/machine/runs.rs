@@ -8,12 +8,13 @@ use sluice_seams::{NotRun, RunHandle, SettingsRefusal, StartFailed};
 use super::checks::{
     empty, failed_on_its_files, failing, gate_of, given_checks, in_a_row, is_over, lost, ours,
     placed_checks, read_runs, waited_for, waits_there, with_none, RunsRead, AT_BOUND, LOST,
-    NOT_RUN_BOUND, NO_END, NO_LIVE_HOST, RESULT_REFUSED,
+    NOT_RUN_BOUND, NO_CLONE, NO_END, NO_LIVE_HOST, RESULT_REFUSED,
 };
 use super::forming::Gate;
 use super::holds::Tree;
+use super::log::{self, write::Decision};
 use super::report::{JobEnd, Kept, Report};
-use super::{Change, Draft, Judged, Refusal, RunRead, RunRef};
+use super::{Change, Draft, Judged, Refusal, RunRead, RunRef, Turn};
 use crate::asked::chains;
 use crate::line::{HoldsRuns, Line, RunOwner};
 use crate::policy::Rules;
@@ -21,9 +22,51 @@ use crate::records::{
     CandidateState, CheckOutcome, Ended, FailedTask, LostRun, RunState, SystemRun, SETTINGS_CHECK,
 };
 use crate::told::Words;
+use sluice_events::Event;
 
 #[cfg(test)]
 mod tests;
+
+/// The ends of the runs of `line`, a branch on a remote, that the host of
+/// `turn` holds and can read no more, since it has no clone of the repository
+/// left. It says them itself, whoever leads: the lead waits for it while it is
+/// connected.
+pub fn ends_with_no_clone(line: &Line, turn: &Turn) -> Result<Vec<Event>, Refusal> {
+    let holds = |r: &SystemRun| r.ended.is_none() && r.holder() == Some(&*turn.host);
+    let mut changes = Vec::new();
+    for (owner, run, r) in line.runs().filter(|(_, _, r)| holds(r)) {
+        let run = RunRef {
+            owner: owner.into(),
+            run,
+        };
+        let not_run = lost(&r.checks, NO_CLONE);
+        changes.push(Change::RunLost {
+            run: run.clone(),
+            lost: LostRun {
+                host: turn.host.clone(),
+                system: r.system.clone(),
+                not_run: not_run.clone(),
+            },
+            counts: true,
+        });
+        changes.push(Change::RunEnded {
+            run,
+            ended: Box::new(with_none(&not_run, &turn.at)),
+            failed: Vec::new(),
+            output: None,
+            left: false,
+            read: None,
+            page: None,
+        });
+    }
+    let of = Decision {
+        turn,
+        cause: None,
+        has_remote: true,
+        id_of: &|_| None,
+    };
+    log::write::events(line, of, &changes)
+}
 
 /// A host that takes runs, by what decides which it may take.
 #[derive(Clone, Debug, PartialEq, Eq)]

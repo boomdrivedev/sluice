@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ use sluice_core::line::Line;
 use sluice_core::machine::act::within;
 use sluice_core::machine::landing::BranchRead;
 use sluice_core::machine::lead::{Barred, Waited};
+use sluice_core::machine::runs::ends_with_no_clone;
 use sluice_core::machine::{
     log, new_id, Branch, BranchKey, Commit, Decided, Job, Machine, Outcome, Refusal, Request, Turn,
 };
@@ -329,6 +331,9 @@ pub(crate) struct BranchQueues {
     /// What each branch was before the first of its decisions that wait for
     /// the store's order, and how many of them this process waits for.
     settled: Mutex<BTreeMap<BranchKey, (usize, Snapshot)>>,
+    clock: Clock,
+    /// The ends of runs that no clone here reads any more are being written.
+    ending: AtomicBool,
 }
 
 /// What a thread that works at an act wakes for.
@@ -352,7 +357,7 @@ impl BranchQueues {
         let records = BranchRecords {
             client: store.client_id().into(),
             host: host.clone(),
-            clock,
+            clock: clock.clone(),
             owns: owns.clone(),
         };
         let stores = Stores {
@@ -386,6 +391,8 @@ impl BranchQueues {
             waiting: Mutex::default(),
             stood,
             settled: Mutex::default(),
+            clock,
+            ending: AtomicBool::new(false),
         })
     }
 
@@ -541,6 +548,79 @@ impl BranchQueues {
             signer_key: gits.find_map(|c| c.git.key_fingerprint()),
             unpushable,
         })
+    }
+
+    /// Ends each run that `host` holds on a branch with a remote, of each
+    /// repository of the store that `served` does not name. It returns at
+    /// once: an end waits for the store's order on a task of its own, and
+    /// nothing begins while one does.
+    pub(crate) fn end_with_no_clone(
+        self: &Arc<Self>,
+        host: &str,
+        served: &BTreeSet<String>,
+    ) -> Result<()> {
+        if self.ending.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        // A clone that this process served gave its name.
+        let host = self.host.get().map_or(host, String::as_str);
+        let unread = |why: String| anyhow!("{why}");
+        let tables = self.store.tables();
+        let tables = tables.ok_or_else(|| anyhow!("the store is shut"))?;
+        let mut ends = Vec::new();
+        for repository in read::repositories(&tables).map_err(unread)? {
+            if served.contains(&repository) {
+                continue;
+            }
+            for branch in read::branches(&tables, &repository).map_err(unread)? {
+                if branch.owner.is_some() {
+                    continue;
+                }
+                let files = read::live_files(&tables, &branch).map_err(unread)?;
+                let line = Line::load(&branch.branch, Snapshot { version: 0, files })?;
+                let turn = Turn {
+                    at: now(&self.clock),
+                    id: new_id(host, &branch.branch),
+                    host: host.into(),
+                    client: self.store.client_id().into(),
+                    repository: repository.clone(),
+                    outputs: String::new(),
+                };
+                let events = ends_with_no_clone(&line, &turn);
+                let events = events.map_err(|why| anyhow!("{branch}: {why}"))?;
+                if !events.is_empty() {
+                    ends.push((branch, events));
+                }
+            }
+        }
+        if ends.is_empty() || self.ending.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        let queues = self.clone();
+        let _entered = self.runtime.enter();
+        self.tasks.spawn(move |stop| async move {
+            let all = async {
+                for (branch, events) in ends {
+                    let commit = Commit {
+                        read_at: None,
+                        events,
+                        brought: Brought::default(),
+                        push_out: false,
+                    };
+                    if let Err(why) = queues.commit(&branch, commit).await {
+                        tracing::warn!(
+                            "{branch}: the end of its runs here is not written: {why:#}"
+                        );
+                    }
+                }
+            };
+            tokio::select! {
+                () = stop.cancelled() => {}
+                () = all => {}
+            }
+            queues.ending.store(false, Ordering::SeqCst);
+        });
+        Ok(())
     }
 
     /// Writes `commit` to `branch` in a turn of its own, all or none. False

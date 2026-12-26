@@ -1,5 +1,21 @@
 ## ADDED Requirements
 
+### Requirement: A host ends the runs whose repository it has no clone of
+
+Where a host holds a run of a branch with a remote, and has no clone of
+the repository left, it SHALL end the run itself as lost, with no
+outcome, whoever leads the branch. A host that restarted SHALL do so for
+each such run that its store holds. It SHALL end none while a clone that
+it serves cannot be named.
+
+#### Scenario: The only clone goes
+
+- **WHEN** a host that stays connected loses its only clone of a
+  repository, and holds a run there
+- **THEN** it ends the run, and another host claims its follow-up run
+  (`a_run_ends_whose_connected_computer_lost_its_only_clone` in
+  `crates/sluice-store/tests/store/two_hosts.rs`)
+
 ### Requirement: The policy lists its pools in order
 
 The policy SHALL accept `[pools.<name>]` tables, each of one kind: a
