@@ -114,11 +114,13 @@ fn noted(
     }
 }
 
-/// Whether `run` was on its way as the wait of `f` began: claimed at or
-/// before then, or, with no claim to say when it was taken, failed at `now`
-/// while that wait stands.
+/// Whether `run` was on its way as the wait of `f` began: a pool's job was
+/// where it was claimed at or before then. A host tries a run as it starts it,
+/// however long it held the claim, so its run was where it failed at `now`
+/// while that wait stands, and so was one with no claim to say when it was
+/// taken.
 fn on_its_way(f: &StartFailure, run: &Unstarted<'_>, now: &str) -> bool {
-    let Some(claimed) = run.claimed else {
+    let Some(claimed) = run.claimed.filter(|_| pool_of(run.host).is_some()) else {
         return stands(f, run.first, now).is_some();
     };
     let next = f.next_at.as_deref().and_then(time);
@@ -459,6 +461,23 @@ mod tests {
         note(&mut standing, &behind, &at(0, 40));
         assert_eq!((standing[0].wait, standing[0].runs), (Some(120), 3));
         assert_eq!(standing[0].next_at.as_deref(), Some(at(2, 40).as_str()));
+    }
+
+    /// A host that claimed two runs before it waited tries the second once the
+    /// wait is over: one more failure in a row, which waits twice as long.
+    #[test]
+    fn a_run_that_a_host_starts_after_its_wait_is_no_run_on_its_way() {
+        let mut standing = Vec::new();
+        let claimed = at(0, 0);
+        let one = Unstarted {
+            claimed: Some(&claimed),
+            ..equip("build-1")
+        };
+        note(&mut standing, &one, &at(0, 1));
+        note(&mut standing, &one, &at(0, 2));
+        assert_eq!((standing[0].runs, standing[0].wait), (2, Some(60)));
+        note(&mut standing, &one, &at(1, 1));
+        assert_eq!((standing[0].runs, standing[0].wait), (3, Some(120)));
     }
 
     /// A pool's failure on one system stands while a run of it on another
