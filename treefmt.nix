@@ -78,7 +78,7 @@ _: {
     # The store's events as `weir schema gen` writes them, laid out by
     # weir's own printer: rustfmt would lay them out again, and the store's
     # test compares them byte for byte with what weir writes.
-    "crates/sluice-store/src/events/**"
+    "crates/sluice-events/src/generated/**"
   ];
 
   programs.rustfmt.enable = true;

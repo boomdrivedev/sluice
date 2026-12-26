@@ -683,7 +683,7 @@ pub(crate) fn held(
     (now < until).then(|| Held {
         by: by.submissions.clone(),
         until: until
-            .with_timezone(&chrono::Utc)
+            .to_utc()
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
     })
 }
