@@ -5,7 +5,7 @@
 
 use sluice_conformance::{policy, Crash, Harness, Rig, BRANCH};
 use sluice_core::records::State;
-use sluice_core::Requester;
+use sluice_core::{Requester, SubmitHead, SubmitRefusal, SubmitRequest, Withdrew};
 use sluice_events::Event;
 use sluice_fakes::Fakes;
 
@@ -94,8 +94,17 @@ fn a_withdrawal_during_a_push_waits_for_its_end() {
         h.w().forge_refuses(BRANCH, refused);
         h.w().before_move(move |world| {
             let beside = Fakes::of(world.clone());
-            let asked = beside.sluice().withdraw(one, &Requester::Operator);
-            asked.unwrap().unwrap();
+            let asked = Withdrew::Asked {
+                branch: BRANCH.into(),
+                state: State::Landing,
+                lead: None,
+            };
+            let before = world.events().len();
+            for said in [1, 1] {
+                let answer = beside.sluice().withdraw(one, &Requester::Operator);
+                assert_eq!(answer.unwrap(), Ok(asked.clone()));
+                assert_eq!(world.events().len(), before + said, "asked for once");
+            }
         });
         h.settle();
         let (state, end, moves) = match refused {

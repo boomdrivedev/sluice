@@ -380,6 +380,24 @@ pub fn key_not_borne_out(why: &str) -> String {
     format!("the combination's tree does not bear its key out: {why}")
 }
 
+/// A withdrawal of `id` that is asked for and has no answer yet, while the
+/// submission is `state` on `branch`, which `lead` leads where another host
+/// does.
+pub fn asked_out(id: u64, branch: &str, state: State, lead: Option<&str>) -> String {
+    let until = match (state, lead) {
+        (State::Landing, _) => {
+            "it is landing now, and is withdrawn only if that push is refused".into()
+        }
+        (_, Some(lead)) => {
+            format!("{lead} leads {branch} and answers; until then it can still land")
+        }
+        (_, None) => {
+            format!("the host that leads {branch} answers; until then it can still land")
+        }
+    };
+    format!("asked to withdraw #{id}: {until}")
+}
+
 /// The decision `a-key-the-tree-does-not-bear-out-holds-the-branch`: the
 /// branch held on a check whose key names a file the tree does not hold,
 /// with the check, the file, the entries it holds and the way on.

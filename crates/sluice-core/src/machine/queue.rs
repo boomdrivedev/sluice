@@ -421,10 +421,22 @@ pub(super) fn withdraw(draft: &mut Draft, withdraw: &Withdraw) -> Result<(), Ref
         return refuse(WithdrawRefusal::Final(s.state));
     }
     if draft.named() {
-        draft.change(Change::WithdrawalAsked {
-            submission: id,
-            by: withdraw.by.word(),
+        // Asked for already, it only waits for its answer.
+        let waiting = draft.line.doc.named.waiting.get(&id);
+        let own = draft.line.own.waiting.iter();
+        let of = waiting.map(|w| w.id.clone());
+        let mut out = own.filter_map(|e| match e {
+            sluice_events::Event::WithdrawalRequested(e) => Some(&e.submission_id),
+            _ => None,
         });
+        let asked = waiting.is_some_and(|w| w.asked_out.is_some())
+            || of.is_some_and(|of| out.any(|id| *id == of));
+        if !asked {
+            draft.change(Change::WithdrawalAsked {
+                submission: id,
+                by: withdraw.by.word(),
+            });
+        }
         if draft
             .line
             .subs

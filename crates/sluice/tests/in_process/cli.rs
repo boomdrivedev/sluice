@@ -11349,6 +11349,11 @@ mod number_on_two_branches {
         f
     }
 
+    /// What a withdrawal says that a lead is still to answer: the work may
+    /// land until then.
+    const ASKED: &str = "asked to withdraw #26: the host that leads bolt/a answers; until then \
+                         it can still land\nsluice wait 26 --branch bolt/a\n";
+
     /// `branch`'s submission 26, as `sluice status 26 --branch` shows it.
     fn on(f: &Fakes, branch: &str) -> serde_json::Value {
         let (code, out) = sluice(f, &["status", N, "--branch", branch, "--json"]);
@@ -11366,7 +11371,7 @@ mod number_on_two_branches {
         let (code, out) = sluice(&f, &["amend", N, "--branch", B, "--priority", "5"]);
         assert_eq!((code, out.as_str()), (0, "amended #26\n"));
         let (code, out) = sluice(&f, &["withdraw", N, "--branch", A]);
-        assert_eq!((code, out.as_str()), (0, "withdrew #26\n"));
+        assert_eq!((code, out.as_str()), (0, ASKED));
         // Each branch's lead answers in its round.
         f.world.hold_runs(true);
         sluice(&f, &["step", A]);
@@ -11741,7 +11746,7 @@ mod number_on_two_branches {
         let (code, out) = sluice_in(&f, "unit/b", &["amend", N, "--priority", "5"]);
         assert_eq!((code, out.as_str()), (0, "amended #26\n"));
         let (code, out) = sluice_in(&f, "unit/a", &["withdraw", N]);
-        assert_eq!((code, out.as_str()), (0, "withdrew #26\n"));
+        assert_eq!((code, out.as_str()), (0, ASKED));
         // Each branch's lead answers in its round.
         f.world.hold_runs(true);
         sluice(&f, &["step", A]);

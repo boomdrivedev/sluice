@@ -3022,17 +3022,31 @@ fn dispatch(
             match withdrew {
                 Ok(withdrew) => {
                     serve();
-                    let already = withdrew == Withdrew::Already;
+                    let (state, beside) = match &withdrew {
+                        Withdrew::Now => (State::Withdrawn, None),
+                        Withdrew::Already => (State::Withdrawn, Some("already")),
+                        Withdrew::Asked { state, .. } => (*state, Some("asked")),
+                    };
                     if json {
-                        let mut doc = serde_json::json!({ "id": id, "state": "withdrawn" });
-                        if already {
-                            doc["already"] = true.into();
+                        let mut doc = serde_json::json!({ "id": id, "state": state.word() });
+                        if let Some(beside) = beside {
+                            doc[beside] = true.into();
                         }
                         writeln!(out, "{}", crate::json::line(&doc))?;
-                    } else if already {
-                        writeln!(out, "#{id} was already withdrawn")?;
-                    } else {
-                        writeln!(out, "withdrew #{id}")?;
+                        return Ok(0);
+                    }
+                    match withdrew {
+                        Withdrew::Already => writeln!(out, "#{id} was already withdrawn")?,
+                        Withdrew::Now => writeln!(out, "withdrew #{id}")?,
+                        Withdrew::Asked {
+                            branch: of,
+                            state,
+                            lead,
+                        } => {
+                            let why = words::asked_out(id, &of, state, lead.as_deref());
+                            let wait = asked("sluice wait", id, branch.as_deref());
+                            writeln!(out, "{why}\n{wait}")?;
+                        }
                     }
                     Ok(0)
                 }

@@ -4275,10 +4275,19 @@ impl Pulls {
                 .filter(|e| e.head != *head || (n == 1 && e.priority != priority))
             {
                 // Landing since it was read: it lands, and the new head waits.
-                if let Ok(Withdrew::Now) =
-                    s.withdraw_on(&e.branch, e.id, &Requester::Session(e.from.agent.clone()))?
-                {
-                    said.push_str(&format!(" · withdrew its submission {}", e.id));
+                match s.withdraw_on(&e.branch, e.id, &Requester::Session(e.from.agent.clone()))? {
+                    Ok(Withdrew::Now) => {
+                        said.push_str(&format!(" · withdrew its submission {}", e.id));
+                    }
+                    Ok(Withdrew::Asked {
+                        branch,
+                        state,
+                        lead,
+                    }) => {
+                        let why = crate::words::asked_out(e.id, &branch, state, lead.as_deref());
+                        said.push_str(&format!(" · {why}"));
+                    }
+                    Ok(Withdrew::Already) | Err(_) => {}
                 }
             }
             let latest = s

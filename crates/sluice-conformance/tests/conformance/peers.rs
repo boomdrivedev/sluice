@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use sluice_conformance::{policy, Crash, Harness, Rig, BRANCH};
 use sluice_core::records::{Event, State};
-use sluice_core::{Peer, Sluice, Step, SubmitHead, SubmitRequest};
+use sluice_core::{Peer, Requester, Sluice, Step, SubmitHead, SubmitRequest, Withdrew};
 use sluice_seams::RunKind;
 
 /// The bolt policy with its records on `origin`, trusting the signer
@@ -52,6 +52,32 @@ fn took(h: &Harness) -> Vec<(String, Option<String>)> {
             _ => None,
         })
         .collect()
+}
+
+/// A withdrawal that another computer answers is told as asked for, with who
+/// answers it and the state that the submission has, and once alone.
+#[test]
+fn a_withdrawal_that_another_lead_answers_is_told_as_asked_for() {
+    let h = peers();
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    assert_eq!(on(&h, "a").step(BRANCH).unwrap(), Step::Stepped);
+    let asked = Withdrew::Asked {
+        branch: BRANCH.into(),
+        state: h.sub(one).state,
+        lead: Some("a".into()),
+    };
+    let before = h.w().events().len();
+    for _ in 0..2 {
+        let answer = on(&h, "b").withdraw(one, &Requester::Operator).unwrap();
+        assert_eq!(answer, Ok(asked.clone()));
+        assert_eq!(h.w().events().len(), before + 1, "asked for once");
+    }
+    on(&h, "a").step(BRANCH).unwrap();
+    assert_eq!(h.sub(one).state, State::Withdrawn);
+    let answer = on(&h, "b").withdraw(one, &Requester::Operator).unwrap();
+    assert_eq!(answer, Ok(Withdrew::Already));
 }
 
 /// satisfies: `a-lead-keeps-a-branch-only-by-writing-its-records`: the first

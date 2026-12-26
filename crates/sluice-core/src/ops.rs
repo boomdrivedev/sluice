@@ -346,10 +346,20 @@ pub enum Lookup {
     Several(Several),
 }
 
-/// How a withdrawal went: done now, or done before.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How a withdrawal went: done now, done before, or only asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Withdrew {
     Now,
+    /// It is asked for, and the submission stands: until the branch's lead
+    /// takes it out it can still land.
+    Asked {
+        /// The branch that holds it.
+        branch: String,
+        /// The state that the submission has.
+        state: State,
+        /// The host that answers, where another one leads the branch.
+        lead: Option<String>,
+    },
     /// Withdrawn already: it left the queue by withdrawal, so asking again
     /// changes nothing and writes nothing.
     Already,
@@ -1752,17 +1762,44 @@ impl Sluice<'_> {
         // Withdrawn or landed is final: answered from the records, with no
         // lock taken and nothing written. One withdrawn already was asked
         // for before, so asking again changes nothing.
-        let answer = |turned: std::result::Result<Turned, Refusal>| match turned {
-            Ok(turned) if turned.changes.is_empty() => Ok(Ok(Withdrew::Already)),
-            Ok(_) => Ok(Ok(Withdrew::Now)),
+        let mut turned = self.weigh(&branch, Request::Withdraw(withdraw.clone()))?;
+        let changes = turned.as_ref().is_ok_and(|t| !t.changes.is_empty());
+        if changes {
+            turned = self.turn(&branch, |_| Ok(Request::Withdraw(withdraw.clone())))?;
+        }
+        match turned {
+            Ok(_) => self.withdrew(&branch, id, changes),
             Err(Refusal::Withdraw(_, why)) => Ok(Err(why)),
             Err(other) => not_its_own(&branch, &other),
-        };
-        let weighed = answer(self.weigh(&branch, Request::Withdraw(withdraw.clone()))?)?;
-        if weighed != Ok(Withdrew::Now) {
-            return Ok(weighed);
         }
-        answer(self.turn(&branch, |_| Ok(Request::Withdraw(withdraw.clone())))?)
+    }
+
+    /// What became of a withdrawal of `id` that stands, asked for `now` or
+    /// before.
+    fn withdrew(
+        &self,
+        branch: &str,
+        id: u64,
+        now: bool,
+    ) -> Result<Result<Withdrew, WithdrawRefusal>> {
+        let line = self.read_line(branch)?;
+        let state = match line.subs.get(&id) {
+            Some(live) => Some(live.state),
+            None => self.finished_sub(branch, id)?.map(|s| s.state),
+        };
+        let lead = line.doc.lead.filter(|lead| *lead != self.peer.name);
+        Ok(match state {
+            Some(State::Withdrawn) if now => Ok(Withdrew::Now),
+            Some(State::Withdrawn) => Ok(Withdrew::Already),
+            // It landed since it was asked for.
+            Some(state) if state.is_final() => Err(WithdrawRefusal::Final(state)),
+            Some(state) => Ok(Withdrew::Asked {
+                branch: branch.into(),
+                state,
+                lead,
+            }),
+            None => Err(WithdrawRefusal::NoSuchSubmission(Vec::new())),
+        })
     }
 
     /// A submission as last written, read with no step running, from the
