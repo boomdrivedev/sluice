@@ -49,9 +49,16 @@ A merge, the list of a tree's tasks, the reading of what a change affects and th
 
 The bounds are those of the store's form. Words that a person reads are cut with a count of what is left out. A name is never cut: a branch above 255 characters is refused at the submit. A run with more than 200 results records them in events before its end, which rest on the same claim. A number above the highest that JSON holds exactly is written as that number.
 
-### D6. A rule over a branch and its base is asked of the base's queue
+### D6. A branch reads its base's records for the one rule over both
 
-The one such rule today is the turn between a take and the branch's own submission to its base.
+The one such rule is that a take of the base and the branch's own submission to its base never run at once (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@ae42972515e6`). Each side reads the other's records:
+
+- **The take.** The following branch's round reads the base's records before it takes the base in. The take waits while the branch is in the base's queue, and also where those records cannot be read.
+- **The submission.** A submission to the base reads the takes that the branch holds open, and is refused with their names while there is one.
+
+This departs from the accepted claim `sluice-host-decides-each-branchs-events-in-turn@32835848068d`. By the claim, the base's queue decides such a rule: the other queue asks it and goes on, and between two hosts the ask and the answer are events of the store. The final version 8 of the store has no event for the ask or for the answer. The claim stands, and its part for two branches is later work.
+
+One window is open until then. A take can be written between the read and the write of a submission. It is short on one host. Between two hosts whose copies of the store have not synced, it lasts until they do. The next round of the following branch reads the base's records, and the take waits. No work is lost: the submission lands the head that it names, and the take stays in its branch.
 
 ### D7. One table of acts
 
@@ -150,7 +157,7 @@ sluice host leaves a mark that an earlier sluice refuses, and names the record t
 
 ## The points and their tests
 
-Point PRF-25 and three points of the fourth reader are out of scope, as proposal.md and the non-goals say. "The brief" marks a requirement that comes from the brief or a rule and from no point.
+Points PRF-25, DEC-10 and DEC-13 and three points of the fourth reader are out of scope, as proposal.md and the non-goals say. "The brief" marks a requirement that comes from the brief or a rule and from no point.
 
 | Requirement | Points | Tests |
 |---|---|---|
@@ -160,7 +167,7 @@ Point PRF-25 and three points of the fourth reader are out of scope, as proposal
 | A reading that went stale is made again | the brief | sluice-core: `a_stale_reading_is_asked_for_again`, `five_stale_readings_refuse_the_message` |
 | The queue goes on while a decision waits to stand | DEC-11 | sluice-conformance: `a_fallen_event_has_each_message_after_it_decided_again`, `no_answer_or_act_comes_before_its_event_stands` |
 | A decision that is too large is made smaller | DEC-06, DEC-07 | sluice-core: `a_landing_past_its_bound_lands_what_fits`, `only_words_a_person_reads_are_cut_with_a_count` |
-| A take and a submission to the base never run at once | DEC-13 | sluice-core: `the_followed_branch_decides_a_rule_over_both`, `a_queue_goes_on_while_it_asks_another` |
+| A take and a submission to the base never run at once | the claim | sluice-core: `a_take_waits_while_its_branch_is_submitted_to_its_base`, `a_branch_is_refused_at_its_base_while_its_take_is_queued` |
 | Submissions keep their order | NUM-10 | sluice-core: `a_submission_under_test_is_not_overtaken`, `a_submission_keeps_its_place_when_its_host_stops` |
 | A stop at any moment loses nothing | the brief | sluice-store: `the_restart_cases_hold_on_sluices_function_and_acts` |
 | **outside-acts** | | |

@@ -30,6 +30,8 @@ Each of these is a later piece of its own, and nothing here waits on it:
 - A host that signs no pass because it cannot confine a check, which waits on the same unit: Timber and weir name no executor yet.
 - The saving of a place's unfinished commits on the remote, and their fetch by another host, at flume's asking.
 - A change that is refused only for a fault that it brings to its branch's settings.
+- A rule over a branch and its base decided in the base's queue, by an ask and an answer (`sluice-host-decides-each-branchs-events-in-turn@32835848068d`), which waits on events that version 8 of the store does not have. It is point DEC-13.
+- An ask to a branch's queue that a member makes on the page, which is point DEC-10. The asks for a preview are another thing, and work as they do today.
 - Flume's half of the subscription.
 - The proof on two computers of one drive, and on one computer with GitHub Actions and no account, which comes after the merge and before a computer takes the version.
 - Timber's reading of a version's results from the new place, which waits on the form of the answer that part C2 fixes.

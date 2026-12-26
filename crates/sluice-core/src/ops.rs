@@ -907,9 +907,11 @@ impl Sluice<'_> {
             }
         }
         let turned = self.turn(&req.branch, |_| {
-            // Read in the turn: a landing during the publish wrote its takes
-            // before this, and one that writes a take now moves the branch,
-            // so that the turn is made again.
+            // Read in the turn, so a turn made again since the branch moved
+            // finds each take written meanwhile. The following branch's own
+            // round writes its take, which moves nothing of this branch, so
+            // one can still come between this read and the write. Its next
+            // round reads this queue, and the take waits.
             self.read_takes(&req.branch, &mut submit.heads)?;
             // The commit takes the numbers. Where another submission took
             // one first, the turn is made again with those after it.
