@@ -784,7 +784,8 @@ fn failed_by(
 /// run, one missing, and one that a task it depends on failed. A run that its
 /// time limit ended names no check that it never reached, so each of `given`
 /// with no outcome of its own has none, a tag among them. The report is
-/// unsigned, so it fails nothing. Where nothing has an outcome yet, no check
+/// read from the signed statement, whose outcomes say what failed, so here
+/// it fails nothing. Where nothing has an outcome yet, no check
 /// that was given has one, and the caller says so.
 fn leave_unfinished(
     report: &RunReport,

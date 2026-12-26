@@ -1663,8 +1663,8 @@ impl Sluice<'_> {
         );
         if !takes {
             self.seams.branch.ask(branch)?;
-            // The ask brings what another host wrote, as a withdrawal: only
-            // the landing that still stands, whole, is pushed.
+            // Another host can have written while the remote was asked, as a
+            // withdrawal: only the landing that still stands, whole, is pushed.
             line = self.read_line(branch)?;
             let same = |l: &LandingIntent| l.from == intent.from && l.to == intent.to;
             if !line.doc.landing.as_ref().is_some_and(same) {
