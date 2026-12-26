@@ -928,7 +928,7 @@ impl Sluice<'_> {
                     format!(
                         "its head {} shares no commit with {}, so git can not merge it: make the \
                          work again on a branch cut from it",
-                        &session.head.short(),
+                        session.head.short(),
                         req.branch
                     )
                 })

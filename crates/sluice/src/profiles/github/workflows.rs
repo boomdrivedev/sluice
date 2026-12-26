@@ -649,7 +649,7 @@ mod tests {
                 "    permissions:\n      actions: read\n      contents: read\n      \
                  id-token: write\n      packages: write\n    steps:\n"
             ),
-            "the sign job holds its five permissions alone: {sign}"
+            "the sign job holds its four permissions alone: {sign}"
         );
         for held in ["environment:", "secrets.", "vars."] {
             assert!(!sign.contains(held), "the sign job holds {held}: {sign}");
