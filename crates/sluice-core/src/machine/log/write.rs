@@ -6,13 +6,13 @@ use std::collections::BTreeMap;
 
 use sluice_events::{v8, Event};
 use sluice_seams::{
-    ActKind, ActResult, Enforced, Network, Outcome, Rev, SignedRun, Source, TaskResult,
+    ActKind, ActResult, Enforced, Network, NotRun, Outcome, Rev, SignedRun, Source, TaskResult,
 };
 
-use super::super::checks::UNCOUNTED;
+use super::super::checks::{RESULT_REFUSED, UNCOUNTED};
 use super::super::{wire, Change, Judged, RunRead, RunRef, Turn, WhyDropped};
 use super::Problem;
-use crate::line::Line;
+use crate::line::{Line, RunOwner};
 use crate::records::{
     CandidateState, CheckOutcome, Ended, FailedTask, LandingIntent, RecordedTests, SystemRun,
     GROUP_BROKEN, NOT_NEEDED, NO_SUCH_ORDER, RESUBMISSION, SETTINGS_CHECK,
@@ -152,9 +152,10 @@ impl Says<'_> {
                         source_branch: new.from.worktree.clone(),
                         pull_request: None,
                         head_revision: new.head.0.clone(),
-                        title: new.subject.clone(),
+                        title: new.subject.as_deref().map(wire::title),
                         submitted_by: new.from.agent.clone(),
-                        lease: new.lease.map(number),
+                        launch_id: new.launch.clone(),
+                        lease_number: new.lease.map(number),
                         land_after_submission_ids: after,
                         priority: new.priority,
                         merges_base_branch: new.takes.clone(),
@@ -255,11 +256,11 @@ impl Says<'_> {
                         owner: combination.clone(),
                         run: taken.run,
                     };
-                    self.claimed(&run);
+                    self.claimed(&run, &taken.by);
                 }
             }
             Change::RunOpened { owner, opened } if !self.skips => self.plan(owner, opened),
-            Change::RunClaimed { run, .. } => self.claimed(run),
+            Change::RunClaimed { run, by, .. } => self.claimed(run, by),
             Change::RunEnded { run, ended, .. } => self.ended(run, ended),
             Change::Judged(judged) => self.judged(judged),
             Change::PassUnsigned {
@@ -303,7 +304,7 @@ impl Says<'_> {
                     self,
                     LandingPushRejected {
                         landing_id,
-                        error_message: words.clone(),
+                        error_message: wire::kept(words),
                         lead_term: self.term(),
                     }
                 );
@@ -345,7 +346,7 @@ impl Says<'_> {
                     self,
                     ReorderRefused {
                         submission_id,
-                        error_message: why.clone(),
+                        error_message: wire::kept(why),
                         lead_term: self.term(),
                     }
                 );
@@ -423,7 +424,7 @@ impl Says<'_> {
                     self,
                     RunDeclined {
                         run_id,
-                        error_message: why.clone(),
+                        error_message: wire::kept(why),
                     }
                 );
             }
@@ -444,6 +445,7 @@ impl Says<'_> {
                 );
             }
             Change::ActStarted(_) | Change::ActEnded { .. } => self.call(change),
+            Change::ChecksAsked { .. } | Change::AskFailed { .. } => self.asked(change),
             Change::KeyHeld { .. }
             | Change::KeyHoldJoined { .. }
             | Change::KeyHoldEnded { .. }
@@ -574,7 +576,7 @@ impl Says<'_> {
                     ExternalCallFinished {
                         call_id: act.clone(),
                         outcome,
-                        error_message: came.why.clone(),
+                        error_message: came.why.as_deref().map(wire::kept),
                         created_id: came.forge_id.clone(),
                         lead_term: self.term(),
                     }
@@ -676,7 +678,7 @@ impl Says<'_> {
                 },
                 check: Some(check.into()),
                 file: Some(file.unwrap_or(crate::policy::POLICY_PATH).into()),
-                error_message: why.into(),
+                error_message: wire::kept(why),
                 branch_revision: at.0.clone(),
                 waiting_submission_ids,
                 lead_term: self.term(),
@@ -703,7 +705,9 @@ impl Says<'_> {
 
     /// One more run of `combination`, among all that the decision plans.
     fn plan(&mut self, combination: &str, planned: &SystemRun) {
-        let before = self.line.candidate(combination).map_or(0, |c| c.runs.len());
+        let owner = self.line.owner(combination);
+        let asked = owner.as_ref().is_some_and(RunOwner::asked);
+        let before = owner.map_or(0, |o| o.runs.len());
         let more: usize = self.changes.iter().map(|c| plans(c, combination)).sum();
         let so_far = self.opened.entry(combination.into()).or_default();
         let run = RunRef {
@@ -723,8 +727,9 @@ impl Says<'_> {
             self,
             RunPlanned {
                 run_id,
-                combination_id: Some(combination.into()),
-                check_request_id: None,
+                combination_id: (!asked).then(|| combination.into()),
+                check_request_id: asked.then(|| combination.into()),
+                branch_revision: None,
                 planned_run_count: number(before + more),
                 checks: planned.checks.clone(),
                 platform: planned.system.clone(),
@@ -735,18 +740,60 @@ impl Says<'_> {
         );
     }
 
-    fn claimed(&mut self, run: &RunRef) {
+    fn claimed(&mut self, run: &RunRef, by: &str) {
         let Some(run_id) = self.run(run) else {
             return;
         };
+        let pool = wire::pool_job(by);
         say!(
             self,
             RunClaimed {
                 run_id,
-                pool: None,
-                pool_job_number: None,
+                pool: pool.map(|(pool, _)| pool.into()),
+                pool_job_number: pool.map(|(_, n)| number(n)),
             }
         );
+    }
+
+    /// Checks are asked for at a landed revision, or their runs can not be
+    /// opened for now.
+    fn asked(&mut self, change: &Change) {
+        match change {
+            Change::ChecksAsked {
+                ask,
+                revision,
+                checks,
+            } => {
+                let at = &self.decision.turn.at;
+                for c in checks.iter().filter(|c| c.wanted && c.at == *at) {
+                    say!(
+                        self,
+                        CheckRequested {
+                            check_request_id: ask.clone(),
+                            revision: revision.0.clone(),
+                            check: Some(c.check.clone()),
+                            matching_checks: c.tasks.clone(),
+                            source_branch: None,
+                            launch_id: None,
+                            requested_by: c.by.clone(),
+                        }
+                    );
+                }
+            }
+            Change::AskFailed {
+                ask,
+                error: Some(why),
+            } => say!(
+                self,
+                CheckRequestDelayed {
+                    check_request_id: ask.clone(),
+                    error_message: wire::kept(why),
+                    lead_term: self.term(),
+                }
+            ),
+            // Its runs say the rest.
+            _ => {}
+        }
     }
 
     /// The end of `run`: a report where it gave one, and else a loss.
@@ -772,7 +819,7 @@ impl Says<'_> {
                     run_id,
                     claim_event_id: claim.event,
                     reason: end.lost,
-                    error_message: end.words.or(why),
+                    error_message: end.words.or(why).as_deref().map(wire::kept),
                     output_sha256: None,
                     pool_job_url: None,
                     lead_term: (!own).then(|| self.term()),
@@ -793,13 +840,26 @@ impl Says<'_> {
                         payload: signed.payload.clone(),
                         key_id: key_id.clone(),
                         signature: signature.clone(),
-                        bundle_sha256: None,
+                        bundle_sha256: signed.bundle.clone(),
                         claim_event_id: Some(claim.event.clone()),
                     }
                 );
             }
         }
         let results = results(ended, &end);
+        let result_count = number(results.len());
+        let mut parts = in_parts(results);
+        let last = parts.pop().unwrap_or_default();
+        for part in parts {
+            say!(
+                self,
+                CheckResultsRecorded {
+                    run_id: run_id.clone(),
+                    claim_event_id: Some(claim.event.clone()),
+                    check_results: part.into_iter().filter_map(same_form).collect(),
+                }
+            );
+        }
         let executor = end.executor;
         let kind = executor.map(|e| match e.kind.as_str() {
             "open" => "none".to_string(),
@@ -808,7 +868,7 @@ impl Says<'_> {
         let printed = end.printed;
         let detail = end.read.and_then(|read| read.detail.as_ref());
         let said = detail.map(|d| &d.said);
-        let system = self.line.candidate(&run.owner);
+        let system = self.line.owner(&run.owner);
         let system = system.and_then(|c| c.runs.get(run.run)?.system.clone());
         say!(
             self,
@@ -837,8 +897,8 @@ impl Says<'_> {
                 signature_event_ids: signatures,
                 counts_toward_retry_limit: end.counts,
                 file_host: printed.map(|_| self.decision.turn.host.clone()),
-                check_result_count: number(results.len()),
-                check_results: results,
+                check_result_count: result_count,
+                check_results: last,
             }
         );
     }
@@ -890,7 +950,7 @@ impl Says<'_> {
                     file: fault.file.clone(),
                     line: fault.line.map(number),
                     check: fault.entry.clone(),
-                    error_message: fault.why.clone(),
+                    error_message: wire::kept(&fault.why),
                     lead_term: self.term(),
                 }
             );
@@ -1042,10 +1102,14 @@ impl<'a> End<'a> {
                     end.system = system.as_deref();
                 }
                 Change::ResultSigned { run, signed } if run == of => end.signed.push(signed),
-                Change::RunLost { run, counts, .. } if run == of => {
+                Change::RunLost { run, counts, lost } if run == of => {
                     end.counts |= counts;
+                    let refused = |n: &NotRun| n.reason == RESULT_REFUSED;
                     if *counts {
-                        end.lost = v8::RunLostReason::ExecutorStopped;
+                        end.lost = match lost.not_run.iter().any(refused) {
+                            true => v8::RunLostReason::ResultRefused,
+                            false => v8::RunLostReason::ExecutorStopped,
+                        };
                     }
                 }
                 Change::ClaimLapsed { run, .. } if run == of => {
@@ -1075,9 +1139,49 @@ impl<'a> End<'a> {
     }
 }
 
-/// How many failed tests of a check a run's end names. The rest are in the
-/// report that is kept.
-const FAILED_TESTS: usize = 50;
+/// How many names each list of a check's record holds. The report that is kept
+/// holds them all.
+const NAMES: usize = 50;
+
+/// The most characters of a name. A longer one is left out, since a part of a
+/// name would name something else.
+const NAME: usize = 500;
+
+/// The most checks that one event holds the results of, and the most bytes of
+/// them. The store refuses an event that is much larger.
+const CHECKS: usize = 200;
+const BYTES: usize = 400_000;
+
+/// The first of `names`, as a check's record holds them.
+fn named<'a>(names: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+    let short = names.into_iter().filter(|n| n.chars().count() <= NAME);
+    short.take(NAMES).cloned().collect()
+}
+
+/// A record in the same form of another event.
+pub(super) fn same_form<A: serde::Serialize, B: serde::de::DeserializeOwned>(of: A) -> Option<B> {
+    serde_json::from_value(serde_json::to_value(of).ok()?).ok()
+}
+
+/// `results` in parts that one event each can hold, in order.
+fn in_parts(
+    results: Vec<v8::RunFinishedCheckResultsItem>,
+) -> Vec<Vec<v8::RunFinishedCheckResultsItem>> {
+    let mut parts = vec![Vec::new()];
+    let mut bytes = 0;
+    for result in results {
+        let size = serde_json::to_vec(&result).map_or(0, |json| json.len());
+        let part = parts.last_mut().expect("there is a part");
+        if !part.is_empty() && (part.len() >= CHECKS || bytes + size > BYTES) {
+            parts.push(vec![result]);
+            bytes = size;
+            continue;
+        }
+        part.push(result);
+        bytes += size;
+    }
+    parts
+}
 
 /// One record for each check of a run: what the gate reads of it, with what
 /// was recorded under its key; then each other task that has a result.
@@ -1093,7 +1197,7 @@ fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem>
         let tests = ran.and_then(|r| r.tests.as_ref()).map(RecordedTests::of);
         let own_fault = |test: &&String| !beside.quarantined_failed.contains(test);
         let failed_tests = tests.iter().flat_map(RecordedTests::failed);
-        let failed_tests = failed_tests.filter(own_fault).take(FAILED_TESTS);
+        let failed_tests: Vec<&String> = failed_tests.filter(own_fault).collect();
         let gave = result.map(|r| r.outcome);
         let (gate, reason, why) = match read {
             Some(CheckOutcome::Passed) => (Gate::Passed, None, None),
@@ -1127,17 +1231,18 @@ fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem>
             not_counted_reason: reason.map(str::to_string),
             from_cache: result.is_some_and(|r| matches!(r.source, Source::Replayed { .. })),
             never_cached: ended.never_cached.iter().any(|c| c == check),
-            failed_dependencies: failed.map(|f| f.failed_by.clone()).unwrap_or_default(),
+            failed_dependencies: named(failed.iter().flat_map(|f| &f.failed_by)),
             missing_input_file: beside.lacks.clone(),
-            error_message: why.or(words),
+            error_message: why.or(words).as_deref().map(wire::kept),
             duration_ms: result.and_then(|r| r.took_ms).map(number),
             attempt_count: result.and_then(|r| r.attempts).map(number),
             cpu_ms: result.and_then(|r| r.figures.cpu_ms).map(number),
             peak_memory_bytes: result.and_then(|r| r.figures.peak_memory).map(number),
-            failed_tests: failed_tests.cloned().collect(),
+            failed_test_count: number(failed_tests.len()),
+            failed_tests: named(failed_tests),
             test_report_sha256: tests.as_ref().map(wire::tests_digest),
-            quarantined_tests_passed: beside.quarantined_passed,
-            quarantined_tests_failed: beside.quarantined_failed,
+            quarantined_tests_passed: named(&beside.quarantined_passed),
+            quarantined_tests_failed: named(&beside.quarantined_failed),
         }
     };
     let read = ended.outcomes.iter();

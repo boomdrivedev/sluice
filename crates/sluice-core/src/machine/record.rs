@@ -308,6 +308,7 @@ impl Reading {
                         closed: None,
                         follows: follows.map(|f| f.run),
                         no_executor: false,
+                        counted: false,
                     },
                 );
             }
@@ -417,6 +418,7 @@ impl Reading {
                 };
                 // The holder lets its own checkout go.
                 r.place = None;
+                r.counted = true;
                 line.log(
                     now,
                     Event::Lapsed {
@@ -854,6 +856,7 @@ impl Reading {
         };
         let not_run = lost.not_run.clone();
         r.lost = Some(lost);
+        r.counted = counts;
         line.log(
             now,
             Event::Lost {

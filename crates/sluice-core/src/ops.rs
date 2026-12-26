@@ -814,6 +814,7 @@ impl Sluice<'_> {
                 // Given once nothing refuses the act.
                 number: 0,
                 id: crate::turns::new_id(&self.peer.name, &req.branch),
+                launch: None,
                 lease: None,
                 span: crate::life::span_of(req.trace.as_deref()),
                 takes: Vec::new(),

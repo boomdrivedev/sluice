@@ -18,9 +18,9 @@ use super::super::{
 use super::{Accepts, Came, Claimed, Lead, Planned, Problem, Reorder};
 use crate::line::Line;
 use crate::records::{
-    CandidateState, CheckOutcome, Ended, FailedTask, HeldEntry, LandingCommitRecord, LandingIntent,
-    LostRun, RecordedTests, RunState, State, SystemRun, GROUP_BROKEN, NOT_NEEDED, NO_SUCH_ORDER,
-    SETTINGS_CHECK,
+    AskedCheck, CandidateState, CheckOutcome, Ended, FailedTask, HeldEntry, LandingCommitRecord,
+    LandingIntent, LostRun, RecordedTests, RunState, State, SystemRun, GROUP_BROKEN, NOT_NEEDED,
+    NO_SUCH_ORDER, SETTINGS_CHECK,
 };
 
 /// The step that a run which did not start is said to have failed at.
@@ -104,6 +104,7 @@ fn said_by(event: &Event) -> Option<(&str, &str)> {
         RunClaimed,
         RunResultSigned,
         RunFinished,
+        CheckResultsRecorded,
         RunLost,
         CombinationFailed,
         SubmissionRejected,
@@ -122,6 +123,8 @@ fn said_by(event: &Event) -> Option<(&str, &str)> {
         ChecksSkipped,
         RunDeclined,
         RunStarted,
+        CheckRequested,
+        CheckRequestDelayed,
         BranchProblemFound,
         BranchProblemFixed,
         BranchMoved,
@@ -208,6 +211,7 @@ impl Reads<'_> {
             Event::RunClaimed(e) => self.claimed(line, e),
             Event::RunResultSigned(e) => line.doc.named.runs.get(&e.run_id).map(|_| ()),
             Event::RunFinished(e) => self.finished(line, e),
+            Event::CheckResultsRecorded(e) => self.recorded(line, e),
             Event::RunLost(e) => self.lost(line, e),
             Event::CombinationFailed(e) => self.failed(line, e),
             Event::SubmissionRejected(e) => self.rejected(line, e),
@@ -321,6 +325,15 @@ impl Reads<'_> {
                 };
                 self.make(line, &change);
             }
+            Event::CheckRequested(e) => self.asked(line, e)?,
+            Event::CheckRequestDelayed(e) => {
+                self.leads(line, e.lead_term)?;
+                let change = Change::AskFailed {
+                    ask: e.check_request_id.clone(),
+                    error: Some(e.error_message.clone()),
+                };
+                self.make(line, &change);
+            }
             Event::RunStarted(e) => {
                 let (run, _) = self.ends(line, &e.run_id, &e.claim_event_id)?;
                 let claimed = |r: &SystemRun| r.state == RunState::Claimed;
@@ -424,7 +437,16 @@ impl Reads<'_> {
                     forge_id: e.created_id.clone(),
                 };
                 let act = e.call_id.clone();
+                let sent = matches!(came.result, ActResult::Done | ActResult::Unknown);
+                let job = open.iter().find(|open| open.id == act);
+                let job = job.filter(|open| sent && open.kind == ActKind::Dispatch);
+                let run = job.and_then(|open| wire::run_ref(open.target.rsplit_once(' ')?.1));
+                let unanswered = came.why.clone();
                 self.make(line, &Change::ActEnded { act, came });
+                // From here on the job of a pool is awaited.
+                if let Some(run) = run {
+                    self.make(line, &Change::RunDispatched { run, unanswered });
+                }
             }
             _ => return None,
         }
@@ -564,7 +586,8 @@ impl Reads<'_> {
         let new = NewSubmission {
             submission,
             id: e.submission_id.clone(),
-            lease: e.lease.map(count),
+            launch: e.launch_id.clone(),
+            lease: e.lease_number.map(count),
             head: Rev::new(&e.head_revision),
             from: Submitter {
                 agent: e.submitted_by.clone(),
@@ -584,7 +607,7 @@ impl Reads<'_> {
             drive: None,
             takes: e.merges_base_branch.clone(),
         };
-        let lease = new.lease;
+        let lease = new.launch.clone().zip(new.lease);
         self.make(line, &Change::Submitted(Box::new(new)));
         let came = Came {
             number: submission,
@@ -627,9 +650,14 @@ impl Reads<'_> {
         if lands(line, submission) {
             return None;
         }
-        self.stands_at(line, &e.branch_revision);
         let with = e.conflicting_submission_ids.iter();
         let with = with.filter_map(|id| line.doc.named.number(id));
+        let with: Vec<u64> = with.collect();
+        if owed(line, &[submission]) || owed(line, &with) {
+            return None;
+        }
+        self.stands_at(line, &e.branch_revision);
+        let with = with.into_iter();
         let with = with.filter_map(|id| {
             let from = line.subs.get(&id)?.from.clone();
             Some(Contested { id, from })
@@ -670,8 +698,9 @@ impl Reads<'_> {
 
     fn planned(&mut self, line: &mut Line, e: &v8::RunPlanned) -> Option<()> {
         self.leads(line, e.lead_term)?;
-        let owner = e.combination_id.as_ref()?;
-        let run = line.candidate(owner)?.runs.len();
+        let owner = e.combination_id.as_ref().or(e.check_request_id.as_ref())?;
+        let of = line.owner(owner)?;
+        let (run, asked) = (of.runs.len(), of.asked());
         if line.doc.named.runs.contains_key(&e.run_id) {
             return None;
         }
@@ -693,6 +722,7 @@ impl Reads<'_> {
             closed: None,
             follows: follows.filter(|p| p.combination == *owner).map(|p| p.run),
             no_executor: false,
+            counted: false,
         };
         let change = Change::RunOpened {
             owner: owner.clone(),
@@ -708,6 +738,51 @@ impl Reads<'_> {
         named.runs.insert(e.run_id.clone(), planned);
         let most = named.planned.entry(owner.clone()).or_default();
         *most = (*most).max(usize::try_from(e.planned_run_count).unwrap_or_default());
+        let whole = run + 1 >= *most;
+        if asked && whole {
+            // Each check that a run holds waits for its runs alone. One that
+            // was asked for meanwhile waits for the lead.
+            let ask = line.doc.asked.iter_mut().find(|a| a.id == *owner)?;
+            ask.error = None;
+            for c in &mut ask.checks {
+                c.wanted &= !ask.runs.iter().any(|r| r.checks.contains(&c.check));
+            }
+        }
+        Some(())
+    }
+
+    /// A check is asked for at a landed revision. One that a run there holds,
+    /// or answered, is not run again for it.
+    fn asked(&mut self, line: &mut Line, e: &v8::CheckRequested) -> Option<()> {
+        let check = e.check.as_ref()?;
+        let revision = Rev::new(&e.revision);
+        let asked = line.doc.asked.iter().find(|a| a.id == e.check_request_id);
+        let held = asked.is_some_and(|a| {
+            let runs = a.runs.iter().filter(|r| r.checks.contains(check));
+            let gave = |r: &SystemRun| match &r.ended {
+                Some(end) if r.state.done() => end
+                    .outcomes
+                    .values()
+                    .all(|o| matches!(o, CheckOutcome::Passed | CheckOutcome::Failed)),
+                _ => true,
+            };
+            runs.last().is_some_and(gave)
+        });
+        if held {
+            return None;
+        }
+        let change = Change::ChecksAsked {
+            ask: e.check_request_id.clone(),
+            revision,
+            checks: vec![AskedCheck {
+                check: check.clone(),
+                tasks: e.matching_checks.clone(),
+                at: self.by.at.into(),
+                by: e.requested_by.clone(),
+                wanted: true,
+            }],
+        };
+        self.make(line, &change);
         Some(())
     }
 
@@ -720,7 +795,13 @@ impl Reads<'_> {
         }
         let change = Change::RunClaimed {
             run,
-            by: e.host.clone(),
+            by: match (&e.pool, e.pool_job_number) {
+                (Some(pool), Some(n)) => {
+                    let of = line.owner(&planned.combination)?;
+                    wire::pool_claim(pool, count(n), &of.revision)
+                }
+                _ => e.host.clone(),
+            },
             // The folder is a fact of the computer that made it.
             place: None,
         };
@@ -743,17 +824,34 @@ impl Reads<'_> {
         goes.then_some((run, claimed))
     }
 
+    /// A part of the results of a run, which count once its end does.
+    fn recorded(&mut self, line: &mut Line, e: &v8::CheckResultsRecorded) -> Option<()> {
+        let claim = e.claim_event_id.as_ref()?;
+        self.ends(line, &e.run_id, claim)?;
+        let part = e
+            .check_results
+            .iter()
+            .filter_map(|c| serde_json::to_value(c).ok());
+        let parts = &mut line.doc.named.parts;
+        parts.entry(e.run_id.clone()).or_default().extend(part);
+        Some(())
+    }
+
     fn finished(&mut self, line: &mut Line, e: &v8::RunFinished) -> Option<()> {
         let (run, _) = self.ends(line, &e.run_id, &e.claim_event_id)?;
         let r = run_in(line, &run)?.clone();
+        let before = line.doc.named.parts.remove(&e.run_id).unwrap_or_default();
+        let before = before.into_iter().filter_map(super::write::same_form);
+        let results: Vec<v8::RunFinishedCheckResultsItem> =
+            before.chain(e.check_results.iter().cloned()).collect();
         // A part of the results is missing, so nothing of them is a pass.
-        let whole = usize::try_from(e.check_result_count) == Ok(e.check_results.len());
+        let whole = usize::try_from(e.check_result_count) == Ok(results.len());
         let given = |c: &v8::RunFinishedCheckResultsItem| {
             r.checks.is_empty() || r.checks.contains(&c.check) || c.cache_key.is_none()
         };
         let mut outcomes = BTreeMap::new();
         let mut failed = Vec::new();
-        for c in e.check_results.iter().filter(|c| given(c)) {
+        for c in results.iter().filter(|c| given(c)) {
             let outcome = match gate_outcome(c) {
                 CheckOutcome::Passed if !whole => CheckOutcome::None {
                     why: "a part of its run's results is missing".into(),
@@ -777,18 +875,28 @@ impl Reads<'_> {
             let every = super::super::checks::EVERY_CHECK.to_string();
             outcomes.insert(every, CheckOutcome::None { why });
         }
-        for c in e.check_results.iter() {
+        for c in results.iter() {
             if let Some(change) = result_of(e, c, &run.owner, self.place.files) {
                 self.make(line, &change);
             }
         }
         let mut not_run = not_run(&outcomes);
         for n in &mut not_run {
-            let said = e.check_results.iter().find(|c| c.check == n.task);
+            let said = results.iter().find(|c| c.check == n.task);
             n.key = said.and_then(|c| c.cache_key.clone());
             n.file = said.and_then(|c| c.missing_input_file.clone());
         }
-        if e.counts_toward_retry_limit || !not_run.is_empty() {
+        // Where nothing failed and a planned check is missing, the end counts
+        // toward the bound, whatever it says of that.
+        let missing = |check: &String| {
+            let said = results.iter().find(|c| c.check == *check);
+            said.is_none_or(|c| {
+                matches!(c.outcome, v8::RunFinishedCheckResultsItemOutcome::NoResult)
+            })
+        };
+        let missing = !whole || r.checks.iter().any(missing);
+        let counts = e.counts_toward_retry_limit || failed.is_empty() && !e.timed_out && missing;
+        if counts || !not_run.is_empty() {
             let change = Change::RunLost {
                 run: run.clone(),
                 lost: LostRun {
@@ -796,11 +904,11 @@ impl Reads<'_> {
                     system: r.system.clone(),
                     not_run,
                 },
-                counts: e.counts_toward_retry_limit,
+                counts,
             };
             self.make(line, &change);
         }
-        let never_cached = e.check_results.iter().filter(|c| c.never_cached);
+        let never_cached = results.iter().filter(|c| c.never_cached);
         let ended = Ended {
             timed_out: e.timed_out,
             never_cached: never_cached.map(|c| c.check.clone()).collect(),
@@ -872,7 +980,9 @@ impl Reads<'_> {
                 };
                 self.make(line, &change);
             }
-            v8::RunLostReason::ExecutorStopped => self.make(line, &lost(true)),
+            v8::RunLostReason::ExecutorStopped | v8::RunLostReason::ResultRefused => {
+                self.make(line, &lost(true));
+            }
             v8::RunLostReason::HostWentSilent => {
                 let change = Change::ClaimLapsed {
                     run: run.clone(),
@@ -958,6 +1068,10 @@ impl Reads<'_> {
         let submission = line.doc.named.number(&e.submission_id)?;
         let c = line.candidate(&e.combination_id)?;
         if !c.state.failed() || c.newest() != submission || lands(line, submission) {
+            return None;
+        }
+        // A request, or newer work, that came before it goes first.
+        if owed(line, &c.submissions) {
             return None;
         }
         let widest = line.doc.window == 0;
@@ -1123,9 +1237,13 @@ fn forget(line: &mut Line) {
     let named = &mut line.doc.named;
     let waits = |id: &u64| subs.get(id).is_some_and(|s| !s.state.is_out());
     named.waiting.retain(|id, _| waits(id));
-    let stands = |id: &str| candidates.iter().any(|c| c.id == id);
+    let asked = &line.doc.asked;
+    let stands =
+        |id: &str| candidates.iter().any(|c| c.id == id) || asked.iter().any(|a| a.id == id);
     named.runs.retain(|_, p| stands(&p.combination));
     named.planned.retain(|id, _| stands(id));
+    let runs = &named.runs;
+    named.parts.retain(|id, _| runs.contains_key(id));
     named.settings.retain(|id, _| stands(id));
 }
 
@@ -1146,6 +1264,13 @@ fn entries(line: &Line) -> Vec<HeldEntry> {
         why: p.why.clone(),
     };
     problems.map(entry).collect()
+}
+
+/// Whether the lead owes one of `submissions` an answer.
+fn owed(line: &Line, submissions: &[u64]) -> bool {
+    let waiting = &line.doc.named.waiting;
+    let owed = |id: &u64| waiting.get(id).is_some_and(|w| w.owed());
+    submissions.iter().any(owed)
 }
 
 /// The landing of `line` where it is `id` and has no end.
@@ -1175,7 +1300,9 @@ fn run_of(planned: &Planned) -> RunRef {
 }
 
 fn run_in<'l>(line: &'l Line, run: &RunRef) -> Option<&'l SystemRun> {
-    line.candidate(&run.owner)?.runs.get(run.run)
+    let mut all = line.runs();
+    let found = all.find(|(owner, i, _)| *owner == run.owner && *i == run.run);
+    found.map(|(_, _, r)| r)
 }
 
 /// Whether the ends that count still bear the failure `e` of `c` out. The end
@@ -1186,7 +1313,9 @@ fn bears_out(c: &crate::records::Candidate, e: &v8::CombinationFailed) -> bool {
         v8::CombinationFailedReason::ChecksFailed => read.failed || !e.unsigned_checks.is_empty(),
         v8::CombinationFailedReason::TimedOut => read.timed_out,
         v8::CombinationFailedReason::NoResult if e.blames_submission => {
-            c.not_run_runs >= super::super::checks::NOT_RUN_BOUND
+            let bound = super::super::checks::NOT_RUN_BOUND;
+            let row = |(n, ..): &(usize, _, _)| super::super::checks::in_a_row(&c.runs, *n);
+            read.follow.iter().any(|last| row(last) >= bound)
         }
         _ => true,
     }

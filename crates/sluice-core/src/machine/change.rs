@@ -32,8 +32,9 @@ pub struct NewSubmission {
     pub submission: u64,
     /// Its id, which no other submission in the world has.
     pub id: String,
-    /// The lease that it was submitted under; none for work without a
-    /// launch.
+    /// The launch that its work belongs to; none for work without one.
+    pub launch: Option<String>,
+    /// The number of the launch's lease that it was submitted under.
     pub lease: Option<u64>,
     /// The head it submits.
     pub head: Rev,

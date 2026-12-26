@@ -74,6 +74,30 @@ pub(super) fn run_ref(id: &str) -> Option<RunRef> {
     })
 }
 
+/// How much of a combination's revision a pool's claim holds: enough to
+/// tell combinations apart, and short, since a person reads the claim.
+const CLAIM_REVISION: usize = 12;
+
+/// The claim of the pool `pool` for run `n` of its branch, a run of
+/// `combination`: `pool/<pool>/<n>-<revision>`. `n` counts within one
+/// branch, and a pool finds a job by its claim in the whole repository, so
+/// the revision keeps an older branch's job of the same number from being
+/// read as this claim's
+/// (`a-run-is-taken-only-by-a-written-claim@678ec5ad62ac`). The revision
+/// stands in the last segment, since a pool's job, whose sluice may be
+/// older, reads the pool as all that stands before the last `/`.
+pub(crate) fn pool_claim(pool: &str, n: u64, combination: &Rev) -> String {
+    let revision: String = combination.as_str().chars().take(CLAIM_REVISION).collect();
+    format!("pool/{pool}/{n}-{revision}")
+}
+
+/// The pool that `claim` names, and the number of its job.
+pub(super) fn pool_job(claim: &str) -> Option<(&str, u64)> {
+    let (pool, job) = claim.strip_prefix("pool/")?.rsplit_once('/')?;
+    let (n, _) = job.split_once('-')?;
+    Some((pool, n.parse().ok()?))
+}
+
 /// The combination whose dropped checks the run `id` stands for.
 pub(super) fn dropped_of(id: &str) -> Option<&str> {
     id.strip_suffix(DROPPED)?.strip_suffix('/')
@@ -112,6 +136,14 @@ fn said(text: &str, most: usize) -> String {
         true => "nothing was said".into(),
         false => cut(&clean(text), most),
     }
+}
+
+/// The most characters of a submission's title.
+const TITLE: usize = 300;
+
+/// The title of a submission as the store keeps it.
+pub(super) fn title(text: &str) -> String {
+    cut(&clean(text), TITLE)
 }
 
 fn read_of(of: crate::refused::Of) -> v8::ReadOf {
@@ -550,7 +582,7 @@ impl Said {
                 host: name_or_none(new.from.host.as_deref()),
                 priority: v8::Priority(new.priority),
                 promotion_policy: v8::PromotionPolicy::Auto,
-                subject: v8::TitleOrNone(new.subject.as_deref().map(|s| cut(&clean(s), 300))),
+                subject: v8::TitleOrNone(new.subject.as_deref().map(title)),
                 submission: submission(new.submission),
                 submitted_at: time(by.at),
                 takes: v8::BaseCommitOrNone(new.takes.as_ref().map(|base| {

@@ -61,8 +61,10 @@
       "enum": [
         "not_started",
         "executor_stopped",
-        "host_went_silent"
-      ]
+        "host_went_silent",
+        "result_refused"
+      ],
+      "description": "Result_refused: the store took no result, for example since it was too large."
     },
     "error_message": {
       "type": [

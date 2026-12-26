@@ -4,12 +4,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sluice_seams::{CoveringVerdict, Rev};
+use sluice_events::Event;
+use sluice_seams::{ActKind, CoveringVerdict, Rev};
+use weir_decide::{Act, End};
 
+use super::act::{within, LandingPush};
 use super::checks::{held, judged_under, landable, Unaffected};
 use super::forming::Gate;
 use super::signed::unsigned_checks;
-use super::{Change, Draft, Landed, Refusal, WhyDropped};
+use super::{Change, Draft, Job, Landed, Outcome, Pushing, Refusal, WhyDropped};
 use crate::line::Line;
 use crate::policy::Rules;
 use crate::records::{
@@ -60,12 +63,13 @@ pub(super) fn clear(draft: &mut Draft, clear: &Clear) {
 /// submission out and each submission that newer work replaces, but for one
 /// that lands, which waits for the landing's end; then the submission that a
 /// failed combination blames, once everything ahead of it has passed. A
-/// landing that the forge refused goes with a submission that leaves it.
+/// landing goes with a submission that leaves it, once no push of it is on its
+/// way.
 pub(super) fn answer(draft: &mut Draft) {
     let owed = draft.line.doc.named.owed();
     if let Some(landing) = &draft.line.doc.landing {
         let leaves = landing.ids.iter().any(|id| owed.contains(id));
-        if landing.refused.is_some() && leaves {
+        if draft.stood.push == Pushing::Free && leaves {
             draft.change(Change::LandingDropped(WhyDropped::Left));
         }
     }
@@ -116,7 +120,10 @@ pub(super) fn answer(draft: &mut Draft) {
     let failed = all().filter(|c| c.state.failed() && c.submissions.iter().all(waits));
     let blamed = failed.filter_map(|c| {
         let (submission, ahead) = c.submissions.split_last()?;
-        let sent_back = passed(ahead) && !lands.contains(submission);
+        let named = &line.doc.named;
+        let owed = |id: &u64| named.waiting.get(id).is_some_and(|w| w.owed());
+        let sent_back =
+            passed(ahead) && !lands.contains(submission) && !c.submissions.iter().any(owed);
         sent_back.then(|| (*submission, c.id.clone()))
     });
     for (submission, combination) in blamed.collect::<Vec<_>>() {
@@ -149,6 +156,10 @@ pub struct BranchRead {
 /// (`a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`). One
 /// that something else moved has each combination formed again.
 pub(super) fn branch_read(draft: &mut Draft, read: &BranchRead) {
+    // What an open landing came to is said first.
+    if draft.named() && draft.line.doc.landing.is_some() {
+        return;
+    }
     let landed = draft.line.doc.landed.clone();
     if let Some(lacks) = landed.filter(|l| *l != read.tip && !read.holds_last) {
         let hold = draft.line.doc.held.as_ref();
@@ -574,7 +585,7 @@ pub struct Pushed {
 }
 
 /// What the push of a landing can come to.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Came {
     /// The branch holds it.
     Holds {
@@ -590,9 +601,60 @@ pub enum Came {
     /// The branch is where it was expected, and this host does not hold the
     /// landing's commit.
     Lost,
+    /// The branch is where it was expected, and this host holds the landing's
+    /// commit, so it can be pushed.
+    Ready,
     /// The branch's lead ref no longer named this host, so nothing moved.
     /// It is no refusal of the work, by sluice or by the forge.
     LeadLost,
+    /// The remote refused to move the lead ref, which still named this host,
+    /// with these words. It is no refusal of the work either: this host can
+    /// not push to the branch's repository.
+    LeadRefused(String),
+}
+
+/// The open landing is pushed, unless a push of it is on its way, a submission
+/// of it is to leave, or this process did not read the branch yet.
+pub(super) fn push(draft: &mut Draft) {
+    answer(draft);
+    let doc = &draft.line.doc;
+    let (Some(landing), Some(id), Some(term)) = (&doc.landing, &doc.named.landing, draft.turn.term)
+    else {
+        return;
+    };
+    // Its start has its place in the order before anything is pushed.
+    let waiting = draft.stood.waiting.iter().flatten();
+    let began = |e: &Event| matches!(e, Event::LandingStarted(e) if e.landing_id == *id);
+    if draft.stood.push != Pushing::Free || waiting.into_iter().any(began) {
+        return;
+    }
+    let push = LandingPush {
+        landing: id.clone(),
+        from: landing.from.clone(),
+        to: landing.to.clone(),
+        term,
+    };
+    let act = Act::new(draft.act_id(), within(ActKind::PushRef), Job::Push(push));
+    draft.reads.push(act);
+}
+
+/// The push of a landing ended. Where its answer is not known, it can still
+/// move the branch: the lead takes a new term, moves the lead ref to it, and
+/// reads the branch before it says anything of the landing.
+pub(super) fn push_ended(draft: &mut Draft, push: &LandingPush, end: &End<Outcome>) {
+    let named = &draft.line.doc.named;
+    let open = named.landing.as_deref() == Some(&push.landing);
+    if !open || !named.leads(&draft.turn.client, push.term) || draft.turn.term != Some(push.term) {
+        return;
+    }
+    match end {
+        End::Done(Outcome::Pushed(came)) => {
+            let (from, to) = (push.from.clone(), push.to.clone());
+            let came = came.clone();
+            pushed(draft, &Pushed { from, to, came });
+        }
+        _ => super::facts::take_lead(draft, push.term),
+    }
 }
 
 pub(super) fn pushed(draft: &mut Draft, pushed: &Pushed) {
@@ -638,11 +700,13 @@ pub(super) fn pushed(draft: &mut Draft, pushed: &Pushed) {
             }));
         }
         Came::Lost => draft.change(Change::LandingDropped(WhyDropped::Lost)),
+        // It is pushed again, unless a submission of it is to leave.
+        Came::Ready => {}
         // A host that lost the lead decides nothing: the landing stands as
         // it was decided, its submissions keep their places, and whoever
         // leads next pushes it or forms it again
         // (`one-lead-advances-a-branch-at-a-time@49c042012573`).
-        Came::LeadLost => {}
+        Came::LeadLost | Came::LeadRefused(_) => return,
     }
     // A request that came during the landing is answered as it ends.
     if draft.named() {

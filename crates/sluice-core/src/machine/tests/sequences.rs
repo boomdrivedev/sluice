@@ -17,7 +17,7 @@ use super::super::queue::Withdraw;
 use super::super::report::Report;
 use super::super::runs::{By, Claim, Claimer, End, Hold, How, Judge, Spare};
 use super::super::{
-    forming, BranchKey, Job, Machine, Outcome, Refusal, Request, RunRef, Stood, Turn,
+    forming, BranchKey, Job, Machine, Outcome, Pushing, Refusal, Request, RunRef, Stood, Turn,
 };
 use super::{asked, submit};
 use crate::line::Line;
@@ -54,6 +54,16 @@ struct Host {
     term: Option<u64>,
     /// Its events that have no place in the order.
     waiting: Vec<Event>,
+    /// The lead ref names its term.
+    moved: bool,
+    /// What it knows of the pushes of the open landing.
+    push: Pushing,
+    /// Its own push that has no answer.
+    out: Option<Act<Job>>,
+    /// It stopped, and says nothing any more.
+    stopped: bool,
+    /// The commits that it alone has.
+    holds: BTreeSet<Rev>,
 }
 
 /// Several hosts, the one order of their events, and the remote.
@@ -74,7 +84,17 @@ struct World {
     alone: bool,
     /// The files that the events name, on the computers that keep them.
     files: Brought,
+    /// The lead stops once the order holds this many events.
+    stop: Option<usize>,
+    /// What happens just before the first event of a kind gets its place.
+    before: Vec<Before>,
+    /// The order only grows, so what it gave so far is kept.
+    folds: bool,
+    folded: std::cell::RefCell<Option<(usize, Line, Numbers)>>,
 }
+
+/// What somebody does just before an event that `is` picks gets its place.
+type Before = (fn(&Event) -> bool, Box<dyn FnOnce(&mut World)>);
 
 const A: usize = 0;
 const B: usize = 1;
@@ -85,6 +105,11 @@ impl World {
             name,
             term: None,
             waiting: Vec::new(),
+            moved: false,
+            push: Pushing::Unread,
+            out: None,
+            stopped: false,
+            holds: BTreeSet::new(),
         };
         World {
             log: Vec::new(),
@@ -96,6 +121,10 @@ impl World {
             require: "a:test",
             alone: false,
             files: Brought::default(),
+            stop: None,
+            before: Vec::new(),
+            folds: false,
+            folded: std::cell::RefCell::default(),
         }
     }
 
@@ -109,7 +138,31 @@ impl World {
     /// The branch as `events` give it, and whether each of them counted.
     fn read<'e>(&self, events: impl Iterator<Item = (&'e Event, &'e str)>) -> (Line, Vec<bool>) {
         let mut line = Line::load("main", sluice_seams::Snapshot::default()).unwrap();
-        let mut numbers = Numbers::default();
+        let counted = self.read_on(&mut line, &mut Numbers::default(), events);
+        (line, counted)
+    }
+
+    /// The branch as the order gives it, with the numbers of its submissions.
+    fn ordered(&self) -> (Line, Numbers) {
+        let kept = self.folded.take().filter(|_| self.folds);
+        let (from, mut line, mut numbers) = kept.unwrap_or_else(|| {
+            let line = Line::load("main", sluice_seams::Snapshot::default()).unwrap();
+            (0, line, Numbers::default())
+        });
+        let new = self.log[from..].iter().map(|(e, c)| (e, *c));
+        self.read_on(&mut line, &mut numbers, new);
+        let kept = (self.log.len(), line.clone(), numbers.clone());
+        *self.folded.borrow_mut() = Some(kept);
+        (line, numbers)
+    }
+
+    /// Reads `events` into `line`, and says whether each of them counted.
+    fn read_on<'e>(
+        &self,
+        line: &mut Line,
+        numbers: &mut Numbers,
+        events: impl Iterator<Item = (&'e Event, &'e str)>,
+    ) -> Vec<bool> {
         let mut counted = Vec::new();
         for (event, client) in events {
             let place = read::Place {
@@ -118,24 +171,20 @@ impl World {
                 next: numbers.next(),
                 files: &self.files,
             };
-            counted.push(read::read(&mut line, event, place));
+            counted.push(read::read(line, event, place));
             numbers.read(event);
         }
-        (line, counted)
+        counted
     }
 
     /// The numbers of the submissions in the order.
     fn numbers(&self) -> Numbers {
-        let mut numbers = Numbers::default();
-        for (event, _) in &self.log {
-            numbers.read(event);
-        }
-        numbers
+        self.ordered().1
     }
 
     /// The branch as the order gives it.
     fn line(&self) -> Line {
-        self.read(self.log.iter().map(|(e, c)| (e, *c))).0
+        self.ordered().0
     }
 
     /// Whether the last event of the order counted.
@@ -147,9 +196,10 @@ impl World {
     /// The branch as `host` has it, with its own events that wait.
     fn seen(&self, host: usize) -> Line {
         let own = &self.hosts[host];
-        let ordered = self.log.iter().map(|(e, c)| (e, *c));
+        let (mut line, mut numbers) = self.ordered();
         let waits = own.waiting.iter().map(|e| (e, own.name));
-        self.read(ordered.chain(waits)).0
+        self.read_on(&mut line, &mut numbers, waits);
+        line
     }
 
     /// What the function answers `host`: its events wait, and its acts are
@@ -157,6 +207,9 @@ impl World {
     fn hear(&mut self, host: usize, message: &Message<Machine>) -> Result<Vec<Act<Job>>, Refusal> {
         self.turns += 1;
         let own = &self.hosts[host];
+        if own.stopped {
+            return Ok(Vec::new());
+        }
         let branch = super::super::Branch {
             line: self.seen(host),
             turn: Turn {
@@ -170,6 +223,8 @@ impl World {
             },
             stood: Stood {
                 waiting: Some(own.waiting.clone()),
+                moved: own.moved,
+                push: own.push,
                 ..Stood::default()
             },
         };
@@ -199,14 +254,29 @@ impl World {
                 .input()
                 .unwrap_or_else(|e| panic!("{event:?}: {e}"));
             if let Event::LeadAcquired(e) = event {
-                self.hosts[host].term = u64::try_from(e.lead_term).ok();
+                let own = &mut self.hosts[host];
+                own.term = u64::try_from(e.lead_term).ok();
+                (own.moved, own.push) = (self.alone, Pushing::Unread);
+            }
+            // Nothing of a landing that begins now was pushed.
+            if let Event::LandingStarted(e) = event {
+                let own = &mut self.hosts[host];
+                own.push = Pushing::Free;
+                own.holds.insert(Rev::new(&e.to_revision));
             }
         }
         self.hosts[host].waiting.extend(events);
         if self.alone {
             self.order(host);
         }
-        Ok(decision.acts().cloned().collect())
+        let acts: Vec<Act<Job>> = decision.acts().cloned().collect();
+        let push = acts.iter().find(|act| matches!(act.job(), Job::Push(_)));
+        if let Some(push) = push {
+            let own = &mut self.hosts[host];
+            assert!(own.out.is_none(), "one push at a time");
+            (own.push, own.out) = (Pushing::Out, Some(push.clone()));
+        }
+        Ok(acts)
     }
 
     fn ask(&mut self, host: usize, request: Request) -> Result<Vec<Act<Job>>, Refusal> {
@@ -215,9 +285,33 @@ impl World {
 
     /// The events of `host` that wait get their places.
     fn order(&mut self, host: usize) {
-        let own = &mut self.hosts[host];
-        let name = own.name;
-        self.log.extend(own.waiting.drain(..).map(|e| (e, name)));
+        let name = self.hosts[host].name;
+        let waiting = std::mem::take(&mut self.hosts[host].waiting);
+        for event in waiting {
+            if self.hosts[host].stopped {
+                return;
+            }
+            while let Some(n) = self.before.iter().position(|(is, _)| is(&event)) {
+                let (_, happens) = self.before.remove(n);
+                happens(self);
+            }
+            self.log.push((event, name));
+            if self.stop == Some(self.log.len()) {
+                self.stops();
+            }
+        }
+    }
+
+    /// The process that leads stops, with all that it did not say yet.
+    fn stops(&mut self) {
+        let leads = |h: &Host| h.term.is_some() && !h.stopped;
+        let lead = self.line().doc.named.lead;
+        let is = |h: &Host| lead.as_ref().is_some_and(|l| h.name == l.client);
+        let of = self.hosts.iter_mut();
+        if let Some(own) = of.into_iter().find(|h| leads(h) && is(h)) {
+            own.stopped = true;
+            own.waiting.clear();
+        }
     }
 
     /// `host` asks, and its events get their places at once.
@@ -261,9 +355,10 @@ impl World {
         if !self.alone {
             self.lead = Some((own.name, own.term.unwrap()));
         }
+        self.hosts[host].moved = true;
         let landing = self.line().doc.landing;
         if let Some(landing) = landing {
-            let came = self.found(&landing);
+            let came = self.found(host, &landing);
             self.pushed(host, &landing, came);
         }
         self.read_branch(host);
@@ -286,8 +381,8 @@ impl World {
         self.been.push(self.tip.clone());
     }
 
-    /// What the branch says of `landing`.
-    fn found(&self, landing: &LandingIntent) -> Came {
+    /// What the branch says to `host` of `landing`.
+    fn found(&self, host: usize, landing: &LandingIntent) -> Came {
         if self.been.contains(&landing.to) {
             Came::Holds {
                 gate: None,
@@ -295,6 +390,8 @@ impl World {
             }
         } else if self.tip != landing.from {
             Came::Elsewhere(Some(self.tip.clone()))
+        } else if self.hosts[host].holds.contains(&landing.to) {
+            Came::Ready
         } else {
             Came::Lost
         }
@@ -303,6 +400,11 @@ impl World {
     /// The push of `landing` by `host` reaches the remote, which moves the
     /// branch and the lead ref together, or neither.
     fn push(&mut self, host: usize, landing: &LandingIntent) -> Came {
+        if self.hosts[host].out.is_none() {
+            // Whoever leads no more asks for none; one that it began before
+            // arrives all the same.
+            let _ = self.ask(host, Request::Push);
+        }
         let own = &self.hosts[host];
         if !self.alone && self.lead != own.term.map(|term| (own.name, term)) {
             return Came::LeadLost;
@@ -311,16 +413,28 @@ impl World {
             self.tip = landing.to.clone();
             self.been.push(self.tip.clone());
         }
-        self.found(landing)
+        self.found(host, landing)
     }
 
+    /// The push of `host` ended, or the branch was read, and it `came` to
+    /// this.
     fn pushed(&mut self, host: usize, landing: &LandingIntent, came: Came) {
         let pushed = Pushed {
             from: landing.from.clone(),
             to: landing.to.clone(),
             came,
         };
-        self.make(host, Request::Pushed(pushed));
+        let own = &mut self.hosts[host];
+        if !matches!(pushed.came, Came::LeadLost) {
+            own.push = Pushing::Free;
+        }
+        let Some(act) = own.out.take() else {
+            self.make(host, Request::Pushed(pushed));
+            return;
+        };
+        let end = Ends::Done(Outcome::Pushed(pushed.came));
+        self.hear(host, &Message::Ended { act, end }).unwrap();
+        self.order(host);
     }
 
     fn gate(&self, host: usize) -> Gate {
@@ -830,6 +944,7 @@ fn newer_work_during_a_landing_is_answered_as_the_landing_ends() {
         let mut w = passed(&["a", "b"], &["x"]);
         w.land(A).unwrap();
         w.order(A);
+        w.ask(A, Request::Push).unwrap();
         w.submit(B, "x", 2);
         w.order(B);
         w.make(A, Request::Answer);
@@ -910,6 +1025,7 @@ fn a_lower_lease_replaces_nothing() {
         request.read.tip = Some(commit("b0"));
         request.read.recorded = Some(commit("b0"));
         request.heads[0].submitted.head = commit(&format!("x-{n}"));
+        request.heads[0].launch = Some("launch-1".into());
         request.heads[0].lease = Some(lease);
         w.make(A, Request::Submit(request));
     }
@@ -1136,3 +1252,4 @@ fn a_refusal_in_the_same_words_is_written_once() {
 }
 
 mod features;
+mod stops;

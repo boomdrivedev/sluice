@@ -26,8 +26,24 @@ pub enum Job {
     /// Read the branch where this computer holds it, and whether it holds
     /// the landing that it must contain, where one is named.
     Read(Option<Rev>),
+    /// Push a landing: the branch and its lead ref together, or neither.
+    Push(LandingPush),
     /// Change something outside, which the record holds as begun.
     Outside(OpenAct),
+}
+
+/// The push of a landing. It moves the branch from the revision that the
+/// landing began on, and the lead ref from the value that the lead last read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LandingPush {
+    /// The landing.
+    pub landing: String,
+    /// The revision that the branch is moved from.
+    pub from: Rev,
+    /// The revision that it is moved to.
+    pub to: Rev,
+    /// The term of the lead that pushes it.
+    pub term: u64,
 }
 
 /// The merge that forms the next combination of a branch's queue.
@@ -69,6 +85,8 @@ pub enum Outcome {
         /// The submissions that it meets.
         with: Vec<Contested>,
     },
+    /// The push of a landing was answered.
+    Pushed(super::landing::Came),
     /// The branch was read; none where nothing here can read it.
     Read(Option<BranchRead>),
     /// An act that changes something outside came to this.

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "CheckRequested",
-  "description": "Someone asked for a check at a commit already on the branch.",
+  "description": "Someone asked for checks of a commit.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
   "additionalProperties": false,
@@ -17,6 +17,8 @@
     "revision",
     "check",
     "matching_checks",
+    "source_branch",
+    "launch_id",
     "requested_by"
   ],
   "properties": {
@@ -54,15 +56,32 @@
       "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
     },
     "check": {
-      "type": "string",
-      "description": "As it was asked for."
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The name that was asked for, or null for every required check that the commit can change."
     },
     "matching_checks": {
       "type": "array",
       "items": {
         "type": "string"
       },
-      "description": "What the name stands for at that commit."
+      "description": "What the name stands for at that commit; empty where no name was asked for."
+    },
+    "source_branch": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The branch that the commit is on; a newer request from it takes the place of one that still waits."
+    },
+    "launch_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The launch that the work belongs to, or null for work with no launch."
     },
     "requested_by": {
       "type": "string",
@@ -85,6 +104,8 @@
         "cli:test-unit",
         "cli:test-seam"
       ],
+      "source_branch": null,
+      "launch_id": null,
       "requested_by": "flume"
     }
   ]

@@ -39,14 +39,15 @@ pub struct Lead {
 pub struct Waiting {
     /// Its id.
     pub id: String,
-    /// The lease that it was submitted under; none for work without a
-    /// launch.
+    /// The launch that it belongs to, and the number of the lease that it was
+    /// submitted under; none for work without a launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lease: Option<u64>,
+    pub lease: Option<(String, u64)>,
     /// Who asked to take it out of the queue first, and by which event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_out: Option<AskedOut>,
-    /// The submission from the same branch that replaces it.
+    /// The submission that replaces it: newer work of its branch, or work of
+    /// a higher lease of its launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced_by: Option<u64>,
     /// Its group, where it is one of several that come together.
@@ -116,6 +117,15 @@ pub struct AskedOut {
     pub by: String,
 }
 
+/// The highest lease of a launch that work was submitted under.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Highest {
+    /// Its number.
+    pub lease: u64,
+    /// The last submission under it, which can have left the queue.
+    pub submission: u64,
+}
+
 impl Waiting {
     /// The lead is to take it out of the queue: somebody asked for that,
     /// newer work of its branch came, or it is to land after one that the
@@ -156,6 +166,9 @@ pub struct Named {
     pub waiting: BTreeMap<u64, Waiting>,
     /// Each run of a combination that stands, by its id.
     pub runs: BTreeMap<String, Planned>,
+    /// The results that came before the end of a run, by the run.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub parts: BTreeMap<String, Vec<serde_json::Value>>,
     /// How many runs each of those combinations has planned.
     pub planned: BTreeMap<String, usize>,
     /// The landing that began and has no end.
@@ -175,6 +188,9 @@ pub struct Named {
     /// failed for it yet, by the combination.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub settings: BTreeMap<String, Vec<SettingsRefusal>>,
+    /// The highest lease of each launch, whether its work still waits or left.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub leases: BTreeMap<String, Highest>,
     /// The person's word that has no answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accepts: Option<Accepts>,
@@ -217,22 +233,38 @@ impl Named {
         here.copied().collect()
     }
 
-    /// The submission `number` replaces each of `earlier`, but for one of a
-    /// higher lease, which replaces it.
-    fn replaces(&mut self, number: u64, earlier: &[u64]) {
-        let lease = self.waiting.get(&number).and_then(|w| w.lease);
-        for n in earlier.iter().filter(|n| **n != number) {
-            let Some(before) = self.waiting.get_mut(n) else {
-                continue;
+    /// The submission `number` came under `lease`. The highest of a launch
+    /// stands, also once its work left the queue.
+    fn of_lease(&mut self, number: u64, lease: Option<&(String, u64)>) {
+        let Some((launch, lease)) = lease else {
+            return;
+        };
+        let highest = self.leases.get(launch);
+        if highest.is_none_or(|h| h.lease <= *lease) {
+            let highest = Highest {
+                lease: *lease,
+                submission: number,
             };
-            let lower = lease.zip(before.lease).is_some_and(|(new, old)| new < old);
-            match lower {
-                true => {
-                    if let Some(new) = self.waiting.get_mut(&number) {
-                        new.replaced_by = Some(*n);
-                    }
-                }
-                false => before.replaced_by = Some(number),
+            self.leases.insert(launch.clone(), highest);
+        }
+    }
+
+    /// The submission `number` replaces each of `earlier`. One under a lower
+    /// lease than the highest of its launch replaces none, and is replaced
+    /// itself.
+    fn replaces(&mut self, number: u64, earlier: &[u64]) {
+        let highest = self.waiting.get(&number).and_then(|new| {
+            let (launch, lease) = new.lease.as_ref()?;
+            self.leases.get(launch).filter(|h| h.lease > *lease)
+        });
+        let highest = highest.map(|h| h.submission);
+        let replaced: &[u64] = match highest {
+            Some(_) => &[number],
+            None => earlier,
+        };
+        for n in replaced {
+            if let Some(before) = self.waiting.get_mut(n) {
+                before.replaced_by = Some(highest.unwrap_or(number));
             }
         }
     }
@@ -253,7 +285,7 @@ impl Named {
 pub(super) struct Came<'a> {
     pub number: u64,
     pub id: &'a str,
-    pub lease: Option<u64>,
+    pub lease: Option<(String, u64)>,
     /// Its group and how many that has, where it is one of several.
     pub group: Option<(&'a str, usize)>,
     /// What it is to land after and that this branch never had.
@@ -274,6 +306,7 @@ pub(super) fn came(line: &mut Line, came: Came<'_>) {
         reorder: Vec::new(),
     };
     let named = &mut line.doc.named;
+    named.of_lease(came.number, waiting.lease.as_ref());
     named.waiting.insert(came.number, waiting);
     let mut here = vec![came.number];
     if let Some((id, size)) = came.group {
@@ -292,7 +325,8 @@ pub(super) fn came(line: &mut Line, came: Came<'_>) {
 }
 
 /// The submissions that wait in `line` from the same branch as `number` and
-/// came before it. A take of the base leaves one that is under test.
+/// came before it, and those of its launch under a lower lease, from whatever
+/// branch. A take of the base leaves one that is under test.
 fn earlier(line: &Line, number: u64) -> Vec<u64> {
     let Some(new) = line.subs.get(&number) else {
         return Vec::new();
@@ -301,9 +335,16 @@ fn earlier(line: &Line, number: u64) -> Vec<u64> {
         let mut all = line.doc.candidates.iter();
         new.takes.is_some() && all.any(|c| c.submissions.contains(&n))
     };
+    let waiting = &line.doc.named.waiting;
+    let lease = |n: u64| waiting.get(&n).and_then(|w| w.lease.as_ref());
+    let lower = |n: u64| {
+        let both = lease(number).zip(lease(n));
+        both.is_some_and(|(new, old)| new.0 == old.0 && new.1 > old.1)
+    };
     let same = |n: &&u64| {
         let of = line.subs.get(n);
-        **n < number && of.is_some_and(|s| s.from.worktree == new.from.worktree) && !tested(**n)
+        let work = of.is_some_and(|s| s.from.worktree == new.from.worktree);
+        **n < number && (work || lower(**n)) && !tested(**n)
     };
     let incomplete = line.doc.named.incomplete();
     let named = line.doc.named.waiting.keys();

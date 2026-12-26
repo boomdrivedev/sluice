@@ -70,7 +70,8 @@
       "enum": [
         "none",
         "sandbox",
-        "container"
+        "container",
+        "virtual_machine"
       ],
       "description": "What confined it."
     },
@@ -139,7 +140,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Tasks it needed that failed."
+            "description": "The first 50 tasks it needed that failed."
           },
           "missing_input_file": {
             "type": [
@@ -193,18 +194,25 @@
             },
             "description": "The first 50."
           },
+          "failed_test_count": {
+            "type": "integer",
+            "description": "All failed tests, also those past the first 50.",
+            "maximum": 9007199254740991,
+            "minimum": 0
+          },
           "quarantined_tests_passed": {
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "The first 50."
           },
           "quarantined_tests_failed": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "These do not fail the check."
+            "description": "The first 50; these do not fail the check."
           },
           "test_report_sha256": {
             "type": [
@@ -230,6 +238,7 @@
           "cpu_ms",
           "peak_memory_bytes",
           "failed_tests",
+          "failed_test_count",
           "quarantined_tests_passed",
           "quarantined_tests_failed",
           "test_report_sha256"
@@ -287,6 +296,7 @@
           "failed_tests": [
             "cli::a_refund_is_refused"
           ],
+          "failed_test_count": 1,
           "quarantined_tests_passed": [],
           "quarantined_tests_failed": [],
           "test_report_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"

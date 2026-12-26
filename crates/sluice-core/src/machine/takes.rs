@@ -39,6 +39,7 @@ pub(super) fn take(draft: &mut Draft, take: &Take) {
     draft.change(Change::Submitted(Box::new(NewSubmission {
         submission: take.number,
         id: id_of(draft, take),
+        launch: None,
         lease: None,
         head: take.head.clone(),
         from: Submitter {

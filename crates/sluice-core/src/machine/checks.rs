@@ -134,6 +134,15 @@ pub(crate) fn empty(ended: &Ended) -> bool {
     ended.outcomes.is_empty() && !ended.timed_out && !ended.untaken
 }
 
+/// How many ends in a row that count toward the bound stand behind the run
+/// `last`, itself among them: along the runs that it follows, and not over
+/// its combination. One that did not start counts for nothing and ends no
+/// row.
+pub(crate) fn in_a_row(runs: &[SystemRun], last: usize) -> u32 {
+    let row = std::iter::successors(runs.get(last), |r| r.follows.and_then(|n| runs.get(n)));
+    row.filter(|r| r.counted).count() as u32
+}
+
 /// `runs` read over each run and its follow-ups. An end that holds no
 /// outcome at all is undecided, whichever path wrote it: each check the run
 /// was given has none, or, where it was given none by name, every check of
@@ -342,6 +351,11 @@ pub(crate) const UNCOUNTED: &str = "no result of it counts for the branch's gate
 /// Why a run whose executor stopped before it reported ended with
 /// no outcome.
 pub(crate) const LOST: &str = "its executor stopped before it reported";
+
+/// Why a run that reported, and whose result the store did not take, ended
+/// with no outcome. The words hold nothing from outside, which the store can
+/// have refused.
+pub(crate) const RESULT_REFUSED: &str = "the store did not take its result";
 
 /// Why a run whose end holds no outcome, where a pass would name one, has
 /// none.
@@ -554,6 +568,7 @@ pub(crate) fn system_runs(
         closed: None,
         follows: None,
         no_executor: false,
+        counted: false,
     };
     if by.is_empty() {
         return vec![run(None, any)];

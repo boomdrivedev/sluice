@@ -832,6 +832,9 @@ pub struct SystemRun {
     /// written before it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_executor: bool,
+    /// Its end counts toward the runs in a row that end the retries.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub counted: bool,
 }
 
 impl SystemRun {
@@ -1113,6 +1116,7 @@ impl From<CandidateForm> for Candidate {
                 closed: None,
                 follows: None,
                 no_executor: false,
+                counted: false,
             });
         }
         Candidate {

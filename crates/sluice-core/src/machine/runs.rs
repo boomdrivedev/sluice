@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use sluice_seams::{NotRun, RunHandle, SettingsRefusal, StartFailed};
 
 use super::checks::{
-    empty, failing, gate_of, given_checks, lost, ours, placed_checks, read_runs, seconds_between,
-    waited_for, waits_there, with_none, RunsRead, AT_BOUND, LOST, NOT_RUN_BOUND, NO_END,
-    NO_LIVE_HOST,
+    empty, failing, gate_of, given_checks, in_a_row, lost, ours, placed_checks, read_runs,
+    seconds_between, waited_for, waits_there, with_none, RunsRead, AT_BOUND, LOST, NOT_RUN_BOUND,
+    NO_END, NO_LIVE_HOST, RESULT_REFUSED,
 };
 use super::forming::Gate;
 use super::holds::Tree;
@@ -111,6 +111,10 @@ pub struct Claim {
 pub(super) fn claim(draft: &mut Draft, claim: &Claim) -> Result<(), Refusal> {
     let rules = &claim.rules;
     let closed = || Refusal::NotOpen(claim.run.clone());
+    // The lead alone takes a run for a pool.
+    if draft.named() && matches!(claim.by, By::Pool(_)) {
+        draft.decides()?;
+    }
     let owner = draft.line.owner(&claim.run.owner).ok_or_else(closed)?;
     if claim.run.run >= owner.runs.len() {
         return Err(closed());
@@ -482,6 +486,9 @@ pub enum How {
         /// Why.
         why: String,
     },
+    /// It reported, and the store did not take the event of it, such as one
+    /// that is too large. So no run stays without an end.
+    ResultRefused,
     /// Its report.
     Reported(Box<Report>),
     /// What the job of a pool handed over.
@@ -537,6 +544,11 @@ pub(super) fn end(draft: &mut Draft, end: &End) {
             let none = lost(&given, LOST);
             draft.say_lost(run, &none, true);
             draft.unreported(run, &none, system.as_deref(), kept.as_ref())
+        }
+        How::ResultRefused => {
+            let none = lost(&given, RESULT_REFUSED);
+            draft.say_lost(run, &none, true);
+            draft.unreported(run, &none, None, None)
         }
         How::Lapsed { system, why } => {
             let host = r.holder().unwrap_or(&draft.turn.host).to_string();
@@ -749,6 +761,7 @@ impl Draft {
                 closed: None,
                 follows: Some(last),
                 no_executor: false,
+                counted: false,
             }),
         });
     }
@@ -835,20 +848,19 @@ pub(super) fn judge(draft: &mut Draft, judge: &Judge) -> Result<(), Refusal> {
     let of_tree = judge.tree.as_ref().and_then(Tree::failed);
     let mut failed: Vec<FailedTask> = of_tree.into_iter().collect();
     let mut bounded = false;
-    if !read.failed && !read.timed_out {
+    if !draft.named() && !read.failed && !read.timed_out {
         let named = count_empty_ends(draft, &RunOwner::from(&c), &read, rules);
         bounded = !named.is_empty();
         failed.extend(named);
     }
     // Three runs in a row that left a check with no result end the retries.
-    let retried = draft.named() && c.not_run_runs >= NOT_RUN_BOUND;
-    if retried && read.waiting && !read.failed && !read.timed_out {
-        let none = read
-            .follow
-            .iter()
-            .flat_map(|(n, ..)| no_result(&c.runs[*n]));
-        failed.extend(none);
-        bounded = !read.follow.is_empty();
+    if draft.named() && !read.failed && !read.timed_out {
+        let last = read.follow.iter().map(|(n, ..)| *n);
+        let last: Vec<usize> = last
+            .filter(|n| in_a_row(&c.runs, *n) >= NOT_RUN_BOUND)
+            .collect();
+        failed.extend(last.iter().flat_map(|n| no_result(&c.runs[*n])));
+        bounded = !last.is_empty();
     }
     let held_on_a_key = draft
         .line

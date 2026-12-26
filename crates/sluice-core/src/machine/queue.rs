@@ -48,7 +48,9 @@ pub struct Head {
     pub number: u64,
     /// The id that it takes. The same id again is the same submission.
     pub id: String,
-    /// The lease that it is submitted under; none for work without a launch.
+    /// The launch that its work belongs to; none for work without one.
+    pub launch: Option<String>,
+    /// The number of the launch's lease that it is submitted under.
     pub lease: Option<u64>,
     /// The trace context of the submission's own span.
     pub span: Option<String>,
@@ -163,6 +165,7 @@ pub fn given_back(line: &Line, submit: &Submit) -> Option<Vec<u64>> {
                     && s.priority == submit.priority
                     && s.drive == submit.drive
                     && s.subject == head.subject
+                    && same_ask(line, s.id, head)
             })
         })
         .collect::<Option<Vec<&Submission>>>()?;
@@ -174,6 +177,14 @@ pub fn given_back(line: &Line, submit: &Submit) -> Option<Vec<u64>> {
         }
     }
     Some(live.into_iter().map(|s| s.id).collect())
+}
+
+/// Where the branch's events are named, an ask of another launch or lease is a
+/// submission of its own, and so is one whose earlier submission is on its way
+/// out. So each id that a submitter holds gets an end in the log.
+fn same_ask(line: &Line, submission: u64, head: &Head) -> bool {
+    let waiting = line.doc.named.waiting.get(&submission);
+    waiting.is_none_or(|w| w.lease == head.launch.clone().zip(head.lease) && !w.owed())
 }
 
 /// Take the heads of `submit` into the queue as one act, or none of them,
@@ -212,6 +223,7 @@ pub(super) fn submit(draft: &mut Draft, submit: &Submit) -> Result<(), Refusal> 
         draft.change(Change::Submitted(Box::new(NewSubmission {
             submission: head.number,
             id: head.id.clone(),
+            launch: head.launch.clone(),
             lease: head.lease,
             head: head.submitted.head.clone(),
             from: head.session.from.clone(),
@@ -308,7 +320,7 @@ impl Draft {
         let came = super::log::Came {
             number,
             id: &new.id,
-            lease: new.lease,
+            lease: new.launch.clone().zip(new.lease),
             // One decision brings each of them.
             group: group.as_deref().map(|group| (group, 1)),
             unknown: Vec::new(),

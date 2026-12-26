@@ -59,8 +59,8 @@ pub use record::{with_kept, Files};
 pub use sluice_seams::{ActCame, ActKind, ActResult, OpenAct};
 pub use sluice_seams::{Brought, Printed};
 pub use things::BranchKey;
-pub(crate) use wire::event_id;
 pub use wire::output_digest;
+pub(crate) use wire::{event_id, pool_claim};
 
 use crate::line::Line;
 use crate::ops::{AmendRefusal, SubmitRefusal, WithdrawRefusal};
@@ -119,6 +119,27 @@ pub struct Stood {
     /// order, for a branch whose events are named; none for one whose
     /// decisions are one event each.
     pub waiting: Option<Vec<Event>>,
+    /// The branch's lead ref names the term of this process, or the branch has
+    /// no remote. Until then the lead decides nothing: a push of the lead
+    /// before it can still move the branch.
+    pub moved: bool,
+    /// What this process knows of the pushes of the open landing.
+    pub push: Pushing,
+}
+
+/// What a process knows of the pushes of the branch's open landing, in its own
+/// term. No event says it: a push that another process began can change
+/// nothing once the lead ref names a later term.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pushing {
+    /// It did not read the branch since it took its term, so an earlier push
+    /// can have landed.
+    #[default]
+    Unread,
+    /// Its own push is on its way, from its ask to its end.
+    Out,
+    /// No push is on its way, and the branch does not hold the landing.
+    Free,
 }
 
 /// What a caller asks of a branch.
@@ -179,6 +200,8 @@ pub enum Request {
     Prove(landing::Prove),
     /// To land the combinations that may.
     Land(landing::Land),
+    /// To push the open landing.
+    Push,
     /// To say what the push of a landing came to.
     Pushed(landing::Pushed),
     /// To answer what the lead still owes: each request, each submission
@@ -253,6 +276,7 @@ impl Request {
                 | Request::Beside(_)
                 | Request::Prove(_)
                 | Request::Land(_)
+                | Request::Push
                 | Request::Pushed(_)
                 | Request::Answer
                 | Request::OpenAsked(_)
@@ -301,6 +325,8 @@ pub enum Refusal {
     NotOpen(RunRef),
     /// Another host leads the branch, or this process never took the lead.
     NotLead,
+    /// The branch's lead ref does not name the term of this process yet.
+    NotMoved,
     /// An event that the decision rests on waits for its place in the
     /// store's order. The branch has news once it has it.
     Unordered,
@@ -327,6 +353,9 @@ impl fmt::Display for Refusal {
                 write!(f, "the withdrawal of #{id} was refused: {why:?}")
             }
             Refusal::NotLead => f.write_str("this process does not lead the branch"),
+            Refusal::NotMoved => {
+                f.write_str("the branch's lead ref does not name this process's term yet")
+            }
             Refusal::Unordered => {
                 f.write_str("an event that this rests on waits for its place in the store's order")
             }
@@ -433,6 +462,10 @@ impl Decide for Machine {
                     Request::Beside(read) => landing::beside(&mut draft, read)?,
                     Request::Prove(prove) => landing::prove(&mut draft, prove)?,
                     Request::Land(land) => landing::land(&mut draft, land)?,
+                    Request::Push => landing::push(&mut draft),
+                    // While its own push is out, its end alone says what
+                    // became of the landing.
+                    Request::Pushed(_) if draft.pushes() => {}
                     Request::Pushed(pushed) => landing::pushed(&mut draft, pushed),
                     Request::Answer => landing::answer(&mut draft),
                     Request::Ask(ask) => asks::ask(&mut draft, ask)?,
@@ -477,6 +510,7 @@ impl Decide for Machine {
                     act::branch_read(&mut draft, read);
                 }
                 (Job::Merge(_) | Job::Read(_), _) => {}
+                (Job::Push(push), end) => landing::push_ended(&mut draft, push, end),
                 (Job::Outside(open), end) => act::ended(&mut draft, open, end),
             },
             // Only the lead goes on with an act, whoever began it.
@@ -582,6 +616,11 @@ impl Draft {
         }
     }
 
+    /// Whether this process's own push of the open landing is on its way.
+    fn pushes(&self) -> bool {
+        self.named() && self.stood.push == Pushing::Out
+    }
+
     /// Whether the branch's events are named.
     fn named(&self) -> bool {
         self.stood.waiting.is_some()
@@ -598,6 +637,7 @@ impl Draft {
         let took = |event: &Event| matches!(event, Event::LeadAcquired(_));
         match waiting.into_iter().any(took) {
             true => Err(Refusal::Unordered),
+            false if !self.stood.moved => Err(Refusal::NotMoved),
             false => Ok(()),
         }
     }

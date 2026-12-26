@@ -21,7 +21,8 @@
     "ignore_cache",
     "retry_of_run_id",
     "lead_term",
-    "check_request_id"
+    "check_request_id",
+    "branch_revision"
   ],
   "properties": {
     "event_id": {
@@ -62,7 +63,7 @@
     },
     "planned_run_count": {
       "type": "integer",
-      "description": "All runs planned for the combination, this one among them; it cannot pass while one is missing.",
+      "description": "All runs planned for the combination or the check request, this one among them; it cannot pass while one is missing.",
       "maximum": 9007199254740991,
       "minimum": 0
     },
@@ -99,6 +100,13 @@
         "null"
       ],
       "description": "Null for a combination."
+    },
+    "branch_revision": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "For a requested commit that is not on the branch: the branch's commit that it is merged onto for the run; else null."
     }
   },
   "examples": [
@@ -121,7 +129,8 @@
       "ignore_cache": false,
       "retry_of_run_id": null,
       "lead_term": 7,
-      "check_request_id": null
+      "check_request_id": null,
+      "branch_revision": null
     }
   ]
 }

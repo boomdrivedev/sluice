@@ -19,7 +19,8 @@
     "head_revision",
     "title",
     "submitted_by",
-    "lease",
+    "launch_id",
+    "lease_number",
     "land_after_submission_ids",
     "priority",
     "merges_base_branch",
@@ -85,12 +86,19 @@
       "type": "string",
       "description": "The program or person that submitted it."
     },
-    "lease": {
+    "launch_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The launch that the work belongs to, or null for work with no launch."
+    },
+    "lease_number": {
       "type": [
         "integer",
         "null"
       ],
-      "description": "The lease under which Flume submits; a lower lease never replaces work of a higher one, and null is work without a launch.",
+      "description": "The number of the launch's lease that Flume submits under; within one launch, a lower number never enters the queue after a higher one.",
       "maximum": 9007199254740991,
       "minimum": 0
     },
@@ -143,7 +151,8 @@
       "head_revision": "4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f",
       "title": "Wrap long lines",
       "submitted_by": "flume",
-      "lease": 2,
+      "launch_id": "lch-6791e0ed211b1408b6d9da87523872c6",
+      "lease_number": 2,
       "land_after_submission_ids": [],
       "priority": 0,
       "merges_base_branch": null,

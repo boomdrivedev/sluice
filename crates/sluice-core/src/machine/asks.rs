@@ -87,6 +87,12 @@ pub(super) fn ask(draft: &mut Draft, ask: &Ask) -> Result<(), Refusal> {
     }
     let id = match entry {
         Some(entry) => entry.id,
+        // All that is asked at one revision is one ask, whichever hosts ask.
+        None if draft.named() => {
+            let of = [&draft.turn.repository, &draft.line.branch, &ask.revision.0];
+            let of = of.map(|part| part.as_bytes());
+            super::event_id(&[b"asked", of[0], of[1], of[2]])
+        }
         None => format!("a{}", draft.line.doc.next_place),
     };
     draft.change(Change::ChecksAsked {
