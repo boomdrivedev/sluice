@@ -874,11 +874,17 @@ impl Reads<'_> {
         let whole = of_it.count() >= most;
         if asked && whole {
             // Each check that a run holds waits for its runs alone. One that
-            // was asked for meanwhile waits for the lead.
+            // was asked for meanwhile waits for the lead, and so does one
+            // whose old run failed, while this plan is another check's.
             let ask = line.doc.asked.iter_mut().find(|a| a.id == *owner)?;
             ask.error = None;
-            for c in &mut ask.checks {
-                c.wanted &= !ask.runs.iter().any(|r| r.checks.contains(&c.check));
+            let held = |c: &AskedCheck| {
+                let goes = |r: &SystemRun| !r.state.done() && r.checks.contains(&c.check);
+                ask.runs.iter().any(goes) || ask.holds_or_passed(&c.tasks)
+            };
+            let held: Vec<bool> = ask.checks.iter().map(held).collect();
+            for (c, held) in ask.checks.iter_mut().zip(held) {
+                c.wanted &= !held;
             }
         }
         Some(())

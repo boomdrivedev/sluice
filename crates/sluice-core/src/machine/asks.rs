@@ -65,10 +65,12 @@ pub(super) fn ask(draft: &mut Draft, ask: &Ask) -> Result<(), Refusal> {
             )
         })
     };
+    // Its request would count for nothing, and the answer says so.
+    let held = |c: &AskedFor| entry.as_ref().is_some_and(|e| e.holds_or_passed(&c.tasks));
     let wanted: Vec<&AskedFor> = ask
         .checks
         .iter()
-        .filter(|c| !already(&c.check) && unanswered(c))
+        .filter(|c| !already(&c.check) && unanswered(c) && !held(c))
         .collect();
     if wanted.is_empty() {
         return Ok(());

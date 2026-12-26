@@ -1138,6 +1138,21 @@ impl Sluice<'_> {
                 },
                 (_, Some(failed)) => failed,
                 (_, None) if to == For::Status => RunAnswer::of(Stands::NotAsked, system),
+                // No event names a system, so a request for this one alone
+                // counts for nothing, and nobody waits for it.
+                (_, None) if from.entry.is_some_and(|e| e.holds_or_passed(&check.tasks)) => {
+                    let on = system.map(|s| format!(" on {s}")).unwrap_or_default();
+                    RunAnswer {
+                        cause: Some(Cause::NoResult),
+                        why: Some(format!(
+                            "no result of it{on} counts for {} as its policy stands now, and an \
+                             ask runs it no more at this commit, since no run of it there \
+                             failed: a submission runs it",
+                            from.branch
+                        )),
+                        ..RunAnswer::of(Stands::Failed, system)
+                    }
+                }
                 (_, None) => RunAnswer {
                     why: Some(format!(
                         "no result of it counts for {} as its policy stands now: ask for it again",

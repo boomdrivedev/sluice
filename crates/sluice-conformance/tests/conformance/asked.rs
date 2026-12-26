@@ -874,6 +874,105 @@ fn a_check_that_failed_on_one_system_is_asked_for_again() {
     }
 }
 
+/// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`: a
+/// check that failed runs again for the ask that comes as the next round tries
+/// another check of its run again.
+#[test]
+fn an_ask_beside_another_checks_retry_is_not_lost() {
+    let h = placed(
+        "runners = { linux-x64 = \"ubuntu-24.04\" }\n\n[runs_on]\n\
+         \"a:tools\" = [\"forge\"]\n\"b:e2e\" = [\"forge\"]\n",
+    );
+    let tip = h.tip();
+    ask(&h, &tip, &["a:tools", "b:e2e"]);
+    on(&h, "a").step(BRANCH).unwrap();
+    let launches = h.w().launches();
+    assert_eq!(launches.len(), 1, "one run holds both");
+    let failed = SignedResult {
+        check: "a:tools".into(),
+        outcome: Outcome::Fail,
+        replayed: false,
+    };
+    let (claim, why) = (&launches[0].claim, "its machine stopped");
+    assert!(on(&h, "a")
+        .end_claimed(BRANCH, claim, &[failed], &[], why, Unsigned::Lost)
+        .unwrap());
+    ask(&h, &tip, &["a:tools"]);
+    assert_eq!(wanted(&h), [(tip.clone(), "a:tools".to_string())]);
+    on(&h, "a").step(BRANCH).unwrap();
+    let again: Vec<String> = h.w().launches()[1..]
+        .iter()
+        .flat_map(|l| l.checks.clone())
+        .collect();
+    assert!(again.contains(&"a:tools".to_string()), "{again:?}");
+    assert!(again.contains(&"b:e2e".to_string()), "its retry: {again:?}");
+    assert!(wanted(&h).is_empty());
+}
+
+/// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`: a
+/// check that passed on each system it was asked on, which the policy asks on
+/// one more since, ends its wait: the answer names that system and what runs
+/// the check there, and nothing is written.
+#[test]
+fn an_ask_on_a_system_that_the_policy_adds_ends_with_why() {
+    let on_systems = |systems: &str| {
+        placed_policy(&format!(
+            "runners = {{ linux-x64 = \"ubuntu-24.04\", linux-arm64 = \"ubuntu-24.04-arm\" }}\n\
+             \n[runs_on]\n\"a:tools\" = [\"forge\"]\n\
+             \n[branches.\"bolt/*\".systems_for]\n\"a:tools\" = [{systems}]\n"
+        ))
+    };
+    let h = asking(&on_systems("\"linux-x64\""));
+    h.w().signs_as("box");
+    let tip = h.tip();
+    ask(&h, &tip, &["a:tools"]);
+    on(&h, "a").step(BRANCH).unwrap();
+    let signed = SignedResult {
+        check: "a:tools".into(),
+        outcome: Outcome::Pass,
+        replayed: false,
+    };
+    let claim = h.w().launches()[0].claim.clone();
+    assert!(on(&h, "a")
+        .end_claimed(BRANCH, &claim, &[signed], &[], "", Unsigned::Uncounted)
+        .unwrap());
+    h.w().signs_as("forge");
+    let mut pass = result(&tip, "a:tools", "k1", Outcome::Pass, "2026-12-15T09:00:00Z");
+    pass.signer = Some("forge".into());
+    pass.system = Some("linux-x64".into());
+    record(&h, &pass);
+    h.w().signs_as("box");
+    assert_eq!(run_answer(&h, &tip, "a:tools").state, Stands::Passed);
+
+    let both = on_systems("\"linux-x64\", \"linux-arm64\"");
+    h.elsewhere(&[(".config/sluice.toml", Some(both.as_str()))]);
+    on(&h, "a").step(BRANCH).unwrap();
+    let version = h.version();
+    let answer = ask(&h, &tip, &["a:tools"]);
+    assert_eq!(h.version(), version, "nothing is written");
+    let check = &answer.checks[0];
+    assert!(check.ended(), "nobody waits: {check:?}");
+    assert_eq!(
+        (check.state, check.cause),
+        (Stands::Failed, Some(Cause::NoResult))
+    );
+    let states: Vec<(Option<&str>, Stands)> = check
+        .runs
+        .iter()
+        .map(|r| (r.system.as_deref(), r.state))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (Some("linux-x64"), Stands::Passed),
+            (Some("linux-arm64"), Stands::Failed)
+        ]
+    );
+    let why = check.why.as_deref().unwrap();
+    assert!(why.contains("on linux-arm64"), "{why}");
+    assert!(why.ends_with("a submission runs it"), "{why}");
+}
+
 /// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`:
 /// what a pool's job reports of the checks it signed nothing of tells how
 /// its run ended: a check failed by a task it depends on failed, the time
