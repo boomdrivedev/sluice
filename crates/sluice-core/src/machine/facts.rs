@@ -65,7 +65,14 @@ pub struct Released {
 /// before it and above `above`, what the branch's lead ref counts already.
 pub(super) fn take_lead(draft: &mut Draft, above: u64) {
     let doc = &draft.line.doc;
-    let leads = doc.lead.as_deref() == Some(draft.turn.host.as_str());
+    let leads = match draft.named() {
+        // Each process that leads took the lead itself.
+        true => draft
+            .turn
+            .term
+            .is_some_and(|term| doc.named.leads(&draft.turn.client, term)),
+        false => doc.lead.as_deref() == Some(draft.turn.host.as_str()),
+    };
     if leads && doc.take > above {
         return;
     }

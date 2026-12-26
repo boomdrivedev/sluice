@@ -103,6 +103,7 @@ impl Sluice<'_> {
                 id: new_id(&self.peer.name, &line.branch),
                 host: self.peer.name.clone(),
                 client: self.client(),
+                term: None,
                 repository: self.peer.repository.clone(),
                 outputs: self.seams.state.outputs(),
             },

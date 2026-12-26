@@ -2,6 +2,7 @@
 //! process. Each file holds the cases of one family of messages.
 
 mod readings;
+mod sequences;
 mod submissions;
 
 use sluice_seams::{Rev, Session, Submitter};
@@ -33,6 +34,7 @@ impl Kept {
                 id: format!("e{}", self.turns),
                 host: "one".into(),
                 client: "copy-one".into(),
+                term: None,
                 repository: "o/r".into(),
                 outputs: "outputs".into(),
             },
@@ -115,6 +117,8 @@ pub(super) fn submit(work: &str, number: u64) -> queue::Submit {
             },
             subject: Some(format!("The work of {work}")),
             number,
+            id: super::event_id(&[work.as_bytes(), &number.to_be_bytes()]),
+            lease: None,
             span: None,
             takes: Vec::new(),
         }],

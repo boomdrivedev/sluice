@@ -29,6 +29,7 @@ pub mod facts;
 pub mod forming;
 pub mod holds;
 pub mod landing;
+pub mod log;
 pub mod queue;
 pub mod reading;
 mod record;
@@ -45,7 +46,7 @@ mod wire;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use sluice_events::v8;
+use sluice_events::{v8, Event};
 use sluice_seams::{Changes, ReleaseFailure, Snapshot};
 use weir_decide::{Act, Decide, Decision, End, Message};
 
@@ -80,6 +81,10 @@ pub struct Turn {
     pub host: String,
     /// The id of that host's copy of the store.
     pub client: String,
+    /// The term that this process leads the branch in, from its own take of
+    /// the lead; none where it took none. A computer that starts again takes
+    /// a new one.
+    pub term: Option<u64>,
     /// The repository, by the name that its drive registers.
     pub repository: String,
     /// The folder where that host keeps what a failed run printed.
@@ -110,6 +115,10 @@ pub struct Stood {
     pub last_number: Option<i64>,
     /// The last decisions of the branch that were passed over, by their ids.
     pub passed_over: Vec<String>,
+    /// The branch's own events that wait for their place in the store's
+    /// order, for a branch whose events are named; none for one whose
+    /// decisions are one event each.
+    pub waiting: Option<Vec<Event>>,
 }
 
 /// What a caller asks of a branch.
@@ -172,6 +181,9 @@ pub enum Request {
     Land(landing::Land),
     /// To say what the push of a landing came to.
     Pushed(landing::Pushed),
+    /// To answer what the lead still owes: each request, each submission
+    /// that newer work replaces and each that failed.
+    Answer,
     /// To ask for checks at a landed revision.
     Ask(asks::Ask),
     /// To open the runs that an ask wants.
@@ -221,6 +233,32 @@ pub enum Request {
     ReleaseKept(String, ReleaseFailure),
 }
 
+impl Request {
+    /// Whether only the branch's lead may decide it.
+    fn is_the_leads(&self) -> bool {
+        matches!(
+            self,
+            Request::Arrange(_)
+                | Request::Open(_)
+                | Request::OpenLacking(_)
+                | Request::Spare(_)
+                | Request::Look(_)
+                | Request::Judge(_)
+                | Request::TreeRead(_)
+                | Request::Lacks(_)
+                | Request::Weigh(_)
+                | Request::Clear(_)
+                | Request::BranchRead(_)
+                | Request::FoundLanded(_)
+                | Request::Beside(_)
+                | Request::Prove(_)
+                | Request::Land(_)
+                | Request::Pushed(_)
+                | Request::Answer
+        )
+    }
+}
+
 /// What the function decided on a branch as it stood at a version. A round
 /// reads and decides beside the queue, since what it reads can wait, and the
 /// queue takes its events where the branch still stands there. So each is what
@@ -253,6 +291,11 @@ pub enum Refusal {
     Withdraw(u64, WithdrawRefusal),
     /// The run is not open to whoever asks for it.
     NotOpen(RunRef),
+    /// Another host leads the branch, or this process never took the lead.
+    NotLead,
+    /// An event that the decision rests on waits for its place in the
+    /// store's order. The branch has news once it has it.
+    Unordered,
 }
 
 impl fmt::Display for Refusal {
@@ -274,6 +317,10 @@ impl fmt::Display for Refusal {
             Refusal::Amend(id, why) => write!(f, "the amendment of #{id} was refused: {why:?}"),
             Refusal::Withdraw(id, why) => {
                 write!(f, "the withdrawal of #{id} was refused: {why:?}")
+            }
+            Refusal::NotLead => f.write_str("this process does not lead the branch"),
+            Refusal::Unordered => {
+                f.write_str("an event that this rests on waits for its place in the store's order")
             }
             Refusal::NotOpen(run) => {
                 write!(f, "run {} of {} is not open to it", run.run, run.owner)
@@ -343,6 +390,9 @@ impl Decide for Machine {
                 // A repeat of the request is known by the event's own id.
                 draft.turn.id.clone_from(id);
                 draft.cause = Some(id.clone());
+                if draft.named() && request.is_the_leads() {
+                    draft.decides()?;
+                }
                 match request {
                     Request::Submit(submit) => queue::submit(&mut draft, submit)?,
                     Request::Amend(amend) => queue::amend(&mut draft, amend)?,
@@ -376,6 +426,7 @@ impl Decide for Machine {
                     Request::Prove(prove) => landing::prove(&mut draft, prove)?,
                     Request::Land(land) => landing::land(&mut draft, land)?,
                     Request::Pushed(pushed) => landing::pushed(&mut draft, pushed),
+                    Request::Answer => landing::answer(&mut draft),
                     Request::Ask(ask) => asks::ask(&mut draft, ask)?,
                     Request::OpenAsked(open) => asks::open_asked(&mut draft, open)?,
                     Request::AsksStepped(stepped) => {
@@ -520,6 +571,37 @@ impl Draft {
             rests_on: BTreeSet::new(),
             reads: Vec::new(),
             cause: None,
+        }
+    }
+
+    /// Whether the branch's events are named.
+    fn named(&self) -> bool {
+        self.stood.waiting.is_some()
+    }
+
+    /// Only the lead decides for the branch, and only once its take of the
+    /// lead has its place in the order
+    /// (`only-a-branchs-lead-decides-for-the-branch@14ac211cb757`).
+    fn decides(&self) -> Result<(), Refusal> {
+        let named = &self.line.doc.named;
+        let leads = |term: &u64| named.leads(&self.turn.client, *term);
+        self.turn.term.filter(leads).ok_or(Refusal::NotLead)?;
+        let waiting = self.stood.waiting.iter().flatten();
+        let took = |event: &Event| matches!(event, Event::LeadAcquired(_));
+        match waiting.into_iter().any(took) {
+            true => Err(Refusal::Unordered),
+            false => Ok(()),
+        }
+    }
+
+    /// Refuses a decision on one of `combinations` while what this host says
+    /// of a run of it has no place in the order: another end can come first.
+    fn ordered(&self, combinations: &[&str]) -> Result<(), Refusal> {
+        let waiting = self.stood.waiting.as_deref().unwrap_or_default();
+        let of = log::combinations_of(&self.line, waiting);
+        match combinations.iter().any(|id| of.contains(*id)) {
+            true => Err(Refusal::Unordered),
+            false => Ok(()),
         }
     }
 

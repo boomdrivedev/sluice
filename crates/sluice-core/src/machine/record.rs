@@ -2234,6 +2234,9 @@ fn told(line: &mut Line, now: &str, change: &v8::Change) {
 /// no event of the drive's store says it.
 pub(super) fn note(line: &mut Line, change: &super::Change) {
     match change {
+        super::Change::WithdrawalAsked { submission, by } => {
+            line.doc.named.asked_out(*submission, "", by);
+        }
         super::Change::Submitted(new) => {
             line.submitters.extend(submitter_kept(new));
             if let Some(s) = line.subs.get_mut(&new.submission) {

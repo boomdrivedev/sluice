@@ -56,6 +56,60 @@ pub(super) fn clear(draft: &mut Draft, clear: &Clear) {
     }
 }
 
+/// The lead answers what it owes, in this order: each request to take a
+/// submission out and each submission that newer work replaces, but for one
+/// that lands, which waits for the landing's end; then the submission that a
+/// failed combination blames, once everything ahead of it has passed. A
+/// landing that the forge refused goes with a submission that leaves it.
+pub(super) fn answer(draft: &mut Draft) {
+    let owed = draft.line.doc.named.owed();
+    if let Some(landing) = &draft.line.doc.landing {
+        let leaves = landing.ids.iter().any(|id| owed.contains(id));
+        if landing.refused.is_some() && leaves {
+            draft.change(Change::LandingDropped(WhyDropped::Left));
+        }
+    }
+    let landing = draft.line.doc.landing.as_ref();
+    let lands = landing.map(|l| l.ids.clone()).unwrap_or_default();
+    for submission in owed.into_iter().filter(|id| !lands.contains(id)) {
+        let waiting = draft.line.doc.named.waiting.get(&submission);
+        let asked = waiting.and_then(|w| w.asked_out.as_ref());
+        let by = asked.map_or(crate::records::RESUBMISSION.into(), |a| a.by.clone());
+        draft.change(Change::Withdrawn {
+            submission,
+            by,
+            handed_over_to: None,
+        });
+    }
+    let line = &draft.line;
+    let waits = |id: &u64| line.subs.get(id).is_some_and(|s| !s.state.is_out());
+    let on = |c: &&Candidate| Some(&c.on) == line.doc.base.as_ref();
+    let all = || line.doc.candidates.iter().filter(on);
+    let passed = |ahead: &[u64]| {
+        let same = |c: &Candidate| c.submissions == ahead && c.state == CandidateState::Passed;
+        ahead.is_empty() || all().any(same)
+    };
+    let failed = all().filter(|c| c.state.failed() && c.submissions.iter().all(waits));
+    let blamed = failed.filter_map(|c| {
+        let (submission, ahead) = c.submissions.split_last()?;
+        let sent_back = passed(ahead) && !lands.contains(submission);
+        sent_back.then(|| (*submission, c.id.clone()))
+    });
+    for (submission, combination) in blamed.collect::<Vec<_>>() {
+        draft.change(Change::Blamed {
+            submission,
+            combination,
+        });
+    }
+}
+
+/// The lead answers at once what its own decision made it owe.
+pub(super) fn answer_if_leads(draft: &mut Draft) {
+    if draft.decides().is_ok() {
+        answer(draft);
+    }
+}
+
 /// The branch was read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BranchRead {
@@ -438,6 +492,15 @@ pub(super) fn land(draft: &mut Draft, land: &Land) -> Result<(), Refusal> {
         Ready::Lands(landing) => landing,
         Ready::Nothing | Ready::Waits { .. } => return Err(Refusal::ReadAgain),
     };
+    if draft.named() {
+        // What asks a submission out goes before a landing.
+        if !draft.line.doc.named.owed().is_empty() {
+            answer(draft);
+            return Ok(());
+        }
+        let ids: Vec<&str> = landing.iter().map(|c| c.id.as_str()).collect();
+        draft.ordered(&ids)?;
+    }
     let ids: Vec<u64> = landing.iter().map(Candidate::newest).collect();
     let (Some(deepest), Some((_, to))) = (landing.last(), land.commits.last()) else {
         return Err(Refusal::ReadAgain);
@@ -546,5 +609,9 @@ pub(super) fn pushed(draft: &mut Draft, pushed: &Pushed) {
         // leads next pushes it or forms it again
         // (`one-lead-advances-a-branch-at-a-time@49c042012573`).
         Came::LeadLost => {}
+    }
+    // A request that came during the landing is answered as it ends.
+    if draft.named() {
+        answer(draft);
     }
 }

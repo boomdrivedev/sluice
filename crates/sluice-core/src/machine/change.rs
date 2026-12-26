@@ -28,6 +28,11 @@ pub struct RunRef {
 pub struct NewSubmission {
     /// Its number.
     pub submission: u64,
+    /// Its id, which no other submission in the world has.
+    pub id: String,
+    /// The lease that it was submitted under; none for work without a
+    /// launch.
+    pub lease: Option<u64>,
     /// The head it submits.
     pub head: Rev,
     /// Its work, its agent and where it was submitted.
@@ -123,6 +128,14 @@ pub enum WhyDropped {
 pub enum Change {
     /// A head came into the queue.
     Submitted(Box<NewSubmission>),
+    /// Somebody asked to take a submission out of the queue, which the lead
+    /// answers.
+    WithdrawalAsked {
+        /// Its number.
+        submission: u64,
+        /// Who asked.
+        by: String,
+    },
     /// A submission left the queue unlanded.
     Withdrawn {
         /// Its number.

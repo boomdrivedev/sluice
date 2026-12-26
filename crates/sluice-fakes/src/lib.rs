@@ -6262,6 +6262,7 @@ impl State for FakeState {
                     id: new_id(&inner.host, branch),
                     host: inner.host.clone(),
                     client: inner.host.clone(),
+                    term: None,
                     repository: "o/r".into(),
                     outputs: String::new(),
                 }

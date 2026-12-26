@@ -813,6 +813,8 @@ impl Sluice<'_> {
                 subject: req.subjects.get(k).cloned(),
                 // Given once nothing refuses the act.
                 number: 0,
+                id: crate::turns::new_id(&self.peer.name, &req.branch),
+                lease: None,
                 span: crate::life::span_of(req.trace.as_deref()),
                 takes: Vec::new(),
             });

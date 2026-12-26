@@ -18,6 +18,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::machine::log::Named;
 use serde::{Deserialize, Serialize};
 use sluice_seams::{
     Contested, CoveringVerdict, Decided, Enforced, NotRun, OpenAct, Outcome, Rev, RunDetail,
@@ -237,6 +238,9 @@ pub struct FailedTask {
 /// holds a space, which no task of a runner and no tag a policy names does,
 /// so it is taken for no required check.
 pub const SETTINGS_CHECK: &str = "settings check";
+
+/// What withdraws a submission that newer work of its branch replaces.
+pub const RESUBMISSION: &str = "resubmission";
 
 impl FailedTask {
     /// The settings check, failed for `refusals`: under no key, so nothing
@@ -1514,6 +1518,9 @@ pub struct BranchDoc {
     /// (`sluice-runs-named-checks-at-a-landed-revision-when-asked@b46bad36b85c`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<AskedChecks>,
+    /// What the events of the branch name by ids of their own.
+    #[serde(default, skip_serializing_if = "Named::is_empty")]
+    pub named: Named,
 }
 
 /// How many of a pool's starts a branch's records keep.
@@ -1777,6 +1784,7 @@ impl BranchDoc {
             kept: None,
             pool_starts: BTreeMap::new(),
             asked: Vec::new(),
+            named: Named::default(),
         }
     }
 

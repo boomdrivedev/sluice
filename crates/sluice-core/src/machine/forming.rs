@@ -191,6 +191,9 @@ pub(super) fn arrange(draft: &mut Draft, read: &Arrange) -> Result<(), Refusal> 
 /// What a merge came to: its combination, or the submission sent back for a
 /// conflict. A merge that the queue no longer asks for changes nothing.
 pub(super) fn merged(draft: &mut Draft, merge: &Merge, outcome: &Outcome) {
+    if draft.named() && draft.decides().is_err() {
+        return;
+    }
     let submissions = merge.submissions();
     let queued = |id: &u64| {
         let s = draft.line.subs.get(id);
@@ -208,7 +211,10 @@ pub(super) fn merged(draft: &mut Draft, merge: &Merge, outcome: &Outcome) {
     }
     match outcome {
         Outcome::Merged(revision) => {
-            let combination = format!("c{}", draft.line.doc.next_candidate);
+            let combination = match draft.named() {
+                true => super::event_id(&[draft.turn.id.as_bytes(), b"combination"]),
+                false => format!("c{}", draft.line.doc.next_candidate),
+            };
             draft.change(Change::Combined {
                 combination,
                 on: merge.on.clone(),

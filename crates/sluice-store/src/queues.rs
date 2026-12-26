@@ -95,12 +95,14 @@ impl Records<Machine> for BranchRecords {
                 last: last.collect(),
                 last_number: read::last_number(tables, thing)?,
                 passed_over: read::last_passed_over(tables, thing)?,
+                waiting: None,
             },
             turn: Turn {
                 at: now(&self.clock),
                 id: new_id(&host, &thing.branch),
                 host,
                 client: self.client.clone(),
+                term: None,
                 repository: thing.repository.clone(),
                 // No message of the queue's own says what a run printed.
                 outputs: String::new(),

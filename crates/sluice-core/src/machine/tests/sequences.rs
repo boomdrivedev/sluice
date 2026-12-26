@@ -1,0 +1,954 @@
+//! The sequences that several hosts can bring about on one branch, in the
+//! function alone. Each host decides on the log as it has it and on its own
+//! events that wait, and each event counts by its place in the one order.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sluice_events::{v8, Event};
+use sluice_seams::{
+    CheckFigures, Enforced, Outcome as Outcomes, Rev, RunReport, Source, TaskResult,
+};
+use weir_decide::{Act, Decide, End as Ends, Message};
+
+use super::super::forming::{Arrange, Chain, Gate, Open};
+use super::super::landing::{Came, Land, Pushed};
+use super::super::log::{read, write, Numbers};
+use super::super::queue::Withdraw;
+use super::super::report::Report;
+use super::super::runs::{By, Claim, Claimer, End, Hold, How, Judge};
+use super::super::{
+    forming, BranchKey, Job, Machine, Outcome, Refusal, Request, RunRef, Stood, Turn,
+};
+use super::{asked, submit};
+use crate::line::Line;
+use crate::ops::Requester;
+use crate::policy::{Policy, Rules};
+use crate::records::{CandidateState, LandingIntent, ResultLine, State};
+use crate::verdict;
+
+const POLICY: &str = r#"
+[tests]
+runner = "fake"
+
+[branches.main]
+require = ["a:test"]
+parallel = 4
+"#;
+
+fn rules() -> Rules {
+    let policy = Policy::parse(POLICY).unwrap();
+    policy.rules_for("main").unwrap().unwrap().clone()
+}
+
+/// A commit, by what it is of.
+fn commit(of: &str) -> Rev {
+    let id = super::super::event_id(&[of.as_bytes()]).replace('-', "");
+    Rev::new(format!("{id}00000000"))
+}
+
+/// A process of a computer.
+struct Host {
+    name: &'static str,
+    /// The term that it took the lead in.
+    term: Option<u64>,
+    /// Its events that have no place in the order.
+    waiting: Vec<Event>,
+}
+
+/// Several hosts, the one order of their events, and the remote.
+struct World {
+    log: Vec<(Event, &'static str)>,
+    hosts: Vec<Host>,
+    /// Where the branch is on the remote.
+    tip: Rev,
+    /// Each commit that the branch has been at.
+    been: Vec<Rev>,
+    /// The host and the term that the lead ref names.
+    lead: Option<(&'static str, u64)>,
+    turns: u64,
+}
+
+const A: usize = 0;
+const B: usize = 1;
+
+impl World {
+    fn new(hosts: &[&'static str]) -> World {
+        let host = |name: &&'static str| Host {
+            name,
+            term: None,
+            waiting: Vec::new(),
+        };
+        World {
+            log: Vec::new(),
+            hosts: hosts.iter().map(host).collect(),
+            tip: commit("b0"),
+            been: vec![commit("b0")],
+            lead: None,
+            turns: 0,
+        }
+    }
+
+    /// The time, a second for each turn.
+    fn now(&self) -> String {
+        let (minutes, seconds) = (self.turns / 60, self.turns % 60);
+        let (hours, minutes) = (minutes / 60, minutes % 60);
+        format!("2026-12-25T{hours:02}:{minutes:02}:{seconds:02}Z")
+    }
+
+    /// The branch as `events` give it, and whether each of them counted.
+    fn read<'e>(&self, events: impl Iterator<Item = (&'e Event, &'e str)>) -> (Line, Vec<bool>) {
+        let mut line = Line::load("main", sluice_seams::Snapshot::default()).unwrap();
+        line.doc.base = Some(commit("b0"));
+        let mut numbers = Numbers::default();
+        let mut counted = Vec::new();
+        for (event, client) in events {
+            let known = match event {
+                Event::WorkSubmitted(e) => numbers.known(&e.submission_id),
+                _ => None,
+            };
+            let place = read::Place {
+                client,
+                known,
+                next: numbers.next(),
+                files: &sluice_seams::Brought::default(),
+            };
+            counted.push(read::read(&mut line, event, place));
+            numbers.read(event);
+        }
+        (line, counted)
+    }
+
+    /// The branch as the order gives it.
+    fn line(&self) -> Line {
+        self.read(self.log.iter().map(|(e, c)| (e, *c))).0
+    }
+
+    /// Whether the last event of the order counted.
+    fn last_counted(&self) -> bool {
+        let (_, counted) = self.read(self.log.iter().map(|(e, c)| (e, *c)));
+        *counted.last().unwrap()
+    }
+
+    /// The branch as `host` has it, with its own events that wait.
+    fn seen(&self, host: usize) -> Line {
+        let own = &self.hosts[host];
+        let ordered = self.log.iter().map(|(e, c)| (e, *c));
+        let waits = own.waiting.iter().map(|e| (e, own.name));
+        self.read(ordered.chain(waits)).0
+    }
+
+    /// What the function answers `host`: its events wait, and its acts are
+    /// given back.
+    fn hear(&mut self, host: usize, message: &Message<Machine>) -> Result<Vec<Act<Job>>, Refusal> {
+        self.turns += 1;
+        let own = &self.hosts[host];
+        let branch = super::super::Branch {
+            line: self.seen(host),
+            turn: Turn {
+                at: self.now(),
+                id: super::super::event_id(&[&self.turns.to_be_bytes()]),
+                host: own.name.into(),
+                client: own.name.into(),
+                term: own.term,
+                repository: "o/r".into(),
+                outputs: "outputs".into(),
+            },
+            stood: Stood {
+                waiting: Some(own.waiting.clone()),
+                ..Stood::default()
+            },
+        };
+        let name = BranchKey::with_remote("o/r", "main");
+        let decision = Machine.decide(&name, &branch, message)?;
+        let changes: Vec<_> = decision.events().flat_map(|e| e.changes.clone()).collect();
+        let cause = match message {
+            Message::Request { id, .. } => id.clone(),
+            _ => branch.turn.id.clone(),
+        };
+        let of = write::Decision {
+            turn: &branch.turn,
+            cause: &cause,
+            has_remote: true,
+        };
+        let events = write::events(&branch.line, of, &changes);
+        for event in &events {
+            event
+                .clone()
+                .input()
+                .unwrap_or_else(|e| panic!("{event:?}: {e}"));
+            if let Event::LeadAcquired(e) = event {
+                self.hosts[host].term = u64::try_from(e.lead_term).ok();
+            }
+        }
+        self.hosts[host].waiting.extend(events);
+        Ok(decision.acts().cloned().collect())
+    }
+
+    fn ask(&mut self, host: usize, request: Request) -> Result<Vec<Act<Job>>, Refusal> {
+        self.hear(host, &asked(request))
+    }
+
+    /// The events of `host` that wait get their places.
+    fn order(&mut self, host: usize) {
+        let own = &mut self.hosts[host];
+        let name = own.name;
+        self.log.extend(own.waiting.drain(..).map(|e| (e, name)));
+    }
+
+    /// `host` asks, and its events get their places at once.
+    fn make(&mut self, host: usize, request: Request) {
+        self.ask(host, request).unwrap();
+        self.order(host);
+    }
+
+    fn submit(&mut self, host: usize, work: &str, n: u64) {
+        let mut request = submit(work, n);
+        request.read.tip = self.seen(host).doc.base;
+        request.read.recorded.clone_from(&request.read.tip);
+        request.heads[0].submitted.head = commit(&format!("{work}-{n}"));
+        self.ask(host, Request::Submit(request)).unwrap();
+    }
+
+    fn withdraw(&mut self, host: usize, submission: u64) {
+        let withdraw = Withdraw {
+            submission,
+            by: Requester::Operator,
+            finished: None,
+        };
+        self.ask(host, Request::Withdraw(withdraw)).unwrap();
+    }
+
+    /// `host` takes the lead: its take gets its place, the lead ref is moved
+    /// to it, and only then does it read the branch and answer what is open.
+    fn take_lead(&mut self, host: usize) {
+        self.take_term(host);
+        self.order(host);
+        self.goes_on(host);
+    }
+
+    fn take_term(&mut self, host: usize) {
+        let above = self.lead.map_or(0, |(_, term)| term);
+        self.ask(host, Request::TakeLead { above }).unwrap();
+    }
+
+    fn goes_on(&mut self, host: usize) {
+        let own = &self.hosts[host];
+        self.lead = Some((own.name, own.term.unwrap()));
+        let landing = self.line().doc.landing;
+        match landing {
+            Some(landing) => {
+                let came = self.found(&landing);
+                self.pushed(host, &landing, came);
+            }
+            None => self.make(host, Request::Answer),
+        }
+    }
+
+    /// What the branch says of `landing`.
+    fn found(&self, landing: &LandingIntent) -> Came {
+        if self.been.contains(&landing.to) {
+            Came::Holds {
+                gate: None,
+                same_gate: true,
+            }
+        } else if self.tip != landing.from {
+            Came::Elsewhere(Some(self.tip.clone()))
+        } else {
+            Came::Lost
+        }
+    }
+
+    /// The push of `landing` by `host` reaches the remote, which moves the
+    /// branch and the lead ref together, or neither.
+    fn push(&mut self, host: usize, landing: &LandingIntent) -> Came {
+        let own = &self.hosts[host];
+        if self.lead != own.term.map(|term| (own.name, term)) {
+            return Came::LeadLost;
+        }
+        if self.tip == landing.from {
+            self.tip = landing.to.clone();
+            self.been.push(self.tip.clone());
+        }
+        self.found(landing)
+    }
+
+    fn pushed(&mut self, host: usize, landing: &LandingIntent, came: Came) {
+        let pushed = Pushed {
+            from: landing.from.clone(),
+            to: landing.to.clone(),
+            came,
+        };
+        self.make(host, Request::Pushed(pushed));
+    }
+
+    fn gate(&self, host: usize) -> Gate {
+        Gate {
+            at: self.seen(host).doc.base.unwrap(),
+            rules: rules(),
+            home: None,
+        }
+    }
+
+    fn arrange(&self, host: usize) -> Arrange {
+        Arrange {
+            gate: self.gate(host),
+            awaiting: BTreeSet::new(),
+            takes_wait: false,
+            unfit: BTreeSet::new(),
+            lacking: BTreeSet::new(),
+        }
+    }
+
+    fn chain(&self, host: usize) -> Chain {
+        forming::chain(&self.seen(host), &self.arrange(host), "now")
+    }
+
+    /// The lead forms each combination and plans its runs.
+    fn form(&mut self, host: usize) {
+        loop {
+            let acts = self
+                .ask(host, Request::Arrange(self.arrange(host)))
+                .unwrap();
+            let Some(act) = acts.into_iter().next() else {
+                break;
+            };
+            let Job::Merge(merge) = act.job().clone() else {
+                panic!("{act:?}");
+            };
+            let made = commit(&format!("{}+{}", merge.onto(), merge.head));
+            let end = Ends::Done(Outcome::Merged(made));
+            self.hear(host, &Message::Ended { act, end }).unwrap();
+        }
+        let open = Open {
+            gate: self.gate(host),
+            chain: self.chain(host).ids,
+            waits: BTreeSet::new(),
+            taken: BTreeMap::new(),
+        };
+        self.ask(host, Request::Open(open)).unwrap();
+        self.order(host);
+    }
+
+    /// The combination of the submissions `of`, as `host` has it.
+    fn combination(&self, host: usize, of: &[u64]) -> String {
+        let line = self.seen(host);
+        let found = line.doc.candidates.iter().find(|c| c.submissions == of);
+        found
+            .unwrap_or_else(|| panic!("{of:?} in {:?}", line.doc.candidates))
+            .id
+            .clone()
+    }
+
+    /// The last run of the combination of `of`.
+    fn last_run(&self, host: usize, of: &[u64]) -> RunRef {
+        let owner = self.combination(host, of);
+        let runs = self.seen(host).candidate(&owner).unwrap().runs.len();
+        RunRef {
+            owner,
+            run: runs - 1,
+        }
+    }
+
+    fn claim(&mut self, host: usize, of: &[u64]) -> Result<Vec<Act<Job>>, Refusal> {
+        let run = self.last_run(host, of);
+        let name = self.hosts[host].name;
+        let by = By::Host(Claimer {
+            name: name.into(),
+            signer: None,
+            systems: None,
+            home: None,
+            listed: false,
+        });
+        let place = format!("place-{name}");
+        let rules = rules();
+        self.ask(
+            host,
+            Request::Claim(Claim {
+                rules,
+                run,
+                by,
+                place,
+            }),
+        )
+    }
+
+    /// `host` says how the last run of `of`, which `holder` holds, ended.
+    fn end(&mut self, host: usize, of: &[u64], holder: &str, how: How) {
+        let run = self.last_run(host, of);
+        let end = End {
+            run,
+            hold: Hold::Held(holder.into()),
+            rules: rules(),
+            left: true,
+            how,
+        };
+        self.ask(host, Request::End(Box::new(end))).unwrap();
+    }
+
+    /// The report of a run of `of` whose one check came to `outcome`.
+    fn report(&self, host: usize, of: &[u64], outcome: Outcomes) -> How {
+        let executor = Enforced {
+            kind: "open".into(),
+            confined: false,
+            processors: None,
+            memory: None,
+            network: None,
+            docker: false,
+            grant: None,
+        };
+        let task = TaskResult {
+            task: "a:test".into(),
+            hash: "0a".repeat(32),
+            outcome,
+            source: Source::Ran { host: "one".into() },
+            took_ms: Some(5),
+            attempts: None,
+            tests: None,
+            figures: CheckFigures::default(),
+        };
+        let line = self.seen(host);
+        let revision = &line
+            .candidate(&self.combination(host, of))
+            .unwrap()
+            .revision;
+        let at = "2026-12-25T12:00:01Z";
+        let result = ResultLine::of(at, &task, &executor, "main", revision, None, None);
+        How::Reported(Box::new(Report {
+            report: RunReport {
+                tasks: vec![task],
+                executor,
+                missing: Vec::new(),
+                not_run: Vec::new(),
+                dependencies: Vec::new(),
+                failed_by: Vec::new(),
+                timed_out: false,
+                detail: None,
+                kept_out: Vec::new(),
+                never_cached: Vec::new(),
+                refusals_unread: None,
+                refused: None,
+            },
+            system: None,
+            home: None,
+            proven: None,
+            refused: Vec::new(),
+            lacking: Vec::new(),
+            unkept: Vec::new(),
+            unkept_replays: Vec::new(),
+            proved: false,
+            results: vec![result],
+            signed: Vec::new(),
+            list: verdict::List::Off,
+            kept: None,
+        }))
+    }
+
+    /// `host` runs the checks of `of`, which come to `outcome`.
+    fn test(&mut self, host: usize, of: &[u64], outcome: Outcomes) {
+        self.claim(host, of).unwrap();
+        self.order(host);
+        let how = self.report(host, of, outcome);
+        self.end(host, of, self.hosts[host].name, how);
+        self.order(host);
+    }
+
+    fn judge(&mut self, host: usize, of: &[u64]) -> Result<Vec<Act<Job>>, Refusal> {
+        let judge = Judge {
+            gate: self.gate(host),
+            combination: self.combination(host, of),
+            may_plan_none: false,
+            tree: None,
+        };
+        self.ask(host, Request::Judge(judge))
+    }
+
+    /// The lead decides that the combinations which passed land.
+    fn land(&mut self, host: usize) -> Result<Vec<Act<Job>>, Refusal> {
+        let line = self.seen(host);
+        let chain = self.chain(host).ids;
+        let passed = chain.iter().filter_map(|id| line.candidate(id));
+        let passed = passed.take_while(|c| c.state == CandidateState::Passed);
+        let commits = passed.map(|c| (c.newest(), commit(&format!("land-{}", c.revision))));
+        let land = Land {
+            gate: self.gate(host),
+            chain: chain.clone(),
+            commits: commits.collect(),
+        };
+        self.ask(host, Request::Land(land))
+    }
+
+    /// The landing that `host` may push: one whose start has its place, and
+    /// counts, in the host's own term.
+    fn begun(&self, host: usize) -> Option<LandingIntent> {
+        let own = &self.hosts[host];
+        let line = self.line();
+        let leads = line.doc.named.leads(own.name, own.term?);
+        line.doc.landing.filter(|_| leads)
+    }
+
+    fn state(&self, submission: u64) -> State {
+        self.line().subs[&submission].state
+    }
+
+    /// How often the order says that `submission` landed.
+    fn landings(&self, submission: u64) -> usize {
+        let (_, counted) = self.read(self.log.iter().map(|(e, c)| (e, *c)));
+        let id = |e: &v8::WorkSubmitted| e.submission_id.clone();
+        let made = self.log.iter().filter_map(|(e, _)| match e {
+            Event::WorkSubmitted(e) => Some(id(e)),
+            _ => None,
+        });
+        let submission = made.into_iter().nth(submission as usize - 1).unwrap();
+        let mut landings = BTreeMap::new();
+        let mut landed = 0;
+        for ((event, _), _) in self.log.iter().zip(counted).filter(|(_, counts)| *counts) {
+            match event {
+                Event::LandingStarted(e) => {
+                    let holds = e.commits.iter().any(|c| c.submission_id == submission);
+                    landings.insert(e.landing_id.clone(), holds);
+                }
+                Event::LandingCompleted(e) if landings[&e.landing_id] => landed += 1,
+                _ => {}
+            }
+        }
+        landed
+    }
+}
+
+/// `a` leads, and the work of `works` passed, each combination by `a`.
+fn passed(hosts: &[&'static str], works: &[&str]) -> World {
+    let mut w = World::new(hosts);
+    w.take_lead(A);
+    for (n, work) in works.iter().enumerate() {
+        w.submit(A, work, n as u64 + 1);
+    }
+    w.order(A);
+    w.form(A);
+    let all: Vec<u64> = (1..=works.len() as u64).collect();
+    for n in 1..=works.len() {
+        w.test(A, &all[..n], Outcomes::Pass);
+    }
+    w
+}
+
+/// The push of a host that lost the lead changes nothing, and what it says of
+/// it counts for nothing. The new lead ends the landing and lands the work
+/// itself.
+#[test]
+fn a_late_push_after_a_change_of_lead_moves_nothing() {
+    let mut w = passed(&["a", "b"], &["x"]);
+    w.land(A).unwrap();
+    w.order(A);
+    let landing = w.begun(A).unwrap();
+    w.take_lead(B);
+    assert!(w.line().doc.landing.is_none(), "the new lead ended it");
+    let came = w.push(A, &landing);
+    assert!(matches!(came, Came::LeadLost), "{came:?}");
+    assert_eq!(w.tip, landing.from);
+    // The function answers nothing to it, on what the host sees by now.
+    let late = Pushed {
+        from: landing.from.clone(),
+        to: landing.to.clone(),
+        came,
+    };
+    assert_eq!(
+        w.ask(A, Request::Pushed(late)).unwrap_err(),
+        Refusal::NotLead
+    );
+    w.land(B).unwrap();
+    w.order(B);
+    let again = w.begun(B).unwrap();
+    let came = w.push(B, &again);
+    w.pushed(B, &again, came);
+    assert_eq!((w.state(1), w.landings(1)), (State::Landed, 1));
+}
+
+/// A push that reached the branch before the lead changed is a landing: the
+/// new lead reads it there, and lands nothing twice.
+#[test]
+fn a_push_before_the_change_of_lead_is_read_as_landed() {
+    let mut w = passed(&["a", "b"], &["x"]);
+    w.land(A).unwrap();
+    w.order(A);
+    let landing = w.begun(A).unwrap();
+    w.push(A, &landing);
+    w.take_lead(B);
+    assert_eq!((w.state(1), w.landings(1)), (State::Landed, 1));
+    // What the old lead says of it afterwards counts for nothing.
+    let completed = w.log.iter().rev().find_map(|(e, _)| match e {
+        Event::LandingCompleted(e) => Some(e.clone()),
+        _ => None,
+    });
+    let old = v8::LandingCompleted {
+        lead_term: 1,
+        ..completed.unwrap()
+    };
+    w.log.push((Event::LandingCompleted(old), "a"));
+    assert!(!w.last_counted());
+    assert_eq!(w.landings(1), 1);
+}
+
+/// A request that has its place just before a landing's start goes first: the
+/// start does not count, nothing is pushed, and the lead answers.
+#[test]
+fn a_withdrawal_ordered_just_before_a_landing_starts_goes_first() {
+    let mut w = passed(&["a", "b"], &["x"]);
+    w.land(A).unwrap();
+    w.withdraw(B, 1);
+    w.order(B);
+    w.order(A);
+    assert!(!w.last_counted(), "the landing began after the request");
+    assert!(w.begun(A).is_none(), "nothing is pushed");
+    w.make(A, Request::Answer);
+    assert_eq!(w.state(1), State::Withdrawn);
+    assert_eq!(w.tip, commit("b0"));
+}
+
+/// Of two hosts that take one term, the first in the order leads. What the
+/// other decides in it counts for nothing.
+#[test]
+fn of_two_hosts_that_take_one_term_the_first_in_the_order_leads() {
+    let mut w = World::new(&["a", "b"]);
+    w.take_term(A);
+    w.take_term(B);
+    assert_eq!(w.hosts[A].term, w.hosts[B].term);
+    // Neither decides before its take has its place.
+    let refused = w.ask(B, Request::Answer);
+    assert_eq!(refused.unwrap_err(), Refusal::Unordered);
+    w.order(B);
+    w.order(A);
+    assert!(!w.last_counted());
+    let lead = w.line().doc.named.lead.unwrap();
+    assert_eq!((lead.client.as_str(), lead.term), ("b", 1));
+    assert_eq!(w.ask(A, Request::Answer).unwrap_err(), Refusal::NotLead);
+    // The one that lost takes the next term, and then leads.
+    w.lead = Some(("b", 1));
+    w.take_lead(A);
+    assert_eq!(w.hosts[A].term, Some(2));
+    assert_eq!(w.ask(B, Request::Answer).unwrap_err(), Refusal::NotLead);
+}
+
+/// A lead that slept while another took the lead wakes with decisions that
+/// have no place yet. None of them counts, whatever they say.
+#[test]
+fn an_old_lead_that_wakes_decides_nothing() {
+    let mut w = passed(&["a", "b"], &["x", "y"]);
+    // It decides on what it has, and sleeps before the order has it.
+    w.land(A).unwrap();
+    w.take_lead(B);
+    w.order(A);
+    assert!(!w.last_counted());
+    assert!(w.begun(A).is_none(), "it pushes nothing");
+    assert_eq!(w.ask(A, Request::Answer).unwrap_err(), Refusal::NotLead);
+    w.land(B).unwrap();
+    w.order(B);
+    let landing = w.begun(B).unwrap();
+    let came = w.push(B, &landing);
+    w.pushed(B, &landing, came);
+    assert_eq!((w.landings(1), w.landings(2)), (1, 1));
+    // The same computer started again leads only by a term of its own.
+    w.hosts[B].term = None;
+    assert_eq!(w.ask(B, Request::Answer).unwrap_err(), Refusal::NotLead);
+    w.take_lead(B);
+    assert_eq!(w.hosts[B].term, Some(3));
+}
+
+/// A lead that stops after it said that a combination failed leaves the
+/// submission without its answer. The next lead gives it, once.
+#[test]
+fn a_stop_between_a_failure_and_its_rejection_is_made_good() {
+    let mut w = World::new(&["a", "b"]);
+    w.take_lead(A);
+    w.submit(A, "x", 1);
+    w.submit(A, "y", 2);
+    w.order(A);
+    w.form(A);
+    w.test(A, &[1], Outcomes::Fail);
+    w.judge(A, &[1]).unwrap();
+    w.order(A);
+    assert!(!w.state(1).is_out(), "nobody was sent back yet");
+    w.take_lead(B);
+    assert_eq!(w.state(1), State::Failed);
+    let rejected = |w: &World| {
+        let all = w.log.iter();
+        all.filter(|(e, _)| matches!(e, Event::SubmissionRejected(_)))
+            .count()
+    };
+    assert_eq!(rejected(&w), 1);
+    w.make(B, Request::Answer);
+    assert_eq!(rejected(&w), 1);
+    // What was behind it is formed without it.
+    w.form(B);
+    w.test(B, &[2], Outcomes::Pass);
+    assert_eq!(w.state(2), State::Passed);
+}
+
+/// Three runs in a row that gave no report end the retries: the combination
+/// failed, and no fourth run is planned.
+#[test]
+fn three_lost_runs_in_a_row_plan_no_fourth() {
+    let mut w = World::new(&["a"]);
+    w.take_lead(A);
+    w.submit(A, "x", 1);
+    w.order(A);
+    w.form(A);
+    for lost in 1..=3 {
+        w.claim(A, &[1]).unwrap();
+        w.order(A);
+        let how = How::Stopped {
+            system: None,
+            kept: None,
+        };
+        w.end(A, &[1], "a", how);
+        // The lead judges only an end that has its place.
+        assert_eq!(w.judge(A, &[1]).unwrap_err(), Refusal::Unordered);
+        w.order(A);
+        assert!(!w.state(1).is_out(), "after {lost}");
+        w.judge(A, &[1]).unwrap();
+        w.order(A);
+    }
+    let failed = w.log.iter().find_map(|(e, _)| match e {
+        Event::CombinationFailed(e) => Some(e.clone()),
+        _ => None,
+    });
+    let failed = failed.expect("the combination failed");
+    assert!(matches!(
+        failed.reason,
+        v8::CombinationFailedReason::NoResult
+    ));
+    assert_eq!(failed.failed_checks, ["a:test"]);
+    w.make(A, Request::Answer);
+    assert_eq!(w.state(1), State::Failed);
+    let planned = w.log.iter();
+    let planned = planned.filter(|(e, _)| matches!(e, Event::RunPlanned(_)));
+    assert_eq!(planned.count(), 3);
+}
+
+/// A run that never started counts toward nothing, and is planned again. Each
+/// time its host waits longer before it takes it.
+#[test]
+fn a_run_that_did_not_start_ends_no_retries() {
+    let mut w = World::new(&["a"]);
+    w.take_lead(A);
+    w.submit(A, "x", 1);
+    w.order(A);
+    w.form(A);
+    for _ in 0..5 {
+        w.turns += 60 * 60;
+        w.claim(A, &[1]).unwrap();
+        w.order(A);
+        w.end(A, &[1], "a", How::Unmade(Vec::new()));
+        w.order(A);
+        w.judge(A, &[1]).unwrap();
+        w.order(A);
+    }
+    assert!(!w.state(1).is_out());
+    let run = w.last_run(A, &[1]);
+    let soon = w.claim(A, &[1]).unwrap_err();
+    assert_eq!(soon, Refusal::NotOpen(run), "it waits first");
+    w.turns += 60 * 60;
+    w.test(A, &[1], Outcomes::Pass);
+    assert_eq!(w.state(1), State::Passed);
+}
+
+/// A landing that the remote refused is held with its words, blames nobody,
+/// and lands once the remote takes it. A withdrawal cancels it.
+#[test]
+fn a_refused_push_holds_the_landing_and_blames_nobody() {
+    let refused = || {
+        let mut w = passed(&["a"], &["x", "y"]);
+        w.land(A).unwrap();
+        w.order(A);
+        let landing = w.begun(A).unwrap();
+        w.pushed(A, &landing, Came::Refused("the branch is protected".into()));
+        assert_eq!((w.state(1), w.state(2)), (State::Refused, State::Refused));
+        (w, landing)
+    };
+    let (mut w, landing) = refused();
+    assert_eq!(w.begun(A).map(|l| l.to), Some(landing.to.clone()));
+    let came = w.push(A, &landing);
+    w.pushed(A, &landing, came);
+    assert_eq!((w.landings(1), w.landings(2)), (1, 1));
+
+    let (mut w, _) = refused();
+    w.withdraw(A, 1);
+    w.order(A);
+    assert!(w.line().doc.landing.is_none(), "the landing is cancelled");
+    assert_eq!(w.state(1), State::Withdrawn);
+    assert!(!w.state(2).is_out(), "the other waits again");
+}
+
+/// Newer work of a branch whose older work lands waits for the landing's
+/// end. Landed, the older stays landed; cancelled, it is replaced.
+#[test]
+fn newer_work_during_a_landing_is_answered_as_the_landing_ends() {
+    for lands in [true, false] {
+        let mut w = passed(&["a", "b"], &["x"]);
+        w.land(A).unwrap();
+        w.order(A);
+        w.submit(B, "x", 2);
+        w.withdraw(B, 1);
+        w.order(B);
+        w.make(A, Request::Answer);
+        assert_eq!(w.state(1), State::Landing, "it is not answered yet");
+        let landing = w.begun(A).unwrap();
+        if !lands {
+            // Somebody else pushed to the branch first.
+            w.tip = commit("theirs");
+            w.been.push(w.tip.clone());
+        }
+        let came = w.push(A, &landing);
+        w.pushed(A, &landing, came);
+        let first = if lands {
+            State::Landed
+        } else {
+            State::Withdrawn
+        };
+        assert_eq!(w.state(1), first);
+        assert!(!w.state(2).is_out(), "the newer work waits");
+        w.form(A);
+        w.test(A, &[2], Outcomes::Pass);
+        assert_eq!(w.state(2), State::Passed);
+    }
+}
+
+/// Work of a lower lease never replaces that of a higher one.
+#[test]
+fn a_lower_lease_replaces_nothing() {
+    let mut w = World::new(&["a"]);
+    w.take_lead(A);
+    for (n, lease) in [(1, 7), (2, 6)] {
+        let mut request = submit("x", n);
+        request.read.tip = Some(commit("b0"));
+        request.read.recorded = Some(commit("b0"));
+        request.heads[0].submitted.head = commit(&format!("x-{n}"));
+        request.heads[0].lease = Some(lease);
+        w.make(A, Request::Submit(request));
+    }
+    assert!(!w.state(1).is_out());
+    assert_eq!(w.state(2), State::Withdrawn);
+}
+
+/// The first end of a claim counts. A report that has its place just before
+/// the lead says that the host went silent stands, and the loss does not;
+/// the other way round, the loss does.
+#[test]
+fn a_runs_end_just_before_its_loss_is_the_one_that_counts() {
+    for reported_first in [true, false] {
+        let mut w = World::new(&["a", "b"]);
+        w.take_lead(A);
+        w.submit(A, "x", 1);
+        w.order(A);
+        w.form(A);
+        w.claim(B, &[1]).unwrap();
+        w.order(B);
+        let how = w.report(B, &[1], Outcomes::Pass);
+        w.end(B, &[1], "b", how);
+        let lapsed = How::Lapsed {
+            system: None,
+            why: "b shows no sign of life".into(),
+        };
+        w.end(A, &[1], "b", lapsed);
+        assert_eq!(w.judge(A, &[1]).unwrap_err(), Refusal::Unordered);
+        let (first, second) = if reported_first { (B, A) } else { (A, B) };
+        w.order(first);
+        assert!(w.last_counted());
+        w.order(second);
+        assert!(!w.last_counted());
+        w.judge(A, &[1]).unwrap();
+        w.order(A);
+        let runs = w.line().doc.candidates[0].runs.len();
+        match reported_first {
+            true => assert_eq!((w.state(1), runs), (State::Passed, 1)),
+            false => assert_eq!((w.state(1), runs), (State::Testing, 2)),
+        }
+    }
+}
+
+/// Of two hosts that claim one run, the first in the order has it, and the
+/// other's end of it counts for nothing.
+#[test]
+fn the_first_claim_of_a_run_counts() {
+    let mut w = World::new(&["a", "b"]);
+    w.take_lead(A);
+    w.submit(A, "x", 1);
+    w.order(A);
+    w.form(A);
+    w.claim(A, &[1]).unwrap();
+    w.claim(B, &[1]).unwrap();
+    let how = w.report(A, &[1], Outcomes::Fail);
+    w.end(A, &[1], "a", how);
+    w.order(B);
+    w.order(A);
+    assert!(!w.last_counted());
+    let how = w.report(B, &[1], Outcomes::Pass);
+    w.end(B, &[1], "b", how);
+    w.order(B);
+    assert_eq!(w.state(1), State::Passed);
+}
+
+/// One computer with no cloud, from the submit to the landing: each event has
+/// its place as it is written. What passed on the first landing lands behind
+/// it with no new run.
+#[test]
+fn one_computer_with_no_cloud_lands_its_work() {
+    let mut w = World::new(&["a"]);
+    w.take_lead(A);
+    w.submit(A, "x", 1);
+    w.submit(A, "y", 2);
+    w.order(A);
+    assert_eq!(w.line().subs.len(), 2);
+    // The same submission again changes nothing.
+    let again = w.log.iter().find_map(|(e, _)| match e {
+        Event::WorkSubmitted(_) => Some(e.clone()),
+        _ => None,
+    });
+    w.log.push((again.unwrap(), "a"));
+    assert!(!w.last_counted());
+    w.form(A);
+    w.test(A, &[1], Outcomes::Pass);
+    w.land(A).unwrap();
+    w.order(A);
+    let landing = w.begun(A).unwrap();
+    assert_eq!(landing.ids, [1]);
+    // The checks of the second end while the first lands.
+    w.test(A, &[1, 2], Outcomes::Pass);
+    let came = w.push(A, &landing);
+    w.pushed(A, &landing, came);
+    assert_eq!((w.state(1), w.state(2)), (State::Landed, State::Passed));
+    let planned = |w: &World| {
+        let all = w.log.iter();
+        all.filter(|(e, _)| matches!(e, Event::RunPlanned(_)))
+            .count()
+    };
+    assert_eq!(planned(&w), 2);
+    w.land(A).unwrap();
+    w.order(A);
+    let landing = w.begun(A).unwrap();
+    let came = w.push(A, &landing);
+    w.pushed(A, &landing, came);
+    assert_eq!((w.landings(1), w.landings(2)), (1, 1));
+    assert_eq!(planned(&w), 2, "no new run");
+    assert_eq!(w.tip, landing.to);
+}
+
+/// A run whose results are not all there has not passed.
+#[test]
+fn a_run_with_a_part_of_its_results_missing_has_not_passed() {
+    let mut w = World::new(&["a"]);
+    w.take_lead(A);
+    w.submit(A, "x", 1);
+    w.order(A);
+    w.form(A);
+    w.claim(A, &[1]).unwrap();
+    w.order(A);
+    let how = w.report(A, &[1], Outcomes::Pass);
+    w.end(A, &[1], "a", how);
+    for event in &mut w.hosts[A].waiting {
+        if let Event::RunFinished(e) = event {
+            e.check_result_count += 1;
+        }
+    }
+    w.order(A);
+    assert_eq!(w.state(1), State::Testing);
+}

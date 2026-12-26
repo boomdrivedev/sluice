@@ -470,6 +470,10 @@ pub enum How {
 }
 
 pub(super) fn end(draft: &mut Draft, end: &End) {
+    // Only the lead says that a holder shows no sign of life.
+    if draft.named() && matches!(end.how, How::Lapsed { .. }) && draft.decides().is_err() {
+        return;
+    }
     let Some(owner) = draft.line.owner(&end.run.owner) else {
         return;
     };
@@ -592,7 +596,7 @@ impl Draft {
         parallel: usize,
     ) {
         let lead = self.line.doc.lead.as_ref();
-        if lead.is_some_and(|lead| *lead != self.turn.host) {
+        if self.named() || lead.is_some_and(|lead| *lead != self.turn.host) {
             return;
         }
         let under_test = |c: &&crate::records::Candidate| c.state.under_test();
@@ -647,7 +651,9 @@ impl Draft {
     ) -> Ending {
         let now = self.turn.at.clone();
         let counted = self.line.owner_mut(&run.owner).map(|x| *x.not_run_runs);
-        if counted.is_some_and(|n| n < NOT_RUN_BOUND) {
+        // Where the events are named, the lead reads what the runs in a row
+        // come to once each of their ends has its place in the order.
+        if self.named() || counted.is_some_and(|n| n < NOT_RUN_BOUND) {
             return Ending {
                 ended: with_none(none, &now),
                 failed: Vec::new(),
@@ -684,7 +690,7 @@ impl Draft {
     ) -> Counted {
         if !judged {
             let counted = self.line.owner_mut(&run.owner).map(|x| *x.not_run_runs + 1);
-            if counted.is_some_and(|n| n < NOT_RUN_BOUND) {
+            if self.named() || counted.is_some_and(|n| n < NOT_RUN_BOUND) {
                 return Counted::Lost(LostRun {
                     host: host.into(),
                     system: self.run(run).and_then(|r| r.system),
@@ -801,6 +807,7 @@ pub(super) fn judge(draft: &mut Draft, judge: &Judge) -> Result<(), Refusal> {
     if c.runs.is_empty() || !c.state.under_test() {
         return Ok(());
     }
+    draft.ordered(&[&c.id])?;
     let may_plan_none = judge.may_plan_none && gate_of(&c, rules).require.is_empty();
     let read = read_runs(&c.runs, may_plan_none);
     if let Some(tree) = &judge.tree {
@@ -813,6 +820,16 @@ pub(super) fn judge(draft: &mut Draft, judge: &Judge) -> Result<(), Refusal> {
         let named = count_empty_ends(draft, &RunOwner::from(&c), &read, rules);
         bounded = !named.is_empty();
         failed.extend(named);
+    }
+    // Three runs in a row that left a check with no result end the retries.
+    let retried = draft.named() && c.not_run_runs >= NOT_RUN_BOUND;
+    if retried && read.waiting && !read.failed && !read.timed_out {
+        let none = read
+            .follow
+            .iter()
+            .flat_map(|(n, ..)| no_result(&c.runs[*n]));
+        failed.extend(none);
+        bounded = !read.follow.is_empty();
     }
     let held_on_a_key = draft
         .line
@@ -852,6 +869,28 @@ pub(super) fn judge(draft: &mut Draft, judge: &Judge) -> Result<(), Refusal> {
         },
     })));
     Ok(())
+}
+
+/// Each check that the end of `run` left with no result, read failed with
+/// why.
+fn no_result(run: &SystemRun) -> Vec<FailedTask> {
+    let ended = run.ended.iter().flat_map(|e| &e.outcomes);
+    let none = ended.filter_map(|(task, outcome)| match outcome {
+        CheckOutcome::None { why } => Some(NotRun {
+            task: task.clone(),
+            reason: why.clone(),
+            key: None,
+            file: None,
+        }),
+        CheckOutcome::Unproven => Some(NotRun {
+            task: task.clone(),
+            reason: "no counted pass bears its replay out".into(),
+            key: None,
+            file: None,
+        }),
+        _ => None,
+    });
+    read_failed(&none.collect::<Vec<_>>(), run.system.as_deref())
 }
 
 /// Each run that `read` follows up for an end with no outcome at all,

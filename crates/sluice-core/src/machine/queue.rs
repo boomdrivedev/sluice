@@ -46,6 +46,10 @@ pub struct Head {
     pub subject: Option<String>,
     /// The number that it takes.
     pub number: u64,
+    /// The id that it takes. The same id again is the same submission.
+    pub id: String,
+    /// The lease that it is submitted under; none for work without a launch.
+    pub lease: Option<u64>,
     /// The trace context of the submission's own span.
     pub span: Option<String>,
     /// The takes of this branch that its work holds open.
@@ -196,7 +200,10 @@ pub(super) fn submit(draft: &mut Draft, submit: &Submit) -> Result<(), Refusal> 
             .filter(|s| !s.state.is_final() && s.state != State::Landing)
             .map(|s| s.id)
             .collect();
-        for submission in earlier {
+        // Where the events are named, the lead answers that newer work came.
+        let withdrawn = if draft.named() { Vec::new() } else { earlier };
+        let waiting = super::log::of_work(&draft.line, work);
+        for submission in withdrawn {
             draft.change(Change::Withdrawn {
                 submission,
                 by: "resubmission".into(),
@@ -205,6 +212,8 @@ pub(super) fn submit(draft: &mut Draft, submit: &Submit) -> Result<(), Refusal> 
         }
         draft.change(Change::Submitted(Box::new(NewSubmission {
             submission: head.number,
+            id: head.id.clone(),
+            lease: head.lease,
             head: head.submitted.head.clone(),
             from: head.session.from.clone(),
             attempt,
@@ -217,6 +226,14 @@ pub(super) fn submit(draft: &mut Draft, submit: &Submit) -> Result<(), Refusal> 
             drive: submit.drive.clone(),
             takes: takes_in(&draft.line, &head.session.from),
         })));
+        if draft.named() {
+            let named = &mut draft.line.doc.named;
+            named.submitted(head.number, &head.id, head.lease, &waiting);
+        }
+    }
+    if draft.named() {
+        super::landing::answer_if_leads(draft);
+        return Ok(());
     }
     drop_left_landing(draft);
     Ok(())
@@ -283,8 +300,19 @@ pub(super) fn withdraw(draft: &mut Draft, withdraw: &Withdraw) -> Result<(), Ref
     if s.state == State::Withdrawn {
         return Ok(());
     }
-    if live.is_none() || s.state.is_final() || s.state == State::Landing {
+    // Where the events are named, a request for work that lands is answered
+    // once the landing ends.
+    let lands = s.state == State::Landing && !draft.named();
+    if live.is_none() || s.state.is_final() || lands {
         return refuse(WithdrawRefusal::Final(s.state));
+    }
+    if draft.named() {
+        draft.change(Change::WithdrawalAsked {
+            submission: id,
+            by: withdraw.by.word(),
+        });
+        super::landing::answer_if_leads(draft);
+        return Ok(());
     }
     draft.change(Change::Withdrawn {
         submission: id,

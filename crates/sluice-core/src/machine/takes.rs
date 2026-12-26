@@ -35,6 +35,8 @@ pub(super) fn take(draft: &mut Draft, take: &Take) {
     let attempt = draft.line.from_worktree(&take.base) as u32 + 1;
     draft.change(Change::Submitted(Box::new(NewSubmission {
         submission: take.number,
+        id: super::event_id(&[draft.turn.id.as_bytes(), b"submission"]),
+        lease: None,
         head: take.head.clone(),
         from: Submitter {
             agent: take.base.clone(),
