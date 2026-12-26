@@ -79,9 +79,10 @@ With `remote` set, GitHub's copy of `main` is the real one:
   next submit, which fetches `main`, takes the work. `sluice status`
   and `sluice overview` read `main` whole once the machine has fetched
   the fixed revision, by a submit or a `sluice refresh main`.
-- **Only the branch goes to GitHub.** The queue, the test results and
-  the logs stay in `.git/sluice/` on your machine, as before. On one
-  machine nothing else needs them.
+- **The queue stays off GitHub.** The queue, the test results and the
+  logs are in sluice's store on your machine. Beside the branch, sluice
+  pushes only the commits that hosts exchange and a ref that names the
+  host leading the branch, under `refs/sluice/`.
 
 Nothing is rebased. A landing is the same merge commit as before, with
 the submission's commits as its second parent and the result in its
@@ -177,9 +178,10 @@ Protect these branches as `main` is: one ruleset on their pattern restricting
 creations, updates, deletions and force pushes, with sluice's app as
 its only bypass. `sluice forge check feature/payments` checks it.
 
-Each host keeps its own queue for such a branch. The lease keeps every landing
-safe, but two hosts landing on one branch land in the order their pushes
-reach GitHub, and `sluice branch delete` sees only this host's queue.
+One host at a time leads such a branch and lands on it. Hosts of one drive
+that syncs share its queue. A submit on any other host is refused and
+names the host that leads ([Executors and
+systems](/guides/executors-and-systems/)).
 
 ## When `main` moves under the queue
 
@@ -197,16 +199,10 @@ passed · landed as f2a1614
 ```
 
 The push names the revision the combination started from, so GitHub
-refuses it once `main` has moved. sluice records the refusal in the
-branch's log, lands nothing, and the next round forms every combination
+refuses it once `main` has moved. sluice records the refusal, lands
+nothing, and the next round forms every combination
 again on the new `main` and tests it again. Nothing in the queue is
-lost: `f2a1614` is the combination tested on `4847258`. The log says
-what happened:
-
-```console
-$ grep refused .git/sluice/main/log.jsonl
-{"schema":"sluice/log@1","at":"2026-10-14T20:02:23Z","event":"refused","ids":[1],"expected":"7c829a5…","found":"4847258…"}
-```
+lost: `f2a1614` is the combination tested on `4847258`.
 
 The same holds when the push fails for any other reason, a dropped
 connection included: the next round fetches and finds out where `main`
@@ -233,9 +229,9 @@ Please make sure you have the correct access rights
 and the repository exists.
 ```
 
-Every other round goes on with `main` as last fetched. It writes this
-host's sign of life, and where this host keeps `main`, it goes on
-keeping it, so no other host takes `main` or the runs this host holds.
+Every other round goes on with `main` as last fetched. This host
+goes on saying that it is alive, and where it leads `main` it goes on
+leading it, so no other host takes `main` or the runs this host holds.
 Run the submit again once GitHub answers. Tests already running keep
 running, and their results count when the next round reads them.
 

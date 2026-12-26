@@ -420,6 +420,7 @@ mod tests {
                 task: format!("p{n:02}:test"),
                 reason: gone.into(),
                 key: None,
+                file: None,
             })
             .collect();
         not_run.insert(
@@ -428,6 +429,7 @@ mod tests {
                 task: "e2e:test".into(),
                 reason: "exited 77, which [tests] not_run names: it could not run here".into(),
                 key: None,
+                file: None,
             },
         );
         let mut c = candidate(None, Some(1800));
@@ -453,6 +455,7 @@ mod tests {
                 task: "a:test".into(),
                 reason: "the engine is down".into(),
                 key: None,
+                file: None,
             }],
         });
         assert!(

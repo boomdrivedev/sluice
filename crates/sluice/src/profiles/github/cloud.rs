@@ -150,8 +150,9 @@ pub(crate) mod tests {
 
     use chrono::{DateTime, TimeDelta, Utc};
     use serde_json::{json, Value};
-    use sluice_store::drive::{host_calls, Accounts, HOST_TOML};
+    use sluice_store::drive::{host_calls, Accounts, KeyRead, HOST_TOML};
     use weir_attach::{HostKey, KeyError, KeyName, KeyStore};
+    use weir_bounded::Halt;
 
     use super::*;
     use crate::identity::withheld;
@@ -174,8 +175,9 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        fn read(&self, name: &KeyName) -> Result<Option<HostKey>, KeyError> {
-            Ok(self.0.lock().unwrap().get(name.account()).cloned())
+        fn read<'a>(&'a self, name: &'a KeyName, _: &'a Halt) -> KeyRead<'a> {
+            let key = self.0.lock().unwrap().get(name.account()).cloned();
+            Box::pin(async move { Ok(key) })
         }
     }
 
@@ -194,7 +196,7 @@ pub(crate) mod tests {
     type Refusal = (u16, &'static str, String);
 
     /// The cloud's stand-in over HTTP on a port of this machine, answering
-    /// `POST /host/v3/forge-token` as the cloud does: a token for a
+    /// `POST /host/v7/forge-token` as the cloud does: a token for a
     /// repository it mints for, ending when it was told; a refusal in the
     /// cloud's words otherwise.
     pub(crate) struct StandIn {
@@ -240,7 +242,7 @@ pub(crate) mod tests {
                     });
                     let refused = refusing.lock().unwrap().clone();
                     let (status, answer) = match refused {
-                        _ if path != "/host/v3/forge-token" => {
+                        _ if path != "/host/v7/forge-token" => {
                             (404, json!({ "refused": "body", "words": "no such call" }))
                         }
                         Some((status, refused, words)) => {

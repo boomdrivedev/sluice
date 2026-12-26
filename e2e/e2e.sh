@@ -252,7 +252,16 @@ export XDG_CONFIG_HOME=$ROOT/config
 # The directory standing for the user's, where each place's scratch is made, kept there too: under the gate's sandbox,
 # which lets a check write no other, /tmp/sluice-<uid> cannot be made.
 export SLUICE_USER_SCRATCH=$ROOT/u
-COMMON=$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)
+# A read starts no host process, so the script keeps its own running until it exits.
+(cd "$REPO" && exec sluice daemon) >"$ROOT/daemon.log" 2>&1 &
+DAEMON=$!
+trap 'kill "$DAEMON" 2>/dev/null; wait "$DAEMON" 2>/dev/null || true' EXIT
+n=0
+until indir "$REPO" sluice overview --json >/dev/null 2>&1; do
+  n=$((n + 1))
+  [ "$n" -lt 60 ] || die "sluice daemon answers nothing: $(cat "$ROOT/daemon.log")"
+  sleep 0.5
+done
 submit() { # submit <session> <scenario> [flags...]: wt submit from the session's place, as its agent would; the
   #        place is kept on landing, since each session's place serves every scenario
   local who=$1 s=$2
@@ -287,7 +296,7 @@ for c in $(git -C "$REPO" rev-list --first-parent main..bolt/s1); do
   expect "S1 $c second parent" "$(git -C "$REPO" rev-parse "$c^2")" "${heads%% *}"
   heads=${heads#* }
 done
-expect "S1 moves refused by the hook" "$(grep -c '"event":"protected"' "$COMMON/sluice/bolt/s1/log.jsonl" || true)" 0
+expect "S1 moves refused by the hook" "$(status bolt/s1 | jq '.refused_writes | length')" 0
 
 # S2: the second head conflicts with the first; told the paths before any check runs; the first lands.
 A=$(id_of a s2)
@@ -309,7 +318,7 @@ expect "S3 b's exit" "$rc" 1
 expect "S3 b's failure" "$(printf '%s\n' "$out" | grep '^failed:')" "failed: $B_FAILS"
 expect "S3 a" "$(status "$A" | jq -r .state)" landed
 expect "S3 a's result" "$(status "$A" | jq -r .result)" passed
-expect "S3 one blame" "$(grep -c '"event":"blamed"' "$COMMON/sluice/bolt/s3/log.jsonl")" 1
+expect "S3 one blame" "$(status bolt/s3 | jq '[.submissions[] | select(.sent_back.name == "blamed")] | length')" 1
 
 # S4: the first fails and its session is told; the second is formed again without it, passes, and lands first.
 A=$(id_of a s4)

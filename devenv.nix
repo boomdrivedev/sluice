@@ -226,11 +226,6 @@ let
 
   gitCliffVersion = "2.14.1";
 
-  cfnLintVersion = "1.43.3";
-  cfnLint =
-    assert pkgs.python3Packages.cfn-lint.version == cfnLintVersion;
-    pkgs.python3Packages.cfn-lint;
-
   # To bump: the version, each hash from the mismatch the build reports, then
   # .claude/'s skills and commands, by `sh write-openspec-claude.sh`.
   openspecVersion = "1.14.3";
@@ -314,7 +309,8 @@ in
   env.SLUICE_FLAKE_INPUTS = builtins.toJSON (import ./nix/inputs.nix { }).paths;
   env.SLUICE_GIT_TREES = builtins.toJSON (import ./nix/git-trees.nix { });
 
-  # sluice's store is its stores/sluice/, which sluice-store's tests read.
+  # sluice's stores are its stores/sluice/ and stores/sluice-host-store/, which
+  # the tests read.
   env.SLUICE_PUBLISHED_SCHEMAS = "${inputs.schemas}";
 
   env.PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers-chromium}";
@@ -402,10 +398,6 @@ in
     # evaluated elsewhere check the other tree.
     projectRootFile = "devenv.nix";
     programs.rustfmt.package = rustfmt;
-    # Given no standard input by treefmt, cfn-lint fails reading it.
-    settings.formatter.cfn-lint.command = "${pkgs.writeShellScript "cfn-lint" ''
-      exec ${cfnLint}/bin/cfn-lint "$@" </dev/null
-    ''}";
   };
 
   scripts.cargo-tests = {

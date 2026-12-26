@@ -68,29 +68,6 @@ Under a runner that cannot say which tasks it has, no name SHALL be refused.
 - **WHEN** `main` now has the task `app:soak`, `4f1c9ae` has not, and `sluice check 4f1c9ae --check app:soak` runs
 - **THEN** it is refused naming `app:soak`
 
-### Requirement: The ask is written to the branch's records
-
-Any machine that can submit to the branch SHALL be able to ask. The ask SHALL
-be written to the branch's records as a submission is, and the host that leads
-the branch SHALL start its runs. Where no host leads the branch, the ask SHALL
-stand, and the answer SHALL show each check as waiting and say that no host
-leads the branch.
-
-#### Scenario: Asked on one host, led by another
-
-- **WHEN** host B leads `main`, and `sluice check 4f1c9ae --check app:tools` runs on host A
-- **THEN** the ask is in `main`'s records, and B's next round that reads it opens the run
-
-#### Scenario: No host up
-
-- **WHEN** the host that led `main` has stopped, no other may lead it, and a check is asked for from a machine that may not
-- **THEN** the check is shown as waiting, saying that no host leads `main`, and it starts once a host leads `main` again
-
-#### Scenario: The queue moves
-
-- **WHEN** `main`'s records move from the host's own files to its remote while an asked check waits
-- **THEN** the check stands in the new records and starts from there, and the move waits for no asked run
-
 ### Requirement: An asked check is not started twice
 
 A check that is asked for or running at a revision SHALL be joined when it is
@@ -147,7 +124,7 @@ A check that its runner caches SHALL read across revisions, by its key.
 #### Scenario: A pass at another revision
 
 - **WHEN** `app:tools` is never cached, passed at `9b0e4d1`, fails at `4f1c9ae` under the same key, and `main` has `flaky = "pass"`
-- **THEN** it is shown as failed at `4f1c9ae`, and not as flaky (`a_never_cached_asked_check_reads_at_its_revision_alone` in `crates/sluice-conformance/tests/asked.rs`)
+- **THEN** it is shown as failed at `4f1c9ae`, and not as flaky (`a_never_cached_asked_check_reads_at_its_revision_alone` in `crates/sluice-conformance/tests/conformance/asked.rs`)
 
 #### Scenario: A pass and a fail there
 
@@ -175,18 +152,22 @@ the places of the name it was asked by.
 
 ### Requirement: Each result is signed under the asked revision
 
-Each result of an asked run SHALL be recorded and signed as a combination's is,
-in the same form and at the same signer's ref, naming the asked revision as what
-was tested. No list of quarantined tests SHALL change how it reads.
+Each result of an asked run SHALL be recorded and signed as a
+combination's is, in the same form and by the same signer, naming the
+asked revision as what was tested. No list of quarantined tests SHALL
+change how it reads.
 
 #### Scenario: A pool's pass
 
 - **WHEN** `app:tools` passes in the pool `forge` at `4f1c9ae`
-- **THEN** `refs/sluice/runs/forge` gains a signed record under `4f1c9ae` that names `app:tools`, its key, its system and its pass
+- **THEN** `main`'s records hold the result of `4f1c9ae`, with the
+  digest of the bundle that `forge` signed, which names `app:tools`, its
+  key, its system and its pass
 
 #### Scenario: A quarantined test fails
 
-- **WHEN** a test on the list of quarantined tests fails in `app:tools` at `4f1c9ae`
+- **WHEN** a test on the list of quarantined tests fails in `app:tools`
+  at `4f1c9ae`
 - **THEN** the check is shown as failed, as its signed record says
 
 ### Requirement: No merge waits for an asked check
@@ -281,6 +262,11 @@ exit `64`.
 
 - **WHEN** `app:tools` fails while `#check-e2e` still runs, and `#check-e2e` then passes
 - **THEN** the command exits `1` once both ended, and `app:tools` ran once
+
+#### Scenario: The policy adds a system since
+
+- **WHEN** `app:tools` passed at the commit on `linux-x64`, the policy asks it on `macos-arm64` too since, and it is asked for again with `--wait`
+- **THEN** no run is opened for it, the answer says that it has no result on `macos-arm64` and that a submission runs it, with the cause `no_result`, and the command exits `1`
 
 #### Scenario: Waiting for a machine
 
@@ -451,3 +437,39 @@ named. Each command that a refusal names SHALL be a status too.
 
 - **WHEN** `bolt/x` holds `9b0e4d1`, `main` does not, and the status of `app:tools` is read there on `main`
 - **THEN** the command that the refusal names has `--branch bolt/x` and `--status`
+
+### Requirement: An ask is a part of the branch's records
+
+Any machine that can submit to the branch SHALL be able to ask. The ask
+SHALL be written to the branch's records as a submission is, and the
+host that leads the branch SHALL start its runs. Where no host leads the
+branch, the ask SHALL stand, and the answer SHALL show each check as
+waiting and say that no host leads the branch.
+
+#### Scenario: Asked on one host, led by another
+
+- **WHEN** host B leads `main`, and `sluice check 4f1c9ae --check
+  app:tools` runs on host A
+- **THEN** the ask is in `main`'s records, and B's next round that reads
+  it opens the run
+
+#### Scenario: No host up
+
+- **WHEN** the host that led `main` has stopped, no other may lead it,
+  and a check is asked for from a machine that may not
+- **THEN** the check is shown as waiting, saying that no host leads
+  `main`, and it starts once a host leads `main` again
+
+### Requirement: A check that no ask runs any more does not wait
+
+A check with no result on a system that no ask runs it on any more,
+since it passed on each system that it ran on, SHALL not wait. It SHALL
+be shown as failed there, with no result, saying that a submission runs
+it.
+
+#### Scenario: A system that the policy added
+
+- **WHEN** `app:tools` passed at the commit on `linux-x64`, and the
+  policy asks it on `macos-arm64` too since
+- **THEN** its status on `macos-arm64` is failed with the cause
+  `no_result`, and no command waits for it

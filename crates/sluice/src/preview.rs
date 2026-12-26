@@ -463,7 +463,7 @@ pub fn release(
         .into_iter()
         .find(|p| p.name == name);
     let released = match accept {
-        true => s.accept_preview(&name),
+        true => s.accept_preview(&name, crate::BY_HAND),
         false => s.release_preview(&name),
     };
     let (released, failed) = match released {

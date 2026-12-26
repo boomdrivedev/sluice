@@ -139,7 +139,7 @@ do the same for the worktree's place and leave the worktree (123).
   (`a_checkout_git_no_longer_lists_is_freed` in
   `crates/sluice/tests/profiles/places.rs` for the checkout, and
   `release_accepting_the_failure_frees_a_held_checkout` in
-  `crates/sluice/tests/cli.rs` for the command)
+  `crates/sluice/tests/in_process/cli.rs` for the command)
 
 ### Requirement: A worktree's or a preview's failed release holds it
 
@@ -219,13 +219,13 @@ again (123).
   (`a_checkout_git_no_longer_lists_is_freed` in
   `crates/sluice/tests/profiles/places.rs` for the checkout, and
   `a_held_checkout_deleted_since_is_released_once_and_freed` in
-  `crates/sluice-conformance/tests/places.rs` for the round)
+  `crates/sluice-conformance/tests/conformance/places.rs` for the round)
 
 ### Requirement: The overview's document carries a branch's held checkouts
 
 `sluice overview --json` SHALL give each branch `held_checkouts`, every
 checkout its state names whose release failed, each with `place`,
-`failed`, `tries`, `at`, `stopped` and, on a branch whose state is on its
+`failed`, `tries`, `at`, `stopped` and, on a branch with signers and a
 remote, `host`, as `sluice status <branch> --json` lists them. It SHALL
 read them from the branch's state alone, so each host's overview shows
 them, and SHALL leave the list empty when there are none (123, 26, 61).
@@ -234,13 +234,13 @@ them, and SHALL leave the list empty when there are none (123, 26, 61).
 
 - **WHEN** `main`'s checkout `sluice/try/main/48` has had its release
   fail four times with `usage: scripts/preview up` and is tried no more
-- **THEN** `sluice overview --json` lists under `main` a `held_checkouts`
-  entry with `place` `sluice/try/main/48`, `tries` 4, `stopped` true and
-  `failed` ending `usage: scripts/preview up`
+- **THEN** `sluice overview --json` lists under `main` a
+  `held_checkouts` entry with `place` `sluice/try/main/48`, `tries` 4,
+  `stopped` true and `failed` ending `usage: scripts/preview up`
 
 #### Scenario: Another host's overview
 
-- **WHEN** `main`'s state is on its remote, host `deneb` holds
+- **WHEN** `main` has signers and a remote, host `deneb` holds
   `sluice/try/main/48`, and the overview is read on host `vega`
 - **THEN** `vega`'s document lists the same entry with `host` `deneb`
 
@@ -337,7 +337,7 @@ names and no ports (95, 34, 56; rules core.10, core.30, core.46).
 - **THEN** the mark names the worktree, the command says the worktree
   was released and exits 0, and `sluice status` lists no worktree held
   (`an_unheld_worktrees_release_runs_its_release_command` in
-  `crates/sluice/tests/exec.rs`)
+  `crates/sluice/tests/in_process/exec.rs`)
 
 ### Requirement: An unheld worktree's release answers as a held one's and keeps nothing
 
@@ -363,7 +363,7 @@ release asked again SHALL run the command again (95, 123).
 - **THEN** the release command runs again, and the command says the
   worktree was released and exits 0
   (`release_runs_the_policys_release_command_once` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: Nothing to release only where no release command is named
 
@@ -424,7 +424,7 @@ process to read it. A reading that fails SHALL never be read as gone
 - **THEN** `sluice previews` reads it as gone
   (`a_checkout_git_no_longer_lists_is_gone`), and the next pass frees it
   as any gone preview (`a_preview_whose_checkout_is_gone_is_freed` in
-  `crates/sluice-conformance/tests/previews.rs`)
+  `crates/sluice-conformance/tests/conformance/previews.rs`)
 
 ### Requirement: A worktree's place is gone only once its directory is
 
@@ -505,28 +505,27 @@ steps, naming it in `--checkout`'s file, or, stopped, release it at
 once. `sluice job release` SHALL release it after the repository's own
 steps, on every pool, whatever they came to, by the release the policy
 names, freeing its ports and scratch. A release that fails SHALL be said
-in its output and the hand-over's `why`, exiting 1, and decide nothing
-of the run's outcome (core.10; record 0016; 123).
+in its output, exiting 1, and decide nothing of the run's outcome
+(core.10; record 0016; 123).
 
 #### Scenario: A run that passed
 
-- **WHEN** `sluice job run --claim pool/codebuild/4 --branch main
-  --checkout <file>` keeps its run's report
+- **WHEN** `sluice job run --event <event> --checkout <file>` keeps its
+  run's report
 - **THEN** the checkout stands with its ports and scratch held, its
   release has not run, and `<file>` names it
   (`job_run_keeps_its_checkout_for_the_jobs_own_steps` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: The release after the repository's own steps
 
-- **WHEN** `sluice job release --checkout <file> --out <dir>` runs after
-  that run, and `main`'s policy names a release command
+- **WHEN** `sluice job release --checkout <file>` runs after that run,
+  and `main`'s policy names a release command
 - **THEN** the release command has run in the checkout, the checkout is
   gone, its ports and scratch are free and `<file>` is gone; and where
-  the release fails, it is said in the output and in `<dir>/why`, the
-  report stands, and the command exits 1
-  (`job_release_releases_the_kept_checkout` in
-  `crates/sluice/tests/cli.rs`)
+  the release fails, it is said in the output, the report stands, and
+  the command exits 1 (`job_release_releases_the_kept_checkout` in
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: Nothing kept
 
@@ -534,7 +533,7 @@ of the run's outcome (core.10; record 0016; 123).
   does not exist
 - **THEN** it releases nothing, says so and exits 0
   (`job_release_with_nothing_kept_releases_nothing` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: A job stopped while its run goes
 
@@ -542,40 +541,17 @@ of the run's outcome (core.10; record 0016; 123).
 - **THEN** it ends the run's process group, runs the release, says it
   kept no report, writes no `--checkout` file, and exits
   (`job_run_stopped_releases_its_checkout` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: The templates release last
 
-- **WHEN** `sluice init actions` writes its workflows and `sluice init
-  codebuild` its template
+- **WHEN** `sluice init actions` writes its workflows
 - **THEN** each run job's last lines are its `# sluice:` lines, after
   its one step, sluice's action, whose post step frees the checkout
   after every other step of the job, and the workflows name no step of
-  their own after the repository's; and each run buildspec runs
-  `sluice job release` in its `post_build` phase's `finally` block
+  their own after the repository's
   (`each_run_job_leaves_room_for_the_repositorys_own_steps` in
-  `crates/sluice/src/profiles/github/workflows.rs`;
-  `each_run_build_leaves_room_for_the_repositorys_own_commands` in
-  `crates/sluice/src/profiles/codebuild/template.rs`)
-
-### Requirement: A reused machine's next job starts with nothing of an earlier job's running
-
-A pool whose machines run one job at a time and are reused SHALL have
-each job begin by ending every container the machine's engine runs and
-removing the sluice scratch and state, and the file naming a kept
-checkout, an earlier job left, before it makes its checkout, so a job
-its pool stopped before its release leaves nothing running beside the
-next (record 0119; core.10).
-
-#### Scenario: The run buildspec
-
-- **WHEN** `sluice init codebuild` writes its template
-- **THEN** each run project's buildspec, before `sluice job run`, ends
-  every running container and removes the build user's sluice scratch
-  directory, the state an earlier build kept and the file naming its
-  kept checkout, keeping the engine's images
-  (`a_run_build_starts_with_nothing_of_an_earlier_build_running` in
-  `crates/sluice/src/profiles/codebuild/template.rs`)
+  `crates/sluice/src/profiles/github/workflows.rs`)
 
 ### Requirement: A release with nothing to free makes nothing
 
@@ -595,7 +571,7 @@ nor under the user's scratch directory, and SHALL say
   directory is still not made, and nothing under the repository's
   `sluice/` changed
   (`an_unheld_release_with_nothing_to_free_makes_nothing` in
-  `crates/sluice/tests/exec.rs`)
+  `crates/sluice/tests/in_process/exec.rs`)
 
 ### Requirement: A worktree's release with no sluice host frees nothing
 
@@ -668,7 +644,7 @@ no change of the repository waiting for more than one round.
 - **THEN** it tries three releases in that round, writes them in one
   write, and claims no run until a round has tried the rest
   (`an_instance_that_does_not_lead_has_one_time_for_every_release` in
-  `crates/sluice-conformance/tests/peers.rs`)
+  `crates/sluice-conformance/tests/conformance/peers.rs`)
 
 #### Scenario: A status read while the release runs
 

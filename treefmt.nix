@@ -78,7 +78,8 @@ _: {
     # The store's events as `weir schema gen` writes them, laid out by
     # weir's own printer: rustfmt would lay them out again, and the store's
     # test compares them byte for byte with what weir writes.
-    "crates/sluice-store/src/events/**"
+    "crates/sluice-events/src/generated/**"
+    "crates/sluice-events/src/generated-host/**"
   ];
 
   programs.rustfmt.enable = true;
@@ -156,13 +157,6 @@ _: {
     ".github/workflows/*.yml"
     ".github/workflows/*.yaml"
     "crates/sluice/src/profiles/github/workflows/*.yml"
-  ];
-
-  # cfn-lint reads the CodeBuild pool's template's resources, properties and
-  # functions, which yamlfmt only lays out; its command is the build
-  # devenv.nix pins.
-  settings.formatter.cfn-lint.includes = [
-    "crates/sluice/src/profiles/codebuild/templates/*.yml"
   ];
 
   # ruff lints and formats the diagram scripts: its default rules, then

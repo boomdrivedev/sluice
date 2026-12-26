@@ -138,7 +138,7 @@ fn a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result() {
     weir_resident::kit::run(crate::support::setup(), |kit| async move {
         let asked = kit.clone();
         kit.tasks()
-            .core(move || {
+            .core(move |_| {
                 support::reports_changed_files(&asked, asked.state(), support::REPORTED_WITHIN)
             })
             .await;
@@ -167,7 +167,7 @@ fn a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result() {
         let (began, at) = (place.join("began"), run.clone());
         let outcome = kit
             .tasks()
-            .core(move || {
+            .core(move |_| {
                 let req = request(&place, "echo $$ > began; exec sleep 600", None);
                 starting.start("p1", &req, unroomed()).unwrap();
                 let outcome = told.blocking_recv().expect("the start's outcome");
@@ -181,7 +181,10 @@ fn a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result() {
         let pgid = number(&run.join("pgid"));
         assert!(!group_gone(pgid), "the run's checks run");
         let handle = tokio::runtime::Handle::current();
-        kit.tasks().core(move || handle.block_on(host.stop())).await;
+        kit.tasks()
+            .core(move |_| handle.block_on(host.stop(std::time::Duration::from_secs(60))))
+            .await
+            .expect("each task of the host ends");
         assert!(
             group_gone(pgid),
             "the run's checks outlived the host's stop"
@@ -555,7 +558,6 @@ fn instance() -> sluice::instance::Instance {
         caches: Vec::new(),
         expire_after: sluice_core::EXPIRE_AFTER,
         telemetry: None,
-        aws: Default::default(),
         managed: false,
         clones: Default::default(),
         early_check: None,

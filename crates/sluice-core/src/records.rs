@@ -1,42 +1,36 @@
-//! The records' real format, one form whatever profile wrote them
-//! (`records-have-one-form-whatever-profile-wrote-them`).
+//! The forms in which the core reads and answers a branch's state, worked
+//! out from the store's events alone: named documents in memory, and no file.
 //!
-//! A branch's records are a directory of files:
+//! - [`BRANCH_FILE`]: the queue's own state, one document;
+//! - `submissions/<id>.json`: one document for each submission;
+//! - [`LOG_FILE`]: every submission, run, result, blame and landing, one
+//!   event for each line, in the order of the store
+//!   (`a-log-line-never-changes-once-written`).
 //!
-//! - `branch.json`: the queue's own state, one document;
-//! - `submissions/<id>.json`: one document per submission;
-//! - `log.jsonl`: every submission, run, result, blame and landing, one
-//!   event per line, appended and never rewritten
-//!   (`a-log-line-never-changes-once-written`);
-//! - `home.json`: where the branch's queue lives, whether this home is
-//!   open, moving or closed, and where a move took it.
-//!
-//! and beside every branch, one `results.jsonl` for the repository: every
-//! check's outcome under its key, for any branch's gate to read
+//! A result is asked for by its key, for any branch's gate to read
 //! (`a-result-belongs-to-its-key-and-its-system`). No delivery, hand-over,
 //! confirmation or position is among them: each outcome is an event of the
 //! store of its submission's drive
 //! (`sluices-outcomes-are-events-of-its-store`).
 //!
-//! Every JSON document names its schema, and so does each log line, one
-//! written with none read as the log's; `branch.json` names the log's
-//! too (`log`).
+//! Every document names its schema, and so does each line of the log. The
+//! branch's document names the log's too (`log`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::machine::log::Named;
 use serde::{Deserialize, Serialize};
 use sluice_seams::{
-    Contested, CoveringVerdict, Decided, Enforced, NotRun, Outcome, Rev, RunDetail, RunHandle,
-    SettingsRefusal, Submitter, TaskLog,
+    Contested, CoveringVerdict, Decided, Enforced, NotRun, OpenAct, Outcome, Rev, RunDetail,
+    RunHandle, SettingsRefusal, Submitter, TaskLog,
 };
 
-use crate::settings::GateEntry;
+use crate::settings::{branch_lacks, mended_by, GateEntry};
 
 pub const SUBMISSION_SCHEMA: &str = "sluice/submission@1";
 pub const BRANCH_SCHEMA: &str = "sluice/branch@1";
 pub const LOG_SCHEMA: &str = "sluice/log@1";
 pub const RESULT_SCHEMA: &str = "sluice/result@1";
-pub const HOME_SCHEMA: &str = "sluice/home@1";
 
 fn log_schema() -> String {
     LOG_SCHEMA.into()
@@ -46,16 +40,14 @@ fn result_schema() -> String {
     RESULT_SCHEMA.into()
 }
 
-pub const BRANCH_FILE: &str = "branch.json";
-pub const LOG_FILE: &str = "log.jsonl";
-/// The home document, beside `branch.json` in each home of the branch.
-pub const HOME_FILE: &str = "home.json";
+pub const BRANCH_FILE: &str = "branch";
+pub const LOG_FILE: &str = "log";
 pub fn submission_file(id: u64) -> String {
     format!("submissions/{id}.json")
 }
 
 /// The live index of a branch's finished submissions, one line each.
-pub const FINISHED_INDEX: &str = "finished.jsonl";
+pub const FINISHED_INDEX: &str = "finished";
 
 /// A finished submission's name under the finished records.
 pub fn finished_name(id: u64) -> String {
@@ -87,6 +79,9 @@ pub struct FinishedLine {
     /// its submit gave none, and in lines written before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
+    /// The id by which the events name it, that nothing else in the world has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
 }
 
 impl FinishedLine {
@@ -138,6 +133,12 @@ impl State {
             self,
             State::Landed | State::Withdrawn | State::Failed | State::Conflict
         )
+    }
+
+    /// Parked as blamed or conflicting, until its submitter withdraws it or
+    /// submits newer work.
+    pub fn is_sent_back(self) -> bool {
+        matches!(self, State::Failed | State::Conflict)
     }
 
     /// An end of its life: its landing or its withdrawal. A blame, a
@@ -216,6 +217,9 @@ pub struct FailedTask {
     /// its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed_by: Vec<String>,
+    /// How many more tasks failed it than `failed_by` names.
+    #[serde(default, skip_serializing_if = "none_more")]
+    pub failed_by_left_out: usize,
     /// The check profile's words for why the combination's tree does not
     /// bear this check's key out, for a cause other than a missing record,
     /// on a branch that reads a key only where the tree bears it out;
@@ -244,10 +248,34 @@ pub struct FailedTask {
 /// so it is taken for no required check.
 pub const SETTINGS_CHECK: &str = "settings check";
 
+/// What withdraws a submission that newer work of its branch replaces.
+pub const RESUBMISSION: &str = "resubmission";
+
+/// What withdraws a take that the branch does not need any more.
+pub const NOT_NEEDED: &str = "landing";
+
+/// What withdraws a submission that is to land after one that the branch
+/// never had.
+pub const NO_SUCH_ORDER: &str = "order";
+
+/// What withdraws the submissions of a group that one of them left before it
+/// was whole.
+pub const GROUP_BROKEN: &str = "group";
+
 impl FailedTask {
     /// The settings check, failed for `refusals`: under no key, so nothing
-    /// replays it and no run again of unchanged work is offered.
-    pub fn settings_check(refusals: Vec<SettingsRefusal>) -> FailedTask {
+    /// replays it and no run again of unchanged work is offered. What a tree
+    /// names in them is told in names that the store takes.
+    pub fn settings_check(mut refusals: Vec<SettingsRefusal>) -> FailedTask {
+        for r in &mut refusals {
+            let names = [r.gate.as_mut(), r.entry.as_mut()];
+            for name in names.into_iter().flatten() {
+                *name = crate::told::name(name);
+            }
+            if !r.file.is_empty() {
+                r.file = crate::told::name(&r.file);
+            }
+        }
         FailedTask {
             task: SETTINGS_CHECK.into(),
             hash: String::new(),
@@ -256,6 +284,7 @@ impl FailedTask {
             system: None,
             not_run: None,
             failed_by: Vec::new(),
+            failed_by_left_out: 0,
             unsigned: None,
             unsigned_pass: None,
             settings: refusals,
@@ -266,7 +295,7 @@ impl FailedTask {
 /// Where what a failed run printed of its own is kept
 /// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`),
 /// beside each failed task's `log`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunLog {
     /// The system the run was on; `None` when the policy names no systems.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -275,6 +304,11 @@ pub struct RunLog {
     /// sluice read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
+    /// Where the output of each check that passed in it is kept, by the
+    /// check, where the run kept one: a check that failed under the same key
+    /// before is blamed, and names it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub passed: BTreeMap<String, String>,
 }
 
 /// A replay no counted pass proves, with its key and why none does: the
@@ -350,6 +384,9 @@ pub struct Withdrawal {
 pub struct Submission {
     pub schema: String,
     pub id: u64,
+    /// The id by which the events name it, that nothing else in the world has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
     pub branch: String,
     pub head: Rev,
     pub from: Submitter,
@@ -379,14 +416,6 @@ pub struct Submission {
     /// that landed it there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub landed_elsewhere: bool,
-    /// Its number in the home it was carried from, where a move carried it
-    /// under another one; written only by a carry.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub was: Option<u64>,
-    /// The home it was carried from, `here` or a remote's name, where its
-    /// number changed, beside `was`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub carried_from: Option<String>,
     /// Passed and waiting to land with a deeper candidate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<Held>,
@@ -418,12 +447,16 @@ pub struct Submission {
     pub trace: Option<String>,
     /// The drive the submission's work belongs to, as its submit named it
     /// (`a-submissions-drive-is-the-one-its-caller-names`): the drive whose
-    /// store sluice host commits its events to. `None` for one submitted
-    /// naming none, a pull request's taken in from the forge, and records
-    /// written before it; such a submission's events go to the drive
-    /// `local`. A carry keeps it, as it copies the record whole.
+    /// store holds the delivery of its outcome. `None` for one submitted
+    /// naming none and for a pull request's taken in from the forge, whose
+    /// delivery goes to the drive `local`. The branch's own events are in
+    /// the store of the drive that registers its repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive: Option<String>,
+    /// The branch whose landing it takes in; none where it brings work
+    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@8412dd3852ce`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takes: Option<String>,
     /// The milliseconds a combination on the branch's revision holding it
     /// was under test, through the last write, combinations that overlap
     /// counted once, stopping once it is sent back or ends. Kept by every
@@ -460,6 +493,11 @@ pub struct Submission {
     /// waiting stops there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_back: Option<SentBack>,
+}
+
+/// Whether a list leaves none out.
+pub(crate) fn none_more(n: &usize) -> bool {
+    *n == 0
 }
 
 fn is_zero_ms(n: &u64) -> bool {
@@ -567,15 +605,7 @@ pub enum Beside {
     Behind { behind: u64, why: BesideWhy },
 }
 
-/// Why work no check reads at the branch's revision takes the chain.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum BesideWhy {
-    /// A formed candidate's checks would read it.
-    Read,
-    /// It does not merge cleanly with the work of the entry ahead.
-    Conflict,
-}
+pub use sluice_seams::BesideWhy;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -820,10 +850,13 @@ pub struct SystemRun {
     pub follows: Option<usize>,
     /// While it is open, the lead's last reading found no live executor
     /// that may take it, so a status reads it as waiting for a host of its
-    /// system rather than for room; `false` once one may, and in records
-    /// written before it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// system rather than for room; `false` once one may. No event says it
+    /// ([`sluice_seams::Own::unplaceable`]).
+    #[serde(skip)]
     pub no_executor: bool,
+    /// Its end counts toward the runs in a row that end the retries.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub counted: bool,
 }
 
 impl SystemRun {
@@ -887,6 +920,13 @@ pub struct Ended {
     /// pool's job handed it over, until the leading host reads it too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<SettingsRefusal>,
+    /// Each replay among `outcomes` that no counted pass proves, with its
+    /// key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unproven: Vec<UnprovenKey>,
+    /// Why the list of tests in quarantine could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine_unread: Option<String>,
 }
 
 /// One check's outcome in a run's end: passed, failed, a replay no counted
@@ -1020,11 +1060,29 @@ pub struct Candidate {
     /// (`a-landing-moves-the-branch-only-from-the-revision-it-expects`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carries: Vec<Rev>,
+    /// The revisions of the branch that it stood on before `on`, in order: a
+    /// run started on one of them is still its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stood_on: Vec<StoodOn>,
     /// The checks the branch's gate requires that this combination's own
     /// policy drops and no task of its tree gives, as the leading host read
     /// it: no result of them is asked for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_asked: Vec<String>,
+    /// Each check of it that passed by passing over quarantined tests, with
+    /// them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quarantined: Vec<(String, Vec<String>)>,
+}
+
+/// A revision of the branch that a combination, or a revision that checks are
+/// asked for at, stood on while its runs were open.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoodOn {
+    pub at: Rev,
+    /// The branch's gate was verified there, so affected checks may be taken
+    /// against it.
+    pub verified: bool,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -1065,7 +1123,11 @@ struct CandidateForm {
     #[serde(default)]
     carries: Vec<Rev>,
     #[serde(default)]
+    stood_on: Vec<StoodOn>,
+    #[serde(default)]
     not_asked: Vec<String>,
+    #[serde(default)]
+    quarantined: Vec<(String, Vec<String>)>,
 }
 
 impl From<CandidateForm> for Candidate {
@@ -1092,6 +1154,7 @@ impl From<CandidateForm> for Candidate {
                 closed: None,
                 follows: None,
                 no_executor: false,
+                counted: false,
             });
         }
         Candidate {
@@ -1110,7 +1173,9 @@ impl From<CandidateForm> for Candidate {
             not_run_runs: f.not_run_runs,
             passed_at: f.passed_at,
             carries: f.carries,
+            stood_on: f.stood_on,
             not_asked: f.not_asked,
+            quarantined: f.quarantined,
         }
     }
 }
@@ -1167,9 +1232,10 @@ pub struct AskedChecks {
     /// combination counts them.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub not_run_runs: u32,
-    /// Its revision is published for every host that may take a run of it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub published: bool,
+    /// The branch's revisions that it stood at while a run of it was open, as
+    /// a combination's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stood_on: Vec<StoodOn>,
     /// What stopped the last round's step of it, until a round takes the
     /// step whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1292,11 +1358,22 @@ pub struct LandingRefused {
     pub at: String,
 }
 
-/// An outcome decided and not yet pushed to its session.
+/// An outcome that was decided. Whether it is delivered, the store of its
+/// drive alone says.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutboxItem {
     pub id: String,
     pub submission: u64,
+    /// The host that its submission was made on, whose own store holds its
+    /// delivery where the submission names no drive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// The drive that its submission names, whose store holds its delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive: Option<String>,
+    /// The carrier refused its push, so no round pushes it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
     /// Kept under the key `told` on disk, which an older sluice on another
     /// host reads to run its rounds.
     #[serde(rename = "told")]
@@ -1414,10 +1491,21 @@ pub struct BranchDoc {
     pub failed_releases: Vec<FailedRelease>,
     #[serde(default)]
     pub outbox: Vec<OutboxItem>,
+    /// Each act outside the queue that began and has no recorded end.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_acts: Vec<OpenAct>,
     /// The instance that keeps the branch, on a branch whose records are
     /// on its remote; `None` until one takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead: Option<String>,
+    /// How many times the lead of the branch was taken.
+    #[serde(default, skip_serializing_if = "is_zero_ms")]
+    pub take: u64,
+    /// The client ids that the takes of the lead name, each once: the copies
+    /// of this store that led the branch. A lead ref that names another is
+    /// of a store that does not sync with this one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clients: Vec<String>,
     /// The revision every read of the branch must contain: its last
     /// landing, the revision the operator accepted, or the one sluice made
     /// it at. `None` in records written before it, until a round takes it.
@@ -1429,13 +1517,6 @@ pub struct BranchDoc {
     /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_from: Option<String>,
-    /// Each take a landing on this branch owes a branch that follows it,
-    /// written in the write that records the landing and taken out once
-    /// the take is in that branch's records, so a round that stops between
-    /// the two loses none
-    /// (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub owed_takes: Vec<OwedTake>,
     /// The branch was last read at a revision lacking `landed`, and nothing
     /// is formed or landed on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1476,13 +1557,6 @@ pub struct BranchDoc {
     /// `a-run-whose-gate-never-started-blames-no-one`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub start_failures: Vec<StartFailure>,
-    /// The lead's own time of its last write of the branch, by its own
-    /// clock; set by every write the lead makes, and written alone every
-    /// half lease while a run of the branch is live, so no other
-    /// instance's lease passes under it
-    /// (`a-lead-keeps-a-branch-only-by-writing-its-records`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kept: Option<String>,
     /// Each pool's last [`POOL_STARTS`] times from a run's dispatch to its
     /// start, in whole seconds, oldest first, by the pool's name: written
     /// as the lead writes each pool's run running, and read for the pool's
@@ -1495,18 +1569,13 @@ pub struct BranchDoc {
     /// (`sluice-runs-named-checks-at-a-landed-revision-when-asked@b46bad36b85c`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<AskedChecks>,
+    /// What the events of the branch name by ids of their own.
+    #[serde(default, skip_serializing_if = "Named::is_empty")]
+    pub named: Named,
 }
 
 /// How many of a pool's starts a branch's records keep.
 pub const POOL_STARTS: usize = 20;
-
-/// A take a landing owes a branch that follows the branch it landed on:
-/// the branch, and the revision the landing made, the take's head.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OwedTake {
-    pub branch: String,
-    pub head: Rev,
-}
 
 /// A cause of passes `host`'s runs kept no proof of, in the check profile's
 /// words `why`, since the run that first met it, and how many of that
@@ -1637,6 +1706,43 @@ impl KeyHold {
     }
 }
 
+/// A check that a gate of the branch requires and no task of its own tree
+/// gives, or a key of its policy that sluice cannot read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldEntry {
+    /// The check, or the key.
+    pub check: String,
+    /// What the branch lacks, whole: the gate that requires the check and
+    /// its line, or why the key cannot be read.
+    pub why: String,
+}
+
+impl HeldEntry {
+    /// `entry`, which `branch` itself lacks.
+    pub fn of(branch: &str, entry: &GateEntry) -> HeldEntry {
+        HeldEntry {
+            check: crate::told::name(&entry.entry),
+            why: crate::told::Words::of(&branch_lacks(branch, entry)).into(),
+        }
+    }
+
+    /// It is a key of the branch's policy, written with its table, and no
+    /// check.
+    pub fn is_key(&self) -> bool {
+        self.check.starts_with('[')
+    }
+
+    /// What work does to it to land.
+    pub fn mended_by(&self) -> &'static str {
+        mended_by(&GateEntry {
+            gate: String::new(),
+            entry: self.check.clone(),
+            line: None,
+            why: self.is_key().then(|| self.why.clone()),
+        })
+    }
+}
+
 /// Checks a branch's own policy requires that no task of its own tree
 /// gives, and keys of it that sluice cannot read, with the submissions that
 /// wait on them: each failed the settings check for these alone, so none is
@@ -1646,7 +1752,7 @@ impl KeyHold {
 pub struct GateHold {
     /// Each check nothing gives, in each gate that requires it, and each
     /// key with why it cannot be read.
-    pub entries: Vec<GateEntry>,
+    pub entries: Vec<HeldEntry>,
     /// The branch's revision they were last read at.
     pub at: Rev,
     /// The submissions that wait.
@@ -1713,10 +1819,12 @@ impl BranchDoc {
             release: Vec::new(),
             failed_releases: Vec::new(),
             outbox: Vec::new(),
+            open_acts: Vec::new(),
             lead: None,
             landed: None,
             made_from: None,
-            owed_takes: Vec::new(),
+            take: 0,
+            clients: Vec::new(),
             held: None,
             key_held: None,
             gate_held: None,
@@ -1724,9 +1832,9 @@ impl BranchDoc {
             refused_writes: Vec::new(),
             proof_missing: Vec::new(),
             start_failures: Vec::new(),
-            kept: None,
             pool_starts: BTreeMap::new(),
             asked: Vec::new(),
+            named: Named::default(),
         }
     }
 
@@ -1760,126 +1868,6 @@ impl BranchDoc {
         }
         starts.sort_unstable();
         Some(starts[(starts.len() - 1) / 2])
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The home: where a branch's queue lives
-// ---------------------------------------------------------------------------
-
-/// The name of the host's own files as a home.
-pub const HERE: &str = "here";
-
-/// `home.json`, one in each home of a branch: where its queue lives, `here`
-/// for the host's own files or a remote's name, the revision whose policy
-/// chose it, and whether it is open, moving or closed. It is written with
-/// the records it belongs to, in one write
-/// (`a-queues-home-is-read-from-its-records-and-moves-in-written-steps`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HomeDoc {
-    pub schema: String,
-    /// The home: [`HERE`] or a remote's name.
-    pub at: String,
-    /// The branch's revision whose policy chose it; `None` where the
-    /// branch had none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chosen_at: Option<Rev>,
-    pub state: HomeState,
-    /// While `moving`: where to, the revision whose policy named it, and
-    /// since when.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub moving: Option<Moving>,
-    /// The move that opened it: the home it came from, the host whose own
-    /// files that was, and each number carried, as it was and as it
-    /// is here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub came_from: Option<CameFrom>,
-    /// Once `closed`: the home that took it, and each submission carried
-    /// there by its number here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub closed: Option<Closed>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum HomeState {
-    Open,
-    Moving,
-    Closed,
-}
-
-/// A move written and not yet carried.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Moving {
-    pub to: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chosen_at: Option<Rev>,
-    pub since: String,
-}
-
-/// Where an open home came from.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CameFrom {
-    pub home: String,
-    /// The host whose own files it came from, or, for a branch coming home
-    /// from a remote, the host that carried it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<String>,
-    /// Each number carried, as it was there and as it is here.
-    #[serde(default)]
-    pub carried: BTreeMap<u64, u64>,
-}
-
-/// Where a closed home went, and each submission carried.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Closed {
-    pub to: String,
-    /// By its number here, each submission carried: its number in the home
-    /// that took it and, where that is a host's own files, the host.
-    #[serde(default)]
-    pub carried: BTreeMap<u64, CarriedTo>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CarriedTo {
-    pub number: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<String>,
-}
-
-impl HomeDoc {
-    /// A home opened at `at` by the policy at `chosen_at`.
-    pub fn open(at: &str, chosen_at: Option<Rev>) -> HomeDoc {
-        HomeDoc {
-            schema: HOME_SCHEMA.into(),
-            at: at.into(),
-            chosen_at,
-            state: HomeState::Open,
-            moving: None,
-            came_from: None,
-            closed: None,
-        }
-    }
-
-    /// Whether the queue lives here: open or moving.
-    pub fn is_live(&self) -> bool {
-        self.state != HomeState::Closed
-    }
-
-    /// Where a move written here goes, while it is written.
-    pub fn moving_to(&self) -> Option<&str> {
-        match self.state {
-            HomeState::Moving => self.moving.as_ref().map(|m| m.to.as_str()),
-            _ => None,
-        }
-    }
-
-    /// Where a closed home went.
-    pub fn closed_to(&self) -> Option<&str> {
-        match self.state {
-            HomeState::Closed => self.closed.as_ref().map(|c| c.to.as_str()),
-            _ => None,
-        }
     }
 }
 
@@ -1973,25 +1961,6 @@ pub enum Event {
         outcome: Outcome,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_run_at: Option<String>,
-    },
-    /// A move of the queue to `to` written in this home, chosen by the
-    /// policy at revision `at`.
-    Moving {
-        to: String,
-        #[serde(rename = "chosen_at", default, skip_serializing_if = "Option::is_none")]
-        at: Option<Rev>,
-    },
-    /// A written move ended, the policy at `at` naming this home again.
-    Stayed {
-        #[serde(rename = "chosen_at", default, skip_serializing_if = "Option::is_none")]
-        at: Option<Rev>,
-    },
-    /// The queue's live submissions carried to `to`, each by the number it
-    /// had and the number it has there.
-    Carried {
-        to: String,
-        #[serde(with = "numbers")]
-        numbers: BTreeMap<u64, u64>,
     },
     /// An instance took the branch, from the lead it names or from none.
     Took {
@@ -2191,7 +2160,7 @@ pub enum Event {
     /// read, found in `combination`; one line
     /// as the wait begins, naming the submissions that wait.
     GateHeld {
-        entries: Vec<GateEntry>,
+        entries: Vec<HeldEntry>,
         combination: Rev,
         ids: Vec<u64>,
     },
@@ -2199,7 +2168,7 @@ pub enum Event {
     /// fails for any of `entries`, or with no revision where no submission is
     /// left to wait.
     GateHoldEnded {
-        entries: Vec<GateEntry>,
+        entries: Vec<HeldEntry>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<Rev>,
     },
@@ -2429,29 +2398,6 @@ pub enum Event {
         reader: String,
         by: String,
     },
-}
-
-/// A log line's map of numbers, keyed by each number as JSON's text: a
-/// line's event is read through serde's buffer, which reads no number from
-/// a key by itself.
-mod numbers {
-    use std::collections::BTreeMap;
-
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    pub fn serialize<S: Serializer>(map: &BTreeMap<u64, u64>, s: S) -> Result<S::Ok, S::Error> {
-        map.iter()
-            .map(|(k, v)| (k.to_string(), *v))
-            .collect::<BTreeMap<String, u64>>()
-            .serialize(s)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<u64, u64>, D::Error> {
-        BTreeMap::<String, u64>::deserialize(d)?
-            .into_iter()
-            .map(|(k, v)| Ok((k.parse().map_err(serde::de::Error::custom)?, v)))
-            .collect()
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2768,163 +2714,6 @@ mod tests {
         );
     }
 
-    /// `home.json` reads as written, open, moving and closed, and writes
-    /// back the same; a submission's `carried_from` and the branch's `kept`
-    /// round-trip, and the log's `moving`, `stayed` and `carried` lines are
-    /// written in their documented form.
-    #[test]
-    fn a_home_document_reads_as_written() {
-        let written = r#"{
-  "schema": "sluice/home@1",
-  "at": "origin",
-  "chosen_at": "4f6fe55f",
-  "state": "moving",
-  "moving": {
-    "to": "here",
-    "chosen_at": "9a1c",
-    "since": "2026-11-14T10:00:00Z"
-  },
-  "came_from": {
-    "home": "here",
-    "host": "build-1",
-    "carried": {
-      "52": 52,
-      "53": 61
-    }
-  }
-}
-"#;
-        let home: HomeDoc = serde_json::from_str(written).unwrap();
-        assert_eq!(home.at, "origin");
-        assert_eq!(home.chosen_at, Some(Rev::new("4f6fe55f")));
-        assert_eq!(home.state, HomeState::Moving);
-        assert_eq!(home.moving_to(), Some(HERE));
-        assert!(home.is_live());
-        let came = home.came_from.as_ref().unwrap();
-        assert_eq!(came.host.as_deref(), Some("build-1"));
-        assert_eq!(came.carried[&53], 61);
-        assert_eq!(String::from_utf8(to_document(&home)).unwrap(), written);
-
-        let mut closed = HomeDoc::open("origin", Some(Rev::new("4f6fe55f")));
-        closed.state = HomeState::Closed;
-        closed.closed = Some(Closed {
-            to: HERE.into(),
-            carried: BTreeMap::from([
-                (
-                    7,
-                    CarriedTo {
-                        number: 7,
-                        host: Some("build-1".into()),
-                    },
-                ),
-                (
-                    8,
-                    CarriedTo {
-                        number: 8,
-                        host: Some("build-2".into()),
-                    },
-                ),
-            ]),
-        });
-        let v = serde_json::to_value(&closed).unwrap();
-        assert_eq!(
-            v["closed"],
-            serde_json::json!({
-                "to": "here",
-                "carried": {
-                    "7": {"number": 7, "host": "build-1"},
-                    "8": {"number": 8, "host": "build-2"},
-                },
-            })
-        );
-        assert_eq!(v["state"], "closed");
-        let back: HomeDoc = serde_json::from_value(v).unwrap();
-        assert_eq!(back, closed);
-        assert_eq!(back.closed_to(), Some(HERE));
-        assert!(!back.is_live());
-
-        let mut s = submission(None);
-        s.was = Some(52);
-        s.carried_from = Some(HERE.into());
-        let v = serde_json::to_value(&s).unwrap();
-        assert_eq!(
-            (v["was"].clone(), v["carried_from"].clone()),
-            (52.into(), "here".into())
-        );
-        assert!(!String::from_utf8(to_document(&submission(None)))
-            .unwrap()
-            .contains("carried_from"));
-
-        let mut doc = BranchDoc::new("bolt/x");
-        assert!(!String::from_utf8(to_document(&doc))
-            .unwrap()
-            .contains("kept"));
-        doc.kept = Some("2026-11-14T10:02:30Z".into());
-        let v = serde_json::to_value(&doc).unwrap();
-        assert_eq!(v["kept"], "2026-11-14T10:02:30Z");
-        assert_eq!(serde_json::from_value::<BranchDoc>(v).unwrap(), doc);
-
-        let lines = [
-            Event::Moving {
-                to: "origin".into(),
-                at: Some(Rev::new("9a1c")),
-            },
-            Event::Stayed {
-                at: Some(Rev::new("9a1d")),
-            },
-            Event::Carried {
-                to: "origin".into(),
-                numbers: BTreeMap::from([(52, 52), (53, 61)]),
-            },
-        ];
-        let text: Vec<String> = lines
-            .iter()
-            .map(|event| {
-                String::from_utf8(to_line(&LogLine {
-                    schema: LOG_SCHEMA.into(),
-                    at: "2026-11-14T10:00:00Z".into(),
-                    event: event.clone(),
-                }))
-                .unwrap()
-            })
-            .collect();
-        assert_eq!(
-            text,
-            [
-                "{\"schema\":\"sluice/log@1\",\"at\":\"2026-11-14T10:00:00Z\",\"event\":\"moving\",\"to\":\"origin\",\"chosen_at\":\"9a1c\"}\n",
-                "{\"schema\":\"sluice/log@1\",\"at\":\"2026-11-14T10:00:00Z\",\"event\":\"stayed\",\"chosen_at\":\"9a1d\"}\n",
-                "{\"schema\":\"sluice/log@1\",\"at\":\"2026-11-14T10:00:00Z\",\"event\":\"carried\",\"to\":\"origin\",\"numbers\":{\"52\":52,\"53\":61}}\n",
-            ]
-        );
-        let back: Vec<LogLine> = parse_lines(text.concat().as_bytes()).unwrap();
-        assert_eq!(back.into_iter().map(|l| l.event).collect::<Vec<_>>(), lines);
-    }
-
-    /// Records with no `home.json` have no home, and a write of them writes
-    /// none; a home set on them is written with the rest.
-    #[test]
-    fn a_branch_with_no_home_document_has_no_home() {
-        let mut files = BTreeMap::new();
-        files.insert(
-            BRANCH_FILE.to_string(),
-            to_document(&BranchDoc::new("bolt/x")),
-        );
-        let snapshot = sluice_seams::Snapshot { version: 3, files };
-        let mut line = crate::line::Line::load("bolt/x", snapshot).unwrap();
-        assert_eq!(line.home, None);
-        assert!(line.changes().is_empty());
-        line.home = Some(HomeDoc::open(HERE, Some(Rev::new("c43609b"))));
-        let changes = line.changes();
-        let written: HomeDoc = serde_json::from_slice(&changes.put[HOME_FILE]).unwrap();
-        assert_eq!(written.at, HERE);
-        assert_eq!(written.state, HomeState::Open);
-        let mut files = BTreeMap::new();
-        files.insert(HOME_FILE.to_string(), changes.put[HOME_FILE].clone());
-        let read = crate::line::Line::load("bolt/x", sluice_seams::Snapshot { version: 4, files })
-            .unwrap();
-        assert_eq!(read.home, Some(written));
-    }
-
     /// A record holding its span, its step with a way back that left it
     /// there, and the way back that sent it back reads back as written, each
     /// in the words the drive's model names; one holding none reads as none
@@ -3091,7 +2880,7 @@ mod tests {
             failed: BTreeMap::new(),
             run_logs: BTreeMap::new(),
             not_run_runs: 0,
-            published: false,
+            stood_on: Vec::new(),
             error: None,
         };
         doc.asked.push(entry(0, true));
@@ -3349,6 +3138,7 @@ mod tests {
                 task: "a:test".into(),
                 reason: why.into(),
                 key: None,
+                file: None,
             }],
         });
         let v = serde_json::to_value(&lost).unwrap();
@@ -3682,6 +3472,9 @@ mod tests {
         let item = OutboxItem {
             id: "5:landed".into(),
             submission: 5,
+            host: None,
+            drive: None,
+            refused: false,
             outcome: DecidedRecord::Landed {
                 landed_as: Rev::new("abc1234"),
                 beside: false,
@@ -3849,6 +3642,7 @@ mod tests {
                     system: None,
                     not_run: None,
                     failed_by: Vec::new(),
+                    failed_by_left_out: 0,
                     unsigned: None,
                     unsigned_pass: None,
                     settings: Vec::new(),
@@ -3861,6 +3655,7 @@ mod tests {
                     system: None,
                     not_run: None,
                     failed_by: Vec::new(),
+                    failed_by_left_out: 0,
                     unsigned: None,
                     unsigned_pass: None,
                     settings: Vec::new(),
@@ -4189,6 +3984,7 @@ mod tests {
             system: None,
             not_run: None,
             failed_by: Vec::new(),
+            failed_by_left_out: 0,
             unsigned: Some("a:test: a/x is not in the tree".into()),
             unsigned_pass: None,
             settings: Vec::new(),
@@ -4420,6 +4216,7 @@ mod tests {
             system: None,
             not_run: None,
             failed_by: vec!["api:integration".into()],
+            failed_by_left_out: 0,
             unsigned: None,
             unsigned_pass: None,
             settings: Vec::new(),
@@ -4463,6 +4260,9 @@ mod tests {
         let item = OutboxItem {
             id: key,
             submission: 12,
+            host: None,
+            drive: None,
+            refused: false,
             outcome: hold.told_as(),
         };
         let doc = serde_json::to_value(&item).unwrap();

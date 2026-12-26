@@ -11,9 +11,10 @@ target="${CARGO_TARGET_DIR:?the e2e task names its target folder}"
 cargo build -p sluice --bins
 PATH="$PWD/$target/debug:$PATH"
 export PATH
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/e2e.XXXXXX")
-if ! bash e2e/e2e.sh "$scratch/repo" sluice; then
-  echo "check-e2e: failed; its repository is in $scratch/repo" >&2
+# Short names: the path of the socket under it holds 103 characters at most on macOS.
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/e.XXXXXX")
+if ! bash e2e/e2e.sh "$scratch/r" sluice; then
+  echo "check-e2e: failed; its repository is in $scratch/r" >&2
   exit 1
 fi
 rm -rf "$scratch"

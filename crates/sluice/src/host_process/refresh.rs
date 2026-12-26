@@ -129,7 +129,7 @@ pub(crate) async fn made(
     bind: impl FnOnce(&Path) -> Result<Branches> + Send + 'static,
 ) -> Output {
     let json = refresh.json;
-    pool.core_caught(move || {
+    pool.core_caught(move |_| {
         let Refresh {
             folder,
             caller,

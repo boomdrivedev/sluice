@@ -1,0 +1,16 @@
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+language: 'rust'
+
+tasks:
+  # The tests read the published schema, which the generated Rust is held to,
+  # at the commit that devenv.lock pins.
+  test:
+    script: 'cargo nextest run -p sluice-events'
+    inputs: ['/crates/sluice-events/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    tags: [cargo-test, check-fast]
+    options: {runFromWorkspaceRoot: true}
+  # `moon run events:test-files -- <filter>`
+  test-files:
+    command: 'cargo nextest run -p sluice-events'
+    options: {cache: false, runInCI: false, runFromWorkspaceRoot: true}

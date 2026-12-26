@@ -11,6 +11,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use sluice_seams::{Rev, StartFailed};
 
+use crate::machine::checks::still_waits;
 use crate::records::{BranchDoc, Event, StartFailure};
 
 /// How long a host or pool waits after its first start that failed, in
@@ -113,11 +114,13 @@ fn noted(
     }
 }
 
-/// Whether `run` was on its way as the wait of `f` began: claimed at or
-/// before then, or, with no claim to say when it was taken, failed at `now`
-/// while that wait stands.
+/// Whether `run` was on its way as the wait of `f` began: a pool's job was
+/// where it was claimed at or before then. A host tries a run as it starts it,
+/// however long it held the claim, so its run was where it failed at `now`
+/// while that wait stands, and so was one with no claim to say when it was
+/// taken.
 fn on_its_way(f: &StartFailure, run: &Unstarted<'_>, now: &str) -> bool {
-    let Some(claimed) = run.claimed else {
+    let Some(claimed) = run.claimed.filter(|_| pool_of(run.host).is_some()) else {
         return stands(f, run.first, now).is_some();
     };
     let next = f.next_at.as_deref().and_then(time);
@@ -152,7 +155,10 @@ fn time(at: &str) -> Option<DateTime<Utc>> {
 /// for a time that cannot be read.
 fn stands<'f>(f: &'f StartFailure, first: Option<&Rev>, now: &str) -> Option<&'f str> {
     let next = f.next_at.as_deref()?;
-    (time(now)? < time(next)? && f.first.as_ref() == first).then_some(next)
+    let wait = f.wait?;
+    let since = time(next)? - chrono::Duration::seconds(wait as i64);
+    let waits = still_waits(&since.to_rfc3339(), wait as f64, now);
+    (waits && f.first.as_ref() == first).then_some(next)
 }
 
 /// When `host`, a host or `pool/<pool>`, may next take a run of the branch
@@ -209,16 +215,41 @@ pub fn end(
 /// failing at: that failure ends, with a `started-again` line, where no run
 /// that could not start began a wait of it.
 pub fn end_unread(standing: &mut Vec<StartFailure>, host: &str, now: &str) -> Vec<Event> {
-    let unread =
-        |f: &StartFailure| f.host == host && f.system.is_none() && !f.asked && f.wait.is_none();
-    let (ended, kept) = std::mem::take(standing).into_iter().partition(unread);
+    let (ended, kept) = std::mem::take(standing)
+        .into_iter()
+        .partition(|f| is_unread(f, host));
     *standing = kept;
     let ended: Vec<StartFailure> = ended;
     ended.iter().map(|f| started_again(f, now)).collect()
 }
 
+/// Whether a failure stands that [`note_unread`] kept of `host`, and that
+/// no run that could not start began a wait of.
+pub fn unread(standing: &[StartFailure], host: &str) -> bool {
+    standing.iter().any(|f| is_unread(f, host))
+}
+
+/// The failure of `host` on `system`, of runs `asked` for or not, ends at
+/// `now`.
+pub fn end_one(
+    standing: &mut Vec<StartFailure>,
+    (host, system, asked): (&str, Option<&str>, bool),
+    now: &str,
+) -> Vec<Event> {
+    let same =
+        |f: &StartFailure| f.host == host && f.system.as_deref() == system && f.asked == asked;
+    let Some(at) = standing.iter().position(same) else {
+        return Vec::new();
+    };
+    vec![started_again(&standing.remove(at), now)]
+}
+
+pub(crate) fn is_unread(f: &StartFailure, host: &str) -> bool {
+    f.host == host && f.system.is_none() && !f.asked && f.wait.is_none()
+}
+
 /// The line that says the failure `f` is over at `now`.
-fn started_again(f: &StartFailure, now: &str) -> Event {
+pub(crate) fn started_again(f: &StartFailure, now: &str) -> Event {
     Event::StartedAgain {
         host: f.host.clone(),
         system: f.system.clone(),
@@ -432,6 +463,23 @@ mod tests {
         assert_eq!(standing[0].next_at.as_deref(), Some(at(2, 40).as_str()));
     }
 
+    /// A host that claimed two runs before it waited tries the second once the
+    /// wait is over: one more failure in a row, which waits twice as long.
+    #[test]
+    fn a_run_that_a_host_starts_after_its_wait_is_no_run_on_its_way() {
+        let mut standing = Vec::new();
+        let claimed = at(0, 0);
+        let one = Unstarted {
+            claimed: Some(&claimed),
+            ..equip("build-1")
+        };
+        note(&mut standing, &one, &at(0, 1));
+        note(&mut standing, &one, &at(0, 2));
+        assert_eq!((standing[0].runs, standing[0].wait), (2, Some(60)));
+        note(&mut standing, &one, &at(1, 1));
+        assert_eq!((standing[0].runs, standing[0].wait), (3, Some(120)));
+    }
+
     /// A pool's failure on one system stands while a run of it on another
     /// starts, and a host's ends on every system.
     #[test]
@@ -492,6 +540,7 @@ mod tests {
             let held = read(&standing, "pool/forge", x64, asked, Some(&one), &now);
             assert_eq!(held.as_deref(), Some(next.as_str()), "asked: {asked}");
         }
+        let back = "2020-01-01T00:00:00Z".to_string();
         for (host, system, first, now) in [
             ("pool/github", x64, Some(&one), &now),
             ("build-1", x64, Some(&one), &now),
@@ -501,6 +550,7 @@ mod tests {
             ("pool/forge", x64, None, &now),
             ("pool/forge", x64, Some(&one), &next),
             ("pool/forge", x64, Some(&one), &at(5, 0)),
+            ("pool/forge", x64, Some(&one), &back),
         ] {
             let held = read(&standing, host, system, false, first, now);
             assert_eq!(held, None, "{host} {system:?} {first:?} {now}");

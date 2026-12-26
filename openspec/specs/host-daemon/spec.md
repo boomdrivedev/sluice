@@ -40,17 +40,15 @@ host's place. sluice SHALL work as before with no daemon running (135,
 
 A daemon SHALL move work in play that another machine writes to the
 records of a repository its index names or the host's drives register, a
-branch whose records are on its remote among it, with no command run on
-the daemon's machine (129, 137).
+branch with signers and a remote among it, with no command run on the
+daemon's machine (129, 137).
 
 #### Scenario: A gate box lands another machine's submission
 
-- **WHEN** a branch's records are on its remote, its policy's signers
-  name the daemon's host, the daemon's host runs `sluice daemon` and no
-  other command, and another host submits to the branch
+- **WHEN** a branch has signers and a remote, its policy's signers name
+  the daemon's host, the daemon's host runs `sluice daemon` and no other
+  command, and another host submits to the branch
 - **THEN** the daemon's host tests and lands the submission
-  (`a_daemon_lands_what_another_host_submits` in
-  `crates/sluice/tests/peers.rs`)
 
 ### Requirement: A daemon started in a repository adds it to the index
 
@@ -163,7 +161,7 @@ its pid. The image started afresh SHALL read the settings file itself
   and the host process that answers has the daemon's pid and a later
   `since`
   (`a_daemon_takes_up_a_changed_telemetry_table_in_place` in
-  `crates/sluice/tests/instance.rs`)
+  `crates/sluice/tests/in_process/instance.rs`)
 
 ### Requirement: A command during a daemon's start afresh reaches the daemon
 
@@ -220,4 +218,4 @@ process running on a machine that chooses to, and that nothing needs it.
 - **WHEN** `sluice --help` runs
 - **THEN** it names `daemon`, and `sluice daemon --help` says nothing
   needs it
-  (`the_help_names_sluice_daemon` in `crates/sluice/tests/cli.rs`)
+  (`the_help_names_sluice_daemon` in `crates/sluice/tests/in_process/cli.rs`)

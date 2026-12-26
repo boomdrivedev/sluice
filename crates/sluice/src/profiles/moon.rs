@@ -503,12 +503,16 @@ impl Moon {
             };
             let mut read = Vec::new();
             let mut unread = None;
+            let mut unwritten = None;
             for path in paths {
                 let file = place.join(path);
                 let written = std::fs::metadata(&file).and_then(|m| m.modified());
                 let written = match written {
                     Ok(at) => at,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        unwritten = Some(path);
+                        continue;
+                    }
                     Err(e) => {
                         unread = Some(format!("{path} could not be read: {e}"));
                         break;
@@ -519,6 +523,7 @@ impl Moon {
                     .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
                     .unwrap_or(0);
                 if ms < started_ms {
+                    unwritten = Some(path);
                     continue;
                 }
                 match std::fs::read_to_string(&file) {
@@ -532,6 +537,12 @@ impl Moon {
             result.tests = match unread {
                 Some(why) => Some(sluice_seams::TaskTests::Unread { why }),
                 None if read.is_empty() => None,
+                // The task ended before it wrote them all, so what the others
+                // name is not all that it ran.
+                None if unwritten.is_some() => unwritten.map(|path| {
+                    let why = format!("the run did not write {path}");
+                    sluice_seams::TaskTests::Unread { why }
+                }),
                 None => Some(junit::read(read.iter().map(|(p, c)| (*p, c.as_str())))),
             };
         }
@@ -1376,6 +1387,7 @@ fn read_report(
                         task: a.target.to_string(),
                         reason: not_run_reason(code),
                         key: None,
+                        file: None,
                     });
                     continue;
                 }
@@ -1432,6 +1444,7 @@ fn read_report(
                     not_run_reason(code)
                 ),
                 key: None,
+                file: None,
             });
         }
     }
@@ -1565,9 +1578,9 @@ fn checkpoints(output: &[u8]) -> BTreeMap<String, Mark> {
     out
 }
 
-/// A line with its colour codes taken out: an escape, `[`, and
+/// A text with its colour codes taken out: an escape, `[`, and
 /// everything up to its final letter.
-fn plain(line: &str) -> String {
+pub(crate) fn plain(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut chars = line.chars();
     while let Some(c) = chars.next() {
@@ -3138,8 +3151,8 @@ mod tests {
     }
 
     /// A report last written before the run started is an earlier run's,
-    /// and no report of this one; beside one written in the run, only that
-    /// one is read.
+    /// and no report of this one; beside one written in the run, it is one
+    /// that the run did not write.
     #[test]
     fn a_report_left_by_an_earlier_run_is_not_read() {
         crate::in_kit(|kit, _| {
@@ -3167,13 +3180,10 @@ mod tests {
                 ],
             )]);
             Moon.tests(&place, &both, started, &mut results);
+            let why = "the run did not write app/target/junit/app.xml".to_string();
             assert_eq!(
                 results[0].tests,
-                Some(sluice_seams::TaskTests::Read {
-                    failed: vec![],
-                    flaky: vec![],
-                    passed: vec!["later".into()],
-                })
+                Some(sluice_seams::TaskTests::Unread { why })
             );
             std::fs::remove_dir_all(&place).unwrap();
         })
@@ -3200,6 +3210,31 @@ mod tests {
             assert_eq!(results[0].tests, None);
             assert_eq!(results[1].tests, None);
             std::fs::remove_dir_all(&place).unwrap();
+        })
+    }
+
+    /// A task that declares two reports and wrote one ended before its second
+    /// half, whether the other is not there or an earlier run left it: its
+    /// tests are unread, with that one's name, so its failure counts.
+    #[test]
+    fn a_task_that_wrote_some_of_its_reports_has_unread_tests() {
+        crate::in_kit(|kit, _| {
+            for left in [&[][..], &[("b/b.xml", APP_REPORT, BEFORE_S)][..]] {
+                let mut files = vec![("a/a.xml", APP_REPORT, AFTER_S)];
+                files.extend(left);
+                let place = report_place(&kit, "moon-report-half", &files);
+                let both = vec!["a/a.xml".to_string(), "b/b.xml".to_string()];
+                let reports = BTreeMap::from([("app:test".to_string(), both)]);
+                let mut results = [result_of("app:test", Source::Ran { host: "h".into() })];
+                let started = (STARTED_S * 1000) as i64;
+                Moon.tests(&place, &reports, started, &mut results);
+                let why = "the run did not write b/b.xml".to_string();
+                assert_eq!(
+                    results[0].tests,
+                    Some(sluice_seams::TaskTests::Unread { why })
+                );
+                std::fs::remove_dir_all(&place).unwrap();
+            }
         })
     }
 
@@ -3599,6 +3634,7 @@ mod tests {
                          which [tests] not_run names: it could not run here"
                     .into(),
                 key: None,
+                file: None,
             }]
         );
     }
@@ -4935,6 +4971,7 @@ mod tests {
                             r.own().display()
                         ),
                         key: Some(r.alpha.clone()),
+                        file: None,
                     }]
                 );
             })
@@ -4966,6 +5003,7 @@ mod tests {
                             r.own().display()
                         ),
                         key: Some(r.alpha.clone()),
+                        file: None,
                     }]
                 );
             })

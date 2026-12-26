@@ -140,12 +140,7 @@ pub trait HostProcess: Send + Sync {
         branch: &str,
         tasks: &std::collections::BTreeSet<String>,
     ) -> Result<std::collections::BTreeMap<String, super::results::Measured>> {
-        let mut ask = sluice_seams::ResultAsk::default();
-        ask.tasks = tasks.clone();
-        let lines = sluice_core::records::parse_lines::<sluice_core::records::ResultLine>(
-            &here.s.seams().state.results_for(branch, &ask)?,
-        )?;
-        Ok(super::results::measured_from(lines, branch, tasks))
+        super::results::measured(here.s.seams().state, branch, tasks)
     }
 }
 

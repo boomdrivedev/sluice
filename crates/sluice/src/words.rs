@@ -4,11 +4,12 @@
 //! as its delivery's message.
 
 use sluice_core::notice::NO_CHECK_READS;
-use sluice_core::records::{BesideWhy, FlakyKey, Recorded};
+use sluice_core::records::{BesideWhy, FlakyKey, Recorded, State};
 use sluice_core::takes::OpenTake;
 use sluice_core::KeptOut;
 use sluice_seams::{Outcome, Rev, SettingsRefusal, Submitter};
 
+use crate::profiles::fetches::CopyAge;
 use crate::profiles::github::readable::FORM;
 
 /// `passed` or `failed`.
@@ -19,9 +20,11 @@ pub fn outcome(o: Outcome) -> &'static str {
     }
 }
 
-/// Where a recorded run ran: a session's worktree, or a combination.
+/// Where a recorded run ran: a session's worktree, which an older record
+/// names, or a combination.
 pub fn recorded_place(r: &Recorded) -> String {
     match &r.worktree {
+        Some(w) if w.is_empty() => "in an agent's own run".into(),
         Some(w) => format!("in {w}"),
         None => format!("on {}", r.combination.short()),
     }
@@ -277,6 +280,21 @@ pub fn waits_beside(behind: u64, why: BesideWhy) -> String {
     }
 }
 
+/// What a submission from another host waits for while this host lacks its
+/// head and no combination holds it: that host's push of the head.
+pub fn waits_for_head(host: &str) -> String {
+    format!("waits for its head from {host}")
+}
+
+/// What a forecast says of a submission it left out, since this host lacks
+/// its head: the host that holds it, where its records name one.
+pub fn left_out(id: u64, host: Option<&str>) -> String {
+    format!(
+        "left out #{id}: its head is on {}",
+        host.unwrap_or("another host")
+    )
+}
+
 /// The line `sluice inbox` ends an outcome with, naming the key to
 /// confirm it by; an expired one's opening with when it expired, still
 /// owed (`an-expired-outcome-stays-shown-until-its-reader-confirms`).
@@ -362,6 +380,24 @@ pub fn key_not_borne_out(why: &str) -> String {
     format!("the combination's tree does not bear its key out: {why}")
 }
 
+/// A withdrawal of `id` that is asked for and has no answer yet, while the
+/// submission is `state` on `branch`, which `lead` leads where another host
+/// does.
+pub fn asked_out(id: u64, branch: &str, state: State, lead: Option<&str>) -> String {
+    let until = match (state, lead) {
+        (State::Landing, _) => {
+            "it is landing now, and is withdrawn only if that push is refused".into()
+        }
+        (_, Some(lead)) => {
+            format!("{lead} leads {branch} and answers; until then it can still land")
+        }
+        (_, None) => {
+            format!("the host that leads {branch} answers; until then it can still land")
+        }
+    };
+    format!("asked to withdraw #{id}: {until}")
+}
+
 /// The decision `a-key-the-tree-does-not-bear-out-holds-the-branch`: the
 /// branch held on a check whose key names a file the tree does not hold,
 /// with the check, the file, the entries it holds and the way on.
@@ -383,15 +419,11 @@ pub fn key_held(branch: &str, hold: &sluice_core::records::KeyHold) -> String {
 /// requires it or why it cannot be read, the submissions that wait,
 /// and what lets them land
 /// (`a-branch-already-naming-a-check-nothing-gives-blames-no-one`).
-pub fn gate_held(branch: &str, hold: &sluice_core::records::GateHold) -> String {
-    let entries: Vec<String> = hold
-        .entries
-        .iter()
-        .map(|e| sluice_core::settings::branch_lacks(branch, e))
-        .collect();
+pub fn gate_held(hold: &sluice_core::records::GateHold) -> String {
+    let entries: Vec<String> = hold.entries.iter().map(|e| e.why.clone()).collect();
     let ids: Vec<String> = hold.ids.iter().map(|id| format!("#{id}")).collect();
     let wait = if ids.len() == 1 { "waits" } else { "wait" };
-    let checks = hold.entries.iter().filter(|e| e.why.is_none()).count();
+    let checks = hold.entries.iter().filter(|e| !e.is_key()).count();
     let mends = match (checks, entries.len() - checks) {
         (1, 0) => "adds the task or stops requiring it",
         (_, 0) => "adds the tasks or stops requiring them",
@@ -539,15 +571,24 @@ pub fn quarantine_unread(why: &str) -> String {
 }
 
 /// A required check its runner skipped for the tasks `by` it depends on,
-/// which ran and failed; the tasks joined with `, ` and the last with
-/// ` and `.
-pub fn failed_by(check: &str, by: &[String]) -> String {
-    let what = if by.len() > 1 {
+/// which ran and failed, and `more` that `by` does not name; the tasks
+/// joined with `, ` and the last with ` and `.
+pub fn failed_by(check: &str, by: &[String], more: usize) -> String {
+    let what = if by.len() + more > 1 {
         "tasks it depends on"
     } else {
         "a task it depends on"
     };
-    format!("{check} failed by {}, {what}", and_list(by))
+    format!(
+        "{check} failed by {}, {what}",
+        and_list(&and_more(by, more))
+    )
+}
+
+/// `items`, and last how many `more` there are, where there are any.
+pub fn and_more(items: &[String], more: usize) -> Vec<String> {
+    let more = (more > 0).then(|| format!("{more} more"));
+    items.iter().cloned().chain(more).collect()
 }
 
 /// `items` joined with `, `, the last with ` and `.
@@ -611,6 +652,26 @@ pub fn settings_refusal(
     let way_on = settings_way_on(Mover::Agent(worktree), refusals);
     s.push_str(&format!("\n{way_on}"));
     s
+}
+
+/// What a read, a wait or the overview says where it finds no submission,
+/// `said`, and the commands that move its reader on: how old each of the
+/// `copies` that it read is, in the overview's words, and `sluice refresh`
+/// before `next`, since another host may have queued what this one has not
+/// fetched. With no copy, the branch is kept on this host alone, whose
+/// records are read as they stand: they have no age, and no refresh finds
+/// more.
+pub fn found_none(said: &str, copies: &[CopyAge], next: Vec<String>) -> (String, Vec<String>) {
+    if copies.is_empty() {
+        return (said.to_string(), next);
+    }
+    let ages: Vec<String> = copies.iter().map(CopyAge::words).collect();
+    let text = format!(
+        "{said} in this host's copy: {}; sluice refresh fetches it again",
+        ages.join("; ")
+    );
+    let refresh = std::iter::once("sluice refresh".to_string());
+    (text, refresh.chain(next).collect())
 }
 
 /// The takes of a base its branch holds open, each by its number and its
@@ -681,6 +742,75 @@ pub fn held_of(holds: &sluice_seams::Cost, allocation: &sluice_seams::Cost) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A result of an agent's own run names no folder, since no event says it.
+    #[test]
+    fn a_flaky_key_says_that_the_other_run_was_an_agents_own() {
+        let key = FlakyKey {
+            here: Outcome::Fail,
+            at: None,
+            host: None,
+            other: Recorded {
+                outcome: Outcome::Pass,
+                at: "2026-12-25T12:00:00Z".into(),
+                branch: "main".into(),
+                combination: Rev::new("b".repeat(40)),
+                host: Some("studio".into()),
+                worktree: Some(String::new()),
+                log: None,
+            },
+        };
+        assert_eq!(
+            flaky("a:test", &key),
+            "a:test failed in this run and passed on the same inputs at \
+             2026-12-25T12:00:00Z in an agent's own run"
+        );
+    }
+
+    /// branch-reads' "Another host queued it": what finds no submission
+    /// gives the age of each copy that it read, says where one was never
+    /// fetched or its last fetch was refused, and names `sluice refresh`
+    /// before the commands it named already. On a branch kept on this host
+    /// alone the read is of now, and no refresh is named.
+    #[test]
+    fn a_read_that_finds_no_submission_gives_the_age_and_the_refresh() {
+        let copy = |remote: &str, began: Option<&str>, refused: Option<&str>| CopyAge {
+            remote: remote.into(),
+            began: began.map(str::to_string),
+            ended: began.map(str::to_string),
+            refused: refused.map(str::to_string),
+        };
+        let next = || vec!["sluice status main".to_string()];
+        let at = "2026-12-22T10:00:00Z";
+        let origin = copy("origin", Some(at), None);
+        let (text, then) = found_none(
+            "no submission 7 on main",
+            std::slice::from_ref(&origin),
+            next(),
+        );
+        assert_eq!(
+            text,
+            format!(
+                "no submission 7 on main in this host's copy: origin as fetched at {at}; \
+                 sluice refresh fetches it again"
+            )
+        );
+        assert_eq!(then, ["sluice refresh", "sluice status main"]);
+
+        let copies = [
+            copy("fork", None, None),
+            copy("origin", Some(at), Some("denied\nmore")),
+        ];
+        let (text, _) = found_none("no submission 7", &copies, next());
+        for word in ["fork never fetched on this host", at, "refused: denied"] {
+            assert!(text.contains(word), "{word}: {text}");
+        }
+        assert!(!text.contains('\n'), "{text}");
+
+        let (text, then) = found_none("no submission 7 on main", &[], next());
+        assert_eq!(text, "no submission 7 on main", "it has no age");
+        assert_eq!(then, next());
+    }
 
     /// exec-checks' "A room that holds no memory says memory is not
     /// declared": a room whose runs hold no memory says so, never that the
@@ -1108,7 +1238,7 @@ mod tests {
     #[test]
     fn a_check_failed_by_its_dependencies_names_each() {
         assert_eq!(
-            failed_by("root:integration", &["api:integration".into()]),
+            failed_by("root:integration", &["api:integration".into()], 0),
             "root:integration failed by api:integration, a task it depends on"
         );
         assert_eq!(
@@ -1118,10 +1248,15 @@ mod tests {
                     "api:integration".into(),
                     "ui:integration".into(),
                     "web:integration".into()
-                ]
+                ],
+                0
             ),
             "root:integration failed by api:integration, ui:integration and web:integration, \
              tasks it depends on"
+        );
+        assert_eq!(
+            failed_by("root:integration", &["api:integration".into()], 2),
+            "root:integration failed by api:integration and 2 more, tasks it depends on"
         );
     }
 

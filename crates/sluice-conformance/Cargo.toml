@@ -8,11 +8,17 @@ publish = false
 [dependencies]
 sluice-seams = { path = "../sluice-seams" }
 sluice-core = { path = "../sluice-core" }
+sluice-events = { path = "../sluice-events" }
 sluice-fakes = { path = "../sluice-fakes" }
 anyhow.workspace = true
 chrono.workspace = true
 serde_json.workspace = true
 weir-delivery.workspace = true
+
+[dev-dependencies]
+# The store of a drive, in weir's kit: what a preview's end is recorded in.
+sluice-store = { path = "../sluice-store" }
+weir-resident = { workspace = true, features = ["kit"] }
 
 [lib]
 doctest = false

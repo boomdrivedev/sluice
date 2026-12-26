@@ -4,8 +4,9 @@
 //! sluice's warnings; a round's spans, how they nest and what they carry; a
 //! collector whose absence fails nothing; and each signal made only while
 //! OpenTelemetry's own settings leave it on. What goes to a collector over HTTP
-//! is the contract test `tests/end_to_end/telemetry.rs`. Each test runs alone
-//! in a process of its own, since the exporters' subscriber is the process's.
+//! is the contract test `tests/end_to_end/telemetry.rs`. It is a
+//! program of its own, and each test runs alone in a process: the exporters'
+//! subscriber is the process's, and a test sets its process's environment.
 
 /// The parts of the tests' support that these tests take.
 mod support {

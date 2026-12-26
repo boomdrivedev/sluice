@@ -13,8 +13,11 @@ use sluice_seams::{
     TaskState,
 };
 
+use crate::machine::log::results;
 use crate::policy::{CheckPlace, Policy, Rules};
-use crate::records::{Event, ResultLine, UnprovenKey};
+use crate::records::{ResultLine, UnprovenKey};
+use crate::release::Releasing;
+use crate::verdict::same_limits;
 use crate::Sluice;
 
 /// What a session run is held to: the branch's revision and the policy
@@ -194,6 +197,14 @@ pub enum Recorded {
     },
     /// Nothing: a command, or a run that hit its time limit.
     Nothing,
+    /// Not all of them, for these words: the store could not be read or
+    /// refused an event, or nothing could be signed. What the checks found
+    /// stands all the same.
+    Refused {
+        /// How many stand, written before the one that could not be.
+        kept: usize,
+        why: String,
+    },
 }
 
 /// A finished session run: what it recorded, the report as it was read,
@@ -222,6 +233,9 @@ pub struct Finished {
     /// not and the run failed: each failure counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quarantine_unread: Option<String>,
+    /// The reports, as they ended, whose results are not recorded yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unrecorded: Vec<RunReport>,
 }
 
 /// A session's place freed because its worktree no longer exists, as the
@@ -307,7 +321,7 @@ impl Sluice<'_> {
     /// branch's revision the plan read, from the submissions and
     /// combinations as this host last fetched them, with nothing fetched
     /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
-    /// item 2): where this host lacks one, it is [`crate::Unheld::Work`].
+    /// item 2): a submission whose head this host lacks is left out.
     /// A session's run is told it before it runs; it refuses nothing and is
     /// never recorded or read as a verdict
     /// (`a-forecast-forms-what-a-submit-would-and-changes-nothing`). `None`
@@ -479,9 +493,9 @@ impl Sluice<'_> {
     /// The run saves nothing of its place: what its tools built is shared
     /// through the host's caches, which its runs are given.
     ///
-    /// Every finished run, recorded or not, then leaves how it ended on its
-    /// place, after its results, so a reader that finds it recorded finds
-    /// the results. It decides nothing
+    /// Every finished run, recorded or not, leaves how it ended on its
+    /// place, and says that it is recorded once its results are, so a reader
+    /// that finds it recorded finds the results. It decides nothing
     /// (`a-sessions-place-keeps-its-last-runs-result`), so a failure to keep
     /// it is given back, never raised.
     ///
@@ -496,14 +510,28 @@ impl Sluice<'_> {
         command: bool,
         report: &RunReport,
     ) -> Result<Finished> {
-        self.finish_session_run(plan, session, started, command, report, None)
+        let finished = self.read_session(plan, session, started, command, report)?;
+        Ok(self.record_ended(plan, session, &started.place.name, finished))
     }
 
-    /// A run again of `first`'s unproven replays, finished as
-    /// [`Sluice::finish_session`] finishes a run, read and recorded on its
-    /// own; what the session is told and left on its place is the two runs
-    /// joined, this run's checks in place of the replays they ran.
-    pub fn finish_again(
+    /// [`Sluice::finish_session`] but for its results, which
+    /// [`Sluice::record_ended`] records once the session was told of them.
+    pub fn read_session(
+        &self,
+        plan: &SessionPlan,
+        session: &Session,
+        started: &SessionStart,
+        command: bool,
+        report: &RunReport,
+    ) -> Result<Finished> {
+        self.read_session_run(plan, session, started, command, report, None)
+    }
+
+    /// A run again of `first`'s unproven replays, read as
+    /// [`Sluice::read_session`] reads a run, its results its own; what the
+    /// session is told and left on its place is the two runs joined, this
+    /// run's checks in place of the replays they ran.
+    pub fn read_run_again(
         &self,
         plan: &SessionPlan,
         session: &Session,
@@ -511,10 +539,10 @@ impl Sluice<'_> {
         report: &RunReport,
         first: &Finished,
     ) -> Result<Finished> {
-        self.finish_session_run(plan, session, started, false, report, Some(first))
+        self.read_session_run(plan, session, started, false, report, Some(first))
     }
 
-    fn finish_session_run(
+    fn read_session_run(
         &self,
         plan: &SessionPlan,
         session: &Session,
@@ -527,10 +555,11 @@ impl Sluice<'_> {
             true => report.clone(),
             false => self.after_run(&started.run, &plan.policy.limits, report.clone())?,
         };
-        let recorded = self.record_finished(plan, session, started, command, report)?;
+        let recorded = self.may_record(session, started, command, report);
+        let to_record = matches!(recorded, Recorded::Written(_)).then(|| report.clone());
         let (report, unproven) = &match command {
             true => (report.clone(), Vec::new()),
-            false => self.read_replays(plan, &session.head, report.clone())?,
+            false => self.read_replays(plan, &session.head, report.clone()),
         };
         // The list, read as the round reads it, so `sluice exec` and the
         // gate agree; a command's exit is its own.
@@ -549,10 +578,78 @@ impl Sluice<'_> {
             None => (report.clone(), recorded),
             Some(f) => (
                 joined(&f.report, report),
-                joined_recorded(&f.recorded, recorded),
+                joined_recorded(&f.recorded, &recorded),
             ),
         };
         let recorded = recorded.clone();
+        let mut unrecorded = first.map_or_else(Vec::new, |f| f.unrecorded.clone());
+        unrecorded.extend(to_record);
+        let mut finished = Finished {
+            recorded,
+            report: report.clone(),
+            unkept: None,
+            unproven: unproven.clone(),
+            quarantined,
+            quarantine_unread,
+            unrecorded,
+        };
+        let place = &started.place.name;
+        finished.unkept = self.leave_finished(plan, session, place, command, &finished);
+        Ok(finished)
+    }
+
+    /// Records what `finished` still has to, and says so on `place`, where
+    /// how it ended is left already. Where the store's cloud is away this
+    /// waits for it, so what the checks found is told first.
+    pub fn record_ended(
+        &self,
+        plan: &SessionPlan,
+        session: &Session,
+        place: &str,
+        mut finished: Finished,
+    ) -> Finished {
+        if self.record_rest(plan, &session.head, &mut finished) {
+            self.leave_recorded(plan, session, place, &mut finished);
+        }
+        finished
+    }
+
+    /// Says on `place` that the results of `finished` are recorded, where
+    /// all are.
+    pub fn leave_recorded(
+        &self,
+        plan: &SessionPlan,
+        session: &Session,
+        place: &str,
+        finished: &mut Finished,
+    ) {
+        if matches!(finished.recorded, Recorded::Written(_)) {
+            finished.unkept = self.leave_finished(plan, session, place, false, finished);
+        }
+    }
+
+    /// Records the results that `finished` still has to, and leaves its place
+    /// as it is: what a run is owed whose run again never finished. False
+    /// where there are none.
+    pub fn record_rest(&self, plan: &SessionPlan, head: &Rev, finished: &mut Finished) -> bool {
+        let reports = std::mem::take(&mut finished.unrecorded);
+        for report in &reports {
+            let now = self.record_session(plan, head, report);
+            finished.recorded = joined_recorded(&finished.recorded, &now);
+        }
+        !reports.is_empty()
+    }
+
+    /// Leaves how `finished` ended on `place`, and says why where it cannot.
+    fn leave_finished(
+        &self,
+        plan: &SessionPlan,
+        session: &Session,
+        place: &str,
+        command: bool,
+        finished: &Finished,
+    ) -> Option<String> {
+        let report = &finished.report;
         let outcome = if report.timed_out {
             RunOutcome::TimedOut
         } else if passed(report) {
@@ -562,7 +659,8 @@ impl Sluice<'_> {
         } else {
             RunOutcome::NotRun
         };
-        let written = matches!(recorded, Recorded::Written(_));
+        let written =
+            finished.unrecorded.is_empty() && matches!(finished.recorded, Recorded::Written(_));
         // What the run is worth when its head is submitted: its passes,
         // recorded, under an executor the gate trusts, read as a ran result
         // is read, with the gate read from the branch's current revision. A
@@ -580,25 +678,9 @@ impl Sluice<'_> {
                     .iter()
                     .any(|t| t.outcome == Outcome::Pass && !report.never_cached.contains(&t.task)),
         });
-        let unkept = self
-            .leave_result(
-                &started.place.name,
-                &session.head,
-                command,
-                outcome,
-                written,
-                worth,
-            )
+        self.leave_result(place, &session.head, command, outcome, written, worth)
             .err()
-            .map(|e| format!("{e:#}"));
-        Ok(Finished {
-            recorded,
-            report: report.clone(),
-            unkept,
-            unproven: unproven.clone(),
-            quarantined,
-            quarantine_unread,
-        })
+            .map(|e| format!("{e:#}"))
     }
 
     /// A session run's own fails read against the repository's list as the
@@ -652,14 +734,15 @@ impl Sluice<'_> {
     /// with why (`a-replay-counts-only-through-a-trusted-pass-for-its-key`);
     /// a proven one whose key holds a counted fail too reads as `flaky`
     /// says, a fail in the report where it reads failed
-    /// (`a-flaky-key-reads-as-the-policy-says-whatever-came-first`). Nothing
-    /// of the reading is recorded or decides anything.
+    /// (`a-flaky-key-reads-as-the-policy-says-whatever-came-first`). Where the
+    /// store cannot say what it holds, nothing proves any of them. Nothing of
+    /// the reading is recorded or decides anything.
     fn read_replays(
         &self,
         plan: &SessionPlan,
         head: &Rev,
         mut report: RunReport,
-    ) -> Result<(RunReport, Vec<UnprovenKey>)> {
+    ) -> (RunReport, Vec<UnprovenKey>) {
         let replayed = |t: &sluice_seams::TaskResult| matches!(t.source, Source::Replayed { .. });
         let ask = report
             .tasks
@@ -670,10 +753,17 @@ impl Sluice<'_> {
                 ask.key(&t.task, &t.hash)
             });
         if ask == sluice_seams::ResultAsk::default() {
-            return Ok((report, Vec::new()));
+            return (report, Vec::new());
         }
-        let results = self.results_for(&plan.branch, &ask)?;
-        let home = self.home_system(&plan.base)?;
+        let held = self.results_for(&plan.branch, &ask);
+        let held = held.and_then(|held| Ok((held, self.home_system(&plan.base)?)));
+        let (results, home) = held.unwrap_or_else(|e| {
+            tracing::warn!(
+                sluice.branch = %plan.branch,
+                "nothing proves a replay, since the results could not be read: {e:#}"
+            );
+            (Vec::new(), None)
+        });
         let v = crate::verdict::read(
             &report,
             head,
@@ -699,7 +789,7 @@ impl Sluice<'_> {
                 t.outcome = Outcome::Fail;
             }
         }
-        Ok((report, v.unproven))
+        (report, v.unproven)
     }
 
     /// A session run that ended with no report, lost or stopped, leaves
@@ -744,19 +834,20 @@ impl Sluice<'_> {
         self.seams.checkout.ran(place, &last)
     }
 
-    fn record_finished(
+    /// Whether the results of a finished run may be recorded: none written
+    /// yet where they may, and else why nothing is.
+    fn may_record(
         &self,
-        plan: &SessionPlan,
         session: &Session,
         started: &SessionStart,
         command: bool,
         report: &RunReport,
-    ) -> Result<Recorded> {
+    ) -> Recorded {
         if command || report.timed_out {
-            return Ok(Recorded::Nothing);
+            return Recorded::Nothing;
         }
         if !session.dirty.is_empty() {
-            return Ok(Recorded::NotClean);
+            return Recorded::NotClean;
         }
         let worktree = started.place.path.to_string_lossy();
         // The worktree must still hold exactly the head the run started on
@@ -766,35 +857,47 @@ impl Sluice<'_> {
         match self.seams.driver.session(&worktree) {
             Ok(now) if now.head == session.head && now.dirty.is_empty() => {}
             Ok(now) => {
-                return Ok(Recorded::Changed {
+                return Recorded::Changed {
                     moved_to: (now.head != session.head).then_some(now.head),
                     paths: now.dirty,
-                })
+                }
             }
             Err(_) => {
-                return Ok(Recorded::Changed {
+                return Recorded::Changed {
                     moved_to: None,
                     paths: Vec::new(),
-                })
+                }
             }
         }
-        let n = self.record_session(plan, &session.head, &worktree, report)?;
-        Ok(Recorded::Written(n))
+        Recorded::Written(0)
     }
 
     /// A clean session run's observed results, recorded under their keys as
-    /// runs on `head` from `worktree`, a task a check was failed by as a
-    /// check (`a-task-that-failed-a-check-fails-it-under-its-own-key`); a
-    /// replay is never recorded as a run
+    /// runs on `head`, a task a check was failed by as a check
+    /// (`a-task-that-failed-a-check-fails-it-under-its-own-key`); a replay is
+    /// never recorded as a run
     /// (`an-outcome-is-observed-and-a-replay-says-it-is-one`). Returns how
-    /// many were written.
-    pub fn record_session(
+    /// many were written, or why not all could be: the checks ended before
+    /// it, so nothing here takes their outcome away.
+    pub fn record_session(&self, plan: &SessionPlan, head: &Rev, report: &RunReport) -> Recorded {
+        let mut kept = 0;
+        match self.record_results(plan, head, report, &mut kept) {
+            Ok(()) => Recorded::Written(kept),
+            Err(why) => Recorded::Refused {
+                kept,
+                why: format!("{why:#}"),
+            },
+        }
+    }
+
+    /// Writes the results of `report`, and counts in `kept` those that stand.
+    fn record_results(
         &self,
         plan: &SessionPlan,
         head: &Rev,
-        worktree: &str,
         report: &RunReport,
-    ) -> Result<usize> {
+        kept: &mut usize,
+    ) -> Result<()> {
         let now = self.now();
         // Ask for the results of the keys this run observed alone, never
         // the whole log.
@@ -813,8 +916,7 @@ impl Sluice<'_> {
         // (`a-replay-counts-only-through-a-trusted-pass-for-its-key`); none
         // where the policy names no system for it.
         let system = self.home_system(&plan.base)?;
-        let mut bytes = Vec::new();
-        let mut n = 0;
+        let mut lines = Vec::new();
         for t in report.tasks.iter().chain(&report.dependencies) {
             if !matches!(t.source, Source::Ran { .. }) {
                 continue;
@@ -825,18 +927,41 @@ impl Sluice<'_> {
                 &report.executor,
                 &plan.branch,
                 head,
-                Some(worktree),
+                // An agent's own, with no name: no event says its folder.
+                Some(""),
                 system.as_deref(),
             );
-            if !have.iter().any(|x| x.same_as(&r)) {
-                bytes.extend(crate::records::to_line(&r));
-                n += 1;
+            // The gate counts a result under its run's grant and limits alone.
+            let held = |x: &ResultLine| match (&x.executor, &r.executor) {
+                (Some(x), Some(r)) => same_limits(x, r),
+                _ => false,
+            };
+            if !have.iter().any(|x| x.same_as(&r) && held(x)) {
+                lines.push(r);
             }
         }
-        if !bytes.is_empty() {
-            self.seams.state.record_results(&bytes)?;
+        // One event for each part of them that one holds, with its signature.
+        // Each is a run of its own, which stands where a later one does not.
+        for lines in results::agent_parts(&lines) {
+            let mut signed = Vec::new();
+            if plan.rules.signed {
+                let bytes: Vec<u8> = lines.iter().flat_map(crate::records::to_line).collect();
+                signed = self.seams.state.signed(&plan.branch, &bytes)?.runs;
+            }
+            let of = results::AgentRun {
+                repository: &self.peer.repository,
+                branch: &plan.branch,
+                has_remote: self.seams.branch.remote(&plan.branch)?.is_some(),
+                host: &self.peer.name,
+                id: &crate::turns::new_id(&self.peer.name, &plan.branch),
+                executor: &report.executor,
+                never_cached: &report.never_cached,
+            };
+            let (events, brought) = results::agent_run(of, &lines, &signed);
+            self.seams.state.note(events, brought)?;
+            *kept += lines.len();
         }
-        Ok(n)
+        Ok(())
     }
 }
 
@@ -878,10 +1003,21 @@ fn joined(first: &RunReport, again: &RunReport) -> RunReport {
 
 /// What two runs recorded, as one: their results written, counted
 /// together, or why the one that wrote none did not.
-fn joined_recorded(first: &Recorded, again: Recorded) -> Recorded {
+fn joined_recorded(first: &Recorded, again: &Recorded) -> Recorded {
     match (first, again) {
         (Recorded::Written(a), Recorded::Written(b)) => Recorded::Written(a + b),
-        (Recorded::Written(_), again) => again,
+        (Recorded::Written(a), Recorded::Refused { kept: b, why })
+        | (Recorded::Refused { kept: a, why }, Recorded::Refused { kept: b, .. }) => {
+            Recorded::Refused {
+                kept: a + b,
+                why: why.clone(),
+            }
+        }
+        (Recorded::Refused { kept, why }, Recorded::Written(b)) => Recorded::Refused {
+            kept: kept + b,
+            why: why.clone(),
+        },
+        (Recorded::Written(_), again) => again.clone(),
         (first, _) => first.clone(),
     }
 }
@@ -957,8 +1093,8 @@ impl Sluice<'_> {
     /// ended and its scratch directory, ports and record let go, the
     /// worktree left as it is; logged `released` with what was accepted in
     /// its branch's records, under the branch's lock. `false` when sluice
-    /// holds no place for it.
-    pub fn accept_session(&self, worktree: &str) -> Result<bool> {
+    /// holds no place for it. `by` is who accepted it.
+    pub fn accept_session(&self, worktree: &str, by: &str) -> Result<bool> {
         let Some(adopted) = self.seams.checkout.adopted(worktree)? else {
             return Ok(false);
         };
@@ -975,7 +1111,14 @@ impl Sluice<'_> {
             false => Some(self.seams.state.wait_lock(&adopted.branch)?),
         };
         self.seams.checkout.free(&adopted.name)?;
-        self.log_accepted(&adopted.branch, &adopted.name, Some(worktree), failed)?;
+        let how = Releasing::Accepted(failed);
+        self.say_released(
+            &adopted.branch,
+            &adopted.name,
+            Some(worktree),
+            how,
+            Some(by),
+        )?;
         Ok(true)
     }
 
@@ -1031,19 +1174,11 @@ impl Sluice<'_> {
                     sluice.branch = %p.branch,
                 );
                 if !p.branch.is_empty() {
-                    let now = self.now();
-                    let logged = self.update(&p.branch, |l| {
-                        l.log(
-                            &now,
-                            Event::Gone {
-                                place: p.name.clone(),
-                                worktree: Some(worktree.clone()),
-                                ran: gone.ran,
-                                failed: gone.failed.clone(),
-                            },
-                        );
-                        Ok(())
-                    });
+                    let how = Releasing::Gone {
+                        ran: gone.ran,
+                        failed: gone.failed.clone(),
+                    };
+                    let logged = self.say_released(&p.branch, &p.name, Some(&worktree), how, None);
                     // A `gone` line that cannot be written leaves the place
                     // freed all the same: the profile let it go.
                     if let Err(e) = logged {
@@ -1311,6 +1446,142 @@ mod tests {
         assert_eq!(last.reused, Some(true));
     }
 
+    /// The ends of the agents' own runs that `f`'s store holds, in order.
+    fn ends(f: &Fakes) -> Vec<sluice_events::v8::AgentRunFinished> {
+        let end = |event| match event {
+            sluice_events::Event::AgentRunFinished(end) => Some(end),
+            _ => None,
+        };
+        f.world.events().into_iter().filter_map(end).collect()
+    }
+
+    /// `an-outcome-is-observed-and-a-replay-says-it-is-one`: a run whose first
+    /// result is a replay records what it ran alone, under the grant and the
+    /// reach that held it, which are not those of the replay's own run.
+    #[test]
+    fn a_run_that_starts_with_a_replay_says_what_held_what_it_ran() {
+        let (f, head) = with_a_live_check();
+        f.world.task("a:test", "a/");
+        f.world.task("b:test", "b/");
+        f.world.grant(Some("open:1"));
+        exec(&f);
+
+        let next = f.world.work(&head, &[("b/lib", Some("1"))]);
+        f.world.session("/w/a", "agent-a", &next);
+        f.world.replays("a:live");
+        f.world.grant(Some("open:2"));
+        let (ran, _) = exec(&f);
+        assert!(
+            matches!(ran.report.tasks[0].source, Source::Replayed { .. }),
+            "{:?}",
+            ran.report.tasks
+        );
+        assert_eq!(ran.recorded, super::Recorded::Written(1));
+        let ends = ends(&f);
+        assert_eq!(ends.len(), 2);
+        assert_eq!(ends[0].executor_grant.as_deref(), Some("open:1"));
+        let end = &ends[1];
+        assert_eq!(end.executor_grant.as_deref(), Some("open:2"));
+        assert_eq!(end.revision, next.0);
+        let checks: Vec<_> = end.check_results.iter().collect();
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        assert_eq!(
+            (checks[0].check.as_str(), checks[0].from_cache),
+            ("b:test", false)
+        );
+    }
+
+    /// A run whose check gives no report, or one that nobody can read, is
+    /// recorded as it ended and names no test.
+    #[test]
+    fn a_run_with_no_report_names_no_test() {
+        use sluice_events::v8::AgentRunFinishedCheckResultsItemOutcome as Said;
+        let unread = sluice_seams::TaskTests::Unread {
+            why: "no such file".into(),
+        };
+        for report in [None, Some(unread)] {
+            let (f, _) = with_a_live_check();
+            f.world.flaky("a:live", &[Outcome::Fail]);
+            f.world.tests_of("a:live", report.clone());
+            let (finished, _) = exec(&f);
+            assert!(!super::passed(&finished.report));
+            assert_eq!(finished.recorded, super::Recorded::Written(1));
+            let end = ends(&f).remove(0);
+            let check = &end.check_results[0];
+            assert!(matches!(check.outcome, Said::Failed), "{check:?}");
+            assert!(check.failed_tests.is_empty());
+            assert_eq!(check.test_report_sha256.is_some(), report.is_some());
+            if report.is_some() {
+                assert_eq!(check.failed_test_count, None);
+            }
+        }
+    }
+
+    /// `a-keys-results-are-weighed-only-under-one-grant`: the pass that an
+    /// agent's own run recorded answers for a replay of its key under the
+    /// same grant, and for none under another.
+    #[test]
+    fn a_pass_of_a_run_counts_only_under_its_grant() {
+        let (f, _) = with_a_live_check();
+        f.world.task("a:test", "a/");
+        f.world.grant(Some("open:1"));
+        exec(&f);
+        f.world.replays("a:live");
+        let (alike, _) = exec(&f);
+        assert!(alike.unproven.is_empty(), "{:?}", alike.unproven);
+
+        f.world.grant(Some("open:2"));
+        let (other, _) = exec(&f);
+        let unproven: Vec<&str> = other.unproven.iter().map(|u| u.task.as_str()).collect();
+        assert_eq!(unproven, ["a:live", "a:test"]);
+        assert_eq!(ends(&f).len(), 1, "a replay is no run");
+    }
+
+    /// The store refuses the run's event: what the checks found stands, and
+    /// neither the store nor the worktree's last result says that it is kept.
+    #[test]
+    fn a_run_that_the_store_refuses_keeps_its_outcome() {
+        let (f, _) = with_a_live_check();
+        f.world.task("a:test", "a/");
+        f.world.refuse_facts(Some("the disk is full"));
+        let (finished, last) = exec(&f);
+        let refused = super::Recorded::Refused {
+            kept: 0,
+            why: "the disk is full".into(),
+        };
+        assert_eq!(finished.recorded, refused);
+        assert!(super::passed(&finished.report));
+        assert_eq!(last.outcome, sluice_seams::RunOutcome::Pass);
+        assert_eq!((last.recorded, last.reused), (false, Some(false)));
+        assert!(f.world.events().is_empty());
+    }
+
+    /// One result that no signature can hold: nothing of the run is recorded,
+    /// and what its checks found stands.
+    #[test]
+    fn a_run_with_a_result_too_large_to_sign_keeps_its_outcome() {
+        let f = Fakes::new();
+        let policy = signed(true, "box", "other", None, "");
+        let base = f
+            .world
+            .init("main", &[(POLICY_PATH, &policy), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        f.world.on_remote("main");
+        f.world.signs_as("box");
+        let head = f.world.work(&base, &[("a/lib", Some("2"))]);
+        f.world.session("/w/a", "agent-a", &head);
+        f.world.too_large(Some("a:test"));
+        let (finished, last) = exec(&f);
+        let refused = super::Recorded::Refused {
+            kept: 0,
+            why: "the result of a:test is too large".into(),
+        };
+        assert_eq!(finished.recorded, refused);
+        assert!(super::passed(&finished.report));
+        assert!(!last.recorded);
+        assert!(f.world.events().is_empty());
+    }
+
     /// `each-run-gets-the-cores-of-its-cost@8dc90c05b3bb`: an agent's
     /// `sluice exec main` of its worktree's checks costs what the policy at
     /// the branch's revision gives the checks its run holds, one core of
@@ -1479,14 +1750,8 @@ mod tests {
                 Some("macos-arm64"),
             );
             f.world.signs_as(signer);
-            studio
-                .seams
-                .state
-                .record_results(&crate::records::to_line(&line))
-                .unwrap();
-            let (_, unproven) = studio
-                .read_replays(&plan, &plan.base, replay.clone())
-                .unwrap();
+            f.world.record_results(&crate::records::to_line(&line));
+            let (_, unproven) = studio.read_replays(&plan, &plan.base, replay.clone());
             unproven.into_iter().map(|u| u.why).collect::<Vec<_>>()
         };
         assert_eq!(
@@ -1709,13 +1974,15 @@ mod tests {
             task: "a:test".into(),
             test: REFUND.into(),
             state: sluice_seams::QuarantineState::Quarantined,
-            branch: "bolt/x".into(),
-            combination: "c0".into(),
+            branch: Some("bolt/x".into()),
+            combination: Some("c0".into()),
             found_at: "2026-10-27T09:00:00Z".into(),
             quarantined_at: Some("2026-10-27T09:00:00Z".into()),
             approvers: Vec::new(),
             passes: 0,
             released_at: None,
+            moved: false,
+            cause: None,
         }]);
         let report = sluice_seams::TaskTests::Read {
             failed: vec![REFUND.into()],

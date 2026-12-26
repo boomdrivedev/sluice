@@ -4,24 +4,26 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{anyhow, Context, Result};
-use sluice_seams::{Changes, Rev, Snapshot};
+use sluice_events::host::Event as HostEvent;
+use sluice_seams::{BesideWhy, Brought, Changes, KeptSubmitter, Own, Rev, Snapshot};
 
+use crate::host_facts::{HostFacts, FACTS_FILE};
+use crate::machine::{Change, Turn};
 use crate::records::{
     finished_file, parse_lines, submission_file, to_document, to_line, AskedChecks, BranchDoc,
-    Candidate, Ended, Event, FailedTask, FinishedLine, HomeDoc, InStep, LogLine, OutboxItem,
-    QueueStep, RefusedWrite, RunLog, RunState, State, Submission, SystemRun, WayBack, BRANCH_FILE,
-    FINISHED_INDEX, HOME_FILE, LOG_FILE,
+    Candidate, CandidateState, Ended, Event, FailedTask, FinishedLine, InStep, LogLine, OutboxItem,
+    QueueStep, RunLog, RunState, State, StoodOn, Submission, SystemRun, WayBack, BRANCH_FILE,
+    FINISHED_INDEX, LOG_FILE,
 };
-use crate::refused_writes::{command_of, ends, stands, STANDING};
+
+/// The most combinations that land together, the bound of a landing's event.
+pub(crate) const LANDS_AT_ONCE: usize = 100;
 
 #[derive(Clone, Debug)]
 pub struct Line {
     pub branch: String,
     pub version: u64,
     pub doc: BranchDoc,
-    /// The home document, `None` where the records hold none; written back
-    /// with the rest where it changed.
-    pub home: Option<HomeDoc>,
     /// The submissions in the live records: every one not yet moved to
     /// the finished records.
     pub subs: BTreeMap<u64, Submission>,
@@ -37,6 +39,29 @@ pub struct Line {
     steps_ended: Vec<EndedStep>,
     original: BTreeMap<String, Vec<u8>>,
     appended: Vec<u8>,
+    /// What this process knows of its own lead of the branch.
+    pub own: Own,
+    /// The events decided over it since it was read, in order, which its
+    /// next write commits.
+    pub(crate) pending: Vec<sluice_events::Event>,
+    /// The files that they name.
+    pub(crate) brought: Brought,
+    /// The results that they record and that the branch's gate counts, one
+    /// JSON document per line, which no read of the store gives before they
+    /// are committed.
+    pub(crate) counted: Vec<u8>,
+    /// The submitters that this computer alone keeps, of the submissions
+    /// that they make.
+    pub(crate) submitters: Vec<KeptSubmitter>,
+    /// What this computer read work to wait behind, with why, which no
+    /// event says.
+    pub(crate) waits_behind: BTreeMap<u64, (u64, BesideWhy)>,
+    /// What is so of the branch on this computer alone, which lies over
+    /// `doc` as well.
+    pub(crate) facts: HostFacts,
+    /// The events of the computer's own store that say what of it changed
+    /// since it was read.
+    pub(crate) host_events: Vec<HostEvent>,
 }
 
 /// What owns runs, as a round reads it: a combination, or a landed revision
@@ -51,6 +76,8 @@ pub struct RunOwner {
     pub submissions: Vec<u64>,
     /// The revision a combination was formed on; `None` for an asked one.
     pub on: Option<Rev>,
+    /// The branch's revisions that it stood on before.
+    pub stood_on: Vec<StoodOn>,
     pub runs: Vec<SystemRun>,
     pub opened: Option<String>,
     /// Whether its runs run every check they hold.
@@ -96,6 +123,7 @@ impl From<&Candidate> for RunOwner {
             revision: c.revision.clone(),
             submissions: c.submissions.clone(),
             on: Some(c.on.clone()),
+            stood_on: c.stood_on.clone(),
             runs: c.runs.clone(),
             opened: c.opened.clone(),
             every_check: c.every_check,
@@ -112,6 +140,7 @@ impl From<&AskedChecks> for RunOwner {
             revision: a.revision.clone(),
             submissions: Vec::new(),
             on: None,
+            stood_on: a.stood_on.clone(),
             runs: a.runs.clone(),
             opened: None,
             every_check: true,
@@ -171,17 +200,10 @@ pub struct OwnerMut<'l> {
 
 impl Line {
     pub fn load(branch: &str, snapshot: Snapshot) -> Result<Line> {
-        let doc = match snapshot.files.get(BRANCH_FILE) {
+        let mut doc: BranchDoc = match snapshot.files.get(BRANCH_FILE) {
             Some(bytes) => serde_json::from_slice(bytes)
                 .with_context(|| format!("reading {branch}'s {BRANCH_FILE}"))?,
             None => BranchDoc::new(branch),
-        };
-        let home = match snapshot.files.get(HOME_FILE) {
-            Some(bytes) => Some(
-                serde_json::from_slice(bytes)
-                    .with_context(|| format!("reading {branch}'s {HOME_FILE}"))?,
-            ),
-            None => None,
         };
         let mut subs = BTreeMap::new();
         for (path, bytes) in &snapshot.files {
@@ -199,12 +221,20 @@ impl Line {
                 .collect(),
             None => BTreeMap::new(),
         };
+        let facts = match snapshot.files.get(FACTS_FILE) {
+            Some(bytes) => {
+                let facts = HostFacts::parse(bytes)
+                    .with_context(|| format!("reading {branch}'s {FACTS_FILE}"))?;
+                facts.lay_over(&mut doc);
+                facts
+            }
+            None => HostFacts::default(),
+        };
         let read_states = subs.values().map(|s| (s.id, s.state)).collect();
         Ok(Line {
             branch: branch.into(),
             version: snapshot.version,
             doc,
-            home,
             subs,
             finished,
             read_states,
@@ -212,7 +242,46 @@ impl Line {
             steps_ended: Vec::new(),
             original: snapshot.files,
             appended: Vec::new(),
+            own: Own::default(),
+            pending: Vec::new(),
+            counted: Vec::new(),
+            brought: Brought::default(),
+            submitters: Vec::new(),
+            waits_behind: BTreeMap::new(),
+            facts,
+            host_events: Vec::new(),
         })
+    }
+
+    /// Takes what `change`, decided in `turn`, says of this computer alone
+    /// into the line, with the events that its own store is to keep.
+    pub(crate) fn notes(&mut self, turn: &Turn, change: &Change) {
+        let made = self.host_events.len();
+        let events = self.facts.says(turn, &self.branch, change, made);
+        self.host_events.extend(events);
+        self.facts.lay_over(&mut self.doc);
+    }
+
+    /// The number of each submission, by the id that the events name it with.
+    pub fn ids(&self) -> BTreeMap<String, u64> {
+        let finished = self.finished.values().map(|f| (&f.uid, f.id));
+        let live = self.subs.values().map(|s| (&s.uid, s.id));
+        let named = finished.chain(live);
+        named
+            .filter_map(|(uid, id)| Some((uid.clone()?, id)))
+            .collect()
+    }
+
+    /// The submissions of the branch `work` that were sent back.
+    pub fn sent_back(&self, work: &str) -> Vec<u64> {
+        let of = |s: &&Submission| s.from.worktree == work && s.state.is_sent_back();
+        self.subs.values().filter(of).map(|s| s.id).collect()
+    }
+
+    /// The id by which the events name the submission `number`.
+    pub fn id_of(&self, number: u64) -> Option<String> {
+        let live = self.subs.get(&number).and_then(|s| s.uid.clone());
+        live.or_else(|| self.finished.get(&number)?.uid.clone())
     }
 
     /// Each submission this write ends, landed or withdrawn where it was
@@ -247,6 +316,74 @@ impl Line {
             .map(|s| s.id)
             .collect();
         self.taken_in.extend(intake);
+    }
+
+    /// How many combinations are tested at once under a gate that allows
+    /// `parallel`, no more than one landing holds. A branch that has judged
+    /// none starts at its widest.
+    pub fn window(&self, parallel: usize) -> usize {
+        let parallel = parallel.min(LANDS_AT_ONCE);
+        match self.doc.window {
+            0 => parallel,
+            window => window.clamp(1, parallel),
+        }
+    }
+
+    /// The branch's combinations on its revision, in the queue's order.
+    pub fn chain(&self) -> Vec<String> {
+        let on = |c: &&Candidate| Some(&c.on) == self.doc.base.as_ref();
+        let mut chain: Vec<&Candidate> = self.doc.candidates.iter().filter(on).collect();
+        chain.sort_by_key(|c| c.submissions.len());
+        chain.into_iter().map(|c| c.id.clone()).collect()
+    }
+
+    /// Read each queued submission's state from the combinations and the
+    /// holds. One whose own combination passed is passed, though a deeper
+    /// one that holds it is under test. One that no combination holds waits
+    /// where a hold keeps it, where what it lands after has not landed, or
+    /// while the forge refuses the landing that stands; otherwise it is
+    /// queued, to be formed.
+    pub fn derive_states(&mut self) {
+        let mut under_test: BTreeSet<u64> = BTreeSet::new();
+        let mut own: BTreeMap<u64, CandidateState> = BTreeMap::new();
+        // One that holds a submission that left says nothing of the others.
+        let live = |id: &u64| self.subs.get(id).is_some_and(|s| !s.state.is_out());
+        let base = self.doc.base.as_ref();
+        let on = self.doc.candidates.iter().filter(|c| Some(&c.on) == base);
+        for c in on.filter(|c| c.submissions.iter().all(live)) {
+            if c.state.under_test() {
+                under_test.extend(c.submissions.iter().copied());
+            }
+            own.insert(c.newest(), c.state);
+        }
+        let refused = self
+            .doc
+            .landing
+            .as_ref()
+            .is_some_and(|l| l.refused.is_some());
+        let mut held = self.kept_by_hold();
+        held.extend(
+            self.doc
+                .gate_held
+                .iter()
+                .flat_map(|h| h.ids.iter().copied()),
+        );
+        let landed = self.landed();
+        for s in self.subs.values_mut() {
+            if s.state.is_out() || matches!(s.state, State::Landing | State::Refused) {
+                continue;
+            }
+            let waits =
+                || refused || held.contains(&s.id) || s.after.iter().any(|a| !landed.contains(a));
+            s.state = match own.get(&s.id) {
+                Some(CandidateState::Passed) => State::Passed,
+                _ if under_test.contains(&s.id) => State::Testing,
+                Some(state) if state.failed() => State::Testing,
+                Some(_) => State::Queued,
+                None if waits() => State::Waiting,
+                None => State::Queued,
+            };
+        }
     }
 
     /// The step submission `s` stands in once this write is kept: intake
@@ -310,6 +447,7 @@ impl Line {
             s.step = step.map(|name| InStep::new(name, now));
         }
         self.steps_ended.extend(ended);
+        self.taken_in.clear();
     }
 
     /// Each step this write ended, as [`Line::ended`] names each life: each
@@ -376,10 +514,15 @@ impl Line {
         let Some(held) = self.candidate(candidate).map(|c| c.submissions.clone()) else {
             return;
         };
-        for id in held {
-            if let Some(s) = self.subs.get_mut(&id) {
+        self.no_outcome_on(&held, &ended.at);
+    }
+
+    /// Count one run with no outcome on each of `submissions`, at `at`.
+    pub(crate) fn no_outcome_on(&mut self, submissions: &[u64], at: &str) {
+        for id in submissions {
+            if let Some(s) = self.subs.get_mut(id) {
                 s.runs_with_no_outcome += 1;
-                s.keep_way_back(QueueStep::Gate, WayBack::NoOutcome, &ended.at);
+                s.keep_way_back(QueueStep::Gate, WayBack::NoOutcome, at);
             }
         }
     }
@@ -447,11 +590,9 @@ impl Line {
     }
 
     /// Whether submission `s` is done with: landed or withdrawn, with no
-    /// outcome still to tell, no landing under way and no combination
-    /// that names it. Its records then move to the finished ones.
+    /// landing under way and no combination that names it. Its records then move to the finished ones.
     fn done_with(&self, s: &Submission) -> bool {
         s.state.is_final()
-            && !self.doc.outbox.iter().any(|o| o.submission == s.id)
             && !self
                 .doc
                 .landing
@@ -466,10 +607,14 @@ impl Line {
 
     /// The log as written so far, for a reader.
     pub fn read_log(snapshot: &Snapshot) -> Result<Vec<LogLine>> {
-        match snapshot.files.get(LOG_FILE) {
-            Some(bytes) => parse_lines(bytes),
-            None => Ok(Vec::new()),
-        }
+        let log = match snapshot.files.get(LOG_FILE) {
+            Some(bytes) => parse_lines(bytes)?,
+            None => Vec::new(),
+        };
+        Ok(match snapshot.files.get(FACTS_FILE) {
+            Some(bytes) => HostFacts::parse(bytes)?.with_lines(log),
+            None => log,
+        })
     }
 
     /// The revision of the last landing the log records, as read: lines
@@ -541,8 +686,9 @@ impl Line {
         {
             return;
         }
-        if !self.doc.outbox.iter().any(|o| o.id == item.id) {
-            self.doc.outbox.push(item);
+        let outbox = &mut self.doc.outbox;
+        if !outbox.iter().any(|o| o.id == item.id) {
+            outbox.push(item);
         }
     }
 
@@ -583,17 +729,8 @@ impl Line {
     /// formed again. The submissions that left, where it was dropped;
     /// `None` where no held landing has lost one, and nothing changes.
     pub fn drop_left_landing(&mut self) -> Option<Vec<u64>> {
-        let landing = self.doc.landing.clone().filter(|l| l.refused.is_some())?;
-        let left: Vec<u64> = landing
-            .ids
-            .iter()
-            .copied()
-            .filter(|id| self.subs.get(id).is_none_or(|s| s.state.is_out()))
-            .collect();
-        if left.is_empty() {
-            return None;
-        }
-        self.doc.landing = None;
+        let left = self.left_landing()?;
+        let landing = self.doc.landing.take()?;
         for id in &landing.ids {
             if let Some(s) = self.subs.get_mut(id).filter(|s| s.state == State::Refused) {
                 s.state = State::Queued;
@@ -603,6 +740,19 @@ impl Line {
             }
         }
         Some(left)
+    }
+
+    /// The submissions of the landing that the forge refused which have left
+    /// the queue; `None` where no such landing stands, or none has left.
+    pub fn left_landing(&self) -> Option<Vec<u64>> {
+        let landing = self.doc.landing.as_ref().filter(|l| l.refused.is_some())?;
+        let left: Vec<u64> = landing
+            .ids
+            .iter()
+            .copied()
+            .filter(|id| self.subs.get(id).is_none_or(|s| s.state.is_out()))
+            .collect();
+        (!left.is_empty()).then_some(left)
     }
 
     pub fn sub_mut(&mut self, id: u64) -> &mut Submission {
@@ -654,6 +804,34 @@ impl Line {
         )
     }
 
+    /// The branch with what this process knows of its own lead of it.
+    pub fn with_own(mut self, own: sluice_seams::Own) -> Line {
+        self.own = own;
+        self.mark_unplaceable();
+        self
+    }
+
+    /// This process read submission `id` to wait behind `behind`, for `why`.
+    pub(crate) fn waits_behind_of(&mut self, id: u64, behind: u64, why: BesideWhy) {
+        self.waits_behind.insert(id, (behind, why));
+        if let Some(s) = self.subs.get_mut(&id) {
+            s.beside = Some(crate::records::Beside::Behind { behind, why });
+        }
+    }
+
+    /// Marks each open run that this process last found no live executor for.
+    pub(crate) fn mark_unplaceable(&mut self) {
+        let none = &self.own.unplaceable;
+        let candidates = self.doc.candidates.iter_mut();
+        let candidates = candidates.map(|c| (&c.id, &mut c.runs));
+        let asked = self.doc.asked.iter_mut().map(|a| (&a.id, &mut a.runs));
+        for (id, runs) in candidates.chain(asked) {
+            for (n, r) in runs.iter_mut().enumerate() {
+                r.no_executor = r.state == RunState::Open && none.contains(&(id.clone(), n));
+            }
+        }
+    }
+
     /// The owner of the runs under `id`.
     pub fn owner(&self, id: &str) -> Option<RunOwner> {
         self.owners().find(|o| o.id == id)
@@ -688,6 +866,15 @@ impl Line {
         }
     }
 
+    /// What failed in run `run` under `id`, to say more of it.
+    pub fn failed_mut(&mut self, id: &str, run: usize) -> Option<&mut Vec<FailedTask>> {
+        if let Some(at) = self.doc.candidates.iter().position(|c| c.id == id) {
+            return Some(&mut self.doc.candidates[at].failed);
+        }
+        let asked = self.doc.asked.iter_mut().find(|a| a.id == id)?;
+        asked.failed.get_mut(&run)
+    }
+
     /// Where what run `run` under `id` printed is kept.
     pub fn add_run_log(&mut self, id: &str, run: usize, log: RunLog) {
         if let Some(c) = self.candidate_mut(id) {
@@ -707,104 +894,67 @@ impl Line {
         self.doc.candidates.iter_mut().find(|c| c.id == id)
     }
 
-    /// Take out every cause of refused writes, of any host, that no longer
-    /// stands at `now`, and log the end of each at its last refused write
-    /// and a day, in the order they ended; one whose last cannot be read
-    /// ends at `now`
-    /// (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
-    pub fn end_refused_writes(&mut self, now: &str) {
-        let (standing, mut ended): (Vec<_>, Vec<_>) = std::mem::take(&mut self.doc.refused_writes)
-            .into_iter()
-            .partition(|c| stands(c, now));
-        self.doc.refused_writes = standing;
-        ended.sort_by_key(ends);
-        for cause in ended {
-            let at = ends(&cause).map_or_else(
-                || now.to_string(),
-                |t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-            );
-            self.end_refused_write(&at, cause);
-        }
-    }
-
-    /// A write to `reference` on `host` the protection refused at `now`, by
-    /// `by` as git ran it, from `from` to `to`, `None` for a deletion.
-    /// Causes past their day are ended first. A standing cause counts it
-    /// with no line; any other is logged as `protected` and stands, putting
-    /// out the host's cause refused longest ago when it is past the twenty
-    /// (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
-    pub fn refuse_write(
-        &mut self,
-        now: &str,
-        host: &str,
-        reference: &str,
-        by: &str,
-        from: &Rev,
-        to: Option<&Rev>,
-    ) {
-        self.end_refused_writes(now);
-        let command = command_of(by);
-        if let Some(cause) = self
-            .doc
-            .refused_writes
-            .iter_mut()
-            .find(|c| c.key() == (host, reference, command.as_str()))
-        {
-            cause.times += 1;
-            cause.last = now.into();
-            cause.from = from.clone();
-            cause.to = to.cloned();
-            return;
-        }
-        self.log(
-            now,
-            Event::Protected {
-                reference: reference.into(),
-                from: from.clone(),
-                to: to.cloned(),
-                by: by.into(),
-                host: Some(host.into()),
-            },
-        );
-        self.doc.refused_writes.push(RefusedWrite {
-            host: host.into(),
-            reference: reference.into(),
-            command,
-            times: 1,
-            first: now.into(),
-            last: now.into(),
-            from: from.clone(),
-            to: to.cloned(),
+    /// Fails where the branch is not what its events make of it as it was
+    /// read: something was written into it that no event says, and every
+    /// copy of the store would lose it.
+    #[cfg(debug_assertions)]
+    pub(crate) fn is_what_its_events_give(&self, client: &str) -> Result<()> {
+        let read = Snapshot {
+            version: self.version,
+            files: self.original.clone(),
+        };
+        let mut given = Line::load(&self.branch, read)?;
+        let ids = self.ids();
+        let first = self.pending.iter().find_map(|event| match event {
+            sluice_events::Event::WorkSubmitted(e) => ids.get(&e.submission_id).copied(),
+            _ => None,
         });
-        let held = self.doc.refused_writes.iter().filter(|c| c.host == host);
-        if held.count() > STANDING {
-            let oldest = self
-                .doc
-                .refused_writes
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| c.host == host)
-                .min_by_key(|(_, c)| c.last_at())
-                .map(|(i, _)| i);
-            if let Some(i) = oldest {
-                let cause = self.doc.refused_writes.remove(i);
-                self.end_refused_write(now, cause);
+        let events = &self.pending;
+        crate::machine::log::read_own(&mut given, events, client, &self.brought, first);
+        // What this computer alone keeps is in no event.
+        let bare = |line: &Line| -> Result<serde_json::Value> {
+            let mut subs = line.subs.clone();
+            for s in subs.values_mut() {
+                s.from.path = None;
+                s.from.session = None;
+                if s.from.by_name() {
+                    s.from.head = None;
+                }
+                s.trace = None;
+                s.span = None;
+                s.beside = s
+                    .beside
+                    .take()
+                    .filter(|b| *b == crate::records::Beside::Landed);
+            }
+            let log: Vec<LogLine> = parse_lines(&line.appended)?;
+            let mut doc = line.doc.clone();
+            HostFacts::default()
+                .of(&self.facts.host, &BTreeMap::new())
+                .lay_over(&mut doc);
+            Ok(serde_json::json!({ "doc": doc, "subs": subs, "log": log }))
+        };
+        let (here, given) = (bare(self)?, bare(&given)?);
+        for part in ["doc", "subs", "log"] {
+            if here[part] != given[part] {
+                let differs = match (&here[part], &given[part]) {
+                    (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+                        let keys: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+                        let of = |k: &&String| a.get(*k) != b.get(*k);
+                        let of = keys.into_iter().filter(of);
+                        of.map(|k| format!("{k}: {:?}\nand not {:?}", a.get(k), b.get(k)))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    }
+                    (a, b) => format!("{a}\nand not {b}"),
+                };
+                return Err(anyhow!(
+                    "{}'s {part} holds what no event says: {differs}",
+                    self.branch
+                ));
             }
         }
-    }
-
-    fn end_refused_write(&mut self, at: &str, cause: RefusedWrite) {
-        self.log(
-            at,
-            Event::ProtectedEnded {
-                host: cause.host,
-                reference: cause.reference,
-                command: cause.command,
-                times: cause.times,
-                first: cause.first,
-                last: cause.last,
-            },
-        );
+        Ok(())
     }
 
     /// Every file whose bytes changed, and the log lines appended. A write
@@ -822,9 +972,6 @@ impl Line {
                 }
             };
             put(BRANCH_FILE.into(), to_document(&self.doc));
-            if let Some(home) = &self.home {
-                put(HOME_FILE.into(), to_document(home));
-            }
             for s in self.subs.values() {
                 if !self.done_with(s) {
                     put(submission_file(s.id), to_document(s));
@@ -847,6 +994,7 @@ impl Line {
                 state: s.state,
                 worktree: s.from.worktree.clone(),
                 subject: s.subject.clone(),
+                uid: s.uid.clone(),
             }));
         }
         if !self.appended.is_empty() {
@@ -975,7 +1123,9 @@ mod tests {
                 not_run_runs: 0,
                 passed_at: None,
                 carries: Vec::new(),
+                stood_on: Vec::new(),
                 not_asked: Vec::new(),
+                quarantined: Vec::new(),
             })
             .collect();
         let files = std::iter::once((BRANCH_FILE.to_string(), to_document(&doc)))
@@ -1178,6 +1328,8 @@ mod tests {
             untaken,
             never_cached: Vec::new(),
             settings: Vec::new(),
+            unproven: Vec::new(),
+            quarantine_unread: None,
         };
         let mut line = reading(&[(1, "testing"), (2, "testing")], &[("1", &[1, 2])]);
         let ends = [
@@ -1212,14 +1364,17 @@ mod tests {
     /// `sluices-outcomes-are-events-of-its-store`: a decided outcome is
     /// queued for the round's outbox and nothing of its delivery is
     /// written: no `deliveries.jsonl`, live or finished, and no `handed` or
-    /// `confirmed` line, whether its submission stays live or moves to the
-    /// finished records once its item goes.
+    /// `confirmed` line. Its submission moves to the finished records while
+    /// its item stands.
     #[test]
     fn a_branchs_records_hold_no_delivery() {
         let mut line = reading(&[(12, "landed")], &[]);
         line.push_outcome(OutboxItem {
             id: "12:landed".into(),
             submission: 12,
+            host: None,
+            drive: None,
+            refused: false,
             outcome: crate::records::DecidedRecord::Landed {
                 landed_as: Rev::new("abc1234"),
                 beside: false,
@@ -1229,32 +1384,25 @@ mod tests {
         let queued = line.changes();
         assert_eq!(line.doc.outbox.len(), 1);
         assert!(
-            !queued.remove.contains(&submission_file(12)),
-            "live while its item stands"
+            queued.remove.contains(&submission_file(12)),
+            "moved while its item stands"
         );
-        // The queued write stands; the round's next write lets the item go.
-        line.original.extend(queued.put.clone());
-        line.doc.outbox.clear();
-        let moved = line.changes();
-        assert!(moved.remove.contains(&submission_file(12)), "moved");
-        for changes in [queued, moved] {
-            assert!(
-                paths(&changes)
-                    .iter()
-                    .all(|p| !p.ends_with("deliveries.jsonl")),
-                "{:?}",
-                paths(&changes)
-            );
-            let log = changes
-                .append
-                .get(LOG_FILE)
-                .map(|b| String::from_utf8(b.clone()).unwrap())
-                .unwrap_or_default();
-            assert!(
-                !log.contains("\"handed\"") && !log.contains("\"confirmed\""),
-                "{log}"
-            );
-        }
+        assert!(
+            paths(&queued)
+                .iter()
+                .all(|p| !p.ends_with("deliveries.jsonl")),
+            "{:?}",
+            paths(&queued)
+        );
+        let log = queued
+            .append
+            .get(LOG_FILE)
+            .map(|b| String::from_utf8(b.clone()).unwrap())
+            .unwrap_or_default();
+        assert!(
+            !log.contains("\"handed\"") && !log.contains("\"confirmed\""),
+            "{log}"
+        );
     }
 
     /// A `deliveries.jsonl` an earlier sluice left among the branch's live
@@ -1364,5 +1512,27 @@ mod tests {
             line.kept_by_hold().into_iter().collect::<Vec<_>>(),
             [1, 2, 3]
         );
+    }
+
+    /// `a-crash-a-restart-or-a-new-lead-drops-nothing-that-the-store-recorded@0526831bc14f`:
+    /// an outcome stays owed until its delivery stands, however many are.
+    #[test]
+    fn no_owed_outcome_is_dropped_for_a_newer_one() {
+        let mut line = Line::load("main", Snapshot::default()).unwrap();
+        for n in 1..=300 {
+            line.push_outcome(OutboxItem {
+                id: format!("{n}:landed"),
+                submission: n,
+                host: None,
+                drive: None,
+                refused: false,
+                outcome: crate::records::DecidedRecord::Landed {
+                    landed_as: sluice_seams::Rev::new("b1"),
+                    beside: false,
+                    covered_by: None,
+                },
+            });
+        }
+        assert_eq!(line.doc.outbox.len(), 300);
     }
 }

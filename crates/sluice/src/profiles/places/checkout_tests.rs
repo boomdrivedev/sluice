@@ -13,7 +13,7 @@ use crate::profiles::places::{Listed, PlaceRuns, Places, Worktrees};
 use crate::runs::ReleaseWith;
 use crate::Locked as _;
 use anyhow::{bail, Result};
-use sluice_seams::{Asked, CheckedOut, Checkout, Place, Rev, Setting, Settings};
+use sluice_seams::{Asked, CheckedOut, Checkout, Place, PreviewEnd, Rev, Setting, Settings};
 
 const NAME: &str = "sluice/try/bolt/x/1";
 
@@ -1168,11 +1168,11 @@ fn a_preview_is_made_kept_apart_and_released() {
         p.release(NAME).unwrap();
         p.release(&adopted.name).unwrap();
 
-        assert!(p.release_preview(&name, None, 3).unwrap());
+        assert!(p.release_preview(&name, PreviewEnd::Released, 3).unwrap());
         left_behind(&repo, &place);
         assert!(!record.exists());
         assert!(p.previews().unwrap().is_empty());
-        assert!(!p.release_preview(&name, None, 3).unwrap());
+        assert!(!p.release_preview(&name, PreviewEnd::Released, 3).unwrap());
         assert!(repo.held().is_empty(), "a port is still held");
     })
 }
@@ -1241,8 +1241,9 @@ fn a_preview_keeps_its_drive_and_an_id() {
         let second_id = second.id.expect("a preview has an id");
         assert!(is_uuid_v4(&second_id), "{second_id}");
         assert_ne!(second_id, id);
-        p.release_preview(&name, None, 3).unwrap();
-        p.release_preview(&other_name, None, 3).unwrap();
+        p.release_preview(&name, PreviewEnd::Released, 3).unwrap();
+        p.release_preview(&other_name, PreviewEnd::Released, 3)
+            .unwrap();
     })
 }
 
@@ -1282,7 +1283,7 @@ fn a_preview_asked_again_keeps_its_first_drive() {
         assert_eq!(again.drive.as_deref(), Some("d1"));
         assert_eq!(again.id, first.id);
         assert_eq!(preview_record(&repo, &name)["drive"], "d1");
-        p.release_preview(&name, None, 3).unwrap();
+        p.release_preview(&name, PreviewEnd::Released, 3).unwrap();
     })
 }
 
@@ -1306,7 +1307,7 @@ fn a_preview_is_recorded_up_once() {
             format!("{e:#}").contains("no preview preview/d00d00000000"),
             "{e:#}"
         );
-        p.release_preview(&name, None, 3).unwrap();
+        p.release_preview(&name, PreviewEnd::Released, 3).unwrap();
     })
 }
 
@@ -1345,7 +1346,7 @@ fn an_earlier_preview_record_reads_with_no_id() {
             (&None, &None, &None)
         );
         assert!(p.preview_up(&name, "2026-11-30T09:26:48Z").unwrap());
-        p.release_preview(&name, None, 3).unwrap();
+        p.release_preview(&name, PreviewEnd::Released, 3).unwrap();
     })
 }
 
@@ -1414,8 +1415,9 @@ fn a_preview_for_an_ask_keeps_its_id_and_lease() {
             .unwrap();
         assert_eq!(callers.lease, None);
         assert!(preview_record(&repo, &other_name).get("lease").is_none());
-        p.release_preview(&name, None, 3).unwrap();
-        p.release_preview(&other_name, None, 3).unwrap();
+        p.release_preview(&name, PreviewEnd::Released, 3).unwrap();
+        p.release_preview(&other_name, PreviewEnd::Released, 3)
+            .unwrap();
     })
 }
 
@@ -1453,7 +1455,7 @@ fn an_earlier_preview_record_reads_with_no_lease() {
         let listed = p.previews().unwrap();
         assert_eq!(listed[0].lease, None);
         assert_eq!(listed[0].id.as_deref(), Some(asked.preview.as_str()));
-        p.release_preview(&name, None, 3).unwrap();
+        p.release_preview(&name, PreviewEnd::Released, 3).unwrap();
     })
 }
 
@@ -1488,6 +1490,14 @@ fn a_preview_naming_an_unlisted_port_is_refused() {
     })
 }
 
+/// The end of a preview whose command printed `output` and failed.
+fn failed(output: &str) -> PreviewEnd {
+    PreviewEnd::CommandFailed {
+        output: output.into(),
+        words: None,
+    }
+}
+
 /// A preview released because its command failed has its run's release
 /// command run, and keeps its record, holding nothing, with what the
 /// command printed, until it is released again.
@@ -1500,7 +1510,7 @@ fn a_failed_preview_is_kept_holding_nothing() {
         p.preview_run(&name, &sluice_seams::RunHandle(name.clone()))
             .unwrap();
 
-        assert!(p.release_preview(&name, Some("broken\n"), 3).unwrap());
+        assert!(p.release_preview(&name, failed("broken\n"), 3).unwrap());
         assert_eq!(repo.runs.of(&name), ["release_keeping", "remove"]);
         left_behind(&repo, &place);
         let kept = p.previews().unwrap();
@@ -1508,8 +1518,117 @@ fn a_failed_preview_is_kept_holding_nothing() {
         assert_eq!(kept[0].failed.as_deref(), Some("broken\n"));
         assert!(kept[0].ports.is_empty() && kept[0].run.is_none() && !kept[0].gone);
         assert!(repo.held().is_empty());
-        assert!(p.release_preview(&name, None, 3).unwrap());
+        assert!(p.release_preview(&name, PreviewEnd::Released, 3).unwrap());
         assert!(p.previews().unwrap().is_empty());
+    })
+}
+
+/// The end of a preview is noted on its record before it is let go, where a
+/// host process that starts afterwards reads it. Its record then waits among
+/// the ended, whatever let it go, until it is forgotten, and is no preview
+/// meanwhile; one whose command failed is kept beside that.
+#[test]
+fn a_noted_end_waits_until_it_is_forgotten() {
+    type Lets = fn(&Places);
+    let ways: [(PreviewEnd, Lets, usize); 4] = [
+        (
+            PreviewEnd::Released,
+            |p| {
+                let name = preview_name(&rev());
+                p.release_preview(&name, PreviewEnd::Released, 0).unwrap();
+            },
+            0,
+        ),
+        (
+            failed("broken"),
+            |p| {
+                let end = failed("broken");
+                p.release_preview(&preview_name(&rev()), end, 0).unwrap();
+            },
+            1,
+        ),
+        (
+            PreviewEnd::CleanupWaived,
+            |p| p.free(&preview_name(&rev())).unwrap(),
+            0,
+        ),
+        (
+            PreviewEnd::CheckoutMissing,
+            |p| drop(p.release_gone(&preview_name(&rev())).unwrap()),
+            0,
+        ),
+    ];
+    for (end, lets_go, kept) in ways {
+        crate::in_kit(move |kit, _| {
+            let repo = Repo::new(kit.state(), "checkouts-preview-ended");
+            let p = repo.places();
+            let (name, _) = ported_preview(&p, &rev());
+            let run = sluice_seams::RunHandle(name.clone());
+            p.preview_run(&name, &run).unwrap();
+            p.note_end(&name, Some(end.clone())).unwrap();
+            assert!(p.ended_previews().unwrap().is_empty());
+            let p = repo.places();
+            assert_eq!(p.previews().unwrap()[0].end, Some(end.clone()));
+
+            lets_go(&p);
+            let p = repo.places();
+            assert_eq!(p.previews().unwrap().len(), kept);
+            assert!(p.previews().unwrap().iter().all(|p| p.end.is_none()));
+            let ended = p.ended_previews().unwrap();
+            assert_eq!(ended.len(), 1);
+            assert_eq!((&ended[0].end, &ended[0].run), (&Some(end), &Some(run)));
+            assert!(!ended[0].names.is_empty());
+            p.forget_ended(ended[0].id.as_ref().unwrap()).unwrap();
+            assert!(p.ended_previews().unwrap().is_empty());
+            assert_eq!(p.previews().unwrap().len(), kept);
+        })
+    }
+}
+
+/// A release that fails once its command and its containers have ended keeps
+/// why the preview ends, for the next try, and is held once its tries are
+/// spent; one whose command failed says so no more. A release that somebody
+/// asks for lets a held one go on.
+#[test]
+fn a_noted_end_goes_only_where_the_release_itself_failed() {
+    crate::in_kit(|kit, _| {
+        let repo = Repo::new(kit.state(), "checkouts-preview-locked");
+        let p = repo.places();
+        let (name, place) = ported_preview(&p, &rev());
+        let lock = |why: Option<&str>| {
+            let mut list = repo.worktrees.list.locked();
+            let entry = list.get_mut(&FakeWorktrees::key(&place.path)).unwrap();
+            entry.locked = why.map(str::to_string);
+        };
+        let release = || p.release_preview(&name, PreviewEnd::Released, 1);
+        let kept = || p.previews().unwrap().remove(0);
+
+        p.note_end(&name, Some(PreviewEnd::Released)).unwrap();
+        lock(Some("kept"));
+        release().unwrap_err();
+        assert_eq!(kept().end, Some(PreviewEnd::Released));
+        assert!(!kept().release_failed.unwrap().stopped);
+        release().unwrap_err();
+        assert!(
+            kept().release_failed.unwrap().stopped,
+            "its tries are spent"
+        );
+
+        p.note_end(&name, Some(PreviewEnd::CleanupWaived)).unwrap();
+        assert!(!kept().release_failed.unwrap().stopped);
+        *repo.runs.failing.locked() = Some("exit status: 2".into());
+        release().unwrap_err();
+        assert_eq!(kept().end, None, "its release command failed");
+
+        *repo.runs.failing.locked() = None;
+        p.note_end(&name, Some(PreviewEnd::CleanupWaived)).unwrap();
+        p.free(&name).unwrap_err();
+        assert_eq!(kept().end, Some(PreviewEnd::CleanupWaived));
+        lock(None);
+        p.free(&name).unwrap();
+        assert!(p.previews().unwrap().is_empty());
+        let ended = p.ended_previews().unwrap();
+        assert_eq!(ended[0].end, Some(PreviewEnd::CleanupWaived));
     })
 }
 
@@ -1548,7 +1667,7 @@ fn a_name_another_preview_holds_takes_the_longer_revision() {
             other.to_string(),
         )
         .unwrap();
-        p.release_preview(&name, None, 3).unwrap();
+        p.release_preview(&name, PreviewEnd::Released, 3).unwrap();
 
         let (_, again) = p
             .preview(
@@ -1568,9 +1687,13 @@ fn a_name_another_preview_holds_takes_the_longer_revision() {
             long.starts_with(&format!("web-{}--", &rev().as_str()[..12])),
             "{long}"
         );
-        p.release_preview(&name, None, 3).unwrap();
-        p.release_preview(&format!("preview/{}", &rival[..12]), None, 3)
-            .unwrap();
+        p.release_preview(&name, PreviewEnd::Released, 3).unwrap();
+        p.release_preview(
+            &format!("preview/{}", &rival[..12]),
+            PreviewEnd::Released,
+            3,
+        )
+        .unwrap();
     })
 }
 
@@ -1585,7 +1708,8 @@ fn a_failed_preview_release_is_held_once_its_retries_are_spent() {
         let (name, place) = ported_preview(&p, &rev());
         *repo.runs.failing.locked() = Some("usage: scripts/preview up".into());
 
-        p.release_preview(&name, None, 1).unwrap_err();
+        p.release_preview(&name, PreviewEnd::Released, 1)
+            .unwrap_err();
         let kept = p.previews().unwrap()[0].release_failed.clone().unwrap();
         assert!(
             kept.failed.contains("usage: scripts/preview up"),
@@ -1593,7 +1717,8 @@ fn a_failed_preview_release_is_held_once_its_retries_are_spent() {
         );
         assert_eq!((kept.tries, kept.stopped), (1, false));
         assert!(place.path.exists());
-        p.release_preview(&name, None, 1).unwrap_err();
+        p.release_preview(&name, PreviewEnd::Released, 1)
+            .unwrap_err();
         let kept = p.previews().unwrap()[0].release_failed.clone().unwrap();
         assert_eq!((kept.tries, kept.stopped), (2, true));
 
@@ -1656,7 +1781,7 @@ fn a_released_preview_ends_its_containers_before_its_ports_go() {
         let (p, seen, _) = ending(&repo);
         let (name, place) = ported_preview(&p, &rev());
 
-        assert!(p.release_preview(&name, None, 3).unwrap());
+        assert!(p.release_preview(&name, PreviewEnd::Released, 3).unwrap());
         assert_eq!(repo.runs.of(&name), ["release_keeping", "remove"]);
         let seen = seen.locked();
         assert_eq!(seen.len(), 1);
@@ -1744,7 +1869,11 @@ fn a_container_left_keeps_the_preview_and_its_ports() {
         let refused = "publishes: the engine refused";
 
         refusing.store(1, std::sync::atomic::Ordering::SeqCst);
-        let e = format!("{:#}", p.release_preview(&name, None, 3).unwrap_err());
+        let e = format!(
+            "{:#}",
+            p.release_preview(&name, PreviewEnd::Released, 3)
+                .unwrap_err()
+        );
         assert!(e.contains("could not remove the containers"), "{e}");
         assert!(e.contains(refused), "{e}");
         let kept = p.previews().unwrap()[0].release_failed.clone().unwrap();

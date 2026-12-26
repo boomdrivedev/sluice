@@ -8,7 +8,10 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
 use sluice_core::policy::{Policy, POLICY_PATH};
-use sluice_seams::{Branch, Formed, HostCopy, LandingCommit, Merges, Moved, Named, Rev};
+use sluice_core::settings::{past_the_queue, Kept};
+use sluice_seams::{
+    Branch, Formed, Holder, HostCopy, Landed, LandingCommit, Merges, Moved, Named, Over, Rev, Taken,
+};
 
 use super::fetches::UserDir;
 use super::local_refs::LocalRefs;
@@ -176,15 +179,6 @@ impl Branches {
         self.local.read_file(rev, path)
     }
 
-    /// Whether this host has fetched any branch's state from `remote`,
-    /// read with no process.
-    pub fn fetched_state(&self, remote: &str) -> Result<bool> {
-        Ok(!self
-            .local
-            .refs_under(&format!("refs/sluice-fetched/{remote}/state/"))?
-            .is_empty())
-    }
-
     /// The pushed refs profile of `remote`, a remote of the repository, as
     /// this binding reaches it: opened once, and shared by each branch
     /// routed to it and each ask of it, so every ask of the remote goes
@@ -248,7 +242,7 @@ impl Branches {
 
     /// The remote the policy at `rev` names for `branch`, read as the
     /// routing reads it.
-    fn named(&self, branch: &str, rev: &Rev) -> Result<Option<String>> {
+    pub(super) fn named(&self, branch: &str, rev: &Rev) -> Result<Option<String>> {
         let Some(policy) = self.policy_at(branch, rev)? else {
             return Ok(None);
         };
@@ -346,7 +340,17 @@ fn routing(
             continue;
         }
         read.push(rev.clone());
-        let Some(policy) = policy_at(&name, &rev)? else {
+        let policy = policy_at(&name, &rev).map_err(|e| {
+            // No queue reads such a file, so its mend lands past the queue.
+            let remote = name.strip_suffix(from).and_then(|r| r.strip_suffix('/'));
+            let kept = remote.map_or(Kept::Unknown, Kept::On);
+            anyhow!(
+                "{}\n{}",
+                format!("{e:#}").trim_end(),
+                past_the_queue(from, kept)
+            )
+        })?;
+        let Some(policy) = policy else {
             continue;
         };
         // The remote, whatever else of the policy is refused.
@@ -398,6 +402,10 @@ impl Pushers for Branches {
 }
 
 impl Branch for Branches {
+    fn remote(&self, branch: &str) -> Result<Option<String>> {
+        Branches::remote(self, branch)
+    }
+
     fn fetch(&self, branch: &str) -> Result<Option<Rev>> {
         match self.route(branch)? {
             Some(p) => p.fetch(branch),
@@ -424,12 +432,16 @@ impl Branch for Branches {
     }
 
     /// Each of the repository's remotes asked through its one fetcher, one
-    /// after another, needing no revision of a branch to route by.
+    /// after another, needing no revision of a branch to route by. One that
+    /// refuses keeps no other from being asked, and the first refusal is the
+    /// answer.
     fn ask_every_remote(&self) -> Result<()> {
+        let mut answer = Ok(());
         for remote in self.remotes()? {
-            self.on_remote(&remote)?.ask()?;
+            let asked = self.on_remote(&remote).and_then(|pushed| pushed.ask());
+            answer = answer.and(asked);
         }
-        Ok(())
+        answer
     }
 
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
@@ -521,10 +533,24 @@ impl Branch for Branches {
         self.local.landed_by(tip, rev)
     }
 
-    fn move_to(&self, branch: &str, expected: &Rev, to: &Rev) -> Result<Moved> {
+    fn lead(&self, branch: &str) -> Result<Option<Holder>> {
         match self.route(branch)? {
-            Some(p) => p.move_to(branch, expected, to),
-            None => self.local.move_to(branch, expected, to),
+            Some(p) => p.lead(branch),
+            None => self.local.lead(branch),
+        }
+    }
+
+    fn take_lead(&self, branch: &str, by: &Holder, over: Over<'_>) -> Result<Taken> {
+        match self.route(branch)? {
+            Some(p) => p.take_lead(branch, by, over),
+            None => self.local.take_lead(branch, by, over),
+        }
+    }
+
+    fn move_to(&self, branch: &str, by: &Holder, expected: &Rev, to: &Rev) -> Result<Landed> {
+        match self.route(branch)? {
+            Some(p) => p.move_to(branch, by, expected, to),
+            None => self.local.move_to(branch, by, expected, to),
         }
     }
 
@@ -540,10 +566,22 @@ impl Branch for Branches {
         }
     }
 
-    fn remove(&self, branch: &str, expected: &Rev) -> Result<Moved> {
+    fn remove(&self, branch: &str, by: &Holder, expected: &Rev) -> Result<Landed> {
         match self.route(branch)? {
-            Some(p) => p.remove(branch, expected),
-            None => self.local.remove(branch, expected),
+            Some(p) => p.remove(branch, by, expected),
+            None => self.local.remove(branch, by, expected),
+        }
+    }
+
+    fn revisions_of(&self, name: &str) -> Result<Vec<Rev>> {
+        let held = self.revisions(name)?;
+        Ok(held.into_iter().map(|(_, rev)| rev).collect())
+    }
+
+    fn set_aside(&self, branch: &str, to: &str, by: &Holder, expected: &Rev) -> Result<Landed> {
+        match self.route(branch)? {
+            Some(p) => p.set_aside(branch, to, by, expected),
+            None => self.local.set_aside(branch, to, by, expected),
         }
     }
 }
@@ -818,7 +856,16 @@ mod tests {
                 message: "land\n".into(),
             };
             let to = b.commit("bolt/y", &landing).unwrap();
-            assert_eq!(b.move_to("bolt/y", &main, &to).unwrap(), Moved::Moved);
+            let by = Holder {
+                client: "client-host".into(),
+                host: "host".into(),
+                take: 1,
+            };
+            let took = b.take_lead("bolt/y", &by, Over::Store(&[])).unwrap();
+            assert_eq!(took, Taken::Named);
+            assert_eq!(b.lead("bolt/y").unwrap().as_ref(), Some(&by));
+            let landed = b.move_to("bolt/y", &by, &main, &to).unwrap();
+            assert_eq!(landed, Landed::Moved);
             assert_eq!(world.on_origin("refs/heads/bolt/y"), Some(to));
             assert_eq!(
                 local.held("bolt/y").unwrap(),

@@ -100,6 +100,7 @@ pub use figures::{Figures, Measured, HIDDEN};
 use figures::{Measures, Seen};
 
 use crate::host_process::room::Holding;
+use crate::programs::LONGEST;
 
 /// What a supervisor runs: `request.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +139,14 @@ pub struct Request {
     /// host process ([`crate::cgroups`]); none elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cgroup: Option<crate::cgroups::Held>,
+}
+
+/// The limit of the child call of a run's supervisor, its checks and its
+/// watch: a day past the run's own `limit`, in seconds. The run's own limit,
+/// which its supervisor keeps on its clock and says in its result, always
+/// comes first.
+fn within(limit: Option<u64>) -> Duration {
+    LONGEST.saturating_add(Duration::from_secs(limit.unwrap_or(0)))
 }
 
 /// How long a watch has to write its first line before the run's command
@@ -368,7 +377,7 @@ impl Supervisors for DirectSupervisors {
                     holding.started();
                     return Ok(());
                 }
-                bail!(ended_first(name, status));
+                bail!(ended_first(name, status.status));
             }
             if processes.now() >= until {
                 let _ = child.end();
@@ -394,7 +403,7 @@ impl Supervisors for DirectSupervisors {
     fn ended(&self, dir: &Path) {
         let child = self.held().remove(dir);
         if let Some(mut child) = child {
-            let _ = child.wait();
+            let _ = child.wait(&weir_bounded::Halt::default());
         }
     }
 }
@@ -947,7 +956,7 @@ impl Runs {
             .start(
                 name,
                 &dir,
-                Call::new("supervisor", cmd),
+                Call::new("supervisor", cmd, within(request.limit)),
                 self.start_within,
                 &*self.processes,
                 holding,
@@ -1100,14 +1109,21 @@ impl Runs {
     /// supervisor write the result there, and a removal racing that write
     /// fails.
     pub fn remove(&self, name: &str) -> Result<()> {
+        self.remove_ran(name).map(|_| ())
+    }
+
+    /// [`Runs::remove`], and whether a release command ran. That of a whole
+    /// session's place reads as run.
+    pub fn remove_ran(&self, name: &str) -> Result<bool> {
         if is_session(name) && session_run(name).is_none() {
-            return self.remove_all(name);
+            return self.remove_all(name).map(|()| true);
         }
         self.end(name)?;
         let dir = self.dir(name);
         self.let_go(&dir, self.processes.now() + Duration::from_secs(30))?;
-        self.release(&dir)?;
-        remove_dir(&dir)
+        let ran = self.release_in(&dir, None)?;
+        remove_dir(&dir)?;
+        Ok(ran)
     }
 
     /// End the run of the place `name`, which is no session's, and run its
@@ -1232,8 +1248,7 @@ impl Runs {
         // own, to its limit and its grace: what is left of its group once
         // it ends is killed at once, as weir's child call does.
         let limit = Duration::from_secs(request.limit.unwrap_or(600));
-        let call = weir_resident::children::Call::new("release", command)
-            .with_limit(limit)
+        let call = weir_resident::children::Call::new("release", command, limit)
             .with_grace(Duration::from_secs(request.grace));
         let ran = self
             .programs
@@ -1392,11 +1407,11 @@ impl Spawned for DirectChild {
     }
 
     fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        DirectChild::try_wait(self)
+        Ok(DirectChild::try_wait(self)?.map(|exit| exit.status))
     }
 
     fn end(&mut self) -> std::io::Result<ExitStatus> {
-        DirectChild::end(self)
+        Ok(DirectChild::end(self)?.status)
     }
 }
 
@@ -1597,24 +1612,25 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
     if let Some(c) = &cgroup {
         c.join(&mut command)?;
     }
-    let mut child = match system.start(Call::new("checks", command).with_grace(grace)) {
-        Ok(c) => c,
-        Err(e) => {
-            if let Some(w) = watch.as_mut() {
-                let _ = w.end();
+    let mut child =
+        match system.start(Call::new("checks", command, within(request.limit)).with_grace(grace)) {
+            Ok(c) => c,
+            Err(e) => {
+                if let Some(w) = watch.as_mut() {
+                    let _ = w.end();
+                }
+                return finish(Ended {
+                    exit: None,
+                    signal: None,
+                    timed_out: false,
+                    error: Some(format!("starting {program}: {e}")),
+                    started,
+                    ended: system.noted(),
+                    measured: Measured::default(),
+                    memory_kill: None,
+                });
             }
-            return finish(Ended {
-                exit: None,
-                signal: None,
-                timed_out: false,
-                error: Some(format!("starting {program}: {e}")),
-                started,
-                ended: system.noted(),
-                measured: Measured::default(),
-                memory_kill: None,
-            });
-        }
-    };
+        };
     let pgid = child.id() as i32;
     write_atomic(&dir.join("pgid"), format!("{pgid}\n").as_bytes())?;
     let mut times = Times::new(dir);
@@ -1733,13 +1749,14 @@ fn start_watch(
         .stdout(out)
         .stderr(err);
     let grace = Duration::from_secs(request.grace);
-    let mut watch = match system.start(Call::new("watch", command).with_grace(grace)) {
-        Ok(c) => c,
-        Err(e) => {
-            said(format!("could not start: {e}"))?;
-            return Ok(None);
-        }
-    };
+    let mut watch =
+        match system.start(Call::new("watch", command, within(request.limit)).with_grace(grace)) {
+            Ok(c) => c,
+            Err(e) => {
+                said(format!("could not start: {e}"))?;
+                return Ok(None);
+            }
+        };
     let pgid = watch.id() as i32;
     write_atomic(&dir.join("watch.pgid"), format!("{pgid}\n").as_bytes())?;
     let until = system.now() + WATCH_READY;
@@ -1820,6 +1837,18 @@ fn numbered(parent: &Path) -> Result<Vec<(u64, PathBuf)>> {
     }
     out.sort();
     Ok(out)
+}
+
+/// Whether the clone whose common directory is `common` has the run or the
+/// checkout of the place `name` among its files. One that can not be looked at
+/// has it.
+pub fn held_in(common: &Path, name: &str) -> bool {
+    let (sluice, flat) = (common.join("sluice"), flat_name(name));
+    let run = sluice.join(".runs").join(&flat).join("request.json");
+    let made = sluice.join(".places").join(format!("{flat}.json"));
+    [run, made]
+        .iter()
+        .any(|file| file.try_exists().unwrap_or(true))
 }
 
 /// A place's name as one directory name: `/` and `%` written `%2F` and
@@ -2548,6 +2577,7 @@ pub(crate) mod fake {
         fn output(
             &self,
             call: weir_resident::children::Call,
+            _: &weir_resident::children::Halt,
         ) -> std::io::Result<weir_bounded::Ended> {
             let command = call.command();
             if call.what() == "release" {
@@ -2814,22 +2844,22 @@ mod tests {
     /// grace, which the child call holds it to.
     #[test]
     fn a_release_gives_its_call_its_limit_and_its_grace() {
-        use weir_resident::children::{Call, Ended, Run};
+        use weir_resident::children::{Call, Ended, Halt, Run};
         use weir_resident::kit::{Answer, Called, Scripted};
         /// The kit's scripted child call, each call's folder, limit and
         /// grace kept.
         struct Reading {
             scripted: Scripted,
-            seen: std::sync::Mutex<Vec<(Option<PathBuf>, Option<Duration>, Duration)>>,
+            seen: std::sync::Mutex<Vec<(Option<PathBuf>, Duration, Duration)>>,
         }
         impl Run for Reading {
-            fn output(&self, call: Call) -> std::io::Result<Ended> {
+            fn output(&self, call: Call, halt: &Halt) -> std::io::Result<Ended> {
                 self.seen.lock().unwrap().push((
                     call.command().get_current_dir().map(Path::to_path_buf),
                     call.limit(),
                     call.grace(),
                 ));
-                self.scripted.output(call)
+                self.scripted.output(call, halt)
             }
         }
         crate::in_kit(|kit, _| {
@@ -2864,11 +2894,7 @@ mod tests {
             );
             assert_eq!(
                 *reading.seen.lock().unwrap(),
-                [(
-                    Some(place),
-                    Some(Duration::from_secs(30)),
-                    Duration::from_secs(5)
-                )]
+                [(Some(place), Duration::from_secs(30), Duration::from_secs(5))]
             );
             assert!(dir.join("released").exists(), "the release is noted");
         })
@@ -3814,6 +3840,7 @@ pub(crate) mod edge {
     use super::{read_ended, under_way, EdgeSupervisors, Started, Starts, Supervisors};
     use crate::host_count::HostCount;
     use crate::host_process::room::{Asked, Asker, Holding, Room, Shared};
+    use crate::programs::LONGEST;
     use std::collections::VecDeque;
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
@@ -3838,7 +3865,7 @@ pub(crate) mod edge {
         Ran,
         /// It exits with `code` before it says anything.
         EndsFirst(i32),
-        /// It says nothing, and runs until it is ended.
+        /// It says nothing, and runs until it is ended or its stop.
         Never,
         /// The host's stop ends it before it says anything.
         Stopped,
@@ -3899,7 +3926,11 @@ pub(crate) mod edge {
                     false
                 }
                 Does::EndsFirst(_) | Does::Stopped => false,
-                Does::Never => std::future::pending().await,
+                // The host's stop ends it, which ends its output.
+                Does::Never => {
+                    self.stop.cancelled().await;
+                    false
+                }
             }
         }
 
@@ -3984,13 +4015,13 @@ pub(crate) mod edge {
             let dir = kit.state().join("run");
             std::fs::create_dir_all(&dir).unwrap();
             test(edge, dir, &mut told, log, &kit).await;
-            runs.stop().await;
+            runs.stop(Duration::from_secs(30)).await.unwrap();
         })
     }
 
     /// A call of `sluice supervise`, which the fake never runs.
     fn call() -> Call {
-        Call::new("supervisor", Command::new("sluice"))
+        Call::new("supervisor", Command::new("sluice"), LONGEST)
     }
 
     /// A supervisor that says it holds its run is heard as started, and
@@ -4055,7 +4086,7 @@ pub(crate) mod edge {
                 .unwrap();
             // The host's stop returns once the edge's task of the start
             // has ended.
-            edge.runs.stop().await;
+            edge.runs.stop(Duration::from_secs(30)).await.unwrap();
             assert!(!edge.starting(&dir));
             assert!(told.try_recv().is_err(), "an outcome was told");
             assert_eq!(read_ended(&dir).unwrap(), None);
@@ -4071,7 +4102,7 @@ pub(crate) mod edge {
                 .unwrap();
             // The host's stop returns once the edge's task of the start
             // has ended.
-            edge.runs.stop().await;
+            edge.runs.stop(Duration::from_secs(30)).await.unwrap();
             assert!(!edge.starting(&dir));
             assert!(told.try_recv().is_err(), "an outcome was told");
             assert_eq!(read_ended(&dir).unwrap(), None);
@@ -4088,7 +4119,7 @@ pub(crate) mod edge {
                 .unwrap();
             let (ending, at) = (edge.clone(), dir.clone());
             // The end returns once the edge's task of the start has ended.
-            kit.tasks().core(move || ending.end(&at)).await;
+            kit.tasks().core(move |_| ending.end(&at)).await;
             assert_eq!(*log.lock().unwrap(), ["ended with its grace"]);
             assert!(!edge.starting(&dir));
             assert!(told.try_recv().is_err(), "an outcome was told");
@@ -4100,7 +4131,7 @@ pub(crate) mod edge {
     fn supervising(dir: &Path) -> Call {
         let mut command = Command::new("sluice");
         command.arg("supervise").arg(dir);
-        Call::new("supervisor", command)
+        Call::new("supervisor", command, LONGEST)
     }
 
     /// A room of one run, which a run of one repository holds, and which a
@@ -4267,7 +4298,7 @@ pub(crate) mod edge {
             )
             .unwrap();
             let (ending, at) = (edge.clone(), dir.clone());
-            kit.tasks().core(move || ending.end(&at)).await;
+            kit.tasks().core(move |_| ending.end(&at)).await;
             room.is_free();
         });
     }
@@ -4287,7 +4318,7 @@ pub(crate) mod edge {
                     holding,
                 )
                 .unwrap();
-                edge.runs.stop().await;
+                edge.runs.stop(Duration::from_secs(30)).await.unwrap();
                 room.is_free();
             });
         }

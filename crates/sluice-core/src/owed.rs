@@ -16,7 +16,8 @@ use sluice_seams::{Decided, Guard, Submitter};
 use weir_delivery::{Numbered, Pending, PendingDelivery};
 
 use crate::deliveries::{
-    confirmed_line, drive_of, handed_line, store_name, DriveStore, StoreKey, StoreReader,
+    confirmed_line, drive_of, handed_line, one_repository, store_name, DriveStore, StoreKey,
+    StoreReader,
 };
 use crate::line::Line;
 use crate::ops::Unread;
@@ -110,10 +111,9 @@ impl Owed<'_, '_> {
     /// with weir's `deliver`, one add for each store, and say each on the
     /// host's log with where it reached. A hand-over confirms nothing by
     /// itself (`a-hand-over-confirms-nothing-by-itself`): where `confirms`,
-    /// each reader's position in each store moves forward to the last
-    /// delivery handed to it there, in the same add as the hand-overs,
-    /// which passes the earlier ones (`a-reader-keeps-its-own-position`).
-    /// One its reader's position passed since it was read, by another host,
+    /// each one handed over is confirmed, in the same add as the hand-overs,
+    /// since a confirmation takes the earlier deliveries of its own writer
+    /// alone (`a-reader-keeps-its-own-position`). One its reader's position passed since it was read, by another host,
     /// is left.
     pub fn hand(self, by: &str, to: &str, confirms: bool) -> Result<()> {
         let deliveries = self.sluice.seams.deliveries;
@@ -124,41 +124,40 @@ impl Owed<'_, '_> {
         }
         for (drive, mut outcomes) in by_drive {
             outcomes.sort_by_key(|o| o.owed.number);
-            let last: BTreeMap<&str, weir_delivery::Number> = outcomes
-                .iter()
-                .map(|o| (o.reader.as_str(), o.owed.number))
-                .collect();
             let store = DriveStore::new(deliveries, drive);
             let events = store.events()?;
             let mut add = Vec::new();
             let mut said = Vec::new();
+            let mut known = BTreeSet::new();
             for o in &outcomes {
-                let confirming = confirms && last.get(o.reader.as_str()) == Some(&o.owed.number);
-                let reader = StoreReader::of(repository, &o.reader).to_string();
-                let delivered = weir_delivery::deliver(
-                    &events,
-                    &o.store_key(),
-                    &reader,
-                    by,
-                    &self.at,
-                    confirming,
-                )
-                .map_err(|refused| {
-                    anyhow!(
-                        "handing {} of {} over to {} in {}: {refused}",
-                        o.key,
-                        o.branch,
-                        o.reader,
-                        store_name(drive)
-                    )
-                })?;
+                // As the clone that recorded it spells the repository.
+                let key = o.store_key();
+                let spelled = StoreKey::read(&key).map(|k| k.repository);
+                let spelled = spelled.as_deref().unwrap_or(repository);
+                let reader = StoreReader::of(spelled, &o.reader).to_string();
+                let delivered =
+                    weir_delivery::deliver(&events, &key, &reader, by, &self.at, confirms)
+                        .map_err(|refused| {
+                            anyhow!(
+                                "handing {} of {} over to {} in {}: {refused}",
+                                o.key,
+                                o.branch,
+                                o.reader,
+                                store_name(drive)
+                            )
+                        })?;
                 let weir_delivery::Delivered::Add(events) = delivered else {
                     continue;
                 };
-                add.extend(events);
+                // Each outcome is read against the store as it stood, so the
+                // reader is made known once for all of them.
+                add.extend(events.into_iter().filter(|event| match event {
+                    weir_delivery::Event::Known(_) => known.insert(reader.clone()),
+                    _ => true,
+                }));
                 let id = o.submission.id;
                 said.push(handed_line(repository, &o.branch, id, &o.key, by, to));
-                if confirming {
+                if confirms {
                     said.push(confirmed_line(
                         repository, &o.branch, id, &o.key, &o.reader, by,
                     ));
@@ -325,7 +324,7 @@ impl<'a> Sluice<'a> {
             let work = reader.work.as_str();
             // Only this repository's, and a name a folder can read as: its
             // branch, or a request's.
-            if reader.repository != repository
+            if !one_repository(&reader.repository, repository)
                 || (work != here.branch() && !work.starts_with("pull/"))
             {
                 continue;
@@ -334,7 +333,7 @@ impl<'a> Sluice<'a> {
                 let Some(key) = StoreKey::read(d.delivery.key().as_str()) else {
                     continue;
                 };
-                if key.repository != repository {
+                if !one_repository(&key.repository, repository) {
                     continue;
                 }
                 if let Collect::One { branch, id } = collect {
@@ -377,7 +376,10 @@ impl<'a> Sluice<'a> {
                         State::Landed | State::Failed | State::Conflict | State::Refused
                     ),
                 };
-                if !owed || s.from.worktree != work || !self.made(here, &s.from) {
+                // The submitter is held to its own worktree; another reader
+                // is the one that the delivery names.
+                let theirs = s.from.worktree != work || self.made(here, &s.from);
+                if !owed || !theirs {
                     continue;
                 }
                 let Some(decided) = decided_of(line, &s, &printed) else {
@@ -547,7 +549,7 @@ impl Sluice<'_> {
                 .filter_map(|d| {
                     let k = StoreKey::read(d.event.key().as_str())?;
                     let key = keys.iter().find(|key| k.printed() == **key)?;
-                    (k.repository == repository).then_some((key, k, d))
+                    one_repository(&k.repository, &repository).then_some((key, k, d))
                 })
                 .collect();
             for (key, k, d) in under {
@@ -688,6 +690,9 @@ pub enum DeliveryView {
         /// Its reader as sluice prints it: a worktree's branch, or a
         /// request's `pull/<n>`.
         reader: String,
+        /// Each reader that it is owed to, as sluice prints them: whoever
+        /// asked for the outcome, the submission's submitter first.
+        readers: Vec<String>,
         /// `owed`, `expired` or `done`.
         state: &'static str,
         recorded_at: String,
@@ -709,6 +714,7 @@ impl DeliveryView {
                 key,
                 number,
                 reader,
+                readers,
                 state,
                 recorded_at,
                 expires_at,
@@ -719,6 +725,7 @@ impl DeliveryView {
                 "key": key,
                 "number": number,
                 "reader": reader,
+                "readers": readers,
                 "state": state,
                 "recorded_at": recorded_at,
                 "expires_at": expires_at,
@@ -770,6 +777,7 @@ impl OwedOutcome {
             key: self.key.clone(),
             number: self.owed.number.get(),
             reader: self.reader.clone(),
+            readers: readers_of(d),
             state: match (confirms, self.owed.expired) {
                 (true, _) => "done",
                 (false, true) => "expired",
@@ -782,6 +790,15 @@ impl OwedOutcome {
             known: self.known || confirms,
         }
     }
+}
+
+/// Each reader that `d` is owed to, as sluice prints them.
+fn readers_of(d: &weir_delivery::Delivery) -> Vec<String> {
+    d.readers()
+        .iter()
+        .map(|r| r.to_string())
+        .map(|r| StoreReader::read(&r).map_or(r, |r| r.work))
+        .collect()
 }
 
 fn handovers(owed: &PendingDelivery) -> Vec<(String, String)> {
@@ -816,14 +833,12 @@ impl Sluice<'_> {
         };
         let drive = drive_of(sub);
         let events = DriveStore::new(self.seams.deliveries, drive).events()?;
-        let key = key.to_string();
+        let same = |d: &weir_delivery::Delivery| {
+            StoreKey::read(d.key().as_str()).is_some_and(|k| k.folded() == key.folded())
+        };
         let held = weir_delivery::read_after(&events, 0, None)
             .map_err(|refused| anyhow!("reading {}: {refused}", store_name(drive)))?;
-        let Some(delivery) = held
-            .deliveries
-            .iter()
-            .find(|d| d.event.key().as_str() == key)
-        else {
+        let Some(delivery) = held.deliveries.iter().find(|d| same(&d.event)) else {
             return Ok(None);
         };
         let pending = weir_delivery::pending(&events, &self.now())
@@ -858,14 +873,16 @@ impl Sluice<'_> {
             unread: Vec::new(),
             unread_stores: Vec::new(),
         };
-        let events = match DriveStore::new(self.seams.deliveries, drive).events() {
-            Ok(events) => events,
+        let (events, settled) = match DriveStore::new(self.seams.deliveries, drive).settling() {
+            Ok(read) => read,
             Err(e) => {
                 read.unread_stores.push(UnreadStore::of(drive, &e));
                 return Ok(read);
             }
         };
-        let past = weir_delivery::read_after(&events, after, None)
+        // A number that is not settled may be another outcome's yet, which a
+        // reader that saved it would miss.
+        let past = weir_delivery::read_after(&events[..settled], after, None)
             .map_err(|refused| anyhow!("reading {}: {refused}", store_name(drive)))?;
         let pending = weir_delivery::pending(&events, &self.now())
             .map_err(|refused| anyhow!("reading {}: {refused}", store_name(drive)))?;
@@ -876,7 +893,7 @@ impl Sluice<'_> {
             let Some(key) = StoreKey::read(d.event.key().as_str()) else {
                 continue;
             };
-            if key.repository != repository {
+            if !one_repository(&key.repository, repository) {
                 continue;
             }
             let line = match lines.of(self, &key.branch) {
@@ -932,23 +949,24 @@ impl Sluice<'_> {
                 let Some(reader) = StoreReader::read(r.reader.as_str()) else {
                     continue;
                 };
-                if reader.repository != repository {
+                if !one_repository(&reader.repository, repository) {
                     continue;
                 }
-                let owed: Vec<OwedView> = r
-                    .deliveries
-                    .iter()
-                    .filter_map(|d| {
-                        let key = StoreKey::read(d.delivery.key().as_str())?;
-                        (key.repository == repository && key.branch == branch).then(|| OwedView {
-                            key: key.printed(),
-                            id: Some(key.id),
-                            expired: d.expired,
-                            expires_at: d.delivery.expires_at().to_string(),
-                            handed: handovers(d),
+                let owed: Vec<OwedView> =
+                    r.deliveries
+                        .iter()
+                        .filter_map(|d| {
+                            let key = StoreKey::read(d.delivery.key().as_str())?;
+                            (one_repository(&key.repository, repository) && key.branch == branch)
+                                .then(|| OwedView {
+                                    key: key.printed(),
+                                    id: Some(key.id),
+                                    expired: d.expired,
+                                    expires_at: d.delivery.expires_at().to_string(),
+                                    handed: handovers(d),
+                                })
                         })
-                    })
-                    .collect();
+                        .collect();
                 if owed.is_empty() {
                     continue;
                 }
@@ -1022,12 +1040,17 @@ fn kept(
             .iter()
             .find(|p| p.delivery.key().as_str() == key)
     });
-    // Confirmed once the reader's position reaches it, by this delivery's
-    // confirmation or a later one's.
+    // Confirmed once the reader's position among its writer's deliveries
+    // reaches it, by this delivery's confirmation or a later one's. One of
+    // two writers' is confirmed alone, and shows no time.
     let confirmed = pending
         .positions
         .iter()
-        .find(|p| p.reader.as_str() == reader && p.number >= delivery.number)
+        .find(|p| {
+            p.reader.as_str() == reader
+                && p.writer == delivery.writer
+                && p.number >= delivery.number
+        })
         .map(|p| p.at.to_string());
     let handed = events
         .iter()
@@ -1052,6 +1075,7 @@ fn kept(
         number: delivery.number.get(),
         key: StoreKey::read(&key).map_or(key, |k| k.printed()),
         reader: StoreReader::read(&reader).map_or(reader, |r| r.work),
+        readers: readers_of(d),
         handed,
         confirmed,
         known,

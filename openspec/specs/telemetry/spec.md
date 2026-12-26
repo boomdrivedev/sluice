@@ -28,7 +28,7 @@ a run's checks SHALL get none of sluice's `OTEL_*` variables.
   variable gives, `SLUICE_OTEL` at `1`, `true`, `yes` or `on` choosing
   on and at `0` or `off` choosing off
   (`telemetry_is_off_unless_asked` in
-  `crates/sluice/tests/telemetry.rs`)
+  `crates/sluice/tests/in_process/telemetry.rs`)
 
 #### Scenario: A run gets nothing while telemetry is off
 
@@ -55,13 +55,13 @@ apply, `sluice.branch`, `sluice.submissions`, `sluice.candidate`,
   `sluice.decide`, `sluice.perform`, `sluice.form`, `sluice.start`,
   `sluice.verdict` and `sluice.land`, and no `sluice.blame`
   (`a_landing_reports_its_round_verdict_and_landing` in
-  `crates/sluice/tests/telemetry.rs`)
+  `crates/sluice/tests/in_process/telemetry.rs`)
 
 #### Scenario: A submission is blamed
 
 - **WHEN** a submission's combination fails its gate
 - **THEN** its rounds report `sluice.blame` and no `sluice.land`
-  (`a_failure_reports_its_culprit` in `crates/sluice/tests/telemetry.rs`)
+  (`a_failure_reports_its_culprit` in `crates/sluice/tests/in_process/telemetry.rs`)
 
 ### Requirement: A branch's queue is measured
 
@@ -79,13 +79,13 @@ tested at once), and the counters `sluice.verdicts` by `sluice.outcome`,
 - **THEN** sluice reports `sluice.queue.depth`, `sluice.verdicts`,
   `sluice.tasks.ran` and `sluice.landed`, each naming the repository and
   the branch (`a_landing_reports_its_round_verdict_and_landing` in
-  `crates/sluice/tests/telemetry.rs`)
+  `crates/sluice/tests/in_process/telemetry.rs`)
 
 #### Scenario: A blamed submission is counted
 
 - **WHEN** a submission's combination fails its gate
 - **THEN** sluice reports `sluice.culprits` (`a_failure_reports_its_culprit`
-  in `crates/sluice/tests/telemetry.rs`)
+  in `crates/sluice/tests/in_process/telemetry.rs`)
 
 ### Requirement: Waiting and testing are timed
 
@@ -101,7 +101,7 @@ While telemetry is on and sends metrics, sluice SHALL send, with
 - **THEN** sluice reports `sluice.submission.landed_after` and
   `sluice.candidate.tested_for`
   (`a_landing_reports_its_round_verdict_and_landing` in
-  `crates/sluice/tests/telemetry.rs`)
+  `crates/sluice/tests/in_process/telemetry.rs`)
 
 #### Scenario: A time is sent in seconds
 
@@ -176,7 +176,7 @@ SHALL send none.
   and its trace and span ids are those of the `sluice.verdict` span
   (`a_failure_s_output_is_sent_under_its_verdict_scrubbed` in
   `crates/sluice/tests/telemetry_logs.rs`; `a_failure_reports_its_culprit`
-  in `crates/sluice/tests/telemetry.rs`)
+  in `crates/sluice/tests/in_process/telemetry.rs`)
 
 #### Scenario: A failed task's record names no span while traces are off
 
@@ -192,7 +192,7 @@ SHALL send none.
 - **WHEN** a submission is tested, passes and lands
 - **THEN** no output event is emitted
   (`a_landing_reports_its_round_verdict_and_landing` in
-  `crates/sluice/tests/telemetry.rs`)
+  `crates/sluice/tests/in_process/telemetry.rs`)
 
 ### Requirement: Only a failure's output and sluice's warnings are logs
 
@@ -277,7 +277,7 @@ SHALL be the same with telemetry on or off.
 - **THEN** `sluice submit` exits landed, or failed, as the CLI's tests
   show it does with telemetry off
   (`a_landing_reports_its_round_verdict_and_landing` and
-  `a_failure_reports_its_culprit` in `crates/sluice/tests/telemetry.rs`)
+  `a_failure_reports_its_culprit` in `crates/sluice/tests/in_process/telemetry.rs`)
 
 ### Requirement: OpenTelemetry's settings turn a signal off
 
@@ -651,7 +651,7 @@ host's, which its resource's `host.name` names.
   (`a_landing_reports_its_round_verdict_and_landing`,
   `a_failure_reports_its_culprit`, `a_replay_is_counted`,
   `a_conflict_is_counted` and `a_refused_landing_is_counted` in
-  `crates/sluice/tests/telemetry.rs`)
+  `crates/sluice/tests/in_process/telemetry.rs`)
 
 ### Requirement: A metric names its repository by its origin, else its folder
 
@@ -700,7 +700,7 @@ nothing.
   replayed
 - **THEN** sluice reports `sluice.tasks.time_saved` of 4 seconds with
   the repository and the branch (`a_replay_counts_the_time_it_saved` in
-  `crates/sluice/tests/telemetry.rs`)
+  `crates/sluice/tests/in_process/telemetry.rs`)
 
 ### Requirement: A command started under a caller's trace nests in it
 
@@ -789,7 +789,7 @@ decides SHALL read it (153).
   `00-<t>-<s>-01`, each of the act's two holds it, and the last's holds
   no `trace`
   (`a_submission_keeps_the_trace_it_was_submitted_under` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: A round that tests a submission links to its trace
 
@@ -886,7 +886,7 @@ trace.
   than `<s>`, and the traces sent hold a `sluice exec` span whose
   parent is `<s>`
   (`an_exec_hands_its_checks_its_own_span_in_the_caller_s_trace` in
-  `crates/sluice/tests/exec.rs`)
+  `crates/sluice/tests/in_process/exec.rs`)
 
 ### Requirement: A submission keeps its time under test
 
@@ -1044,7 +1044,7 @@ nothing that names its head, its submitter or its trace.
   withdrawn from the queue tested 0 seconds, each naming the repository
   and the branch and no field outside `METRIC_KEYS`
   (`a_submission_s_end_is_measured` in
-  `crates/sluice/tests/telemetry.rs`)
+  `crates/sluice/tests/in_process/telemetry.rs`)
 
 ### Requirement: The host's room is measured
 
@@ -1115,7 +1115,7 @@ SHALL read it.
   whose span id is not `<s>`, each of the act's two holds one in trace
   `<t>` with a span id of its own, and the last's holds one in a trace
   other than `<t>`
-  (`a_submission_names_its_own_span` in `crates/sluice/tests/cli.rs`)
+  (`a_submission_names_its_own_span` in `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: A submission's record keeps the step it stands in
 
@@ -1270,3 +1270,17 @@ allocation. It SHALL send no `sluice.host.bound`.
 - **THEN** the sending reports the allocation once, and no branch's row
   (`an_idle_host_s_allocation_is_sent` in
   `crates/sluice/src/host_process/mod.rs`)
+
+### Requirement: A signal that cannot be sent is said once
+
+One function SHALL build the exporters of every signal, for a command
+and for sluice host alike. Where an exporter cannot be built, sluice
+SHALL say so in one line on stderr, with the signal and why. The command
+SHALL do its work, and exit as it would with no telemetry.
+
+#### Scenario: An address that no exporter takes
+
+- **WHEN** a command's collector address is one that no exporter can be
+  built from
+- **THEN** the command does its work and exits 0, and one line on stderr
+  names the signal and why

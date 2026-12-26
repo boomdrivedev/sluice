@@ -160,6 +160,7 @@ fn change_request_from(
             json,
             confirm,
             confirm_landing,
+            launch,
         }) => Request::Submit {
             folder,
             caller,
@@ -176,6 +177,7 @@ fn change_request_from(
                 json: *json,
                 confirm: *confirm,
                 confirm_landing: *confirm_landing,
+                launch: launch.clone(),
             },
         },
         Some(Command::Amend {
@@ -259,12 +261,16 @@ fn change_request_from(
             init: command.clone(),
         },
         Some(Command::Pool {
-            command: crate::PoolCommand::Check { branch, profile },
+            command: crate::PoolCommand::Check { branch },
         }) => Request::PoolCheck {
             folder,
             caller: crate::caller::set_up(),
             branch: branch.clone(),
-            profile: profile.clone(),
+        },
+        Some(Command::MarkEarlier { remotes }) => Request::MarkEarlier {
+            folder,
+            caller,
+            remotes: remotes.clone(),
         },
         Some(Command::Protect {
             remove,

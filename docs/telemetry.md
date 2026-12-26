@@ -216,6 +216,7 @@ statement's clauses 151, 153 and 154).
    receiver's own configuration. sluice's file names no headers, and a
    module may write it where every user can read it.
 
+A signal that can't be set up is off, and sluice says so once on stderr.
 When nothing is listening, sluice loses its telemetry and carries on: a
 refused connection costs nothing. A receiver that accepts and never
 answers delays each `sluice step`'s exit by up to the exporter's

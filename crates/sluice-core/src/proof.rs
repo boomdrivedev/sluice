@@ -94,6 +94,7 @@ mod tests {
                 task: t.to_string(),
                 reason: why.into(),
                 key: None,
+                file: None,
             })
             .collect()
     }

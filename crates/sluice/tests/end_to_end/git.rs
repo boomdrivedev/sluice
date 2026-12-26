@@ -1292,14 +1292,24 @@ fn git_in(repo: &Repo, dir: &Path, args: &[&str]) -> Output {
     repo.git_raw(&all)
 }
 
-/// The `protected` lines of `bolt/x`'s log.
-fn protected_lines(repo: &Repo) -> Vec<serde_json::Value> {
-    std::fs::read_to_string(repo.dir().join(".git/sluice/bolt/x/log.jsonl"))
-        .unwrap_or_default()
-        .lines()
-        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
-        .filter(|v| v["event"] == "protected")
-        .collect()
+/// The standing causes of refused writes of `bolt/x`, as `sluice status`
+/// lists them, from a `sluice host` held while it reads: one that git's
+/// hook started ends once nothing asks it.
+fn refused_writes(repo: &Repo) -> Vec<serde_json::Value> {
+    let asked = ["status", "bolt/x", "--json"];
+    let env = support::env_of(&sluice_command(repo, sluice_bin(), "no-state", &[]));
+    let _held = sluice::host_process::client::Client::new(sluice_bin(), env)
+        .unwrap()
+        .reach()
+        .expect("the host process");
+    let out = sluice_in(repo, sluice_bin(), "no-state", &asked);
+    assert!(out.status.success(), "{}", text(&out));
+    let doc: serde_json::Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+    doc["refused_writes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no refused writes: {doc}"))
+        .clone()
 }
 
 /// The branch protection's contract with real git
@@ -1308,7 +1318,7 @@ fn protected_lines(repo: &Repo) -> Vec<serde_json::Value> {
 /// its refusal refuses; every way git moves a protected branch runs the
 /// `reference-transaction` hook, which refuses it before git's own error,
 /// naming the command as git ran it and both revisions, and the branch
-/// stays; each is in the branch's log by the command git ran; and the
+/// stays; each stands in the branch's status by the command git ran; and the
 /// system's own git runs the hook too.
 #[test]
 fn the_branch_protection_against_real_git() {
@@ -1401,16 +1411,17 @@ fn the_branch_protection_against_real_git() {
                 assert!(out.status.success(), "{}", text(&out));
             }
         }
-        // Each command is in the log, as git ran it.
-        let lines = protected_lines(&repo);
-        assert_eq!(lines.len(), attempts.len(), "{lines:?}");
-        assert_eq!(lines[0]["ref"], "refs/heads/bolt/x");
-        assert_eq!(lines[0]["from"], tip.as_str());
-        assert!(
-            lines[0]["by"].as_str().unwrap().contains("git"),
-            "{}",
-            lines[0]
-        );
+        // Each command stands in the branch's status, as git ran it.
+        let refused = refused_writes(&repo);
+        assert_eq!(refused.len(), attempts.len(), "{refused:?}");
+        for cause in &refused {
+            assert_eq!(cause["ref"], "refs/heads/bolt/x", "{cause}");
+            assert_eq!(cause["from"], tip.as_str(), "{cause}");
+            assert!(
+                cause["command"].as_str().unwrap().contains("git"),
+                "{cause}"
+            );
+        }
 
         // The system's git, which ignores hooks named in config, runs the
         // file hook.

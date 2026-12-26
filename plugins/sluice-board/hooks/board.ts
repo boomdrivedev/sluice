@@ -729,7 +729,7 @@ export function collectedWords(got: Collected): { text: string | null; toast: st
   const said = got?.stderr
     .split("\n")
     .map((l) => l.trim())
-    .find((l) => l !== "");
+    .find((l) => l !== "" && !l.includes("holds an earlier sluice's record"));
   if (got && (got.exitCode === 0 || got.exitCode === 3)) {
     const lines = got.stdout.split("\n");
     while (lines.length > 0 && lines.at(-1)!.trim() === "") lines.pop();

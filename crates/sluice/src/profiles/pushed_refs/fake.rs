@@ -10,7 +10,9 @@
 //! the commit where the remote holds it, and otherwise fetches nothing
 //! and says `not our ref`, as upload-pack does; a push whose lease the remote's
 //! ref does not hold is `[rejected] (stale info)`; one the remote's hook
-//! declines is `[remote rejected]`, with the hook's words; a remote whose
+//! declines is `[remote rejected]`, with the hook's words; a push of several
+//! refs together moves each or none, and says `atomic` of a ref refused for
+//! another's sake; a remote whose
 //! address holds no repository `does not appear to be a git repository`.
 //! Every fetch refspec is taken as forced, as each of sluice's is. A test
 //! may serve a repository at an address of its own, such as
@@ -27,6 +29,7 @@ use gix::ObjectId;
 use sluice_seams::Rev;
 
 use super::{Call, PushedRefs, Reach, Reached, Transport, Tried};
+use crate::profiles::lead_ref::Step;
 use crate::profiles::local_refs::LocalRefs;
 use crate::scratch_repo::ScratchRepo;
 use crate::Locked as _;
@@ -119,7 +122,7 @@ impl Transport for Remotes {
             None => PathBuf::from(url.strip_prefix("file://").unwrap_or(&url)),
         };
         let refused = match call {
-            Call::Push { .. } => None,
+            Call::Push { .. } | Call::Together { .. } => None,
             _ => self.refusing.locked().get(&url).cloned(),
         };
         let out = match (refused, LocalRefs::open(&path)) {
@@ -132,6 +135,11 @@ impl Transport for Remotes {
                         (*at == path && refspec.ends_with(&format!(":{name}"))).then(|| w.clone())
                     });
                     push(&local, &remote, &url, refspec, *lease, declined)?
+                }
+                Call::Together { steps } => {
+                    let declines = self.declines.locked();
+                    let declined = |name: &str| declines.get(&(path.clone(), name.into())).cloned();
+                    push_together(&local, &remote, &url, steps, &declined)?
                 }
                 Call::List { patterns } => list(&remote, patterns)?,
                 Call::Head => head(&remote)?,
@@ -329,6 +337,74 @@ fn push(
         &line(if current.is_none() { "*" } else { " " }, &summary),
         "",
     ))
+}
+
+/// A push of `steps` together from `local` to `remote`, at `url`: each is
+/// made where every lease holds and the remote's hook declines none, as
+/// `declined` says of a ref's name, and otherwise none is.
+fn push_together(
+    local: &LocalRefs,
+    remote: &LocalRefs,
+    url: &str,
+    steps: &[Step],
+    declined: &dyn Fn(&str) -> Option<String>,
+) -> Result<Output> {
+    let text = |rev: &Option<Rev>| rev.as_ref().map_or(String::new(), Rev::to_string);
+    let refused = |why: &dyn Fn(&Step) -> &'static str, words: &str| {
+        let lines: String = steps
+            .iter()
+            .map(|s| format!("!\t{}:{}\t{}\n", text(&s.to), s.name, why(s)))
+            .collect();
+        exited(
+            1,
+            &format!("To {url}\n{lines}Done\n"),
+            &format!("{words}error: failed to push some refs to '{url}'\n"),
+        )
+    };
+    let mut stale = BTreeSet::new();
+    for s in steps {
+        if remote.read_ref(&s.name)? != s.from {
+            stale.insert(s.name.clone());
+        }
+    }
+    if !stale.is_empty() {
+        return Ok(refused(
+            &|s| match stale.contains(&s.name) {
+                true => "[rejected] (stale info)",
+                false => "[rejected] (atomic push failed)",
+            },
+            "",
+        ));
+    }
+    if let Some(words) = steps.iter().find_map(|s| declined(&s.name)) {
+        return Ok(refused(
+            &|s| match declined(&s.name) {
+                Some(_) => "[remote rejected] (pre-receive hook declined)",
+                None => "[remote rejected] (atomic push failure)",
+            },
+            &format!("remote: {words}\n"),
+        ));
+    }
+    let (from, to) = (open(local)?, open(remote)?);
+    let mut lines = String::new();
+    for s in steps {
+        let (flag, summary) = match &s.to {
+            Some(new) => {
+                copy(&from, &to, id(new)?)?;
+                remote.write_ref(&s.name, new)?;
+                match &s.from {
+                    None => ("*", "[new reference]".to_string()),
+                    Some(old) => (" ", format!("{}..{}", old.short(), new.short())),
+                }
+            }
+            None => {
+                remote.delete_ref(&s.name)?;
+                ("-", "[deleted]".to_string())
+            }
+        };
+        lines.push_str(&format!("{flag}\t{}:{}\t{summary}\n", text(&s.to), s.name));
+    }
+    Ok(exited(0, &format!("To {url}\n{lines}Done\n"), ""))
 }
 
 /// `ls-remote --refs` of `patterns` on `remote`: each ref a pattern

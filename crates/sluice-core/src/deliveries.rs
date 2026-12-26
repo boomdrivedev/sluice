@@ -47,6 +47,17 @@ pub struct StoreKey {
     pub outcome: String,
 }
 
+/// The name of a repository as every one of its clones has it, whatever
+/// letters its origin is spelled with.
+fn folded(repository: &str) -> String {
+    repository.to_lowercase()
+}
+
+/// Whether two names, as clones spell them, are of one repository.
+pub fn one_repository(a: &str, b: &str) -> bool {
+    folded(a) == folded(b)
+}
+
 impl StoreKey {
     /// The key of `repository`'s outcome `printed`, `<id>:<outcome>` as a
     /// notice names it, on `branch`; none where `printed` is of no such
@@ -77,6 +88,16 @@ impl StoreKey {
             id: id.parse().ok()?,
             outcome: outcome.into(),
         })
+    }
+
+    /// The key by which two spellings of one repository's name, as its
+    /// clones have them, are one.
+    pub fn folded(&self) -> String {
+        StoreKey {
+            repository: folded(&self.repository),
+            ..self.clone()
+        }
+        .to_string()
     }
 
     /// The key as sluice prints it: `<id>:<outcome>`.
@@ -142,6 +163,12 @@ pub fn handed_line(
     format!("{repository}: {branch} #{id} {key}: handed over by {way}, reaching {to}")
 }
 
+/// The line `sluice host` says on its log for an outcome whose push its
+/// carrier refused, in the carrier's words: it waits in its inbox.
+pub fn unhanded_line(repository: &str, branch: &str, id: u64, key: &str, why: &str) -> String {
+    format!("{repository}: {branch} #{id} {key}: not handed over, so its inbox holds it: {why}")
+}
+
 /// The line `sluice host` says on its log for a confirmation: the
 /// repository, the branch, the submission, the key as sluice prints it,
 /// the reader's work and who confirmed it: `confirm`, `operator`,
@@ -182,24 +209,44 @@ impl<D: Deliveries> DriveStore<D> {
 
     /// Every delivery event of the store, in its order, with its number.
     pub fn events(&self) -> Result<Vec<Numbered>> {
+        Ok(self.settling()?.0)
+    }
+
+    /// Every delivery event of the store, in its order, with its number, and
+    /// how many of them are settled. An event after those may take another
+    /// number yet, as another computer's reaches the store.
+    pub fn settling(&self) -> Result<(Vec<Numbered>, usize)> {
         let store = store_name(&self.drive);
-        self.deliveries
-            .read(&self.drive)?
-            .into_iter()
-            .map(|numbered| {
-                let number = Number::new(numbered.number)
-                    .map_err(|refused| anyhow!("{store} gives an event {refused}"))?;
-                let event = weir_delivery::json::read(&numbered.event.args.to_string()).map_err(
-                    |refused| {
-                        anyhow!(
-                            "{store}'s event {} numbered {number} does not read: {refused}",
-                            numbered.event.name
-                        )
-                    },
-                )?;
-                Ok(Numbered { number, event })
-            })
-            .collect()
+        let read = self.deliveries.read(&self.drive)?;
+        let settled = read.iter().take_while(|e| e.settled).count();
+        let events =
+            read.into_iter()
+                .map(|numbered| {
+                    let number = Number::new(numbered.number)
+                        .map_err(|refused| anyhow!("{store} gives an event {refused}"))?;
+                    let event = weir_delivery::json::read(&numbered.event.args.to_string())
+                        .map_err(|refused| {
+                            anyhow!(
+                                "{store}'s event {} numbered {number} does not read: {refused}",
+                                numbered.event.name
+                            )
+                        })?;
+                    Ok(Numbered {
+                        number,
+                        writer: numbered.client.clone(),
+                        event,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+        Ok((events, settled))
+    }
+
+    /// How many of the store's delivery events are settled: those after them
+    /// may take another place in its order.
+    pub fn settled(&self) -> Result<Option<u64>> {
+        let events = self.deliveries.read(&self.drive)?;
+        let settled = events.iter().take_while(|e| e.settled).last();
+        Ok(settled.map(|e| e.number))
     }
 
     /// Commit `events` after every event the store holds, all or none.

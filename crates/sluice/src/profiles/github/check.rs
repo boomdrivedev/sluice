@@ -281,8 +281,7 @@ pub fn pool(
             "{branch} holds no {workflow}: sluice init actions writes it, to land on {branch}"
         )),
         // Read as `sluice init actions` reads it, the repository's own steps
-        // and its run job's `packages: write` aside, and failed where they
-        // leave the run job's steps.
+        // aside, and failed where they leave the run job's steps.
         Ok(Some(v)) => match content_of(&v).map(|had| super::workflows::read(&had, wants)) {
             Some(Ok(reading @ Reading::AsWritten { .. })) => ok(format!(
                 "{workflow} on {branch} is as sluice init actions writes it{}",
