@@ -4833,12 +4833,30 @@ impl Sluice<'_> {
         self.merge_again(line, &gate.at, now)?;
         // One whose carried work no longer forms on it is formed again, and
         // never landed without that work. So is one that only a lost lead's
-        // clone holds: the same heads on the same revision.
+        // clone holds: the same heads on the same revision. One that git fails
+        // on stands, and is tried again, until it has failed for long.
         let mut unfit = BTreeSet::new();
+        let mut uncarried = BTreeMap::new();
         for c in line.doc.candidates.iter().filter(|c| c.on == gate.at) {
-            if self.carried(c)?.is_none() {
-                unfit.insert(c.id.clone());
+            match self.carried(c)? {
+                Carried::At(_) => {}
+                Carried::Not => {
+                    unfit.insert(c.id.clone());
+                }
+                Carried::Failed => {
+                    let since = line.own.uncarried.get(&c.id).map_or(now, String::as_str);
+                    if is_over(since, UNMERGED_FOR, now) {
+                        unfit.insert(c.id.clone());
+                    } else {
+                        uncarried.insert(c.id.clone(), since.to_string());
+                    }
+                }
             }
+        }
+        if line.own.uncarried != uncarried {
+            line.own.uncarried.clone_from(&uncarried);
+            let mut set = |own: &mut Own| own.uncarried.clone_from(&uncarried);
+            self.seams.state.change_own(&line.branch, &mut set)?;
         }
         let mut read = forming::Arrange {
             gate,
@@ -5073,21 +5091,20 @@ impl Sluice<'_> {
     }
 
     /// The revision whose tree `c` lands as: its tested revision with the
-    /// work landed beside it since it was formed, in order; `None` when
-    /// that work no longer forms on it, or when this host's clone lacks it,
-    /// as one that a lead formed and never pushed before it stopped.
-    fn carried(&self, c: &Candidate) -> Result<Option<Rev>> {
+    /// work landed beside it since it was formed, in order.
+    fn carried(&self, c: &Candidate) -> Result<Carried> {
         if !self.seams.branch.holds(&c.revision)? {
-            return Ok(None);
+            return Ok(Carried::Not);
         }
         let mut tree = c.revision.clone();
         for head in &c.carries {
             match self.merged(&tree, head)? {
                 Some(Formed::Revision(r)) => tree = r,
-                Some(Formed::Conflict { .. }) | None => return Ok(None),
+                Some(Formed::Conflict { .. }) => return Ok(Carried::Not),
+                None => return Ok(Carried::Failed),
             }
         }
-        Ok(Some(tree))
+        Ok(Carried::At(tree))
     }
 
     /// Land beside the chain each queued entry in no candidate whose work
@@ -5147,9 +5164,10 @@ impl Sluice<'_> {
         let mut reading: Vec<(u64, Rev)> = Vec::new();
         for c in formed.into_iter().filter(|c| !waits(c)) {
             match self.carried(c)? {
-                Some(tree) => reading.push((c.newest(), tree)),
-                // Formed again before anything lands beside it.
-                None => return Ok(false),
+                Carried::At(tree) => reading.push((c.newest(), tree)),
+                // Formed again, or read again, before anything lands beside
+                // it.
+                Carried::Not | Carried::Failed => return Ok(false),
             }
         }
         let mut tip = base.clone();
@@ -5405,12 +5423,15 @@ impl Sluice<'_> {
             let verdict = landing::verdict_of(&combinations, c);
             let sub = line.sub(c.newest())?;
             // The tested tree with the work landed beside it.
-            let tree_of = self.carried(c)?.ok_or_else(|| {
-                anyhow!(
+            let tree_of = match self.carried(c)? {
+                Carried::At(tree) => tree,
+                Carried::Not => bail!(
                     "{} no longer forms with the work landed beside it",
                     c.revision
-                )
-            })?;
+                ),
+                // It lands once git merges the two again.
+                Carried::Failed => return Ok(Chose::Nothing),
+            };
             let commit = self.seams.branch.commit(
                 &line.branch,
                 &LandingCommit {
@@ -7224,8 +7245,19 @@ pub(crate) fn passes_through(e: &anyhow::Error) -> bool {
 const LED_BY_ANOTHER: &str =
     "another host leads the branch, whose policy names no signers, so no result of this host counts";
 
+/// What a combination comes to with the work landed beside it.
+enum Carried {
+    /// It lands as this revision's tree.
+    At(Rev),
+    /// That work no longer forms on it, or this host's clone lacks it, as one
+    /// that a lead formed and never pushed before it stopped.
+    Not,
+    /// Git failed, which says nothing of the combination.
+    Failed,
+}
+
 /// How long a submission that git could not merge waits until it is tried
-/// again, in seconds.
+/// again, and a combination stands that git fails on, in seconds.
 const UNMERGED_FOR: f64 = 600.0;
 
 /// How much of what a failing program printed a start's reason keeps,

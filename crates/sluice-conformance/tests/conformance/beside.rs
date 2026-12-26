@@ -81,6 +81,56 @@ fn work_that_git_can_not_merge_onto_a_combination_holds_nobody_else() {
     assert_eq!(h.sub(d).state, State::Landed);
 }
 
+/// Work landed beside two under test, and git fails to merge it onto them for
+/// a while: they stand, and land with the runs that they have.
+#[test]
+fn a_combination_stands_while_git_fails_for_a_while() {
+    let h = verified();
+    let (a, b) = two_under_test(&h);
+    let ids = |h: &Harness| -> Vec<String> {
+        let formed = h.doc().candidates;
+        formed.into_iter().map(|c| c.id).collect()
+    };
+    let tested = ids(&h);
+    let head = h.work("unit/d", "agent-d", &[("docs/guide.md", Some("guide"))]);
+    let d = h.submit("unit/d");
+    h.step();
+    assert_eq!(h.sub(d).state, State::Landed);
+
+    h.w().form_fails(&head, Some("no space left on device"));
+    h.step();
+    h.w().hold_runs(false);
+    h.w().complete_all();
+    for _ in 0..3 {
+        h.step();
+    }
+    assert_eq!(ids(&h), tested);
+    assert_eq!(h.sub(a).state, State::Passed);
+    let started = h.started().len();
+    h.w().form_fails(&head, None);
+    h.settle();
+    assert_eq!(h.sub(a).state, State::Landed);
+    assert_eq!(h.sub(b).state, State::Landed);
+    assert_eq!(h.started().len(), started, "nothing tested again");
+}
+
+/// One that git fails on for ten minutes is formed again.
+#[test]
+fn a_combination_that_git_fails_on_for_long_is_formed_again() {
+    let h = verified();
+    two_under_test(&h);
+    let tested = h.doc().candidates[0].id.clone();
+    let head = h.work("unit/d", "agent-d", &[("docs/guide.md", Some("guide"))]);
+    h.submit("unit/d");
+    h.step();
+    h.w().form_fails(&head, Some("no space left on device"));
+    h.step();
+    assert_eq!(h.doc().candidates[0].id, tested);
+    h.w().advance(chrono::TimeDelta::minutes(11));
+    h.step();
+    assert!(h.doc().candidates.iter().all(|c| c.id != tested));
+}
+
 /// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,
 /// `a-candidate-is-the-branchs-revision-and-the-entries-ahead-in-order`,
 /// `a-landing-beside-names-its-own-verdict-passed-with-nothing-run`,

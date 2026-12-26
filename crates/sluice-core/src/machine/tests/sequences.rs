@@ -258,6 +258,7 @@ impl World {
             unplaceable: BTreeSet::new(),
             unhanded: BTreeSet::new(),
             unmerged: BTreeMap::new(),
+            uncarried: BTreeMap::new(),
             unfit: None,
             waiting: own.waiting.clone(),
         };

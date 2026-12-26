@@ -1,3 +1,20 @@
+## ADDED Requirements
+
+### Requirement: A combination stands while git fails for a while
+
+Where git fails to merge the work landed beside a combination with it, the
+combination SHALL stand with its runs, land nothing, and be tried again at
+each round. Once git has failed so for ten minutes, the combination SHALL be
+formed again. A conflict SHALL have it formed again at once.
+
+#### Scenario: A disk that is full for a moment
+
+- **WHEN** work landed beside a combination under test, and git fails to
+  merge the two for less than ten minutes
+- **THEN** the combination lands with the runs that it has
+  (`a_combination_stands_while_git_fails_for_a_while` in
+  `crates/sluice-conformance/tests/conformance/beside.rs`)
+
 ## MODIFIED Requirements
 
 ### Requirement: What never lands beside

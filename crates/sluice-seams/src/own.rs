@@ -102,6 +102,9 @@ pub struct Own {
     /// The submissions that git could not merge at all, each with when it was
     /// last tried: they wait outside the queue, and hold nobody else.
     pub unmerged: BTreeMap<u64, String>,
+    /// The combinations that git failed to merge with the work landed beside
+    /// them, each with since when.
+    pub uncarried: BTreeMap<String, String>,
     /// The policy does not let the lead lead, though it is connected.
     pub unfit: Option<Unfit>,
     /// The branch's own events that wait for their place in the store's order.
