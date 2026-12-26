@@ -310,6 +310,7 @@ impl Reads<'_> {
                     Why::OrderChanged => Discard::Order,
                     Why::NoLongerMerges => Discard::Unfit,
                     Why::BranchMoved => Discard::Moved,
+                    Why::ChecksChanged => Discard::Checks,
                 };
                 self.make(line, &Change::CombinationDropped { combination, why });
             }
@@ -617,7 +618,7 @@ impl Reads<'_> {
             id: e.submission_id.clone(),
             launch: e.launch_id.clone(),
             lease: e.lease_number.map(count),
-            launched_at: e.launched_at.clone(),
+            launch_event: e.launch_event_number.map(count),
             head: Rev::new(&e.head_revision),
             from: Submitter {
                 agent: e.submitted_by.clone(),
@@ -644,7 +645,7 @@ impl Reads<'_> {
             id: &e.submission_id,
             launch: e.launch_id.as_deref(),
             lease,
-            launched_at: e.launched_at.as_deref(),
+            launched: e.drive_id.as_deref().zip(e.launch_event_number.map(count)),
             group: group.map(|id| (id, size)),
             unknown,
         };
@@ -766,11 +767,38 @@ impl Reads<'_> {
             no_executor: false,
             counted: false,
         };
+        // Nothing was wrong with the settings that a run was refused for, so
+        // whoever refused them could not start it.
+        let refused = opened.follows.and_then(|n| {
+            let before = of.runs.get(n)?;
+            let end = before
+                .ended
+                .as_ref()
+                .filter(|end| super::super::holds::unconfirmed(end))?;
+            let words = end.settings.first()?.why.clone();
+            Some(Change::StartFailed {
+                run: RunRef {
+                    owner: owner.clone(),
+                    run: n,
+                },
+                host: starter(before.holder()?),
+                failed: StartFailed {
+                    step: START.into(),
+                    words,
+                },
+            })
+        });
         let change = Change::RunOpened {
             owner: owner.clone(),
             opened: Box::new(opened),
         };
         self.make(line, &change);
+        if e.runs_every_check {
+            self.every_check(line, owner);
+        }
+        if let Some(change) = refused {
+            self.make(line, &change);
+        }
         let named = &mut line.doc.named;
         let planned = Planned {
             combination: owner.clone(),
@@ -830,6 +858,14 @@ impl Reads<'_> {
         Some(())
     }
 
+    /// What the combination changes could not be read.
+    fn every_check(&mut self, line: &mut Line, combination: &str) {
+        if line.candidate(combination).is_some_and(|c| !c.every_check) {
+            let combination = combination.into();
+            self.make(line, &Change::EveryCheck { combination });
+        }
+    }
+
     fn claimed(&mut self, line: &mut Line, e: &v8::RunClaimed) -> Option<()> {
         let planned = line.doc.named.runs.get(&e.run_id)?;
         let run = run_of(planned);
@@ -850,6 +886,10 @@ impl Reads<'_> {
             place: None,
         };
         self.make(line, &change);
+        if e.runs_every_check {
+            let of = line.doc.named.runs.get(&e.run_id)?.combination.clone();
+            self.every_check(line, &of);
+        }
         let planned = line.doc.named.runs.get_mut(&e.run_id)?;
         planned.claim = Some(Claimed {
             event: e.event_id.clone(),
@@ -1028,15 +1068,19 @@ impl Reads<'_> {
         match e.reason {
             v8::RunLostReason::NotStarted => {
                 self.make(line, &lost(false));
+                // Whose fault it is, the lead's own reading says.
+                let refused = e.settings_refused;
                 let change = Change::StartFailed {
                     run: run.clone(),
                     host: starter(&holder),
                     failed: StartFailed {
-                        step: START.into(),
+                        step: e.failed_step.clone().unwrap_or_else(|| START.into()),
                         words: why.clone(),
                     },
                 };
-                self.make(line, &change);
+                if !refused {
+                    self.make(line, &change);
+                }
             }
             v8::RunLostReason::ExecutorStopped | v8::RunLostReason::ResultRefused => {
                 self.make(line, &lost(true));
@@ -1053,8 +1097,23 @@ impl Reads<'_> {
             let why = n.reason.clone();
             (n.task.clone(), CheckOutcome::None { why })
         });
-        let ended = self.end(outcomes.collect());
-        self.make(line, &end_of(run, ended, Vec::new()));
+        let mut ended = self.end(outcomes.collect());
+        if e.settings_refused {
+            ended.settings.push(SettingsRefusal {
+                file: String::new(),
+                line: None,
+                gate: None,
+                entry: None,
+                why: why.clone(),
+                rule: None,
+                sluice: None,
+            });
+        }
+        let mut change = end_of(run, ended, Vec::new());
+        if let Change::RunEnded { page, .. } = &mut change {
+            page.clone_from(&e.pool_job_url);
+        }
+        self.make(line, &change);
         Some(())
     }
 
@@ -1553,6 +1612,7 @@ fn result_of(
         (e.cpu_limit, e.memory_limit_bytes),
         e.network_access.as_deref(),
         e.docker_access,
+        e.executor_grant.as_deref(),
     );
     Some(Change::ResultRecorded {
         owner: owner.into(),

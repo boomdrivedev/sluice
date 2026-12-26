@@ -133,6 +133,7 @@ fn run(kept: &mut Kept, owner: &str, n: usize) {
         run: at(owner, n),
         by: By::Host(host()),
         place: place.clone(),
+        every_check: false,
     }))
     .unwrap();
     let started = kept
@@ -327,6 +328,7 @@ fn a_run_is_taken_once() {
         run: at(&chain[0], 0),
         by: By::Host(host()),
         place: "other".into(),
+        every_check: false,
     }));
     assert_eq!(again, Err(Refusal::NotOpen(at(&chain[0], 0))));
 }
@@ -413,6 +415,7 @@ fn a_run_that_could_not_start_counts_toward_nothing_and_is_the_hosts_fault() {
         run: at(&chain[0], 0),
         by: By::Host(host()),
         place: "p".into(),
+        every_check: false,
     }))
     .unwrap();
     let end = End {
@@ -550,6 +553,7 @@ fn a_pools_job_ends_its_run_by_what_it_signed() {
         run: at(&chain[0], 0),
         by: By::Pool(claim.into()),
         place: "p".into(),
+        every_check: false,
     }))
     .unwrap();
     let End {
@@ -627,6 +631,7 @@ fn tag_ended(says: impl FnOnce(&mut RunReport)) -> BTreeMap<String, CheckOutcome
         run: at(&chain[0], 0),
         by: By::Pool(claim.into()),
         place: "p".into(),
+        every_check: false,
     }))
     .unwrap();
     let tasks = vec![result("b:test", Outcomes::Pass)];

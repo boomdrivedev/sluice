@@ -9,7 +9,7 @@ use sluice_seams::{Brought, CheckFigures, Enforced, Network, Outcome, Rev, Signe
 
 use super::super::record::Files;
 use super::super::wire::{self, event_id};
-use super::write::{in_parts, named, same_form};
+use super::write::{in_parts, named, number, same_form};
 use crate::line::Line;
 use crate::records::{RecordedTests, ResultKind, ResultLine, RESULT_SCHEMA};
 
@@ -29,17 +29,18 @@ pub(super) fn confinement(kind: &str) -> &str {
 /// What a run's executor held it to, as an event says it.
 pub(super) fn executor_of(
     confinement: Option<&str>,
-    confined: bool,
+    confined: Option<bool>,
     limits: (Option<i64>, Option<i64>),
     network: Option<&str>,
-    docker: bool,
+    docker: Option<bool>,
+    grant: Option<&str>,
 ) -> Enforced {
     Enforced {
         kind: match confinement {
             None | Some("none") => "open".into(),
             Some(kind) => kind.into(),
         },
-        confined,
+        confined: confined.unwrap_or_default(),
         processors: limits.0.and_then(|n| usize::try_from(n).ok()),
         memory: limits.1.and_then(|n| u64::try_from(n).ok()),
         network: network.and_then(|n| match n {
@@ -48,8 +49,8 @@ pub(super) fn executor_of(
             "allowed" => Some(Network::Allowed),
             _ => None,
         }),
-        docker,
-        grant: None,
+        docker: docker.unwrap_or_default(),
+        grant: grant.map(str::to_string),
     }
 }
 
@@ -110,6 +111,7 @@ pub fn of_run(line: &Line, end: &v8::RunFinished, files: &dyn Files) -> Option<O
             (end.cpu_limit, end.memory_limit_bytes),
             end.network_access.as_deref(),
             end.docker_access,
+            end.executor_grant.as_deref(),
         ),
         own: false,
     };
@@ -131,10 +133,11 @@ pub fn of_agent(end: &v8::AgentRunFinished, files: &dyn Files) -> OfRun {
         system: end.platform.as_deref(),
         executor: executor_of(
             kind.as_ref().and_then(|kind| kind.as_str()),
-            end.isolated_from_agents,
-            (None, None),
+            Some(end.isolated_from_agents),
+            (end.cpu_limit, end.memory_limit_bytes),
             end.network_access.as_deref(),
-            end.docker_access,
+            Some(end.docker_access),
+            end.executor_grant.as_deref(),
         ),
         own: true,
     };
@@ -313,6 +316,9 @@ pub fn agent_run(
             isolated_from_agents: executor.is_some_and(|e| e.confined),
             network_access: executor.and_then(|e| e.network).map(reach),
             docker_access: executor.is_some_and(|e| e.docker),
+            cpu_limit: executor.and_then(|e| e.processors).map(number),
+            memory_limit_bytes: executor.and_then(|e| e.memory).map(number),
+            executor_grant: executor.and_then(|e| e.grant.clone()),
             check_result_count: results.len().try_into().unwrap_or(i64::MAX),
             check_results: results,
             signature_event_ids,
@@ -376,11 +382,11 @@ mod tests {
             executor: Some(Enforced {
                 kind: "open".into(),
                 confined: false,
-                processors: None,
-                memory: None,
+                processors: Some(4),
+                memory: Some(8 << 30),
                 network: Some(Network::Allowed),
                 docker: true,
-                grant: None,
+                grant: Some("sandbox:5c5c".into()),
             }),
             branch: "main".into(),
             combination: Rev::new("b".repeat(40)),

@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "RunFinished",
   "description": "A run ended and reported.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
@@ -23,9 +22,11 @@
     "memory_limit_bytes",
     "network_access",
     "docker_access",
+    "executor_grant",
     "duration_ms",
     "output_sha256",
     "signature_event_ids",
+    "settings_refused",
     "counts_toward_retry_limit",
     "file_host",
     "check_results",
@@ -89,24 +90,25 @@
       "pattern": "^(none|sandbox|container|virtual_machine)$"
     },
     "isolated_from_agents": {
-      "type": "boolean",
-      "description": "No agent session could reach it."
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "No agent session could reach it; null where no executor is known."
     },
     "cpu_limit": {
       "type": [
         "integer",
         "null"
       ],
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "maximum": 9007199254740991
     },
     "memory_limit_bytes": {
       "type": [
         "integer",
         "null"
       ],
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "maximum": 9007199254740991
     },
     "network_access": {
       "type": [
@@ -117,15 +119,25 @@
       "description": "One of: denied, localhost, allowed; or null."
     },
     "docker_access": {
-      "type": "boolean"
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Null where no executor is known."
+    },
+    "executor_grant": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "What the executor let the run reach, in one short text: a digest of the sandbox's settings, or the version of the open executor. A saved pass counts only for a run with the same."
     },
     "duration_ms": {
       "type": [
         "integer",
         "null"
       ],
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "maximum": 9007199254740991
     },
     "output_sha256": {
       "type": [
@@ -141,6 +153,10 @@
         "type": "string"
       },
       "description": "The RunResultSigned events that belong to it."
+    },
+    "settings_refused": {
+      "type": "boolean",
+      "description": "The pool's job refused the settings of the commit, so a computer reads them again."
     },
     "counts_toward_retry_limit": {
       "type": "boolean",
@@ -224,32 +240,28 @@
               "integer",
               "null"
             ],
-            "maximum": 9007199254740991,
-            "minimum": 0
+            "maximum": 9007199254740991
           },
           "attempt_count": {
             "type": [
               "integer",
               "null"
             ],
-            "maximum": 9007199254740991,
-            "minimum": 0
+            "maximum": 9007199254740991
           },
           "cpu_ms": {
             "type": [
               "integer",
               "null"
             ],
-            "maximum": 9007199254740991,
-            "minimum": 0
+            "maximum": 9007199254740991
           },
           "peak_memory_bytes": {
             "type": [
               "integer",
               "null"
             ],
-            "maximum": 9007199254740991,
-            "minimum": 0
+            "maximum": 9007199254740991
           },
           "failed_tests": {
             "type": "array",
@@ -264,8 +276,7 @@
               "null"
             ],
             "description": "All failed tests, also those past the first 50; null when the report could not be read.",
-            "maximum": 9007199254740991,
-            "minimum": 0
+            "maximum": 9007199254740991
           },
           "quarantined_tests_passed": {
             "type": "array",
@@ -317,8 +328,7 @@
     "check_result_count": {
       "type": "integer",
       "description": "All of them, so a missing part is seen.",
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "maximum": 9007199254740991
     },
     "estimated_duration_ms": {
       "type": [
@@ -326,8 +336,7 @@
         "null"
       ],
       "description": "With nothing cached.",
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "maximum": 9007199254740991
     },
     "pool_job_url": {
       "type": [
@@ -355,11 +364,13 @@
       "memory_limit_bytes": 8589934592,
       "network_access": "localhost",
       "docker_access": false,
+      "executor_grant": "sandbox:5c5c",
       "duration_ms": 83000,
       "output_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
       "signature_event_ids": [
         "0190b1c2-0f00-7c3e-9e21-4f0d6b7c8a91"
       ],
+      "settings_refused": false,
       "counts_toward_retry_limit": false,
       "file_host": "studio",
       "check_results": [

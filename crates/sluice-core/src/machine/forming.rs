@@ -197,11 +197,40 @@ pub(super) fn given_up(line: &Line, c: &Candidate, read: &Arrange) -> Discard {
     }
 }
 
+/// The combinations of which fewer runs were planned than their count says,
+/// and that lack no check any more, since the branch asks for fewer. Each one
+/// that holds the work of such a one goes with it.
+fn never_whole(line: &Line, gate: &Gate) -> Vec<String> {
+    let named = &line.doc.named;
+    let here = |id: &str| named.runs.values().filter(|p| p.combination == id).count();
+    let short = |c: &&Candidate| {
+        let planned = named.planned.get(&c.id).copied().unwrap_or_default();
+        c.on == gate.at
+            && c.state.under_test()
+            && here(&c.id) < planned
+            && lacking_runs(c, &gate.rules, gate.home.as_deref()).is_empty()
+    };
+    let all = &line.doc.candidates;
+    let Some(first) = all.iter().filter(short).map(|c| c.submissions.len()).min() else {
+        return Vec::new();
+    };
+    let gone = all
+        .iter()
+        .filter(|c| c.submissions.len() >= first && !c.state.failed());
+    gone.map(|c| c.id.clone()).collect()
+}
+
 /// The next merge of the queue; or, where each combination is formed, those
 /// that the queue no longer holds are dropped, and the newest submission of
 /// the first failed one is sent back.
 pub(super) fn arrange(draft: &mut Draft, read: &Arrange) -> Result<(), Refusal> {
     read.gate.check(&draft.line)?;
+    for combination in never_whole(&draft.line, &read.gate) {
+        draft.change(Change::CombinationDropped {
+            combination,
+            why: Discard::Checks,
+        });
+    }
     let chain = chain(&draft.line, read, &draft.turn.at);
     if let Some(merge) = chain.next {
         let id = draft.act_id();

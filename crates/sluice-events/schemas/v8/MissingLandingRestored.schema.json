@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "MissingLandingRestored",
   "description": "The branch has the lost landing again.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
@@ -48,13 +47,13 @@
     },
     "branch_revision": {
       "type": "string",
-      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+      "description": "The branch's last commit that Sluice knows, which holds the lost landing again."
     },
     "lead_term": {
       "type": "integer",
       "description": "The number of the lead's term when this was decided. Ignored where an event of this branch with a higher term stands before it in the log.",
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "maximum": 9007199254740991
     }
   },
   "examples": [

@@ -420,6 +420,7 @@ impl Sluice<'_> {
                 base: base.into(),
                 head: head.clone(),
                 span: crate::life::span_of(None),
+                starts: false,
             };
             self.settle(l, &now, Request::Take(take))?;
             Ok(())

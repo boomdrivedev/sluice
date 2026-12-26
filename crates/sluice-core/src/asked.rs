@@ -25,6 +25,9 @@ pub struct Asked {
     pub branch: String,
     pub revision: Rev,
     pub checks: Vec<AskedFor>,
+    /// Who asks, where it is written: the agent whose session it is, and else
+    /// `operator`.
+    pub by: String,
 }
 
 /// A check asked for, and the tasks it has at the revision, sorted.
@@ -274,6 +277,7 @@ impl Answer {
             branch: self.branch.clone(),
             revision: self.revision.clone(),
             checks: self.checks.iter().map(of).collect(),
+            by: String::new(),
         }
     }
 }
@@ -861,6 +865,7 @@ impl Sluice<'_> {
                 branch: branch.into(),
                 revision: rev,
                 checks: asked,
+                by: self.seams.driver.named("operator")?.agent,
             }),
         })
     }
@@ -898,6 +903,7 @@ impl Sluice<'_> {
                 },
                 revision: asked.revision.clone(),
                 checks: asked.checks.clone(),
+                by: asked.by.clone(),
                 results: self.asked_results(&asked.branch, &asked.revision)?,
             }))
         })?;
@@ -954,6 +960,7 @@ impl Sluice<'_> {
                 })
                 .collect(),
             revision: rev,
+            by: String::new(),
         };
         self.answer_from(&line, &asked, For::Status).map(Ok)
     }

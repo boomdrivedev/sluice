@@ -22,6 +22,9 @@ pub struct Take {
     pub head: Rev,
     /// The trace context of the submission's own span.
     pub span: Option<String>,
+    /// The store holds no number of the repository, so its count starts with
+    /// this one.
+    pub starts: bool,
 }
 
 /// A branch holds one take of its base that waits, at most: the newest
@@ -35,16 +38,21 @@ pub(super) fn take(draft: &mut Draft, take: &Take) {
     if !draft.named() {
         withdraw_waiting(draft, &take.base, crate::records::RESUBMISSION);
     }
+    draft.numbers_from(take.starts, take.number);
     let attempt = draft.line.from_worktree(&take.base) as u32 + 1;
     draft.change(Change::Submitted(Box::new(NewSubmission {
         submission: take.number,
         id: id_of(draft, take),
         launch: None,
         lease: None,
-        launched_at: None,
+        launch_event: None,
         head: take.head.clone(),
         from: Submitter {
-            agent: take.base.clone(),
+            // No person and no agent submits it.
+            agent: match draft.named() {
+                true => "sluice".into(),
+                false => take.base.clone(),
+            },
             worktree: take.base.clone(),
             path: None,
             head: Some(take.base.clone()),

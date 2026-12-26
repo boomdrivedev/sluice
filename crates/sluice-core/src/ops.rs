@@ -787,6 +787,7 @@ impl Sluice<'_> {
             priority: req.priority,
             trace: req.trace.clone(),
             drive: req.drive.clone(),
+            starts: false,
         };
         let mut named = Vec::new();
         for (k, head) in req.heads.iter().enumerate() {
@@ -816,7 +817,7 @@ impl Sluice<'_> {
                 id: crate::turns::new_id(&self.peer.name, &req.branch),
                 launch: None,
                 lease: None,
-                launched_at: None,
+                launch_event: None,
                 span: crate::life::span_of(req.trace.as_deref()),
                 takes: Vec::new(),
             });

@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "CheckResultsRecorded",
   "description": "A part of a run's results, written before the run's end where they are more than one event takes: 200 checks or 400,000 bytes.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
@@ -129,32 +128,28 @@
               "integer",
               "null"
             ],
-            "maximum": 9007199254740991,
-            "minimum": 0
+            "maximum": 9007199254740991
           },
           "attempt_count": {
             "type": [
               "integer",
               "null"
             ],
-            "maximum": 9007199254740991,
-            "minimum": 0
+            "maximum": 9007199254740991
           },
           "cpu_ms": {
             "type": [
               "integer",
               "null"
             ],
-            "maximum": 9007199254740991,
-            "minimum": 0
+            "maximum": 9007199254740991
           },
           "peak_memory_bytes": {
             "type": [
               "integer",
               "null"
             ],
-            "maximum": 9007199254740991,
-            "minimum": 0
+            "maximum": 9007199254740991
           },
           "failed_tests": {
             "type": "array",
@@ -169,8 +164,7 @@
               "null"
             ],
             "description": "All failed tests, also those past the first 50; null when the report could not be read.",
-            "maximum": 9007199254740991,
-            "minimum": 0
+            "maximum": 9007199254740991
           },
           "quarantined_tests_passed": {
             "type": "array",

@@ -4,7 +4,8 @@
 use std::collections::BTreeSet;
 
 use sluice_seams::{
-    ActCame, ActKind, ActResult, Printed, Refused, RunDetail, StartFailed, TaskTests,
+    ActCame, ActKind, ActResult, Printed, Refused, RunDetail, SettingsRefusal, StartFailed,
+    TaskTests,
 };
 
 use super::super::super::act::{Begin, Outcome};
@@ -12,14 +13,15 @@ use super::super::super::asks::{Ask, OpenAsked};
 use super::super::super::facts::{Accept, Made};
 use super::super::super::holds::{Found, GateRead, Lacks, Tree, Weigh};
 use super::super::super::landing::{BesideFound, BesideRead, FoundLanded};
+use super::super::super::log::results;
 use super::super::super::queue::Amend;
-use super::super::super::report::Kept;
+use super::super::super::report::{JobEnd, Kept, Unsigned};
 use super::super::super::runs::{Look, Spare};
 use super::super::super::takes::Take;
 use super::super::super::{holds, pool_claim, things, Job};
 use super::*;
 use crate::asked::AskedFor;
-use crate::records::{HeldEntry, RecordedTests};
+use crate::records::{HeldEntry, RecordedTests, ResultKind};
 
 /// How many events of the order `is` picks.
 fn count(w: &World, is: impl Fn(&Event) -> bool) -> usize {
@@ -189,6 +191,7 @@ fn one_landing_of_the_base_is_taken_once() {
             base: "trunk".into(),
             head: commit(head),
             span: None,
+            starts: false,
         })
     };
     let mut w = waiting(&["a", "b"], &[]);
@@ -601,6 +604,7 @@ fn a_check_that_two_hosts_ask_for_runs_once() {
             tasks: vec!["a:test".into()],
         }],
         results: Vec::new(),
+        by: "ann".into(),
     };
     let (of_a, of_b) = (ask(&w, A), ask(&w, B));
     w.ask(A, Request::Ask(of_a)).unwrap();
@@ -638,6 +642,7 @@ fn a_check_that_two_hosts_ask_for_runs_once() {
                 listed: false,
             }),
             place: "place".into(),
+            every_check: false,
         };
         w.make(host, Request::Claim(claim));
     };
@@ -686,6 +691,7 @@ fn a_run_that_a_pool_has_stays_the_pools_under_the_next_lead() {
         run: run.clone(),
         by: By::Pool(holder.clone()),
         place: "place".into(),
+        every_check: false,
     };
     let refused = w.ask(B, Request::Claim(claim.clone())).unwrap_err();
     assert_eq!(refused, Refusal::NotLead);
@@ -982,4 +988,254 @@ fn work_is_of_the_drive_that_its_caller_names() {
     assert_eq!(asks(one, 2).0, 1, "the same ask again");
     assert_eq!(asks(Some("local"), 2), (2, Some("local".into())));
     assert_eq!(asks(None, 3), (3, None));
+}
+
+/// The run of the submission `of` on a pool, as its job `n`, that ends as `job` says.
+fn pools_run(w: &mut World, (of, n): (u64, u64), every_check: bool, job: impl FnOnce(&mut JobEnd)) {
+    let run = w.last_run(A, &[of]);
+    let line = w.line();
+    let revision = &line.candidate(&run.owner).unwrap().revision;
+    let holder = pool_claim("forge", n, revision);
+    let claim = Claim {
+        rules: rules("a:test"),
+        run: run.clone(),
+        by: By::Pool(holder.clone()),
+        place: "place".into(),
+        every_check,
+    };
+    w.make(A, Request::Claim(claim));
+    let mut end = JobEnd {
+        claim: holder.clone(),
+        signed: Vec::new(),
+        left: Vec::new(),
+        why: "it kept nothing".into(),
+        unsigned: Unsigned::Lost,
+        unstarted: None,
+        started: false,
+        report: None,
+        failed_by: Vec::new(),
+        at: Some("https://forge.example/jobs/7".into()),
+        signature: None,
+    };
+    job(&mut end);
+    let end = End {
+        run,
+        hold: Hold::Held(holder),
+        rules: rules("a:test"),
+        left: false,
+        how: How::Job(Box::new(end)),
+    };
+    w.make(A, Request::End(Box::new(end)));
+}
+
+fn last_loss(w: &World) -> v8::RunLost {
+    let mut all = w.log.iter().rev();
+    all.find_map(|(e, _)| match e {
+        Event::RunLost(e) => Some(e.clone()),
+        _ => None,
+    })
+    .expect("a run was lost")
+}
+
+/// A pool's job that failed at its start did not start, though its forge has a
+/// page for it: it ends no retries, and its pool waits. One that kept nothing
+/// of a run that did start is lost, and counts.
+#[test]
+fn a_pools_job_that_did_not_start_ends_no_retries() {
+    let mut w = waiting(&["a"], &["x"]);
+    w.form(A);
+    for n in 1..5 {
+        w.turns += 60 * 60;
+        pools_run(&mut w, (1, n), false, |job| {
+            job.unstarted = Some(StartFailed {
+                step: StartFailed::EQUIP.into(),
+                words: "no tools".into(),
+            });
+        });
+        w.judge(A, &[1]).unwrap();
+        w.order(A);
+    }
+    let lost = last_loss(&w);
+    assert!(matches!(lost.reason, v8::RunLostReason::NotStarted));
+    assert_eq!(lost.failed_step.as_deref(), Some("equip"));
+    assert_eq!(lost.error_message.as_deref(), Some("no tools"));
+    assert_eq!(
+        lost.pool_job_url.as_deref(),
+        Some("https://forge.example/jobs/7")
+    );
+    assert_eq!(w.line().doc.start_failures[0].host, "pool/forge");
+    assert!(!w.state(1).is_out());
+    for n in 5..8 {
+        pools_run(&mut w, (1, n), false, |_| {});
+        w.judge(A, &[1]).unwrap();
+        w.order(A);
+    }
+    let lost = last_loss(&w);
+    assert!(matches!(lost.reason, v8::RunLostReason::ExecutorStopped));
+    w.make(A, Request::Answer);
+    assert_eq!(w.state(1), State::Failed);
+}
+
+/// The settings that a pool's job refuses are read again by a computer. Where
+/// it finds nothing wrong with them, the run is planned again, and its pool
+/// waits as after a start that failed.
+#[test]
+fn settings_that_a_pool_refused_are_read_again() {
+    let mut w = waiting(&["a"], &["x"]);
+    w.form(A);
+    pools_run(&mut w, (1, 1), false, |job| {
+        let refused = SettingsRefusal {
+            file: ".config/sluice.toml".into(),
+            line: Some(3),
+            gate: None,
+            entry: Some("a:test".into()),
+            why: "no such check".into(),
+            rule: None,
+            sluice: None,
+        };
+        job.unsigned = Unsigned::Settings(vec![refused]);
+    });
+    assert!(last_loss(&w).settings_refused);
+    let of = |w: &World| w.line().candidate(&w.combination(A, &[1])).unwrap().clone();
+    let again = |w: &World| holds::to_confirm(&crate::line::RunOwner::from(&of(w)));
+    assert_eq!(again(&w), [0]);
+    assert!(w.line().doc.start_failures.is_empty(), "nobody knows yet");
+    w.judge(A, &[1]).unwrap();
+    w.order(A);
+    assert!(again(&w).is_empty());
+    assert_eq!(of(&w).runs.len(), 2);
+    assert_eq!(w.line().doc.start_failures[0].host, "pool/forge");
+    assert!(!w.state(1).is_out());
+}
+
+/// Where the lead cannot read what the work changes, each run of it runs every
+/// check, and whoever reads the events knows that.
+#[test]
+fn a_run_says_that_it_runs_every_check() {
+    let mut w = passed(&["a"], &["x"]);
+    lands(&mut w, A);
+    w.submit(A, "y", 2);
+    w.order(A);
+    w.form(A);
+    let every = |w: &World| w.line().doc.candidates[0].every_check;
+    assert!(!every(&w));
+    pools_run(&mut w, (2, 1), true, |_| {});
+    assert!(every(&w));
+    w.judge(A, &[2]).unwrap();
+    w.order(A);
+    let planned = w.log.iter().filter_map(|(e, _)| match e {
+        Event::RunPlanned(e) => Some(e.runs_every_check),
+        _ => None,
+    });
+    assert_eq!(planned.collect::<Vec<_>>(), [false, false, true]);
+}
+
+/// A pass counts for a later run only under the limits, the reach and the
+/// grant that it was made under, as its event gives them back.
+#[test]
+fn a_saved_pass_counts_under_its_own_grant_alone() {
+    let made = |grant: Option<&str>, memory| Enforced {
+        kind: "sandbox".into(),
+        confined: true,
+        processors: Some(4),
+        memory: Some(memory),
+        network: Some(sluice_seams::Network::Localhost),
+        docker: false,
+        grant: grant.map(str::to_string),
+    };
+    let own = made(Some("sandbox:5c5c"), 8 << 30);
+    let end = |w: &mut World, executor: &Enforced, source: Source, saved| {
+        let How::Reported(mut read) = w.report(A, &[1], Outcomes::Pass) else {
+            panic!("a report");
+        };
+        read.report.executor = executor.clone();
+        read.report.tasks[0].source = source;
+        read.results = saved;
+        w.end(A, &[1], "a", How::Reported(read));
+        w.order(A);
+    };
+    let begun = || {
+        let mut w = waiting(&["a"], &["x"]);
+        w.form(A);
+        w.claim(A, &[1]).unwrap();
+        w.order(A);
+        w
+    };
+    let mut w = begun();
+    let before = w.line();
+    end(&mut w, &own, Source::Ran { host: "a".into() }, Vec::new());
+    let ended = w.log.iter().find_map(|(e, _)| match e {
+        Event::RunFinished(e) => Some(e.clone()),
+        _ => None,
+    });
+    let saved = results::of_run(&before, &ended.unwrap(), &w.files)
+        .unwrap()
+        .lines;
+    assert_eq!(saved[0].kind, ResultKind::Ran);
+    assert_eq!(saved[0].executor.as_ref(), Some(&own));
+    for (executor, counts) in [
+        (own.clone(), true),
+        (made(None, 8 << 30), false),
+        (made(Some("sandbox:0000"), 8 << 30), false),
+        (made(Some("sandbox:5c5c"), 4 << 30), false),
+    ] {
+        let mut w = begun();
+        let replayed = Source::Replayed { from_run_at: None };
+        end(&mut w, &executor, replayed, saved.clone());
+        assert_eq!(w.state(1) == State::Passed, counts, "{executor:?}");
+    }
+}
+
+/// A lead that stopped had planned one run of three, and the branch asks for
+/// that one alone by now. The count of three can never be met, so the same
+/// work is combined again.
+#[test]
+fn a_count_of_runs_that_can_not_be_met_ends_its_combination() {
+    let mut w = World::new(&["a", "b"]);
+    w.take_lead(A);
+    w.submit(A, "x", 1);
+    w.order(A);
+    w.require = stops::THREE_SYSTEMS;
+    w.stop = Some(w.log.len() + 2);
+    w.form(A);
+    let planned = |w: &World| count(w, |e| matches!(e, Event::RunPlanned(_)));
+    assert_eq!((planned(&w), w.hosts[A].stopped), (1, true));
+    w.stop = None;
+    w.require = "a:test";
+    w.take_lead(B);
+    w.test(B, &[1], Outcomes::Pass);
+    assert_ne!(w.state(1), State::Passed);
+    w.form(B);
+    let given_up = w.log.iter().find_map(|(e, _)| match e {
+        Event::CombinationDiscarded(e) => Some(e.reason.clone()),
+        _ => None,
+    });
+    let why = v8::CombinationDiscardedReason::ChecksChanged;
+    assert_eq!(format!("{given_up:?}"), format!("{:?}", Some(why)));
+    w.test(B, &[1], Outcomes::Pass);
+    assert_eq!(w.state(1), State::Passed);
+}
+
+/// Where no store counts the submissions of the repository yet, the first
+/// submit says where they are counted from, just before its work. A second one
+/// that did so beside it counts on from there.
+#[test]
+fn the_first_submit_starts_the_numbers() {
+    let mut w = World::new(&["a", "b"]);
+    for (host, work) in [(A, "x"), (B, "y")] {
+        let mut request = submit(work, 41);
+        request.starts = true;
+        request.read.tip = Some(w.tip.clone());
+        request.read.recorded = None;
+        request.heads[0].submitted.head = commit(work);
+        w.ask(host, Request::Submit(request)).unwrap();
+    }
+    w.order(A);
+    w.order(B);
+    let names: Vec<&str> = w.log.iter().map(|(e, _)| e.name()).collect();
+    let one = ["v8.SubmissionNumberingStarted", "v8.WorkSubmitted"];
+    assert_eq!(names, [one, one].concat());
+    let line = w.line();
+    assert_eq!(line.subs.keys().collect::<Vec<_>>(), [&41, &42]);
+    assert_eq!(line.subs[&42].from.worktree, "y");
 }

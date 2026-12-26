@@ -102,6 +102,8 @@ struct World {
     alone: bool,
     /// The first landing adds a check to the gate.
     adds: bool,
+    /// The first landing leaves the gate one check on one system.
+    drops: bool,
     /// Pushes with no answer that did not reach the remote yet, with the term
     /// that each was made in.
     strays: Vec<((&'static str, u64), LandingIntent)>,
@@ -150,6 +152,7 @@ impl World {
             require: "a:test",
             alone: false,
             adds: false,
+            drops: false,
             strays: Vec::new(),
             files: Brought::default(),
             stop: None,
@@ -512,11 +515,19 @@ impl World {
         self.order(host);
     }
 
+    /// The checks that the gate requires by now.
+    fn requires(&self) -> &'static str {
+        match self.drops && self.been.len() > 1 {
+            true => "a:test",
+            false => self.require,
+        }
+    }
+
     fn gate(&self, host: usize) -> Gate {
         let line = self.seen(host);
         Gate {
             at: line.doc.base.unwrap(),
-            rules: rules(self.require),
+            rules: rules(self.requires()),
             home: None,
             before: line.doc.named.before.map(|_| rules("a:test")),
         }
@@ -598,7 +609,7 @@ impl World {
             listed: false,
         });
         let place = format!("place-{name}");
-        let rules = rules(self.require);
+        let rules = rules(self.requires());
         self.ask(
             host,
             Request::Claim(Claim {
@@ -606,6 +617,7 @@ impl World {
                 run,
                 by,
                 place,
+                every_check: false,
             }),
         )
     }
@@ -616,7 +628,7 @@ impl World {
         let end = End {
             run,
             hold: Hold::Held(holder.into()),
-            rules: rules(self.require),
+            rules: rules(self.requires()),
             left: true,
             how,
         };

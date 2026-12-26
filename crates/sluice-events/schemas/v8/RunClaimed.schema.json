@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "RunClaimed",
   "description": "A host took a run, for itself or for a pool job.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
@@ -15,7 +14,8 @@
     "at",
     "run_id",
     "pool",
-    "pool_job_number"
+    "pool_job_number",
+    "runs_every_check"
   ],
   "properties": {
     "event_id": {
@@ -61,9 +61,12 @@
         "integer",
         "null"
       ],
-      "description": "Sluice's own number of the job in its pool, given before the pool starts it.",
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "description": "Sluice's own number of the job, counted within this branch and given before the pool starts it.",
+      "maximum": 9007199254740991
+    },
+    "runs_every_check": {
+      "type": "boolean",
+      "description": "True where Sluice could not read what the work changes, so that every check of the run runs, also where that was found out after the run was planned."
     }
   },
   "examples": [
@@ -77,7 +80,8 @@
       "at": "2026-12-25T09:20:00Z",
       "run_id": "c17/0",
       "pool": null,
-      "pool_job_number": null
+      "pool_job_number": null,
+      "runs_every_check": false
     }
   ]
 }

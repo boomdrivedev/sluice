@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "SubmissionNumberingStarted",
   "description": "The number that the first submission of this repository gets, so that numbers go on from the landings already on the remote. All its branches count together, but for those that only one computer has.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
@@ -48,8 +47,7 @@
     "first_submission_number": {
       "type": "integer",
       "description": "The first of these events of this repository counts, and only before any submission.",
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "maximum": 9007199254740991
     }
   },
   "examples": [

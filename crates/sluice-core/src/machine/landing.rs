@@ -515,6 +515,7 @@ pub(super) fn prove(draft: &mut Draft, prove: &Prove) -> Result<(), Refusal> {
         draft.change(Change::PassUnsigned {
             combination,
             failed,
+            window: draft.line.window(prove.gate.rules.parallel),
         });
     }
     Ok(())

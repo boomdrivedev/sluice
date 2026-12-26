@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "CombinationFailed",
   "description": "A combination can't land as it is.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
@@ -87,14 +86,12 @@
     "lead_term": {
       "type": "integer",
       "description": "The number of the lead's term when this was decided. Ignored where an event of this branch with a higher term stands before it in the log.",
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "maximum": 9007199254740991
     },
     "max_parallel_combinations": {
       "type": "integer",
       "description": "How many may be tested at once from now on.",
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "maximum": 9007199254740991
     }
   },
   "examples": [

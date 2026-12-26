@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "LandingCancelled",
   "description": "A landing won't be made, and its submissions wait again.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
@@ -65,13 +64,12 @@
         "null"
       ],
       "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
-      "description": "Where the branch was found."
+      "description": "Where the branch was found, or the commit that the landing started from where it was not read."
     },
     "lead_term": {
       "type": "integer",
       "description": "The number of the lead's term when this was decided. Ignored where an event of this branch with a higher term stands before it in the log.",
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "maximum": 9007199254740991
     }
   },
   "examples": [

@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "BranchGatesChanged",
   "description": "What must pass before work lands on each branch, from the commit named here on. A landing on main wrote it, or the first landing that Sluice made. Only the Teams page reads it: every decision reads the file itself.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
@@ -14,7 +13,8 @@
     "cause",
     "at",
     "revision",
-    "gates"
+    "gates",
+    "check_platforms"
   ],
   "properties": {
     "event_id": {
@@ -73,23 +73,53 @@
             ],
             "description": "Manual also needs an approval."
           },
+          "approval_count": {
+            "type": "integer",
+            "description": "How many approvals a manual gate asks for.",
+            "maximum": 9007199254740991
+          },
           "approvers": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Teams that may approve."
+            "description": "The members who may approve, by id; empty means any member of the drive."
           }
         },
         "required": [
           "branch_pattern",
           "required_checks",
           "promotion_policy",
+          "approval_count",
           "approvers"
         ],
         "additionalProperties": false
       },
       "description": "Every branch pattern, in the order that Sluice matches them."
+    },
+    "check_platforms": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "branch_pattern": {
+            "type": "string"
+          },
+          "check": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "branch_pattern",
+          "check",
+          "platform"
+        ],
+        "additionalProperties": false
+      },
+      "description": "One plain record for each platform that a required check must pass on; a check with none passes on any."
     }
   },
   "examples": [
@@ -109,7 +139,15 @@
             "#check-static"
           ],
           "promotion_policy": "auto",
+          "approval_count": 1,
           "approvers": []
+        }
+      ],
+      "check_platforms": [
+        {
+          "branch_pattern": "bolt/*",
+          "check": "cli:test",
+          "platform": "linux-x64"
         }
       ]
     }

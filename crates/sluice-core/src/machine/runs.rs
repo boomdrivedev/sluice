@@ -106,6 +106,9 @@ pub struct Claim {
     pub by: By,
     /// The place that it is made in.
     pub place: String,
+    /// What its combination changes could not be read, so that each of its
+    /// checks runs.
+    pub every_check: bool,
 }
 
 pub(super) fn claim(draft: &mut Draft, claim: &Claim) -> Result<(), Refusal> {
@@ -134,6 +137,13 @@ pub(super) fn claim(draft: &mut Draft, claim: &Claim) -> Result<(), Refusal> {
         return Err(closed());
     }
     let by = host.to_string();
+    let every = |c: &crate::records::Candidate| c.every_check;
+    let known = draft.line.candidate(&claim.run.owner).is_none_or(every);
+    if claim.every_check && !known {
+        draft.change(Change::EveryCheck {
+            combination: claim.run.owner.clone(),
+        });
+    }
     draft.change(Change::RunClaimed {
         run: claim.run.clone(),
         by,
@@ -162,6 +172,10 @@ pub(super) fn spare(draft: &mut Draft, spare: &Spare) {
         return;
     }
     let Some(checks) = &spare.checks else {
+        // Whoever takes the run says it.
+        if draft.named() {
+            return;
+        }
         draft.change(Change::EveryCheck {
             combination: run.owner.clone(),
         });

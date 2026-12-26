@@ -31,6 +31,9 @@ pub struct Submit {
     pub trace: Option<String>,
     /// The drive that the work belongs to, where the submit names one.
     pub drive: Option<String>,
+    /// The store holds no number of the repository, so its count starts with
+    /// this one.
+    pub starts: bool,
 }
 
 /// One head of a [`Submit`], as it was read.
@@ -52,8 +55,8 @@ pub struct Head {
     pub launch: Option<String>,
     /// The number of the launch's lease that it is submitted under.
     pub lease: Option<u64>,
-    /// When that launch was launched, the same under each of its leases.
-    pub launched_at: Option<String>,
+    /// The number of that launch's first event in Flume's log, the same under each of its leases.
+    pub launch_event: Option<u64>,
     /// The trace context of the submission's own span.
     pub span: Option<String>,
     /// The takes of this branch that its work holds open.
@@ -213,6 +216,7 @@ pub(super) fn submit(draft: &mut Draft, submit: &Submit) -> Result<(), Refusal> 
     if given_back(&draft.line, submit).is_some() {
         return Ok(());
     }
+    draft.numbers_from(submit.starts, submit.heads[0].number);
     let group = (submit.heads.len() > 1).then(|| submit.heads[0].number);
     for head in &submit.heads {
         let work = &head.session.from.worktree;
@@ -239,7 +243,7 @@ pub(super) fn submit(draft: &mut Draft, submit: &Submit) -> Result<(), Refusal> 
             id: head.id.clone(),
             launch: head.launch.clone(),
             lease: head.lease,
-            launched_at: head.launched_at.clone(),
+            launch_event: head.launch_event,
             head: head.submitted.head.clone(),
             from: head.session.from.clone(),
             attempt,
@@ -337,11 +341,19 @@ impl Draft {
             id: &new.id,
             launch: new.launch.as_deref(),
             lease: new.lease,
-            launched_at: new.launched_at.as_deref(),
+            launched: new.drive.as_deref().zip(new.launch_event),
             group: group.as_deref().map(|group| (group, together)),
             unknown: Vec::new(),
         };
         super::log::came(&mut self.line, came);
+    }
+
+    /// The submissions of the repository are counted from `first` on, where no
+    /// store counted them before.
+    pub(super) fn numbers_from(&mut self, starts: bool, first: u64) {
+        if starts && self.named() {
+            self.change(Change::NumbersStarted { first });
+        }
     }
 
     /// The answer to each request to change the order of `submission`: what

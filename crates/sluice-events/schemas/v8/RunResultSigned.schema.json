@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "RunResultSigned",
   "description": "The host signed a run's results. It comes just before RunFinished. The fields are those of the DSSE standard.",
   "x-permission": "boomdrive.host.report",
   "type": "object",

@@ -598,7 +598,8 @@ pub(super) fn job_ended(
         none.retain(|n| c.asked() || !lacks_a_file(job, &n.task));
     }
     let mut failed = Vec::new();
-    if (job.unsigned == Unsigned::Lost || reported) && !none.is_empty() {
+    let began = !draft.named() || job.unstarted.is_none();
+    if (job.unsigned == Unsigned::Lost || reported) && began && !none.is_empty() {
         match draft.count(run, &none, judged, r.system.as_deref(), &job.claim) {
             Counted::Lost(lost) => {
                 draft.change(Change::RunLost {
@@ -616,6 +617,10 @@ pub(super) fn job_ended(
         }
     }
     failed.extend(failed_by(job, r.system.as_deref(), &outcomes));
+    // A job that kept nothing of its run is a run that was lost.
+    let told = draft.named()
+        && job.unstarted.is_none()
+        && (job.report.is_some() || job.unsigned != Unsigned::Lost);
     let undecided = outcomes
         .values()
         .any(|o| matches!(o, CheckOutcome::None { .. }));
@@ -633,7 +638,7 @@ pub(super) fn job_ended(
         },
         failed,
         output: None,
-        read: None,
+        read: told.then(RunRead::default),
         page: job.at.clone(),
     }
 }

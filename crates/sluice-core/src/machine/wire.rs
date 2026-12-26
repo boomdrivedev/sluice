@@ -736,6 +736,7 @@ impl Said {
             Change::PassUnsigned {
                 combination,
                 failed,
+                ..
             } => {
                 let Some(c) = line.candidate(combination) else {
                     return;

@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "WorkSubmitted",
   "description": "One piece of work was submitted to land on the branch.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
@@ -22,7 +21,7 @@
     "launch_id",
     "lease_number",
     "drive_id",
-    "launched_at",
+    "launch_event_number",
     "promotion_policy",
     "land_after_submission_ids",
     "priority",
@@ -74,8 +73,7 @@
         "null"
       ],
       "description": "Its number.",
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "maximum": 9007199254740991
     },
     "head_revision": {
       "type": "string",
@@ -105,8 +103,7 @@
         "null"
       ],
       "description": "The number of the launch's lease that Flume submits under; within one launch, a lower number never enters the queue after a higher one.",
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "maximum": 9007199254740991
     },
     "drive_id": {
       "type": [
@@ -115,13 +112,13 @@
       ],
       "description": "The drive that the caller named, which gets the outcomes; it can be local, a drive that stays on one computer. Null where the caller named none, and then the default drive of the submitting computer gets them."
     },
-    "launched_at": {
+    "launch_event_number": {
       "type": [
-        "string",
+        "integer",
         "null"
       ],
-      "format": "date-time",
-      "description": "When the launch was first taken by a host, the same under each of its leases; null for work with no launch; of two launches with work from one branch, the later is the newer, in whatever order their work arrives."
+      "description": "The number, in Flume's log of the drive, of the launch's first event, the same under each of its leases; of two launches of one drive with work from one branch, the higher is the newer, in whatever order their work arrives. Null for work with no launch.",
+      "maximum": 9007199254740991
     },
     "promotion_policy": {
       "type": "string",
@@ -141,8 +138,7 @@
     "priority": {
       "type": "integer",
       "description": "Higher lands sooner.",
-      "maximum": 9007199254740991,
-      "minimum": -9007199254740991
+      "maximum": 9007199254740991
     },
     "merges_base_branch": {
       "type": [
@@ -161,8 +157,7 @@
     "group_size": {
       "type": "integer",
       "description": "The group is complete once this many are here.",
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "maximum": 9007199254740991
     }
   },
   "examples": [
@@ -183,7 +178,7 @@
       "launch_id": "lch-6791e0ed211b1408b6d9da87523872c6",
       "lease_number": 2,
       "drive_id": "7b1e4c02-5d3a-4f86-9a17-2c8e6f0b4d95",
-      "launched_at": "2026-12-25T08:02:11Z",
+      "launch_event_number": 4711,
       "promotion_policy": "auto",
       "land_after_submission_ids": [],
       "priority": 0,

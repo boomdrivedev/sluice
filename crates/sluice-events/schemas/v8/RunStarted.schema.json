@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "RunStarted",
   "description": "The checks of a run began.",
   "x-permission": "boomdrive.host.report",
   "type": "object",

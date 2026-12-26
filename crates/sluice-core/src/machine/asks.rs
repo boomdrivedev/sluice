@@ -22,6 +22,8 @@ pub struct Ask {
     pub revision: Rev,
     /// The checks.
     pub checks: Vec<AskedFor>,
+    /// Who asks.
+    pub by: String,
     /// The results at the revision, and every one of their keys.
     pub results: Vec<ResultLine>,
 }
@@ -77,7 +79,10 @@ pub(super) fn ask(draft: &mut Draft, ask: &Ask) -> Result<(), Refusal> {
             check: c.check.clone(),
             tasks: c.tasks.clone(),
             at: draft.turn.at.clone(),
-            by: draft.turn.host.clone(),
+            by: match draft.named() {
+                true => ask.by.clone(),
+                false => draft.turn.host.clone(),
+            },
             wanted: true,
         };
         match checks.iter_mut().find(|x| x.check == c.check) {

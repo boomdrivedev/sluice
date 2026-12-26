@@ -233,6 +233,7 @@ impl Sluice<'_> {
             run: run_ref(&c.id, i),
             by: By::Host(self.claimer(home, listed)),
             place: place.clone(),
+            every_check: false,
         };
         self.settle(line, now, Request::Claim(claim))?;
         Ok(Some((place, part)))

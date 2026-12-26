@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ReorderRequested",
   "description": "Someone asked to change a submission's priority or order.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
@@ -71,8 +70,7 @@
         "null"
       ],
       "description": "Null leaves the priority as it is.",
-      "maximum": 9007199254740991,
-      "minimum": -9007199254740991
+      "maximum": 9007199254740991
     }
   },
   "examples": [

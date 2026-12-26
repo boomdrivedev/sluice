@@ -171,28 +171,22 @@ pub struct Highest {
     pub submission: u64,
 }
 
-/// The newest launch that work of a source branch came from.
+/// The newest launch of one drive that work of a source branch came from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Newest {
     /// The launch.
     pub launch: String,
-    /// When it was launched; none where its work does not say.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at: Option<String>,
+    /// The drive that launched it.
+    pub drive: String,
+    /// The number of its first event in Flume's log of that drive.
+    pub number: u64,
     /// Its last submission, which can have left the queue.
     pub submission: u64,
 }
 
-impl Newest {
-    /// Whether it is newer than `launch`, which was launched at `at`. Of two at
-    /// one time, or with one that names none, the later in the log is the
-    /// newer.
-    fn over(&self, launch: &str, at: Option<&str>) -> bool {
-        let both = at.zip(self.at.as_deref());
-        let apart = both.and_then(|(at, own)| super::checks::seconds_between(at, own));
-        self.launch != launch && apart.is_some_and(|apart| apart > 0.0)
-    }
-}
+/// The drive that launched some work, and the number of the launch's first
+/// event in Flume's log of that drive.
+pub type Launched<'a> = (&'a str, u64);
 
 impl Waiting {
     /// The lead is to take it out of the queue: somebody asked for that, newer
@@ -269,7 +263,7 @@ pub struct Named {
     /// The newest launch of each source branch, whether its work still waits or
     /// left.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub launches: BTreeMap<String, Newest>,
+    pub launches: BTreeMap<String, Vec<Newest>>,
     /// The groups that went out before they were whole. They stay out.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub broken: BTreeSet<String>,
@@ -341,10 +335,11 @@ impl Named {
     }
 
     /// The newest launch of the source branch `work`, where that is newer than
-    /// `launch`, which was launched at `at`.
-    pub fn newer(&self, work: &str, launch: &str, at: Option<&str>) -> Option<&Newest> {
-        let newest = self.launches.get(work);
-        newest.filter(|newest| newest.over(launch, at))
+    /// `launch`. Two launches are compared only where one drive launched both.
+    pub fn newer(&self, work: &str, launch: &str, of: Option<Launched<'_>>) -> Option<&Newest> {
+        let (drive, number) = of?;
+        let mut newest = self.launches.get(work)?.iter();
+        newest.find(|n| n.drive == drive && n.launch != launch && n.number > number)
     }
 
     /// The submission `came` is of a launch: the highest lease of it, and the
@@ -361,15 +356,19 @@ impl Named {
             let highest = Highest { lease, submission };
             self.leases.insert(launch.into(), highest);
         }
-        if let Some(newer) = self.newer(work, launch, came.launched_at) {
+        if let Some(newer) = self.newer(work, launch, came.launched) {
             return Some(newer.submission);
         }
-        let newest = Newest {
-            launch: launch.into(),
-            at: came.launched_at.map(str::to_string),
-            submission,
-        };
-        self.launches.insert(work.into(), newest);
+        if let Some((drive, number)) = came.launched {
+            let of = self.launches.entry(work.into()).or_default();
+            of.retain(|n| n.drive != drive);
+            of.push(Newest {
+                launch: launch.into(),
+                drive: drive.into(),
+                number,
+                submission,
+            });
+        }
         None
     }
 
@@ -407,8 +406,8 @@ pub(super) struct Came<'a> {
     pub id: &'a str,
     pub launch: Option<&'a str>,
     pub lease: Option<u64>,
-    /// When its launch was launched.
-    pub launched_at: Option<&'a str>,
+    /// Where its launch began, where it says that.
+    pub launched: Option<Launched<'a>>,
     /// Its group and how many that has, where it is one of several.
     pub group: Option<(&'a str, usize)>,
     /// What it is to land after and that this branch never had.

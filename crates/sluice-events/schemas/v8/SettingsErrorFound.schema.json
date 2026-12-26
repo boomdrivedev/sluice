@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "SettingsErrorFound",
   "description": "An error was found in the Sluice settings of a combination.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
@@ -68,8 +67,7 @@
         "integer",
         "null"
       ],
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "maximum": 9007199254740991
     },
     "check": {
       "type": [
@@ -105,8 +103,7 @@
     "lead_term": {
       "type": "integer",
       "description": "The number of the lead's term when this was decided. Ignored where an event of this branch with a higher term stands before it in the log.",
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "maximum": 9007199254740991
     }
   },
   "examples": [

@@ -48,7 +48,7 @@ use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
@@ -68,7 +68,7 @@ use weir_resident::sync::{Attached, AttachedTokens, Backend};
 use weir_resident::tasks::Tasks;
 use weir_resident::wait::{Ended, Watch};
 
-use crate::tables;
+use crate::{identifiers, tables};
 use weir_resident::queues::Tables;
 
 use crate::decided::HostFiles;
@@ -105,9 +105,12 @@ pub const SPOKEN: Spoken = Spoken {
     makers: &[],
 };
 
-/// The fields of sluice's events that hold an identifier, in which a long
-/// mixed word is no secret: a digest, a key, a signature or a test's name.
-const IDENTIFIERS: &[(&str, &str)] = &[
+/// The fields that hold an identifier, those of `OLDER` with them.
+static IDENTIFIERS: LazyLock<Vec<(&str, &str)>> = LazyLock::new(|| identifiers::with(OLDER));
+
+/// The fields of the older events that hold one: a digest, a key, a signature
+/// or a test's name.
+const OLDER: &[(&str, &str)] = &[
     ("v1.Blamed", "/branch"),
     ("v1.Combined", "/branch"),
     ("v1.Judged", "/branch"),
@@ -227,7 +230,7 @@ const IDENTIFIERS: &[(&str, &str)] = &[
 /// this computer, since every copy of the store gets them.
 pub(crate) fn fields() -> Fields {
     Fields {
-        identifiers: IDENTIFIERS,
+        identifiers: &IDENTIFIERS,
         ..Fields::default()
     }
 }

@@ -415,7 +415,7 @@ impl Rounds {
         let end = End {
             run,
             hold: Hold::Held(holder.into()),
-            rules: rules(self.w.require),
+            rules: rules(self.w.requires()),
             left: true,
             how,
         };
@@ -450,7 +450,7 @@ impl Rounds {
             let name = self.w.hosts[host].name;
             let systems = r.system.iter().cloned().collect();
             let claim = Claim {
-                rules: rules(self.w.require),
+                rules: rules(self.w.requires()),
                 run: run.clone(),
                 by: By::Host(Claimer {
                     name: name.into(),
@@ -460,6 +460,7 @@ impl Rounds {
                     listed: false,
                 }),
                 place: format!("place-{name}"),
+                every_check: false,
             };
             self.tell(host, Request::Claim(claim));
             if self.w.hosts[host].stopped {
@@ -486,7 +487,7 @@ impl Rounds {
                 let end = End {
                     run: run.clone(),
                     hold: Hold::Held(name.into()),
-                    rules: rules(self.w.require),
+                    rules: rules(self.w.requires()),
                     left: true,
                     how,
                 };
@@ -551,9 +552,14 @@ impl Rounds {
         self.tell(ASKS, Request::Submit(request));
     }
 
-    /// Works of a launch that was launched in this minute, together.
-    fn submit_of(&mut self, works: &[&str], n: u64, launch: &str, minute: u64) {
+    /// Works of a launch of one drive that began with this event, together.
+    fn submit_of(&mut self, works: &[&str], n: u64, launch: &str, began: u64) {
+        self.submit_from("home", works, n, launch, began);
+    }
+
+    fn submit_from(&mut self, drive: &str, works: &[&str], n: u64, launch: &str, began: u64) {
         let mut request = submit(works[0], n);
+        request.drive = Some(drive.into());
         request.read.tip = Some(self.w.tip.clone());
         request.read.recorded = self.w.seen(ASKS).doc.base;
         for (work, n) in works[1..].iter().zip(n + 1..) {
@@ -562,7 +568,7 @@ impl Rounds {
         for (work, head) in works.iter().zip(&mut request.heads) {
             head.submitted.head = commit(&format!("{work}-{launch}"));
             head.launch = Some(launch.into());
-            head.launched_at = Some(format!("2026-12-25T10:{minute:02}:00Z"));
+            head.launch_event = Some(began);
         }
         self.tell(ASKS, Request::Submit(request));
     }
@@ -682,7 +688,8 @@ struct Sequence {
 }
 
 /// A gate whose one check runs on three systems, a run for each.
-const THREE_SYSTEMS: &str = "a:test\"]\nsystems = [\"linux-x64\", \"linux-arm64\", \"macos-arm64";
+pub(super) const THREE_SYSTEMS: &str =
+    "a:test\"]\nsystems = [\"linux-x64\", \"linux-arm64\", \"macos-arm64";
 
 const LANDED: &[State] = &[State::Landed];
 const FAILED: &[State] = &[State::Failed];
@@ -851,6 +858,14 @@ sequences! {
         r.submit_of(&["x"], 3, "newest", 12);
     } => &[LANDED, LEFT, LANDED];
 
+    work_of_two_drives_is_compared_by_its_arrival: |r| {
+        r.submit_from("home", &["x"], 1, "one", 9);
+        r.until("landed", |w| w.state(1).is_out());
+        r.submit_from("work", &["x"], 2, "two", 3);
+        r.until("landed", |w| w.state(2).is_out());
+        r.submit_from("home", &["x"], 3, "zero", 5);
+    } => &[LANDED, LANDED, LEFT];
+
     a_group_with_older_work_leaves_whole: |r| {
         r.submit_of(&["x"], 1, "newer", 9);
         r.submit_of(&["y", "x"], 2, "older", 3);
@@ -1011,6 +1026,14 @@ sequences! {
         r.until("landed", |w| w.state(1).is_out());
         r.w.require = "a:test\", \"b:test";
         r.w.adds = true;
+    } => &[LANDED, LANDED];
+
+    a_landing_that_asks_for_fewer_checks: |r| {
+        r.w.require = THREE_SYSTEMS;
+        r.w.drops = true;
+        r.submit("x", 1);
+        r.until_out();
+        r.submit("y", 2);
     } => &[LANDED, LANDED];
 
     the_branch_moves_under_a_landing: |r| {

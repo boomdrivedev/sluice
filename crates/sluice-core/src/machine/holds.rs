@@ -192,7 +192,9 @@ pub(super) fn confirm(draft: &mut Draft, confirm: &Confirm) {
     let Some(r) = owner.runs.get(confirm.run.run) else {
         return;
     };
-    if !r.ended.as_ref().is_some_and(unconfirmed) {
+    // Where the events are named, a refusal that stands is the end of its
+    // combination, and the next run says that none did.
+    if draft.named() || !r.ended.as_ref().is_some_and(unconfirmed) {
         return;
     }
     let at = draft.turn.at.clone();
@@ -397,7 +399,8 @@ pub fn to_confirm(owner: &RunOwner) -> Vec<usize> {
     let mut runs = Vec::new();
     for (n, r) in owner.runs.iter().enumerate() {
         let ended = matches!(r.state, RunState::Ended | RunState::Closed);
-        if ended && r.ended.as_ref().is_some_and(unconfirmed) {
+        let again = owner.runs.iter().any(|next| next.follows == Some(n));
+        if ended && !again && r.ended.as_ref().is_some_and(unconfirmed) {
             runs.push(n);
         }
     }

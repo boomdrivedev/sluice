@@ -4880,6 +4880,7 @@ impl Sluice<'_> {
                 run: run_ref(&id, i),
                 by: By::Host(self.claimer(home, listed)),
                 place,
+                every_check: false,
             };
             self.settle(line, now, Request::Claim(claim))?;
         }
@@ -5257,6 +5258,8 @@ impl Sluice<'_> {
             }
             waits.remove(&key);
             let spared = self.spared(line, &base, rules, &policy.tests, id, i, &mut read, now)?;
+            let every_check = spared.is_none();
+            let spared = spared.unwrap_or_default();
             if !spared.is_empty() {
                 let whole = spared.len() == run.checks.len();
                 if whole && !self.passes_unrun(line, &c, i, rules, now)? {
@@ -5289,6 +5292,7 @@ impl Sluice<'_> {
                     &c.revision,
                 )),
                 place: place_after(line, 0),
+                every_check,
             };
             self.settle(line, now, Request::Claim(claim))?;
         }
@@ -5330,6 +5334,7 @@ impl Sluice<'_> {
             }
             let spared =
                 self.spared(line, &base, rules, &policy.tests, &c.id, i, &mut read, now)?;
+            let spared = spared.unwrap_or_default();
             let whole = spared.len() == c.runs[i].checks.len();
             if spared.is_empty() || (whole && !self.passes_unrun(line, &c, i, rules, now)?) {
                 continue;
@@ -5366,7 +5371,7 @@ impl Sluice<'_> {
     /// it runs every check it holds. None, asking nothing, for an asked
     /// run, a run given no check by name, one that a replay nothing proved
     /// left to run again, and one of a candidate whose runs run every check.
-    /// Where the reading fails the candidate becomes such a one, so that its
+    /// Where the reading fails there is no answer, and the candidate becomes such a one, so that its
     /// jobs narrow nothing by a reading of their own
     /// (`a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`).
     #[allow(clippy::too_many_arguments)]
@@ -5380,13 +5385,13 @@ impl Sluice<'_> {
         i: usize,
         read: &mut BTreeMap<String, Unaffected>,
         now: &str,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Option<Vec<String>>> {
         let Some(c) = line.candidate(id) else {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         };
         let run = &c.runs[i];
         if c.every_check || run.checks.is_empty() || run.no_replay {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         }
         if !read.contains_key(id) {
             match self.unaffected(line, c, base, rules, Some(tests)) {
@@ -5405,7 +5410,7 @@ impl Sluice<'_> {
                         checks: None,
                     };
                     self.settle(line, now, Request::Spare(spare))?;
-                    return Ok(Vec::new());
+                    return Ok(None);
                 }
             }
         }
@@ -5414,12 +5419,12 @@ impl Sluice<'_> {
             .filter(|check| read[id].checks.contains(*check))
             .cloned()
             .collect();
-        Ok(
+        Ok(Some(
             match run.follows.is_some() && spared.len() < run.checks.len() {
                 true => Vec::new(),
                 false => spared,
             },
-        )
+        ))
     }
 
     /// Each run of `branch` written claimed by a pool's claim whose job is
@@ -6074,6 +6079,7 @@ impl Sluice<'_> {
                     run: run_ref(&id, i),
                     by: By::Host(self.claimer(home.as_deref(), listed)),
                     place,
+                    every_check: false,
                 };
                 self.settle(l, &now, Request::Claim(claim))?;
                 Ok(true)

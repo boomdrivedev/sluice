@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "RunPlanned",
   "description": "A run of checks was created, and a host may claim it.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
@@ -19,6 +18,7 @@
     "checks",
     "platform",
     "ignore_cache",
+    "runs_every_check",
     "retry_of_run_id",
     "lead_term",
     "check_request_id",
@@ -67,8 +67,7 @@
     "planned_run_count": {
       "type": "integer",
       "description": "All runs planned for the combination or the check request, this one among them; it cannot pass while one is missing.",
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "maximum": 9007199254740991
     },
     "checks": {
       "type": "array",
@@ -85,6 +84,10 @@
     "ignore_cache": {
       "type": "boolean"
     },
+    "runs_every_check": {
+      "type": "boolean",
+      "description": "True where Sluice could not read what the work changes, so that every check of the run runs."
+    },
     "retry_of_run_id": {
       "type": [
         "string",
@@ -94,8 +97,7 @@
     "lead_term": {
       "type": "integer",
       "description": "The number of the lead's term when this was decided. Ignored where an event of this branch with a higher term stands before it in the log.",
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "maximum": 9007199254740991
     },
     "check_request_id": {
       "type": [
@@ -131,6 +133,7 @@
       ],
       "platform": "linux-x64",
       "ignore_cache": false,
+      "runs_every_check": false,
       "retry_of_run_id": null,
       "lead_term": 7,
       "check_request_id": null,

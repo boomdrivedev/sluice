@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "MissingLandingAcceptRequested",
   "description": "A person asked to go on without the landing that the branch lost.",
   "x-permission": "boomdrive.host.report",
   "type": "object",

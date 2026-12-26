@@ -137,7 +137,7 @@ fn names_cause(event: &mut Event, because: Option<String>) {
 /// the most that the store takes.
 const MOST: i64 = (1 << 53) - 1;
 
-fn number(n: impl TryInto<i64>) -> i64 {
+pub(super) fn number(n: impl TryInto<i64>) -> i64 {
     n.try_into().unwrap_or(MOST).min(MOST)
 }
 
@@ -217,6 +217,12 @@ impl Says<'_> {
 
     fn change(&mut self, change: &Change) {
         match change {
+            Change::NumbersStarted { first } => say!(
+                self,
+                SubmissionNumberingStarted {
+                    first_submission_number: number(*first),
+                }
+            ),
             Change::Submitted(new) => {
                 let id = new.id.clone();
                 self.ids.insert(new.submission, id.clone());
@@ -240,7 +246,7 @@ impl Says<'_> {
                         submitted_by: new.from.agent.clone(),
                         launch_id: new.launch.clone(),
                         lease_number: new.lease.map(number),
-                        launched_at: new.launched_at.clone(),
+                        launch_event_number: new.launch_event.map(number),
                         land_after_submission_ids: after,
                         priority: new.priority,
                         drive_id: new.drive.clone(),
@@ -365,11 +371,11 @@ impl Says<'_> {
             Change::PassUnsigned {
                 combination,
                 failed,
+                window,
             } => {
                 let unsigned = failed.iter().map(|f| f.task.clone()).collect();
                 let reason = v8::CombinationFailedReason::ChecksFailed;
-                let most = self.line.doc.window;
-                self.failed(combination, reason, Vec::new(), unsigned, true, most);
+                self.failed(combination, reason, Vec::new(), unsigned, true, *window);
             }
             Change::Blamed {
                 submission,
@@ -660,6 +666,7 @@ impl Says<'_> {
                         Discard::Order => Why::OrderChanged,
                         Discard::Unfit => Why::NoLongerMerges,
                         Discard::Moved => Why::BranchMoved,
+                        Discard::Checks => Why::ChecksChanged,
                     },
                     lead_term: self.term(),
                 }
@@ -677,14 +684,17 @@ impl Says<'_> {
         });
         let newer = match new {
             Some(new) => {
-                let at = new.launched_at.as_deref();
-                named.newer(&new.from.worktree, new.launch.as_deref()?, at)?
+                let of = new.drive.as_deref().zip(new.launch_event);
+                named.newer(&new.from.worktree, new.launch.as_deref()?, of)?
             }
             None => {
                 let waiting = named.waiting.get(&submission).filter(|w| w.late)?;
-                let work = &self.line.subs.get(&submission)?.from.worktree;
-                let newest = named.launches.get(work)?;
-                (Some(&newest.launch) != waiting.launch.as_ref()).then_some(newest)?
+                let of = self.line.subs.get(&submission)?;
+                let mut newest = named.launches.get(&of.from.worktree)?.iter();
+                let drive = of.drive.as_deref();
+                newest.find(|n| {
+                    drive == Some(&n.drive) && Some(&n.launch) != waiting.launch.as_ref()
+                })?
             }
         };
         Some(newer.launch.clone())
@@ -893,6 +903,7 @@ impl Says<'_> {
                 platform: planned.system.clone(),
                 ignore_cache: planned.no_replay,
                 retry_of_run_id: follows,
+                runs_every_check: self.runs_every_check(combination),
                 lead_term: self.term(),
             }
         );
@@ -909,8 +920,19 @@ impl Says<'_> {
                 run_id,
                 pool: pool.map(|(pool, _)| pool.into()),
                 pool_job_number: pool.map(|(_, n)| number(n)),
+                runs_every_check: self.runs_every_check(&run.owner),
             }
         );
+    }
+
+    /// What `combination` changes could not be read, as this decision found or
+    /// one before it.
+    fn runs_every_check(&self, combination: &str) -> bool {
+        let now =
+            |c: &Change| matches!(c, Change::EveryCheck { combination: of } if of == combination);
+        let before = self.line.candidate(combination);
+        let before = before.is_some_and(|c| c.every_check && c.state != CandidateState::Formed);
+        self.changes.iter().any(now) || before && self.line.doc.verified
     }
 
     /// Checks are asked for at a landed revision, or their runs can not be
@@ -964,9 +986,14 @@ impl Says<'_> {
         };
         let end = End::of(self.changes, run);
         let none = |o: &CheckOutcome| matches!(o, CheckOutcome::None { .. });
-        let reported = end.reported || !ended.outcomes.values().all(none);
+        // A refusal of the settings comes before any check begins.
+        let refused = !ended.settings.is_empty();
+        let reported = !refused && (end.reported || !ended.outcomes.values().all(none));
         if !reported {
             let own = claim.client == self.decision.turn.client;
+            let settings = ended.settings.iter().map(ToString::to_string);
+            let settings = settings.collect::<Vec<_>>().join("; ");
+            let settings = refused.then_some(settings);
             let why = ended.outcomes.values().find_map(|o| match o {
                 CheckOutcome::None { why } => Some(why.clone()),
                 _ => None,
@@ -977,10 +1004,12 @@ impl Says<'_> {
                     run_id,
                     claim_event_id: claim.event,
                     reason: end.lost,
-                    error_message: end.words.or(why).as_deref().map(wire::kept),
+                    error_message: end.words.or(settings).or(why).as_deref().map(wire::kept),
                     output_sha256: None,
                     file_host: None,
-                    pool_job_url: None,
+                    pool_job_url: end.page.map(str::to_string),
+                    failed_step: end.step,
+                    settings_refused: refused,
                     lead_term: (!own).then(|| self.term()),
                 }
             );
@@ -1007,6 +1036,7 @@ impl Says<'_> {
         }
         let results = results(ended, &end);
         let result_count = number(results.len());
+        let kept = results.iter().any(|c| c.test_report_sha256.is_some());
         let mut parts = in_parts(results);
         let last = parts.pop().unwrap_or_default();
         for part in parts {
@@ -1034,18 +1064,20 @@ impl Says<'_> {
                 timed_out: ended.timed_out,
                 platform: end.system.map(str::to_string).or(system),
                 confinement: kind,
-                isolated_from_agents: executor.is_some_and(|e| e.confined),
+                isolated_from_agents: executor.map(|e| e.confined),
                 cpu_limit: executor.and_then(|e| e.processors).map(number),
                 memory_limit_bytes: executor.and_then(|e| e.memory).map(number),
                 network_access: executor.and_then(|e| e.network).map(super::results::reach),
-                docker_access: executor.is_some_and(|e| e.docker),
+                docker_access: executor.map(|e| e.docker),
+                executor_grant: executor.and_then(|e| e.grant.clone()),
+                settings_refused: false,
                 duration_ms: said.and_then(|d| d.took_ms).map(number),
                 estimated_duration_ms: said.and_then(|d| d.estimate_ms).map(number),
                 pool_job_url: end.page.map(str::to_string),
                 output_sha256: printed.map(wire::output_digest),
                 signature_event_ids: signatures,
                 counts_toward_retry_limit: end.counts,
-                file_host: printed.map(|_| self.decision.turn.host.clone()),
+                file_host: (printed.is_some() || kept).then(|| self.decision.turn.host.clone()),
                 check_result_count: result_count,
                 check_results: last,
             }
@@ -1209,7 +1241,8 @@ struct End<'a> {
     counts: bool,
     /// Why it was lost, where it gave no report.
     lost: v8::RunLostReason,
-    /// The words of what failed.
+    /// The step of its start that failed, with its words.
+    step: Option<String>,
     words: Option<String>,
     results: Vec<&'a TaskResult>,
     executor: Option<&'a Enforced>,
@@ -1229,6 +1262,7 @@ impl<'a> End<'a> {
             reported: false,
             counts: false,
             lost: v8::RunLostReason::NotStarted,
+            step: None,
             words: None,
             results: Vec::new(),
             executor: None,
@@ -1267,6 +1301,8 @@ impl<'a> End<'a> {
                     end.lost = v8::RunLostReason::HostWentSilent;
                 }
                 Change::StartFailed { run, failed, .. } if run == of => {
+                    end.lost = v8::RunLostReason::NotStarted;
+                    end.step = Some(failed.step.clone());
                     end.words = Some(failed.words.clone());
                 }
                 Change::RunEnded {
@@ -1277,7 +1313,7 @@ impl<'a> End<'a> {
                     failed,
                     ..
                 } if run == of => {
-                    end.reported = read.is_some() || page.is_some();
+                    end.reported = read.is_some();
                     end.read = read.as_deref();
                     end.page = page.as_deref();
                     end.printed = output.as_ref();

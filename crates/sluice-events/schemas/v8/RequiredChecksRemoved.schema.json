@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "RequiredChecksRemoved",
   "description": "A combination's own changes delete required checks, so those need no result.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
@@ -59,8 +58,7 @@
     "lead_term": {
       "type": "integer",
       "description": "The number of the lead's term when this was decided. Ignored where an event of this branch with a higher term stands before it in the log.",
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "maximum": 9007199254740991
     }
   },
   "examples": [

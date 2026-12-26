@@ -36,8 +36,8 @@ pub struct NewSubmission {
     pub launch: Option<String>,
     /// The number of the launch's lease that it was submitted under.
     pub lease: Option<u64>,
-    /// When that launch was launched, the same under each of its leases.
-    pub launched_at: Option<String>,
+    /// The number of that launch's first event in Flume's log, the same under each of its leases.
+    pub launch_event: Option<u64>,
     /// The head it submits.
     pub head: Rev,
     /// Its work, its agent and where it was submitted.
@@ -156,11 +156,20 @@ pub enum Discard {
     Unfit,
     /// The branch moved, and sluice did not move it.
     Moved,
+    /// The branch asks for fewer checks than when its runs were planned, and
+    /// not all of those were.
+    Checks,
 }
 
 /// One thing that an event changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
+    /// The submissions of the repository are counted from this number on. The
+    /// branch itself holds nothing of it.
+    NumbersStarted {
+        /// The number of the first one.
+        first: u64,
+    },
     /// A head came into the queue.
     Submitted(Box<NewSubmission>),
     /// Somebody asked to take a submission out of the queue, which the lead
@@ -430,6 +439,8 @@ pub enum Change {
         combination: String,
         /// Each of those checks, with why.
         failed: Vec<FailedTask>,
+        /// How many combinations were tested at once.
+        window: usize,
     },
     /// The end of a run is read as another: by the host that read the tree a
     /// pool's job refused, or since the branch holds on what a check of it
