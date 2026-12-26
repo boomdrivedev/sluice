@@ -619,7 +619,7 @@ pub(super) fn put(state: &StoreState, read_at: u64, events: Vec<Event>, files: B
         read_at,
         events,
         files,
-        submitters: Vec::new(),
+        ..StoreCommit::default()
     };
     state.commit(BRANCH, commit).unwrap()
 }

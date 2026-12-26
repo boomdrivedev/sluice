@@ -227,11 +227,8 @@ impl Computer {
             Brought::default(),
         );
         assert_eq!(took, Written::Written(read_at + 1));
-        let own = Own {
-            term: Some(1),
-            ..self.state.own(BRANCH).unwrap()
-        };
-        self.state.keep_own(BRANCH, &own).unwrap();
+        let term = &mut |own: &mut Own| own.term = Some(1);
+        self.state.change_own(BRANCH, term).unwrap();
     }
 
     /// The ids of the events of `main` that its store holds, ordered or not.

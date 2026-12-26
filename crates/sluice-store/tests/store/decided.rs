@@ -19,7 +19,7 @@ use sluice_core::machine::log::results::{agent_parts, agent_run, AgentRun};
 use sluice_core::machine::{output_digest, Files, Printed};
 use sluice_core::records::{CandidateState, RecordedTests, ResultKind, ResultLine, RESULT_SCHEMA};
 use sluice_events::Event;
-use sluice_seams::{ActKind, CheckFigures, Outcome, ResultAsk, Rev};
+use sluice_seams::{ActKind, CheckFigures, Enforced, Outcome, ResultAsk, Rev};
 use sluice_store::branch::{branch_of, branches, stands, BranchKey};
 use sluice_store::drive::{SPOKEN, STORE};
 use sluice_store::files::HostFiles;
@@ -500,6 +500,15 @@ fn the_largest_event_fits_the_stores_limit() {
         };
         let mut found = 0;
         let mut largest = 0;
+        let open = Enforced {
+            kind: "open".into(),
+            confined: false,
+            processors: None,
+            memory: None,
+            network: None,
+            docker: false,
+            grant: None,
+        };
         // Many short results, and results with every text at its bound.
         for (of, failed) in [("short", 0), ("long", 60)] {
             let lines: Vec<ResultLine> = (0..450).map(|n| result(n, failed)).collect();
@@ -514,6 +523,8 @@ fn the_largest_event_fits_the_stores_limit() {
                     has_remote: true,
                     host: HOST,
                     id: &id,
+                    executor: &open,
+                    never_cached: &[],
                 };
                 let (events, _) = agent_run(run, part, &[]);
                 for event in &events {
