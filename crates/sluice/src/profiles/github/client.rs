@@ -216,15 +216,13 @@ impl Service<Request<octocrab::OctoBody>> for InProcess {
     }
 }
 
-/// One call's answer as it came: its status, its headers, its budget, its
-/// body's text and its body's bytes, for an answer that is no text, such
-/// as an artifact's archive.
+/// One call's answer as it came: its status, its headers, its budget and
+/// its body's text.
 pub struct Raw {
     pub status: u16,
     pub headers: HeaderMap,
     pub budget: Budget,
     pub text: String,
-    pub bytes: Vec<u8>,
 }
 
 /// A client of GitHub's API at one address, on its own runtime.
@@ -303,7 +301,6 @@ impl Client {
                 headers: parts.headers,
                 budget,
                 text: String::from_utf8_lossy(&bytes).into_owned(),
-                bytes: bytes.to_vec(),
             })
         })
     }

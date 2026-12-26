@@ -1,0 +1,419 @@
+# The hand-over of a pool's run
+
+A pool that starts a job for each run starts one workflow run of two jobs:
+the run job runs the checks, and the sign job signs what they came to. The
+host that leads the branch then records it. This page is the form of what
+passes between them. sluice and sluice's action both read it, and the
+action names the commit it read it at. Boom's claims
+`a-pools-run-hands-over-through-the-drives-registry`,
+`a-launched-run-runs-in-one-job-and-is-signed-in-another` and
+`the-leading-host-records-a-pools-signed-result` say why it is so.
+
+sluice's types of these documents are in
+`crates/sluice/src/pool_hand_over/`, and a test there parses each example
+below. All the examples but the manifest's layer are of one run.
+
+| Step | Who writes | What | Who reads |
+|---|---|---|---|
+| 1 | the leading host | the inputs of the start | both jobs |
+| 2 | the run job | the artifact `sluice-run` | the sign job |
+| 3 | the sign job | the signed result, in the registry | the leading host |
+
+No job reads or writes a record of the branch.
+
+## 1. The inputs of the start
+
+`sluice.yml` declares three inputs of `workflow_dispatch`, each required,
+and no other. Together they hold at most 65,535 characters, GitHub's own
+bound.
+
+- `claim`: the run's claim. The title of the workflow run is
+  `sluice <claim>`, by which the leading host finds it.
+- `runner`: the runner that the policy names for the run's system.
+- `run`: the run, as JSON in one text.
+
+```json start
+{
+  "claim": "pool/github/12-4f2c9e1b7a30",
+  "runner": "ubuntu-24.04",
+  "run": "{\"branch\":\"main\",\"base\":\"0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901\",\"combination\":\"c3\",\"revision\":\"4f2c9e1b7a30d5c86e0f1a2b3c4d5e6f70819203\",\"checks\":[\"cli:build\",\"cli:test\"],\"since\":\"0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901\",\"system\":\"linux-x64\",\"no_replay\":false}"
+}
+```
+
+The input `run` holds:
+
+```json run
+{
+  "branch": "main",
+  "base": "0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901",
+  "combination": "c3",
+  "revision": "4f2c9e1b7a30d5c86e0f1a2b3c4d5e6f70819203",
+  "checks": [
+    "cli:build",
+    "cli:test"
+  ],
+  "since": "0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901",
+  "system": "linux-x64",
+  "no_replay": false
+}
+```
+
+- `branch`: the branch the run is for.
+- `base`: the branch's revision whose policy and gate decide the run.
+- `combination`: the combination's id. Its commit is at
+  `refs/sluice/combinations/<branch>/<combination>` on the remote. It is
+  null for a revision that the branch holds already.
+- `revision`: the commit that the checks run on.
+- `checks`: the run's checks, as the gate names them, at most 200. A run
+  given none runs every test that the policy names.
+- `since`: the revision that the affected checks are taken against, or null
+  to run every one.
+- `system`: the run's system, or null for any.
+- `no_replay`: every check runs, and no result is replayed.
+
+Each revision is a commit's full id. A key that is not listed here is
+refused.
+
+Both jobs read the inputs from the event that started the workflow run, and
+never from what the other job left. Whoever may start the workflow can name
+any `base`. So the sign job takes one only where the branch on the remote
+holds it, and refuses the run otherwise.
+
+## 2. The artifact of the run job
+
+The run job leaves one artifact of its workflow run, `sluice-run`, kept for
+one day. It holds these names and no other:
+
+| Name | What it holds |
+|---|---|
+| `hand-over.json` | how the run ended |
+| `proof/` | what proves the checks' keys, in the form of the check profile |
+| `files/` | the files that the passed checks made, each named by its check's key, alone or followed by `.` and an ending |
+
+`hand-over.json` holds the claim and the run's end. A run that ran holds
+its report. A check that failed is a result, and fails no step:
+
+```json reported
+{
+  "claim": "pool/github/12-4f2c9e1b7a30",
+  "end": {
+    "reported": {
+      "tasks": [
+        {
+          "task": "cli:build",
+          "hash": "44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66",
+          "outcome": "pass",
+          "source": {
+            "ran": {
+              "host": "runner-1"
+            }
+          },
+          "took_ms": 41000,
+          "attempts": 1
+        },
+        {
+          "task": "cli:test",
+          "hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "outcome": "fail",
+          "source": {
+            "ran": {
+              "host": "runner-1"
+            }
+          },
+          "took_ms": 9000,
+          "attempts": 1
+        }
+      ],
+      "executor": {
+        "kind": "open",
+        "confined": false
+      },
+      "missing": [],
+      "not_run": [],
+      "dependencies": [],
+      "failed_by": [],
+      "timed_out": false,
+      "detail": null,
+      "kept_out": [],
+      "refusals_unread": null
+    }
+  }
+}
+```
+
+A run that could not start holds the step that failed, one of `equip`,
+`runner`, `executor`, `checkout`, `room`, `setup` and `start`, and what it
+said:
+
+```json unstarted
+{
+  "claim": "pool/github/12-4f2c9e1b7a30",
+  "end": {
+    "unstarted": {
+      "failed": {
+        "step": "setup",
+        "words": "the release holds no archive for linux-x64"
+      }
+    }
+  }
+}
+```
+
+A run whose tree fails the settings check holds what was refused:
+
+```json refused
+{
+  "claim": "pool/github/12-4f2c9e1b7a30",
+  "end": {
+    "unstarted": {
+      "settings": [
+        {
+          "file": ".config/sluice.toml",
+          "line": 12,
+          "gate": "main",
+          "entry": "#nope",
+          "why": "no task of the tree has the tag nope"
+        }
+      ]
+    }
+  }
+}
+```
+
+A run that was lost, by a stop of its job or of its executor, leaves no
+`hand-over.json`, and its job fails. So does a job of which any step
+failed, the repository's own steps among them.
+
+## 3. What the sign job does
+
+The sign job starts only once the run job ended with success. It runs on a
+machine of its own, runs no file of the combination's tree, and has the
+rights `actions: read`, `contents: read`, `id-token: write`,
+`attestations: write` and `packages: write`. The artifact is data from a
+job that ran the combination's code. The action downloads its zip, and
+sluice takes it apart.
+
+1. sluice refuses the whole artifact where it holds a path that leaves its
+   folder, a link, another name than the three above, more than 20,000
+   files, or more than 2 GiB unpacked. A `hand-over.json` of
+   more than 16 MiB, or of another claim, is refused too. The job then
+   fails, and nothing is signed.
+2. It drops, and names in its log with why:
+   - each result of a check that the run did not hold, but for a task that
+     failed such a check. A run given no check holds each one. What a `#tag` holds is known only by running the
+     tree's runner, so a run given a tag drops none for this, and the
+     leading host leaves out what the tag does not hold;
+   - each result whose key the tree does not bear out;
+   - each file that is no regular file directly in `files/` bearing the key
+     of a check that ran and passed.
+3. Where the policy at `base` names a push of the files, it runs that
+   command in a checkout of `base`, so no file of the combination decides
+   what runs. A push that fails fails the job. Where the policy names none,
+   the result names no file.
+4. `actions/attest` signs the statement below, from the files `subjects`,
+   `predicate.json` and `predicate-type` that sluice writes.
+5. sluice leaves the bundle in the registry.
+
+It always signs the result of its own attempt, whatever else is known of the
+combination. The leading host alone leaves out a result that came late.
+
+A pull request's own run is never signed: no start names it, and it has no
+claim.
+
+## 4. The signed result
+
+The statement is an in-toto statement of the type that every signed result
+of sluice's has. It names a subject for each result and for each file. It
+holds at most 1,024 subjects and 150,000 bytes; a larger one is not signed,
+and the job fails.
+
+```json statement
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+    {
+      "name": "cli:build@linux-x64",
+      "digest": {
+        "sha256": "44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66"
+      }
+    },
+    {
+      "name": "44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66.tar.gz",
+      "digest": {
+        "sha256": "e0ee8bb50685e05fa0f47ed04203ae953fdfd055f5bd2892ea186504254f8c3a"
+      }
+    },
+    {
+      "name": "cli:test@linux-x64",
+      "digest": {
+        "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+      }
+    }
+  ],
+  "predicateType": "https://agentplot.github.io/sluice/run/v1",
+  "predicate": {
+    "results": [
+      {
+        "check": "cli:build",
+        "key": "44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66",
+        "outcome": "pass",
+        "files": {
+          "44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66.tar.gz": "e0ee8bb50685e05fa0f47ed04203ae953fdfd055f5bd2892ea186504254f8c3a"
+        },
+        "took_ms": 41000,
+        "attempts": 1
+      },
+      {
+        "check": "cli:test",
+        "key": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "outcome": "fail",
+        "took_ms": 9000,
+        "attempts": 1
+      }
+    ],
+    "claims": {
+      "executor": "open",
+      "confined": false,
+      "system": "linux-x64"
+    },
+    "branch": "main",
+    "combination": "4f2c9e1b7a30d5c86e0f1a2b3c4d5e6f70819203",
+    "claim": "pool/github/12-4f2c9e1b7a30",
+    "at": "2026-12-25T12:00:00Z",
+    "pushed": true,
+    "left": [
+      {
+        "task": "cli:lint",
+        "reason": "its run did not hold it",
+        "key": "da966368ea663ea591cb8252f53a8e9c266b4f5110c97322acf005371858952c"
+      }
+    ]
+  }
+}
+```
+
+Beside the results, the predicate holds what the leading host needs of the
+run, so that it reads no report:
+
+- `left`: each check without a result, with why. Its words are cut at 200
+  characters.
+- `missing`: the checks that the run left without a result.
+- `failed_by`: which tasks failed a check that depends on them.
+- `never_cached`: the tasks that the runner never caches.
+- `kept_out`: the checks that the runner keeps out of its CI mode.
+- `timed_out`: the run was ended by its time limit.
+- `unstarted`: why the run started none of its checks.
+
+A list that is empty, a `timed_out` that is false and an `unstarted` that
+is null are left out. The sign job proves none of them: it signs that the
+run job said so, and no check passes by them.
+
+A run with no result is signed too, so that the leading host learns why. A
+statement needs a subject, so it names its claim, by the SHA-256 of the
+claim's text:
+
+```json statement-unstarted
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "subject": [
+    {
+      "name": "pool/github/12-4f2c9e1b7a30",
+      "digest": {
+        "sha256": "6095ba9d317cfa7713b59797156f7b01479c7b2832f4c97ee1679214964352bd"
+      }
+    }
+  ],
+  "predicateType": "https://agentplot.github.io/sluice/run/v1",
+  "predicate": {
+    "results": [],
+    "claims": {
+      "executor": "open",
+      "confined": false,
+      "system": "linux-x64"
+    },
+    "branch": "main",
+    "combination": "4f2c9e1b7a30d5c86e0f1a2b3c4d5e6f70819203",
+    "claim": "pool/github/12-4f2c9e1b7a30",
+    "at": "2026-12-25T12:00:00Z",
+    "unstarted": {
+      "failed": {
+        "step": "setup",
+        "words": "the release holds no archive for linux-x64"
+      }
+    }
+  }
+}
+```
+
+## 5. The registry
+
+The signed result lies in the drive's registry. A drive with no account
+names an OCI registry in its pool's policy, by its host alone. The sign job
+takes the registry from the account's sign-in or from the policy at `base`,
+and never from an input, since it sends the registry a credential.
+
+- The repository is `<registry>/<owner>/<name>/runs`, in lower case.
+- The tag is `<id>-<attempt>-<system>`: the id and the attempt of the
+  workflow run, `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT` of the sign job,
+  and the run's system, or `any` where it is null. A tag holds at most 128
+  letters, digits, `.`, `_` and `-`.
+
+So the second attempt of the run above leaves
+`ghcr.io/owner/name/runs:17600000001-2-linux-x64`. Its manifest is:
+
+```json manifest
+{
+  "schemaVersion": 2,
+  "mediaType": "application/vnd.oci.image.manifest.v1+json",
+  "artifactType": "application/vnd.sluice.run.v1",
+  "config": {
+    "mediaType": "application/vnd.oci.empty.v1+json",
+    "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "size": 2
+  },
+  "layers": [
+    {
+      "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+      "digest": "sha256:1e6ed65d77d6364eeaed5a745ba5c4985ae2b700dd85d7cf7f027bdf294a33fc",
+      "size": 9412
+    }
+  ]
+}
+```
+
+Its one layer is the bundle that `actions/attest` made, at most 1 MiB. A
+name is written once. A push that finds its own bundle there has nothing to
+do, and one that finds another fails.
+
+The leading host learns from GitHub that the workflow run ended, its id and
+its attempt. It pulls that name and takes the bundle only where:
+
+1. its bytes are those that the manifest names;
+2. its signature is that of the pool's signer in the policy;
+3. its claim, branch, revision and system are those of the run that its own
+   store holds under that claim.
+
+Nothing else says who signed it: neither where it lay nor a name in it.
+Where the sign job did not end with success, there is nothing to pull, and
+the claim lapses. Where it did, and the registry holds no result that counts
+by these three, the run ends with no outcome, and its record says why.
+
+The leading host keeps the digest of the layer with the run's record. So a
+landing pulls the same bundle again by that digest, and checks its signature
+again.
+
+## 6. The commands
+
+sluice's action runs these, each with the file at `GITHUB_EVENT_PATH`:
+
+| Job | Command | What it does |
+|---|---|---|
+| run | `sluice job setup --event <file> --json` | names the setup that the action installs |
+| run | `sluice job run --event <file> --out <folder> --checkout <file>` | runs the checks, and leaves in the folder what the artifact holds |
+| run | `sluice job release --checkout <file>` | releases the checkout, after the repository's own steps |
+| sign | `sluice job sign --event <file> --from <zip> --out <folder>` | steps 1 to 3, and the files that `actions/attest` reads |
+| sign | `sluice job push --event <file> --bundle <file>` | step 5, with the job's token as `GITHUB_TOKEN` |
+
+`sluice job run` exits 0 where a check failed and where the run could not
+start, since the sign job signs that too. It exits with another status only
+where it leaves no `hand-over.json`.

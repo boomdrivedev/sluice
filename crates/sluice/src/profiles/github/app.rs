@@ -182,20 +182,6 @@ enum Mint {
 /// numbers no app 0.
 pub const CLOUD_APP: u64 = 0;
 
-/// A token that reads one repository's contents and nothing else, for one
-/// run build, and when GitHub ends it.
-pub struct Reading {
-    pub secret: String,
-    pub ends: DateTime<Utc>,
-}
-
-/// Its end, never its secret.
-impl std::fmt::Debug for Reading {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "a token that reads one repository, ending {}", self.ends)
-    }
-}
-
 /// An installation token, and what it is for a report of its refusal.
 pub struct Issued {
     pub secret: String,
@@ -297,8 +283,6 @@ struct Reply {
     v: Value,
     text: String,
     heard: Heard,
-    /// The address a redirect names, where the answer is one.
-    location: Option<String>,
 }
 
 impl App {
@@ -964,83 +948,6 @@ impl App {
         })
     }
 
-    /// A token of the app's installation on `repo` that reads `repo`'s
-    /// contents and nothing else, `contents: read` on `repo` alone, bought
-    /// now for one run build and never held by this process, ending when
-    /// GitHub's answer says, within its hour. A token GitHub gave more than
-    /// that is refused, and a host whose `[forge]` names a credential
-    /// command in place of the app's key buys none, since it cannot narrow
-    /// what it is given.
-    pub fn reading(&self, repo: &Repo) -> Result<Reading> {
-        match &self.mint {
-            Mint::Key(_) => {}
-            Mint::Command(command, _) => bail!(
-                "a run build reads {repo} with a token of contents: read on it alone, which \
-                 sluice buys with the app's key; [forge] credential {command} gives tokens \
-                 sluice cannot narrow, so name the app's key as [forge] key on a host that runs \
-                 the queue of a branch on a CodeBuild pool"
-            ),
-            Mint::Cloud(..) => bail!(
-                "a run build reads {repo} with a token of contents: read on it alone, which \
-                 sluice buys with the app's key; the cloud's tokens on this attached host are \
-                 ones sluice cannot narrow, so name the app's key as [forge] key on a host that \
-                 runs the queue of a branch on a CodeBuild pool"
-            ),
-        }
-        let installation = self.installation(repo)?;
-        let body = crate::json::line(&serde_json::json!({
-            "repositories": [repo.name],
-            "permissions": { "contents": "read" },
-        }));
-        // Buying a token changes nothing the repository holds: a read.
-        let v = self
-            .send(
-                "POST",
-                Call::Read,
-                &format!("/app/installations/{}/access_tokens", installation.id),
-                Bearer::App,
-                Some(&body),
-            )
-            .with_context(|| format!("making a token that reads {repo}"))?;
-        let secret = v["token"]
-            .as_str()
-            .ok_or_else(|| anyhow!("GitHub gave no token that reads {repo}"))?
-            .to_string();
-        let ends = v["expires_at"]
-            .as_str()
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .ok_or_else(|| anyhow!("GitHub gave a token that reads {repo} with no end"))?
-            .with_timezone(&Utc);
-        if let Some(more) = v["permissions"].as_object().and_then(|p| {
-            p.iter().find(|(k, v)| {
-                v.as_str() != Some("read") || !["contents", "metadata"].contains(&k.as_str())
-            })
-        }) {
-            bail!(
-                "GitHub gave a token for reading {repo} that also holds {}: {}",
-                more.0,
-                more.1
-            );
-        }
-        let names: Vec<&str> = v["repositories"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|r| r["full_name"].as_str())
-            .collect();
-        if names.len() != 1 || !names[0].eq_ignore_ascii_case(&repo.to_string()) {
-            bail!(
-                "GitHub gave a token for reading {repo} that reaches {}",
-                if names.is_empty() {
-                    "no repository it named".to_string()
-                } else {
-                    names.join(", ")
-                }
-            );
-        }
-        Ok(Reading { secret, ends })
-    }
-
     /// `GET` an API path as `bearer`.
     pub fn get(&self, path: &str, bearer: Bearer) -> Result<Value> {
         self.send("GET", Call::Read, path, bearer, None)
@@ -1050,87 +957,6 @@ impl App {
     /// says.
     pub fn post_api(&self, call: Call, path: &str, bearer: Bearer, body: &str) -> Result<Value> {
         self.send("POST", call, path, bearer, Some(body))
-    }
-
-    /// The bytes an API path of `repo` answers with past GitHub's redirect,
-    /// such as a workflow run's artifact's archive. The first call is a
-    /// `GET` of the path with the installation's token, under the retry
-    /// policy and the pause a spent allowance keeps
-    /// (`a-spent-forge-allowance-pauses-every-process-on-the-host`); its
-    /// answer names in its `Location` a signed address that takes no
-    /// token, which the second call asks with none, never with the token.
-    /// Neither answer is kept, since an archive's bytes never change and
-    /// each is asked once a run. An answer that is no redirect fails,
-    /// naming its status.
-    pub fn download(&self, path: &str, repo: &Repo) -> Result<Vec<u8>> {
-        let bearer = Bearer::Repo(repo);
-        let location = self
-            .policy
-            .run(Call::Read.kind(), |_| {
-                let allowance = self.allowance(bearer, path);
-                let paused = allowance
-                    .as_ref()
-                    .and_then(|a| self.kept.as_ref()?.pause(a));
-                if let Some(p) = paused.as_ref().filter(|p| p.until > self.policy.wall()) {
-                    return Err(self.limited(p.until, &p.words));
-                }
-                let token = self
-                    .token(repo)
-                    .map_err(|e| Failed::new(Judged::Answered, e))?;
-                let r = self.call("GET", path, &token, None, None)?;
-                if let Some(words) = spent(path, &r) {
-                    return Err(self.pause(allowance.as_ref(), paused, &r.heard, words));
-                }
-                match r.status {
-                    500..=599 => {
-                        return Err(Failed::new(
-                            Judged::Never,
-                            failed("GET", path, r.status, &r.v, &r.text),
-                        ))
-                    }
-                    401 => {
-                        return Err(Failed::new(
-                            Judged::Credential,
-                            failed("GET", path, r.status, &r.v, &r.text),
-                        ))
-                    }
-                    _ => self.heard(allowance.as_ref(), paused, &r.heard),
-                }
-                match (r.status, r.location) {
-                    (301 | 302 | 303 | 307 | 308, Some(at)) => Ok(at),
-                    (status, _) => Err(Failed::new(
-                        Judged::Answered,
-                        failed("GET", path, status, &r.v, &r.text),
-                    )),
-                }
-            })
-            .map_err(|s| s.into_error())?;
-        let raw = self
-            .policy
-            .run(Call::Read.kind(), |_| {
-                let req = http::Request::builder()
-                    .method(http::Method::GET)
-                    .uri(&location)
-                    .header("User-Agent", "sluice")
-                    .body(String::new())
-                    .map_err(|e| Failed::new(Judged::Never, e.into()))?;
-                let raw = self.client()?.send(req)?;
-                match raw.status {
-                    500..=599 => Err(Failed::new(
-                        Judged::Never,
-                        anyhow!(
-                            "GET {path}: the address GitHub's redirect named answered {}",
-                            raw.status
-                        ),
-                    )),
-                    _ => Ok(raw),
-                }
-            })
-            .map_err(|s| s.into_error())?;
-        match raw.status {
-            200..=299 => Ok(raw.bytes),
-            status => bail!("GET {path}: the address GitHub's redirect named answered {status}"),
-        }
     }
 
     /// `PATCH` an API path as `bearer`: every `PATCH` sluice makes sets a
@@ -1497,7 +1323,6 @@ impl App {
             etag: header("etag"),
             last_modified: header("last-modified"),
         };
-        let location = header("location");
         let (status, text) = (raw.status, raw.text);
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         Ok(Reply {
@@ -1505,7 +1330,6 @@ impl App {
             v,
             text,
             heard,
-            location,
         })
     }
 }
@@ -1695,115 +1519,6 @@ mod tests {
         let (iat, exp) = (c["iat"].as_i64().unwrap(), c["exp"].as_i64().unwrap());
         assert_eq!(exp - iat, 600);
         assert!(iat <= at.timestamp() && exp > at.timestamp());
-    }
-
-    /// The token a run build reads its repository with is asked of GitHub
-    /// with `contents: read` on that repository alone, bought for each
-    /// start and held by none; one GitHub gave more than that is refused.
-    #[test]
-    fn a_reading_token_asks_to_read_one_repository() {
-        crate::in_kit(|kit, _| {
-            use crate::profiles::github::fake::Answering;
-            let ends = (crate::kit_now(&kit) + chrono::Duration::hours(1)).to_rfc3339();
-            let wider = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let widened = wider.clone();
-            let api = crate::profiles::github::fake::api::Api::start(move |r| {
-                use crate::profiles::github::fake::api::json;
-                match (r.method.as_str(), r.path.as_str()) {
-                    ("GET", "/repos/acme/widgets/installation") => json(
-                        200,
-                        serde_json::json!({"id": 99, "permissions": {"contents": "write"}}),
-                    ),
-                    ("POST", "/app/installations/99/access_tokens") => {
-                        let contents = match widened.load(std::sync::atomic::Ordering::SeqCst) {
-                            true => "write",
-                            false => "read",
-                        };
-                        json(
-                            201,
-                            serde_json::json!({
-                                "token": "ghs_reads",
-                                "expires_at": ends,
-                                "permissions": { "contents": contents, "metadata": "read" },
-                                "repositories": [{ "full_name": "acme/widgets" }],
-                            }),
-                        )
-                    }
-                    _ => json(404, serde_json::json!({"message": "Not Found"})),
-                }
-            });
-            let policy = Arc::new(Policy::command().recording());
-            let app = App::new(
-                4242,
-                KEY,
-                api.url(),
-                Box::new(crate::kit_clock(&kit)),
-                policy,
-            )
-            .unwrap()
-            .answered_by(api.answerer());
-            let repo = Repo {
-                owner: "acme".into(),
-                name: "widgets".into(),
-            };
-            let token = app.reading(&repo).unwrap();
-            assert_eq!(token.secret, "ghs_reads");
-            assert!(token.ends > crate::kit_now(&kit));
-            app.reading(&repo).unwrap();
-            let asked: Vec<String> = api
-                .requests()
-                .into_iter()
-                .filter(|r| r.path.ends_with("/access_tokens"))
-                .map(|r| r.body)
-                .collect();
-            assert_eq!(asked.len(), 2, "bought for each start, held by none");
-            let body: Value = serde_json::from_str(&asked[0]).unwrap();
-            assert_eq!(
-                body,
-                serde_json::json!({ "repositories": ["widgets"], "permissions": { "contents": "read" } })
-            );
-            wider.store(true, std::sync::atomic::Ordering::SeqCst);
-            let e = format!("{:#}", app.reading(&repo).unwrap_err());
-            assert!(e.contains("also holds contents"), "{e}");
-        })
-    }
-
-    /// A host whose `[forge]` names a credential command buys no reading
-    /// token, since it cannot narrow what the command gives, and says to
-    /// name the app's key on a host that runs the queue of a branch on a
-    /// CodeBuild pool; nothing is asked of the command or of GitHub.
-    #[test]
-    fn a_credential_command_buys_no_reading_token() {
-        let command = CredentialCommand::new(
-            "/opt/forge/bin/token-helper",
-            vec!["--app".into(), "sluice".into()],
-        );
-        let policy = Arc::new(Policy::command());
-        crate::in_kit(move |kit, programs| {
-            let app = App::commanded(
-                4242,
-                command,
-                programs,
-                API,
-                Box::new(crate::kit_clock(&kit)),
-                policy,
-            );
-            let repo = Repo {
-                owner: "acme".into(),
-                name: "widgets".into(),
-            };
-            assert_eq!(
-                format!("{:#}", app.reading(&repo).unwrap_err()),
-                "a run build reads acme/widgets with a token of contents: read on it alone, which \
-             sluice buys with the app's key; [forge] credential /opt/forge/bin/token-helper \
-             --app sluice gives tokens sluice cannot narrow, so name the app's key as [forge] \
-             key on a host that runs the queue of a branch on a CodeBuild pool"
-            );
-            assert!(
-                kit.scripted().calls().is_empty(),
-                "nothing asked of the command"
-            );
-        });
     }
 
     /// A 5xx is GitHub unable to answer just then, told apart from any

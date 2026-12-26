@@ -28,6 +28,7 @@ fn failed(n: usize) -> VerdictView {
         flaky: None,
         not_run: None,
         failed_by: Vec::new(),
+        failed_by_left_out: 0,
         unsigned: None,
         unsigned_pass: None,
         settings: Vec::new(),

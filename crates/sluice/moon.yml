@@ -36,13 +36,6 @@ tasks:
     tags: [check-tools]
     env: {CARGO_TARGET_DIR: 'target/tools'}
     options: {runFromWorkspaceRoot: true}
-  # The end-to-end tests of the AWS seam, against a fake of AWS on localhost.
-  aws:
-    script: "sh tests/leaks.sh cargo nextest run -p sluice --features tools --test end_to_end -E 'test(/^aws::/)'"
-    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-events/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/crates/sluice-conformance/src/**/*', '/crates/sluice-conformance/Cargo.toml', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
-    tags: [cargo-test, check-fast]
-    env: {CARGO_TARGET_DIR: 'target/aws'}
-    options: {runFromWorkspaceRoot: true}
   # macOS refuses a sandbox inside another, so no gate runs these: by hand, outside
   # one.
   sandbox:
