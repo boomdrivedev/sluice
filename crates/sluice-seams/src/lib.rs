@@ -1492,6 +1492,13 @@ pub trait Tests {
     /// is not done again. `None` where none was.
     fn found(&self, place: &str) -> Result<Option<Found>>;
 
+    /// Whether one of `clones`, the other clones of the repository on this
+    /// computer, has the run or the checkout of `place` among its files. One
+    /// that can not be looked at has it, since its run may go on.
+    fn held_in(&self, _place: &str, _clones: &[std::path::PathBuf]) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Whether `run`, which reads as lost, started under a host process
     /// before this one, and so was lost with it.
     fn lost_with_its_host(&self, _: &RunHandle) -> Result<bool> {
@@ -4154,6 +4161,12 @@ pub trait State {
     /// Whether this computer holds another clone of the repository, in which
     /// the next step of a branch can run.
     fn has_another_clone(&self) -> Result<bool>;
+
+    /// Each other clone of the repository that this computer still holds, by
+    /// its common git directory.
+    fn other_clones(&self) -> Result<Vec<std::path::PathBuf>> {
+        Ok(Vec::new())
+    }
 
     /// `lines`, results of `branch` that its gate reads only signed, one
     /// JSON document per line, signed with this computer's key, a statement

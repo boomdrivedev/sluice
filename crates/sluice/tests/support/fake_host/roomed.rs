@@ -118,6 +118,10 @@ impl Tests for Roomed<'_> {
         self.inner.found(place)
     }
 
+    fn held_in(&self, place: &str, clones: &[std::path::PathBuf]) -> Result<bool> {
+        self.inner.held_in(place, clones)
+    }
+
     fn progress(&self, run: &RunHandle) -> Result<Progress> {
         self.inner.progress(run)
     }

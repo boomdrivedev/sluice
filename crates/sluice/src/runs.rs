@@ -1839,6 +1839,18 @@ fn numbered(parent: &Path) -> Result<Vec<(u64, PathBuf)>> {
     Ok(out)
 }
 
+/// Whether the clone whose common directory is `common` has the run or the
+/// checkout of the place `name` among its files. One that can not be looked at
+/// has it.
+pub fn held_in(common: &Path, name: &str) -> bool {
+    let (sluice, flat) = (common.join("sluice"), flat_name(name));
+    let run = sluice.join(".runs").join(&flat).join("request.json");
+    let made = sluice.join(".places").join(format!("{flat}.json"));
+    [run, made]
+        .iter()
+        .any(|file| file.try_exists().unwrap_or(true))
+}
+
 /// A place's name as one directory name: `/` and `%` written `%2F` and
 /// `%25`, so `sluice/try/bolt/x/1` is one directory and no two names
 /// share one. One too long for a file name is shortened (`shortened`).

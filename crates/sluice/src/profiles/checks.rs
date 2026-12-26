@@ -2732,6 +2732,10 @@ impl Tests for Checks {
         }))
     }
 
+    fn held_in(&self, place: &str, clones: &[PathBuf]) -> Result<bool> {
+        Ok(clones.iter().any(|c| crate::runs::held_in(c, place)))
+    }
+
     fn lost_with_its_host(&self, run: &RunHandle) -> Result<bool> {
         let ours = i32::try_from(std::process::id())
             .ok()

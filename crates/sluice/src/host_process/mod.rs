@@ -1606,6 +1606,9 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         }
         // And those its drives register, though no command ran in them here.
         index.renew();
+        if let Err(e) = index::know_clones(&index, &hosting.stores) {
+            log(&format!("sluice host: reading the index: {e:#}"));
+        }
         // Each `sluice exec` its last image passed on is followed on from
         // where it had got.
         for (connection, doc) in passed {

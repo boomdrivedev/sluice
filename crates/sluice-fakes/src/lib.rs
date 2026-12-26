@@ -184,6 +184,8 @@ struct RunState {
     request: RunRequest,
     /// The host that started it, whose count it is in.
     host: String,
+    /// The clone whose files it is in.
+    clone: std::path::PathBuf,
     /// The system its host ran as it started, where Nix manages the host.
     nix_system: Option<String>,
     complete: bool,
@@ -540,6 +542,10 @@ struct Inner {
     seen: BTreeMap<(String, String), (u64, String)>,
     /// The host that made each candidate's place.
     place_host: BTreeMap<String, String>,
+    /// The clone of the repository that this computer works in now, and that
+    /// each place was made in, by its folder ([`World::be_clone`]).
+    clone: std::path::PathBuf,
+    place_clone: BTreeMap<String, std::path::PathBuf>,
     /// Each host's last sign of life: a count of its beats, and the beat.
     beats: BTreeMap<String, (u64, Alive)>,
     /// Each host's view of every other host's beats.
@@ -2195,6 +2201,12 @@ impl World {
         } else {
             inner.unlisted.remove(&host);
         }
+    }
+
+    /// From now, this computer works in the clone in the folder `clone`: the
+    /// files of its runs and its checkouts are its own.
+    pub fn be_clone(&self, clone: &std::path::Path) {
+        self.0.locked().clone = clone.to_path_buf();
     }
 
     /// From now, this computer holds another clone of the repository, or not.
@@ -5162,9 +5174,11 @@ impl Tests for FakeTests {
         let live = inner.places.keys().cloned().collect();
         inner.live_at_start.push((request.place.name.clone(), live));
         let started = inner.now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let clone = inner.clone.clone();
         inner.runs.push(RunState {
             request: request.clone(),
             host,
+            clone,
             nix_system,
             complete,
             lost: false,
@@ -5197,10 +5211,19 @@ impl Tests for FakeTests {
             .enumerate()
             .rev()
             .find(|(_, r)| r.request.place.name == place && r.host == inner.host)
+            .filter(|(_, r)| r.clone == inner.clone)
             .map(|(n, r)| sluice_seams::Found {
                 run: RunHandle(format!("run-{n}")),
                 since: r.started.clone(),
             }))
+    }
+
+    fn held_in(&self, place: &str, clones: &[std::path::PathBuf]) -> Result<bool> {
+        let inner = self.0 .0.locked();
+        let run = inner.runs.iter().rev();
+        let run = run.filter(|r| r.host == inner.host && r.request.place.name == place);
+        let mut has = run.map(|r| &r.clone).chain(inner.place_clone.get(place));
+        Ok(has.any(|clone| clones.contains(clone)))
     }
 
     fn lost_with_its_host(&self, run: &RunHandle) -> Result<bool> {
@@ -5212,6 +5235,10 @@ impl Tests for FakeTests {
 
     fn progress(&self, run: &RunHandle) -> Result<Progress> {
         let mut inner = self.0 .0.locked();
+        // One that goes by its place has no files.
+        if inner.places.contains_key(&run.0) || run.0.starts_with("sluice/try/") {
+            return Ok(Progress::Lost);
+        }
         let n: usize = run
             .0
             .strip_prefix("run-")
@@ -5966,6 +5993,8 @@ impl Checkout for FakeCheckout {
         inner.made.push(name.into());
         let host = inner.host.clone();
         inner.place_host.insert(name.into(), host);
+        let clone = inner.clone.clone();
+        inner.place_clone.insert(name.into(), clone);
         if inner.crash == Some(Crash::AfterCheckout) {
             World::stops(&mut inner);
             return Err(Stopped(format!("crashed after making {name}")).into());
@@ -6134,6 +6163,7 @@ impl Checkout for FakeCheckout {
             .places
             .keys()
             .filter(|p| inner.place_host.get(*p) == Some(&inner.host))
+            .filter(|p| inner.place_clone.get(*p) == Some(&inner.clone))
             .cloned()
             .collect())
     }

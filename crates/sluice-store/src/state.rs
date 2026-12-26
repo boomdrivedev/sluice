@@ -143,7 +143,7 @@ pub(crate) struct Memory {
     /// so.
     facts_refused: Mutex<Option<String>>,
     facts_waiting: Mutex<Waiting>,
-    /// The clones that this process opened of each repository, by its name
+    /// The clones that this process knows of each repository, by its name
     /// here in lower case.
     clones: Mutex<BTreeMap<String, BTreeSet<PathBuf>>>,
     /// What this process asked of already ([`Stores::first`]).
@@ -151,6 +151,12 @@ pub(crate) struct Memory {
 }
 
 impl Memory {
+    pub(crate) fn knows_clone(&self, repository: &str, clone: &Path) {
+        let mut clones = locked(&self.clones);
+        let of = clones.entry(repository.to_ascii_lowercase()).or_default();
+        of.insert(clone.to_path_buf());
+    }
+
     pub(crate) fn delivery_failed(&self, drive: &str, key: &str) -> Option<String> {
         let of = (drive.into(), key.into());
         locked(&self.deliveries).get(&of).cloned()
@@ -266,10 +272,7 @@ impl StoreState {
         clone: &Path,
         host: &str,
     ) -> StoreState {
-        locked(&stores.memory.clones)
-            .entry(repository.to_ascii_lowercase())
-            .or_default()
-            .insert(clone.to_path_buf());
+        stores.knows_clone(repository, clone);
         StoreState {
             stores,
             git,
@@ -1187,10 +1190,17 @@ impl State for StoreState {
     }
 
     fn has_another_clone(&self) -> Result<bool> {
+        Ok(!self.other_clones()?.is_empty())
+    }
+
+    fn other_clones(&self) -> Result<Vec<PathBuf>> {
         let clones = locked(&self.stores.memory.clones);
         let of = clones.get(&self.repository.to_ascii_lowercase());
-        let mut others = of.into_iter().flatten().filter(|at| **at != self.clone);
-        Ok(others.any(|at| at.exists()))
+        let others = of.into_iter().flatten().filter(|at| **at != self.clone);
+        // One folder can be named by two paths.
+        let own = self.clone.canonicalize().ok();
+        let others = others.filter(|at| at.exists() && at.canonicalize().ok() != own);
+        Ok(others.cloned().collect())
     }
 
     fn signed(&self, branch: &str, lines: &[u8]) -> Result<Signed> {

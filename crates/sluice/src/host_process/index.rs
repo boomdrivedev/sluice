@@ -156,6 +156,19 @@ impl Index {
     }
 }
 
+/// Tells `stores` of each clone that `index` lists, so that a round of one
+/// knows the others from the start, whichever is opened first. One whose name
+/// does not read is known once it is opened.
+pub(crate) fn know_clones(index: &Index, stores: &crate::profiles::Stores) -> Result<()> {
+    for clone in index.list()? {
+        let refs = crate::profiles::local_refs::LocalRefs::open(&clone);
+        if let Ok(name) = refs.and_then(|refs| refs.repository_name()) {
+            stores.knows_clone(&name, &clone);
+        }
+    }
+    Ok(())
+}
+
 /// Whether the repository at the common git directory `repository` still
 /// has sluice: it is not gone, and its records list a branch, or a
 /// revision the host holds, its own branches' or a remote's tracking
@@ -369,6 +382,56 @@ mod tests {
                 .unwrap();
             assert_eq!(out, [none]);
             assert_eq!(index.list().unwrap(), [set_up]);
+        })
+    }
+
+    /// A host that starts knows each clone on its list before it opens it, so
+    /// the round that comes first finds the files of the other clone's run.
+    #[test]
+    fn a_starting_host_knows_each_clone_on_its_list() {
+        crate::in_kit(|kit, programs| {
+            let s = Scratch::new(kit.state(), "clones");
+            let index = s.host();
+            let policy = [(".config/sluice.toml", "")];
+            // Two folders of one name are two clones of one repository.
+            let one = repository(&s.0.join("a/shop"), &policy);
+            let two = repository(&s.0.join("b/shop"), &policy);
+            index.note(&one).unwrap();
+            index.note(&two).unwrap();
+            let stores = Arc::new(crate::profiles::Stores::new(
+                &s.0.join("host"),
+                kit.tasks(),
+                sluice_store::drive::SPOKEN,
+                crate::store_build(),
+            ));
+            know_clones(&index, &stores).unwrap();
+            let bound = Bound::open_holding(
+                &two,
+                PathBuf::from("/opt/sluice/bin/sluice"),
+                crate::instance::Instance::from_file(None, 1).unwrap(),
+                Arc::new(crate::retry::Policy::command()),
+                &crate::profiles::Tokens::default(),
+                Some(&stores),
+                &programs,
+            )
+            .unwrap();
+            let seams = bound.seams();
+            let others = seams.state.other_clones().unwrap();
+            assert_eq!(others, std::slice::from_ref(&one));
+            let place = "sluice/try/main/c1/0";
+            assert!(!seams.tests.held_in(place, &others).unwrap());
+            // As the supervisor of a run writes it.
+            let run = one.join("sluice/.runs").join(crate::runs::flat_name(place));
+            std::fs::create_dir_all(&run).unwrap();
+            std::fs::write(run.join("request.json"), "{}").unwrap();
+            assert!(seams.tests.held_in(place, &others).unwrap());
+            std::fs::remove_dir_all(&run).unwrap();
+            // And as a checkout that no run was started in yet.
+            let made = one.join("sluice/.places");
+            std::fs::create_dir_all(&made).unwrap();
+            let made = made.join(format!("{}.json", crate::runs::flat_name(place)));
+            std::fs::write(made, "{}").unwrap();
+            assert!(seams.tests.held_in(place, &others).unwrap());
         })
     }
 

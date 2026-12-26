@@ -1190,3 +1190,101 @@ fn a_clone_takes_no_work_while_its_submitter_is_not_read() {
         second.shut().await;
     });
 }
+
+/// One run of `main`, which goes in the first clone, on a remote that two
+/// clones of this computer share; the second clone's state, and the run's
+/// combination.
+fn a_run_of_the_first_clone(life: &Life) -> (StoreState, Rev) {
+    life.fakes.world.signs_as("box");
+    life.fakes.world.on_remote(BRANCH);
+    life.fakes.world.hold_runs(true);
+    life.fakes.world.be_clone(&life.clones.join("one"));
+    life.submit(&[("a/lib", Some("a2"))]);
+    for _ in 0..16 {
+        life.sluice().step(BRANCH).expect("a round runs");
+        if !life.fakes.world.requests().is_empty() {
+            break;
+        }
+    }
+    let requests = life.fakes.world.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    (life.clone_of("two"), requests[0].revision.clone())
+}
+
+/// Two rounds of the clone `name`, whose state is `state`.
+fn rounds_of(life: &Life, name: &str, state: &StoreState) {
+    life.fakes.world.be_clone(&life.clones.join(name));
+    let peer = Peer {
+        repository: REPOSITORY.into(),
+        signer: Some("box".into()),
+        ..Peer::default()
+    };
+    for _ in 0..2 {
+        sluice(&life.fakes, state, peer.clone())
+            .step(BRANCH)
+            .expect("a round runs");
+    }
+}
+
+fn lost(life: &Life) -> usize {
+    let events = life.events();
+    events.iter().filter(|(n, _)| n == "v8.RunLost").count()
+}
+
+/// Two clones of one repository on one computer share a branch on its remote,
+/// and a claim names the computer alone. A round of one leaves alone the run
+/// that goes in the other, and what ended there.
+#[test]
+fn a_clone_leaves_the_run_of_another_clone_alone() {
+    let git = FakeGit::on_a_remote().signing_as("box");
+    git.trust(&["box"]);
+    in_life_on(git, SIGNED, |life| {
+        let (two, revision) = a_run_of_the_first_clone(life);
+        rounds_of(life, "two", &two);
+        assert_eq!(lost(life), 0);
+        assert_eq!(life.fakes.world.requests().len(), 1);
+        assert!(life.fakes.world.release_attempts().is_empty());
+
+        life.fakes.world.complete(&revision);
+        rounds_of(life, "two", &two);
+        let ended = |life: &Life| {
+            let events = life.events();
+            events.iter().filter(|(n, _)| n == "v8.RunFinished").count()
+        };
+        assert_eq!(ended(life), 0, "the clone that has it writes its end");
+        rounds_of(life, "one", &life.state);
+        rounds_of(life, "one", &life.state);
+        assert_eq!((ended(life), lost(life)), (1, 0));
+        assert_eq!(life.submission(1).state, Stage::Landed);
+        assert!(life.fakes.world.live_places().is_empty());
+    });
+}
+
+/// The run of a clone whose folder is gone is ended by the other's round.
+#[test]
+fn a_run_of_a_clone_that_is_gone_is_ended() {
+    let git = FakeGit::on_a_remote().signing_as("box");
+    git.trust(&["box"]);
+    in_life_on(git, SIGNED, |life| {
+        let (two, _) = a_run_of_the_first_clone(life);
+        std::fs::remove_dir_all(life.clones.join("one")).unwrap();
+        rounds_of(life, "two", &two);
+        assert_eq!(lost(life), 1);
+    });
+}
+
+/// A clone that the host has on its list is known before it is opened.
+#[test]
+fn a_listed_clone_is_known_before_it_is_opened() {
+    in_life(POLICY, |life| {
+        assert!(!life.state.has_another_clone().unwrap());
+        let two = life.clones.join("two");
+        std::fs::create_dir_all(&two).unwrap();
+        life.stores.knows_clone(REPOSITORY, &two);
+        assert_eq!(life.state.other_clones().unwrap(), [two]);
+        // The same folder by another path is no other clone.
+        let same = life.clones.join("two/../one");
+        life.stores.knows_clone(REPOSITORY, &same);
+        assert_eq!(life.state.other_clones().unwrap().len(), 1);
+    });
+}

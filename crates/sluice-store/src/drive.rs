@@ -1334,6 +1334,12 @@ impl Stores {
         crate::queues::now(&(Arc::new(move || clock() - long) as Clock))
     }
 
+    /// This computer has the clone `clone` of `repository`, by its common git
+    /// directory, whether or not it was opened yet.
+    pub fn knows_clone(&self, repository: &str, clone: &Path) {
+        self.memory.knows_clone(repository, clone);
+    }
+
     /// Whether this process asks of `what` for the first time, for what it
     /// says once.
     pub fn first(&self, what: &str) -> bool {

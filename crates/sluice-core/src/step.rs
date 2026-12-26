@@ -1251,7 +1251,7 @@ impl Sluice<'_> {
     ) -> Result<()> {
         // An ended run's checkout is released, and the run closed, before
         // its combination's landing takes its record out of the branch's.
-        if !self.closes_before_landing(&self.read_line(branch)?, releases) {
+        if !self.closes_before_landing(&self.read_line(branch)?, releases)? {
             // A landing whose end waits stays open, and the rest goes on.
             if self.perform_landing(branch).or_waits()? == Some(false) {
                 return Ok(());
@@ -1269,27 +1269,50 @@ impl Sluice<'_> {
     /// its own combination first: one of this host's that ended, whose
     /// checkout no round has tried. A run whose checkout's release failed
     /// holds no landing (`a-failed-release-holds-its-place-and-never-its-branch`).
-    fn closes_before_landing(&self, line: &Line, releases: &Releases) -> bool {
+    fn closes_before_landing(&self, line: &Line, releases: &Releases) -> Result<bool> {
         let Some(intent) = &line.doc.landing else {
-            return false;
+            return Ok(false);
         };
-        line.doc
-            .candidates
-            .iter()
-            .filter(|c| c.on == intent.from && c.submissions == intent.ids)
-            .flat_map(|c| &c.runs)
-            .any(|r| self.to_close(line, r, releases))
+        let lands = line.doc.candidates.iter();
+        let lands = lands.filter(|c| c.on == intent.from && c.submissions == intent.ids);
+        self.any_to_close(line, lands.flat_map(|c| &c.runs), releases)
+    }
+
+    /// Whether the run at `place`, claimed by this computer's name, is one of
+    /// another clone of the repository here, which is still there and has its
+    /// files. Two clones share a branch on a remote, and the claim names the
+    /// computer alone, so a round leaves such a run to that clone's own.
+    fn elsewhere(&self, place: &str) -> Result<bool> {
+        let clones = self.seams.state.other_clones()?;
+        if clones.is_empty() {
+            return Ok(false);
+        }
+        let tests = self.seams.tests;
+        let own =
+            tests.found(place)?.is_some() || self.seams.checkout.made()?.iter().any(|p| p == place);
+        Ok(!own && tests.held_in(place, &clones)?)
     }
 
     /// Whether `run` is this host's, ended, and waits for a first try at
     /// its checkout's release, or, having made none, only to be closed.
-    fn to_close(&self, line: &Line, run: &SystemRun, releases: &Releases) -> bool {
-        run.state == RunState::Ended
-            && self.mine(run)
-            && run
-                .place
-                .as_deref()
-                .is_none_or(|p| never_tried(line, p, releases))
+    fn to_close(&self, line: &Line, run: &SystemRun, releases: &Releases) -> Result<bool> {
+        if run.state != RunState::Ended || !self.mine(run) {
+            return Ok(false);
+        }
+        Ok(match run.place.as_deref() {
+            Some(place) => never_tried(line, place, releases) && !self.elsewhere(place)?,
+            None => true,
+        })
+    }
+
+    /// Whether one of `runs` waits so ([`Sluice::to_close`]).
+    fn any_to_close<'r>(
+        &self,
+        line: &Line,
+        mut runs: impl Iterator<Item = &'r SystemRun>,
+        releases: &Releases,
+    ) -> Result<bool> {
+        runs.try_fold(false, |any, r| Ok(any || self.to_close(line, r, releases)?))
     }
 
     /// Whether a checkout stands that no round has tried to release, as
@@ -1298,9 +1321,7 @@ impl Sluice<'_> {
     /// none of them, and bars nothing
     /// (`a-host-claims-no-run-while-a-place-it-left-stands@f8be9df479a4`).
     fn untried(&self, line: &Line, releases: &Releases) -> Result<bool> {
-        let ended = line
-            .runs()
-            .any(|(_, _, r)| self.to_close(line, r, releases));
+        let ended = self.any_to_close(line, line.runs().map(|(_, _, r)| r), releases)?;
         Ok(ended
             || self
                 .left_places(line)?
@@ -1315,7 +1336,7 @@ impl Sluice<'_> {
     /// holds, which only this host's own places name.
     pub(crate) fn left_in_play(&self, line: &Line) -> Result<bool> {
         let none = Releases::of(ReleasedBy::Round);
-        let ended = line.runs().any(|(_, _, r)| self.to_close(line, r, &none));
+        let ended = self.any_to_close(line, line.runs().map(|(_, _, r)| r), &none)?;
         // A release that failed is tried again by the next round, until it is
         // held.
         let again = line.doc.failed_releases.iter().any(|f| !f.stopped);
@@ -1362,6 +1383,9 @@ impl Sluice<'_> {
         let mut places: Vec<String> = Vec::new();
         for (cand, i, place) in ended {
             if let Some(p) = &place {
+                if self.elsewhere(p)? {
+                    continue;
+                }
                 if failures
                     .iter()
                     .any(|f| f.place == *p && f.stopped && !self.held_gone(p))
@@ -2149,6 +2173,9 @@ impl Sluice<'_> {
         for (c, i) in starting {
             let name = c.runs[i].place.clone().expect("a starting run has a place");
             let mut held = parts.remove(&name);
+            if self.elsewhere(&name)? {
+                continue;
+            }
             // A start found done is not done again: the run is written
             // running from its own start, nothing is started, and the room
             // held for it goes back.
@@ -3506,6 +3533,13 @@ impl Sluice<'_> {
         let kept = state.progress(&line.branch)?;
         let mut testing = BTreeSet::new();
         for c in &line.doc.candidates {
+            let going = c.runs.iter().filter(|r| r.state == RunState::Running);
+            let mut places = going.filter_map(|r| r.place.as_deref());
+            if places.try_fold(false, |any, p| anyhow::Ok(any || self.elsewhere(p)?))? {
+                // The clone that has it keeps its tasks.
+                testing.insert(c.id.clone());
+                continue;
+            }
             let runs: Vec<RunHandle> = c
                 .runs
                 .iter()
@@ -3956,11 +3990,15 @@ impl Sluice<'_> {
 
     /// The handle of `run`, which this host started, as the supervisor's own
     /// files in its place name it: the branch's records name neither. One
-    /// whose files are gone goes by its place, and reads as lost.
+    /// whose files are gone goes by its place, and reads as lost; none of one
+    /// that another clone here has.
     fn handle(&self, run: &SystemRun) -> Result<Option<RunHandle>> {
         let Some(place) = &run.place else {
             return Ok(None);
         };
+        if self.elsewhere(place)? {
+            return Ok(None);
+        }
         let found = self.seams.tests.found(place)?;
         Ok(Some(
             found.map_or_else(|| RunHandle(place.clone()), |f| f.run),
