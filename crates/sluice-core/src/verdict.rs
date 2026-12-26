@@ -445,9 +445,18 @@ pub fn read(
                 failed_by_left_out: 0,
                 ..failed_task(&skipped.task, "", None)
             });
-        } else if skipped.by.iter().any(|b| missing.contains(b)) {
-            // The run is open again for a host whose results count, and
-            // the check is run again with it.
+        } else if let Some(dependency) = skipped.by.iter().find(|b| missing.contains(b)) {
+            // It is run again with its dependency, on a host whose results
+            // count.
+            unjudged.push(NotRun {
+                task: skipped.task.clone(),
+                reason: format!(
+                    "its dependency {dependency} failed, whose result does not count, so it \
+                     never ran"
+                ),
+                key: None,
+                file: None,
+            });
         } else if let Some(first) = skipped
             .by
             .first()
@@ -1865,11 +1874,11 @@ mod tests {
     }
 
     /// On a branch whose records are on its remote, a dependency whose
-    /// result no listed key signed is missing, and the check is named
-    /// nowhere until the run is counted; one whose key the tree did not
+    /// result no listed key signed is missing, and the check has no outcome,
+    /// so that a run elsewhere is given both; one whose key the tree did not
     /// bear out is failed under it, and fails the check.
     #[test]
-    fn a_dependency_with_no_counted_result_is_missing_and_names_no_check() {
+    fn a_dependency_with_no_counted_result_leaves_its_check_with_no_outcome() {
         let r = Rules {
             trust: vec!["box".into()],
             signed: true,
@@ -1880,7 +1889,9 @@ mod tests {
         let v = read(&run, &[], &r);
         assert!(!v.passed);
         assert_eq!(v.missing, ["api:integration"]);
-        assert!(v.failed.is_empty() && v.unjudged.is_empty());
+        assert!(v.failed.is_empty());
+        let left: Vec<_> = v.unjudged.iter().map(|n| n.task.as_str()).collect();
+        assert_eq!(left, ["root:integration"]);
 
         let v = super::read(
             &run,
