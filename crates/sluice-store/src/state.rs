@@ -807,9 +807,20 @@ fn unread(why: String) -> anyhow::Error {
 }
 
 /// What `events` of `branch`, which wait for the store's order, say, for a
-/// person: a landing before all else, and otherwise the submissions.
+/// person: a landing before all else, and otherwise the submissions. The end
+/// of a landing names no submission, so they are read of its start, which it
+/// names as its cause.
 fn what_waits(rows: &Tables, branch: &BranchKey, events: &[Event]) -> Result<String, String> {
-    let landed = events.iter().filter_map(|event| match event {
+    let mut started = Vec::new();
+    for event in events {
+        if let Event::LandingCompleted(e) = event {
+            if let Some(cause) = &e.cause {
+                started.extend(read::answered(rows, branch, cause)?);
+            }
+        }
+    }
+    let landed = events.iter().chain(&started);
+    let landed = landed.filter_map(|event| match event {
         Event::LandingStarted(e) => Some(e.commits.iter().map(|c| c.submission_id.as_str())),
         _ => None,
     });
