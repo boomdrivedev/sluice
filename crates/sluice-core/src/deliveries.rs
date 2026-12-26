@@ -142,6 +142,12 @@ pub fn handed_line(
     format!("{repository}: {branch} #{id} {key}: handed over by {way}, reaching {to}")
 }
 
+/// The line `sluice host` says on its log for an outcome whose push its
+/// carrier refused, in the carrier's words: it waits in its inbox.
+pub fn unhanded_line(repository: &str, branch: &str, id: u64, key: &str, why: &str) -> String {
+    format!("{repository}: {branch} #{id} {key}: not handed over, so its inbox holds it: {why}")
+}
+
 /// The line `sluice host` says on its log for a confirmation: the
 /// repository, the branch, the submission, the key as sluice prints it,
 /// the reader's work and who confirmed it: `confirm`, `operator`,

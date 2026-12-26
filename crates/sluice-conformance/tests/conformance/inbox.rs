@@ -382,11 +382,13 @@ fn a_submitter_with_no_session_is_notified_once_and_collects_until_it_confirms()
     let key = format!("{one}:landed");
     assert!(h.handed(&key).is_empty());
     let pending: Vec<_> = h
-        .events()
-        .into_iter()
-        .filter_map(|e| match e {
-            Event::Pending { id, why, .. } => Some((id, why)),
-            _ => None,
+        .said()
+        .iter()
+        .filter_map(|line| {
+            let (_, rest) = line.split_once(" #")?;
+            let (id, rest) = rest.split_once(' ')?;
+            let (_, why) = rest.split_once(": not handed over, so its inbox holds it: ")?;
+            Some((id.parse().ok()?, why.to_string()))
         })
         .collect();
     assert_eq!(pending, [(one, "no session recorded".to_string())]);

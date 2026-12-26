@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use sluice_seams::{NotRun, RunHandle, SettingsRefusal, StartFailed};
 
 use super::checks::{
-    empty, failing, gate_of, given_checks, in_a_row, is_over, lost, ours, placed_checks, read_runs,
-    waited_for, waits_there, with_none, RunsRead, AT_BOUND, LOST, NOT_RUN_BOUND, NO_END,
-    NO_LIVE_HOST, RESULT_REFUSED,
+    empty, failed_on_its_files, failing, gate_of, given_checks, in_a_row, is_over, lost, ours,
+    placed_checks, read_runs, waited_for, waits_there, with_none, RunsRead, AT_BOUND, LOST,
+    NOT_RUN_BOUND, NO_END, NO_LIVE_HOST, RESULT_REFUSED,
 };
 use super::forming::Gate;
 use super::holds::Tree;
@@ -897,6 +897,10 @@ pub(super) fn judge(draft: &mut Draft, judge: &Judge) -> Result<(), Refusal> {
         .is_some_and(|h| c.submissions.iter().all(|id| h.ids.contains(id)));
     let result = if matches!(judge.tree, Some(Tree::Held { .. })) {
         // Formed again once the branch gives or drops what it waits on.
+        CandidateState::NotPassed
+    } else if held_on_a_key && read.failed && !failed_on_its_files(&c) {
+        // A key that is not borne out is no failure of the files. It is formed
+        // again once the hold ends.
         CandidateState::NotPassed
     } else if read.failed || bounded {
         CandidateState::Failed

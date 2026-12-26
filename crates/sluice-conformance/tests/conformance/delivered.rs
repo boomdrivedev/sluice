@@ -12,13 +12,15 @@ use sluice_core::Collect;
 
 const PANE: &str = "herdr:w1:p2@/run/herdr.sock";
 
-/// The `pending` lines of the branch's log, by submission and why.
+/// The host's log lines of a push that was refused, by submission and why.
 fn pending_lines(h: &Harness) -> Vec<(u64, String)> {
-    h.events()
-        .into_iter()
-        .filter_map(|e| match e {
-            Event::Pending { id, why, .. } => Some((id, why)),
-            _ => None,
+    h.said()
+        .iter()
+        .filter_map(|line| {
+            let (_, rest) = line.split_once(" #")?;
+            let (id, rest) = rest.split_once(' ')?;
+            let (_, why) = rest.split_once(": not handed over, so its inbox holds it: ")?;
+            Some((id.parse().ok()?, why.to_string()))
         })
         .collect()
 }
@@ -90,7 +92,7 @@ fn a_notice_taken_into_the_pane_is_a_hand_over_that_confirms_nothing() {
 }
 
 /// A carrier that refused the push records no hand-over: the outcome stays
-/// owed with none, one `pending` line saying why in its words, and no later
+/// owed with none, one line of the host's log saying why in its words, and no later
 /// round pushes it.
 ///
 /// satisfies: `a-hand-over-confirms-nothing-by-itself`,

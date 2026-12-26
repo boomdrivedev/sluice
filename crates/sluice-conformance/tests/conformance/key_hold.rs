@@ -410,8 +410,8 @@ fn whys_of(h: &Harness, task: &str) -> Vec<String> {
 
 /// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:
 /// the report of a host that does not lead the branch opens no hold beside a
-/// failure, and the lead blames its submission; one with no failure opens it,
-/// its check's end saying so.
+/// failure, and the lead blames its submission; one with no failure has the
+/// lead open it, with what the check's end says.
 #[test]
 fn a_failure_another_host_reports_is_told_before_a_hold() {
     let h = formatted();
@@ -424,17 +424,17 @@ fn a_failure_another_host_reports_is_told_before_a_hold() {
     lead(&h).step(BRANCH).unwrap();
     assert_eq!(h.sub(one).state, State::Failed);
     assert_eq!(blamed_for(&h, one), ["a:format"]);
+    // The computer that it was submitted on tells its session.
+    signer(&h).step(BRANCH).unwrap();
     assert_eq!(told(&h, "agent-a"), [format!("{one}:failed")]);
     assert!(held_lines(&h).is_empty());
 
     let h = formatted();
     let one = reported_elsewhere(&h, "a2");
-    assert_eq!(h.doc().key_held.map(|k| k.ids), Some(vec![one]));
-    let whys = whys_of(&h, "a:test");
-    assert!(
-        matches!(&whys[..], [why] if why.contains("so the branch holds")),
-        "{whys:?}"
-    );
+    lead(&h).step(BRANCH).unwrap();
+    let hold = h.doc().key_held.expect("the lead holds the branch");
+    assert_eq!(hold.ids, [one]);
+    assert_eq!(hold.why, format!("a:test: {FILE} is not in the tree"));
 }
 
 /// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@96f536086318`:

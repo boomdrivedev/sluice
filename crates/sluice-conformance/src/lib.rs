@@ -428,8 +428,10 @@ pub trait Rig {
     /// The outcomes of the branch whose delivery stands in no store.
     fn undelivered(&self) -> Vec<OutboxItem> {
         let s = self.sluice();
+        let own = s.seams().state.own(BRANCH).expect("what it knows");
         let snap = s.seams().state.read(BRANCH).expect("records read");
-        s.undelivered(&Line::load(BRANCH, snap).expect("the records parse"))
+        let line = Line::load(BRANCH, snap).expect("the records parse");
+        s.undelivered(&line.with_own(own))
     }
 
     fn log(&self) -> Vec<LogLine> {

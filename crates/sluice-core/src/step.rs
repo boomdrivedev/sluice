@@ -37,7 +37,7 @@ use tracing::{info, info_span, warn};
 use weir_decide::{Act, Message};
 
 use crate::deliveries::{
-    confirmed_line, handed_line, store_name, DriveStore, StoreKey, StoreReader,
+    confirmed_line, handed_line, store_name, unhanded_line, DriveStore, StoreKey, StoreReader,
 };
 use crate::line::{HoldsRuns, Line, RunOwner};
 use crate::machine::act::Begin;
@@ -1816,7 +1816,7 @@ impl Sluice<'_> {
             // A store that cannot be read says so as its outcome is recorded.
             let done = match (store, key.map(|k| k.to_string())) {
                 (Some(store), Some(key)) => match store.get(&key) {
-                    Some(handed) => *handed || item.refused,
+                    Some(handed) => *handed || line.own.unhanded.contains(&item.id),
                     None => false,
                 },
                 _ => false,
@@ -2020,15 +2020,15 @@ impl Sluice<'_> {
         let Some(Delivery::Undelivered { why }) = delivery else {
             return Ok(());
         };
-        self.update(branch, |l| {
-            let outcome = machine::facts::NotDelivered {
-                submission: item.submission,
-                key: item.id.clone(),
-                why: why.clone(),
-            };
-            self.settle(l, &now, Request::NotDelivered(outcome))
-                .or_waits()?;
-            Ok(())
+        deliveries.say(&unhanded_line(
+            repository,
+            branch,
+            item.submission,
+            &printed,
+            &why,
+        ));
+        self.seams.state.change_own(branch, &mut |own| {
+            own.unhanded.insert(item.id.clone());
         })
     }
 
