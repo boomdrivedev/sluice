@@ -95,6 +95,15 @@ enum Chose {
 /// branch's policy names no `release_retries`.
 pub const RELEASE_RETRIES: u32 = 3;
 
+/// How long after its time limit a run that is in another clone of this
+/// computer is left to that clone, whose own round then had time to write its
+/// end.
+const LEFT_TO_ITS_CLONE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// The time limit of a run whose policy does not read: what a policy that
+/// names none gives.
+const TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 /// A round: how its step went, the session places it released because
 /// their worktrees no longer exist, the previews it released because
 /// nobody can use them, and the combinations' checkouts whose release
@@ -1278,11 +1287,19 @@ impl Sluice<'_> {
         self.any_to_close(line, lands.flat_map(|c| &c.runs), releases)
     }
 
-    /// Whether the run at `place`, claimed by this computer's name, is one of
+    /// Whether `run` of `line`, claimed by this computer's name, is one of
     /// another clone of the repository here, which is still there and has its
     /// files. Two clones share a branch on a remote, and the claim names the
     /// computer alone, so a round leaves such a run to that clone's own.
-    fn elsewhere(&self, place: &str) -> Result<bool> {
+    ///
+    /// It does so until the run's time limit and [`LEFT_TO_ITS_CLONE`] have
+    /// passed since its start, or since its claim where it has none. A clone
+    /// that can not read its branch any more never writes the end of its run,
+    /// so any other then does.
+    fn elsewhere(&self, line: &Line, run: &SystemRun) -> Result<bool> {
+        let Some(place) = run.place.as_deref() else {
+            return Ok(false);
+        };
         let clones = self.seams.state.other_clones()?;
         if clones.is_empty() {
             return Ok(false);
@@ -1290,7 +1307,34 @@ impl Sluice<'_> {
         let tests = self.seams.tests;
         let own =
             tests.found(place)?.is_some() || self.seams.checkout.made()?.iter().any(|p| p == place);
-        Ok(!own && tests.held_in(place, &clones)?)
+        if own || !tests.held_in(place, &clones)? {
+            return Ok(false);
+        }
+        let claimed = run.claim.as_ref().map(|c| &c.at);
+        let Some(since) = run.running.as_ref().or(claimed) else {
+            return Ok(true);
+        };
+        let left = self.time_limit(line, place) + LEFT_TO_ITS_CLONE;
+        let gone = seconds_between(since, &self.now());
+        Ok(gone.is_some_and(|secs| secs < left.as_secs_f64()))
+    }
+
+    /// The time limit of the run at `place` of `line`: the longest that a
+    /// policy it can have started under names, since a landing can change it
+    /// while the run goes. [`TIME_LIMIT`] where none reads.
+    fn time_limit(&self, line: &Line, place: &str) -> std::time::Duration {
+        let mut candidates = line.doc.candidates.iter();
+        let of = candidates.find(|c| c.runs.iter().any(|r| r.place.as_deref() == Some(place)));
+        let held = self.seams.branch.held(&line.branch).ok().flatten();
+        let at = [held, line.doc.base.clone(), of.map(|c| c.on.clone())];
+        let rules = at
+            .iter()
+            .flatten()
+            .filter_map(|rev| self.rules_in_force(&line.branch, rev).ok().flatten());
+        rules
+            .filter_map(|rules| rules.timeout)
+            .max()
+            .unwrap_or(TIME_LIMIT)
     }
 
     /// Whether `run` is this host's, ended, and waits for a first try at
@@ -1300,7 +1344,7 @@ impl Sluice<'_> {
             return Ok(false);
         }
         Ok(match run.place.as_deref() {
-            Some(place) => never_tried(line, place, releases) && !self.elsewhere(place)?,
+            Some(place) => never_tried(line, place, releases) && !self.elsewhere(line, run)?,
             None => true,
         })
     }
@@ -1369,11 +1413,12 @@ impl Sluice<'_> {
             return Ok(());
         }
         let failures = &line.doc.failed_releases;
-        let ended: Vec<(String, usize, Option<String>)> = line
-            .runs()
-            .filter(|(_, _, r)| r.state == RunState::Ended && self.mine(r))
-            .map(|(id, i, r)| (id.to_string(), i, r.place.clone()))
-            .collect();
+        let mut ended: Vec<(String, usize, Option<String>)> = Vec::new();
+        for (id, i, r) in line.runs() {
+            if r.state == RunState::Ended && self.mine(r) && !self.elsewhere(&line, r)? {
+                ended.push((id.to_string(), i, r.place.clone()));
+            }
+        }
         let made: BTreeSet<String> = match ended.iter().any(|(_, _, p)| p.is_some()) {
             true => self.seams.checkout.made()?.into_iter().collect(),
             false => BTreeSet::new(),
@@ -1383,9 +1428,6 @@ impl Sluice<'_> {
         let mut places: Vec<String> = Vec::new();
         for (cand, i, place) in ended {
             if let Some(p) = &place {
-                if self.elsewhere(p)? {
-                    continue;
-                }
                 if failures
                     .iter()
                     .any(|f| f.place == *p && f.stopped && !self.held_gone(p))
@@ -2173,7 +2215,7 @@ impl Sluice<'_> {
         for (c, i) in starting {
             let name = c.runs[i].place.clone().expect("a starting run has a place");
             let mut held = parts.remove(&name);
-            if self.elsewhere(&name)? {
+            if self.elsewhere(&line, &c.runs[i])? {
                 continue;
             }
             // A start found done is not done again: the run is written
@@ -3534,8 +3576,8 @@ impl Sluice<'_> {
         let mut testing = BTreeSet::new();
         for c in &line.doc.candidates {
             let going = c.runs.iter().filter(|r| r.state == RunState::Running);
-            let mut places = going.filter_map(|r| r.place.as_deref());
-            if places.try_fold(false, |any, p| anyhow::Ok(any || self.elsewhere(p)?))? {
+            let mut going = going.filter(|r| self.mine(r));
+            if going.try_fold(false, |any, r| anyhow::Ok(any || self.elsewhere(line, r)?))? {
                 // The clone that has it keeps its tasks.
                 testing.insert(c.id.clone());
                 continue;
@@ -3544,7 +3586,7 @@ impl Sluice<'_> {
                 .runs
                 .iter()
                 .filter(|r| r.state == RunState::Running && self.mine(r))
-                .filter_map(|r| self.handle(r).transpose())
+                .filter_map(|r| self.handle(line, r).transpose())
                 .collect::<Result<_>>()?;
             if !c.state.under_test() || runs.is_empty() {
                 continue;
@@ -3743,7 +3785,7 @@ impl Sluice<'_> {
             if r.state != RunState::Running {
                 continue;
             }
-            let Some(run) = self.handle(r)? else {
+            let Some(run) = self.handle(line, r)? else {
                 continue;
             };
             match self.seams.tests.progress(&run)? {
@@ -3992,11 +4034,11 @@ impl Sluice<'_> {
     /// files in its place name it: the branch's records name neither. One
     /// whose files are gone goes by its place, and reads as lost; none of one
     /// that another clone here has.
-    fn handle(&self, run: &SystemRun) -> Result<Option<RunHandle>> {
+    fn handle(&self, line: &Line, run: &SystemRun) -> Result<Option<RunHandle>> {
         let Some(place) = &run.place else {
             return Ok(None);
         };
-        if self.elsewhere(place)? {
+        if self.elsewhere(line, run)? {
             return Ok(None);
         }
         let found = self.seams.tests.found(place)?;
@@ -6687,8 +6729,8 @@ impl Sluice<'_> {
         limits: &Limits,
     ) -> Result<()> {
         let me = self.peer.name.clone();
-        let mine: Vec<(RunOwner, Vec<usize>)> = self
-            .read_line(branch)?
+        let line = self.read_line(branch)?;
+        let mine: Vec<(RunOwner, Vec<usize>)> = line
             .owners_at_work(asked)
             .map(|c| {
                 let running = c
@@ -6708,7 +6750,7 @@ impl Sluice<'_> {
             // together, so the hold is decided once each is read.
             let mut finished = Vec::new();
             for i in running {
-                let Some(handle) = self.handle(&c.runs[i])? else {
+                let Some(handle) = self.handle(&line, &c.runs[i])? else {
                     continue;
                 };
                 match self.seams.tests.progress(&handle)? {

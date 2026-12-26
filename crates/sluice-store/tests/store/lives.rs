@@ -1260,6 +1260,31 @@ fn a_clone_leaves_the_run_of_another_clone_alone() {
     });
 }
 
+/// A clone that can not fetch any more has no round that reads its run, and
+/// so writes no end of it. The other leaves the run alone while it can still
+/// go, and ends it 10 minutes after its time limit.
+#[test]
+fn a_run_whose_clone_has_no_round_is_ended_after_its_time_limit() {
+    let git = FakeGit::on_a_remote().signing_as("box");
+    git.trust(&["box"]);
+    in_life_on(git, SIGNED, |life| {
+        let (two, _) = a_run_of_the_first_clone(life);
+        // The policy names 20 minutes.
+        life.fakes.world.advance(chrono::Duration::minutes(29));
+        rounds_of(life, "two", &two);
+        assert_eq!(lost(life), 0);
+        life.fakes.world.advance(chrono::Duration::minutes(2));
+        life.fakes.world.hold_runs(false);
+        rounds_of(life, "two", &two);
+        assert_eq!(lost(life), 1);
+        for _ in 0..4 {
+            rounds_of(life, "two", &two);
+        }
+        assert_eq!(life.submission(1).state, Stage::Landed);
+        assert_eq!(lost(life), 1);
+    });
+}
+
 /// The run of a clone whose folder is gone is ended by the other's round.
 #[test]
 fn a_run_of_a_clone_that_is_gone_is_ended() {
@@ -1281,10 +1306,26 @@ fn a_listed_clone_is_known_before_it_is_opened() {
         let two = life.clones.join("two");
         std::fs::create_dir_all(&two).unwrap();
         life.stores.knows_clone(REPOSITORY, &two);
-        assert_eq!(life.state.other_clones().unwrap(), [two]);
+        assert_eq!(
+            life.state.other_clones().unwrap(),
+            std::slice::from_ref(&two)
+        );
+        // One that can not be read is there too.
+        use std::os::unix::fs::PermissionsExt as _;
+        let shut = life.clones.join("shut");
+        std::fs::create_dir_all(shut.join("three")).unwrap();
+        let may = |mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(&shut, mode).unwrap();
+        };
+        may(0o000);
+        life.stores.knows_clone(REPOSITORY, &shut.join("three"));
+        let others = life.state.other_clones();
+        may(0o700);
+        assert_eq!(others.unwrap(), [shut.join("three"), two]);
         // The same folder by another path is no other clone.
         let same = life.clones.join("two/../one");
         life.stores.knows_clone(REPOSITORY, &same);
-        assert_eq!(life.state.other_clones().unwrap().len(), 1);
+        assert_eq!(life.state.other_clones().unwrap().len(), 2);
     });
 }

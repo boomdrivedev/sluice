@@ -547,7 +547,7 @@ impl StoreState {
     ) -> Result<()> {
         let clone = self.clone_name();
         for (id, by) in submitters {
-            let other = by.repository_path != clone && Path::new(&by.repository_path).exists();
+            let other = by.repository_path != clone && is_there(Path::new(&by.repository_path));
             if other && files.contains_key(&submission_file(*id)) {
                 bail!(
                     "{branch} has no remote, and its queue is that of the clone at {}, which has \
@@ -782,6 +782,11 @@ impl StoreState {
         with_kept(&mut snapshot.files, &self.host, &kept);
         Ok(snapshot)
     }
+}
+
+/// Whether the clone at `folder` is there: one that can not be read is.
+fn is_there(folder: &Path) -> bool {
+    folder.try_exists().unwrap_or(true)
 }
 
 /// The path of each live submission's document begins so.
@@ -1197,9 +1202,11 @@ impl State for StoreState {
         let clones = locked(&self.stores.memory.clones);
         let of = clones.get(&self.repository.to_ascii_lowercase());
         let others = of.into_iter().flatten().filter(|at| **at != self.clone);
-        // One folder can be named by two paths.
+        // One folder can be named by two paths. One that can not be read is
+        // still there.
         let own = self.clone.canonicalize().ok();
-        let others = others.filter(|at| at.exists() && at.canonicalize().ok() != own);
+        let another = |at: &Path| at.canonicalize().map_or(true, |at| Some(at) != own);
+        let others = others.filter(|at| is_there(at) && another(at));
         Ok(others.cloned().collect())
     }
 
