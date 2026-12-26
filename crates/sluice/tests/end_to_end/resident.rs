@@ -2167,6 +2167,8 @@ fn a_daemon_keeps_running_and_lands_what_it_is_given() {
         let version = paths.named().expect("host/version");
         assert!(version.daemon, "{version:?}");
         assert_eq!(version.pid, daemon.pid(), "{}", daemon.said());
+        // The branch moves before the store holds the landing's end.
+        lands(&d, d.repo.dir(), first);
         let out = d.sluice(&["status", &first.to_string(), "--json"]);
         let status: serde_json::Value =
             serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));

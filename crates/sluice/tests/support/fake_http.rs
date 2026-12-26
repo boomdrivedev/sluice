@@ -129,7 +129,7 @@ pub fn pkt(s: &str) -> String {
 /// for a push.
 pub fn listing(service: &str, refs: &[(&str, &str)]) -> Answer {
     let caps = match service {
-        "git-receive-pack" => "report-status delete-refs side-band-64k ofs-delta",
+        "git-receive-pack" => "report-status delete-refs side-band-64k atomic ofs-delta",
         _ => "multi_ack ofs-delta",
     };
     let zero = "0".repeat(40);
