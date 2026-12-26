@@ -102,6 +102,7 @@ impl Upkeep {
             registry,
             told,
             seeing: seeing.clone(),
+            away: Arc::default(),
         };
         hosting
             .resident
@@ -138,8 +139,8 @@ impl Upkeep {
         self.ask(Step::Accounts(folder.to_path_buf()));
     }
 
-    /// Each repository in the index whose directory is gone leaves it, and
-    /// is watched no longer, as is one its drive registers no more; each
+    /// Each repository in the index whose directory is gone leaves it until it
+    /// is found back, and is watched no longer, as is one its drive registers no more; each
     /// other the host serves is watched, and looked at, so work another host
     /// wrote to its records is found.
     pub(crate) fn scan(&self) {
@@ -179,6 +180,9 @@ struct Keeper {
     registry: HostCount,
     told: mpsc::UnboundedSender<Seen>,
     seeing: Arc<Mutex<BTreeSet<PathBuf>>>,
+    /// Each repository that left the index as it was gone, looked for at each
+    /// scan: a disk can be away for a moment.
+    away: Arc<Mutex<BTreeSet<PathBuf>>>,
 }
 
 impl Keeper {
@@ -257,6 +261,7 @@ impl Keeper {
         let followed = self.hosting.tasks.followed();
         let registry = self.registry.clone();
         let watch = self.watch.clone();
+        let away = self.away.clone();
         let taken = self
             .hosting
             .resident
@@ -269,7 +274,8 @@ impl Keeper {
                     }
                 }
                 for step in steps {
-                    taken.take(step, watch.as_mut(), &index, &followed, &registry);
+                    let away = &mut locked(&away);
+                    taken.take(step, watch.as_mut(), &index, away, &followed, &registry);
                 }
                 if let Some(w) = watch.as_mut() {
                     taken.seen.join(w.missed());
@@ -339,15 +345,28 @@ impl Taken {
         step: Step,
         watch: Option<&mut Watch>,
         index: &Index,
+        away: &mut BTreeSet<PathBuf>,
         followed: &[PathBuf],
         registry: &HostCount,
     ) {
         match step {
             Step::Scan => {
+                away.retain(|r| {
+                    if crate::profiles::repository_gone(r) {
+                        return true;
+                    }
+                    let noted = index.note(r);
+                    match &noted {
+                        Ok(_) => log(&format!("{}: back; in the index again", r.display())),
+                        Err(e) => log(&format!("sluice host: writing the index: {e:#}")),
+                    }
+                    noted.is_err()
+                });
                 match index.prune(crate::profiles::repository_gone) {
                     Ok(gone) => {
                         for r in gone {
                             log(&format!("{}: gone; out of the index", r.display()));
+                            away.insert(r.clone());
                             self.gone.push(r);
                         }
                     }
@@ -462,7 +481,8 @@ mod tests {
             let registry = HostCount::new(host.state.join("runs"));
             let scan = || {
                 let mut taken = Taken::default();
-                taken.take(Step::Scan, None, &index, &[], &registry);
+                let away = &mut BTreeSet::new();
+                taken.take(Step::Scan, None, &index, away, &[], &registry);
                 assert!(taken.gone.is_empty(), "{:?}", taken.gone);
                 taken.listed.expect("the index reads")
             };
@@ -472,6 +492,35 @@ mod tests {
             assert_eq!(scan(), [atlas]);
             host.registers("acct-1", "[]");
             assert!(scan().is_empty());
+        })
+    }
+
+    /// A repository that a command noted, whose disk is away at one scan, is
+    /// served again from the next that finds it, with no command run in it.
+    #[test]
+    fn a_repository_that_is_back_is_listed_again() {
+        crate::in_kit(|kit, _| {
+            let host = registered::Host::new(&kit, "away");
+            let atlas = host.clone_of("acme", "atlas", registered::POLICY);
+            let dir = host.state.join("host");
+            std::fs::create_dir_all(&dir).unwrap();
+            let folder = super::super::folder::Folder::open(&dir).unwrap();
+            let index = Index::held(Arc::new(folder), host.registered.clone());
+            let registry = HostCount::new(host.state.join("runs"));
+            let mut away = BTreeSet::new();
+            let mut scan = || {
+                let mut taken = Taken::default();
+                taken.take(Step::Scan, None, &index, &mut away, &[], &registry);
+                (taken.gone, taken.listed.expect("the index reads"))
+            };
+            index.note(&atlas).unwrap();
+            assert_eq!(scan(), (vec![], vec![atlas.clone()]));
+            let elsewhere = host.state.join("elsewhere");
+            std::fs::rename(&atlas, &elsewhere).unwrap();
+            assert_eq!(scan(), (vec![atlas.clone()], vec![]));
+            assert_eq!(scan(), (vec![], vec![]));
+            std::fs::rename(&elsewhere, &atlas).unwrap();
+            assert_eq!(scan(), (vec![], vec![atlas.clone()]));
         })
     }
 }

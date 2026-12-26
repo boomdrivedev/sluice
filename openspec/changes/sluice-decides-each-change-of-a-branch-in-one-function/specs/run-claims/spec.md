@@ -21,8 +21,11 @@ that it serves cannot be named.
 
 - **WHEN** the only clone is not found for less than ten minutes, or is
   there and does not read
-- **THEN** the run stays the host's
-  (`a_run_ends_whose_connected_computer_lost_its_only_clone` in
+- **THEN** the run stays the host's, which serves the clone again once it
+  is back, with no command run there
+  (`a_repository_that_is_back_is_listed_again` in
+  `crates/sluice/src/host_process/upkeep.rs`,
+  `a_run_ends_whose_connected_computer_lost_its_only_clone` in
   `crates/sluice-store/tests/store/two_hosts.rs`, and
   `a_registered_clone_that_does_not_read_is_still_there` in
   `crates/sluice/src/host_process/registered.rs`)
