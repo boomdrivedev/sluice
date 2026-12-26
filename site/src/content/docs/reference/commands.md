@@ -262,7 +262,7 @@ move the lead here with
 
 ```console
 $ sluice submit main
-refused: box leads main, and its store does not sync with this one: submit there, or move the lead here
+refused: box leads main, and its store does not sync with this one: submit there, or move the lead here: sluice branch lead main --from box
 ```
 
 ## A worktree's submitter
