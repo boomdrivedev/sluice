@@ -176,6 +176,7 @@ const OWN: &[(&str, &[&str])] = &[
             "/payload",
             "/key_id",
             "/signature",
+            "/sigstore_bundle",
         ],
     ),
     ("v8.RunStarted", &["/run_id"]),

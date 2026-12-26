@@ -18,7 +18,7 @@
     "payload",
     "key_id",
     "signature",
-    "bundle_sha256",
+    "sigstore_bundle",
     "claim_event_id"
   ],
   "properties": {
@@ -75,13 +75,12 @@
       "type": "string",
       "description": "Base64."
     },
-    "bundle_sha256": {
+    "sigstore_bundle": {
       "type": [
         "string",
         "null"
       ],
-      "pattern": "^[0-9a-f]{64}$",
-      "description": "The full proof of a workflow's signature."
+      "description": "Base64 of the Sigstore bundle that proves a workflow's signature, as JSON without its envelope, whose parts are the fields here; null where a computer's own key signed."
     },
     "claim_event_id": {
       "type": [
@@ -107,7 +106,7 @@
       "payload": "e30=",
       "key_id": "studio",
       "signature": "c2ln",
-      "bundle_sha256": null,
+      "sigstore_bundle": null,
       "claim_event_id": "0190b1c2-0034-7c3e-9e21-4f0d6b7c8a91"
     }
   ]

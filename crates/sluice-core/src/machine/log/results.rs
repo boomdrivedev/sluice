@@ -324,7 +324,7 @@ pub fn signed_of(e: &v8::RunResultSigned) -> SignedRun {
         payload_type: e.payload_type.clone(),
         payload: e.payload.clone(),
         signatures: vec![(e.key_id.clone(), e.signature.clone())],
-        bundle: e.bundle_sha256.clone(),
+        bundle: e.sigstore_bundle.clone(),
     }
 }
 
@@ -397,7 +397,7 @@ pub fn agent_run(
                 payload: run.payload.clone(),
                 key_id: key_id.clone(),
                 signature: signature.clone(),
-                bundle_sha256: run.bundle.clone(),
+                sigstore_bundle: run.bundle.clone(),
                 claim_event_id: None,
             }));
         }

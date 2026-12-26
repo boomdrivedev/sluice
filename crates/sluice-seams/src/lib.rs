@@ -3519,8 +3519,8 @@ pub struct SignedRun {
     pub payload: String,
     /// Each signature, with the key that made it where the signer names it.
     pub signatures: Vec<(Option<String>, String)>,
-    /// The digest of the file in the registry that holds the whole proof of
-    /// a result that a workflow signed.
+    /// The Sigstore bundle that proves the signature of a workflow, as base64
+    /// of its JSON without its envelope, whose parts are the fields here.
     pub bundle: Option<String>,
 }
 

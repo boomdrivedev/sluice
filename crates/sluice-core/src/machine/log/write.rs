@@ -1127,7 +1127,7 @@ impl Says<'_> {
                         payload: signed.payload.clone(),
                         key_id: key_id.clone(),
                         signature: signature.clone(),
-                        bundle_sha256: signed.bundle.clone(),
+                        sigstore_bundle: signed.bundle.clone(),
                         claim_event_id: Some(claim.event.clone()),
                     }
                 );
