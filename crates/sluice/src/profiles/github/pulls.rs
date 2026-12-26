@@ -105,12 +105,14 @@ fn priority_marker(priority: i64) -> Option<String> {
 }
 
 /// The priority a pull request's body names, which its submission takes in
-/// the queue; 0 where it names none, as one a person opened by hand.
+/// the queue; 0 where it names none, as one a person opened by hand, or one
+/// that no submit can name.
 fn marked_priority(body: &str) -> i64 {
     body.lines()
         .find_map(|l| {
             let named = l.trim().strip_prefix(PRIORITY_MARK)?.strip_suffix("-->")?;
-            named.trim().parse().ok()
+            let priority = named.trim().parse::<i64>().ok()?;
+            (priority.unsigned_abs() <= sluice_core::told::MOST.unsigned_abs()).then_some(priority)
         })
         .unwrap_or(0)
 }
@@ -5357,7 +5359,8 @@ mod tests {
     }
 
     /// A priority mark reads back as written, below 0 too; a body written
-    /// at 0 drops it, and one that names none, or no number, reads 0.
+    /// at 0 drops it, and one that names none, or no number that a submit
+    /// takes, reads 0.
     #[test]
     fn a_priority_mark_reads_back_and_is_dropped() {
         let body = with_marks("Adds review cards.", "crw-1", 5, None);
@@ -5370,6 +5373,8 @@ mod tests {
         assert_eq!(marked_priority(&none), 0);
         assert_eq!(marked_priority("by hand"), 0);
         assert_eq!(marked_priority("<!-- sluice: priority=high -->"), 0);
+        let past = format!("{PRIORITY_MARK}{} -->", sluice_core::told::MOST + 1);
+        assert_eq!(marked_priority(&past), 0);
     }
 
     /// A group mark sits beside the agent mark, reads back as written, and
