@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use sluice_events::{v8, Event};
 use sluice_seams::{
-    ActKind, ActResult, Enforced, Network, NotRun, Outcome, Rev, SignedRun, Source, TaskResult,
+    ActKind, ActResult, Enforced, NotRun, Outcome, Rev, SignedRun, Source, TaskResult,
 };
 
 use super::super::checks::{RESULT_REFUSED, UNCOUNTED};
@@ -940,10 +940,7 @@ impl Says<'_> {
             );
         }
         let executor = end.executor;
-        let kind = executor.map(|e| match e.kind.as_str() {
-            "open" => "none".to_string(),
-            kind => kind.to_string(),
-        });
+        let kind = executor.map(|e| super::results::confinement(&e.kind).to_string());
         let printed = end.printed;
         let detail = end.read.and_then(|read| read.detail.as_ref());
         let said = detail.map(|d| &d.said);
@@ -960,14 +957,7 @@ impl Says<'_> {
                 isolated_from_agents: executor.is_some_and(|e| e.confined),
                 cpu_limit: executor.and_then(|e| e.processors).map(number),
                 memory_limit_bytes: executor.and_then(|e| e.memory).map(number),
-                network_access: executor.and_then(|e| e.network).map(|n| {
-                    match n {
-                        Network::Denied => "denied",
-                        Network::Localhost => "localhost",
-                        Network::Allowed => "allowed",
-                    }
-                    .into()
-                }),
+                network_access: executor.and_then(|e| e.network).map(super::results::reach),
                 docker_access: executor.is_some_and(|e| e.docker),
                 duration_ms: said.and_then(|d| d.took_ms).map(number),
                 estimated_duration_ms: said.and_then(|d| d.estimate_ms).map(number),
@@ -1232,7 +1222,7 @@ const CHECKS: usize = 200;
 const BYTES: usize = 400_000;
 
 /// The first of `names`, as a check's record holds them.
-fn named<'a>(names: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+pub(super) fn named<'a>(names: impl IntoIterator<Item = &'a String>) -> Vec<String> {
     let short = names.into_iter().filter(|n| n.chars().count() <= NAME);
     short.take(NAMES).cloned().collect()
 }
@@ -1243,7 +1233,7 @@ pub(super) fn same_form<A: serde::Serialize, B: serde::de::DeserializeOwned>(of:
 }
 
 /// `results` in parts that one event each can hold, in order.
-fn in_parts(
+pub(super) fn in_parts(
     results: Vec<v8::RunFinishedCheckResultsItem>,
 ) -> Vec<Vec<v8::RunFinishedCheckResultsItem>> {
     let mut parts = vec![Vec::new()];

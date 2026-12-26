@@ -12,7 +12,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use livestore_schema::SqlValue;
 use serde_json::{Map, Value};
-use sluice_core::machine::results::signed_of;
 use sluice_core::records::{FINISHED_INDEX, LOG_FILE};
 use sluice_events::v8;
 use sluice_seams::{ResultAsk, SignedRun, Snapshot};
@@ -36,7 +35,7 @@ impl Rows for Tables {
     }
 }
 
-pub(super) fn text(text: &str) -> SqlValue {
+pub(crate) fn text(text: &str) -> SqlValue {
     SqlValue::Text(text.into())
 }
 
@@ -233,13 +232,15 @@ pub struct Became {
     pub computer: String,
     pub at: String,
     /// Each thing that had changed, for a decision that was passed over.
-    /// Empty for one that was applied.
+    /// Empty for one that was applied, and for one that the reader passed
+    /// over.
     pub why: Vec<Changed>,
+    applied: bool,
 }
 
 impl Became {
     pub fn applied(&self) -> bool {
-        self.why.is_empty()
+        self.applied
     }
 
     fn of(row: &Row) -> Result<Became, String> {
@@ -251,6 +252,7 @@ impl Became {
             computer: string(row, "computer")?,
             at: string(row, "at")?,
             why: why.transpose()?.unwrap_or_default(),
+            applied: integer(row, "applied")? == 1,
         })
     }
 }
@@ -258,7 +260,7 @@ impl Became {
 /// What became of the decision `id`, or none where the store holds none.
 pub fn became(rows: &impl Rows, id: &str) -> Result<Option<Became>, String> {
     let found = rows.rows(
-        r#"select "id", "n", "computer", "at", "why" from "decisions" where "id" = ?"#,
+        r#"select "id", "n", "computer", "at", "applied", "why" from "decisions" where "id" = ?"#,
         &[text(id)],
     )?;
     found.first().map(Became::of).transpose()
@@ -280,7 +282,7 @@ pub fn applied<'a>(
 /// Each decision of `branch` that was passed over, in the store's order.
 pub fn passed_over(rows: &impl Rows, branch: &BranchKey) -> Result<Vec<Became>, String> {
     let found = rows.rows(
-        r#"select "id", "n", "computer", "at", "why" from "decisions"
+        r#"select "id", "n", "computer", "at", "applied", "why" from "decisions"
            where "repository" = ? and "owner" = ? and "branch" = ? and "applied" = 0
            order by "n""#,
         &key(branch),
@@ -464,8 +466,9 @@ pub fn signed(rows: &impl Rows, results: &[CheckResult]) -> Result<Vec<SignedRun
         )?;
         for row in &rows {
             let at = (integer(row, "n")?, integer(row, "place")?);
-            let run = signed_of(&change(row, "body")?);
-            let run = run.ok_or("a row of the signed results holds none")?;
+            let body = string(row, "body")?;
+            let run: SignedRun =
+                serde_json::from_str(&body).map_err(|e| format!("a row's `body`: {e}"))?;
             found.insert((at, string(row, "event")?), run);
         }
     }

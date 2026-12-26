@@ -96,6 +96,7 @@ impl Records<Machine> for BranchRecords {
                 last_number: read::last_number(tables, thing)?,
                 passed_over: read::last_passed_over(tables, thing)?,
                 waiting: None,
+                ..Stood::default()
             },
             turn: Turn {
                 at: now(&self.clock),

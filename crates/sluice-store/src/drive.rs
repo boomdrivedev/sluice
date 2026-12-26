@@ -1188,7 +1188,10 @@ impl Stores {
             &store_folders(&self.host),
             STORE,
             of.id(),
-            crate::decided::decided(tables::schema(), self.files()),
+            crate::named::named(
+                crate::decided::decided(tables::schema(), self.files()),
+                self.files(),
+            ),
             self.spoken,
             self.build.clone(),
         );

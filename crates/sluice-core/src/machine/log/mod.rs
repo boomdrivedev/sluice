@@ -15,6 +15,7 @@
 
 pub mod causes;
 pub mod read;
+pub mod results;
 pub mod write;
 
 use std::collections::{BTreeMap, BTreeSet};

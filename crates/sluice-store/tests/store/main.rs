@@ -12,6 +12,7 @@ mod decided;
 mod git;
 mod lives;
 mod moves;
+mod named;
 mod previews;
 mod two_hosts;
 

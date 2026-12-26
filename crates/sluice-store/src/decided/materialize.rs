@@ -12,7 +12,7 @@ use livestore_schema::{
 };
 use serde_json::json;
 use sluice_core::line::Line;
-use sluice_core::machine::results::{lines_of, run_of, Stood};
+use sluice_core::machine::results::{lines_of, run_of, signed_of, Stood};
 use sluice_core::machine::{read_event, Files};
 use sluice_events::{v6, v7, v8};
 use sluice_seams::{Changes, Snapshot, FINISHED};
@@ -73,7 +73,7 @@ fn submitter(kept: &v8::SubmitterKept) -> SqlStatement {
 }
 
 /// The tables as a materializer reads them.
-struct Before<'a, 'b>(&'a MaterializeContext<'b>);
+pub(crate) struct Before<'a, 'b>(pub(crate) &'a MaterializeContext<'b>);
 
 impl Rows for Before<'_, '_> {
     fn rows(&self, sql: &str, binds: &[SqlValue]) -> Result<Vec<Row>, String> {
@@ -188,7 +188,7 @@ impl Revisions {
     }
 }
 
-fn or_null(value: Option<&str>) -> SqlValue {
+pub(crate) fn or_null(value: Option<&str>) -> SqlValue {
     value.map_or(SqlValue::Null, text)
 }
 
@@ -238,47 +238,12 @@ impl Out<'_> {
 
     /// What the decision changed of the branch's state.
     fn state(&mut self, changes: Changes) -> Result<(), String> {
-        let finished = format!("{FINISHED}/");
-        for (name, body) in changes.put {
-            let body = String::from_utf8(body).map_err(|e| format!("{name} is no text: {e}"))?;
-            self.push(
-                r#"insert into "queue_documents"
-                   ("repository", "owner", "branch", "name", "finished", "body")
-                   values (?, ?, ?, ?, ?, ?)
-                   on conflict ("repository", "owner", "branch", "name")
-                   do update set "body" = excluded."body""#,
-                [
-                    text(&name),
-                    SqlValue::Integer(i64::from(name.starts_with(&finished))),
-                    text(&body),
-                ],
-            );
-        }
-        for name in changes.remove {
-            self.push(
-                r#"delete from "queue_documents"
-                   where "repository" = ? and "owner" = ? and "branch" = ? and "name" = ?"#,
-                [text(&name)],
-            );
-        }
-        for (name, lines) in changes.append {
-            let lines = String::from_utf8(lines).map_err(|e| format!("{name} is no text: {e}"))?;
-            let lines = lines.lines().filter(|line| !line.trim().is_empty());
-            for (place, line) in (0_i64..).zip(lines) {
-                self.push(
-                    r#"insert into "queue_log"
-                       ("repository", "owner", "branch", "name", "at_event", "n", "line")
-                       values (?, ?, ?, ?, ?, ?, ?)"#,
-                    [
-                        text(&name),
-                        SqlValue::Integer(self.n),
-                        SqlValue::Integer(place),
-                        text(line),
-                    ],
-                );
-            }
-        }
-        Ok(())
+        let key = [
+            text(&self.decided.repository.0),
+            text(self.decided.owner.0.as_deref().unwrap_or_default()),
+            text(self.decided.branch.0.as_deref().unwrap_or_default()),
+        ];
+        log_and_documents(changes, &key, self.n, &mut self.statements)
     }
 
     /// What the decision says that is read across branches, or that the
@@ -354,7 +319,7 @@ impl Out<'_> {
                         SqlValue::Integer(place),
                         SqlValue::Integer(self.n),
                         or_null(run.0.as_deref()),
-                        body(),
+                        text(&json!(signed_of(change)).to_string()),
                     ],
                 ),
                 _ => {}
@@ -451,4 +416,60 @@ impl Out<'_> {
             self.statements.push(SqlStatement::new(sql, binds));
         }
     }
+}
+
+/// The statements that write `changes`, made by the event at `n` of the
+/// store's order, to the state of the branch of `key`: its repository, its
+/// owner and its name.
+pub(crate) fn log_and_documents(
+    changes: Changes,
+    key: &[SqlValue; 3],
+    n: i64,
+    statements: &mut Vec<SqlStatement>,
+) -> Result<(), String> {
+    let mut push = |sql: &str, binds: Vec<SqlValue>| {
+        let binds: Vec<SqlValue> = key.iter().cloned().chain(binds).collect();
+        statements.push(SqlStatement::new(sql, binds));
+    };
+    let finished = format!("{FINISHED}/");
+    for (name, body) in changes.put {
+        let body = String::from_utf8(body).map_err(|e| format!("{name} is no text: {e}"))?;
+        push(
+            r#"insert into "queue_documents"
+               ("repository", "owner", "branch", "name", "finished", "body")
+               values (?, ?, ?, ?, ?, ?)
+               on conflict ("repository", "owner", "branch", "name")
+               do update set "body" = excluded."body""#,
+            vec![
+                text(&name),
+                SqlValue::Integer(i64::from(name.starts_with(&finished))),
+                text(&body),
+            ],
+        );
+    }
+    for name in changes.remove {
+        push(
+            r#"delete from "queue_documents"
+               where "repository" = ? and "owner" = ? and "branch" = ? and "name" = ?"#,
+            vec![text(&name)],
+        );
+    }
+    for (name, lines) in changes.append {
+        let lines = String::from_utf8(lines).map_err(|e| format!("{name} is no text: {e}"))?;
+        let lines = lines.lines().filter(|line| !line.trim().is_empty());
+        for (place, line) in (0_i64..).zip(lines) {
+            push(
+                r#"insert into "queue_log"
+                   ("repository", "owner", "branch", "name", "at_event", "n", "line")
+                   values (?, ?, ?, ?, ?, ?, ?)"#,
+                vec![
+                    text(&name),
+                    SqlValue::Integer(n),
+                    SqlValue::Integer(place),
+                    text(line),
+                ],
+            );
+        }
+    }
+    Ok(())
 }

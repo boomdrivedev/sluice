@@ -3405,7 +3405,7 @@ pub struct Brought {
 
 /// The signed results of one run, as a DSSE envelope, for the event that
 /// records them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedRun {
     /// The signer, by the name that the policy gives it.
     pub signer: String,

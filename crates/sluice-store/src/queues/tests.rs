@@ -123,7 +123,7 @@ impl Acts<Machine> for OnOutside {
                     false => ActCame::failed(format!("the branch is at {}", outside.0)),
                 })
             }
-            Job::Merge(_) => unreachable!("no message here asks for a merge"),
+            Job::Merge(_) | Job::Push(_) => unreachable!("no message here asks for it"),
         }
     }
 

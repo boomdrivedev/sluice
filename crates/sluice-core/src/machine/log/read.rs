@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 
 use sluice_events::{v8, Event};
 use sluice_seams::{
-    ActCame, ActKind, ActResult, CheckFigures, Contested, CoveringVerdict, Enforced, Network,
-    NotRun, OpenAct, Outcome, Printed, Rev, RunDetail, SettingsRefusal, Source, StartFailed,
-    Submitter, TaskResult, TaskTests,
+    ActCame, ActKind, ActResult, CheckFigures, Contested, CoveringVerdict, NotRun, OpenAct,
+    Outcome, Printed, Rev, RunDetail, SettingsRefusal, Source, StartFailed, Submitter, TaskResult,
+    TaskTests,
 };
 
 use super::super::checks::read_runs;
@@ -857,10 +857,8 @@ impl Reads<'_> {
     fn finished(&mut self, line: &mut Line, e: &v8::RunFinished) -> Option<()> {
         let (run, _) = self.ends(line, &e.run_id, &e.claim_event_id)?;
         let r = run_in(line, &run)?.clone();
-        let before = line.doc.named.parts.remove(&e.run_id).unwrap_or_default();
-        let before = before.into_iter().filter_map(super::write::same_form);
-        let results: Vec<v8::RunFinishedCheckResultsItem> =
-            before.chain(e.check_results.iter().cloned()).collect();
+        let results = super::results::all_of(line, e);
+        line.doc.named.parts.remove(&e.run_id);
         // A part of the results is missing, so nothing of them is a pass.
         let whole = usize::try_from(e.check_result_count) == Ok(results.len());
         let given = |c: &v8::RunFinishedCheckResultsItem| {
@@ -1421,23 +1419,13 @@ fn failed_check(c: &v8::RunFinishedCheckResultsItem, system: Option<&str>) -> Fa
     }
 }
 
-/// What the test report of `c` said: the one that is kept, where this
-/// computer has it, and else what the event names of it.
+/// What the test report of `c` said.
 fn tests_of(c: &v8::RunFinishedCheckResultsItem, files: &dyn Files) -> Option<TaskTests> {
-    let kept = c.test_report_sha256.as_ref()?;
-    let kept = files.read(kept);
-    let kept = kept.and_then(|b| serde_json::from_slice::<RecordedTests>(&b).ok());
-    let named = || c.failed_tests.iter().chain(&c.quarantined_tests_failed);
-    Some(match kept {
-        Some(RecordedTests::Unread { why }) => TaskTests::Unread { why },
-        Some(RecordedTests::Read { failed, flaky }) => TaskTests::Read {
+    Some(match super::results::tests_of(c, files)? {
+        RecordedTests::Unread { why } => TaskTests::Unread { why },
+        RecordedTests::Read { failed, flaky } => TaskTests::Read {
             failed,
             flaky,
-            passed: Vec::new(),
-        },
-        None => TaskTests::Read {
-            failed: named().cloned().collect(),
-            flaky: Vec::new(),
             passed: Vec::new(),
         },
     })
@@ -1476,20 +1464,13 @@ fn result_of(
             ..CheckFigures::default()
         },
     };
-    let executor = Enforced {
-        kind: e.confinement.clone().unwrap_or_else(|| "open".into()),
-        confined: e.isolated_from_agents,
-        processors: e.cpu_limit.and_then(|n| usize::try_from(n).ok()),
-        memory: number(e.memory_limit_bytes),
-        network: e.network_access.as_deref().and_then(|n| match n {
-            "denied" => Some(Network::Denied),
-            "localhost" => Some(Network::Localhost),
-            "allowed" => Some(Network::Allowed),
-            _ => None,
-        }),
-        docker: e.docker_access,
-        grant: None,
-    };
+    let executor = super::results::executor_of(
+        e.confinement.as_deref(),
+        e.isolated_from_agents,
+        (e.cpu_limit, e.memory_limit_bytes),
+        e.network_access.as_deref(),
+        e.docker_access,
+    );
     Some(Change::ResultRecorded {
         owner: owner.into(),
         result: Box::new(result),

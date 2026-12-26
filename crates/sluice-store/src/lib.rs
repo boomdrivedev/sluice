@@ -7,6 +7,7 @@
 pub mod decided;
 pub mod deliveries;
 pub mod drive;
+pub mod named;
 pub mod previewed;
 #[cfg(test)]
 #[path = "../../sluice-events/tests/published/mod.rs"]
