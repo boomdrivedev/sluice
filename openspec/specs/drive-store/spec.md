@@ -261,81 +261,104 @@ Where no `host.toml` that reads names a drive, and an account's `host.toml` does
 - **WHEN** an account's `host.toml` names the format `weir-attachment/2`, and a submission that names `d1` is queued on `main`
 - **THEN** the submission lands, and the host's log names that `host.toml` and the store `sluice_d1`
 
-### Requirement: Version 2 of the store's schema holds a preview's events
+### Requirement: Version 8 of the store's schema holds a preview's events
 
-Version 2 of the pinned set's `stores/sluice/` SHALL hold three events, each naming the permission `sluice.preview`: `v2.PreviewStarted`, `v2.PreviewUp` and `v2.PreviewEnded`. Each SHALL be closed.
+Version 8 of the store's schema SHALL hold six events of a preview, each closed and with the fields that the cloud gives it: `v8.PreviewRequested` and `v8.PreviewStopRequested`, each naming the permission `boomdrive.preview.ask`, and `v8.PreviewDeclined`, `v8.PreviewStarted`, `v8.PreviewReady` and `v8.PreviewEnded`, each naming `boomdrive.host.report`. sluice SHALL read and write no older form of them.
 
-#### Scenario: weir reads both versions
+#### Scenario: The forms are the cloud's
 
-- **WHEN** `weir schema gen "$SLUICE_PUBLISHED_SCHEMAS/stores/sluice" --rust <folder>` runs in the devenv shell, with weir at the revision that sluice's crates take
-- **THEN** it exits 0, the Rust it writes holds the five events of version 1 as before, and it holds `v2.PreviewStarted`, `v2.PreviewUp` and `v2.PreviewEnded`
+- **WHEN** a test reads the six files of sluice's own schemas
+- **THEN** each is, byte for byte, the file that the cloud publishes
 
-#### Scenario: Each preview event's examples read as its schema gives them
+#### Scenario: Who asked
 
-- **WHEN** a test reads each example that a preview event's file gives through the event's generated Rust type, and writes it back
-- **THEN** each example comes back as the same JSON value
+- **WHEN** the files of `v8.PreviewRequested` and `v8.PreviewStopRequested` are read
+- **THEN** each requires `requested_by_member_id`, the first also `requested_host_id` and `expires_at`, and each takes a null `host`, since the cloud writes it
 
 ### Requirement: Each preview started is a started event
 
-Once sluice starts a preview's command, the store of the preview's drive SHALL hold one `v2.PreviewStarted` event for it. The event SHALL name the repository, the branch the preview was asked through, its revision, its id, each of its addresses by its label, and when its command started.
+Once sluice starts a preview's command, the store of the preview's drive SHALL hold one `v8.PreviewStarted` event for it. The event SHALL name the repository, the branch the preview was asked through, its revision, its id, each of its addresses by its label, and when its command started.
 
 #### Scenario: A preview's command starts
 
 - **WHEN** a caller runs `sluice preview main <R2>` in the repository `o/r`, whose policy at `R2` names the address `web`, and its command starts
-- **THEN** the store holds one `v2.PreviewStarted` event naming `o/r`, `main`, `R2`, the preview's id and the address `web` filled in as `sluice preview` prints it
+- **THEN** the store holds one `v8.PreviewStarted` event naming `o/r`, `main`, `R2`, the preview's id and the address `web` filled in as `sluice preview` prints it
 
 #### Scenario: Asked again
 
 - **WHEN** a caller asks for the preview of `R2` a second time, after its command started
-- **THEN** the store still holds one `v2.PreviewStarted` event for it
+- **THEN** the store still holds one `v8.PreviewStarted` event for it
 
-### Requirement: A preview read up is an up event
+### Requirement: A preview read up is a ready event
 
-Once sluice first reads that a preview's command exited 0, the store of its drive SHALL hold one `v2.PreviewUp` event naming the repository, the preview's id and when sluice read it so. `sluice preview`, `sluice previews` and the host's own pass SHALL each record it, whichever reads it first. A preview whose command exited 0 and whose up is not recorded SHALL be in play for the host's tick.
+Once sluice first reads that a preview's command exited 0, the store of its drive SHALL hold one `v8.PreviewReady` event naming the repository, the preview's id and when sluice read it so. `sluice preview`, `sluice previews` and the host's own pass SHALL each record it, whichever reads it first. A preview whose command exited 0 and whose up is not recorded SHALL be in play for the host's tick, and so SHALL one of which the store lacks an event: each pass SHALL write what the store lacks of it.
 
 #### Scenario: Up with no command run after it
 
 - **WHEN** a caller runs `sluice preview main <R2>` without `--wait`, it returns while the command runs, the command then exits 0, and no command of sluice runs after it
-- **THEN** the store holds one `v2.PreviewUp` event for the preview after the host's next pass, after its `v2.PreviewStarted`
+- **THEN** the store holds one `v8.PreviewReady` event for the preview after the host's next pass, after its `v8.PreviewStarted`
 
 #### Scenario: Read up twice
 
 - **WHEN** a preview's command exits 0, and `sluice previews` then runs twice
-- **THEN** the store holds one `v2.PreviewUp` event for the preview
+- **THEN** the store holds one `v8.PreviewReady` event for the preview
 
 #### Scenario: A failed command is never up
 
 - **WHEN** a preview's command exits 1
-- **THEN** the store holds no `v2.PreviewUp` event for the preview
+- **THEN** the store holds no `v8.PreviewReady` event for the preview
+
+#### Scenario: A ready that the store refused
+
+- **WHEN** a preview's command exits 0 while the drive's store takes no event, and the store then takes events again
+- **THEN** after the host's next pass the store holds the preview's `v8.PreviewStarted` and one `v8.PreviewReady`, though the host process started again since
 
 ### Requirement: A preview let go is an ended event
 
-Once sluice lets a preview go, the store of its drive SHALL hold one `v2.PreviewEnded` event naming the repository, the preview's id, how it ended and when. How SHALL be `released` for a release at its caller's asking, at a stop or at its lease's end, `failed` for a release because its command failed, timed out or was lost, `gone` for a free because its checkout was gone, and `accepted` for a free with `--accept-failure`. A release that fails SHALL end nothing.
+Once sluice lets a preview go, the store of its drive SHALL hold one `v8.PreviewEnded` event naming the repository, the branch, the preview's id, when it ended and why. A release that fails SHALL end nothing.
 
 #### Scenario: Released at its caller's asking
 
 - **WHEN** a preview of `R2` is up and its caller runs `sluice release` of it
-- **THEN** the store holds `v2.PreviewStarted`, `v2.PreviewUp` and `v2.PreviewEnded` naming `released`, in that order
-
-#### Scenario: A command that fails
-
-- **WHEN** a preview's command exits 1, and sluice releases the preview for it
-- **THEN** the store holds `v2.PreviewStarted` and then `v2.PreviewEnded` naming `failed`
-
-#### Scenario: A checkout removed by hand
-
-- **WHEN** a preview's checkout is removed with `git worktree remove`, and the next `sluice previews` frees it
-- **THEN** the store holds a `v2.PreviewEnded` event for it naming `gone`
+- **THEN** the store holds `v8.PreviewStarted`, `v8.PreviewReady` and `v8.PreviewEnded` naming `stopped`, in that order
 
 #### Scenario: A release that fails, then accepted
 
 - **WHEN** a preview's release command fails, and the operator then runs `sluice release <preview> --accept-failure`
-- **THEN** the store holds no `v2.PreviewEnded` event for the failed release, and one naming `accepted` once it is freed
+- **THEN** the store holds no `v8.PreviewEnded` event for the failed release, and one naming `cleanup_waived` once it is freed
+
+### Requirement: A preview's end says why
+
+The reason of a preview's end SHALL be `stopped` for a release by name or a member's stop, `expired` at its lease's end, `host_restarted` where its command was lost with the host process that ran it, `command_failed` where its command failed otherwise, `checkout_missing` where its checkout was gone, and `cleanup_waived` for a free with `--accept-failure`. The end of a failed command SHALL hold what the command said last, cleaned of secrets and paths and cut.
+
+#### Scenario: A command that fails
+
+- **WHEN** a preview's command exits 1, and sluice releases the preview for it
+- **THEN** the store holds `v8.PreviewStarted` and then `v8.PreviewEnded` naming `command_failed`
+
+#### Scenario: A checkout removed by hand
+
+- **WHEN** a preview's checkout is removed with `git worktree remove`, and the next `sluice previews` frees it
+- **THEN** the store holds a `v8.PreviewEnded` event for it naming `checkout_missing`
 
 #### Scenario: An ask's preview at its lease's end
 
 - **WHEN** an ask's preview is up and its lease's end passes
-- **THEN** the store holds its `v2.PreviewStarted`, `v2.PreviewUp` and `v2.PreviewEnded` naming `released`, in that order
+- **THEN** the store holds its `v8.PreviewStarted`, `v8.PreviewReady` and `v8.PreviewEnded` naming `expired`, in that order
+
+### Requirement: No end of a preview is lost
+
+A preview's record SHALL say why it ends before anything of the preview goes, and SHALL stay until the store holds the end. A later pass SHALL write an end that the store refused, or that the host stopped before, for the same reason.
+
+#### Scenario: A host that stops in the middle of a release
+
+- **WHEN** a person releases a preview, the host stops once the preview's checkout is gone, and starts again
+- **THEN** the store holds one `v8.PreviewEnded` of it naming `stopped`
+
+#### Scenario: A caller's end that the store refused
+
+- **WHEN** a caller's preview is released while the drive's store takes no event, and the host process then starts again
+- **THEN** after its next pass the store holds one `v8.PreviewEnded` of the preview
 
 ### Requirement: A preview's events go to the store of its drive
 
@@ -344,12 +367,12 @@ Once sluice lets a preview go, the store of its drive SHALL hold one `v2.Preview
 #### Scenario: A preview that names a drive
 
 - **WHEN** a caller runs `sluice preview main <R2> --drive d1`, the preview comes up and its caller releases it
-- **THEN** `host/stores/sluice_d1/` holds its `v2.PreviewStarted`, `v2.PreviewUp` and `v2.PreviewEnded`, and `host/stores/sluice_local/` holds none of them
+- **THEN** `host/stores/sluice_d1/` holds its `v8.PreviewStarted`, `v8.PreviewReady` and `v8.PreviewEnded`, and `host/stores/sluice_local/` holds none of them
 
 #### Scenario: A preview that names no drive
 
 - **WHEN** a caller runs `sluice preview main <R2>` and its command starts
-- **THEN** `host/stores/sluice_local/` holds its `v2.PreviewStarted`
+- **THEN** `host/stores/sluice_local/` holds its `v8.PreviewStarted`
 
 #### Scenario: A preview that never started
 
@@ -359,7 +382,7 @@ Once sluice lets a preview go, the store of its drive SHALL hold one `v2.Preview
 #### Scenario: An ask's preview
 
 - **WHEN** the store of `d1` holds an ask naming this host, and its preview comes up
-- **THEN** `host/stores/sluice_d1/` holds its `v2.PreviewStarted` and `v2.PreviewUp`, and `host/stores/sluice_local/` holds none of them
+- **THEN** `host/stores/sluice_d1/` holds its `v8.PreviewStarted` and `v8.PreviewReady`, and `host/stores/sluice_local/` holds none of them
 
 ### Requirement: A store that fails holds up no preview
 
@@ -369,25 +392,6 @@ A commit of a preview's event that fails SHALL leave the preview as its record h
 
 - **WHEN** the folder of the drive's store cannot be written, and a caller runs `sluice preview main <R2> --wait`
 - **THEN** it prints the state `up` and exits 0, and the host's log names the store and the preview
-
-### Requirement: Version 3 of the store's schema holds a preview's ask, its stop and its decline
-
-Version 3 of the pinned set's `stores/sluice/` SHALL hold `v3.PreviewAsked` and `v3.PreviewStopAsked`, each naming the permission `boomdrive.preview.ask`, and `v3.PreviewDeclined`, naming `sluice.preview`, each closed and with the fields that the cloud gives it.
-
-#### Scenario: weir reads the three versions
-
-- **WHEN** `weir schema gen "$SLUICE_PUBLISHED_SCHEMAS/stores/sluice" --rust <folder>` runs in the devenv shell, with weir at the revision that sluice's crates take
-- **THEN** it exits 0, the Rust it writes holds the events of versions 1 and 2 as before, and it holds `v3.PreviewAsked`, `v3.PreviewStopAsked` and `v3.PreviewDeclined`
-
-#### Scenario: Each ask event's examples read as its schema gives them
-
-- **WHEN** a test reads each example that a file of version 3 gives through the event's generated Rust type, and writes it back
-- **THEN** each example comes back as the same JSON value
-
-#### Scenario: An ask's fields
-
-- **WHEN** the files of version 3 are read
-- **THEN** `v3.PreviewAsked` requires `preview`, `repository`, `branch`, `revision`, `host`, `member`, `asked_at` and `expires_at`; `v3.PreviewStopAsked` requires `preview`, `repository`, `member` and `asked_at`; and `v3.PreviewDeclined` requires `preview`, `repository`, `lacks` and `declined_at`
 
 ### Requirement: sluice host serves the store of each drive a host.toml names
 
@@ -409,7 +413,7 @@ The store of a drive SHALL keep one row of each ask, by its preview's id: its re
 
 #### Scenario: An ask taken and stopped
 
-- **WHEN** the store of `d1` holds an ask of a preview, its `v2.PreviewStarted`, a stop of it and its `v2.PreviewEnded`
+- **WHEN** the store of `d1` holds an ask of a preview, its `v8.PreviewStarted`, a stop of it and its `v8.PreviewEnded`
 - **THEN** the store's row of the ask names its repository, branch, revision, host, member, ask's time and lease's end, and holds the stop's, the start's and the end's times, with no decline
 
 #### Scenario: A preview no ask named

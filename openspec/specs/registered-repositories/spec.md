@@ -108,18 +108,18 @@ Where a repository served for its drive alone leaves it while a preview that the
 #### Scenario: An asked preview that is up as its drive drops the repository
 
 - **WHEN** a preview the cloud asked for in `acme/atlas` is up, served for its drive alone, and `host.toml` is changed to register `acme/atlas` no longer
-- **THEN** the preview stands, and the drive's store holds no `v3.PreviewDeclined` of its ask
-- **AND** within a minute of its lease's end its release command has run, and the store holds its `v2.PreviewEnded` naming `released`
+- **THEN** the preview stands, and the drive's store holds no `v8.PreviewDeclined` of its ask
+- **AND** within a minute of its lease's end its release command has run, and the store holds its `v8.PreviewEnded` naming `expired`
 
 #### Scenario: A stop that reaches a host started after the repository left
 
-- **WHEN** a preview the cloud asked for in `acme/atlas` is up, `acme/atlas` is taken off its drive, `sluice host` is stopped and started again, and the store comes to hold a `v3.PreviewStopAsked` naming the preview
-- **THEN** the host releases the preview, and the store holds its `v2.PreviewEnded` naming `released`
+- **WHEN** a preview the cloud asked for in `acme/atlas` is up, `acme/atlas` is taken off its drive, `sluice host` is stopped and started again, and the store comes to hold a `v8.PreviewStopRequested` naming the preview
+- **THEN** the host releases the preview, and the store holds its `v8.PreviewEnded` naming `stopped`
 
 #### Scenario: A new ask of a repository its drive dropped
 
 - **WHEN** a preview the cloud asked for in `acme/atlas` is up, `host.toml` registers `acme/atlas` no longer, and the store comes to hold another ask of `acme/atlas`
-- **THEN** the store holds one `v3.PreviewDeclined` of the new ask, and the preview that is up stands
+- **THEN** the store holds one `v8.PreviewDeclined` of the new ask, and the preview that is up stands
 
 ### Requirement: A host.toml that does not read takes no repository away
 

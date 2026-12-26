@@ -288,8 +288,9 @@ that the process after it finds every event that it committed.
 
 An event of sluice's store SHALL hold only the fields that its schema
 names. It SHALL hold no path on the host, no session, no trace context,
-no task's whole output and no file of the repository. Words from outside
-SHALL be cleaned of secrets and paths, then cut to 2,000 characters.
+no task's output and no file of the repository, but for what a failed
+preview's command said last, cleaned of secrets and paths and cut, in its
+end's `error_message`.
 
 #### Scenario: A submission from a worktree
 
@@ -300,11 +301,11 @@ SHALL be cleaned of secrets and paths, then cut to 2,000 characters.
 
 #### Scenario: A preview whose command fails
 
-- **WHEN** a preview's command prints `boom` and exits 1, in its
-  checkout on the host
-- **THEN** its `v8.PreviewEnded` holds `boom` as its `error_message`, and
-  no event of the preview holds its checkout's path or its ports'
-  variables
+- **WHEN** a preview's command prints `boom` and its checkout's path, and
+  exits 1, in its checkout on the host
+- **THEN** no event of the preview holds that path or its ports'
+  variables, and `boom` is in the `error_message` of its
+  `v8.PreviewEnded` alone
 
 ### Requirement: A submission's drive is the one its submit names
 
