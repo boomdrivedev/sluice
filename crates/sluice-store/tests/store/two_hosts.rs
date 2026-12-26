@@ -720,3 +720,69 @@ fn a_branch_with_no_remote_lands_with_the_cloud_away() {
         runtime.block_on(here.stores.shut());
     });
 }
+
+/// branch-reads' "A landing waits for the cloud": while a decision of a
+/// landing waits for the store's order, before the branch moves and after, a
+/// status names that landing as what waits, and since when. It never shows
+/// the submission as landed before the order has it.
+#[test]
+fn a_decision_not_yet_ordered_reads_as_waiting() {
+    with_cloud(|cloud, runtime| {
+        let here = {
+            let _entered = runtime.enter();
+            Computer::new("a", "token-a", cloud, FakeGit::on_a_remote())
+        };
+        let fakes = world(POLICY);
+        fakes.world.on_remote(BRANCH);
+        work(&fakes, "unit/a", &[("a/lib", Some("a2"))]);
+        let id = submit(&sluice(&fakes, &here.state, here.peer()), "unit/a", None);
+        let landing = format!("#{id}'s landing");
+        let stage = || {
+            let sluice = sluice(&fakes, &here.state, here.peer()).holding();
+            let read = sluice.state_on(BRANCH, id).unwrap();
+            read.expect("its record").state
+        };
+
+        // How often the branch had moved, at each look at a landing that
+        // waits.
+        let mut looks = Vec::new();
+        for _ in 0..8 {
+            if stage() == Stage::Landed {
+                break;
+            }
+            cloud.hold_pushes_of(here.token);
+            std::thread::scope(|threads| {
+                let round = threads.spawn(|| round(&fakes, &here));
+                let ends = Instant::now() + STEP;
+                while !round.is_finished() {
+                    assert!(Instant::now() < ends, "the round did not end");
+                    let moves = fakes.world.moves().len();
+                    let sluice = sluice(&fakes, &here.state, here.peer()).holding();
+                    let status = sluice.status(BRANCH).unwrap();
+                    if let Some(waits) = status.waits {
+                        chrono::DateTime::parse_from_rfc3339(&waits.since).expect("a time");
+                        if waits.what == landing {
+                            let shown = status.submissions.iter().find(|s| s.id == id);
+                            let shown = shown.expect("the submission").state;
+                            assert_ne!(shown, Stage::Landed, "{waits:?}");
+                            looks.push(moves);
+                        }
+                        // The order takes what waits, and holds what comes
+                        // after it.
+                        cloud.let_pushes_go(here.token);
+                        cloud.hold_pushes_of(here.token);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                round.join().unwrap();
+            });
+            cloud.let_pushes_go(here.token);
+        }
+        assert!(looks.contains(&0), "before the branch moved: {looks:?}");
+        assert!(looks.contains(&1), "after the branch moved: {looks:?}");
+        assert_eq!(stage(), Stage::Landed);
+        let sluice = sluice(&fakes, &here.state, here.peer()).holding();
+        assert_eq!(sluice.status(BRANCH).unwrap().waits, None);
+        runtime.block_on(here.stores.shut());
+    });
+}
