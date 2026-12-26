@@ -1387,23 +1387,36 @@ pub(crate) fn recorded_results(d: &OnDisk) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// Each change that the decisions among `events` made, in order.
-fn changes(events: &[(String, serde_json::Value)]) -> Vec<&serde_json::Value> {
+/// The events that say a submission's life, in their order. None says that a
+/// combination passed: the ends of its runs do.
+const LIFE: [&str; 5] = [
+    "v8.WorkSubmitted",
+    "v8.CombinationFormed",
+    "v8.RunFinished",
+    "v8.LandingStarted",
+    "v8.LandingCompleted",
+];
+
+/// The repository that the first submission among `events` is of.
+fn submitted_repository(events: &[(String, serde_json::Value)]) -> String {
     events
         .iter()
-        .filter(|(name, _)| name == "v8.Decided")
-        .flat_map(|(_, args)| args["changes"].as_array().expect("a decision's changes"))
-        .collect()
+        .find(|(name, _)| name == "v8.WorkSubmitted")
+        .and_then(|(_, args)| args["repository"].as_str())
+        .expect("a submission names its repository")
+        .to_owned()
 }
 
-/// The repository that the first decision among `events` is of.
-fn decided_repository(events: &[(String, serde_json::Value)]) -> String {
-    events
+/// The submissions among `events`, by their numbers: the store's
+/// order gives those, from the first number on.
+fn numbered(events: &[(String, serde_json::Value)]) -> Vec<(u64, &serde_json::Value)> {
+    let first = events
         .iter()
-        .find(|(name, _)| name == "v8.Decided")
-        .and_then(|(_, args)| args["repository"].as_str())
-        .expect("a decision names its repository")
-        .to_owned()
+        .find(|(name, _)| name == "v8.SubmissionNumberingStarted")
+        .and_then(|(_, args)| args["first_submission_number"].as_u64())
+        .expect("the first number");
+    let came = events.iter().filter(|(name, _)| name == "v8.WorkSubmitted");
+    (first..).zip(came.map(|(_, args)| args)).collect()
 }
 
 /// The events of sluice's store of the host of `d`'s host,
@@ -1473,7 +1486,7 @@ fn the_drives_store_beside_the_host_process() {
         stopped(&d);
         let local = drive_store_events(&d, "local");
         let named = drive_store_events(&d, "d1");
-        let repository = decided_repository(&local);
+        let repository = submitted_repository(&local);
         for (events, drive, id) in [(&named, "d1", named_id), (&local, "local", unnamed)] {
             let keys: Vec<&str> = events
                 .iter()
@@ -1483,31 +1496,39 @@ fn the_drives_store_beside_the_host_process() {
             let landed = format!("{repository}:main:{id}:landed");
             assert_eq!(keys, [landed.as_str()], "{drive}: {events:?}");
         }
-        assert!(changes(&named).is_empty(), "d1 decides nothing: {named:?}");
-        let decided: Vec<&serde_json::Value> = changes(&local)
-            .into_iter()
-            .filter(|c| {
-                ["Submitted", "Combined", "Judged", "Landed"]
-                    .contains(&c["change"].as_str().unwrap())
-            })
-            .collect();
-        let names: Vec<&str> = decided
+        assert!(
+            !named.iter().any(|(name, _)| name.starts_with("v8.")),
+            "d1 decides nothing: {named:?}"
+        );
+        let said: Vec<&(String, serde_json::Value)> = local
             .iter()
-            .map(|c| c["change"].as_str().unwrap())
+            .filter(|(name, _)| LIFE.contains(&name.as_str()))
             .collect();
-        let each = ["Submitted", "Combined", "Judged", "Landed"];
-        assert_eq!(names, [each, each].concat(), "{decided:?}");
+        let names: Vec<&str> = said.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, [LIFE, LIFE].concat(), "{said:?}");
+        let numbered = numbered(&local);
         for (of, id, drive) in [
-            (&decided[..4], named_id, serde_json::json!("d1")),
-            (&decided[4..], unnamed, serde_json::Value::Null),
+            (&said[..5], named_id, serde_json::json!("d1")),
+            (&said[5..], unnamed, serde_json::Value::Null),
         ] {
-            assert_eq!(of[0]["submission"], id, "{of:?}");
-            assert_eq!(of[0]["drive"], drive, "{of:?}");
-            assert_eq!(of[1]["submissions"], serde_json::json!([id]), "{of:?}");
-            assert_eq!(of[2]["combination"], of[1]["combination"], "{of:?}");
-            let commits = of[3]["commits"].as_array().unwrap();
+            let [submitted, formed, finished, landing, landed] = [0, 1, 2, 3, 4].map(|n| &of[n].1);
+            assert!(numbered.contains(&(id, submitted)), "{of:?}");
+            assert_eq!(submitted["drive_id"], drive, "{of:?}");
+            let submission = &submitted["submission_id"];
+            assert_eq!(
+                formed["submission_ids"],
+                serde_json::json!([submission]),
+                "{of:?}"
+            );
+            let run = local.iter().find(|(name, args)| {
+                name == "v8.RunPlanned" && args["run_id"] == finished["run_id"]
+            });
+            let (_, run) = run.expect("the run was planned");
+            assert_eq!(run["combination_id"], formed["combination_id"], "{of:?}");
+            let commits = landing["commits"].as_array().unwrap();
             assert_eq!(commits.len(), 1, "{of:?}");
-            assert_eq!(commits[0]["submission"], id, "{of:?}");
+            assert_eq!(commits[0]["submission_id"], *submission, "{of:?}");
+            assert_eq!(landed["landing_id"], landing["landing_id"], "{of:?}");
         }
     });
 }
@@ -1554,7 +1575,7 @@ fn a_landing_is_a_delivery_in_its_drives_store() {
         daemon.stop();
         ends(&d);
         let events = drive_store_events(&d, "local");
-        let repository = decided_repository(&events);
+        let repository = submitted_repository(&events);
         let key = format!("{repository}:main:{id}:landed");
         let deliveries: Vec<_> = events
             .iter()
@@ -1679,7 +1700,7 @@ fn a_landing_is_read_handed_over_and_confirmed_through_the_host() {
 
         daemon.stop();
         let events = drive_store_events(&d, "local");
-        let repository = decided_repository(&events);
+        let repository = submitted_repository(&events);
         let full = format!("{repository}:main:{key}");
         let reader = format!("{repository}:unit/a");
         let under: Vec<_> = events
@@ -2885,9 +2906,7 @@ fn a_claimed_worktree_takes_only_its_submitters_submission() {
         assert_eq!(released["why"], "released", "{released}");
         let local = drive_store_events(&d, "local");
         assert!(
-            changes(&local)
-                .iter()
-                .any(|c| c["change"] == "Submitted" && c["submission"] == session),
+            numbered(&local).iter().any(|(id, _)| *id == session),
             "sluice_local holds the session's submission: {local:?}"
         );
         assert!(

@@ -563,18 +563,26 @@ mod tests {
         .unwrap()
     }
 
-    /// The published example of a submission to `main`, with the fields of
-    /// `with` in place of its own.
-    fn submitted(with: serde_json::Value) -> sluice_events::Event {
-        let schema = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../sluice-events/schemas/v8/WorkSubmitted.schema.json"
-        ));
-        let schema: serde_json::Value = serde_json::from_str(schema).unwrap();
+    /// The published example of the event `name`, the `n`th of a test and of
+    /// `main`, with the fields of `with` in place of its own.
+    fn event(n: u32, name: &str, with: serde_json::Value) -> sluice_events::Event {
+        let path = format!(
+            "{}/../sluice-events/schemas/v8/{name}.schema.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let schema: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         let mut args = schema["examples"][0].clone();
+        let every = serde_json::json!({
+            "event_id": format!("0190b1c2-{n:04}-7c3e-9e21-4f0d6b7c8a91"),
+            "repository": "scratch", "branch": "main", "branch_has_remote": false,
+            "host": "this-host", "cause": null, "at": "2026-12-12T09:00:00Z",
+        });
         let fields = args.as_object_mut().unwrap();
-        fields.extend(with.as_object().unwrap().clone());
-        sluice_events::Event::read("v8.WorkSubmitted", args).unwrap()
+        for more in [every, with] {
+            fields.extend(more.as_object().unwrap().clone());
+        }
+        sluice_events::Event::read(&format!("v8.{name}"), args).unwrap()
     }
 
     /// Commits `events` of `main`, as another command made them, to the store
@@ -630,35 +638,66 @@ mod tests {
                 crate::store_build(),
             ));
             let bound = held_in(&common, instance(), &stores, &programs);
-            let at = "2026-12-12T09:00:00Z";
-            let event = |n: u32, name: &str, with: serde_json::Value| {
-                let mut args = serde_json::json!({
-                    "event_id": format!("0190b1c2-{n:04}-7c3e-9e21-4f0d6b7c8a91"),
-                    "repository": "scratch", "branch": "main", "branch_has_remote": false,
-                    "host": "this-host", "cause": null, "at": at, "lead_term": 1,
-                });
-                let fields = args.as_object_mut().unwrap();
-                fields.extend(with.as_object().unwrap().clone());
-                sluice_events::Event::read(name, args).unwrap()
-            };
-            let commit = serde_json::json!({
-                "submission_id": "s1", "landed_revision": landing, "combination_id": null,
-            });
-            let work = serde_json::json!({
-                "submission_id": "s1", "source_branch": "x", "head_revision": landing,
-            });
-            let began = serde_json::json!({
-                "landing_id": "l1", "from_revision": root, "to_revision": landing,
-                "commits": [commit],
-            });
-            let refused =
-                serde_json::json!({ "landing_id": "l1", "error_message": "push declined" });
-            let events = vec![
-                event(1, "v8.LeadAcquired", serde_json::json!({})),
-                submitted(work),
-                event(3, "v8.LandingStarted", began),
-                event(4, "v8.LandingPushRejected", refused),
+            let claim = "0190b1c2-0005-7c3e-9e21-4f0d6b7c8a91";
+            let passed = serde_json::json!([{
+                "check": "a:test", "cache_key": "k1", "outcome": "passed",
+                "outcome_for_gate": "passed", "not_counted_reason": null, "from_cache": false,
+                "never_cached": false, "failed_dependencies": [], "missing_input_file": null,
+                "error_message": null, "duration_ms": 9, "attempt_count": 1, "cpu_ms": null,
+                "peak_memory_bytes": null, "failed_tests": [], "failed_test_count": 0,
+                "quarantined_tests_passed": [], "quarantined_tests_failed": [],
+                "test_report_sha256": null,
+            }]);
+            let events = [
+                ("LeadAcquired", serde_json::json!({ "lead_term": 1 })),
+                (
+                    "WorkSubmitted",
+                    serde_json::json!({
+                        "submission_id": "s1", "source_branch": "x", "head_revision": landing,
+                    }),
+                ),
+                (
+                    "CombinationFormed",
+                    serde_json::json!({
+                        "combination_id": "c1", "branch_revision": root,
+                        "combined_revision": landing, "submission_ids": ["s1"], "lead_term": 1,
+                    }),
+                ),
+                (
+                    "RunPlanned",
+                    serde_json::json!({
+                        "run_id": "r1", "combination_id": "c1", "checks": ["a:test"],
+                        "lead_term": 1,
+                    }),
+                ),
+                ("RunClaimed", serde_json::json!({ "run_id": "r1" })),
+                (
+                    "RunFinished",
+                    serde_json::json!({
+                        "run_id": "r1", "claim_event_id": claim, "check_results": passed,
+                    }),
+                ),
+                (
+                    "LandingStarted",
+                    serde_json::json!({
+                        "landing_id": "l1", "from_revision": root, "to_revision": landing,
+                        "commits": [{
+                            "submission_id": "s1", "landed_revision": landing,
+                            "combination_id": "c1",
+                        }],
+                        "lead_term": 1,
+                    }),
+                ),
+                (
+                    "LandingPushRejected",
+                    serde_json::json!({
+                        "landing_id": "l1", "error_message": "push declined", "lead_term": 1,
+                    }),
+                ),
             ];
+            let events = (1..).zip(events);
+            let events = events.map(|(n, (name, with))| event(n, name, with));
+            let events = events.collect();
             written(&*bound.state, events);
             let tokens = crate::profiles::Tokens::default();
             let looked = in_play(&common, instance(), &tokens, &stores, &programs, None).unwrap();
