@@ -311,7 +311,6 @@ jobs:
       actions: read
       contents: read
       id-token: write
-      attestations: write
       packages: write
     steps:
       - uses: boomdrivedev/sluice-action/sign@v3
@@ -328,11 +327,10 @@ jobs:
   combination too before it blames a submission. Otherwise it starts the
   claimed run as a host would, with that setup in place of
   `[tests] toolchain`, so the job installs no Nix unless the tree names
-  `nix` or `devenv`, and keeps the run's report. It keeps the checkout
+  `nix` or `devenv`, and hands the run's report over. It keeps the checkout
   the checks ran in for
   [your own steps](#your-own-steps-after-the-checks); the action's last
-  step releases it after them, whatever they came to, and hands the
-  report over. The job reads the repository and nothing else: it holds
+  step releases it after them, whatever they came to. The job reads the repository and nothing else: it holds
   no key, no identity and no secret of sluice's, so nothing the
   combination's checks do can sign anything.
 - **sign**, after it, once every step of the checks job succeeded. A check
@@ -341,9 +339,9 @@ jobs:
   combination's tree bears out, pushes the files of the passed checks
   where
   [`[cache]`](/reference/configuration/#cache-the-push-of-a-runs-files)
-  names a push at the commit the workflow runs from, signs the results with the workflow's own identity through
-  GitHub's attestations, and leaves them as the run's artifact `sluice-signed`. It holds
-  no key of the app's and names no environment.
+  names a push at the commit the workflow runs from, signs the results
+  with the workflow's own identity, and leaves them as the run's artifact
+  `sluice-signed`. It holds no key of the app's and names no environment.
 
 The host that runs the branch's queue reads the tree's setup before it
 starts the workflow. Where the tree names a

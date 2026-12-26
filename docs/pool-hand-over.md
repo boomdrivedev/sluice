@@ -196,10 +196,10 @@ failed, the repository's own steps among them.
 
 The sign job starts only once the run job ended with success. It runs on a
 machine of its own, runs no file of the combination's tree, and has the
-rights `actions: read`, `contents: read`, `id-token: write`,
-`attestations: write` and `packages: write`, the last for a push of the
-files to the repository's own packages. The artifact is data from a
-job that ran the combination's code. The action downloads its zip, and
+rights `actions: read`, `contents: read`, `id-token: write` and
+`packages: write`, the last for a push of the files to the repository's
+own packages. The artifact is data from a job that ran the combination's
+code. The action downloads its zip, and
 sluice takes it apart.
 
 1. sluice refuses the whole artifact where it holds a path that leaves its

@@ -687,13 +687,12 @@ names `[signers]`; each workflow run spends the repository's Actions
 minutes, so the hosts take runs first. In a working copy of the branch
 the workflow runs from, run `sluice init actions`: it writes
 `.github/workflows/sluice.yml` and `sluice-pr.yml`, each job one step of
-sluice's action, `boomdrivedev/sluice-action@v1` or its `sign`, and
+sluice's action, `boomdrivedev/sluice-action@v3` or its `sign`, and
 appends `[signers.github]` and `[pools.github]` where the policy names
 no pool on GitHub. The pool names `setup = "proto"` where the
 repository's root holds `.prototools`, and no setup where it doesn't, so
-its checks run in the job's own environment. The pool names
-`registry = "ghcr.io"`, where its signed results are left; a pool that
-the policy names already needs that key added by hand. Add `github` to each
+its checks run in the job's own environment. Its signed results are left
+as an artifact of the workflow run, and need no key. Add `github` to each
 branch's `trust` and name its `systems`. Then ask the user to give the
 app Actions read and write; there is no `sluice` environment to make,
 since the workflows hold no key of the app's. Land the files, then

@@ -1933,7 +1933,7 @@ pub struct JobMachine {
 
 impl JobCommand {
     /// Whether the command states the run's own machine, `--own-machine`.
-    /// `setup`, `sign` and `push` run no check and no release command,
+    /// `setup`, `sign` and `bundle` run no check and no release command,
     /// so they take no machine.
     pub fn own_machine(&self) -> bool {
         match self {

@@ -409,8 +409,8 @@ A sign job, which starts only once each step of the run job succeeded,
 SHALL run none of the combination's code. It SHALL push only its signed
 result and the files that the policy names. Its one step SHALL be
 `boomdrivedev/sluice-action/sign`, its permissions `contents: read`,
-`actions: read`, `id-token: write`, `attestations: write` and `packages:
-write`, with no secret. `sluice job sign` SHALL keep of the run job's
+`actions: read`, `id-token: write` and `packages: write`, with no
+secret. `sluice job sign` SHALL keep of the run job's
 report only the keys the combination's tree bears out (78, 109).
 
 #### Scenario: The sign job in the template

@@ -620,7 +620,7 @@ mod tests {
     /// The `checks` job runs the claimed run on the runner its system
     /// names, reading the repository alone: no environment, no identity
     /// token, no attestation, no secret and no permission that writes; the
-    /// `sign` job follows it with the identity token, the attestations and
+    /// `sign` job follows it with the identity token and
     /// the packages, and no environment and no secret, since it signs with
     /// the workflow's own identity
     /// (`a-launched-run-runs-in-one-job-and-is-signed-in-another@021fb0b865e3`).
@@ -647,7 +647,7 @@ mod tests {
         assert!(
             sign.contains(
                 "    permissions:\n      actions: read\n      contents: read\n      \
-                 id-token: write\n      attestations: write\n      packages: write\n    steps:\n"
+                 id-token: write\n      packages: write\n    steps:\n"
             ),
             "the sign job holds its five permissions alone: {sign}"
         );

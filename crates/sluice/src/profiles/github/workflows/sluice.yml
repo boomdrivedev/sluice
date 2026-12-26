@@ -42,7 +42,6 @@ jobs:
       actions: read
       contents: read
       id-token: write
-      attestations: write
       packages: write
     steps:
       - uses: boomdrivedev/sluice-action/sign@v3
