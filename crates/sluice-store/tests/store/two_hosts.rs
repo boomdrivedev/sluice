@@ -8,6 +8,7 @@
 //!
 //! These run on a real clock, since the stores sync over sockets.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -17,11 +18,14 @@ use serde_json::{json, Value};
 use sluice_core::deliveries::DriveStore;
 use sluice_core::owed::{Collect, ConfirmAs, Confirmation, DeliveryView};
 use sluice_core::records::{parse_lines, ResultLine, State as Stage};
-use sluice_core::{LeadMoved, Peer, Seams, Sluice, Step};
+use sluice_core::{Peer, Seams, Sluice, Step};
 use sluice_fakes::Fakes;
-use sluice_seams::{Brought, Deliveries, Own, ResultAsk, State, StoreEvent, Submitter, Written};
+use sluice_seams::connected::Presence;
+use sluice_seams::{Brought, Deliveries, ResultAsk, State, StoreEvent, Submitter, Written};
 use sluice_store::drive::{host_calls, Accounts, Drive, Stores, HOST_TOML, SPOKEN, STORE};
+use sluice_store::live::{ConnectedHost, Heard, HostFacts, Line, Link, Links, Reading};
 use sluice_store::{StoreDeliveries, StoreState};
+use tokio::sync::watch;
 use weir_attach::{write_attachment, Attachment, HostKey, KeyName, KeyStore, Origin};
 use weir_resident::kit::Cloud;
 use weir_resident::store::Build;
@@ -126,6 +130,62 @@ fn until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
+/// Who is connected to the drive's store: each computer that said its facts
+/// and did not leave.
+#[derive(Clone, Default)]
+struct Hosts(Arc<Mutex<Inside>>);
+
+#[derive(Default)]
+struct Inside {
+    there: BTreeMap<String, HostFacts>,
+    left: BTreeSet<String>,
+}
+
+impl Hosts {
+    /// The computer `name` is there no more, whatever it says.
+    fn leaves(&self, name: &str) {
+        self.0.lock().unwrap().left.insert(name.into());
+    }
+
+    fn comes_back(&self, name: &str) {
+        self.0.lock().unwrap().left.remove(name);
+    }
+}
+
+/// A computer's connection, which stands from the store's opening on.
+struct Wire {
+    hosts: Hosts,
+    line: watch::Sender<Line>,
+}
+
+impl Link for Wire {
+    fn say(&self, facts: &HostFacts) {
+        let mut inside = self.hosts.0.lock().unwrap();
+        inside.there.insert(facts.host.clone(), facts.clone());
+    }
+
+    fn read(&self) -> Reading<'_> {
+        let inside = self.hosts.0.lock().unwrap();
+        let there = inside.there.iter();
+        let there = there.filter(|(name, _)| !inside.left.contains(*name));
+        let hosts = there.map(|(_, facts)| ConnectedHost {
+            facts: facts.clone(),
+            last_seen_at: "2026-12-26T09:00:05.000Z".into(),
+        });
+        Box::pin(std::future::ready(Ok(Heard {
+            asked: tokio::time::Instant::now(),
+            hosts: hosts.collect(),
+        })))
+    }
+
+    fn line(&self) -> watch::Receiver<Line> {
+        self.line.subscribe()
+    }
+}
+
+/// How long a lead may be away here.
+const LEASE: Duration = Duration::from_secs(3);
+
 /// A computer of the drive.
 struct Computer {
     name: &'static str,
@@ -136,12 +196,25 @@ struct Computer {
     _folder: tempfile::TempDir,
 }
 
+/// The link of each store of a computer, over `hosts`, whose list is asked for
+/// often enough for a test on a real clock.
+fn links(hosts: Hosts) -> Links {
+    Links {
+        of: Box::new(move |_, _| {
+            let line = watch::channel(Line::Up(1)).0;
+            let hosts = hosts.clone();
+            Some(Arc::new(Wire { hosts, line }) as Arc<dyn Link>)
+        }),
+        every: Duration::from_millis(50),
+    }
+}
+
 impl Computer {
     /// The computer `name`, attached to `cloud` for the one drive, which
     /// registers the repository, with a clone whose Git side is `git`.
     /// It is called in the runtime that its stores are to run on.
     fn new(name: &'static str, token: &'static str, cloud: &Cloud, git: FakeGit) -> Computer {
-        Computer::saying(name, token, cloud, git, |_| ())
+        Computer::saying(name, token, cloud, git, &Hosts::default(), |_| ())
     }
 
     /// [`Computer::new`], whose stores say each line of the host's log to
@@ -151,6 +224,7 @@ impl Computer {
         token: &'static str,
         cloud: &Cloud,
         git: FakeGit,
+        hosts: &Hosts,
         say: impl Fn(&str) + Send + Sync + 'static,
     ) -> Computer {
         let folder = tempfile::tempdir().unwrap();
@@ -188,7 +262,8 @@ impl Computer {
                 folder: accounts,
                 keys,
                 words: host_calls(),
-            });
+            })
+            .linked(links(hosts.clone()));
         let stores = Arc::new(stores);
         Computer {
             name,
@@ -203,7 +278,7 @@ impl Computer {
         Peer {
             name: self.name.into(),
             repository: REPOSITORY.into(),
-            lease: Duration::from_secs(300),
+            lease: LEASE,
             alive: Duration::from_secs(120),
             signer: Some("box".into()),
             ..Peer::default()
@@ -214,21 +289,21 @@ impl Computer {
         self.state.read(BRANCH).unwrap().version
     }
 
-    /// This computer leads `main` from here on, in the term 1. A computer
-    /// whose store syncs takes no lead by itself while the cloud's word of
-    /// who is connected does not reach the store
-    /// (`StoreState::connected`), so the test takes it.
-    fn takes_the_lead(&self) {
-        let read_at = self.version();
-        let took = put(
-            &self.state,
-            read_at,
-            vec![lead(0xffff, 1)],
-            Brought::default(),
-        );
-        assert_eq!(took, Written::Written(read_at + 1));
-        let term = &mut |own: &mut Own| own.term = Some(1);
-        self.state.change_own(BRANCH, term).unwrap();
+    /// This computer takes the lead of `main` by itself, which no other
+    /// computer leads.
+    fn takes_the_lead(&self, fakes: &Fakes) {
+        fakes.world.be_host(self.name);
+        let sluice = sluice(fakes, &self.state, self.peer());
+        until("the lead", || sluice.keeps(BRANCH).unwrap());
+    }
+
+    /// What it knows of the computer `name` now.
+    fn knows(&self, name: &str) -> &'static str {
+        match self.state.connected(BRANCH).unwrap().of(name) {
+            Presence::Connected(_) => "there",
+            Presence::NotConnected { .. } => "missed",
+            _ => "not known",
+        }
     }
 
     /// The ids of the events of `main` that its store holds, ordered or not.
@@ -259,14 +334,22 @@ fn with_cloud(test: impl FnOnce(&Arc<Cloud>, &tokio::runtime::Runtime)) {
 /// side that `git` gives for each.
 fn with_two(
     git: impl Fn(&'static str) -> FakeGit,
-    test: impl FnOnce(&Cloud, &Arc<Computer>, &Arc<Computer>),
+    test: impl FnOnce(&Cloud, &Arc<Computer>, &Arc<Computer>, &Hosts),
 ) {
     with_cloud(|cloud, runtime| {
+        let hosts = Hosts::default();
         let [a, b] = [("a", "token-a"), ("b", "token-b")].map(|(name, token)| {
             let _entered = runtime.enter();
-            Arc::new(Computer::new(name, token, cloud, git(name)))
+            Arc::new(Computer::saying(
+                name,
+                token,
+                cloud,
+                git(name),
+                &hosts,
+                |_| (),
+            ))
         });
-        test(cloud, &a, &b);
+        test(cloud, &a, &b, &hosts);
         for computer in [&a, &b] {
             cloud.let_pushes_go(computer.token);
             runtime.block_on(computer.stores.shut());
@@ -283,8 +366,8 @@ fn round(fakes: &Fakes, computer: &Computer) -> Step {
 }
 
 /// `a` leads the branch and falls asleep between a decision and its push.
-/// Nobody is known to be gone, so `b` takes nothing from it by itself, and a
-/// person moves the lead to `b` meanwhile. The store orders `b`'s decisions
+/// `b` waits while `a` is there, and takes the lead by itself once it missed
+/// `a` for the lease. The store orders `b`'s decisions
 /// first, so `a`'s are passed over, and `a` acts on nothing of them when it
 /// wakes.
 #[test]
@@ -297,10 +380,10 @@ fn a_lead_that_slept_before_its_push_acts_on_nothing() {
     let git = FakeGit::on_a_remote().signing_as("box");
     git.trust(&["box"]);
     let of = |_: &str| git.moving(Fakes::of(fakes.world.clone()).state);
-    with_two(of, |cloud, a, b| {
-        fakes.world.be_host("a");
-        a.takes_the_lead();
-        assert!(sluice(&fakes, &a.state, a.peer()).keeps(BRANCH).unwrap());
+    with_two(of, |cloud, a, b, hosts| {
+        a.takes_the_lead(&fakes);
+        // Its rounds show how it signs.
+        round(&fakes, a);
         until("a's lead at b", || b.version() == a.version());
         fakes.world.be_host("b");
         work(&fakes, "unit/a", &[("a/lib", Some("a2"))]);
@@ -327,18 +410,16 @@ fn a_lead_that_slept_before_its_push_acts_on_nothing() {
         assert!(!asleep.is_finished(), "a waits for the store's order");
         assert!(fakes.world.requests().is_empty(), "a started no run");
 
-        // b sees the branch stand still for longer than the lease, and nothing
-        // says that a is gone.
+        // b waits while a is there, and while it is missed for less than the
+        // lease. Then it takes the branch by itself.
+        until("a, as b sees it", || b.knows("a") == "there");
         assert_eq!(round(&fakes, b), Step::Led);
-        fakes.world.advance(chrono::Duration::minutes(6));
+        std::thread::sleep(LEASE);
+        assert_eq!(round(&fakes, b), Step::Led, "a quiet lead keeps it");
+        hosts.leaves("a");
+        until("that a is missed", || b.knows("a") == "missed");
         assert_eq!(round(&fakes, b), Step::Led);
-        fakes.world.be_host("b");
-        let there = sluice(&fakes, &b.state, b.peer());
-        let shown = there.named_lead(BRANCH).unwrap().expect("a leads");
-        assert_eq!(shown.host, "a");
-        let moved = there.move_lead(BRANCH, &shown).unwrap();
-        assert!(matches!(moved, LeadMoved::Here { .. }), "{moved:?}");
-        assert_eq!(round(&fakes, b), Step::Stepped);
+        until("b's lead", || round(&fakes, b) == Step::Stepped);
         let lead = |computer: &Computer| {
             let read = computer.state.read(BRANCH).unwrap();
             let line = sluice_core::line::Line::load(BRANCH, read).unwrap();
@@ -351,6 +432,7 @@ fn a_lead_that_slept_before_its_push_acts_on_nothing() {
         let acts = || (world.requests().len(), world.moves().len(), world.pushes());
         let done = acts();
         world.be_host("a");
+        hosts.comes_back("a");
         cloud.let_pushes_go(a.token);
         until("the end of a's round", || asleep.is_finished());
         assert_eq!(asleep.join().unwrap(), Step::Contended);
@@ -392,7 +474,7 @@ fn a_lead_that_slept_before_its_push_acts_on_nothing() {
 fn an_unsigned_pass_of_another_computer_counts_for_nothing() {
     let git = FakeGit::on_a_remote();
     let of = |name: &'static str| git.signing_as(name);
-    with_two(of, |_, a, b| {
+    with_two(of, |_, a, b, _| {
         let begun = vec![
             lead(1, 1),
             submitted(2, "s1", "w"),
@@ -678,13 +760,20 @@ fn a_branch_with_a_remote_waits_for_the_cloud_and_says_so_once() {
             let _entered = runtime.enter();
             let lines = said.clone();
             let say = move |line: &str| lines.lock().unwrap().push(line.into());
-            Computer::saying("a", "token-a", cloud, FakeGit::on_a_remote(), say)
+            Computer::saying(
+                "a",
+                "token-a",
+                cloud,
+                FakeGit::on_a_remote(),
+                &Hosts::default(),
+                say,
+            )
         };
         let fakes = world(POLICY);
         fakes.world.on_remote(BRANCH);
         work(&fakes, "unit/a", &[("a/lib", Some("a2"))]);
         let id = submit(&sluice(&fakes, &here.state, here.peer()), "unit/a", None);
-        here.takes_the_lead();
+        here.takes_the_lead(&fakes);
         let before = here.state.read_held(BRANCH).unwrap();
         assert_eq!(here.state.waits(BRANCH).unwrap(), None);
 
@@ -760,7 +849,7 @@ fn a_decision_not_yet_ordered_reads_as_waiting() {
         fakes.world.on_remote(BRANCH);
         work(&fakes, "unit/a", &[("a/lib", Some("a2"))]);
         let id = submit(&sluice(&fakes, &here.state, here.peer()), "unit/a", None);
-        here.takes_the_lead();
+        here.takes_the_lead(&fakes);
         let landing = format!("#{id}'s landing");
         let stage = || {
             let sluice = sluice(&fakes, &here.state, here.peer()).holding();
