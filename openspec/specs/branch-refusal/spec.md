@@ -9,14 +9,14 @@ and no round of any other branch stops on it (26, S64).
 
 ### Requirement: A submission is found past a branch that cannot be read
 
-A lookup by a submission's number SHALL read every branch with state
-it can, SHALL pass by a branch whose policy, revision or state it
-cannot read, and SHALL answer for a submission one readable branch
-holds as when every branch reads, saying nothing of the branch passed
-by (26; rule core.11). This holds for `sluice wait <n>`,
-`sluice status <n>`, `sluice amend <n>`, `sluice withdraw <n>`, a
-waiting `sluice submit` reading its own submission, and a submission
-whose state moved to its remote.
+A lookup by a submission's number SHALL read every branch with state it
+can, SHALL pass by a branch whose policy, revision or state it cannot
+read, and SHALL answer for a submission one readable branch holds as
+when every branch reads, saying nothing of the branch passed by (26;
+rule core.11). This holds for `sluice wait <n>`, `sluice status <n>`,
+`sluice amend <n>`, `sluice withdraw <n>`, a waiting `sluice submit`
+reading its own submission, and a submission whose state moved to its
+remote.
 
 #### Scenario: A wait on another branch follows its submission to its verdict
 
@@ -37,8 +37,8 @@ whose state moved to its remote.
 
 #### Scenario: A branch whose routing is refused stops no wait on another branch
 
-- **GIVEN** a repository whose state is on its remote, and the host's
-  own ref of `bolt/b` holding a policy this sluice refuses
+- **GIVEN** a repository with signers and a remote, and the host's own
+  ref of `bolt/b` holding a policy this sluice refuses
 - **WHEN** `sluice wait <n>` runs on a submission to `main`
 - **THEN** it finds `<n>` and follows it to its verdict
 
@@ -190,9 +190,9 @@ list SHALL fail only when the state itself cannot be listed (26).
 
 #### Scenario: A refused main hides no branch this host has read
 
-- **GIVEN** a repository whose state is on its remote, which this host
-  has read before, and the host's own ref of `main` holding a policy
-  this sluice refuses
+- **GIVEN** a repository with signers and a remote, which this host has
+  read before, and the host's own ref of `main` holding a policy this
+  sluice refuses
 - **WHEN** `sluice wait <n>` runs on a submission to `bolt/a`
 - **THEN** it finds `<n>` and follows it, and `sluice overview` shows
   `main` with its refusal and `bolt/a` whole

@@ -243,20 +243,6 @@ submission as that landing (122, 5).
 - **WHEN** a submitted pull request is under test, and another queue of the branch, a second copy of the repository, lands its head, so GitHub calls it merged
 - **THEN** its submission is not withdrawn: it is landed as that queue's landing commit, its run ended, nothing more lands of it, and `sluice wait` on it exits 0
 
-### Requirement: A pull request table on records each host keeps refuses its branch alone
-A branch's `pull_requests` table SHALL refuse that branch alone, naming
-`[signers]` and `sluice init actions`, in a policy that names no
-`[signers]`, whose branches' records each host keeps; the policy's other
-branches SHALL be read as before (56, 137, S64).
-
-#### Scenario: Pull requests need records on the remote
-- **WHEN** main's policy has a `pull_requests` table and `remote = "origin"`, names no `[signers]`, and gives `bolt/*` a table too
-- **THEN** a `sluice submit main` exits 2 naming main, `[signers]` and `sluice init actions`, pushes and opens nothing, and a submission to `bolt/x` is tested and lands
-
-#### Scenario: Status shows the refusal
-- **WHEN** main is so refused
-- **THEN** `sluice status main` prints the refusal, and `sluice overview` names main with it
-
 ### Requirement: A standing intake failure is said once for each cause and host
 A cause of an intake failure, what intake asked and the words it was
 refused with, SHALL be said by the host process once while it stands on
@@ -305,3 +291,24 @@ trust SHALL count for nothing.
   never been run
   (`a_head_run_by_an_untrusted_signer_counts_for_nothing` in
   `crates/sluice-conformance/tests/conformance/peers.rs`)
+
+### Requirement: A pull request table in a policy with no signers refuses its branch alone
+
+A branch's `pull_requests` table SHALL refuse that branch alone, naming
+`[signers]` and `sluice init actions`, in a policy that names no
+`[signers]`; the policy's other branches SHALL be read as before (56,
+137, S64).
+
+#### Scenario: Pull requests need signers
+
+- **WHEN** main's policy has a `pull_requests` table and `remote =
+  "origin"`, names no `[signers]`, and gives `bolt/*` a table too
+- **THEN** a `sluice submit main` exits 2 naming main, `[signers]` and
+  `sluice init actions`, pushes and opens nothing, and a submission to
+  `bolt/x` is tested and lands
+
+#### Scenario: Status shows the refusal
+
+- **WHEN** main is so refused
+- **THEN** `sluice status main` prints the refusal, and `sluice
+  overview` names main with it

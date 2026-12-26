@@ -251,20 +251,21 @@ task was reached through a tag.
 
 ### Requirement: A pass counts only from a signer its check's places admit
 
-On a branch whose state is on its remote, the gate SHALL count a result
-of a check only where the check's places admit its signer: `"hosts"`
-admits each `ssh` signer, a pool the signer it names, and a check with
-no entry every signer. A result of any other signer SHALL be missing,
-never a fail, and SHALL prove no replay
+On a branch with signers and a remote, the gate SHALL count a result of
+a check only where the check's places admit its signer: `"hosts"` admits
+each `ssh` signer, a pool the signer it names, and a check with no entry
+every signer. A result of any other signer SHALL be missing, never a
+fail, and SHALL prove no replay
 (`a-run-counts-only-through-a-signer-the-gate-trusts@0c24660ec0e1`).
 
 #### Scenario: Another host's pass of the same key
 
-- **WHEN** `[runs_on]` keeps `a:test` to the pool `studio`, `main` trusts
-  the signers `sessions` and `studio`, and the only recorded pass of
-  `a:test`'s key is signed by `sessions` on the same system
-- **THEN** `studio`'s replay of that key is unproven, `a:test` runs again
-  on `studio` with no replay, and the submission lands on that pass
+- **WHEN** `[runs_on]` keeps `a:test` to the pool `studio`, `main`
+  trusts the signers `sessions` and `studio`, and the only recorded pass
+  of `a:test`'s key is signed by `sessions` on the same system
+- **THEN** `studio`'s replay of that key is unproven, `a:test` runs
+  again on `studio` with no replay, and the submission lands on that
+  pass
 
 #### Scenario: A run another host reported
 

@@ -51,7 +51,7 @@ The refusal of a held landing SHALL be logged once for each distinct words of th
 
 ## MODIFIED Requirements
 
-### Requirement: A held landing's submissions are their submitters'
+### Requirement: The submissions of a held landing stay their submitters'
 
 A submission of a landing that the forge refused SHALL no longer be landing. Its submitter, its planner or the operator SHALL be able to withdraw it. A submission from its place SHALL withdraw it, as it withdraws each earlier submission of that place (5, 67). When one of the landing's submissions leaves, the write that takes it out SHALL drop the landing. The submissions that remain SHALL go back to the queue, and SHALL be formed again on the branch (24).
 

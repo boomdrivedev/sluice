@@ -1,8 +1,7 @@
 # Verify
 
-The work holds. One thing is open before the change can go to its bolt: see
-"What is open". This page is for the person who decides on the merge into
-`main`. Written on 26 December 2026, at
+The work holds, and the change is ready for its bolt. This page is for the
+person who decides on the merge into `main`. Written on 26 December 2026, at
 `e45e4a416`.
 
 ## What becomes different for whoever uses Sluice
@@ -71,22 +70,7 @@ Main will write records in a new form that production can't read yet. No compute
 
 The tool's site will describe the new tool while every computer still runs the old one.
 
-## What is open
-
-The archive of this change succeeds, and every spec that it writes is valid.
-After it, `root:changes` fails, which the bolt's gate requires, because two
-other open changes amend a requirement that this change replaced:
-
-- `sluice-host-makes-each-change`: "A held landing's submissions are their
-  submitters'" now has the name "The submissions of a held landing stay their
-  submitters'".
-- `sluices-actions-pool-is-proven-live`: "Run records are signed statements" is
-  gone. That change, with none of its 5 tasks done, keeps signed runs in
-  `refs/sluice/runs`, which nothing reads any more.
-
-In a scratch copy, the new name in the first and the second one removed make
-`check-changes.sh` pass, with 13 open changes. Both changes belong to other
-work, so boomdrive-planner decides.
+The live trial of the new pool belongs to the next version of Sluice's action.
 
 ## What was checked, and by whom
 
@@ -97,5 +81,5 @@ work, so boomdrive-planner decides.
 | `origin/main` | nothing new to merge |
 | The tasks, as `openspec instructions apply` reads them | 83 of 83 done |
 | `openspec validate --strict` | valid |
-| `root:format`, `root:specs` and `root:changes` with the change archived, uncommitted | `root:changes` failed, as "What is open" says |
+| `root:format`, `root:specs` and `root:changes` with the change archived | passed. For it, the open change `sluice-host-makes-each-change` takes a requirement's new name, and `sluices-actions-pool-is-proven-live` is removed |
 | The code against the requirements | read by a second agent, commit by commit, as boomdrive-planner reports. This stage read no code again. `design.md` names the tests of each requirement |

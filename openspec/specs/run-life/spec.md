@@ -5,41 +5,40 @@ A run's life as its records hold it: the five states a run is written in before 
 
 ## Requirements
 
-### Requirement: A run is in one of five states, written in its branch's home
+### Requirement: A run is in one of five states, written in its branch's records
 
 A combination's run SHALL be in one of five states, written in its
-branch's home: `open`, waiting for an executor or for room; `claimed`,
-held by one claim, its checkout named; `running`, its checks started,
-since when; `ended`, holding its report; and `closed`, nothing of it
-left to do. A run SHALL move only forward, and a run whose checks must
-run again SHALL be a new run (record 0122; 75, 88).
+branch's records: `open`, waiting for an executor or for room;
+`claimed`, held by one claim, its checkout named; `running`, its checks
+started, since when; `ended`, holding its report; and `closed`, nothing
+of it left to do. A run SHALL move only forward, and a run whose checks
+must run again SHALL be a new run (record 0122; 75, 88).
 
 #### Scenario: A run's life on one host
 
-- **WHEN** `main + #1` is opened on a branch in the host's own files and
-  its run passes
+- **WHEN** `main + #1` is opened on a branch with no signers or no
+  remote and its run passes
 - **THEN** the branch's log holds, for its run, `opened`, `claimed`,
-  `running`, `ended` and `closed` in that order, and `branch.json` ends
-  with the run `closed` and its report under `ended`
+  `running`, `ended` and `closed` in that order, and the branch's
+  records end with the run `closed` and its report under `ended`
   (`a_runs_states_are_written_in_order` in
   `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A run's state is written by its claim holder or the lead that opened it
 
 A run's state SHALL be written only by the instance whose claim holds it
-or by the lead that opened it. The lead writes `open`, a pool's claim
-and its `running`, and the end of a run whose claim lapsed or that no
-live executor may take; the claim holder writes the rest, a pool's job
-its run's end (record 0122; 75, 77, 88).
+or by the lead that opened it. The lead writes `open`, each state of a
+run that a pool's job holds, and the end of a run whose claim lapsed or
+that no live executor may take; a host that holds the claim writes the
+rest (record 0122; 75, 77, 88).
 
 #### Scenario: Another host's claim
 
-- **WHEN** host B claims a run of `main`, whose records are on its
+- **WHEN** host B claims a run of `main`, which has signers and a
   remote, and runs it to its end while host A leads
 - **THEN** host B wrote `claimed`, `running`, `ended` and `closed`, and
-  host A wrote only `open`
-  (`a_claim_holder_writes_its_own_runs_states` in
-  `crates/sluice-conformance/tests/conformance/run_life.rs`)
+  host A wrote only `open` (`a_claim_holder_writes_its_own_runs_states`
+  in `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: Nothing acts on a run before the state naming the act is written
 
@@ -67,34 +66,6 @@ outcome is written, and a branch landed only once the landing is written
 - **THEN** A's next round finds the checkout made at the combination,
   starts the checks in it once, and makes no second checkout
   (`a_checkout_made_before_the_start_is_used_once` in
-  `crates/sluice-conformance/tests/conformance/run_life.rs`)
-
-### Requirement: Each act leaves a proof the next reader checks
-
-Each act on a run SHALL leave a proof that the next reader checks before
-it acts, so an act found done is not done again: the checkout the place
-profile lists at its combination, the run the supervisor holds for the
-checkout, the workflow run titled with the claim, the results recorded
-under the run's keys, the checkout no longer listed, the hand-over
-recorded, and the branch holding the landing (record 0122; rule
-core.16).
-
-#### Scenario: A host that stops after recording the results
-
-- **WHEN** host A records a run's results and stops before it writes the
-  run `ended`
-- **THEN** A's next round writes `ended` from the same report, and no
-  result is recorded twice
-  (`results_recorded_before_the_end_was_written_are_not_recorded_again`
-  in `crates/sluice-conformance/tests/conformance/run_life.rs`)
-
-#### Scenario: A host that stops after releasing
-
-- **WHEN** host A releases an ended run's checkout and stops before it
-  writes the run `closed`
-- **THEN** A's next round finds the checkout gone, writes the run
-  `closed`, and runs no release command again
-  (`a_release_found_done_is_closed_and_not_run_again` in
   `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
 ### Requirement: A run's time limit counts from its own running
@@ -135,7 +106,7 @@ core.22).
   live and no pool runs it, and `main`'s time limit of 25 minutes passes
   since the run opened
 - **THEN** the run ends with no outcome, `cli:build` saying no host that
-  may take it was live, and `results.jsonl` gains nothing
+  may take it was live, and no result is recorded
   (`a_run_no_live_executor_may_take_blames_no_one` in
   `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
@@ -144,7 +115,8 @@ core.22).
 - **WHEN** the only live host turns a run down because no container
   engine answers there, and the time limit passes
 - **THEN** the run ends with no outcome, each check naming the host and
-  its reason (`a_run_no_host_takes_for_its_engine_is_not_passed_at_its_time_limit`
+  its reason
+  (`a_run_no_host_takes_for_its_engine_is_not_passed_at_its_time_limit`
   in `crates/sluice-conformance/tests/conformance/engine.rs`)
 
 ### Requirement: A combination whose run no executor took is not passed and blames no one
@@ -410,8 +382,8 @@ rules core.11, core.14).
 
 A run that left checks with no outcome for 114's causes, or whose claim
 lapsed, its executor stopping before it reported or its pool losing its
-job before the run's record was written, SHALL count toward the runs in
-a row whose checks could not run. At the deployment's count the
+job before it signed how the run ended, SHALL count toward the runs in a
+row whose checks could not run. At the deployment's count the
 combination SHALL read not passed, each check named with why, and
 nothing of a lapsed run SHALL be recorded under a key (60, 77, 88, 115;
 record 0031 as amended 2026-11-18).
@@ -431,7 +403,7 @@ record 0031 as amended 2026-11-18).
   a pool's or another host's, and of each follow-up, lapses, three runs
   in a row
 - **THEN** no fourth run starts, nothing lands, and #1 fails, told why
-  (`a_command_suites_lost_pool_jobs_are_sent_again_up_to_the_bound` and
+  (`a_command_suites_lost_pool_jobs_are_sent_again_up_to_the_bound`,
   `a_command_suites_runs_lapsed_in_a_row_read_the_combination_not_passed`
   in `crates/sluice-conformance/tests/conformance/run_life.rs`)
 
@@ -503,3 +475,29 @@ that no counted pass proved SHALL keep its job.
 - **THEN** a job starts for it and runs `b:test` with no replay
   (`a_follow_up_of_an_unproven_replay_keeps_its_job` in
   `crates/sluice-conformance/tests/conformance/run_life/pool_reading.rs`)
+
+### Requirement: Each act leaves a proof that the next reader checks
+
+Each act on a run SHALL leave a proof that the next reader checks before
+it acts, so an act found done is not done again: the checkout the place
+profile lists at its combination, the run the supervisor holds for the
+checkout, the workflow run titled with the claim, the checkout no longer
+listed, the hand-over recorded, and the branch holding the landing. A
+run's results and its end SHALL be one event, so neither stands without
+the other (record 0122; rule core.16).
+
+#### Scenario: A host that stops before a run's end is recorded
+
+- **WHEN** a run of host A ends, and host A stops before it writes the
+  run `ended`
+- **THEN** A's next round writes `ended` with the results from the same
+  report, once
+
+#### Scenario: A host that stops after releasing
+
+- **WHEN** host A releases an ended run's checkout and stops before it
+  writes the run `closed`
+- **THEN** A's next round finds the checkout gone, writes the run
+  `closed`, and runs no release command again
+  (`a_release_found_done_is_closed_and_not_run_again` in
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)

@@ -1270,3 +1270,17 @@ allocation. It SHALL send no `sluice.host.bound`.
 - **THEN** the sending reports the allocation once, and no branch's row
   (`an_idle_host_s_allocation_is_sent` in
   `crates/sluice/src/host_process/mod.rs`)
+
+### Requirement: A signal that cannot be sent is said once
+
+One function SHALL build the exporters of every signal, for a command
+and for sluice host alike. Where an exporter cannot be built, sluice
+SHALL say so in one line on stderr, with the signal and why. The command
+SHALL do its work, and exit as it would with no telemetry.
+
+#### Scenario: An address that no exporter takes
+
+- **WHEN** a command's collector address is one that no exporter can be
+  built from
+- **THEN** the command does its work and exits 0, and one line on stderr
+  names the signal and why

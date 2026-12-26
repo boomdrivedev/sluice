@@ -47,7 +47,7 @@ SHALL wait, nobody SHALL be blamed, and it SHALL decide no outcome
 
 - **WHEN** the forge refuses #2021's landing on `bolt/x` for a test key
   it reads as a secret, and three rounds run within the minute after it
-- **THEN** the landing was pushed once, `log.jsonl` holds one
+- **THEN** the landing was pushed once, the branch's log holds one
   `forge_refused` line with the forge's words, and `sluice status
   bolt/x` shows the landing held with them
   (`a_landing_the_forge_refused_is_pushed_once_and_held` in
@@ -56,8 +56,8 @@ SHALL wait, nobody SHALL be blamed, and it SHALL decide no outcome
 #### Scenario: The submissions behind it
 
 - **WHEN** #2022 is queued on `bolt/x` behind #2021's held landing
-- **THEN** nothing is formed for #2022 while the landing is held, and its
-  status says it waits behind the landing the forge refused
+- **THEN** nothing is formed for #2022 while the landing is held, and
+  its status says it waits behind the landing the forge refused
   (`the_submissions_behind_a_held_landing_wait` in
   `crates/sluice-conformance/tests/conformance/landing.rs`;
   `a_landing_the_forge_refused_is_told_with_its_words` in
@@ -74,41 +74,6 @@ SHALL wait, nobody SHALL be blamed, and it SHALL decide no outcome
   `crates/sluice-core/src/step.rs`;
   `a_held_landing_is_pushed_once_a_minute` in
   `crates/sluice/tests/in_process/reader_tick.rs`)
-
-### Requirement: A held landing's submissions are their submitters'
-
-A submission of a landing refused by the forge SHALL no longer be
-landing. Its submitter, its planner or the operator SHALL be able to
-withdraw it, and a submission from its place SHALL withdraw it as it
-withdraws any earlier submission of that place (5, 67). Once any of the
-landing's submissions leaves, the landing SHALL be dropped in the write
-that takes it out, and those that remain SHALL go back to the queue and
-be formed again on the branch (24; rule core.48).
-
-#### Scenario: The fixed head from the same place
-
-- **WHEN** #2021's landing is held, and its place submits #2022 with the
-  test key removed
-- **THEN** #2021 is withdrawn, the landing is dropped, and #2022 is
-  formed and tested on `bolt/x`
-  (`a_submission_from_its_place_clears_a_held_landing` in
-  `crates/sluice-conformance/tests/conformance/landing.rs`)
-
-#### Scenario: One of two leaves
-
-- **WHEN** a held landing carries #5 and #6, and #5 is withdrawn
-- **THEN** the landing is dropped and #6 is queued again and formed on
-  the branch (`a_held_landing_is_dropped_once_one_of_its_submissions_leaves`
-  in `crates/sluice-conformance/tests/conformance/landing.rs`)
-
-#### Scenario: A push after a withdrawal
-
-- **WHEN** a held landing carries #5 and #6, #5 is withdrawn, and the
-  operator runs `sluice push` before the next round
-- **THEN** nothing is pushed, #5 stays withdrawn, and #6 is formed on the
-  branch and lands (`a_push_after_a_withdrawal_lands_nothing_withdrawn`
-  and `a_push_drops_a_held_landing_one_of_whose_submissions_left` in
-  `crates/sluice-conformance/tests/conformance/landing.rs`)
 
 ### Requirement: A held landing is told to its submitter
 
@@ -170,3 +135,30 @@ as amended 2026-11-16).
   `crates/sluice-conformance/tests/conformance/landing.rs`;
   `a_landing_the_forge_refused_is_told_with_its_words` in
   `crates/sluice/tests/in_process/cli.rs`)
+
+### Requirement: The submissions of a held landing stay their submitters'
+
+A submission of a landing refused by the forge SHALL no longer be
+landing. Its submitter, its planner or the operator SHALL be able to
+withdraw it, and a submission from its place SHALL withdraw it as it
+withdraws any earlier submission of that place (5, 67). Once any of the
+landing's submissions leaves, the landing SHALL be dropped in the write
+that takes it out, and those that remain SHALL go back to the queue and
+be formed again on the branch (24; rule core.48).
+
+#### Scenario: The fixed head from the same place
+
+- **WHEN** #2021's landing is held, and its place submits #2022 with the
+  test key removed
+- **THEN** #2021 is withdrawn, the landing is dropped, and #2022 is
+  formed and tested on `bolt/x`
+  (`a_submission_from_its_place_clears_a_held_landing` in
+  `crates/sluice-conformance/tests/conformance/landing.rs`)
+
+#### Scenario: One of two leaves
+
+- **WHEN** a held landing carries #5 and #6, and #5 is withdrawn
+- **THEN** the landing is dropped and #6 is queued again and formed on
+  the branch
+  (`a_held_landing_is_dropped_once_one_of_its_submissions_leaves` in
+  `crates/sluice-conformance/tests/conformance/landing.rs`)
