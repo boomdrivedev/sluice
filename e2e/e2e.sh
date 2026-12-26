@@ -252,6 +252,16 @@ export XDG_CONFIG_HOME=$ROOT/config
 # The directory standing for the user's, where each place's scratch is made, kept there too: under the gate's sandbox,
 # which lets a check write no other, /tmp/sluice-<uid> cannot be made.
 export SLUICE_USER_SCRATCH=$ROOT/u
+# A read starts no host process, so the script keeps its own running until it exits.
+(cd "$REPO" && exec sluice daemon) >"$ROOT/daemon.log" 2>&1 &
+DAEMON=$!
+trap 'kill "$DAEMON" 2>/dev/null; wait "$DAEMON" 2>/dev/null || true' EXIT
+n=0
+until indir "$REPO" sluice overview --json >/dev/null 2>&1; do
+  n=$((n + 1))
+  [ "$n" -lt 60 ] || die "sluice daemon answers nothing: $(cat "$ROOT/daemon.log")"
+  sleep 0.5
+done
 submit() { # submit <session> <scenario> [flags...]: wt submit from the session's place, as its agent would; the
   #        place is kept on landing, since each session's place serves every scenario
   local who=$1 s=$2
