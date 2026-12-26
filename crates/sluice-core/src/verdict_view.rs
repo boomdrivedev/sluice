@@ -32,7 +32,7 @@ impl Sluice<'_> {
         let snapshot = self.state_read(branch)?;
         let log = Line::read_log(&snapshot)?;
         let line = Line::load(branch, snapshot)?;
-        let sub = match line.subs.get(&id) {
+        let mut sub = match line.subs.get(&id) {
             Some(s) => s.clone(),
             None => match self.finished_sub(branch, id)? {
                 Some(s) => s,
@@ -55,6 +55,7 @@ impl Sluice<'_> {
             true => Vec::new(),
             false => parse_lines(&self.seams.state.results_for(branch, &ask)?)?,
         };
+        self.point_at_flakes(branch, &mut sub)?;
         let mut view = verdict_view(&sub, &ahead, &results, &log);
         if view.standing == Standing::Testing {
             let candidate = line

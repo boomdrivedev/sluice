@@ -58,8 +58,8 @@ use crate::machine::{self, Change, Request, RunRead, RunRef};
 use crate::overview::Room;
 use crate::policy::{Policy, Rules, POLICY_PATH};
 use crate::records::{
-    BesideWhy, BranchHold, Candidate, Ended, Event, FailedTask, LandingIntent, OutboxItem,
-    Recorded, ResultLine, RunState, Submission, SystemRun,
+    BesideWhy, BranchHold, Candidate, Ended, Event, FailedTask, FlakyKey, LandingIntent,
+    OutboxItem, Recorded, ResultKind, ResultLine, RunState, Submission, SystemRun,
 };
 use crate::refused::Refusal;
 use crate::turns::OrWaits;
@@ -6859,6 +6859,52 @@ fn said_of_hold(line: &Line, repository: &str) -> Option<String> {
 }
 
 impl Sluice<'_> {
+    /// Beside each check that `sub` failed, the earlier result of its key that
+    /// says otherwise, read from the results: the end of a run says that the
+    /// gate read the check as failed, and each result has an event of its own.
+    pub(crate) fn point_at_flakes(&self, branch: &str, sub: &mut Submission) -> Result<()> {
+        let Some(tested) = sub.tested.as_ref().map(|t| t.combination.clone()) else {
+            return Ok(());
+        };
+        for f in &mut sub.failed {
+            let has_result = !f.hash.is_empty() && f.unsigned.is_none() && f.not_run.is_none();
+            if !has_result || f.flaky.is_some() || !f.failed_by.is_empty() {
+                continue;
+            }
+            let ask = sluice_seams::ResultAsk::default().key(&f.task, &f.hash);
+            let mut of_key = self.results_for(branch, &ask)?;
+            of_key.retain(|r| r.system == f.system || f.system.is_none());
+            let here = of_key.iter().rposition(|r| {
+                r.branch == branch && r.combination == tested && r.worktree.is_none()
+            });
+            let Some(here) = here else {
+                continue;
+            };
+            let (before, own) = (&of_key[..here], &of_key[here]);
+            let alike = |r: &ResultLine| match (&r.executor, &own.executor) {
+                (Some(a), Some(b)) => verdict::same_limits(a, b),
+                _ => true,
+            };
+            let says_otherwise =
+                |r: &&ResultLine| r.kind == ResultKind::Ran && r.outcome != own.outcome && alike(r);
+            f.flaky = before.iter().rev().find(says_otherwise).map(|r| FlakyKey {
+                here: own.outcome,
+                at: Some(own.at.clone()),
+                host: own.host.clone().filter(|_| own.kind == ResultKind::Ran),
+                other: Recorded {
+                    outcome: r.outcome,
+                    at: r.at.clone(),
+                    branch: r.branch.clone(),
+                    combination: r.combination.clone(),
+                    host: r.host.clone(),
+                    worktree: r.worktree.clone(),
+                    log: None,
+                },
+            });
+        }
+        Ok(())
+    }
+
     /// Where `task`'s output in the recorded run `r` is kept, as its
     /// branch's records name it: on the candidate that ran it, or on the
     /// submission blamed for it, live or finished. A session run's is on
