@@ -2755,9 +2755,8 @@ impl Sluice<'_> {
     /// theirs; the rest run on a combination of the branch, as any check
     /// does (`a-policy-lists-where-a-check-may-run@840893b4924b`,
     /// `a-pass-on-one-system-never-stands-for-another@d3e870c68add`).
-    /// Nothing is written: a head's run is no combination's, and its keys
-    /// count by key alone once signed
-    /// (`a-pull-requests-head-run-counts-by-its-key`). A checkout that
+    /// Nothing is written: a head's run is no combination's, and counts for
+    /// no merge (`a-pull-requests-head-run-counts-for-no-merge@44a73a522223`). A checkout that
     /// cannot be made is [`Started::Unmade`], and a start that fails, or
     /// a gate that has no check for `pool` on `system`,
     /// [`Started::NotRun`], and keeps no fault of the pool's.

@@ -1160,9 +1160,9 @@ impl Policy {
                         ),
                     },
                     checks: {
-                        // A head's runs count by key through sluice
-                        // (`a-pull-requests-head-run-counts-by-its-key`);
-                        // its own check is no other system's.
+                        // A head's run counts for no merge
+                        // (`a-pull-requests-head-run-counts-for-no-merge@44a73a522223`),
+                        // and its own check is no other system's.
                         let own = format!("{OWN_CHECK} / ");
                         if let Some(c) = p
                             .checks
@@ -1171,8 +1171,8 @@ impl Policy {
                         {
                             bail!(
                                 "[branches.\"{pattern}\".pull_requests] checks names {c:?}, a \
-                                 check sluice posts on a request's head itself: its runs count by \
-                                 key, so name only checks other systems post"
+                                 check sluice posts on a request's head itself: its runs count for \
+                                 no merge, so name only checks other systems post"
                             );
                         }
                         p.checks
