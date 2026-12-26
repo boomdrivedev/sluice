@@ -758,3 +758,56 @@ fn a_run_jobs_report_never_passes_an_unsigned_check() {
     assert_eq!(h.sub(two).state, State::Landed, "{:?}", h.sub(two));
     assert!(signed_result(&h, two, "a:test"));
 }
+
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`: a pool's job
+/// that signed one check of a tag, and whose report says that another did
+/// not finish, passes no combination. Its follow-up holds that check, and a
+/// check that is no task of the tag is held by none.
+#[test]
+fn a_tag_with_a_check_that_its_job_never_finished_lands_nothing() {
+    let report = |timed_out: bool| -> RunReport {
+        serde_json::from_value(serde_json::json!({
+            "tasks": [], "missing": ["a:test", "d:lint"], "not_run": [],
+            "dependencies": [], "failed_by": [], "timed_out": timed_out,
+            "detail": null, "kept_out": [], "refusals_unread": null,
+            "executor": {
+                "kind": "open", "confined": false, "processors": null, "memory": null,
+                "network": null, "docker": false, "grant": null,
+            },
+        }))
+        .unwrap()
+    };
+    for (timed_out, held) in [(false, vec!["a:test"]), (true, vec!["#gate", "a:test"])] {
+        let h = pooled(&[("#gate", MACOS)]);
+        h.w().tagged_task("d:lint", "d/", "lint");
+        covered(&h);
+        let tip = h.tip();
+        let two = submit(&h, "unit/a", &[("a/lib", Some("a2"))]);
+        round(&h);
+        let report = report(timed_out);
+        let read = JobRead {
+            report: Some(&report),
+            at: None,
+            start: JobStart::Started,
+            signature: None,
+        };
+        let signed = [SignedResult {
+            check: "b:test".into(),
+            outcome: Outcome::Pass,
+            replayed: false,
+        }];
+        let job = claim(&waiting(&h, two)[0]);
+        let why = "its job signed nothing of it";
+        assert!(lead(&h)
+            .end_read(BRANCH, &job, &signed, &[], why, Unsigned::Uncounted, read)
+            .unwrap());
+        for _ in 0..2 {
+            round(&h);
+        }
+        assert_eq!(h.tip(), tip, "nothing lands");
+        let follow = waiting(&h, two);
+        assert_eq!(follow.len(), 1, "{follow:?}");
+        assert_eq!(follow[0].follows, Some(0));
+        assert_eq!(follow[0].checks, held);
+    }
+}

@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sluice_seams::{
-    Enforced, FailedBy, Outcome as Outcomes, Refused, Rev, RunReport, SignedRun, Source, TaskResult,
+    Enforced, FailedBy, NotRun, Outcome as Outcomes, Refused, Rev, RunReport, SignedRun, Source,
+    TaskResult,
 };
 use weir_decide::{Act, End as Ends, Message};
 
@@ -610,6 +611,100 @@ fn a_pools_job_ends_its_run_by_what_it_signed() {
         }
     );
     assert_eq!(run.state, RunState::Closed);
+}
+
+/// The outcomes of a pool's run that was given `#gate` alone, whose job
+/// signed a pass of `b:test` and handed over its report as `says` changes it.
+fn tag_ended(says: impl FnOnce(&mut RunReport)) -> BTreeMap<String, CheckOutcome> {
+    let (mut kept, chain) = testing(&["a"]);
+    kept.line.doc.candidates[0].runs[0].checks = vec!["#gate".into()];
+    let claim = "pool/linux/1-abc";
+    kept.make(Request::Claim(Claim {
+        rules: rules(),
+        run: at(&chain[0], 0),
+        by: By::Pool(claim.into()),
+        place: "p".into(),
+    }))
+    .unwrap();
+    let tasks = vec![result("b:test", Outcomes::Pass)];
+    let How::Reported(mut read) = report(&kept, &chain[0], 0, tasks).how else {
+        unreachable!("a reported end");
+    };
+    says(&mut read.report);
+    let job = JobEnd {
+        claim: claim.into(),
+        signed: vec![SignedResult {
+            check: "b:test".into(),
+            outcome: Outcomes::Pass,
+            replayed: false,
+        }],
+        left: Vec::new(),
+        why: "nothing signed of it".into(),
+        unsigned: Unsigned::Uncounted,
+        unstarted: None,
+        started: true,
+        report: Some(read.report),
+        failed_by: Vec::new(),
+        at: None,
+        signature: None,
+    };
+    kept.make(Request::End(Box::new(End {
+        run: at(&chain[0], 0),
+        hold: Hold::Held(claim.into()),
+        rules: rules(),
+        left: false,
+        how: How::Job(Box::new(job)),
+    })))
+    .unwrap();
+    let run = &kept.line.candidate(&chain[0]).unwrap().runs[0];
+    run.ended.as_ref().unwrap().outcomes.clone()
+}
+
+#[test]
+fn a_tag_of_a_pools_run_never_passes_for_a_check_that_did_not_finish() {
+    let none = |why: &str| CheckOutcome::None { why: why.into() };
+    let unsigned = none("nothing signed of it");
+    let passed = CheckOutcome::Passed;
+    let of = |outcomes: &[(&str, &CheckOutcome)]| -> BTreeMap<String, CheckOutcome> {
+        let each = outcomes.iter().map(|(c, o)| (c.to_string(), (*o).clone()));
+        each.collect()
+    };
+    assert_eq!(
+        tag_ended(|_| {}),
+        of(&[("#gate", &passed), ("b:test", &passed)]),
+        "every check of it finished"
+    );
+    let missing = |r: &mut RunReport| r.missing = vec!["a:test".into()];
+    let left = of(&[
+        ("#gate", &passed),
+        ("a:test", &unsigned),
+        ("b:test", &passed),
+    ]);
+    assert_eq!(tag_ended(missing), left);
+    let failed_by = |r: &mut RunReport| {
+        r.failed_by = vec![FailedBy {
+            task: "a:test".into(),
+            by: vec!["a:build".into()],
+        }];
+    };
+    assert_eq!(tag_ended(failed_by), left);
+    let not_run = |r: &mut RunReport| {
+        r.not_run = vec![NotRun {
+            task: "a:test".into(),
+            reason: "its tool could not start".into(),
+            key: None,
+        }];
+    };
+    let why = none("its tool could not start");
+    assert_eq!(
+        tag_ended(not_run),
+        of(&[("#gate", &passed), ("a:test", &why), ("b:test", &passed)])
+    );
+    // A check that the time limit kept from starting is named nowhere.
+    assert_eq!(
+        tag_ended(|r| r.timed_out = true),
+        of(&[("#gate", &unsigned), ("b:test", &passed)])
+    );
 }
 
 #[test]

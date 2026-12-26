@@ -463,7 +463,8 @@ pub struct JobEnd {
     pub unstarted: Option<StartFailed>,
     /// The run started.
     pub started: bool,
-    /// The run's report, where it kept one.
+    /// The run's report, where it kept one, its checks with no result those
+    /// of the run alone.
     pub report: Option<RunReport>,
     /// Which tasks failed a check that an asked run was given.
     pub failed_by: Vec<FailedBy>,
@@ -501,7 +502,11 @@ pub(super) fn job_ended(
     let ask = draft.line.doc.asked.iter().find(|a| a.id == c.id);
     let timed_out = match (ask, &job.report) {
         (Some(ask), Some(report)) => fill(report, ask, given, job, &mut outcomes),
-        _ => false,
+        (None, Some(report)) => {
+            leave_unfinished(report, given, job, &mut outcomes);
+            false
+        }
+        (_, None) => false,
     };
     // A tag that was given is read by the checks it names; a check that the
     // job signed nothing of has no outcome.
@@ -665,6 +670,39 @@ fn failed_by(
         all.push(named(&f.task, by));
     }
     all
+}
+
+/// `outcomes`, what the job of a combination's run signed or left out, with
+/// no outcome for each check that its `report` says did not finish: one not
+/// run, one missing, and one that a task it depends on failed. A run that its
+/// time limit ended names no check that it never reached, so each of `given`
+/// with no outcome of its own has none, a tag among them. The report is
+/// unsigned, so it fails nothing. Where nothing has an outcome yet, no check
+/// that was given has one, and the caller says so.
+fn leave_unfinished(
+    report: &RunReport,
+    given: &[String],
+    job: &JobEnd,
+    outcomes: &mut BTreeMap<String, CheckOutcome>,
+) {
+    if outcomes.is_empty() {
+        return;
+    }
+    let failed_by = report.failed_by.iter().map(|f| &f.task);
+    let mut left = report.not_run.clone();
+    left.extend(report.missing.iter().chain(failed_by).map(|task| NotRun {
+        task: task.clone(),
+        reason: job.why.clone(),
+        key: None,
+    }));
+    if report.timed_out {
+        left.extend(lost(given, &job.why));
+    }
+    for n in left {
+        outcomes
+            .entry(n.task)
+            .or_insert(CheckOutcome::None { why: n.reason });
+    }
 }
 
 /// `outcomes`, what the job of an asked run signed or left out of the checks

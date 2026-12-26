@@ -2175,8 +2175,10 @@ impl Sluice<'_> {
     }
 
     /// [`Sluice::end_claimed`], with what else its job handed over, `read`:
-    /// its report's `failed_by`, which says which tasks failed a check the
-    /// run was given, and by which the end of an asked run is told: the time limit that ended
+    /// its report, whose checks of the run that did not finish have no
+    /// outcome, whatever else of a tag was signed; its `failed_by`, which
+    /// says which tasks failed a check the run was given, and by which the
+    /// end of an asked run is told: the time limit that ended
     /// it, a check failed by a task it depends on, and the job's address
     /// where a check failed. Nothing of the revision changes between two of
     /// its runs, so each check a reported one leaves with no outcome counts
@@ -2220,7 +2222,11 @@ impl Sluice<'_> {
             .iter()
             .map(|s| s.check.as_str())
             .chain(left.iter().map(|n| n.task.as_str()))
-            .chain(failed_by.into_iter().flatten().map(|f| f.task.as_str()));
+            .chain(failed_by.into_iter().flatten().map(|f| f.task.as_str()))
+            .chain(read.report.into_iter().flat_map(|r| {
+                let not_run = r.not_run.iter().map(|n| n.task.as_str());
+                r.missing.iter().map(String::as_str).chain(not_run)
+            }));
         let named = self.given_tasks(&base, &c.revision, &given, reported)?;
         let failing = named.failing(failed_by.unwrap_or_default());
         let of_run = |task: &str| named.holds(task) || failing.contains(task);
@@ -2235,6 +2241,12 @@ impl Sluice<'_> {
             .filter(|s| of_run(&s.check) || (failed_by.is_none() && s.outcome == Outcome::Fail))
             .collect();
         let left: Vec<&NotRun> = left.iter().filter(|n| of_run(&n.task)).collect();
+        let report = read.report.cloned().map(|mut r| {
+            r.missing.retain(|t| named.holds(t));
+            r.not_run.retain(|n| of_run(&n.task));
+            r.failed_by.retain(|f| named.holds(&f.task));
+            r
+        });
         let pool = start_failures::pool_of(claim);
         let unstarted = match read.start {
             JobStart::Failed(failed) => Some(StartFailed {
@@ -2251,7 +2263,7 @@ impl Sluice<'_> {
             unsigned,
             unstarted: unstarted.clone(),
             started: read.start == JobStart::Started,
-            report: read.report.cloned(),
+            report,
             failed_by: of_asked.into_iter().cloned().collect(),
             at: read.at.map(str::to_string),
             signature: read.signature.cloned(),
