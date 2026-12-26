@@ -1352,10 +1352,11 @@ fn an_ask_with_no_answer_is_never_read_as_nobody_there() {
 }
 
 /// The cloud refuses the name that this computer gives: nobody is known to be
-/// gone, and a status says why in the cloud's words. Once it takes the facts
-/// the store syncs by itself.
+/// gone, and a status says why in the cloud's words, with the line that names
+/// this computer as it attached. Once the cloud takes the facts the store
+/// syncs by itself, and this computer leads.
 #[test]
-fn a_refused_fact_is_told_in_the_clouds_words() {
+fn a_refused_name_is_told_with_the_line_to_write() {
     let words = "these facts name the host a, and the cloud holds this host as vega";
     let refusal = weir_attach::FactsRefusal {
         refused: "host".into(),
@@ -1365,14 +1366,16 @@ fn a_refused_fact_is_told_in_the_clouds_words() {
         Knows::itself(),
         move |cloud| cloud.refuse_facts_of("token-a", Some(refusal)),
         |cloud, here, fakes| {
-            let refused = Connected::Refused(words.into());
             until("the refusal", || {
-                here.state.connected(BRANCH).unwrap() == refused
+                matches!(here.state.connected(BRANCH).unwrap(),
+                    Connected::Refused(said) if said.starts_with(words))
             });
             assert!(!here.state.gone(BRANCH, "b", Duration::ZERO).unwrap());
             let sluice = sluice(fakes, &here.state, here.peer());
             let waits = sluice.status(BRANCH).unwrap().waits.expect("why it waits");
             assert!(waits.what.contains(words), "{waits:?}");
+            let line = "`name = \"vega\"` under [peers]";
+            assert!(waits.what.contains(line), "{waits:?}");
             assert!(waits.what.starts_with("this computer's connection"));
             chrono::DateTime::parse_from_rfc3339(&waits.since).expect("a time");
 

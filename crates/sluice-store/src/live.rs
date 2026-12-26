@@ -186,7 +186,7 @@ impl Live {
         let state = locked(&self.state);
         match &state.line {
             Line::Down => return Connected::Unknown,
-            Line::Refused(words) => return Connected::Refused(words.clone()),
+            Line::Refused(words) => return Connected::Refused(with_way_out(words)),
             Line::Up(_) => {}
         }
         let now = Instant::now();
@@ -493,6 +493,21 @@ impl List {
             hosts: self.hosts.iter().map(host).collect(),
             left: left.map(|(n, since)| (n.clone(), long(since))).collect(),
         }
+    }
+}
+
+/// The cloud's `words` for why it refuses what this computer says of itself,
+/// with what to do where it holds the computer under another name: the file of
+/// this computer has to give the name that it attached under.
+pub(crate) fn with_way_out(words: &str) -> String {
+    let after = words.split_once("the cloud holds this host as ");
+    let name = after.and_then(|(_, after)| after.split([';', ' ']).next());
+    match name.filter(|name| !name.is_empty()) {
+        Some(name) => format!(
+            "{words}. Write `name = \"{name}\"` under [peers] in this host's own file, then run \
+             `sluice host --stop`: the next command starts it again"
+        ),
+        None => words.into(),
     }
 }
 

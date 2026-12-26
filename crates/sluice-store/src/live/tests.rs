@@ -474,22 +474,32 @@ fn reads_that_fail_between_others_end_no_count() {
     }
 }
 
-/// The cloud refuses the facts of a computer that it holds under another name:
-/// the answer is its words, and nobody is known to be gone.
+/// The cloud refuses the facts of a computer that attached under another name:
+/// the answer is its words with the line to write, and nobody is known to be
+/// gone. Under that name the computer is connected, and may lead.
 #[test]
-fn a_refused_name_is_told_in_the_clouds_words() {
+fn a_refused_name_is_told_with_the_line_to_write() {
     run(|kit| async move {
         let cloud = Cloud::default();
         cloud.has(facts("vega"));
         let deneb = over(&kit, cloud.door("studio"), "deneb", true);
         pass(SETTLED).await;
         let words = "these facts name the host deneb, and the cloud holds this host as studio; \
-                     give the name it attached under";
+                     give the name it attached under. Write `name = \"studio\"` under [peers] \
+                     in this host's own file, then run `sluice host --stop`: the next command \
+                     starts it again";
         let now = deneb.live.connected("deneb", true);
         assert_eq!(now, Connected::Refused(words.into()));
         assert_eq!(now.of("vega"), Presence::Refused(words));
         assert_eq!(deneb.live.connected("deneb", false), now);
         assert!(deneb.told() >= 1);
+        let studio = over(&kit, cloud.door("studio"), "studio", true);
+        pass(SETTLED).await;
+        let now = studio.live.connected("studio", false);
+        assert!(
+            matches!(now.of("studio"), Presence::Connected(_)),
+            "{now:?}"
+        );
     });
 }
 

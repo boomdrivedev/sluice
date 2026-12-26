@@ -26,7 +26,9 @@ host process start afresh as the new one, whatever is queued.
    waits until its drive's cloud has ordered each decision. Upgrade once
    your cloud takes this version's events. If it doesn't yet, nothing on
    such a branch moves, and `sluice status` says what waits, with the
-   cloud's words.
+   cloud's words. Check too that each host's [`[peers]
+   name`](/reference/configuration/#peers), or its host name where it sets
+   none, is the name that it attached to the drive under.
 
 2. **Empty the queue.** Submit nothing more. `sluice overview` names each
    submission that is open: let it land, or take it out with `sluice

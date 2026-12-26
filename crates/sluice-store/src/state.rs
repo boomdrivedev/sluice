@@ -890,7 +890,8 @@ fn facts_refusal_of(store: &OpenStore) -> Option<(String, String)> {
     let refusal = sync.facts_refusal?;
     let since = chrono::DateTime::from_timestamp(refusal.since.unix_timestamp(), 0)?;
     let since = since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    Some((since, Words::of(&refusal.words).to_string()))
+    let words = Words::of(&refusal.words).to_string();
+    Some((since, crate::live::with_way_out(&words)))
 }
 
 /// The events of `branch` that wait for their place in the store's order; none

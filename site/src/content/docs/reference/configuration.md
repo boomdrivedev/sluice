@@ -1333,8 +1333,8 @@ and through another flake's module that imports it: it declares
 or run its checks, each have a file of their own, set up on each host in
 one of the two ways above. Each holds what is that host's alone: its own
 signer and key in `[signing]`, the systems it runs in `[runs] systems`,
-its own bound in `[runs]`, and `[peers] name` where two hosts share a
-name. Each host that lands a branch on GitHub names the app in its own
+its own bound in `[runs]`, and `[peers] name` where the host attached to
+the drive under another name than its host name. Each host that lands a branch on GitHub names the app in its own
 `[forge]`, with the app's key on that host. What the hosts share is the
 branch's policy, whose [`[signers]`](#signersname-who-may-sign-results)
 list each host's public key. The guide
@@ -1511,7 +1511,7 @@ sets either is refused.
 |---|---|
 | `lease` | How long this host waits, having not seen a branch's lead connected to the store, before it takes the lead. It counts by its own clock, never by the time another host wrote. The default is `"5m"`. |
 | `alive` | How long a host may be away from the store before its claims lapse. `sluice host` stays connected to the drive's store while it runs, however long a round or a release takes, and that connection is its sign of life. A claim on a run lapses once its host has not been connected for this long, and another host runs it. It must be shorter than `lease`. The default is `"2m"`. |
-| `name` | What this host is called among the hosts that share a queue: as the lead of a branch, and on the runs it claims. The default is the host's own name; give two instances on one machine a name each. |
+| `name` | What this host is called among the hosts that share a queue: as the lead of a branch, and on the runs it claims. The default is the host's own name. On a drive that syncs it must be the name that this computer attached under, because the cloud refuses any other; `sluice status` then gives the line to write. Where two hosts share a name, attach one again under a name of its own. |
 
 ### `[deliveries]`
 

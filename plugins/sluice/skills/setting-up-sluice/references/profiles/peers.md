@@ -123,8 +123,9 @@ its queues are empty: land or withdraw what is open first.
    above), or, where a tool manages the host's configuration, have the user
    add it there. Keep the key itself out of any store everyone may read. The signer is the name the policy will give it:
    one per kind of host, such as `box` for hosts that run no agents and
-   `sessions` for the hosts agents work on. Set `[peers] name` when two
-   hosts share a host name. On a host that runs only some of the policy's
+   `sessions` for the hosts agents work on. Where the host attached to its
+   drive under another name than its host name, set `[peers] name` to the
+   name it attached under: the cloud refuses any other. On a host that runs only some of the policy's
    systems, set `[runs] systems`; sluice refuses a system the host is not.
 
 3. **Collect each public half as an allowed-signers line**, the principal
@@ -175,4 +176,8 @@ What can go wrong:
   branch from a store that doesn't sync with this one's. Attach both to one
   drive, or have the operator run `sluice branch lead <branch> --from
   <host>` here, which names the submissions that stay behind.
-- **Two hosts go by one name.** Set `[peers] name` on one.
+- **Two hosts go by one name.** Attach one of them to the drive again under
+  a name of its own, and set that as its `[peers] name`.
+- **A status says that the cloud holds this host under another name.** Write
+  the line that the status gives under `[peers]` in this host's own file,
+  then run `sluice host --stop`. The next command starts it again.
