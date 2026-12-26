@@ -102,6 +102,7 @@ fn passed(works: &[&str], n: usize) -> (Kept, Vec<String>) {
             run: 0,
             claim: None,
             every_check: false,
+            failed_step: None,
         };
         kept.line
             .doc

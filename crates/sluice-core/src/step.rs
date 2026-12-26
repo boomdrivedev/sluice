@@ -3611,7 +3611,7 @@ impl Sluice<'_> {
                 takeable: open,
             };
             self.settle(line, now, Request::Look(look)).or_waits()?;
-            let read = self.confirm_refusals(line, &c.id, rules, now)?;
+            let read = self.confirm_refusals(line, &c.id, &gate, now)?;
             if read && !waits.contains(&c.id) {
                 self.judge(line, &c.id, &gate, now)?;
             }
@@ -5543,6 +5543,10 @@ impl Sluice<'_> {
             let (id, run) = (&c.id, &c.placed(i));
             let key = format!("{id}/{i}");
             seen.insert(key.clone());
+            // Its tree was refused as a run of it before this one was read.
+            if !line.owners_at_work(asked).any(|x| x.id == *id) {
+                continue;
+            }
             // A live instance that may take it, with room for its cost,
             // comes first, where every check of it may run on that host by
             // the signer it signs as; a run counts no room of a host outside
@@ -5636,11 +5640,12 @@ impl Sluice<'_> {
             let spared = spared.unwrap_or_default();
             if !spared.is_empty() {
                 let whole = spared.len() == run.checks.len();
-                if whole && !self.passes_unrun(line, &c, i, rules, now)? {
+                let gate = self.gate_at(line, rules, None)?;
+                if whole && !self.passes_unrun(line, &c, &gate, now)? {
                     continue;
                 }
                 let spare = runs::Spare {
-                    gate: self.gate_at(line, rules, None)?,
+                    gate,
                     run: run_ref(id, i),
                     checks: Some(spared),
                 };
@@ -5704,18 +5709,21 @@ impl Sluice<'_> {
         let mut read = BTreeMap::new();
         for (c, i) in open {
             let places = rules.run_places(&placed_checks(&c, &c.runs[i], rules));
-            if !places.is_some_and(|p| p.is_empty()) {
+            // Or its tree was refused as a run of it before this one was read.
+            let gone = !line.owners_at_work(false).any(|x| x.id == c.id);
+            if gone || !places.is_some_and(|p| p.is_empty()) {
                 continue;
             }
             let spared =
                 self.spared(line, &base, rules, &policy.tests, &c.id, i, &mut read, now)?;
             let spared = spared.unwrap_or_default();
             let whole = spared.len() == c.runs[i].checks.len();
-            if spared.is_empty() || (whole && !self.passes_unrun(line, &c, i, rules, now)?) {
+            let gate = self.gate_at(line, rules, None)?;
+            if spared.is_empty() || (whole && !self.passes_unrun(line, &c, &gate, now)?) {
                 continue;
             }
             let spare = runs::Spare {
-                gate: self.gate_at(line, rules, None)?,
+                gate,
                 run: run_ref(&c.id, i),
                 checks: Some(spared),
             };

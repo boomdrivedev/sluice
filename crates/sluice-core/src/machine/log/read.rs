@@ -817,6 +817,7 @@ impl Reads<'_> {
         };
         // Nothing was wrong with the settings that a run was refused for, so
         // whoever refused them could not start it.
+        let step = follows.and_then(|p| p.failed_step.clone());
         let refused = opened.follows.and_then(|n| {
             let before = of.runs.get(n)?;
             let end = before
@@ -824,17 +825,23 @@ impl Reads<'_> {
                 .as_ref()
                 .filter(|end| super::super::holds::unconfirmed(end))?;
             let words = end.settings.first()?.why.clone();
-            Some(Change::StartFailed {
-                run: RunRef {
-                    owner: owner.clone(),
-                    run: n,
-                },
+            let run = RunRef {
+                owner: owner.clone(),
+                run: n,
+            };
+            let none = super::super::checks::lost(&before.checks, &format!("{NOT_STARTED}{words}"));
+            let failed = Change::StartFailed {
+                run: run.clone(),
                 host: starter(before.holder()?),
                 failed: StartFailed {
-                    step: START.into(),
+                    step: step.unwrap_or_else(|| START.into()),
                     words,
                 },
-            })
+            };
+            // Its end is read as that of the start that failed, from which
+            // whoever had it waits.
+            let ended = Box::new(super::super::checks::with_none(&none, self.by.at));
+            Some([failed, Change::EndReadAgain { run, ended }])
         });
         let change = Change::RunOpened {
             owner: owner.clone(),
@@ -844,8 +851,8 @@ impl Reads<'_> {
         if e.runs_every_check {
             self.every_check(line, owner);
         }
-        if let Some(change) = refused {
-            self.make(line, &change);
+        for change in refused.iter().flatten() {
+            self.make(line, change);
         }
         let named = &mut line.doc.named;
         let planned = Planned {
@@ -853,6 +860,7 @@ impl Reads<'_> {
             run,
             claim: None,
             every_check: e.runs_every_check,
+            failed_step: None,
         };
         named.runs.insert(e.run_id.clone(), planned);
         let most = named.planned.entry(owner.clone()).or_default();
@@ -1255,6 +1263,9 @@ impl Reads<'_> {
             ..self.end(outcomes.collect())
         };
         if e.settings_refused {
+            if let Some(planned) = line.doc.named.runs.get_mut(&e.run_id) {
+                planned.failed_step.clone_from(&e.failed_step);
+            }
             ended.settings.push(SettingsRefusal {
                 file: String::new(),
                 line: None,

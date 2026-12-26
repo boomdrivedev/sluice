@@ -9,7 +9,7 @@ use anyhow::Result;
 use sluice_seams::{Formed, Listed, Listing, Rev, SettingsRefusal, SettingsRefused, StartFailed};
 use tracing::{info, warn};
 
-use super::{capped, failed_step, passes_through, run_ref, warn_unstarted, Releases};
+use super::{failed_step, passes_through, run_ref, warn_unstarted, Releases};
 use crate::line::{Line, RunOwner};
 use crate::machine::forming::Gate;
 use crate::machine::holds::{self, Tree};
@@ -17,7 +17,7 @@ use crate::machine::runs::{End, Hold, How};
 use crate::machine::Request;
 use crate::policy::{Policy, Rules};
 use crate::records::HeldEntry;
-use crate::records::{Candidate, CandidateState};
+use crate::records::{Candidate, CandidateState, SystemRun};
 use crate::settings::{gate_entries, unread_keys, GateEntry, SettingsRead};
 use crate::turns::OrWaits;
 use crate::{start_failures, Sluice};
@@ -177,16 +177,29 @@ impl Sluice<'_> {
         now: &str,
     ) -> Result<bool> {
         let c = line.candidate(id).expect("a read candidate").clone();
-        let Some(tree) = self.judge_refused(line, &c, why, now)? else {
-            return Ok(false);
-        };
+        match self.judge_refused(line, &c, why, now)? {
+            Some(tree) => self.fails(line, gate, &c, tree, now),
+            None => Ok(false),
+        }
+    }
+
+    /// Candidate `c`, whose tree the settings check fails as `tree` says,
+    /// written so. Not where the store refused it.
+    fn fails(
+        &self,
+        line: &mut Line,
+        gate: &Gate,
+        c: &Candidate,
+        tree: Tree,
+        now: &str,
+    ) -> Result<bool> {
         let outcome = match &tree {
             Tree::Refused(_) => "failed",
             Tree::Held { .. } => "not-passed",
         };
         let read = holds::Read {
             gate: gate.clone(),
-            combination: id.into(),
+            combination: c.id.clone(),
             found: holds::Found::Fails(tree),
         };
         if self
@@ -197,7 +210,7 @@ impl Sluice<'_> {
             return Ok(false);
         }
         if !c.runs.is_empty() {
-            self.seams.state.unpublish_candidate(&line.branch, id)?;
+            self.seams.state.unpublish_candidate(&line.branch, &c.id)?;
         }
         info!(
             monotonic_counter.sluice.verdicts = 1u64,
@@ -208,17 +221,17 @@ impl Sluice<'_> {
         Ok(true)
     }
 
-    /// Whether run `i` of candidate `c`, no check of which its combination
-    /// can change, may end with no job started for it: a job's start makes
+    /// Whether a run of candidate `c`, no check of which its combination can
+    /// change, may end with no job started for it: a job's start makes
     /// the settings check, so this host makes it in its place. A tree that
-    /// fails it has the run ended by it; where the runner could not be
-    /// started the run stays open, read again at the next round.
+    /// fails it is judged at once, since no claim of the run can end it;
+    /// where the runner could not be started the run stays open, read again
+    /// at the next round.
     pub(super) fn passes_unrun(
         &self,
         line: &mut Line,
         c: &RunOwner,
-        i: usize,
-        rules: &Rules,
+        gate: &Gate,
         now: &str,
     ) -> Result<bool> {
         match self.refusals_at(&line.branch, &c.revision, line.doc.base.as_ref()) {
@@ -228,14 +241,9 @@ impl Sluice<'_> {
             }
             Ok(why) => {
                 self.read_again(line, now)?;
-                let end = End {
-                    run: run_ref(&c.id, i),
-                    hold: Hold::Open,
-                    rules: rules.clone(),
-                    left: false,
-                    how: How::Refused(why),
-                };
-                self.end_in(line, now, end).or_waits()?;
+                if line.candidate(&c.id).is_some() {
+                    self.refuse(line, gate, &c.id, why, now)?;
+                }
                 Ok(false)
             }
             Err(e) if passes_through(&e) => Err(e),
@@ -277,13 +285,7 @@ impl Sluice<'_> {
         };
         let refused = match read {
             SettingsRead::Refused(refused) => refused,
-            SettingsRead::Read(_) => vec![SettingsRefusal {
-                file: crate::policy::POLICY_PATH.into(),
-                entry: Some(format!("[pools.{pool}]")),
-                why: why.clone(),
-                sluice: self.peer.version.clone(),
-                ..SettingsRefusal::default()
-            }],
+            SettingsRead::Read(_) => vec![self.gives_no_setup(pool, why.clone())],
         };
         let end = End {
             run: run_ref(&c.id, i),
@@ -299,6 +301,50 @@ impl Sluice<'_> {
             self.end_in(l, &self.now(), end.clone())?;
             Ok(())
         })
+    }
+
+    /// The refusal of a tree that gives the machines of `pool` no setup, for
+    /// `why`.
+    fn gives_no_setup(&self, pool: &str, why: String) -> SettingsRefusal {
+        SettingsRefusal {
+            file: crate::policy::POLICY_PATH.into(),
+            entry: Some(format!("[pools.{pool}]")),
+            why,
+            sluice: self.peer.version.clone(),
+            ..SettingsRefusal::default()
+        }
+    }
+
+    /// What the tree of `c` lacks for the pools that had its refused runs: a
+    /// tree that passes the settings check can still name no setup for one,
+    /// as where it renames that pool ([`Sluice::refused_dispatch`]).
+    fn lacks_setups(&self, line: &Line, c: &Candidate) -> Result<Vec<SettingsRefusal>> {
+        let Some(base) = &line.doc.base else {
+            return Ok(Vec::new());
+        };
+        let Some(policy) = self.policy_at(base)? else {
+            return Ok(Vec::new());
+        };
+        let mut lacks = Vec::new();
+        for i in holds::to_confirm(&RunOwner::from(c)) {
+            let pool = c.runs[i].holder().and_then(|by| by.strip_prefix("pool/"));
+            let pool = pool.and_then(|by| by.split('/').next());
+            let known = |p: &&crate::policy::Pool| Some(p.name.as_str()) == pool;
+            // A pool on GitHub alone has a setup.
+            let Some(pool) = policy.pools.iter().find(known) else {
+                continue;
+            };
+            if pool.kind.0 != "github" {
+                continue;
+            }
+            if let Err(why) = self.setup_at(&c.revision, &pool.name)? {
+                let refusal = self.gives_no_setup(&pool.name, why);
+                if !lacks.contains(&refusal) {
+                    lacks.push(refusal);
+                }
+            }
+        }
+        Ok(lacks)
     }
 
     /// The pools of `policy`, the branch's own, that its own fault makes
@@ -348,67 +394,55 @@ impl Sluice<'_> {
         Ok(())
     }
 
-    /// Each run of candidate `id` that a pool's job ended for a refusal it
-    /// read, read here, since the job's word is unsigned: ended failed by
-    /// the settings check for this host's own refusals where it reads one
-    /// too. Otherwise the tree has no fault, and what refused it is outside
-    /// the tree, as an older sluice in the job that does not know a setup:
-    /// the run is one that could not start, which blames no one, and its
-    /// pool waits before it is tried again, its fault holding what the job
-    /// refused and the version of the sluice that did
+    /// The tree of candidate `id`, read here where a run of it ended for a
+    /// refusal of the settings check, whichever host or pool's job made it:
+    /// its end holds the words alone. A tree that this host refuses too is
+    /// judged for what it reads. Otherwise the tree has no fault, and what
+    /// refused it is outside the tree, as an older sluice in the job that
+    /// does not know a setup: the run is one that could not start, which
+    /// blames no one, and the run that follows it says so
     /// (`a-run-whose-gate-never-started-blames-no-one@37faf01a03a0`).
-    /// Whether each was read: one this host could not read, its runner not
-    /// started, stands as the job ended it, for the next round to read.
+    /// Whether the candidate may be judged by the ends of its runs: not where
+    /// this host could not read its tree, its runner not started, nor where
+    /// the store refused the verdict. The next round reads it again.
     pub(super) fn confirm_refusals(
         &self,
         line: &mut Line,
         id: &str,
-        rules: &Rules,
+        gate: &Gate,
         now: &str,
     ) -> Result<bool> {
         // The reading of its runs can end it.
-        let Some(c) = line.candidate(id).map(RunOwner::from) else {
+        let Some(c) = line.candidate(id).cloned() else {
             return Ok(true);
         };
-        let mut every = true;
-        for i in holds::to_confirm(&c) {
-            let r = &c.runs[i];
-            let Some(ended) = &r.ended else {
-                continue;
-            };
-            let refused = match self.refusals_at(&line.branch, &c.revision, line.doc.base.as_ref())
-            {
-                Ok(refused) => refused,
-                Err(e) if passes_through(&e) => return Err(e),
-                Err(e) => {
-                    self.note_unread(line, &e, now)?;
-                    every = false;
-                    continue;
-                }
-            };
-            self.read_again(line, now)?;
-            let holder = r.holder().unwrap_or(&self.peer.name);
-            let host = start_failures::pool_of(holder).unwrap_or_else(|| holder.into());
-            let outside = refused_elsewhere(&ended.settings);
-            let confirm = holds::Confirm {
-                run: run_ref(id, i),
-                rules: rules.clone(),
-                refused,
-                outside: outside.clone(),
-                host: host.clone(),
-            };
-            let confirmed = self.starts_failed(line, |line| {
-                self.settle(line, now, Request::Confirm(confirm.clone()))
-            });
-            let Some((_, begun)) = confirmed.or_waits()? else {
-                every = false;
-                continue;
-            };
-            if begun {
-                warn_unstarted(&line.branch, &host, &outside);
-            }
+        if holds::to_confirm(&RunOwner::from(&c)).is_empty() {
+            return Ok(true);
         }
-        Ok(every)
+        let refused = match self.refusals_at(&line.branch, &c.revision, line.doc.base.as_ref()) {
+            Ok(refused) => refused,
+            Err(e) if passes_through(&e) => return Err(e),
+            Err(e) => {
+                self.note_unread(line, &e, now)?;
+                return Ok(false);
+            }
+        };
+        self.read_again(line, now)?;
+        let refused = match refused.is_empty() {
+            true => self.lacks_setups(line, &c)?,
+            false => refused,
+        };
+        if refused.is_empty() {
+            warn_refused_elsewhere(line, &c);
+            return Ok(true);
+        }
+        // Beside a check that failed on its own, the tree is no fault of the
+        // branch's that keeps the work waiting.
+        let cut = |r: &SystemRun| r.ended.as_ref().is_some_and(|e| e.timed_out);
+        match c.failed.is_empty() && !c.runs.iter().any(cut) {
+            true => self.refuse(line, gate, id, refused, now),
+            false => self.fails(line, gate, &c, Tree::Refused(refused), now),
+        }
     }
 
     /// What the settings check refuses in the tree `rev` holds, by both of
@@ -610,21 +644,28 @@ fn is_of(r: &SettingsRefusal, e: &GateEntry) -> bool {
     of && r.entry.as_deref() == Some(e.entry.as_str())
 }
 
-/// What a pool's job refused in a tree that has no fault, as a start that
-/// failed: at the step `setup` where it is a pool's setup.
-fn refused_elsewhere(refused: &[SettingsRefusal]) -> StartFailed {
-    let of_setup = |r: &SettingsRefusal| {
-        let entry = r.entry.as_deref().unwrap_or_default();
-        entry.starts_with("[pools.") && entry.ends_with("] setup")
-    };
-    let step = match refused.iter().any(of_setup) {
-        true => StartFailed::SETUP,
-        false => StartFailed::START,
-    };
-    let words: Vec<String> = refused.iter().map(ToString::to_string).collect();
-    StartFailed {
-        step: step.into(),
-        words: capped(&words.join("; ")),
+/// The operator is told of each host and pool that begins to refuse the tree
+/// of `c`, in which this host finds no fault.
+fn warn_refused_elsewhere(line: &Line, c: &Candidate) {
+    for i in holds::to_confirm(&RunOwner::from(c)) {
+        let r = &c.runs[i];
+        let (Some(holder), Some(ended)) = (r.holder(), &r.ended) else {
+            continue;
+        };
+        let host = start_failures::pool_of(holder).unwrap_or_else(|| holder.into());
+        let mut standing = line.doc.start_failures.iter();
+        if standing.any(|f| f.host == host && f.system == r.system && !f.asked) {
+            continue;
+        }
+        let named = &line.doc.named;
+        let step = named.run_id(&run_ref(&c.id, i));
+        let step = step.and_then(|id| named.runs.get(id)?.failed_step.clone());
+        let words: Vec<String> = ended.settings.iter().map(ToString::to_string).collect();
+        let failed = StartFailed {
+            step: step.unwrap_or_else(|| StartFailed::START.into()),
+            words: words.join("; "),
+        };
+        warn_unstarted(&line.branch, &host, &failed);
     }
 }
 

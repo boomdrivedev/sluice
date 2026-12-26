@@ -15,13 +15,12 @@
 use crate::stored;
 use std::time::Duration;
 
+use serde_json::{from_value, json};
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
-use sluice_core::line::Line;
 use sluice_core::policy::POLICY_PATH;
-use sluice_core::records::{
-    Event, GateHold, HeldEntry, RunState, StartFailure, State, SystemRun, SETTINGS_CHECK,
-};
+use sluice_core::records::{Event, RunState, StartFailure, State, SystemRun, SETTINGS_CHECK};
 use sluice_core::{JobRead, JobStart, Peer, Requester, Sluice, Started, SubmitRefusal, Unsigned};
+use sluice_events::Event as Said;
 use sluice_seams::{Job, StartFailed, State as _};
 
 /// What a toolchain that fails to enter says.
@@ -927,10 +926,12 @@ fn a_tree_whose_setup_sluice_does_not_list_starts_no_job() {
             .expect("the ask is taken");
         h.sluice().ask_checks(&asked).unwrap();
         let round = || {
-            h.w().be_host("lead");
+            // The host that took the submissions leads: it alone knows whom
+            // to tell of them.
+            h.w().be_host("this-host");
             h.w().no_room();
             let peer = Peer {
-                name: "lead".into(),
+                name: "this-host".into(),
                 signer: Some("box".into()),
                 version: Some("0.9.1".into()),
                 ..Peer::default()
@@ -1124,6 +1125,36 @@ fn a_mend_that_drops_the_pool_waits_for_a_host_and_blames_no_one() {
     assert!(h.sub(known).failed.is_empty());
 }
 
+/// Writes the event that `name` makes of `fields` into the branch, as a sluice
+/// of another version that runs on the lead's computer: a decision of its
+/// term where `decides` is set.
+fn says(
+    h: &Harness,
+    id: &str,
+    mut fields: serde_json::Value,
+    decides: bool,
+    name: impl FnOnce(serde_json::Value) -> serde_json::Result<Said>,
+) {
+    let terms = h.w().events().into_iter().filter_map(|e| match e {
+        Said::LeadAcquired(e) => Some(e.lead_term),
+        _ => None,
+    });
+    let term = terms.last().expect("a host leads");
+    fields["at"] = json!("2026-10-11T09:00:05Z");
+    fields["branch"] = json!(BRANCH);
+    fields["branch_has_remote"] = json!(true);
+    fields["cause"] = json!(null);
+    fields["event_id"] = json!(format!("{id}-of-another"));
+    fields["host"] = json!("lead");
+    fields["repository"] = json!("this-repository");
+    if decides {
+        fields["lead_term"] = json!(term);
+    }
+    let event = name(fields).expect("the event's form");
+    h.w().be_host("lead");
+    h.w().says(BRANCH, event);
+}
+
 /// A run that a sluice which knows the setup opened and claimed for the
 /// pool, dispatched by one that does not, on a branch that names that setup
 /// itself: no job starts, and nobody is blamed for the branch's own fault,
@@ -1138,41 +1169,55 @@ fn a_run_another_sluice_claimed_is_not_blamed_for_the_branchs_own_fault() {
         h.elsewhere(&[(POLICY_PATH, Some(&setup_policy("bun")))]);
         let one = queued_with(&h, "unit/a", "agent-a", &tree);
         keeper(&h).step(BRANCH).unwrap();
-        {
-            // As the sluice that knows `bun` left it.
-            let s = h.sluice();
-            let state = s.seams().state;
-            let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
-            line.doc.gate_held = None;
-            let revision = h.w().work(
-                &h.tip(),
-                &[(POLICY_PATH, Some(&tree)), ("a/lib", Some("a2"))],
-            );
-            let opened = "2026-10-11T09:00:05Z";
-            let candidate = serde_json::json!({
-                "id": "c9",
-                "on": h.tip(),
-                "submissions": [one],
-                "revision": revision,
-                "state": "testing",
-                "opened": opened,
-                "runs": [{
-                    "system": "linux-x64",
-                    "checks": ["#gate"],
-                    "state": "claimed",
-                    "place": "sluice/try/bolt/x/1",
-                    "opened": opened,
-                    "claim": {
-                        "by": format!("pool/github/1-{}", &revision.as_str()[..12]),
-                        "at": opened,
-                    },
-                }],
+        // As the sluice that knows `bun` left it: no problem of the branch,
+        // and the run claimed for the pool.
+        for problem in h.doc().named.problems {
+            let fixed = json!({ "problem_id": problem.id, "fixed_revision": null });
+            says(&h, "fixed", fixed, true, |f| {
+                from_value(f).map(Said::BranchProblemFixed)
             });
-            line.doc.candidates = vec![serde_json::from_value(candidate).unwrap()];
-            line.sub_mut(one).state = State::Testing;
-            let _lock = state.lock(BRANCH).unwrap().expect("the branch's lock");
-            h.w().rewrite(BRANCH, line.version, line.changes());
         }
+        assert!(h.doc().gate_held.is_none());
+        let revision = h.w().work(
+            &h.tip(),
+            &[(POLICY_PATH, Some(&tree)), ("a/lib", Some("a2"))],
+        );
+        let formed = json!({
+            "combination_id": "c9",
+            "branch_revision": h.tip(),
+            "combined_revision": revision,
+            "submission_ids": [h.sub(one).uid],
+        });
+        says(&h, "formed", formed, true, |f| {
+            from_value(f).map(Said::CombinationFormed)
+        });
+        let planned = json!({
+            "run_id": "c9-run",
+            "combination_id": "c9",
+            "check_request_id": null,
+            "branch_revision": null,
+            "planned_run_count": 1,
+            "checks": ["#gate"],
+            "platform": "linux-x64",
+            "ignore_cache": false,
+            "retry_of_run_id": null,
+            "runs_every_check": false,
+        });
+        says(&h, "planned", planned, true, |f| {
+            from_value(f).map(Said::RunPlanned)
+        });
+        let claimed = json!({
+            "run_id": "c9-run",
+            "pool": "github",
+            "pool_job_number": 1,
+            "runs_every_check": false,
+        });
+        says(&h, "claimed", claimed, false, |f| {
+            from_value(f).map(Said::RunClaimed)
+        });
+        let claim = runs(&h)[0].holder().map(str::to_string);
+        let by = format!("pool/github/1-{}", &revision.as_str()[..12]);
+        assert_eq!(claim, Some(by), "the pool has it");
         for _ in 0..3 {
             keeper(&h).step(BRANCH).unwrap();
         }
@@ -1196,23 +1241,26 @@ fn a_wait_on_a_setup_ends_once_a_sluice_that_knows_it_leads() {
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     let one = h.submit("unit/a");
     let tip = h.tip();
-    {
-        // As an older sluice, to which `proto` was unknown, left it.
-        let s = h.sluice();
-        let state = s.seams().state;
-        let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
-        line.doc.gate_held = Some(GateHold {
-            entries: vec![HeldEntry {
-                check: "[pools.github] setup".into(),
-                why: "[pools.github] setup names proto, which sluice does not know".into(),
-            }],
-            at: tip.clone(),
-            ids: vec![one],
-            since: "2026-10-11T09:00:00Z".into(),
-        });
-        let _lock = state.lock(BRANCH).unwrap().expect("the branch's lock");
-        h.w().rewrite(BRANCH, line.version, line.changes());
-    }
+    // As an older sluice, to which `proto` was unknown, left it.
+    keeper(&h).keeps(BRANCH).unwrap();
+    let moved = json!({ "from_revision": null, "to_revision": tip });
+    says(&h, "moved", moved, true, |f| {
+        from_value(f).map(Said::BranchMoved)
+    });
+    let found = json!({
+        "problem_id": "p1",
+        "reason": "settings_invalid",
+        "check": "[pools.github] setup",
+        "file": POLICY_PATH,
+        "error_message": "[pools.github] setup names proto, which sluice does not know",
+        "branch_revision": tip,
+        "waiting_submission_ids": [h.sub(one).uid],
+    });
+    says(&h, "found", found, true, |f| {
+        from_value(f).map(Said::BranchProblemFound)
+    });
+    let held = h.doc().gate_held.expect("the branch waits");
+    assert_eq!((held.at, held.ids), (tip.clone(), vec![one]));
     keeper(&h).step(BRANCH).unwrap();
     assert!(h.doc().gate_held.is_none(), "the wait ends");
     assert_eq!(h.tip(), tip, "at the same revision");

@@ -231,6 +231,10 @@ pub struct Planned {
     /// What the combination changes could not be read, so every check runs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub every_check: bool,
+    /// The step that its start failed at, where whoever had it refused the
+    /// settings, until the lead has read them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_step: Option<String>,
 }
 
 /// What the events name by ids of their own, for what still waits.

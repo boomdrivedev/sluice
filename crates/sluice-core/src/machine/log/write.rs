@@ -15,7 +15,7 @@ use crate::records::{
 };
 use sluice_events::{v8, Event};
 use sluice_seams::{
-    ActKind, ActResult, Enforced, NotRun, Outcome, Rev, SignedRun, Source, TaskResult,
+    ActKind, ActResult, Enforced, NotRun, Outcome, Rev, SignedRun, Source, StartFailed, TaskResult,
 };
 
 /// The decision that `changes` are of.
@@ -1055,6 +1055,11 @@ impl Says<'_> {
         let reported = !refused && (end.reported || !ended.outcomes.values().all(none));
         if !reported {
             let own = claim.client == self.decision.turn.client;
+            // Whoever had it does not know the setup that the pool names.
+            let setup = ended.settings.iter().any(|r| {
+                let entry = r.entry.as_deref().unwrap_or_default();
+                entry.starts_with("[pools.") && entry.ends_with("] setup")
+            });
             let settings = ended.settings.iter().map(ToString::to_string);
             let settings = settings.collect::<Vec<_>>().join("; ");
             let settings = refused.then_some(settings);
@@ -1072,7 +1077,7 @@ impl Says<'_> {
                     output_sha256: end.printed.map(wire::output_digest),
                     file_host: end.printed.map(|_| self.decision.turn.host.clone()),
                     pool_job_url: end.page.map(str::to_string),
-                    failed_step: end.step,
+                    failed_step: end.step.or(setup.then(|| StartFailed::SETUP.into())),
                     settings_refused: refused,
                     lead_term: (!own).then(|| self.term()),
                 }
