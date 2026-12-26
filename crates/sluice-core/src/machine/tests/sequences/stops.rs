@@ -559,6 +559,19 @@ impl Rounds {
     }
 
     fn submit_from(&mut self, drive: &str, works: &[&str], n: u64, launch: &str, began: u64) {
+        self.submit_with(drive, works, n, launch, Some(began));
+    }
+
+    /// `works` of `launch`, whose first event has the number `began` in the
+    /// log of `drive`, where the ask names it.
+    fn submit_with(
+        &mut self,
+        drive: &str,
+        works: &[&str],
+        n: u64,
+        launch: &str,
+        began: Option<u64>,
+    ) {
         let mut request = submit(works[0], n);
         request.drive = Some(drive.into());
         request.read.tip = Some(self.w.tip.clone());
@@ -569,7 +582,7 @@ impl Rounds {
         for (work, head) in works.iter().zip(&mut request.heads) {
             head.submitted.head = commit(&format!("{work}-{launch}"));
             head.launch = Some(launch.into());
-            head.launch_event = Some(began);
+            head.launch_event = began;
         }
         self.tell(ASKS, Request::Submit(request));
     }
@@ -864,6 +877,14 @@ sequences! {
         r.submit_from("work", &["x"], 2, "two", 3);
         r.until("landed", |w| w.state(2).is_out());
         r.submit_from("home", &["x"], 3, "zero", 5);
+    } => &[LANDED, LANDED, LEFT];
+
+    work_of_a_launch_with_no_number_is_compared_by_its_arrival: |r| {
+        r.submit_of(&["x"], 1, "newer", 9);
+        r.until("landed", |w| w.state(1).is_out());
+        r.submit_with("home", &["x"], 2, "unnumbered", None);
+        r.until("landed", |w| w.state(2).is_out());
+        r.submit_of(&["x"], 3, "older", 3);
     } => &[LANDED, LANDED, LEFT];
 
     a_group_with_older_work_leaves_whole: |r| {

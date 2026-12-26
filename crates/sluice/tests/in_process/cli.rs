@@ -4015,6 +4015,28 @@ fn json(out: &str) -> serde_json::Value {
     serde_json::from_str(out).unwrap_or_else(|e| panic!("{e}: {out}"))
 }
 
+/// An ask of `sluice host` gives its priority past the check of a command's
+/// own arguments, and one that the forms can not hold changes nothing.
+#[test]
+fn an_amend_with_a_priority_past_every_reader_is_refused() {
+    let f = setup();
+    f.world.hold_runs(true);
+    work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
+    sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--no-wait"]);
+    let written = f.world.events().len();
+    for asks in [i64::MIN, -(1 << 53), 1 << 53, i64::MAX] {
+        let mut cli = Cli::try_parse_from(["sluice", "amend", "1"]).unwrap();
+        let Some(sluice::Command::Amend { priority, .. }) = &mut cli.command else {
+            panic!("an amend");
+        };
+        *priority = Some(asks);
+        let (code, out) = sluice_cli(&f, cli);
+        assert_eq!(code, 64, "{out}");
+        assert!(out.contains(&format!("--priority {asks} is not between")));
+    }
+    assert_eq!(f.world.events().len(), written);
+}
+
 /// `--json` on amend and withdraw: one document each, and a refusal is
 /// the error document with the commands its text names.
 #[test]

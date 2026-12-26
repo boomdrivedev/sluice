@@ -727,6 +727,45 @@ fn an_ask_with_a_long_title_is_given_back() {
     assert_eq!(count(&w, |e| matches!(e, Event::WorkSubmitted(_))), 2);
 }
 
+/// A request names who asked, and a combination's end how many are tested at
+/// once from then on.
+#[test]
+fn the_events_say_who_asked_and_how_many_are_tested_at_once() {
+    let mut w = waiting(&["a"], &["x", "y"]);
+    w.make(A, amend(2, None, Some(5)));
+    let asked = w.log.iter().find_map(|(e, _)| match e {
+        Event::ReorderRequested(e) => Some(e.requested_by.clone()),
+        _ => None,
+    });
+    assert_eq!(asked.as_deref(), Some("operator"));
+
+    w.make(A, amend(2, None, Some(0)));
+    w.form(A);
+    w.test(A, &[1], Outcomes::Fail);
+    w.judge(A, &[1]).unwrap();
+    w.order(A);
+    let most = w.log.iter().find_map(|(e, _)| match e {
+        Event::CombinationFailed(e) => usize::try_from(e.max_parallel_combinations).ok(),
+        _ => None,
+    });
+    assert!(most.is_some_and(|most| most > 0));
+    assert_eq!(most, Some(w.line().doc.window));
+}
+
+/// That its events have their places wakes who waits for them. The lead asks
+/// the remote for the branch on news of it alone.
+#[test]
+fn a_place_in_the_order_has_the_lead_read_nothing_again() {
+    let mut w = waiting(&["a"], &["x"]);
+    let written = w.log.len();
+    let told = w.hear(A, &Message::EventsConfirmed).unwrap();
+    assert!(told.is_empty(), "{told:?}");
+    let news = w.hear(A, &Message::News).unwrap();
+    assert!(news.iter().any(|act| matches!(act.job(), Job::Read(_))));
+    w.order(A);
+    assert_eq!(w.log.len(), written);
+}
+
 /// What a run's end says of each check reaches every computer: the names of
 /// the tests that failed, those that are in quarantine apart, and where what
 /// it printed is. The computer that keeps the report reads the rest there.
@@ -777,6 +816,8 @@ fn a_runs_end_names_the_tests_that_failed() {
         assert_eq!(check.quarantined_tests_failed, [held, flaky]);
         assert_eq!(check.quarantined_tests_passed, ["t::held too"]);
         assert_eq!(end.duration_ms, Some(7));
+        // Whoever would read the whole of it knows where it is.
+        assert_eq!(end.file_host.as_deref(), Some("a"));
         assert_eq!(w.state(1) == State::Passed, passes);
         for keeps in [true, false] {
             if !keeps {
