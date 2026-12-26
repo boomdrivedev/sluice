@@ -630,13 +630,13 @@ fn a_missing_file_is_named_as_the_store_takes_it() {
                 task: "a:test".into(),
                 key: "k".into(),
                 why: "its key names a file".into(),
-                file: Some("data/sk-learn-regression-of-the-model.json".into()),
+                file: Some("data/sk-4f8a1c9b2d7e6a5f3b0c8d1e.json".into()),
             }],
         )],
     };
     w.make(A, Request::Lacks(lacks));
     let hold = w.line().doc.key_held.unwrap();
-    assert!(!hold.file.contains("sk-learn"), "{}", hold.file);
+    assert!(!hold.file.contains("sk-4f8a"), "{}", hold.file);
     assert_eq!(hold.file, crate::told::name(&hold.file));
 }
 

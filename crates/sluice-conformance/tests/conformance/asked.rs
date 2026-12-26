@@ -1259,7 +1259,7 @@ fn a_tag_of_many_tasks_asked_for_again_opens_no_second_run() {
     assert_eq!(asked(&h)[0].runs.len(), runs);
     assert_eq!(h.w().started().len(), started);
 
-    let refused = read(&h, tip.as_str(), &["data/sk-learn-regression-of-the-model"]);
+    let refused = read(&h, tip.as_str(), &["data/sk-4f8a1c9b2d7e6a5f3b0c8d1e"]);
     let Err(AskRefusal::Unfit(why)) = refused else {
         panic!("{refused:?}");
     };

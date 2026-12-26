@@ -589,13 +589,13 @@ mod tests {
         assert_eq!(said.failed_test_count, None);
         assert_eq!(said.duration_ms, Some((1 << 53) - 1));
         // The store takes a task's name that reads as a secret of a vendor.
-        let task = "data:sk-learn-regression-of-the-model".to_string();
+        let task = "data:sk-4f8a1c9b2d7e6a5f3b0c8d1e".to_string();
         let said = item(&ResultLine { task, ..line() });
         assert_eq!(
             said.check,
-            crate::told::name("data:sk-learn-regression-of-the-model")
+            crate::told::name("data:sk-4f8a1c9b2d7e6a5f3b0c8d1e")
         );
-        assert!(!said.check.contains("sk-learn"), "{}", said.check);
+        assert!(!said.check.contains("sk-4f8a"), "{}", said.check);
         let unknown = executor_of(None, None, (None, None), None, None, None);
         assert_eq!(unknown.kind, UNKNOWN);
         assert!(!unknown.confined);
