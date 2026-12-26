@@ -806,6 +806,74 @@ fn a_tag_whose_pool_jobs_are_lost_is_read_by_its_tasks() {
     assert_eq!(h.w().launches().len(), 2, "nothing of it is left to run");
 }
 
+/// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`: a
+/// check that failed on one system, or gave no result there as often as it is
+/// tried, runs there again when it is asked for again, and not on the system
+/// that it passed on last.
+#[test]
+fn a_check_that_failed_on_one_system_is_asked_for_again() {
+    for fails in [true, false] {
+        let h = placed(
+            "runners = { linux-x64 = \"ubuntu-24.04\", linux-arm64 = \"ubuntu-24.04-arm\" }\n\
+             \n[runs_on]\n\"a:tools\" = [\"forge\"]\n\
+             \n[branches.\"bolt/*\".systems_for]\n\"a:tools\" = [\"linux-arm64\", \"linux-x64\"]\n",
+        );
+        let tip = h.tip();
+        let on_system = |system: &str| -> Vec<String> {
+            let launches = h.w().launches().into_iter();
+            let there = launches.filter(|l| l.system.as_deref() == Some(system));
+            there.map(|l| l.claim).collect()
+        };
+        ask(&h, &tip, &["a:tools"]);
+        on(&h, "a").step(BRANCH).unwrap();
+        let end = |system: &str, outcome| {
+            let signed = SignedResult {
+                check: "a:tools".into(),
+                outcome,
+                replayed: false,
+            };
+            let claim = on_system(system).pop().expect("its job");
+            let uncounted = Unsigned::Uncounted;
+            let ended = on(&h, "a").end_claimed(BRANCH, &claim, &[signed], &[], "", uncounted);
+            assert!(ended.unwrap());
+        };
+        match fails {
+            true => end("linux-arm64", Outcome::Fail),
+            false => {
+                for n in 1..=3 {
+                    let claims = on_system("linux-arm64");
+                    assert_eq!(claims.len(), n);
+                    let lost = Job::Ended {
+                        recorded: false,
+                        why: Some("its job was cancelled".into()),
+                    };
+                    h.w().move_job(&claims[n - 1], lost);
+                    on(&h, "a").step(BRANCH).unwrap();
+                }
+            }
+        }
+        // The run that passed is the last that holds the check.
+        end("linux-x64", Outcome::Pass);
+        h.w().signs_as("forge");
+        let mut pass = result(&tip, "a:tools", "k1", Outcome::Pass, "2026-12-15T09:00:00Z");
+        pass.signer = Some("forge".into());
+        pass.system = Some("linux-x64".into());
+        record(&h, &pass);
+        h.w().signs_as("box");
+        on(&h, "a").step(BRANCH).unwrap();
+        let checks = answer(&h, &tip, &["a:tools"]).checks;
+        assert_eq!(checks[0].state, Stands::Failed);
+        assert!(asked(&h)[0].ended());
+
+        let before = (on_system("linux-arm64").len(), on_system("linux-x64").len());
+        ask(&h, &tip, &["a:tools"]);
+        assert_eq!(wanted(&h), [(tip.clone(), "a:tools".to_string())]);
+        on(&h, "a").step(BRANCH).unwrap();
+        let after = (on_system("linux-arm64").len(), on_system("linux-x64").len());
+        assert_eq!(after, (before.0 + 1, before.1), "where it failed alone");
+    }
+}
+
 /// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`:
 /// what a pool's job reports of the checks it signed nothing of tells how
 /// its run ended: a check failed by a task it depends on failed, the time

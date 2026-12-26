@@ -880,23 +880,20 @@ impl Reads<'_> {
         Some(())
     }
 
-    /// A check is asked for at a landed revision. One that a run there holds,
-    /// or passed, is not run again for it. One that failed there is: whoever
-    /// asks again wants to know whether it still does.
+    /// A check is asked for at a landed revision. One that a run holds still,
+    /// or that passed, on each system that it ran on is not run again for it.
+    /// One that failed on any is: whoever asks again wants to know whether it
+    /// still does.
     fn asked(&mut self, line: &mut Line, e: &v8::CheckRequested) -> Option<()> {
         let check = e.check.as_ref()?;
         let revision = Rev::new(&e.revision);
         let asked = line.doc.asked.iter().find(|a| a.id == e.check_request_id);
-        let held = asked.is_some_and(|a| {
-            let mut runs = a.runs.iter().filter(|r| r.checks.contains(check));
-            let gave = |r: &SystemRun| match &r.ended {
-                Some(end) if r.state.done() => {
-                    end.outcomes.values().all(|o| *o == CheckOutcome::Passed)
-                }
-                _ => true,
-            };
-            runs.next_back().is_some_and(gave)
-        });
+        let named = [check.clone()];
+        let tasks = match e.matching_checks.is_empty() {
+            true => &named[..],
+            false => &e.matching_checks[..],
+        };
+        let held = asked.is_some_and(|a| a.holds_or_passed(tasks));
         if held {
             return None;
         }

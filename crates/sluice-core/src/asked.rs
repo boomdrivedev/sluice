@@ -401,6 +401,40 @@ impl AskedChecks {
         in_a_row(&self.runs, last) >= NOT_RUN_BOUND
     }
 
+    /// Whether `tasks` need no run for one more request of them, by the ends of
+    /// the runs alone: on each system that they ran on, the last chain that
+    /// holds them goes on with one of them, or passed them all. What else such
+    /// a run held is no matter of theirs.
+    pub(crate) fn holds_or_passed(&self, tasks: &[String]) -> bool {
+        let mut last: BTreeMap<Option<&str>, Vec<usize>> = BTreeMap::new();
+        for chain in chains(&self.runs) {
+            let root = &self.runs[chain[0]];
+            let holds = self.tasks_of_all(&root.checks);
+            if tasks.iter().all(|t| holds.contains(t)) {
+                last.insert(root.system.as_deref(), chain);
+            }
+        }
+        let rests = |chain: &Vec<usize>| {
+            let left = self.tasks_of_all(&self.left(chain));
+            tasks.iter().any(|t| left.contains(t)) || self.passed(chain, tasks)
+        };
+        !last.is_empty() && last.values().all(rests)
+    }
+
+    /// Whether the last end in `chain` that says something of each of `tasks`,
+    /// by its own name or by one that stands for it, says that it passed.
+    fn passed(&self, chain: &[usize], tasks: &[String]) -> bool {
+        tasks.iter().all(|task| {
+            let said = chain.iter().rev().find_map(|n| {
+                let ends = &self.runs[*n].ended.as_ref()?.outcomes;
+                let of_name = |(name, _): &(&String, _)| self.tasks_of(name).contains(task);
+                ends.get(task)
+                    .or_else(|| ends.iter().find(of_name).map(|(_, end)| end))
+            });
+            said == Some(&CheckOutcome::Passed)
+        })
+    }
+
     /// The last chain on `system` whose first run holds every one of
     /// `tasks`; on any system where it is `None`.
     fn chain_of(&self, tasks: &[String], system: Option<&str>) -> Option<Vec<usize>> {

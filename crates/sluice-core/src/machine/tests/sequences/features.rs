@@ -909,6 +909,71 @@ fn a_check_that_two_hosts_ask_for_runs_once() {
     assert!(entry.ended() && !entry.checks[0].wanted);
 }
 
+/// A request that comes late, of a check that passed in a run where another
+/// failed, has its answer there: nothing of it waits for a run.
+#[test]
+fn a_late_ask_of_a_check_that_passed_beside_a_failed_one_rests() {
+    let mut w = passed(&["a", "b"], &["x"]);
+    lands(&mut w, A);
+    let revision = w.tip.clone();
+    let ask = |w: &World, host, checks: &[&str]| {
+        let asked = checks.iter().map(|check| AskedFor {
+            check: check.to_string(),
+            tasks: vec![check.to_string()],
+        });
+        Request::Ask(Ask {
+            gate: w.gate(host),
+            revision: revision.clone(),
+            checks: asked.collect(),
+            results: Vec::new(),
+            by: "ann".into(),
+        })
+    };
+    let (both, late) = (ask(&w, A, &["a:test", "b:test"]), ask(&w, B, &["a:test"]));
+    w.ask(B, late).unwrap();
+    w.make(A, both);
+    let id = w.line().doc.asked[0].id.clone();
+    let open = OpenAsked {
+        gate: w.gate(A),
+        ask: id.clone(),
+        results: Vec::new(),
+    };
+    w.make(A, Request::OpenAsked(open));
+    let checks = w.line().doc.asked[0].runs[0].checks.clone();
+    assert_eq!(checks, ["a:test", "b:test"], "one run holds both");
+    let run = RunRef { owner: id, run: 0 };
+    let claim = Claim {
+        rules: rules("a:test"),
+        run: run.clone(),
+        by: By::Host(Claimer {
+            name: w.hosts[A].name.into(),
+            signer: None,
+            systems: None,
+            home: None,
+            listed: false,
+        }),
+        every_check: false,
+    };
+    w.make(A, Request::Claim(claim));
+    let How::Reported(mut read) = stops::reported(&checks, &revision, Outcomes::Pass) else {
+        panic!("a report");
+    };
+    read.report.tasks[1].outcome = Outcomes::Fail;
+    read.results[1].outcome = Outcomes::Fail;
+    let end = End {
+        run,
+        hold: Hold::Held(w.hosts[A].name.into()),
+        rules: rules("a:test"),
+        left: true,
+        how: How::Reported(read),
+    };
+    w.make(A, Request::End(Box::new(end)));
+    w.order(B);
+    let entry = w.line().doc.asked[0].clone();
+    assert!(!entry.checks.iter().any(|c| c.wanted), "{:?}", entry.checks);
+    assert!(entry.ended(), "the rounds rest");
+}
+
 /// The lead alone takes a run for a pool. The job's number is in the claim, and
 /// whoever leads next reads the same claim, and that its job was started.
 #[test]
