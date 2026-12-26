@@ -144,6 +144,25 @@ fn kept<T: DeserializeOwned>(row: &Row) -> Result<T, String> {
     serde_json::from_str(body).map_err(|e| format!("a row's `body`: {e}"))
 }
 
+/// The clone, by its folder, and the branch that `event` is of.
+pub(crate) fn place_of(event: &host::Event) -> (&str, &str) {
+    macro_rules! of {
+        ($($name:ident),*) => {
+            match event {
+                $(host::Event::$name(e) => (&e.repository_path, &e.branch),)*
+            }
+        };
+    }
+    of!(
+        CheckoutReleaseFailed,
+        CheckoutReleased,
+        HostProblemFixed,
+        HostProblemFound,
+        RefWriteRefused,
+        SubmitterRecorded
+    )
+}
+
 /// Who made the submission `id` from this computer at the commit `head`. It
 /// counts only for the submission that the branch's events name with that
 /// commit, so both are asked for.

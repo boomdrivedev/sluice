@@ -43,7 +43,7 @@
 //! and wakes on each commit and each minute
 //! (`a-wait-follows-one-things-rows-and-wakes-on-its-commits-and-each-minute`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -62,7 +62,7 @@ use weir_attach::{
     read_attachment, Attachment, CallLabels, HostKey, KeyError, KeyName, KeyStore, Runs,
 };
 use weir_bounded::Halt;
-use weir_resident::check::{Fields, Spoken};
+use weir_resident::check::{check, Fields, Spoken};
 use weir_resident::store::{Build, Folders, OpenStore, Opening};
 use weir_resident::sync::{Attached, AttachedTokens, Backend};
 use weir_resident::tasks::Tasks;
@@ -527,6 +527,48 @@ impl HostStore<'_> {
         let inputs = inputs.collect::<Result<Vec<EventInput>, _>>();
         self.stores
             .commit_inputs(&Of::Host, inputs.map_err(|refused| anyhow!("{refused}"))?)
+    }
+
+    /// Commits what the store takes of `events`, in one commit: those that it
+    /// refuses, and why; an error where it takes nothing now. An event that it refuses for what it says is
+    /// refused each time, so it holds back only what follows it of its own
+    /// branch. A submitter follows nothing, and nothing follows it.
+    pub(crate) fn take(
+        &self,
+        events: &[sluice_events::host::Event],
+    ) -> Result<(Vec<sluice_events::host::Event>, Option<String>)> {
+        use sluice_events::host::Event as HostEvent;
+        let store = self.stores.store(&Of::Host)?;
+        let (spoken, fields) = (host_events::spoken(), host_events::fields(host_fields()));
+        let client = store.client_id();
+        let mut why = None;
+        let mut held = BTreeSet::new();
+        // Whether each of them waits.
+        let waits = events.iter().map(|event| {
+            let place = host_events::place_of(event);
+            let alone = matches!(event, HostEvent::SubmitterRecorded(_));
+            if !alone && held.contains(&place) {
+                return true;
+            }
+            let (name, args) = (event.name(), event.args());
+            let checked = check(&spoken, &fields, None, client, None, name, &args);
+            let Err(refused) = checked else {
+                return false;
+            };
+            why = Some(refused.to_string());
+            if !alone {
+                held.insert(place);
+            }
+            true
+        });
+        let waits: Vec<bool> = waits.collect();
+        let of = |waiting: bool| {
+            let all = events.iter().zip(&waits);
+            let of = all.filter(move |(_, waits)| **waits == waiting);
+            of.map(|(event, _)| event.clone()).collect::<Vec<_>>()
+        };
+        self.keep(of(false))?;
+        Ok((of(true), why))
     }
 
     /// The rows `sql` reads from the store of the host, as
@@ -1260,6 +1302,11 @@ impl Stores {
     /// The files that the stores' events name by their digest.
     pub fn files(&self) -> HostFiles {
         HostFiles::new(self.host.join("files"))
+    }
+
+    /// Opens the store of the host, where it is not open.
+    pub(crate) fn open_host(&self) -> Result<()> {
+        self.store(&Of::Host).map(drop)
     }
 
     /// What `read` reads of the tables of the store of the host.

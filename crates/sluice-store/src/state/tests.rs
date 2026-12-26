@@ -2,6 +2,7 @@
 //! one repository share.
 
 use serde_json::{json, Value};
+use sluice_events::host::v1::CheckoutReleaseFailed;
 use sluice_seams::connected::Here;
 use weir_resident::kit::cloud::brought;
 use weir_resident::kit::Kit;
@@ -650,4 +651,55 @@ fn what_waits_says_why_the_cloud_refuses_it() {
         with_refusal(what(), Some("v8.LandingStarted is not spoken")),
         "#4's landing (the cloud refuses it: v8.LandingStarted is not spoken)"
     );
+}
+
+/// Rules 44a and 44b: an event that the store of this computer refuses for
+/// what it says counts from memory, with those that follow it of its branch,
+/// and holds back nothing else.
+#[test]
+fn an_event_that_this_computers_own_store_refuses_still_counts() {
+    run(|kit| async move {
+        let deneb = Computer::new(&kit);
+        let state = deneb.clone_of("one", OWN);
+        let failed = move |branch: &str, count: i64, words: &str| {
+            HostEvent::CheckoutReleaseFailed(CheckoutReleaseFailed {
+                at: "2026-12-26T09:00:00Z".into(),
+                branch: branch.into(),
+                checkout_name: "place-1".into(),
+                error_message: words.into(),
+                event_id: new_id(HOST, branch),
+                failed_count: count,
+                repository_path: String::new(),
+                will_retry: count < 3,
+            })
+        };
+        let secret = format!("the volume is busy, {}_{}", "ghp", "a1B2".repeat(9));
+        let read = move |s: &StoreState| {
+            let tries = |branch: &str| -> Result<Vec<_>> {
+                let facts = HostFacts::parse(&s.facts(branch)?.unwrap())?;
+                let of = facts.releases.iter().map(|f| (f.tries, f.stopped));
+                Ok(of.collect())
+            };
+            let busy = "the volume is busy";
+            let rounds = [("main", &*secret), ("main", &secret), ("main", busy)];
+            for (branch, words) in rounds.into_iter().chain([("next", busy)]) {
+                // Each round counts from what it reads.
+                let count = tries(branch)?.last().map_or(0, |(n, _)| *n) + 1;
+                let event = failed(branch, count.into(), words);
+                // Whatever it answers, the rounds go on.
+                let _ = s.keep_facts(branch, vec![event], BTreeMap::new());
+            }
+            Ok((tries("main")?, tries("next")?, s.facts_refused()))
+        };
+        let (main, next, why) = deneb.ask(&state, read).await;
+        assert_eq!((main, next), (vec![(3, true)], vec![(1, false)]));
+        let why = why.expect("one is refused");
+        assert!(!why.contains("ghp_"), "{why}");
+        let stores = deneb.stores.clone();
+        let events = move |_: &StoreState| stores.host_store().events();
+        let events = deneb.ask(&state, events).await;
+        let branches: Vec<_> = events.iter().map(|(_, e)| e["branch"].clone()).collect();
+        assert_eq!(branches, ["next"]);
+        deneb.stores.shut().await;
+    });
 }

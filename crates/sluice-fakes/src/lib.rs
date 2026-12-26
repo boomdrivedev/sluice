@@ -704,6 +704,12 @@ struct Inner {
     facts: BTreeMap<(String, String), HostFacts>,
     /// Each event of a host's own store, by the host, as they were written.
     host_events: Vec<(String, HostEvent)>,
+    /// How many tries met each open problem of each branch on each host, in
+    /// its process's memory.
+    facts_tries: BTreeMap<(String, String), BTreeMap<String, u64>>,
+    /// Each event that a host's own store did not take, in the memory of the
+    /// host's process, by the host and the branch.
+    facts_waiting: Vec<((String, String), HostEvent)>,
     /// Why a host's own store takes no event.
     facts_refused: Option<String>,
     /// Each decision of each branch, in the order that they were written.
@@ -2460,9 +2466,22 @@ impl World {
     /// What is so of `branch` on this world's host alone.
     fn facts(inner: &Inner, branch: &str) -> HostFacts {
         let key = (inner.host.clone(), branch.to_string());
-        let facts = inner.facts.get(&key).cloned().unwrap_or_default();
-        let tries = facts.tries();
+        let mut facts = inner.facts.get(&key).cloned().unwrap_or_default();
+        let waiting = inner.facts_waiting.iter();
+        for (_, event) in waiting.filter(|(of, _)| *of == key) {
+            facts.read(event);
+        }
+        let tries = inner.facts_tries.get(&key).cloned().unwrap_or_default();
         facts.of(&inner.host, &tries)
+    }
+
+    /// The branches of which `is` is so on this world's host alone.
+    fn with_facts(inner: &Inner, is: impl Fn(&HostFacts) -> bool) -> BTreeSet<String> {
+        let kept = inner.facts.keys();
+        let kept = kept.chain(inner.facts_waiting.iter().map(|(of, _)| of));
+        let here = kept.filter(|(host, _)| *host == inner.host);
+        let here = here.filter(|(_, branch)| is(&World::facts(inner, branch)));
+        here.map(|(_, branch)| branch.clone()).collect()
     }
 
     /// The host's own store takes no event from now, for `why`, or, with
@@ -2501,11 +2520,8 @@ impl World {
         inner.refusals.retain(|(of, _), _| of != host);
         inner.intake_refusals.retain(|(of, _), _| of != host);
         inner.pool_refusals.retain(|(of, _), _| of != host);
-        for ((of, _), facts) in &mut inner.facts {
-            if of == host {
-                *facts = std::mem::take(facts).of(host, &BTreeMap::new());
-            }
-        }
+        inner.facts_tries.retain(|(of, _), _| of != host);
+        inner.facts_waiting.retain(|((of, _), _)| of != host);
         inner.barred.remove(host);
         inner.unpushable.remove(host);
     }
@@ -6938,31 +6954,34 @@ impl State for FakeState {
         tries: BTreeMap<String, u64>,
     ) -> Result<()> {
         let mut inner = self.0 .0.locked();
-        if let Some(why) = &inner.facts_refused {
-            bail!("{why}");
-        }
         if inner.crash_writes > 0 && !events.is_empty() {
             inner.crash_writes -= 1;
             World::stops(&mut inner);
             bail!("crashed before writing what is so of {branch} on this host");
         }
-        let mut facts = World::facts(&inner, branch);
-        for event in &events {
-            facts.read(event);
+        let key = (inner.host.clone(), branch.to_string());
+        let new = events.into_iter().map(|event| (key.clone(), event));
+        inner.facts_waiting.extend(new);
+        inner.facts_tries.insert(key, tries);
+        if inner.facts_refused.is_some() {
+            return Ok(());
         }
-        let host = inner.host.clone();
-        let of_host = events.into_iter().map(|event| (host.clone(), event));
-        inner.host_events.extend(of_host);
-        let facts = facts.of(&host, &tries);
-        inner.facts.insert((host, branch.into()), facts);
+        let own = inner.host.clone();
+        let waiting = std::mem::take(&mut inner.facts_waiting);
+        let (here, others) = waiting.into_iter().partition(|((of, _), _)| *of == own);
+        inner.facts_waiting = others;
+        let here: Vec<((String, String), HostEvent)> = here;
+        for (key, event) in here {
+            inner.host_events.push((key.0.clone(), event.clone()));
+            inner.facts.entry(key).or_default().read(&event);
+        }
         Ok(())
     }
 
     fn with_problems(&self) -> Result<Vec<String>> {
         let inner = self.0 .0.locked();
-        let open = inner.facts.iter();
-        let open = open.filter(|((host, _), f)| *host == inner.host && !f.problems.is_empty());
-        Ok(open.map(|((_, branch), _)| branch.clone()).collect())
+        let open = World::with_facts(&inner, |f| !f.problems.is_empty());
+        Ok(open.into_iter().collect())
     }
 
     fn facts_refused(&self) -> Option<String> {
@@ -6996,9 +7015,7 @@ impl State for FakeState {
             .map(|((_, b), _)| b.clone())
             .collect();
         // A branch that this host refused a write of is shown with it.
-        let refused = inner.facts.iter();
-        let refused = refused.filter(|((h, _), f)| *h == inner.host && !f.writes.is_empty());
-        all.extend(refused.map(|((_, b), _)| b.clone()));
+        all.extend(World::with_facts(&inner, |f| !f.writes.is_empty()));
         all.sort();
         all.dedup();
         Ok(all)

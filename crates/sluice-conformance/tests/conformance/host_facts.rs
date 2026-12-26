@@ -56,23 +56,35 @@ fn a_problem_left_open_goes_on_after_a_restart() {
 }
 
 /// Rule 44a: a store of this computer that takes nothing stops no work, says
-/// so while it lasts, and has what was not kept once it takes it again.
+/// so while it lasts, and has what waited in memory once it takes it again.
 #[test]
 fn a_store_that_takes_nothing_stops_no_work() {
     let (h, id) = queued();
     h.w().refuses_facts(Some("the disk is full"));
     h.w().refuse_reads(BRANCH, Some(NOT_FOUND));
     h.sluice().step(BRANCH).unwrap_err();
-    assert!(reads(&h).is_empty());
+    let one = [Some(NOT_FOUND.to_string())];
+    assert_eq!(reads(&h), one, "kept in memory");
+    h.sluice().step(BRANCH).unwrap_err();
+    assert_eq!(reads(&h), one, "the same cause is met again");
     let refused = || h.sluice().seams().state.facts_refused();
     assert_eq!(refused().as_deref(), Some("the disk is full"));
     h.w().refuse_reads(BRANCH, None);
     h.settle();
     assert_eq!(h.sub(id).state, State::Landed);
+    assert!(h.w().host_events().is_empty());
 
     h.w().refuses_facts(None);
-    h.settle();
-    h.sluice().step(BRANCH).unwrap();
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    h.submit("unit/b");
+    let written = h.w().host_events();
+    let written: Vec<&str> = written.iter().map(|(_, e)| e.name()).collect();
+    let all = [
+        "v1.HostProblemFound",
+        "v1.HostProblemFixed",
+        "v1.CheckoutReleased",
+    ];
+    assert_eq!(written, all);
     assert_eq!(reads(&h), [Some(NOT_FOUND.to_string()), None]);
 }
 

@@ -719,9 +719,10 @@ impl<'a> Sluice<'a> {
     }
 
     /// Keep in this computer's own store what `line` says of this computer
-    /// alone, once the branch's own events stand; whether it did. A store that
-    /// does not take it is said once, and the branch's work goes on: nothing
-    /// rests on it.
+    /// alone, once the branch's own events stand; whether it did, in the store
+    /// or, where that takes nothing, in memory until it does. One that is kept
+    /// nowhere is said once, and the branch's work goes on: nothing rests on
+    /// it.
     fn keep_facts(&self, line: &Line) -> bool {
         let state = self.seams.state;
         let said = state.facts_refused();

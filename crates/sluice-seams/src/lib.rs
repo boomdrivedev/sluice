@@ -4076,7 +4076,9 @@ pub trait State {
 
     /// Keep `events` of `branch` in this computer's own store, in one commit,
     /// and in memory how many tries met each problem that is open, by its id.
-    /// Nothing of a branch rests on them.
+    /// Nothing of a branch rests on them. Events that the store does not take
+    /// are kept in memory too, where [`State::facts`] and [`State::read`] have
+    /// them, and are written with the next ones.
     fn keep_facts(
         &self,
         _branch: &str,

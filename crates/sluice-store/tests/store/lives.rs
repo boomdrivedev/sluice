@@ -928,3 +928,90 @@ fn a_quiet_day_writes_no_event() {
         assert_eq!(kinds(worked), BTreeMap::new());
     });
 }
+
+/// The store of this computer alone does not open until this file is gone.
+fn shut_out(life: &Life) -> PathBuf {
+    let folder = life.stores.host_store().folder();
+    std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    std::fs::write(&folder, "in the way").unwrap();
+    folder
+}
+
+/// The store of this computer alone opens again, and has taken what waited.
+fn let_in(life: &Life, in_the_way: PathBuf) {
+    std::fs::remove_file(in_the_way).unwrap();
+    // It is left alone for a while after it failed.
+    for _ in 0..1000 {
+        life.state
+            .keep_facts(BRANCH, Vec::new(), BTreeMap::new())
+            .unwrap();
+        if life.state.facts_refused().is_none() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("{:?}", life.state.facts_refused());
+}
+
+/// How many events `named` the store of this computer alone has.
+fn kept_here(life: &Life, named: &str) -> usize {
+    let events = life.stores.host_store().events().unwrap();
+    events.iter().filter(|(name, _)| name == named).count()
+}
+
+/// Rule 44a: where the store of this computer alone neither opens nor takes
+/// an event, a submit from a worktree is written, and lands, with its
+/// submitter in memory. The next write puts it in the store.
+#[test]
+fn work_goes_on_while_this_computers_own_store_does_not_open() {
+    in_life(POLICY, |life| {
+        let in_the_way = shut_out(life);
+        let submit = |change: &str| {
+            work(&life.fakes, "unit/a", &[("a/lib", Some(change))]);
+            life.fakes.world.at_path("unit/a", "/work/unit-a");
+            submit(&life.sluice(), "unit/a", None)
+        };
+        let id = submit("a2");
+        let from = life.submission(id).from.path;
+        assert_eq!(from.as_deref(), Some("/work/unit-a"));
+        assert!(life.state.facts_refused().is_some());
+        assert_eq!(life.state.branches().unwrap(), [BRANCH]);
+        life.settle();
+        assert_eq!(life.submission(id).state, Stage::Landed);
+
+        let_in(life, in_the_way);
+        assert_eq!(kept_here(life, "v1.SubmitterRecorded"), 1);
+        submit("a3");
+        assert_eq!(life.state.facts_refused(), None);
+        assert_eq!(kept_here(life, "v1.SubmitterRecorded"), 2);
+    });
+}
+
+/// Rules 44a and 44b: the tries of a release that fails are counted while the
+/// store of this computer alone takes nothing, so the checkout is held after
+/// its last one, and other work goes on. The store has each try later.
+#[test]
+fn a_failed_release_is_held_while_this_computers_own_store_does_not_open() {
+    in_life(POLICY, |life| {
+        life.fakes.world.release_fails(Some("the volume is busy"));
+        let in_the_way = shut_out(life);
+        let id = life.submit(&[("a/lib", Some("a2"))]);
+        for _ in 0..16 {
+            life.sluice().step(BRANCH).unwrap();
+        }
+        assert_eq!(life.submission(id).state, Stage::Landed);
+        // The first try, and the three more of a branch that names none.
+        let tried = life.fakes.world.release_attempts();
+        assert_eq!(tried.len(), 4, "{tried:?}");
+        let held = life.sluice().status(BRANCH).unwrap().failed_releases;
+        let held: Vec<_> = held.iter().map(|f| (f.tries, f.stopped)).collect();
+        assert_eq!(held, [(4, true)]);
+
+        life.fakes.world.release_fails(None);
+        let_in(life, in_the_way);
+        let next = life.submit(&[("a/lib", Some("a3"))]);
+        life.settle();
+        assert_eq!(life.submission(next).state, Stage::Landed);
+        assert_eq!(kept_here(life, "v1.CheckoutReleaseFailed"), 4);
+    });
+}

@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use sluice_core::host_facts::HostFacts;
@@ -139,8 +139,10 @@ pub(crate) struct Memory {
     /// The drive that each repository was last found to be in whole, by the
     /// repository's name here in lower case ([`StoreState::is_whole_in`]).
     whole_in: Mutex<BTreeMap<String, Drive>>,
-    /// Why the store of the host took no event, while it takes none.
+    /// Why the store of the host took no event, or was not read, while it is
+    /// so.
     facts_refused: Mutex<Option<String>>,
+    facts_waiting: Mutex<Waiting>,
     /// The clones that this process opened of each repository, by its name
     /// here in lower case.
     clones: Mutex<BTreeMap<String, BTreeSet<PathBuf>>>,
@@ -161,6 +163,31 @@ impl Memory {
             None => locked(&self.deliveries).remove(&of),
         };
     }
+}
+
+/// What the store of the host has not taken yet.
+#[derive(Default)]
+struct Waiting {
+    /// In their order. Every read has them over what the store holds, and the
+    /// next write writes them too.
+    events: Vec<HostEvent>,
+    /// Until when the store is not opened again, and why it did not open.
+    opens: Option<(Instant, String)>,
+    /// Until when it is not written again, and why it took nothing.
+    takes: Option<(Instant, String)>,
+}
+
+/// `why` a call of the store of the host failed, which began at `from`, and
+/// how long it is left alone: twenty times what the call took. One that waits
+/// for a lock takes seconds, and every branch would wait for it at each read.
+fn rests(from: Instant, why: String) -> Option<(Instant, String)> {
+    Some((Instant::now() + from.elapsed() * 20, why))
+}
+
+/// Why the store of the host is left alone, where it is.
+fn at_rest(rest: &Option<(Instant, String)>) -> Option<String> {
+    let rest = rest.as_ref().filter(|(until, _)| Instant::now() < *until);
+    rest.map(|(_, why)| why.clone())
 }
 
 /// A branch as this process remembers it: by its repository and its name as
@@ -421,23 +448,31 @@ impl StoreState {
 
     /// Who made each submission among `files`, documents of a branch, from
     /// this computer, by its number: in whichever clone.
-    fn submitters(
-        &self,
-        files: &BTreeMap<String, Vec<u8>>,
-    ) -> Result<BTreeMap<u64, SubmitterRecorded>> {
+    fn submitters(&self, files: &BTreeMap<String, Vec<u8>>) -> BTreeMap<u64, SubmitterRecorded> {
         let submissions = files.values();
         let submissions =
             submissions.filter_map(|file| serde_json::from_slice::<Submission>(file).ok());
         let named: Vec<(u64, String, String)> = submissions
             .filter_map(|s| Some((s.id, s.uid?, s.head.0)))
             .collect();
-        self.stores.host_tables(|rows| {
+        let read = |rows: &Tables| {
             let mut all = BTreeMap::new();
-            for (number, id, head) in named {
-                let by = host_events::submitter(rows, &id, &head).map_err(unread)?;
-                all.extend(by.map(|by| (number, by)));
+            for (number, id, head) in &named {
+                let by = host_events::submitter(rows, id, head).map_err(unread)?;
+                all.extend(by.map(|by| (*number, by)));
             }
             Ok(all)
+        };
+        self.of_host(read, |all, waiting| {
+            for event in waiting {
+                let HostEvent::SubmitterRecorded(by) = event else {
+                    continue;
+                };
+                let of = |(_, id, head): &&(u64, String, String)| {
+                    *id == by.submission_id && *head == by.head_revision
+                };
+                all.extend(named.iter().find(of).map(|(n, ..)| (*n, by.clone())));
+            }
         })
     }
 
@@ -500,18 +535,126 @@ impl StoreState {
     }
 
     /// `snapshot` of `branch` with what is so of it on this computer alone.
-    fn with_facts(&self, branch: &str, mut snapshot: Snapshot) -> Result<Snapshot> {
-        self.host_facts(branch)?.lay_in(&mut snapshot.files);
-        Ok(snapshot)
+    fn with_facts(&self, branch: &str, mut snapshot: Snapshot) -> Snapshot {
+        self.host_facts(branch).lay_in(&mut snapshot.files);
+        snapshot
     }
 
-    fn host_facts(&self, branch: &str) -> Result<HostFacts> {
+    fn host_facts(&self, branch: &str) -> HostFacts {
         let clone = self.clone_name();
-        let facts = self
-            .stores
-            .host_tables(|rows| host_events::facts(rows, &clone, branch).map_err(unread))?;
+        let read = |rows: &Tables| host_events::facts(rows, &clone, branch).map_err(unread);
+        let facts = self.of_host(read, |facts, waiting| {
+            for event in waiting {
+                if host_events::place_of(event) == (&clone, branch) {
+                    facts.get_or_insert_default().read(event);
+                }
+            }
+        });
         let tries = self.kept(branch, |kept| kept.tries.clone());
-        Ok(facts.unwrap_or_default().of(&self.host, &tries))
+        facts.unwrap_or_default().of(&self.host, &tries)
+    }
+
+    /// What `read` gets of the store of the host, with the events that it has
+    /// not taken yet laid over it by `lay`. A store that can not be read holds
+    /// nothing: what one computer alone can use stops no branch.
+    fn of_host<T: Default>(
+        &self,
+        read: impl FnOnce(&Tables) -> Result<T>,
+        lay: impl FnOnce(&mut T, &[HostEvent]),
+    ) -> T {
+        // Held through the read, so that no event is read twice or not at all.
+        let mut waiting = locked(&self.stores.memory.facts_waiting);
+        let opened = self.opens_host(&mut waiting);
+        let read = opened.and_then(|()| {
+            let read = self.stores.host_tables(read);
+            read.map_err(|e| format!("{e:#}"))
+        });
+        let why = read.as_ref().err().cloned();
+        if why.is_some() || waiting.events.is_empty() {
+            self.note_refused(why);
+        }
+        let mut found = read.unwrap_or_default();
+        lay(&mut found, &waiting.events);
+        found
+    }
+
+    /// Opens the store of the host where it is not open, or says why not.
+    fn opens_host(&self, waiting: &mut Waiting) -> Result<(), String> {
+        if let Some(why) = at_rest(&waiting.opens) {
+            return Err(why);
+        }
+        let from = Instant::now();
+        let opened = self.stores.open_host().map_err(|e| format!("{e:#}"));
+        waiting.opens = opened.clone().err().and_then(|why| rests(from, why));
+        opened
+    }
+
+    /// Writes `events` to the store of the host, after those that it has not
+    /// taken yet. What it does not take now waits in memory for the next
+    /// write.
+    fn tell_host(&self, events: Vec<HostEvent>) {
+        let mut waiting = locked(&self.stores.memory.facts_waiting);
+        waiting.events.extend(events);
+        if waiting.events.is_empty() {
+            return;
+        }
+        let ready = self.opens_host(&mut waiting);
+        let ready = ready.and_then(|()| at_rest(&waiting.takes).map_or(Ok(()), Err));
+        let taken = ready.and_then(|()| {
+            let from = Instant::now();
+            let taken = self.stores.host_store().take(&waiting.events);
+            let taken = taken.map_err(|e| format!("{e:#}"));
+            waiting.takes = taken.as_ref().err().and_then(|e| rests(from, e.clone()));
+            taken
+        });
+        let why = match taken {
+            Ok((left, why)) => {
+                waiting.events = left;
+                why
+            }
+            Err(why) => Some(why),
+        };
+        self.note_refused(why);
+    }
+
+    /// Keeps `why` the store of the host is of no use now, none where it is,
+    /// and says it once.
+    fn note_refused(&self, why: Option<String>) {
+        if let Some(why) = &why {
+            let line = format!(
+                "what is so of this computer alone is kept in memory, and goes when sluice host \
+                 stops, until its own store takes it: {why}"
+            );
+            if self.stores.first(&line) {
+                self.stores.say(&line);
+            }
+        }
+        *locked(&self.stores.memory.facts_refused) = why;
+    }
+
+    /// The branches of this clone that `read` gets of the store of the host,
+    /// each of which `is` so, with the events that it has not taken yet.
+    fn host_branches(
+        &self,
+        read: impl FnOnce(&Tables, &str) -> Result<Vec<String>, String>,
+        is: impl Fn(&HostFacts) -> bool,
+    ) -> BTreeSet<String> {
+        let clone = self.clone_name();
+        let mut told = BTreeSet::new();
+        let read = |rows: &Tables| read(rows, &clone).map_err(unread);
+        let found = self.of_host(read, |_, waiting| {
+            let places = waiting.iter().map(host_events::place_of);
+            let here = places.filter(|(of, _)| *of == clone);
+            told.extend(here.map(|(_, branch)| branch.to_string()));
+        });
+        let mut found: BTreeSet<String> = found.into_iter().collect();
+        for branch in told {
+            match is(&self.host_facts(&branch)) {
+                true => found.insert(branch),
+                false => found.remove(&branch),
+            };
+        }
+        found
     }
 
     /// Keeps the files that events name, before the events.
@@ -589,7 +732,7 @@ impl StoreState {
         let held = self.held()?;
         let key = self.key(&held, branch)?;
         let mut snapshot = of(&held, &key).map_err(unread)?;
-        let submitters = self.submitters(&snapshot.files)?;
+        let submitters = self.submitters(&snapshot.files);
         if key.owner.is_some() {
             self.of_this_clone(branch, &snapshot.files, &submitters)?;
         }
@@ -732,7 +875,7 @@ impl State for StoreState {
 
     fn read(&self, branch: &str) -> Result<Snapshot> {
         let read = self.documents(branch, |held, key| read::snapshot(&held.tables, key))?;
-        self.with_facts(branch, read)
+        Ok(self.with_facts(branch, read))
     }
 
     /// With no decision in it that still waits for the store's order.
@@ -741,7 +884,7 @@ impl State for StoreState {
             let now = || read::held(&held.tables, key, HELD_LINES);
             held.queues.settled(key, now)
         })?;
-        self.with_facts(branch, read)
+        Ok(self.with_facts(branch, read))
     }
 
     fn waits(&self, branch: &str) -> Result<Option<Waits>> {
@@ -797,10 +940,7 @@ impl State for StoreState {
             .map(|key| key.branch)
             .collect();
         // A branch that this computer refused a write of is shown with it.
-        let clone = self.clone_name();
-        let refused = self
-            .stores
-            .host_tables(|rows| host_events::with_writes(rows, &clone).map_err(unread))?;
+        let refused = self.host_branches(host_events::with_writes, |f| !f.writes.is_empty());
         let names: BTreeSet<String> = names.into_iter().chain(refused).collect();
         Ok(names.into_iter().collect())
     }
@@ -861,7 +1001,7 @@ impl State for StoreState {
                 worktree_path: by.path.clone(),
             }))
         });
-        self.stores.host_store().keep(recorded.collect())?;
+        self.tell_host(recorded.collect());
         self.keep(&commit.files)?;
         let outputs = !commit.files.outputs.is_empty();
         let mut events = commit.events;
@@ -1206,7 +1346,7 @@ impl State for StoreState {
     }
 
     fn facts(&self, branch: &str) -> Result<Option<Vec<u8>>> {
-        Ok(Some(self.host_facts(branch)?.to_bytes()))
+        Ok(Some(self.host_facts(branch).to_bytes()))
     }
 
     fn keep_facts(
@@ -1226,21 +1366,14 @@ impl State for StoreState {
                 HostEvent::SubmitterRecorded(e) => e.repository_path.clone_from(&clone),
             }
         }
-        let tried = !events.is_empty();
-        let kept = self.stores.host_store().keep(events);
-        if tried {
-            let why = kept.as_ref().err().map(|e| format!("{e:#}"));
-            *locked(&self.stores.memory.facts_refused) = why;
-        }
-        kept?;
+        self.tell_host(events);
         self.kept(branch, |kept| kept.tries = tries);
         Ok(())
     }
 
     fn with_problems(&self) -> Result<Vec<String>> {
-        let clone = self.clone_name();
-        self.stores
-            .host_tables(|rows| host_events::with_problems(rows, &clone).map_err(unread))
+        let open = self.host_branches(host_events::with_problems, |f| !f.problems.is_empty());
+        Ok(open.into_iter().collect())
     }
 
     fn facts_refused(&self) -> Option<String> {
