@@ -18,6 +18,7 @@ use crate::machine::log::results;
 use crate::policy::{CheckPlace, Policy, Rules};
 use crate::records::{ResultLine, UnprovenKey};
 use crate::release::Releasing;
+use crate::verdict::same_limits;
 use crate::Sluice;
 
 /// What a session run is held to: the branch's revision and the policy
@@ -833,7 +834,12 @@ impl Sluice<'_> {
                 Some(""),
                 system.as_deref(),
             );
-            if !have.iter().any(|x| x.same_as(&r)) {
+            // The gate counts a result under its run's grant and limits alone.
+            let held = |x: &ResultLine| match (&x.executor, &r.executor) {
+                (Some(x), Some(r)) => same_limits(x, r),
+                _ => false,
+            };
+            if !have.iter().any(|x| x.same_as(&r) && held(x)) {
                 lines.push(r);
             }
         }

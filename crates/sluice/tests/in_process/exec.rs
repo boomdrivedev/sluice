@@ -448,6 +448,28 @@ fn a_run_that_the_store_refuses_ends_as_its_checks_did() {
     }
 }
 
+/// `a-keys-results-are-weighed-only-under-one-grant`: a pass is recorded under
+/// one grant, and the host's executor then has another. The check runs again,
+/// its pass is recorded beside the old one, and the next replay counts.
+#[test]
+fn a_pass_under_a_new_grant_is_recorded_beside_the_old() {
+    let f = setup(POLICY);
+    work(&f, &[("a/lib", Some("2"))]);
+    f.world.grant(Some("open:1"));
+    exec(&f, &[]);
+    f.world.grant(Some("open:2"));
+    let (code, out) = exec(&f, &[]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(out.contains("running them again"), "{out}");
+    assert!(out.contains("recorded 1 result under its key"), "{out}");
+    let pass = ("a:test".to_string(), Outcome::Pass);
+    assert_eq!(recorded(&f), [pass.clone(), pass]);
+
+    let (code, out) = exec(&f, &[]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(!out.contains("running them again"), "{out}");
+}
+
 /// Ctrl-C on a session's checks, or a client killed while its checks run,
 /// exec's part: a run stopped while it goes, as `sluice host` stops it when
 /// its client's side closes or its client is gone, is ended, its slot given
