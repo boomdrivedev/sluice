@@ -145,7 +145,6 @@ impl Sluice<'_> {
                     self.seams.state.unpublish_candidate(branch, &a.id)?;
                 }
             }
-            self.keep_lead(line, &now)?;
             Ok(())
         })?;
         if !releases.left {
@@ -227,16 +226,14 @@ impl Sluice<'_> {
         let Some(part) = self.seams.tests.hold(RunKind::Asked, &branch, &cost)? else {
             return Ok(None);
         };
-        let place = place_after(line, 0);
         let claim = runs::Claim {
             rules: rules.clone(),
             run: run_ref(&c.id, i),
             by: By::Host(self.claimer(home, listed)),
-            place: place.clone(),
             every_check: false,
         };
         self.settle(line, now, Request::Claim(claim))?;
-        Ok(Some((place, part)))
+        Ok(place_in(line, &c.id, i).map(|place| (place, part)))
     }
 
     /// An instance that does not keep `branch`, after what it does for the

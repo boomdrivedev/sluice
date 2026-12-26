@@ -4,8 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{anyhow, Context, Result};
-use sluice_events::v8;
-use sluice_seams::{BesideWhy, Brought, Changes, KeptSubmitter, Rev, Snapshot};
+use sluice_seams::{BesideWhy, Brought, Changes, KeptSubmitter, Own, Rev, Snapshot};
 
 use crate::records::{
     finished_file, parse_lines, submission_file, to_document, to_line, AskedChecks, BranchDoc,
@@ -37,9 +36,11 @@ pub struct Line {
     steps_ended: Vec<EndedStep>,
     original: BTreeMap<String, Vec<u8>>,
     appended: Vec<u8>,
+    /// What this process knows of its own lead of the branch.
+    pub own: Own,
     /// The events decided over it since it was read, in order, which its
     /// next write commits.
-    pub(crate) pending: Vec<v8::Decided>,
+    pub(crate) pending: Vec<sluice_events::Event>,
     /// The files that they name.
     pub(crate) brought: Brought,
     /// The results that they record and that the branch's gate counts, one
@@ -219,12 +220,35 @@ impl Line {
             steps_ended: Vec::new(),
             original: snapshot.files,
             appended: Vec::new(),
+            own: Own::default(),
             pending: Vec::new(),
             counted: Vec::new(),
             brought: Brought::default(),
             submitters: Vec::new(),
             waits_behind: BTreeMap::new(),
         })
+    }
+
+    /// The number of each submission, by the id that the events name it with.
+    pub fn ids(&self) -> BTreeMap<String, u64> {
+        let finished = self.finished.values().map(|f| (&f.uid, f.id));
+        let live = self.subs.values().map(|s| (&s.uid, s.id));
+        let named = finished.chain(live);
+        named
+            .filter_map(|(uid, id)| Some((uid.clone()?, id)))
+            .collect()
+    }
+
+    /// The submissions of the branch `work` that were sent back.
+    pub fn sent_back(&self, work: &str) -> Vec<u64> {
+        let of = |s: &&Submission| s.from.worktree == work && s.state.is_sent_back();
+        self.subs.values().filter(of).map(|s| s.id).collect()
+    }
+
+    /// The id by which the events name the submission `number`.
+    pub fn id_of(&self, number: u64) -> Option<String> {
+        let live = self.subs.get(&number).and_then(|s| s.uid.clone());
+        live.or_else(|| self.finished.get(&number)?.uid.clone())
     }
 
     /// Each submission this write ends, landed or withdrawn where it was
@@ -457,10 +481,15 @@ impl Line {
         let Some(held) = self.candidate(candidate).map(|c| c.submissions.clone()) else {
             return;
         };
-        for id in held {
-            if let Some(s) = self.subs.get_mut(&id) {
+        self.no_outcome_on(&held, &ended.at);
+    }
+
+    /// Count one run with no outcome on each of `submissions`, at `at`.
+    pub(crate) fn no_outcome_on(&mut self, submissions: &[u64], at: &str) {
+        for id in submissions {
+            if let Some(s) = self.subs.get_mut(id) {
                 s.runs_with_no_outcome += 1;
-                s.keep_way_back(QueueStep::Gate, WayBack::NoOutcome, &ended.at);
+                s.keep_way_back(QueueStep::Gate, WayBack::NoOutcome, at);
             }
         }
     }
@@ -801,15 +830,22 @@ impl Line {
             files: self.original.clone(),
         };
         let mut given = Line::load(&self.branch, read)?;
-        for event in &self.pending {
-            crate::machine::read_event(&mut given, event, client, &self.brought);
-        }
+        let ids = self.ids();
+        let first = self.pending.iter().find_map(|event| match event {
+            sluice_events::Event::WorkSubmitted(e) => ids.get(&e.submission_id).copied(),
+            _ => None,
+        });
+        let events = &self.pending;
+        crate::machine::log::read_own(&mut given, events, client, &self.brought, first);
         // What this computer alone keeps is in no event.
         let bare = |line: &Line| -> Result<serde_json::Value> {
             let mut subs = line.subs.clone();
             for s in subs.values_mut() {
                 s.from.path = None;
                 s.from.session = None;
+                if s.from.by_name() {
+                    s.from.head = None;
+                }
                 s.trace = None;
                 s.span = None;
                 s.beside = s
@@ -880,6 +916,7 @@ impl Line {
                 state: s.state,
                 worktree: s.from.worktree.clone(),
                 subject: s.subject.clone(),
+                uid: s.uid.clone(),
             }));
         }
         if !self.appended.is_empty() {

@@ -44,10 +44,10 @@ fn rig() -> Harness {
     h
 }
 
-/// This host, `fake-host`, as the signer `box`.
+/// This host, `this-host`, as the signer `box`.
 fn signer(h: &Harness) -> Sluice<'_> {
     h.sluice().as_peer(Peer {
-        name: "fake-host".into(),
+        name: "this-host".into(),
         repository: "this-repository".into(),
         lease: Duration::from_secs(300),
         alive: Duration::from_secs(120),
@@ -150,7 +150,7 @@ fn a_pass_nothing_proves_has_no_outcome_and_runs_again() {
     assert!(results_of(&h, "b:test").is_empty(), "{:?}", h.results());
     assert_ne!(h.sub(one).state, State::Failed);
     assert!(h.w().delivered().is_empty(), "nobody is blamed");
-    assert_eq!(missing(&h), [("fake-host".to_string(), WHY.to_string())]);
+    assert_eq!(missing(&h), [("this-host".to_string(), WHY.to_string())]);
     let doc = h.doc();
     let runs: Vec<&LostRun> = doc
         .candidates
@@ -161,7 +161,7 @@ fn a_pass_nothing_proves_has_no_outcome_and_runs_again() {
     assert_eq!(
         runs,
         [&LostRun {
-            host: "fake-host".into(),
+            host: "this-host".into(),
             system: None,
             not_run: ["a:test", "b:test"]
                 .iter()
@@ -191,7 +191,7 @@ fn a_pass_nothing_proves_has_no_outcome_and_runs_again() {
             .collect();
         assert_eq!(ran.len(), 1, "{ran:?}");
         assert_eq!(ran[0].outcome, Outcome::Pass);
-        assert_eq!(ran[0].host.as_deref(), Some("fake-host"));
+        assert_eq!(ran[0].host.as_deref(), Some("this-host"));
         assert_eq!(ran[0].signer.as_deref(), Some("box"));
     }
     let kept: Vec<(String, String, u64)> = h
@@ -204,7 +204,7 @@ fn a_pass_nothing_proves_has_no_outcome_and_runs_again() {
             _ => None,
         })
         .collect();
-    assert_eq!(kept, [("fake-host".to_string(), WHY.to_string(), 1)]);
+    assert_eq!(kept, [("this-host".to_string(), WHY.to_string(), 1)]);
     let doc = h.doc();
     assert!(doc.proof_missing.is_empty(), "{:?}", doc.proof_missing);
     assert!(doc
@@ -361,7 +361,7 @@ fn a_lost_line_names_each_unkept_key() {
     let json = serde_json::to_value(&not_run).unwrap();
     assert_eq!(json[0]["key"], key_of(&h, "a:test"));
     assert_eq!(json[0]["reason"], WHY);
-    assert_eq!(missing(&h), [("fake-host".to_string(), WHY.to_string())]);
+    assert_eq!(missing(&h), [("this-host".to_string(), WHY.to_string())]);
 }
 
 /// A check blamed under a key the combination's tree does not bear out is
@@ -483,12 +483,12 @@ fn the_cause_is_logged_once_across_runs_and_combinations() {
         })
         .collect();
     assert_eq!(combinations.len(), 2, "two combinations");
-    assert_eq!(missing(&h), [("fake-host".to_string(), WHY.to_string())]);
+    assert_eq!(missing(&h), [("this-host".to_string(), WHY.to_string())]);
     let standing: Vec<(String, String, u64)> = h
         .doc()
         .proof_missing
         .into_iter()
         .map(|p| (p.host, p.why, p.runs))
         .collect();
-    assert_eq!(standing, [("fake-host".to_string(), WHY.to_string(), 3)]);
+    assert_eq!(standing, [("this-host".to_string(), WHY.to_string(), 3)]);
 }

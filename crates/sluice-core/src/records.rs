@@ -79,6 +79,9 @@ pub struct FinishedLine {
     /// its submit gave none, and in lines written before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
+    /// The id by which the events name it, that nothing else in the world has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
 }
 
 impl FinishedLine {
@@ -130,6 +133,12 @@ impl State {
             self,
             State::Landed | State::Withdrawn | State::Failed | State::Conflict
         )
+    }
+
+    /// Parked as blamed or conflicting, until its submitter withdraws it or
+    /// submits newer work.
+    pub fn is_sent_back(self) -> bool {
+        matches!(self, State::Failed | State::Conflict)
     }
 
     /// An end of its life: its landing or its withdrawal. A blame, a
@@ -365,6 +374,9 @@ pub struct Withdrawal {
 pub struct Submission {
     pub schema: String,
     pub id: u64,
+    /// The id by which the events name it, that nothing else in the world has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
     pub branch: String,
     pub head: Rev,
     pub from: Submitter,

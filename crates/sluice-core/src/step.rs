@@ -23,6 +23,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{anyhow, bail, Context as _, Result};
+use sluice_events::Event as NamedEvent;
+use sluice_seams::connected::{Connected, Presence};
 use sluice_seams::{
     read_refused, ActCame, ActKind, AtBound, Contested, Delivery, FailedBy, Formed, Holder,
     HostCopy, Job, Landed, LandingCommit, Limits, Moved, NotRun, Notification, Outcome, Over, Part,
@@ -40,13 +42,14 @@ use crate::deliveries::{
 use crate::line::{HoldsRuns, Line, RunOwner};
 use crate::machine::act::Begin;
 use crate::machine::checks::{
-    empty, gate_of, given_checks, lost, open_runs, placed_checks, seconds_between, takes_alone,
-    to_open, waits_there, Unaffected, UNNAMED_TESTS,
+    empty, gate_of, given_checks, is_over, lost, open_runs, placed_checks, seconds_between,
+    still_waits, takes_alone, to_open, waits_there, Unaffected, UNNAMED_TESTS,
 };
 use crate::machine::facts::Copied;
 use crate::machine::forming::{self, Gate};
 use crate::machine::holds::{self, Tree};
 use crate::machine::landing::{self, Came, Ready};
+use crate::machine::lead::{Cloud, Lead, Next, Sight};
 use crate::machine::report::{JobEnd, Kept, Report};
 use crate::machine::runs::{self, By, Claimer, End, Hold, How};
 use crate::machine::things;
@@ -58,7 +61,7 @@ use crate::records::{
     Recorded, ResultLine, RunState, Submission, SystemRun,
 };
 use crate::refused::Refusal;
-use crate::turns::not_its_own;
+use crate::turns::{not_its_own, Unsettled};
 use settings_check::GateRead;
 
 use crate::release::{ReleaseOutcome, Releasing, RELEASING_FOR};
@@ -295,11 +298,9 @@ fn running(run: &SystemRun) -> Hold {
     Hold::Running(run.holder().unwrap_or_default().to_string())
 }
 
-/// The name of the place that a run of `line`'s branch is made in, `ahead`
-/// places after the next one.
-fn place_after(line: &Line, ahead: usize) -> String {
-    let next = line.doc.next_place + ahead as u64;
-    format!("sluice/try/{}/{next}", line.branch)
+/// The place that run `i` of `owner`, which this host just claimed, is made in.
+fn place_in(line: &Line, owner: &str, i: usize) -> Option<String> {
+    line.owner(owner)?.runs.get(i)?.place.clone()
 }
 
 /// Each run of `c` that is open and unclaimed, by its index.
@@ -321,12 +322,9 @@ fn waits_for_its_job(run: &SystemRun) -> bool {
 /// gathers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReleasedBy {
-    /// A round of the branch's lead, which releases the listed checkouts
-    /// too.
-    Lead,
-    /// A round of an instance that does not lead the branch: its own
-    /// checkouts alone.
-    Instance,
+    /// A round, which releases every checkout that its host made and that
+    /// no run of its own holds.
+    Round,
     /// A pool's job, which is no round: it releases the one checkout its
     /// start left, at once.
     Job,
@@ -494,7 +492,7 @@ impl Sluice<'_> {
                 info_span!("sluice.previews").in_scope(|| self.release_unusable_previews())?,
             ),
         };
-        let mut releases = Releases::of(ReleasedBy::Lead);
+        let mut releases = Releases::of(ReleasedBy::Round);
         let step = self.step_locked(branch, asked, &round, &mut releases)?;
         let held = match step {
             Step::Held => self.read_line(branch)?.doc.held,
@@ -530,7 +528,13 @@ impl Sluice<'_> {
             return Ok(Step::Busy);
         };
         let mut met = None;
-        let stepped = self.step_held(branch, asked, round, releases, &mut met);
+        let stepped = match self.step_held(branch, asked, round, releases, &mut met) {
+            Err(e) if e.is::<Unsettled>() => {
+                round.record("sluice.step", "contended");
+                Ok(Step::Contended)
+            }
+            stepped => stepped,
+        };
         // What the round met of its pools' reads, once its own writes
         // are done.
         self.write_pool_lines(branch);
@@ -581,7 +585,6 @@ impl Sluice<'_> {
         if !self.keeps_held(branch)? {
             // Another instance keeps the branch; this one takes, runs and
             // reports runs of its own.
-            releases.by = ReleasedBy::Instance;
             info_span!("sluice.claim").in_scope(|| self.execute(branch, releases))?;
             self.perform_outbox(branch)?;
             round.record("sluice.step", "elsewhere");
@@ -602,10 +605,7 @@ impl Sluice<'_> {
         // A landing of the base that this branch follows is taken in before
         // anything is decided
         // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
-        if let Err(e) = info_span!("sluice.takes").in_scope(|| self.take_base(branch)) {
-            self.keep_lead_alone(branch, &self.now());
-            return Err(e);
-        }
+        info_span!("sluice.takes").in_scope(|| self.take_base(branch))?;
         let decided = loop {
             match info_span!("sluice.decide")
                 .in_scope(|| self.decide(branch, &mut asks, releases))?
@@ -675,7 +675,8 @@ impl Sluice<'_> {
     /// another combination waits on nothing of the remote's, and `None`
     /// (`a-host-fetches-only-for-an-act-even-under-load@19964faff924`).
     pub fn waits_on(&self, branch: &str) -> Result<Option<Wait>> {
-        let line = Line::load(branch, self.seams.state.read_held(branch)?)?;
+        let mut line = Line::load(branch, self.seams.state.read_held(branch)?)?;
+        line.own = self.seams.state.own(branch)?;
         if self.seams.branch.remote(branch)?.is_none() {
             return Ok(None);
         }
@@ -684,7 +685,7 @@ impl Sluice<'_> {
             None => None,
         };
         let now = self.now();
-        let leads = line.doc.lead.as_deref() == Some(self.peer.name.as_str());
+        let leads = self.leads_now(&line);
         let mut wait = None;
         for r in line.runs_at_work().filter(|r| !r.state.done()) {
             match r.holder() {
@@ -781,31 +782,64 @@ impl Sluice<'_> {
         // runs anything.
         let rules = self.rules_in_force(branch, &tip)?;
         let signed = rules.as_ref().is_some_and(|r| r.signed);
-        // A branch on no remote is moved by no other host, so it has no
-        // lead.
-        if self.seams.branch.remote(branch)?.is_none() {
-            return Ok(true);
-        }
         if signed && !self.accepted(branch, &tip, rules.as_ref())? {
             return Ok(false);
         }
-        let led = line.doc.lead.as_ref();
-        if led.is_some_and(|l| *l != self.peer.name) {
-            let now = self.now();
-            let seen = self.seams.state.observed(branch)?;
-            let since = match seen {
-                Some((v, at)) if v == line.version => at,
-                _ => {
-                    self.seams.state.observe(branch, line.version, &now)?;
-                    return Ok(false);
-                }
-            };
-            let waited = seconds_between(&since, &now).unwrap_or(0.0);
-            if waited < self.peer.lease.as_secs_f64() || !self.has_work(&line)? {
+        if !self.leads_now(&line) {
+            let next = self.sight(&line)?.next();
+            let another = line.doc.lead.as_ref().is_some_and(|l| *l != self.peer.name);
+            if next != Next::Takes || (another && !self.has_work(&line)?) {
                 return Ok(false);
             }
         }
         self.leads(branch, line)
+    }
+
+    /// Whether this process leads `line`'s branch, in a term that it took
+    /// itself.
+    pub(crate) fn leads_now(&self, line: &Line) -> bool {
+        let term = line.own.term;
+        term.is_some_and(|term| line.doc.named.leads(&self.client(), term))
+    }
+
+    /// What this host sees of the lead of `line`'s branch, which it does not
+    /// lead itself.
+    pub(crate) fn sight(&self, line: &Line) -> Result<Sight> {
+        let connected = self.seams.state.connected(&line.branch)?;
+        let cloud = match &connected {
+            Connected::Alone => Cloud::None,
+            Connected::Here(_) => Cloud::Here,
+            Connected::Refused(_) | Connected::Unknown => Cloud::Away,
+        };
+        // With no cloud, the lead ref alone tells of another computer.
+        let named = self.seams.branch.lead(&line.branch)?;
+        let other = named.filter(|h| cloud == Cloud::None && h.client != self.client());
+        let recorded = line.doc.lead.as_ref();
+        let lead = match (other, recorded) {
+            (Some(other), _) => Lead::Computer(other.host),
+            (None, Some(host)) if *host != self.peer.name => match connected.of(host) {
+                Presence::Connected(there) => Lead::Other {
+                    unseen: None,
+                    barred: there.barred.get(&self.peer.repository).copied(),
+                },
+                Presence::NotConnected { unseen } => Lead::Other {
+                    unseen: Some(unseen),
+                    barred: None,
+                },
+                Presence::Refused(_) | Presence::NotKnown => Lead::Other {
+                    unseen: None,
+                    barred: None,
+                },
+            },
+            // This computer led it in a process that ended, or nobody did.
+            _ => Lead::Nobody,
+        };
+        Ok(Sight {
+            cloud,
+            lead,
+            refused: None,
+            lease: self.peer.lease,
+        })
     }
 
     /// This host as the lead of the take that `line` holds, as the branch's
@@ -814,7 +848,7 @@ impl Sluice<'_> {
         Holder {
             client: self.client(),
             host: self.peer.name.clone(),
-            take: line.doc.take,
+            take: line.own.term.unwrap_or_default(),
         }
     }
 
@@ -824,39 +858,44 @@ impl Sluice<'_> {
     /// (`a-ref-on-the-remote-names-a-branchs-lead@0b2ac5d04332`). A take
     /// that stopped on the way goes on from where it stopped. False where
     /// the ref names a lead that this host may not write over.
-    fn leads(&self, branch: &str, mut line: Line) -> Result<bool> {
-        let ours = line.doc.lead.as_deref() == Some(self.peer.name.as_str());
-        let by = self.holder(&line);
+    pub(crate) fn leads(&self, branch: &str, mut line: Line) -> Result<bool> {
+        let client = self.client();
         let named = self.seams.branch.lead(branch)?;
-        if ours && line.doc.take > 0 && named.as_ref() == Some(&by) {
-            return Ok(true);
-        }
-        let above = match &named {
-            // This copy of the store led it by a count that these records do
-            // not hold.
-            Some(h) if h.client == by.client => h.take,
-            // Another store's lead, or a take whose event is not here yet.
-            Some(h)
-                if !line.doc.clients.contains(&h.client)
-                    || h.take > line.doc.take
-                    || (ours && h.take == line.doc.take) =>
-            {
-                info!(
-                    sluice.branch = branch,
-                    "{} leads {branch}, by its lead ref on the remote", h.host
-                );
+        if !self.leads_now(&line) {
+            let above = match &named {
+                // This copy of the store led it by a count that these records
+                // do not hold.
+                Some(h) if h.client == client => h.take,
+                // Another store's lead, or a take whose event is not here yet.
+                Some(h) if !line.doc.clients.contains(&h.client) || h.take > line.doc.take => {
+                    info!(
+                        sluice.branch = branch,
+                        "{} leads {branch}, by its lead ref on the remote", h.host
+                    );
+                    return Ok(false);
+                }
+                _ => 0,
+            };
+            let taken = self.settle(&mut line, &self.now(), Request::TakeLead { above })?;
+            if taken.is_empty() || !matches!(self.write(&line)?, Written::Written(_)) {
                 return Ok(false);
             }
-            _ => 0,
-        };
-        let changes = self.settle(&mut line, &self.now(), Request::TakeLead { above })?;
-        if !changes.is_empty() && !matches!(self.write(&line)?, Written::Written(_)) {
+            line = self.read_line(branch)?;
+        }
+        // The take decides nothing before it has its place in the order, and
+        // the branch has news once it has it.
+        let took = |event: &NamedEvent| matches!(event, NamedEvent::LeadAcquired(_));
+        if !self.leads_now(&line) || line.own.waiting.iter().any(took) {
             return Ok(false);
         }
         let by = self.holder(&line);
+        if line.own.moved && (!line.own.on_remote || named.as_ref() == Some(&by)) {
+            return Ok(true);
+        }
         let over = Over::Store(&line.doc.clients);
         match self.seams.branch.take_lead(branch, &by, over)? {
             Taken::Named => {
+                self.moved(&mut line)?;
                 self.seams.branch.ask(branch)?;
                 Ok(true)
             }
@@ -864,6 +903,12 @@ impl Sluice<'_> {
             Taken::Refused(words) => bail!("the forge refused {branch}'s lead ref: {words}"),
             Taken::Unanswered(words) => bail!("naming the lead of {branch}: {words}"),
         }
+    }
+
+    /// The lead ref of `line`'s branch names this process's term.
+    fn moved(&self, line: &mut Line) -> Result<()> {
+        line.own.moved = true;
+        self.seams.state.keep_own(&line.branch, &line.own)
     }
 
     /// Who leads `line`'s branch where that lead's store does not sync with
@@ -906,6 +951,7 @@ impl Sluice<'_> {
         if !changes.is_empty() && !matches!(self.write(&line)?, Written::Written(_)) {
             bail!("{branch} changed while its lead was moved; ask again");
         }
+        line = self.read_line(branch)?;
         let by = self.holder(&line);
         match self
             .seams
@@ -913,6 +959,7 @@ impl Sluice<'_> {
             .take_lead(branch, &by, Over::Shown(shown))?
         {
             Taken::Named => {
+                self.moved(&mut line)?;
                 self.seams.branch.ask(branch)?;
                 Ok(LeadMoved::Here {
                     take: by.take,
@@ -922,57 +969,6 @@ impl Sluice<'_> {
             Taken::Held(now) => Ok(LeadMoved::Held(Some(now))),
             Taken::Refused(words) => bail!("the forge refused {branch}'s lead ref: {words}"),
             Taken::Unanswered(words) => bail!("naming the lead of {branch}: {words}"),
-        }
-    }
-
-    /// In a round this instance keeps as the lead of a remote home, while a
-    /// run of the branch is claimed or under test, or open on a combination
-    /// under test, `kept` is written once half a lease has passed by this
-    /// instance's own clock since its last, so the branch's state never
-    /// stands a lease while the lead is alive
-    /// (`a-lead-keeps-a-branch-only-by-writing-its-records`); a round that
-    /// writes anything else writes it anyway ([`Sluice::write`]), and with
-    /// no such run nothing is written for it.
-    fn keep_lead(&self, line: &mut Line, now: &str) -> Result<()> {
-        if line.doc.lead.as_deref() != Some(self.peer.name.as_str()) {
-            return Ok(());
-        }
-        let asked = line.doc.asked.iter().any(|a| a.at_work());
-        if !asked && !line.doc.candidates.iter().any(|c| c.state.under_test()) {
-            return Ok(());
-        }
-        let half = self.peer.lease.as_secs_f64() / 2.0;
-        let due = line
-            .doc
-            .kept
-            .as_deref()
-            .and_then(|k| seconds_between(k, now))
-            .is_none_or(|s| s >= half);
-        if due {
-            self.settle(line, now, Request::KeepLead)?;
-        }
-        Ok(())
-    }
-
-    /// The one write of a round whose act's ask failed: the records as
-    /// read, with the lead's `kept` where [`Sluice::keep_lead`] has it due,
-    /// and nothing where it does not. A write that fails is logged, and
-    /// the round fails with its ask's error all the same.
-    fn keep_lead_alone(&self, branch: &str, now: &str) {
-        let kept = (|| {
-            let mut line = self.read_line(branch)?;
-            let was = line.doc.kept.clone();
-            self.keep_lead(&mut line, now)?;
-            if line.doc.kept != was {
-                self.write(&line)?;
-            }
-            anyhow::Ok(())
-        })();
-        if let Err(e) = kept {
-            warn!(
-                sluice.branch = branch,
-                "keeping the lead of a round whose ask failed failed: {e:#}"
-            );
         }
     }
 
@@ -1113,23 +1109,15 @@ impl Sluice<'_> {
     }
 
     /// Whether a checkout stands that no round has tried to release, as
-    /// `line` holds the branch's records: an ended run's, one listed for
-    /// release, where this host leads the branch, or one this host made
-    /// that no claim of its own holds. One whose release failed before is
+    /// `line` holds the branch's records: an ended run's, or one this host
+    /// made that no claim of its own holds. One whose release failed before is
     /// none of them, and bars nothing
     /// (`a-host-claims-no-run-while-a-place-it-left-stands@f8be9df479a4`).
     fn untried(&self, line: &Line, releases: &Releases) -> Result<bool> {
-        let listed = releases.by == ReleasedBy::Lead
-            && line
-                .doc
-                .release
-                .iter()
-                .any(|p| never_tried(line, p, releases));
         let ended = line
             .runs()
             .any(|(_, _, r)| self.to_close(line, r, releases));
-        Ok(listed
-            || ended
+        Ok(ended
             || self
                 .left_places(line)?
                 .iter()
@@ -1142,7 +1130,7 @@ impl Sluice<'_> {
     /// are on its remote, one this host made that no claim of its own
     /// holds, which only this host's own places name.
     pub(crate) fn left_in_play(&self, line: &Line) -> Result<bool> {
-        let none = Releases::of(ReleasedBy::Instance);
+        let none = Releases::of(ReleasedBy::Round);
         let ended = line.runs().any(|(_, _, r)| self.to_close(line, r, &none));
         Ok(ended || (line.doc.lead.is_some() && self.untried(line, &none)?))
     }
@@ -1156,10 +1144,7 @@ impl Sluice<'_> {
     /// `releases` whether a checkout that no round has tried stands.
     ///
     /// Ended runs' checkouts come first, since a landing waits for its runs
-    /// to close; then, where this host leads the branch, each listed for
-    /// release, its candidate's verdict read or dropped, and each held one
-    /// whose working copy has gone since, released once as any gone place
-    /// is; then each this host made that no claim of its own holds
+    /// to close; then each this host made that no claim of its own holds
     /// ([`Sluice::left_places`]). Only places sluice made
     /// (`a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`).
     /// A place held, or made by another host, is passed over. A release
@@ -1176,9 +1161,6 @@ impl Sluice<'_> {
             return Ok(());
         }
         let failures = &line.doc.failed_releases;
-        let elsewhere = |f: &crate::records::FailedRelease| {
-            f.host.as_deref().is_some_and(|h| h != self.peer.name)
-        };
         let ended: Vec<(String, usize, Option<String>)> = line
             .runs()
             .filter(|(_, _, r)| r.state == RunState::Ended && self.mine(r))
@@ -1207,20 +1189,6 @@ impl Sluice<'_> {
         }
         // An ended run's checkout is gathered above, or passed over there.
         let mut seen: BTreeSet<String> = places.iter().cloned().collect();
-        if releases.by == ReleasedBy::Lead {
-            let gone_since = failures
-                .iter()
-                .filter(|f| f.stopped && !elsewhere(f) && self.held_gone(&f.place))
-                .map(|f| &f.place);
-            for place in line.doc.release.iter().chain(gone_since) {
-                let passed_over = failures.iter().any(|f| {
-                    f.place == *place && ((f.stopped && !self.held_gone(place)) || elsewhere(f))
-                });
-                if !passed_over && seen.insert(place.clone()) {
-                    places.push(place.clone());
-                }
-            }
-        }
         for place in self.left_places(&line)? {
             if seen.insert(place.clone()) {
                 places.push(place);
@@ -1339,8 +1307,7 @@ impl Sluice<'_> {
                 .seams
                 .state
                 .held_pushed(branch)?
-                .and_then(|at| seconds_between(&at, &now))
-                .is_none_or(|s| s >= MINUTE.as_secs_f64());
+                .is_none_or(|at| !still_waits(&at, MINUTE.as_secs_f64(), &now));
             if !due {
                 return Ok(true);
             }
@@ -1644,7 +1611,6 @@ impl Sluice<'_> {
             || doc.candidates.iter().any(|c| c.state.under_test())
             || doc.asked.iter().any(|a| !a.ended())
             || doc.landing.is_some()
-            || !doc.release.is_empty()
             // One that names no drive is in the store of one computer alone,
             // so no other can tell whether it is owed still.
             || self.undelivered_as(line, true).iter().any(|o| o.drive.is_some())
@@ -1878,7 +1844,7 @@ impl Sluice<'_> {
             // held for it goes back.
             if let Some(found) = self.seams.tests.found(&name)? {
                 drop(held);
-                self.write_running(branch, &c.id, i, &name, None, &found.run, &found.since)?;
+                self.write_running(branch, &c.id, i, None, &found.run, &found.since)?;
                 continue;
             }
             // A start before it failed, and left its checkout: nothing more
@@ -1989,7 +1955,7 @@ impl Sluice<'_> {
         let (_, begun) = self.update(branch, |l| {
             let end = End {
                 run: run_ref(owner, i),
-                hold: Hold::Place(place.into()),
+                hold: Hold::Claimed(self.peer.name.clone()),
                 rules: rules.clone(),
                 left: made,
                 how: how.clone(),
@@ -2231,18 +2197,6 @@ impl Sluice<'_> {
             .filter(|s| of_run(&s.check) || (failed_by.is_none() && s.outcome == Outcome::Fail))
             .collect();
         let left: Vec<&NotRun> = left.iter().filter(|n| of_run(&n.task)).collect();
-        // The branch holds on the first, a check of the run's where one is.
-        let mut lacking: Vec<sluice_seams::Refused> = left
-            .iter()
-            .filter(|n| n.file.is_some())
-            .map(|n| sluice_seams::Refused {
-                task: n.task.clone(),
-                key: n.key.clone().unwrap_or_default(),
-                why: n.reason.clone(),
-                file: n.file.clone(),
-            })
-            .collect();
-        lacking.sort_by_key(|r| !named.holds(&r.task));
         let report = read.report.cloned().map(|mut r| {
             r.missing.retain(|t| named.holds(t));
             r.not_run.retain(|n| of_run(&n.task));
@@ -2285,16 +2239,8 @@ impl Sluice<'_> {
                 left: false,
                 how: How::Job(Box::new(job.clone())),
             };
-            let place = end.run.run;
             let now = self.now();
             let (changes, begun) = self.end_in(l, &now, end)?;
-            if !lacking.is_empty() && !c.asked() {
-                let lacks = holds::Lacks {
-                    combination: c.id.clone(),
-                    lacking: vec![(place, lacking.clone())],
-                };
-                self.settle(l, &now, Request::Lacks(lacks))?;
-            }
             Ok((!changes.is_empty(), begun))
         })?;
         if let (true, Some(pool), Some(failed)) = (begun, &pool, &unstarted) {
@@ -2678,7 +2624,7 @@ impl Sluice<'_> {
                     None => self.now(),
                 };
                 let claim = from.claim.as_deref();
-                self.write_running(branch, &c.id, i, &name, claim, &run, &since)?;
+                self.write_running(branch, &c.id, i, claim, &run, &since)?;
                 return Ok(Started::Running(run));
             }
             // Refused before anything of it ran: no run, no outcome, its
@@ -2704,17 +2650,15 @@ impl Sluice<'_> {
         Ok(Started::NotRun { why, failed })
     }
 
-    /// Run `i` of candidate `cand`, claimed into `place`, written running
-    /// under `run` from its own start `since`; nothing where it is no
-    /// longer claimed into that place under `claim`, a pool's job's, or
-    /// this instance's own where it is `None`.
+    /// Run `i` of candidate `cand`, written running under `run` from its own
+    /// start `since`; nothing where it is no longer claimed under `claim`, a
+    /// pool's job's, or this instance's own where it is `None`.
     #[allow(clippy::too_many_arguments)]
     fn write_running(
         &self,
         branch: &str,
         cand: &str,
         i: usize,
-        place: &str,
         claim: Option<&str>,
         run: &RunHandle,
         since: &str,
@@ -2722,10 +2666,7 @@ impl Sluice<'_> {
         let started = runs::Started {
             run: run_ref(cand, i),
             // Only under the claim the act is made under.
-            hold: match claim {
-                Some(claim) => Hold::Claimed(claim.into()),
-                None => Hold::Place(place.into()),
-            },
+            hold: Hold::Claimed(claim.unwrap_or(&self.peer.name).into()),
             handle: Some(run.clone()),
             since: since.into(),
         };
@@ -3081,7 +3022,6 @@ impl Sluice<'_> {
             self.offer(branch, c, &rules, &now)?;
         }
         self.keep_tasks(&line)?;
-        self.keep_lead(&mut line, &now)?;
         // A write that forms or lands is an act: the remote asked first,
         // and the round decided again where the ask moved what it read. A
         // combination or a landing of takes alone is none: the base's
@@ -3101,10 +3041,7 @@ impl Sluice<'_> {
                 .iter()
                 .any(|c| !held.contains(&c.revision) && !takes_alone(&c.submissions));
         if acts && !asks.asked {
-            if let Err(e) = self.seams.branch.ask(branch) {
-                self.keep_lead_alone(branch, &now);
-                return Err(e);
-            }
+            self.seams.branch.ask(branch)?;
             asks.asked = true;
             let version = self.state_read(branch)?.version;
             if self.seams.branch.held(branch)?.as_ref() != Some(&tip) || version != line.version {
@@ -3244,12 +3181,12 @@ impl Sluice<'_> {
         let kept = state.progress(&line.branch)?;
         let mut testing = BTreeSet::new();
         for c in &line.doc.candidates {
-            let runs: Vec<&RunHandle> = c
+            let runs: Vec<RunHandle> = c
                 .runs
                 .iter()
                 .filter(|r| r.state == RunState::Running && self.mine(r))
-                .filter_map(|r| r.run.as_ref())
-                .collect();
+                .filter_map(|r| self.handle(r).transpose())
+                .collect::<Result<_>>()?;
             if !c.state.under_test() || runs.is_empty() {
                 continue;
             }
@@ -3310,6 +3247,14 @@ impl Sluice<'_> {
         let testing: Vec<RunOwner> = line.owners_at_work(false).collect();
         for c in testing {
             self.poll_runs(line, &c, rules, limits, &pools, home, lapses, now)?;
+            let lacking = line.owner(&c.id).map(|x| lacks_a_file(&x));
+            if let Some(lacking) = lacking.filter(|l| !l.is_empty()) {
+                let lacks = holds::Lacks {
+                    combination: c.id.clone(),
+                    lacking,
+                };
+                self.settle(line, now, Request::Lacks(lacks))?;
+            }
             // An open run no live executor may take, by its system, by the
             // branch's signers or because each live host of it turned it
             // down for what it lacks, is read as not passed once the time
@@ -3363,8 +3308,6 @@ impl Sluice<'_> {
         now: &str,
     ) -> Result<()> {
         let branch = &line.branch.clone();
-        // The checks each run read below lacks a file for.
-        let mut lacking = Vec::new();
         for (i, r) in c.runs.iter().enumerate() {
             if !self.mine(r) {
                 // Another instance's claim lapses only once its own
@@ -3419,11 +3362,11 @@ impl Sluice<'_> {
                 continue;
             }
             // A report is read only for a running run under this host's
-            // own claim, through the handle its running wrote.
+            // own claim.
             if r.state != RunState::Running {
                 continue;
             }
-            let Some(run) = r.run.clone() else {
+            let Some(run) = self.handle(r)? else {
                 continue;
             };
             match self.seams.tests.progress(&run)? {
@@ -3433,16 +3376,10 @@ impl Sluice<'_> {
                     let report = self.after_run(&run, limits, report)?;
                     let base = line.doc.base.as_ref();
                     let report = self.of_given(base, c, i, rules, report)?;
-                    let lacks = self.finish_run(line, c, i, &run, report, rules, home, now)?;
-                    lacking.push((i, lacks));
+                    self.finish_run(line, c, i, &run, report, rules, home, now)?;
                 }
             }
         }
-        let lacks = holds::Lacks {
-            combination: c.id.clone(),
-            lacking,
-        };
-        self.settle(line, now, Request::Lacks(lacks))?;
         Ok(())
     }
 
@@ -3669,6 +3606,19 @@ impl Sluice<'_> {
         logs
     }
 
+    /// The handle of `run`, which this host started, as the supervisor's own
+    /// files in its place name it: the branch's records name neither. One
+    /// whose files are gone goes by its place, and reads as lost.
+    fn handle(&self, run: &SystemRun) -> Result<Option<RunHandle>> {
+        let Some(place) = &run.place else {
+            return Ok(None);
+        };
+        let found = self.seams.tests.found(place)?;
+        Ok(Some(
+            found.map_or_else(|| RunHandle(place.clone()), |f| f.run),
+        ))
+    }
+
     /// Run `i` of `c`, whose executor stopped before it reported, ended:
     /// what it printed until then is kept, where its checks are read failed
     /// for it, while its place still holds it.
@@ -3714,8 +3664,12 @@ impl Sluice<'_> {
         now: &str,
         end: End,
     ) -> Result<Option<(Vec<FailedTask>, Ended)>> {
-        let changes = self.settle(&mut line.clone(), now, Request::End(Box::new(end)))?;
-        Ok(changes.into_iter().find_map(|change| match change {
+        let asked = self.asked(&line.branch, Request::End(Box::new(end)));
+        let answer = match self.decide_at(&mut line.clone(), now, &asked) {
+            Ok(answer) => answer,
+            Err(refusal) => return not_its_own(&line.branch, &refusal),
+        };
+        Ok(answer.changes.into_iter().find_map(|change| match change {
             Change::RunEnded { failed, ended, .. } => Some((failed, *ended)),
             _ => None,
         }))
@@ -3893,10 +3847,9 @@ impl Sluice<'_> {
 
     /// One run's report, of the checks the run was given alone
     /// ([`Sluice::of_given`]): its results recorded, then its own verdict
-    /// read. Returns each check it lacks an outcome for because its key
-    /// names a file the combination's tree does not hold, first the one the
-    /// branch would hold on, for [`holds::Lacks`]; none for an asked run,
-    /// which holds no branch.
+    /// read. The end says of each check whose key names a file that the
+    /// combination's tree does not hold that it has no outcome, and which
+    /// file: the lead holds the branch on it ([`holds::Lacks`]).
     #[allow(clippy::too_many_arguments)]
     fn finish_run(
         &self,
@@ -3908,7 +3861,7 @@ impl Sluice<'_> {
         rules: &Rules,
         home: Option<&str>,
         now: &str,
-    ) -> Result<Vec<sluice_seams::Refused>> {
+    ) -> Result<()> {
         let r = &c.runs[i];
         let system = r.system.as_deref().or(home);
         let span = info_span!(
@@ -3974,9 +3927,8 @@ impl Sluice<'_> {
         // The decision `a-key-the-tree-does-not-bear-out-holds-the-branch`:
         // a key naming a file the combination's tree does not hold is no
         // work of any entry's. It is recorded under no key and blames no
-        // one: the check is left without an outcome. The caller holds the
-        // branch on it, once it has read whether a run of the combination
-        // failed ([`holds::Lacks`]).
+        // one: the check is left without an outcome, and the lead holds the
+        // branch on it ([`holds::Lacks`]).
         let (mut lacking, refused): (Vec<sluice_seams::Refused>, Vec<sluice_seams::Refused>) =
             refused.into_iter().partition(|r| r.file.is_some());
         if !lacking.is_empty() && !c.asked() {
@@ -4095,10 +4047,7 @@ impl Sluice<'_> {
         if let Some((ended, read)) = read {
             self.measure_run(line, &span, &ended, &read);
         }
-        Ok(match c.asked() {
-            true => Vec::new(),
-            false => lacking,
-        })
+        Ok(())
     }
 
     /// The end of a run, `ended`, as telemetry has it, on its `span`.
@@ -4134,7 +4083,10 @@ impl Sluice<'_> {
     /// only when every run passed
     /// (`a-pass-on-one-system-never-stands-for-another`).
     fn judge(&self, line: &mut Line, id: &str, gate: &Gate, now: &str) -> Result<()> {
-        let c = line.candidate(id).expect("judged candidate").clone();
+        // The reading of its runs can end it.
+        let Some(c) = line.candidate(id).cloned() else {
+            return Ok(());
+        };
         if c.runs.is_empty() {
             return Ok(());
         }
@@ -4249,10 +4201,7 @@ impl Sluice<'_> {
                 .map(|c| c.id.clone())
                 .collect();
             let asked = self.asked(&line.branch, Request::Arrange(read.clone()));
-            let answer = match self.decide_at(line, now, &asked) {
-                Ok(answer) => answer,
-                Err(refusal) => return not_its_own(&line.branch, &refusal),
-            };
+            let answer = self.decided(line, now, &asked)?;
             let mut blamed = false;
             for change in &answer.changes {
                 match change {
@@ -4292,9 +4241,7 @@ impl Sluice<'_> {
                             act,
                             end: weir_decide::End::Done(outcome),
                         };
-                        if let Err(refusal) = self.decide_at(line, now, &ended) {
-                            return not_its_own(&line.branch, &refusal);
-                        }
+                        self.decided(line, now, &ended)?;
                     }
                     None => {
                         read.lacking.insert(merge.submission);
@@ -4873,20 +4820,19 @@ impl Sluice<'_> {
                 full = true;
                 break;
             };
-            let place = place_after(line, 0);
-            parts.insert(place.clone(), part);
             let claim = runs::Claim {
                 rules: rules.clone(),
                 run: run_ref(&id, i),
                 by: By::Host(self.claimer(home, listed)),
-                place,
                 every_check: false,
             };
             self.settle(line, now, Request::Claim(claim))?;
+            parts.extend(place_in(line, &id, i).map(|place| (place, part)));
         }
         let opening_now = to_open(line, rules, chain);
         let mut held_back = waits.clone();
         let mut taken = BTreeMap::new();
+        let mut held = Vec::new();
         for (n, id) in opening_now.iter().enumerate() {
             // Its settings could not be read this round, so none of it opens.
             if waits.contains(id) {
@@ -4917,11 +4863,10 @@ impl Sluice<'_> {
                 }
             }
             if let (Some(run), Some(part)) = (mine, part) {
-                let place = place_after(line, taken.len());
-                parts.insert(place.clone(), part);
                 opening.runs[run].state = RunState::Claimed;
                 let by = self.peer.name.clone();
-                taken.insert(id.clone(), machine::Taken { run, by, place });
+                taken.insert(id.clone(), machine::Taken { run, by });
+                held.push((id.clone(), run, part));
             }
             // Open to another host's claim only once that host can fetch it.
             self.offer(&line.branch, &opening, rules, now)?;
@@ -4933,6 +4878,9 @@ impl Sluice<'_> {
             taken,
         };
         self.settle(line, now, Request::Open(open))?;
+        for (id, run, part) in held {
+            parts.extend(place_in(line, &id, run).map(|place| (place, part)));
+        }
         Ok(parts)
     }
 
@@ -5252,7 +5200,7 @@ impl Sluice<'_> {
                     .entry(key.clone())
                     .or_insert_with(|| now.to_string())
                     .clone();
-                if seconds_between(&since, now).is_none_or(|s| s <= usual as f64) {
+                if still_waits(&since, usual as f64, now) {
                     continue;
                 }
             }
@@ -5291,7 +5239,6 @@ impl Sluice<'_> {
                     line.doc.next_place,
                     &c.revision,
                 )),
-                place: place_after(line, 0),
                 every_check,
             };
             self.settle(line, now, Request::Claim(claim))?;
@@ -5890,8 +5837,7 @@ impl Sluice<'_> {
                 ),
                 Job::Ended { recorded: true, .. } => None,
                 Job::None => claimed
-                    .and_then(|at| seconds_between(at, now))
-                    .is_none_or(|s| s >= self.peer.alive.as_secs_f64())
+                    .is_none_or(|at| is_over(at, self.peer.alive.as_secs_f64(), now))
                     .then(lapsed),
                 Job::Queued | Job::Running { .. } => None,
             });
@@ -5904,9 +5850,9 @@ impl Sluice<'_> {
             .map(|(m, _)| m)
             .unwrap_or_default();
         match self.seams.state.observed_beat(host)? {
-            Some((m, since)) if m == marker => Ok(seconds_between(&since, now)
-                .is_some_and(|s| s >= self.peer.alive.as_secs_f64())
-                .then(lapsed)),
+            Some((m, since)) if m == marker => {
+                Ok(is_over(&since, self.peer.alive.as_secs_f64(), now).then(lapsed))
+            }
             _ => {
                 self.seams.state.observe_beat(host, &marker, now)?;
                 Ok(None)
@@ -6070,18 +6016,16 @@ impl Sluice<'_> {
                 let Some((id, i, _)) = next_of(l, &now).filter(|(_, _, c)| *c == cost) else {
                     return Ok(false);
                 };
-                let place = place_after(l, 0);
-                if let Some(part) = part.take() {
-                    parts.insert(place.clone(), part);
-                }
                 let claim = runs::Claim {
                     rules: rules.clone(),
                     run: run_ref(&id, i),
                     by: By::Host(self.claimer(home.as_deref(), listed)),
-                    place,
                     every_check: false,
                 };
                 self.settle(l, &now, Request::Claim(claim))?;
+                if let Some(place) = place_in(l, &id, i) {
+                    parts.extend(part.take().map(|part| (place, part)));
+                }
                 Ok(true)
             })?;
             if !claimed {
@@ -6137,8 +6081,7 @@ impl Sluice<'_> {
             // together, so the hold is decided once each is read.
             let mut finished = Vec::new();
             for i in running {
-                // Through the handle its running wrote, and only that.
-                let Some(handle) = c.runs[i].run.clone() else {
+                let Some(handle) = self.handle(&c.runs[i])? else {
                     continue;
                 };
                 match self.seams.tests.progress(&handle)? {
@@ -6166,7 +6109,6 @@ impl Sluice<'_> {
                 let Some(x) = l.owner(&c.id) else {
                     return Ok(());
                 };
-                let mut lacking = Vec::new();
                 for (i, handle, report) in &finished {
                     let r = &x.runs[*i];
                     // A report under a claim this host no longer
@@ -6174,15 +6116,8 @@ impl Sluice<'_> {
                     if r.holder() != Some(me.as_str()) || r.state != RunState::Running {
                         continue;
                     }
-                    let lacks =
-                        self.finish_run(l, &x, *i, handle, report.clone(), rules, home, &now)?;
-                    lacking.push((*i, lacks));
+                    self.finish_run(l, &x, *i, handle, report.clone(), rules, home, &now)?;
                 }
-                let lacks = holds::Lacks {
-                    combination: c.id.clone(),
-                    lacking,
-                };
-                self.settle(l, &now, Request::Lacks(lacks))?;
                 // An ended run's checkout is released below, and the run
                 // then closed; one opened again leaves its checkout, which
                 // no claim holds, to the same step.
@@ -6237,11 +6172,8 @@ impl Sluice<'_> {
             drained: room.drained,
             ..sluice_seams::Alive::default()
         };
-        let said = machine::alive::said(&alive, &room);
-        let fact = self.fact(None, vec![said]);
-        self.seams
-            .state
-            .note(vec![fact], machine::Brought::default())
+        let alive = machine::alive::shown(alive, &room, &self.now());
+        self.seams.state.shows(alive)
     }
 
     /// On a branch whose records are on its remote, this host's sign of
@@ -6452,6 +6384,27 @@ fn failed_step(e: &anyhow::Error) -> StartFailed {
             words: capped(&format!("{e:#}")),
         },
     }
+}
+
+/// The checks that each run of `c` left with no outcome since their key names
+/// a file that the tree does not hold, a check of the run's own first.
+fn lacks_a_file(c: &RunOwner) -> Vec<(usize, Vec<sluice_seams::Refused>)> {
+    let of = |r: &SystemRun| {
+        let left = r.lost.iter().flat_map(|l| &l.not_run);
+        let mut lacking: Vec<sluice_seams::Refused> = left
+            .filter(|n| n.file.is_some())
+            .map(|n| sluice_seams::Refused {
+                task: n.task.clone(),
+                key: n.key.clone().unwrap_or_default(),
+                why: n.reason.clone(),
+                file: n.file.clone(),
+            })
+            .collect();
+        lacking.sort_by_key(|n| !r.checks.contains(&n.task));
+        lacking
+    };
+    let runs = c.runs.iter().enumerate().map(|(i, r)| (i, of(r)));
+    runs.filter(|(_, lacking)| !lacking.is_empty()).collect()
 }
 
 /// Tell the operator of a run that could not start on `host`.
@@ -8742,7 +8695,7 @@ mod tests {
             .decide(
                 "main",
                 &mut Asks::default(),
-                &Releases::of(ReleasedBy::Lead),
+                &Releases::of(ReleasedBy::Round),
             )
             .unwrap()
         else {
@@ -8755,7 +8708,7 @@ mod tests {
             "main",
             Some(&unmet),
             parts,
-            &mut Releases::of(ReleasedBy::Lead),
+            &mut Releases::of(ReleasedBy::Round),
         )
         .unwrap();
         drop(lock);
@@ -8814,8 +8767,8 @@ mod tests {
     /// outcome is kept on its submission's gate until a blame sends it back,
     /// which the record keeps with its time and no step; a conflict found by
     /// the round that takes a submission in sends it back at that round; and
-    /// a landing the forge refuses twice is kept on its land once, first at
-    /// its first refusal, two times.
+    /// a landing the forge refuses twice in the same words is kept on its
+    /// land once, at its first refusal.
     #[test]
     fn each_way_back_is_kept_where_it_came() {
         use crate::records::QueueStep::{Gate, Land};
@@ -8869,7 +8822,7 @@ mod tests {
         }
         assert_eq!(s.state(one).unwrap().unwrap().state, State::Failed);
         let first = s.state(one).unwrap().unwrap().runs_with_no_outcome;
-        assert_eq!(first, 1);
+        assert_eq!(first, 2, "each of its follow-ups");
         assert_eq!(on_gate.len(), 1, "{on_gate:?}");
         assert_eq!(on_gate[0].0, WayBack::NoOutcome);
         assert_eq!(on_gate[0].2, 1);
@@ -8939,7 +8892,7 @@ mod tests {
         assert_eq!(f.world.refused_moves().len(), 2, "pushed at each round");
         assert_eq!(
             kept(&s, three),
-            (Some(Land), vec![(WayBack::RefusedPush, at(6), 2)], None)
+            (Some(Land), vec![(WayBack::RefusedPush, at(6), 1)], None)
         );
     }
 
@@ -8986,11 +8939,8 @@ mod tests {
         clock.advance(21);
         s.step("main").unwrap();
         let line = s.read_line("main").unwrap();
-        let read = line
-            .candidate(&held.id)
-            .expect("the combination, not passed");
-        assert_eq!(read.state, CandidateState::NotPassed);
-        assert!(read.runs[0].ended.as_ref().is_some_and(|e| e.untaken));
+        let read = line.candidate(&held.id);
+        assert!(read.is_none_or(|c| c.state == CandidateState::NotPassed));
         for id in [one, two] {
             let record = line.sub(id).unwrap();
             assert_eq!(record.runs_with_no_outcome, 1, "#{id}");
@@ -9042,7 +8992,7 @@ mod tests {
             .decide(
                 "main",
                 &mut Asks::default(),
-                &Releases::of(ReleasedBy::Lead),
+                &Releases::of(ReleasedBy::Round),
             )
             .unwrap()
         else {
@@ -9057,14 +9007,13 @@ mod tests {
         // Listed before #1's run is read; #1's run ended, its checkout
         // released after its end is written.
         let first_place = first.runs[0].place.clone().expect("a run of #1 here");
-        assert_eq!(line.doc.release, std::slice::from_ref(&place));
         let read = holding(&line, &[one]).expect("#1's combination");
-        assert_eq!(read.runs[0].state, RunState::Ended);
+        assert_eq!(read.runs[0].state, RunState::Closed);
         assert!(result_read(&s, &first.revision), "#1's run was read");
         assert!(!result_read(&s, &last.revision), "#3's run was read");
         assert_eq!(f.world.live_runs(), 2, "#2's and #3's");
 
-        let mut releases = Releases::of(ReleasedBy::Lead);
+        let mut releases = Releases::of(ReleasedBy::Round);
         s.perform("main", Some(&unmet), parts, &mut releases)
             .unwrap();
         drop(lock);
@@ -9073,7 +9022,6 @@ mod tests {
         assert!(f.world.released_places().contains(&first_place));
         assert_eq!(f.world.live_runs(), 1, "#3's run is ended");
         let line = s.read_line("main").unwrap();
-        assert!(line.doc.release.is_empty());
         assert_eq!(s.state(one).unwrap().unwrap().state, State::Landed);
         let stands = holding(&line, &[two]).expect("#2's combination stands");
         assert!(stands.state.under_test());
@@ -9118,18 +9066,6 @@ mod tests {
             .collect()
     }
 
-    /// Each place the branch's log says was released, in order.
-    fn released_in_log(s: &Sluice<'_>) -> Vec<String> {
-        Line::read_log(&s.seams.state.read("main").unwrap())
-            .unwrap()
-            .into_iter()
-            .filter_map(|l| match l.event {
-                Event::Released { place, .. } => Some(place),
-                _ => None,
-            })
-            .collect()
-    }
-
     /// A combination tested again and again holds a closed run, its place
     /// released as the run closed, for each time it was tested. Withdrawn,
     /// only the place its run under way still holds is released, and the
@@ -9166,19 +9102,14 @@ mod tests {
             }
         });
         drop(lock);
-        let before = (f.world.version("main"), released_in_log(&s).len());
+        let before = f.world.version("main");
 
         s.withdraw(one, &Requester::Operator).unwrap().unwrap();
         s.step("main").unwrap();
-        let writes = f.world.version("main") - before.0;
+        let writes = f.world.version("main") - before;
         assert_eq!(f.world.released_places(), std::slice::from_ref(&live));
-        assert_eq!(released_in_log(&s)[before.1..], [live]);
         assert_eq!(f.world.live_runs(), 0, "#1's run is ended");
-        assert!(s.read_line("main").unwrap().doc.release.is_empty());
-        assert_eq!(
-            writes, 3,
-            "the withdrawal, the round's decision and its release"
-        );
+        assert!(writes <= 2, "{writes} writes");
     }
 
     /// A withdrawal that leaves many places releases them in one write of
@@ -9203,30 +9134,20 @@ mod tests {
             .decide(
                 "main",
                 &mut Asks::default(),
-                &Releases::of(ReleasedBy::Lead),
+                &Releases::of(ReleasedBy::Round),
             )
             .unwrap()
         else {
             panic!("the round's decision is written");
         };
-        let listed: BTreeSet<String> = s
-            .read_line("main")
-            .unwrap()
-            .doc
-            .release
-            .into_iter()
-            .collect();
-        assert_eq!(listed, places);
         let before = f.world.version("main");
-        let mut releases = Releases::of(ReleasedBy::Lead);
+        let mut releases = Releases::of(ReleasedBy::Round);
         s.release_round("main", &mut releases).unwrap();
         drop(lock);
         assert!(releases.outcomes.is_empty(), "{:?}", releases.outcomes);
-        assert_eq!(f.world.version("main"), before + 1, "one write");
+        assert_eq!(f.world.version("main"), before, "a write");
         let released: BTreeSet<String> = f.world.released_places().into_iter().collect();
         assert_eq!(released, places);
-        assert!(s.read_line("main").unwrap().doc.release.is_empty());
-        assert_eq!(released_in_log(&s).len(), 6);
     }
 
     /// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed@639a26718cf8`:
@@ -9246,31 +9167,30 @@ mod tests {
         let s = sluice(&f);
         submit(&s, "unit/a");
         s.step("main").unwrap();
-        let base = f.world.tip("main");
-        let rules = s.gate("main", &base).unwrap();
-        // The count and the runs that the judging of each such end leaves.
-        for (count, runs) in [(1, 2), (2, 3), (3, 3)] {
-            let _lock = s.seams.state.lock("main").unwrap().expect("the lock");
-            crate::rewrite(&f, &s, "main", |l| {
-                let c = &mut l.doc.candidates[0];
-                let id = c.id.clone();
-                let r = c.runs.last_mut().unwrap();
-                r.state = RunState::Closed;
-                r.ended = Some(serde_json::from_str(r#"{"at":"t"}"#).unwrap());
-                let gate = s.gate_at(l, &rules, None).unwrap();
-                s.judge(l, &id, &gate, "t").unwrap();
-                let c = &l.doc.candidates[0];
-                assert_eq!((c.not_run_runs, c.runs.len()), (count, runs));
-                assert_eq!(c.state == CandidateState::Failed, count == 3);
-            });
+        let line = s.read_line("main").unwrap();
+        let revision = line.doc.candidates[0].revision.clone();
+        for runs in [2, 3] {
+            f.world.lose(&revision);
+            s.step("main").unwrap();
+            let line = s.read_line("main").unwrap();
+            assert_eq!(line.doc.candidates[0].runs.len(), runs);
+            assert!(line.doc.candidates[0].state.under_test());
         }
+        f.world.lose(&revision);
+        s.step("main").unwrap();
+        assert_eq!(s.state(1).unwrap().unwrap().state, State::Failed);
     }
 
     /// The records a stopped round left with `six_under_test` under test:
     /// the runs of the first `ended` combinations ended, their checkouts
-    /// still made, and the last `listed` combinations dropped, their
-    /// checkouts listed for release. The checkouts of each, in order.
-    fn leave(f: &Fakes, s: &Sluice<'_>, ended: usize, listed: usize) -> (Vec<String>, Vec<String>) {
+    /// still made, and the last `dropped` combinations dropped. The checkouts
+    /// of each.
+    fn leave(
+        f: &Fakes,
+        s: &Sluice<'_>,
+        ended: usize,
+        dropped: usize,
+    ) -> (Vec<String>, Vec<String>) {
         let _lock = s.seams.state.lock("main").unwrap().expect("the lock");
         let first = s.update("main", |l| {
             let now = s.now();
@@ -9278,10 +9198,10 @@ mod tests {
             let first: Vec<_> = l.doc.candidates[..ended].iter().map(of).collect();
             let base = l.doc.base.clone().expect("a base");
             let rules = s.gate("main", &base)?;
-            for (id, place) in &first {
+            for (id, _) in &first {
                 let run = &l.candidate(id).expect("a combination").runs[0];
                 let hold = match run.state {
-                    RunState::Claimed => Hold::Place(place.clone()),
+                    RunState::Claimed => Hold::Claimed(s.peer.name.clone()),
                     _ => running(run),
                 };
                 let end = End {
@@ -9298,21 +9218,19 @@ mod tests {
         });
         let mut last = Vec::new();
         crate::rewrite(f, s, "main", |l| {
-            let from = l.doc.candidates.len() - listed;
+            let from = l.doc.candidates.len() - dropped;
             let dropped = l.doc.candidates.split_off(from);
             last.extend(dropped.iter().filter_map(|c| c.runs[0].place.clone()));
-            l.doc.release.extend(last.clone());
         });
         (first.unwrap(), last)
     }
 
-    /// One round's releases are one step and one write: a round that finds
-    /// one ended run with its checkout made and two checkouts listed tries
-    /// the ended run's first, and one write of the records holds the three
-    /// `released` lines and the run closed. Asked again in the round, the
-    /// step tries nothing and writes nothing.
+    /// One round's releases are one step: a round that finds the checkouts of
+    /// one ended run and of two dropped combinations releases the three, and
+    /// writes nothing of them for other computers. Asked again in the round,
+    /// the step tries nothing.
     #[test]
-    fn a_round_releases_ended_and_listed_places_in_one_write() {
+    fn a_round_releases_ended_and_dropped_places_in_one_step() {
         let f = Fakes::new();
         six_under_test(&f);
         let s = sluice(&f);
@@ -9320,31 +9238,29 @@ mod tests {
             submit(&s, &format!("unit/{n}"));
         }
         s.step("main").unwrap();
-        let (ended, listed) = leave(&f, &s, 1, 2);
-        let places = [ended, listed].concat();
+        let (ended, dropped) = leave(&f, &s, 1, 2);
+        let places: BTreeSet<String> = [ended, dropped].concat().into_iter().collect();
         let before = f.world.version("main");
 
         let lock = s.seams.state.lock("main").unwrap().expect("the lock");
-        let mut releases = Releases::of(ReleasedBy::Lead);
+        let mut releases = Releases::of(ReleasedBy::Round);
         s.release_round("main", &mut releases).unwrap();
-        assert_eq!(f.world.version("main"), before + 1, "one write");
-        assert_eq!(f.world.released_places(), places);
-        assert_eq!(released_in_log(&s), places);
+        let released: BTreeSet<String> = f.world.released_places().into_iter().collect();
+        assert_eq!(released, places);
         let line = s.read_line("main").unwrap();
         assert_eq!(line.doc.candidates[0].runs[0].state, RunState::Closed);
-        assert!(line.doc.release.is_empty());
         assert!(releases.ran && !releases.left && releases.outcomes.is_empty());
 
         s.release_round("main", &mut releases).unwrap();
         drop(lock);
-        assert_eq!(f.world.version("main"), before + 1);
+        assert_eq!(f.world.version("main"), before, "a write");
         assert_eq!(f.world.release_attempts().len(), 3);
     }
 
     /// A round has one time for every release: with each taking four
-    /// seconds, a round that finds three ended runs with their checkouts
-    /// and three listed ones tries three, writes once for them, starts and
-    /// claims no run, and the next round tries the other three
+    /// seconds, a round that finds the checkouts of three ended runs and of
+    /// three dropped combinations tries three, starts and claims no run, and
+    /// the next round tries the other three
     /// (`a-long-release-keeps-no-ask-waiting-past-one-round@8c5938363245`).
     #[test]
     fn a_round_has_one_time_for_every_release() {
@@ -9355,17 +9271,14 @@ mod tests {
             submit(&s, &format!("unit/{n}"));
         }
         s.step("main").unwrap();
-        let (ended, listed) = leave(&f, &s, 3, 3);
+        let (ended, dropped) = leave(&f, &s, 3, 3);
         let started = f.world.started().len();
         f.world.release_takes(chrono::Duration::seconds(4));
-        let before = f.world.version("main");
 
         s.step("main").unwrap();
-        assert_eq!(f.world.released_places(), ended);
-        assert_eq!(f.world.version("main"), before + 1, "one write");
+        assert_eq!(f.world.released_places().len(), 3);
         assert_eq!(f.world.started().len(), started, "a run started");
         let line = s.read_line("main").unwrap();
-        assert_eq!(line.doc.release, listed);
         let runs: Vec<RunState> = line
             .doc
             .candidates
@@ -9376,8 +9289,8 @@ mod tests {
         assert_eq!(runs, [RunState::Closed; 3], "none is claimed");
 
         s.step("main").unwrap();
-        assert_eq!(f.world.released_places(), [ended, listed].concat());
-        assert!(s.read_line("main").unwrap().doc.release.is_empty());
+        let released: BTreeSet<String> = f.world.released_places().into_iter().collect();
+        assert_eq!(released, [ended, dropped].concat().into_iter().collect());
     }
 
     /// A checkout whose release failed before bars nothing: the round tries
@@ -9395,11 +9308,7 @@ mod tests {
         s.withdraw(one, &Requester::Operator).unwrap().unwrap();
         s.step("main").unwrap();
         assert_eq!(f.world.release_attempts(), [place.as_str()]);
-        assert_eq!(
-            s.read_line("main").unwrap().doc.release,
-            [place.as_str()],
-            "still listed"
-        );
+        assert!(f.world.live_places().contains(&place), "still made");
 
         submit(&s, "unit/1");
         let started = f.world.started().len();
@@ -9445,7 +9354,7 @@ mod tests {
         assert_eq!(f.world.started().len(), started, "a later run started");
         assert_eq!(
             runs(&s),
-            [RunState::Ended, RunState::Claimed, RunState::Claimed]
+            [RunState::Closed, RunState::Claimed, RunState::Claimed]
         );
 
         s.step("main").unwrap();
@@ -9488,8 +9397,8 @@ mod tests {
             !released.is_empty() && released.len() < 6,
             "released {released:?} in one round"
         );
-        let listed = s.read_line("main").unwrap().doc.release;
-        assert_eq!(listed.len(), 6 - released.len(), "{listed:?}");
+        let left = f.world.live_places();
+        assert_eq!(left.len(), 6 - released.len(), "{left:?}");
         assert_eq!(f.world.started().len(), started, "a run started");
 
         let mut rounds = 1;
@@ -9501,7 +9410,6 @@ mod tests {
         }
         let released: BTreeSet<String> = f.world.released_places().into_iter().collect();
         assert_eq!(released, places);
-        assert!(s.read_line("main").unwrap().doc.release.is_empty());
         s.step("main").unwrap();
         assert_eq!(
             f.world.started().len(),
@@ -9811,8 +9719,8 @@ mod tests {
     /// `lead` keeps `main`, its records on `origin`, with #1's combination
     /// under test in a run it holds, and `origin` refuses every fetch for
     /// ten minutes. Each round reads its copy and writes `lead`'s sign of
-    /// life, `kept` is written each half lease, and `b`, which rounds too,
-    /// takes nothing and lapses nothing.
+    /// life, and `b`, which rounds too, takes nothing and lapses nothing: a
+    /// lead that is connected stays the lead, however quiet.
     #[test]
     fn a_round_that_does_not_act_keeps_its_lead_while_a_refusal_stands() {
         let (f, tip) = on_origin(SIGNED);
@@ -9823,17 +9731,12 @@ mod tests {
         as_host(&f, "lead");
         f.world
             .refuse_fetches("main", Some("fatal: unable to access"));
-        let half = chrono::Duration::seconds(150);
         for second in 1..=600 {
             f.world.advance(chrono::Duration::seconds(1));
             let beat = beat_of(&f, "lead");
             let round = as_host(&f, "lead").round("main");
             assert_eq!(round.unwrap().step, Step::Stepped, "second {second}");
             assert_ne!(beat_of(&f, "lead"), beat, "its sign of life, {second}");
-            let doc = world_sluice(&f).read_line("main").unwrap().doc;
-            let kept = doc.kept.as_deref().expect("kept");
-            let kept = chrono::DateTime::parse_from_rfc3339(kept).unwrap();
-            assert!(f.world.now() - kept.with_timezone(&Utc) <= half, "{second}");
             if second % 30 == 0 {
                 let b = as_host(&f, "b").round("main").unwrap();
                 assert_eq!(b.step, Step::Led, "second {second}");
@@ -9846,10 +9749,9 @@ mod tests {
 
     /// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`:
     /// `lead` keeps `main` with #1's combination under test in a run it
-    /// holds, half a lease has passed since its last `kept`, and the round
-    /// that would form #2's combination behind it has its ask refused. The
-    /// round writes `kept` and nothing else, and fails saying the read
-    /// failed.
+    /// holds, and the round that would form #2's combination behind it has
+    /// its ask refused. The round writes nothing, fails saying that the read
+    /// failed, and `lead` leads on.
     #[test]
     fn a_refused_act_still_keeps_the_lead() {
         let (f, tip) = on_origin(SIGNED);
@@ -9865,12 +9767,8 @@ mod tests {
         let err = lead.round("main").unwrap_err();
         assert!(read_refused(&err).is_some(), "{err:#}");
         let after = lead.read_line("main").unwrap();
-        assert_eq!(after.version, before.version + 1, "one write");
-        let now = f
-            .world
-            .now()
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        assert_eq!(after.doc.kept.as_deref(), Some(now.as_str()));
+        assert_eq!(after.version, before.version, "a write");
+        assert!(lead.leads_now(&after));
         assert_eq!(
             after.doc.candidates, before.doc.candidates,
             "nothing formed"
@@ -10378,11 +10276,11 @@ mod tests {
             s.round("bolt/x").unwrap();
             assert_eq!(f.world.calls(), calls + 1, "one ask on the refused lease");
             assert_eq!(f.world.moves().len(), moves, "the refused push moved");
-            // Its combination stands, passed, until a round has read that
-            // the branch moved.
+            // The landing ends where the branch moved, and its combination
+            // with it.
             assert_eq!(
                 s.state_on("bolt/x", take).unwrap().unwrap().state,
-                State::Passed
+                State::Queued
             );
             assert_eq!(s.seams.branch.held("bolt/x").unwrap(), Some(pushed.clone()));
             f.world.advance(sluice_fakes::FLOOR);

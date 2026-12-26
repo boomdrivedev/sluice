@@ -338,11 +338,11 @@ fn lead(h: &Harness) -> Sluice<'_> {
     signer(h)
 }
 
-/// This host, `fake-host`, as the signer `box`.
+/// This host, `this-host`, as the signer `box`.
 fn signer(h: &Harness) -> Sluice<'_> {
     h.w().signs_as("box");
     h.sluice().as_peer(Peer {
-        name: "fake-host".into(),
+        name: "this-host".into(),
         repository: "this-repository".into(),
         lease: Duration::from_secs(300),
         alive: Duration::from_secs(120),

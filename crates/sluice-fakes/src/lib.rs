@@ -17,29 +17,30 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
 use anyhow::{anyhow, bail, Result};
-use chrono::{DateTime, Duration as Span, TimeZone, Utc};
+use chrono::{DateTime, Duration as Span, SecondsFormat, TimeZone, Utc};
 use sluice_core::line::Line as BranchLine;
 use sluice_core::machine::act::end_of;
-use sluice_core::machine::results::{lines_of, run_of, signed_of, Stood};
-use sluice_core::machine::{
-    alive, new_id, replay, with_kept, Branch as QueueBranch, Brought, Turn,
-};
+use sluice_core::machine::log::read::{read, Place as EventPlace};
+use sluice_core::machine::log::results::{self, OfRun};
+use sluice_core::machine::{new_id, with_kept, Branch as QueueBranch, BranchKey, Brought, Turn};
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{parse_lines, to_line, ResultKind, ResultLine};
 use sluice_core::{Clock, Seams, Sluice};
-use sluice_events::v8;
+use sluice_events::Event;
+use sluice_seams::connected::{Connected, Here, Host};
 use sluice_seams::NumberedEvent;
 use sluice_seams::{
     ActCame, Adopted, Alive, Approval, Approvals, AtBound, BaseCheck, BesideWhy, Branch, Changes,
     CheckFigures, CheckedOut, Checkout, ContestingCommit, Cost, DeclaredCost, Deliveries, Delivery,
     Driver, Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, Hand, Holder,
     HostCopy, HostRun, KeptHere, KeptOutTask, Landed, LandingCommit, LastResult, Listed, Listing,
-    Looked, Merges, Moved, Network, NotRun, Notification, OpenAct, Outcome, Over, Part, Place,
-    PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure, ReleasePolicy,
-    Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Session,
-    SessionPlace, Setting, Settings, SettingsRefusal, Signed, SignedRun, Snapshot, Source,
-    StartFailed, State, Stopped, StoreCommit, StoreEvent, Submitter, Taken, TaskLog, TaskProgress,
-    TaskResult, TaskState, Tests, Tree as SettingsTree, TreeRead, Unanswered, WorkflowsOf, Written,
+    Looked, Merges, Moved, Network, NextNumber, NotRun, Notification, OpenAct, Outcome, Over, Own,
+    Part, Place, PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure,
+    ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest,
+    Running, Session, SessionPlace, Setting, Settings, SettingsRefusal, Signed, SignedRun,
+    Snapshot, Source, StartFailed, State, Stopped, StoreCommit, StoreEvent, Submitter, Taken,
+    TaskLog, TaskProgress, TaskResult, TaskState, Tests, Tree as SettingsTree, TreeRead,
+    Unanswered, WorkflowsOf, Written,
 };
 
 /// A lock of the fakes' shared state, which a thread's panic does not
@@ -633,7 +634,13 @@ struct Inner {
     /// What each host alone keeps of each branch.
     kept_here: BTreeMap<(String, String), KeptHere>,
     /// Each decision of each branch, in the order that they were written.
-    events: Vec<v8::Decided>,
+    events: Vec<Event>,
+    /// The number of each submission, by its unique id.
+    numbers: BTreeMap<String, u64>,
+    /// What each host's process knows of its own lead of a branch.
+    own: BTreeMap<(String, String), Own>,
+    /// When each host first and last did anything in a store.
+    acted: BTreeMap<String, (DateTime<Utc>, DateTime<Utc>)>,
     crash_writes: usize,
     /// The acts that began in this process and that nothing worked at yet.
     acts_begun: BTreeSet<String>,
@@ -847,9 +854,12 @@ impl World {
     pub fn new() -> Self {
         World(Arc::new(Mutex::new(Inner {
             next_id: 1,
+            numbers: BTreeMap::new(),
+            own: BTreeMap::new(),
+            acted: BTreeMap::new(),
             kept_here: BTreeMap::new(),
             events: Vec::new(),
-            host: "fake-host".into(),
+            host: "this-host".into(),
             platform: ("linux".into(), "x86_64".into()),
             now: Utc.with_ymd_and_hms(2026, 10, 11, 9, 0, 0).unwrap(),
             ..Default::default()
@@ -2329,8 +2339,8 @@ impl World {
         World::put(&mut inner, branch, changes);
     }
 
-    /// Each decision written so far, of every branch, in order.
-    pub fn decided(&self) -> Vec<v8::Decided> {
+    /// Each event written so far, of every branch, in order.
+    pub fn events(&self) -> Vec<Event> {
         self.0.locked().events.clone()
     }
 
@@ -2995,6 +3005,13 @@ impl World {
         World::show(&mut self.0.locked(), alive);
     }
 
+    /// The host does something in a store, so its connection stands.
+    fn acts(inner: &mut Inner) {
+        let now = inner.now;
+        let seen = inner.acted.entry(inner.host.clone()).or_insert((now, now));
+        seen.1 = now;
+    }
+
     fn show(inner: &mut Inner, alive: Alive) {
         let n = inner.beats.get(&alive.host).map_or(0, |(n, _)| n + 1);
         inner.beats.insert(alive.host.clone(), (n, alive));
@@ -3020,34 +3037,67 @@ impl World {
         Ok(counted)
     }
 
-    /// The results that `decided` records, `revision` that of the run whose
-    /// they are: the signed ones where it holds any, or else each that it
-    /// names, where nothing asks that they are signed.
-    fn record(inner: &mut Inner, decided: &v8::Decided, revision: Option<&Rev>, files: &Brought) {
-        let branch = decided.branch.0.clone().unwrap_or_default();
-        // A run that a forge signed is read by the results beside it.
-        let signed = decided.changes.iter().filter_map(signed_of);
-        let signed: Vec<_> = signed.filter(|r| r.payload_type == FAKE_RESULTS).collect();
-        for run in &signed {
-            let digit = |b: u8| (b as char).to_digit(16).unwrap_or_default() as u8;
-            let pairs = run.payload.as_bytes().chunks(2);
-            let bytes = pairs.map(|p| digit(p[0]) << 4 | digit(p[1]));
-            inner.results.extend(bytes);
+    /// The results of `run` stand, unless something asks that they are signed:
+    /// then those stand that a signature bears out.
+    fn record(inner: &mut Inner, branch: &str, run: OfRun) {
+        let own = World::kept(inner, branch).starts_with("here@");
+        if own || inner.signer.is_none() {
+            inner.results.extend(run.lines.iter().flat_map(to_line));
         }
-        let own = World::kept(inner, &branch).starts_with("here@");
-        if !signed.is_empty() || !(own || inner.signer.is_none()) {
-            return;
-        }
-        let stood = Stood {
-            at: &decided.at.0,
-            branch: &branch,
-            revision: revision.map(|r| r.0.as_str()).unwrap_or_default(),
+    }
+
+    /// `event`, which this host's copy of the store wrote, gets its place in
+    /// the order and is read into `line`. False where it changes nothing.
+    fn stands(inner: &mut Inner, line: &mut BranchLine, event: &Event, files: &Brought) -> bool {
+        let client = inner.host.clone();
+        let run = match event {
+            Event::RunFinished(e) => results::of_run(line, e, files),
+            _ => None,
         };
-        for change in &decided.changes {
-            for line in lines_of(change, stood, files) {
-                inner.results.extend(to_line(&line));
+        let counts = match event {
+            // They are of no queue: each stands by itself.
+            Event::AgentRunFinished(e) => {
+                World::record(inner, &e.branch, results::of_agent(e, files));
+                true
+            }
+            Event::RunResultSigned(e) if e.claim_event_id.is_none() => true,
+            Event::BranchGatesChanged(_) | Event::SubmissionNumberingStarted(_) => true,
+            _ => {
+                let place = EventPlace {
+                    client: &client,
+                    number: &|id| inner.numbers.get(id).copied(),
+                    next: inner.next_id,
+                    files,
+                };
+                read(line, event, place)
+            }
+        };
+        if let Event::WorkSubmitted(e) = event {
+            if !inner.numbers.contains_key(&e.submission_id) {
+                inner.numbers.insert(e.submission_id.clone(), inner.next_id);
+                inner.next_id += 1;
             }
         }
+        if !counts {
+            return false;
+        }
+        if let Some(run) = run {
+            World::record(inner, &line.branch, run);
+        }
+        match event {
+            // A run that a forge signed is read by the results beside it.
+            Event::RunResultSigned(e) if e.payload_type == FAKE_RESULTS => {
+                let digit = |b: u8| (b as char).to_digit(16).unwrap_or_default() as u8;
+                let pairs = e.payload.as_bytes().chunks(2);
+                let bytes = pairs.map(|p| digit(p[0]) << 4 | digit(p[1]));
+                inner.results.extend(bytes);
+            }
+            Event::ExternalCallStarted(e) => {
+                inner.acts_begun.insert(e.call_id.clone());
+            }
+            _ => {}
+        }
+        true
     }
 
     /// A kept log's text, by where the records seam said it is.
@@ -5996,17 +6046,69 @@ impl State for FakeState {
         self.0 .0.locked().host.clone()
     }
 
-    fn note(&self, facts: Vec<v8::Decided>, files: Brought) -> Result<()> {
+    fn note(&self, facts: Vec<Event>, files: Brought) -> Result<()> {
         let mut inner = self.0 .0.locked();
         for fact in facts {
-            for change in &fact.changes {
-                if let Some(alive) = alive::read(change, &fact.at.0) {
-                    World::show(&mut inner, alive);
-                }
-            }
-            World::record(&mut inner, &fact, None, &files);
+            let mut none = BranchLine::load("", Snapshot::default())?;
+            World::stands(&mut inner, &mut none, &fact, &files);
             inner.events.push(fact);
         }
+        Ok(())
+    }
+
+    fn own(&self, branch: &str) -> Result<Own> {
+        let inner = self.0 .0.locked();
+        let own = inner.own.get(&(inner.host.clone(), branch.to_string()));
+        Ok(Own {
+            on_remote: !World::kept(&inner, branch).starts_with("here@"),
+            waiting: Vec::new(),
+            ..own.cloned().unwrap_or_default()
+        })
+    }
+
+    fn keep_own(&self, branch: &str, own: &Own) -> Result<()> {
+        let mut inner = self.0 .0.locked();
+        let key = (inner.host.clone(), branch.to_string());
+        inner.own.insert(key, own.clone());
+        Ok(())
+    }
+
+    fn number_of(&self, _: &str, id: &str) -> Result<Option<u64>> {
+        Ok(self.0 .0.locked().numbers.get(id).copied())
+    }
+
+    /// Each host that did something here is connected until it did nothing for
+    /// a minute, and is missed since what it did last.
+    fn connected(&self, branch: &str) -> Result<Connected> {
+        let mut inner = self.0 .0.locked();
+        if World::kept(&inner, branch).starts_with("here@") {
+            return Ok(Connected::Alone);
+        }
+        World::acts(&mut inner);
+        let since = inner.acted[&inner.host].0;
+        let now = inner.now;
+        let passed = |from: DateTime<Utc>| (now - from).to_std().unwrap_or_default();
+        let mut here = Here {
+            connected_for: passed(since),
+            ..Here::default()
+        };
+        for (host, (first, last)) in &inner.acted {
+            if now - *last < Span::seconds(60) {
+                let there = Host {
+                    connected_for: passed(since.max(*first)),
+                    last_seen_at: last.to_rfc3339_opts(SecondsFormat::Millis, true),
+                    ..Host::default()
+                };
+                here.hosts.insert(host.clone(), there);
+            } else if *last >= since {
+                here.left.insert(host.clone(), passed(*last));
+            }
+        }
+        Ok(Connected::Here(here))
+    }
+
+    fn shows(&self, alive: Alive) -> Result<()> {
+        World::show(&mut self.0 .0.locked(), alive);
         Ok(())
     }
 
@@ -6084,6 +6186,7 @@ impl State for FakeState {
 
     fn lock<'a>(&'a self, branch: &str) -> Result<Option<Box<dyn Guard + 'a>>> {
         let mut inner = self.0 .0.locked();
+        World::acts(&mut inner);
         if !inner.locks.insert(branch.into()) {
             return Ok(None);
         }
@@ -6191,31 +6294,13 @@ impl State for FakeState {
                 .version += 1;
             return Ok(Written::Refused);
         }
-        let mut next = inner.next_id;
-        for change in commit.decided.iter().flat_map(|d| &d.changes) {
-            if let v8::Change::Submitted { submission, .. } = change {
-                if u64::try_from(submission.0) != Ok(next) {
-                    return Ok(Written::Refused);
-                }
-                next += 1;
-            }
-        }
         if read.version != commit.read_at {
             return Ok(Written::Refused);
         }
         let client = inner.host.clone();
-        let changes = replay(
-            branch,
-            read.clone(),
-            &commit.decided,
-            &client,
-            &commit.files,
-        )?;
-        let line = BranchLine::load(branch, read)?;
-        for decided in &commit.decided {
-            let of = run_of(decided).and_then(|run| line.owner(&run.owner));
-            let of = of.map(|owner| owner.revision);
-            World::record(&mut inner, decided, of.as_ref(), &commit.files);
+        let mut line = BranchLine::load(branch, read)?;
+        for event in &commit.events {
+            World::stands(&mut inner, &mut line, event, &commit.files);
         }
         for (digest, printed) in &commit.files.outputs {
             let at = printed.located(&commit.files.folder, digest);
@@ -6223,20 +6308,16 @@ impl State for FakeState {
             let texts = printed.run.iter().chain(printed.checks.values()).cloned();
             inner.logs.extend(at.zip(texts));
         }
-        inner.next_id = next;
-        let changes_of = commit.decided.iter().flat_map(|d| &d.changes);
-        let begun = changes_of.filter_map(|change| match change {
-            v8::Change::ActStarted { act, .. } => Some(act.0.clone()),
-            _ => None,
-        });
-        let begun: Vec<String> = begun.collect();
-        inner.acts_begun.extend(begun);
         for kept in commit.submitters {
             let here = inner.kept_here.entry((client.clone(), branch.into()));
             here.or_default().submitters.insert(kept.submission, kept);
         }
-        inner.events.extend(commit.decided);
-        Ok(Written::Written(World::put(&mut inner, branch, changes)))
+        inner.events.extend(commit.events);
+        Ok(Written::Written(World::put(
+            &mut inner,
+            branch,
+            line.changes(),
+        )))
     }
 
     /// The act is made at once, on the thread that asks. One that a stopped
@@ -6264,22 +6345,27 @@ impl State for FakeState {
                     id: new_id(&inner.host, branch),
                     host: inner.host.clone(),
                     client: inner.host.clone(),
-                    term: None,
                     repository: "o/r".into(),
                     outputs: String::new(),
                 }
             };
+            let mut line = BranchLine::load(branch, read)?;
+            line.own = self.own(branch)?;
+            let name = match line.own.on_remote {
+                true => BranchKey::with_remote("o/r", branch),
+                false => BranchKey::with_no_remote("o/r", &turn.client, branch),
+            };
             let state = QueueBranch {
-                line: BranchLine::load(branch, read)?,
+                line,
                 turn,
-                stood: Default::default(),
+                passed_over: Vec::new(),
             };
             let commit = StoreCommit {
                 read_at,
-                decided: end_of(&state, act, came.clone()),
+                events: end_of(&name, &state, act, came.clone()),
                 ..StoreCommit::default()
             };
-            if commit.decided.is_empty() {
+            if commit.events.is_empty() {
                 return Ok(());
             }
             if let Written::Written(_) = self.commit(branch, commit)? {
@@ -6498,8 +6584,11 @@ impl State for FakeState {
         Ok(self.0 .0.locked().open_elsewhere.get(&of).cloned())
     }
 
-    fn next_number(&self, _branch: &str) -> Result<u64> {
-        Ok(self.0 .0.locked().next_id)
+    fn next_number(&self, _branch: &str) -> Result<NextNumber> {
+        Ok(NextNumber {
+            number: self.0 .0.locked().next_id,
+            starts: false,
+        })
     }
 
     /// From their own log, the lines `ask` names.
@@ -7014,10 +7103,10 @@ mod tests {
     #[test]
     fn numbers_from_gives_the_next_number() {
         let f = Fakes::new();
-        assert_eq!(f.state.next_number("main").unwrap(), 1);
-        assert_eq!(f.state.next_number("main").unwrap(), 1);
+        assert_eq!(f.state.next_number("main").unwrap().number, 1);
+        assert_eq!(f.state.next_number("main").unwrap().number, 1);
         f.world.numbers_from(26);
-        assert_eq!(f.state.next_number("main").unwrap(), 26);
+        assert_eq!(f.state.next_number("main").unwrap().number, 26);
     }
 
     /// The driver fake delivers to the session its submitter recorded, or
@@ -7109,7 +7198,7 @@ mod tests {
         assert_eq!(grant("sluice/try/main", None), None);
         f.world.grant(Some("open:1"));
         assert_eq!(grant("sluice/try/main", None).as_deref(), Some("open:1"));
-        f.world.be_host("fake-host");
+        f.world.be_host("this-host");
         assert_eq!(grant("sluice/try/main", None).as_deref(), Some("sb1:g1"));
         f.world.grant(None);
         assert_eq!(grant("sluice/try/main", None), None);
@@ -7136,13 +7225,13 @@ mod tests {
         );
         f.world.be_host("b");
         assert_eq!(f.tests.refused(&run).unwrap(), Refusals::None);
-        f.world.be_host("fake-host");
+        f.world.be_host("this-host");
         f.world.refusals_unread(None);
         f.world.refuses(None);
         assert_eq!(f.tests.refused(&run).unwrap(), Refusals::None);
         assert_eq!(
             f.world.refusal_looks(),
-            ["fake-host", "fake-host", "fake-host", "b", "fake-host"]
+            ["this-host", "this-host", "this-host", "b", "this-host"]
         );
     }
 
@@ -7717,7 +7806,7 @@ mod tests {
         // Another host's count is its own.
         f.world.be_host("other");
         assert_eq!(f.tests.running().unwrap().queue, 0);
-        f.world.be_host("fake-host");
+        f.world.be_host("this-host");
         f.world.other_runs(0);
         f.tests.start(&second, queue_part(&f)).unwrap();
         assert_eq!(f.tests.running().unwrap().queue, 2);
@@ -7797,7 +7886,7 @@ mod tests {
         );
         f.world.be_host("other");
         assert_eq!(f.branch.fetch("main").unwrap(), Some(tip.clone()));
-        f.world.be_host("fake-host");
+        f.world.be_host("this-host");
         f.world.refuse_reads("main", None);
         assert_eq!(f.branch.fetch("main").unwrap(), Some(tip));
 
@@ -7824,7 +7913,7 @@ mod tests {
         assert_eq!(f.world.refusal("main").as_deref(), Some("{\"rounds\":1}"));
         f.world.be_host("other");
         assert_eq!(f.state.refusal("main").unwrap(), None);
-        f.world.be_host("fake-host");
+        f.world.be_host("this-host");
         f.state.keep_refusal("main", None).unwrap();
         assert_eq!(f.world.refusal("main"), None);
     }

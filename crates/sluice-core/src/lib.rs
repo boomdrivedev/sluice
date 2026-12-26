@@ -477,7 +477,9 @@ impl<'a> Sluice<'a> {
     }
 
     fn read_line(&self, branch: &str) -> Result<Line> {
-        Line::load(branch, self.state_read(branch)?)
+        let mut line = Line::load(branch, self.state_read(branch)?)?;
+        line.own = self.seams.state.own(branch)?;
+        Ok(line)
     }
 
     /// The branch as the host holds it since its last ask, asking no remote.
@@ -559,12 +561,13 @@ impl<'a> Sluice<'a> {
             branch,
             StoreCommit {
                 read_at: line.version,
-                decided: with.pending.clone(),
+                events: with.pending.clone(),
                 files: with.brought.clone(),
                 submitters: with.submitters.clone(),
             },
         )?;
         if let Written::Written(_) = written {
+            state.keep_own(branch, &with.own)?;
             // Each step and each submission this write ended is sent once,
             // by whichever process wrote it (the design of
             // `sluice-traces-each-submission`, decision 4).
@@ -912,7 +915,10 @@ impl<'a> Sluice<'a> {
     fn update<T>(&self, branch: &str, mut f: impl FnMut(&mut Line) -> Result<T>) -> Result<T> {
         for _ in 0..WRITE_TRIES {
             let mut line = self.read_line(branch)?;
-            let out = f(&mut line)?;
+            let out = match f(&mut line) {
+                Err(e) if e.downcast_ref() == Some(&turns::Unsettled::Moved) => continue,
+                out => out?,
+            };
             if let Written::Written(_) = self.write(&line)? {
                 return Ok(out);
             }

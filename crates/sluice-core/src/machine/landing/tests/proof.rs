@@ -71,10 +71,13 @@ fn passed_by_box(rules: Rules, at: &str) -> (Kept, Prove) {
 fn why_unsigned(kept: &mut Kept, prove: Prove) -> String {
     let combination = prove.chain[0].clone();
     let changes = kept.make(Request::Prove(prove)).unwrap();
-    assert!(matches!(&changes[..], [Change::PassUnsigned { .. }]));
+    let [Change::PassUnsigned { failed, .. }] = &changes[..] else {
+        panic!("{changes:?}");
+    };
     let c = kept.line.candidate(&combination).unwrap();
     assert_eq!(c.state, CandidateState::Failed);
-    c.failed[0].unsigned_pass.clone().expect("why")
+    assert!(c.failed[0].unsigned_pass.is_some());
+    failed[0].unsigned_pass.clone().expect("why")
 }
 
 /// landing-proof's "A key that left the policy": a gate read at an older
@@ -88,6 +91,7 @@ fn a_landing_reads_the_gate_of_the_current_revision() {
 
     // The branch moves on to a policy that trusts another signer alone.
     kept.line.doc.base = Some(Rev::new("b1"));
+    kept.line.candidate_mut(&prove.chain[0]).unwrap().on = Rev::new("b1");
     let refused = kept.make(Request::Prove(prove.clone()));
     assert_eq!(refused, Err(Refusal::ReadAgain));
     let refused = kept.make(Request::Land(Land {

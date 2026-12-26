@@ -222,7 +222,7 @@ mod tests {
             );
             assert!(bound.state.branches().unwrap().is_empty());
             assert_eq!(bound.state.read("main").unwrap().version, 0);
-            assert_eq!(bound.state.next_number("main").unwrap(), 1);
+            assert_eq!(bound.state.next_number("main").unwrap().number, 1);
             let kept = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
             assert_eq!(
                 (kept(RECORD), kept(VERSION)),

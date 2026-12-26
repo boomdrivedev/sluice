@@ -12,10 +12,10 @@ use std::time::Duration;
 use sluice_seams::{ActCame, ActKind, ActResult, Contested, OpenAct, Rev};
 use weir_decide::{Act, End};
 
-use sluice_events::v8;
+use sluice_events::Event;
 
 use super::landing::BranchRead;
-use super::{Branch, Change, Draft};
+use super::{Branch, BranchKey, Change, Draft};
 
 /// What an act is to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,7 +118,7 @@ const READ_WITHIN: Duration = Duration::from_secs(60);
 pub(super) fn news(draft: &mut Draft) {
     let doc = &draft.line.doc;
     let settled = doc.landing.is_none() && doc.open_acts.is_empty();
-    if doc.lead.as_deref() == Some(&draft.turn.host) && doc.base.is_some() && settled {
+    if draft.decides().is_ok() && doc.base.is_some() && settled {
         let job = Job::Read(doc.landed.clone());
         draft.reads.push(Act::new(draft.act_id(), READ_WITHIN, job));
     }
@@ -128,7 +128,7 @@ pub(super) fn news(draft: &mut Draft) {
 /// so what was read before says nothing.
 pub(super) fn branch_read(draft: &mut Draft, read: &BranchRead) {
     let doc = &draft.line.doc;
-    if doc.landing.is_none() && doc.open_acts.is_empty() {
+    if draft.decides().is_ok() && doc.landing.is_none() && doc.open_acts.is_empty() {
         super::landing::branch_read(draft, read);
     }
 }
@@ -159,14 +159,11 @@ pub(super) fn begin(draft: &mut Draft, begin: &Begin) {
 }
 
 /// An act ended. The end of one that the record holds no longer says nothing.
+/// Only the lead's word of it counts, so without the lead it stays open, and
+/// the next lead looks whether it happened.
 pub(super) fn ended(draft: &mut Draft, act: &OpenAct, end: &End<Outcome>) {
-    if !draft
-        .line
-        .doc
-        .open_acts
-        .iter()
-        .any(|open| open.id == act.id)
-    {
+    let mut open = draft.line.doc.open_acts.iter();
+    if !open.any(|open| open.id == act.id) || !draft.leads() {
         return;
     }
     let came = match end {
@@ -187,8 +184,8 @@ pub(super) fn ended(draft: &mut Draft, act: &OpenAct, end: &End<Outcome>) {
 }
 
 /// The events by which `act` of `branch` ends as it `came`.
-pub fn end_of(branch: &Branch, act: &OpenAct, came: ActCame) -> Vec<v8::Decided> {
-    let mut draft = Draft::of(branch);
+pub fn end_of(thing: &BranchKey, branch: &Branch, act: &OpenAct, came: ActCame) -> Vec<Event> {
+    let mut draft = Draft::of(thing, branch);
     ended(&mut draft, act, &End::Done(Outcome::Came(came)));
     let decision = draft.decision();
     decision.events().map(|event| event.event.clone()).collect()

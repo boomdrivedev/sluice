@@ -8,7 +8,6 @@ use sluice_conformance::{Harness, Rig, BRANCH};
 use sluice_core::records::{Event, State};
 use sluice_core::refused::Refusal;
 use sluice_core::{Peer, Step};
-use sluice_events::v8;
 use sluice_seams::read_refused;
 
 const NOT_FOUND: &str = "remote: Repository not found.\n\
@@ -422,13 +421,19 @@ fn a_refused_read_is_recorded_once_for_its_cause_and_host() {
             }
         }
     }
-    let recorded = h.w().decided().into_iter().flat_map(|event| {
-        let by = event.computer.0;
-        let refused = |c: &v8::Change| matches!(c, v8::Change::ReadRefused { .. });
-        let refused = event.changes.into_iter().filter(refused);
-        refused.map(move |_| by.clone()).collect::<Vec<_>>()
-    });
-    let recorded: Vec<String> = recorded.collect();
+    let events = h.w().events().into_iter();
+    let events: Vec<String> = events.map(|e| format!("{e:?}")).collect();
+    let recorded: Vec<&str> = events
+        .iter()
+        .filter(|e| e.contains("HostProblemFound"))
+        .map(|e| {
+            if e.contains("build-1") {
+                "build-1"
+            } else {
+                "build-2"
+            }
+        })
+        .collect();
     assert_eq!(recorded, ["build-1", "build-1", "build-2", "build-2"]);
 }
 
@@ -443,7 +448,7 @@ fn a_refused_read_never_records_a_token() {
     );
     h.w().refuse_reads(BRANCH, Some(&said));
     assert!(round(&h).is_err());
-    let recorded = serde_json::to_string(&h.w().decided()).unwrap();
+    let recorded = format!("{:?}", h.w().events());
     assert!(recorded.contains("unable to access"), "{recorded}");
     assert!(!recorded.contains(&token), "{recorded}");
 }

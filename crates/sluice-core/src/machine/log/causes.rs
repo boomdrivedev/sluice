@@ -130,6 +130,7 @@ impl Causes {
             | Event::BranchCreated(_)
             | Event::BranchArchived(_)
             | Event::BranchDeleted(_)
+            | Event::ExternalCallStarted(_)
             | Event::AgentRunFinished(_) => request.map(str::to_string),
             Event::SubmissionWithdrawn(e) => {
                 let waits = named.waiting.values().find(|w| w.id == e.submission_id);

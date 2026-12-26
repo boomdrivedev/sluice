@@ -161,6 +161,12 @@ pub(super) fn waits(times: u32, last: &str, now: &str) -> bool {
     super::checks::still_waits(last, wait as f64, now)
 }
 
+/// Whether the wait after the last of `tries` goes on at `now`; the first
+/// `free` of them have none.
+pub(super) fn still_waits(tries: &sluice_seams::Tries, free: u32, now: &str) -> bool {
+    tries.times > free && waits(tries.times - free, &tries.last, now)
+}
+
 /// The highest lease of a launch that work was submitted under.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Highest {
@@ -418,8 +424,11 @@ pub(super) struct Came<'a> {
 /// once the group is whole. One that comes late, or after its group went out,
 /// takes no place.
 pub(super) fn came(line: &mut Line, came: Came<'_>) {
-    let work = line.subs.get(&came.number);
-    let work = work.map(|s| s.from.worktree.clone()).unwrap_or_default();
+    let work = line.subs.get_mut(&came.number).map(|s| {
+        s.uid = Some(came.id.into());
+        s.from.worktree.clone()
+    });
+    let work = work.unwrap_or_default();
     let named = &mut line.doc.named;
     let newer = named.of_launch(&came, &work);
     let waiting = Waiting {
@@ -465,7 +474,7 @@ pub(super) fn came(line: &mut Line, came: Came<'_>) {
 /// The submissions that wait in `line` from the same branch as `number` and
 /// came before it, and those of its launch under a lower lease, from whatever
 /// branch. A take of the base leaves one that is under test.
-fn earlier(line: &Line, number: u64) -> Vec<u64> {
+pub(crate) fn earlier(line: &Line, number: u64) -> Vec<u64> {
     let waiting = &line.doc.named.waiting;
     let Some((new, own)) = line.subs.get(&number).zip(waiting.get(&number)) else {
         return Vec::new();
@@ -524,6 +533,95 @@ impl Numbers {
             _ => {}
         }
     }
+}
+
+/// Reads `events`, which this computer's copy `client` of the store wrote,
+/// into `line`, whose new submissions are counted from `first` on: what the
+/// store makes of them where no other computer's event comes first.
+pub fn read_own(
+    line: &mut Line,
+    events: &[Event],
+    client: &str,
+    files: &dyn super::Files,
+    first: Option<u64>,
+) {
+    let mut ids = line.ids();
+    let next = ids.values().max().map_or(1, |last| last + 1);
+    let mut next = first.unwrap_or(next);
+    for event in events {
+        let place = read::Place {
+            client,
+            number: &|id| ids.get(id).copied(),
+            next,
+            files,
+        };
+        read::read(line, event, place);
+        if let Event::WorkSubmitted(e) = event {
+            if !ids.contains_key(&e.submission_id) {
+                ids.insert(e.submission_id.clone(), next);
+                next += 1;
+            }
+        }
+    }
+}
+
+/// The id of `event` of a branch; none for one of another sort.
+pub fn id_of(event: &Event) -> Option<&str> {
+    macro_rules! each {
+        ($($name:ident),*) => {
+            match event {
+                $(Event::$name(e) => Some(&e.event_id),)*
+                _ => None,
+            }
+        };
+    }
+    each!(
+        AgentRunFinished,
+        BranchArchived,
+        BranchCreated,
+        BranchDeleted,
+        BranchGatesChanged,
+        BranchMoved,
+        BranchProblemFixed,
+        BranchProblemFound,
+        CheckRequestDelayed,
+        CheckRequested,
+        CheckResultsRecorded,
+        ChecksSkipped,
+        CombinationDiscarded,
+        CombinationFailed,
+        CombinationFormed,
+        ExternalCallFinished,
+        ExternalCallStarted,
+        LandingCancelled,
+        LandingCompleted,
+        LandingMissing,
+        LandingPushRejected,
+        LandingStarted,
+        LeadAcquired,
+        MergeConflictFound,
+        MissingLandingAcceptRequested,
+        MissingLandingAccepted,
+        MissingLandingRestored,
+        ReorderRefused,
+        ReorderRequested,
+        RequiredChecksRemoved,
+        RunClaimed,
+        RunDeclined,
+        RunFinished,
+        RunLost,
+        RunPlanned,
+        RunResultSigned,
+        RunStarted,
+        SettingsErrorFound,
+        SubmissionAlreadyLanded,
+        SubmissionNumberingStarted,
+        SubmissionRejected,
+        SubmissionReordered,
+        SubmissionWithdrawn,
+        WithdrawalRequested,
+        WorkSubmitted
+    )
 }
 
 /// The combinations whose runs `events` say something of, as `line` names

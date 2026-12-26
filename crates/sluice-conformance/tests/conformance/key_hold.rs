@@ -34,9 +34,9 @@ fn rig() -> Harness {
     h
 }
 
-/// This host, `fake-host`, as the signer `box`.
+/// This host, `this-host`, as the signer `box`.
 fn signer(h: &Harness) -> Sluice<'_> {
-    host(h, "fake-host")
+    host(h, "this-host")
 }
 
 /// The host `name`, as the signer `box`.

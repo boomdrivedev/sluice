@@ -225,6 +225,8 @@ fn never_whole(line: &Line, gate: &Gate) -> Vec<String> {
 /// the first failed one is sent back.
 pub(super) fn arrange(draft: &mut Draft, read: &Arrange) -> Result<(), Refusal> {
     read.gate.check(&draft.line)?;
+    // Nothing is formed of work that is to leave.
+    super::landing::let_go(draft);
     for combination in never_whole(&draft.line, &read.gate) {
         draft.change(Change::CombinationDropped {
             combination,

@@ -18,6 +18,7 @@ use crate::line::Line;
 use crate::machine::checks::placed_checks;
 use crate::machine::facts::Protected;
 use crate::machine::landing::{self, Ready};
+use crate::machine::log::earlier;
 use crate::machine::reading::{ReadAt, READINGS};
 use crate::machine::{queue, Change, Refusal, Request};
 use crate::order::{self, Entry};
@@ -918,9 +919,9 @@ impl Sluice<'_> {
             // one can still come between this read and the write. Its next
             // round reads this queue, and the take waits.
             self.read_takes(&req.branch, &mut submit.heads)?;
-            // The commit takes the numbers. Where another submission took
-            // one first, the turn is made again with those after it.
-            self.number(&req.branch, &mut submit.heads)?;
+            // The store's order gives the numbers, so these are what they are
+            // where no other submission of the repository comes first.
+            submit.starts = self.number(&req.branch, &mut submit.heads)?;
             Ok(Request::Submit(submit.clone()))
         })?;
         let Turned { changes, line } = match turned {
@@ -999,13 +1000,14 @@ impl Sluice<'_> {
         Ok(())
     }
 
-    /// Give each of `heads` the next numbers of `branch`'s count, in order.
-    fn number(&self, branch: &str, heads: &mut [queue::Head]) -> Result<()> {
+    /// Give each of `heads` the next numbers of `branch`'s count, in order,
+    /// and say whether that count starts with them.
+    fn number(&self, branch: &str, heads: &mut [queue::Head]) -> Result<bool> {
         let next = self.seams.state.next_number(branch)?;
-        for (head, number) in heads.iter_mut().zip(next..) {
+        for (head, number) in heads.iter_mut().zip(next.number..) {
             head.number = number;
         }
-        Ok(())
+        Ok(next.starts)
     }
 
     /// The session of `branch`, named as the head to submit to `target`,
@@ -1909,12 +1911,11 @@ impl Sluice<'_> {
             .is_some_and(|l| l.refused.is_some())
         {
             let asked = line.doc.asked.iter().any(|a| a.at_work());
-            return Ok(asked || !line.doc.release.is_empty() || self.left_in_play(&line)?);
+            return Ok(asked || self.left_in_play(&line)?);
         }
         Ok(line.subs.values().any(|s| !s.state.is_out())
             || line.doc.asked.iter().any(|a| a.at_work())
             || line.doc.candidates.iter().any(|c| c.state.under_test())
-            || !line.doc.release.is_empty()
             || self.left_in_play(&line)?)
     }
 
@@ -2321,7 +2322,8 @@ fn given(line: &Line, submit: &queue::Submit, ids: &[u64]) -> Vec<Accepted> {
 }
 
 /// The heads that a submit took, each with the earlier submissions of its
-/// work that `changes` withdrew before it.
+/// work: those that `changes` withdrew, and those that wait still, which the
+/// branch's lead withdraws.
 fn taken(line: &Line, submit: &queue::Submit, changes: &[Change]) -> Vec<Accepted> {
     let mut withdrew = Vec::new();
     let mut each = Vec::new();
@@ -2338,7 +2340,10 @@ fn taken(line: &Line, submit: &queue::Submit, changes: &[Change]) -> Vec<Accepte
     answers(line, submit, &ids)
         .into_iter()
         .zip(each)
-        .map(|(a, (_, withdrew))| Accepted { withdrew, ..a })
+        .map(|(a, (id, mut withdrew))| {
+            withdrew.extend(earlier(line, id));
+            Accepted { withdrew, ..a }
+        })
         .collect()
 }
 
@@ -2405,7 +2410,7 @@ mod tests {
     use sluice_seams::Decided;
 
     use chrono::{DateTime, TimeZone, Utc};
-    use sluice_events::v8;
+    use sluice_events::Event;
     use sluice_seams::StoreCommit;
     use sluice_seams::{
         Adopted, Branch, Brought, CheckedOut, Checkout, Delivery, Driver, GoneRelease, Guard,
@@ -2707,10 +2712,13 @@ mod tests {
             if records.version != commit.read_at {
                 return Ok(Written::Refused);
             }
-            let (decided, files) = (&commit.decided, &commit.files);
-            let changes = crate::machine::replay(branch, read, decided, "copy", files)?;
-            let submitted = decided.iter().flat_map(|d| &d.changes);
-            let submitted = submitted.filter(|c| matches!(c, v8::Change::Submitted { .. }));
+            let mut line = Line::load(branch, read)?;
+            let first = Some(self.next_id.get());
+            let events = &commit.events;
+            crate::machine::log::read_own(&mut line, events, "copy", &commit.files, first);
+            let changes = line.changes();
+            let submitted = events.iter();
+            let submitted = submitted.filter(|e| matches!(e, Event::WorkSubmitted(_)));
             self.next_id
                 .set(self.next_id.get() + submitted.count() as u64);
             records.files.extend(changes.put);
@@ -2736,8 +2744,11 @@ mod tests {
             Ok(all)
         }
 
-        fn next_number(&self, _branch: &str) -> Result<u64> {
-            Ok(self.next_id.get())
+        fn next_number(&self, _branch: &str) -> Result<sluice_seams::NextNumber> {
+            Ok(sluice_seams::NextNumber {
+                number: self.next_id.get(),
+                starts: false,
+            })
         }
 
         fn results_for(&self, branch: &str, ask: &sluice_seams::ResultAsk) -> Result<Vec<u8>> {
@@ -2755,8 +2766,28 @@ mod tests {
             "copy".into()
         }
 
-        fn note(&self, _: Vec<v8::Decided>, _: Brought) -> Result<()> {
+        fn note(&self, _: Vec<Event>, _: Brought) -> Result<()> {
             unreachable!("a submit notes no fact")
+        }
+
+        fn own(&self, _: &str) -> Result<sluice_seams::Own> {
+            Ok(sluice_seams::Own::default())
+        }
+
+        fn keep_own(&self, _: &str, _: &sluice_seams::Own) -> Result<()> {
+            Ok(())
+        }
+
+        fn number_of(&self, _: &str, _: &str) -> Result<Option<u64>> {
+            Ok(None)
+        }
+
+        fn connected(&self, _: &str) -> Result<sluice_seams::connected::Connected> {
+            Ok(sluice_seams::connected::Connected::Alone)
+        }
+
+        fn shows(&self, _: sluice_seams::Alive) -> Result<()> {
+            unreachable!("a submit shows no sign of life")
         }
 
         fn signed(&self, _: &str, _: &[u8]) -> Result<Signed> {
@@ -3195,6 +3226,7 @@ mod tests {
             state: State::Landed,
             worktree: "unit-a".into(),
             subject: None,
+            uid: None,
         });
         {
             let mut records = h.records.borrow_mut();
@@ -3284,6 +3316,7 @@ mod tests {
             state: State::Withdrawn,
             worktree: "unit-a".into(),
             subject: None,
+            uid: None,
         });
         {
             let mut records = h.records.borrow_mut();
@@ -3386,6 +3419,7 @@ mod tests {
             state: State::Landed,
             worktree: "unit-a".into(),
             subject: None,
+            uid: None,
         });
         {
             let mut records = h.records.borrow_mut();
@@ -3845,7 +3879,8 @@ mod tests {
         assert_eq!(serde_json::to_value(&s).unwrap(), doc);
     }
 
-    /// Each place's earlier submission is withdrawn in the same write.
+    /// Each place's earlier submission is named as the one that the branch's
+    /// lead withdraws for it.
     #[test]
     fn each_places_earlier_submission_is_withdrawn() {
         let h = Host::new();
@@ -3863,7 +3898,6 @@ mod tests {
         assert_eq!(accepted[0].withdrew, vec![1]);
         assert!(accepted[1].withdrew.is_empty());
         let s = h.sluice();
-        assert_eq!(s.state(1).unwrap().unwrap().state, State::Withdrawn);
         assert_eq!(s.state(2).unwrap().unwrap().attempt, 2);
     }
 
@@ -4194,18 +4228,17 @@ mod tests {
         s.withdraw(1, &Requester::Operator).unwrap().unwrap();
         let line = s.read_line("main").unwrap();
         assert!(line.subs.values().all(|s| s.state.is_out()));
-        assert!(line.doc.candidates.iter().any(|c| c.state.under_test()));
-        assert!(in_play(), "a combination under test");
+        assert!(in_play(), "its run goes on");
 
         f.world.fail_next_release();
         s.step("main").unwrap();
         let line = s.read_line("main").unwrap();
         assert!(line.doc.candidates.is_empty());
-        assert_eq!(line.doc.release.len(), 1);
+        assert_eq!(f.world.live_places().len(), 1);
         assert!(in_play(), "a checkout to release");
 
         s.step("main").unwrap();
-        assert!(s.read_line("main").unwrap().doc.release.is_empty());
+        assert!(f.world.live_places().is_empty());
         assert!(!in_play());
     }
 }
@@ -4366,7 +4399,11 @@ mod forecasts {
             .forecast_onto(&head, "unit/c", "main", tip.clone(), &[], true)
             .unwrap();
         assert_eq!(formed.ahead, [2]);
-        assert_eq!(formed.left_out, [LeftOut { id: 1, host: None }]);
+        let left = LeftOut {
+            id: 1,
+            host: Some("this-host".into()),
+        };
+        assert_eq!(formed.left_out, [left]);
         assert_eq!(formed.forecast, Forecast::Clear, "#1 left out");
         f.world.lack(&one, false);
         let combination = s

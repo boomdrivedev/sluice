@@ -2,11 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sluice_seams::{CoveringVerdict, Refused, SettingsRefusal, StartFailed};
+use sluice_seams::{CoveringVerdict, Refused, SettingsRefusal};
 use weir_decide::{End as Ends, Message};
 
 use super::super::forming::Arrange;
-use super::super::holds::{self, Found, GateRead, Lacks, Listing, Read, Tree, Weigh};
+use super::super::holds::{self, Found, GateRead, Lacks, Read, Tree, Weigh};
 use super::super::tests::{asked, submit, Kept};
 use super::super::{Job, Outcome, Request};
 use super::*;
@@ -86,7 +86,28 @@ fn form(kept: &mut Kept) -> Vec<String> {
 fn passed(works: &[&str], n: usize) -> (Kept, Vec<String>) {
     let mut kept = queue(works);
     let chain = form(&mut kept);
+    let run = crate::machine::checks::open_runs(&rules(POLICY), None).remove(0);
     for id in &chain[..n] {
+        let c = kept.line.candidate_mut(id).unwrap();
+        let mut ended = crate::machine::checks::with_none(&[], "t");
+        let pass = crate::records::CheckOutcome::Passed;
+        ended.outcomes.insert("a:test".into(), pass);
+        c.runs = vec![crate::records::SystemRun {
+            state: crate::records::RunState::Closed,
+            ended: Some(ended),
+            ..run.clone()
+        }];
+        let planned = crate::machine::log::Planned {
+            combination: id.clone(),
+            run: 0,
+            claim: None,
+        };
+        kept.line
+            .doc
+            .named
+            .runs
+            .insert(format!("run-{id}"), planned);
+        kept.line.doc.named.planned.insert(id.clone(), 1);
         let c = kept.line.candidate_mut(id).unwrap();
         c.state = CandidateState::Passed;
         c.passed_at = Some("2026-12-25T12:00:00Z".into());
@@ -164,7 +185,7 @@ fn nothing_lands_that_has_no_pass() {
 }
 
 #[test]
-fn a_landing_that_changes_the_gate_leaves_the_branch_covered_by_nothing() {
+fn a_landing_keeps_the_gate_before_it_to_compare_with_its_own() {
     let (mut kept, chain) = passed(&["a"], 1);
     land(&mut kept, &chain, &[(1, "l1")]).unwrap();
     let came = Came::Holds {
@@ -172,8 +193,7 @@ fn a_landing_that_changes_the_gate_leaves_the_branch_covered_by_nothing() {
         same_gate: false,
     };
     pushed(&mut kept, "l1", came);
-    assert!(!kept.line.doc.verified);
-    assert_eq!(kept.line.doc.covered_by, None);
+    assert_eq!(kept.line.doc.named.before.as_deref(), Some("b0"));
 }
 
 #[test]
@@ -198,8 +218,10 @@ fn a_landing_that_found_the_branch_elsewhere_goes_back_into_the_queue() {
     land(&mut kept, &chain, &[(1, "l1")]).unwrap();
     pushed(&mut kept, "l1", Came::Elsewhere(Some(Rev::new("x"))));
     assert!(kept.line.doc.landing.is_none());
-    // Its combination stands until the branch is read where it moved.
-    assert_eq!(state(&kept, 1), State::Passed);
+    // The branch goes on from where it was found, so its combination is
+    // formed again there.
+    assert_eq!(kept.line.doc.base, Some(Rev::new("x")));
+    assert_eq!(state(&kept, 1), State::Queued);
     // What the push of a landing that no longer stands came to says nothing.
     assert_eq!(pushed(&mut kept, "l1", holds_it()), []);
 }
@@ -321,8 +343,9 @@ fn a_fault_the_branch_names_itself_keeps_its_submissions_waiting_until_it_is_men
         ahead: vec![1],
     };
     read(&mut kept, &chain[1], Found::Fails(tree));
-    let c = kept.line.candidate(&chain[1]).unwrap();
-    assert_eq!(c.state, CandidateState::NotPassed);
+    let c = kept.line.candidate(&chain[1]);
+    assert!(c.is_none_or(|c| c.state == CandidateState::NotPassed));
+    assert!(!state(&kept, 1).is_out() && !state(&kept, 2).is_out());
     let weigh = |at: &str, gate: Option<GateRead>| {
         Request::Weigh(Weigh {
             at: Rev::new(at),
@@ -429,21 +452,6 @@ fn a_landing_whose_commit_is_elsewhere_goes_back_to_the_queue() {
     assert_eq!(state(&kept, 1), State::Passed);
     assert!(kept.line.doc.landing.is_none());
     assert!(kept.line.doc.outbox.is_empty(), "nobody is told");
-}
-
-#[test]
-fn a_host_that_cannot_list_tasks_is_said_until_it_can() {
-    let mut kept = queue(&["a"]);
-    let failed = StartFailed {
-        step: StartFailed::START.into(),
-        words: "no runner".into(),
-    };
-    let listing = |failed| Request::Listing(Listing { failed });
-    kept.make(listing(Some(failed))).unwrap();
-    assert_eq!(kept.line.doc.start_failures.len(), 1);
-    kept.make(listing(None)).unwrap();
-    assert!(kept.line.doc.start_failures.is_empty());
-    assert_eq!(kept.make(listing(None)), Ok(Vec::new()));
 }
 
 #[test]

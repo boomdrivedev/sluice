@@ -678,8 +678,8 @@ fn a_flaky_failure_says_so() {
     let ran = last_ran(&f);
     assert_eq!(ran["outcome"], "pass", "{ran}");
     assert_eq!(flaky["at"], ran["at"], "{json}");
-    assert_eq!(flaky["host"], "fake-host", "{json}");
-    assert_eq!(flaky["other"]["host"], "fake-host", "{json}");
+    assert_eq!(flaky["host"], "this-host", "{json}");
+    assert_eq!(flaky["other"]["host"], "this-host", "{json}");
     assert_eq!(flaky["other"]["outcome"], "fail", "{json}");
     assert_eq!(flaky["other"]["log"], failed_log.as_str(), "{json}");
     assert!(
@@ -781,8 +781,8 @@ fn a_flaky_failure_says_so() {
     assert_eq!(c["state"], "failed", "{c:#}");
     assert_eq!(listed["here"], "pass", "{c:#}");
     assert_eq!(listed["at"], last_ran(&f)["at"], "{c:#}");
-    assert_eq!(listed["host"], "fake-host", "{c:#}");
-    assert_eq!(listed["other"]["host"], "fake-host", "{c:#}");
+    assert_eq!(listed["host"], "this-host", "{c:#}");
+    assert_eq!(listed["other"]["host"], "this-host", "{c:#}");
 }
 
 /// A submission whose run its time limit ended names the test the limit
@@ -2216,7 +2216,7 @@ fn overview_shows_every_branch_at_a_glance() {
     assert_eq!(code, 0);
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(v["schema"], "sluice/overview@1");
-    assert_eq!(v["host"], "fake-host");
+    assert_eq!(v["host"], "this-host");
     assert_eq!(v["repository"], "/fake/repo.git");
     assert!(v["at"].is_string());
     assert_eq!(v["sessions"], serde_json::json!([]));
@@ -5332,7 +5332,7 @@ fn exec_records_a_clean_run_and_not_a_dirty_one() {
         assert_eq!(l.combination, head);
         assert_eq!(l.branch, BRANCH);
         assert_eq!(l.worktree.as_deref(), Some("a"), "its folder's name");
-        assert_eq!(l.host.as_deref(), Some("fake-host"));
+        assert_eq!(l.host.as_deref(), Some("this-host"));
         let e = l.executor.as_ref().unwrap();
         assert_eq!((e.kind.as_str(), e.confined), ("open", false));
     }

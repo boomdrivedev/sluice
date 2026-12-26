@@ -4,7 +4,7 @@
 
 use sluice_conformance::{Crash, Harness, Rig, BRANCH};
 use sluice_core::records::State;
-use sluice_events::v8;
+use sluice_events::Event;
 use sluice_seams::{ActKind, OpenAct};
 
 /// A bolt whose one submission passed, with its landing not pushed yet.
@@ -20,18 +20,13 @@ fn ready() -> (Harness, u64) {
 /// order: what it does and acts on, then how it ended.
 fn acts(h: &Harness) -> Vec<(String, String)> {
     let mut found = Vec::new();
-    for event in h.w().decided() {
-        for change in event.changes {
-            match change {
-                v8::Change::ActStarted { act, kind, target } => {
-                    let kind = ActKind::from(&kind);
-                    found.push((act.0, format!("{kind:?} {}", target.0)));
-                }
-                v8::Change::ActEnded { act, outcome, .. } => {
-                    found.push((act.0, format!("{outcome:?}")));
-                }
-                _ => {}
+    for event in h.w().events() {
+        match event {
+            Event::ExternalCallStarted(e) => {
+                found.push((e.call_id, format!("{:?} {}", e.call_type, e.target)));
             }
+            Event::ExternalCallFinished(e) => found.push((e.call_id, format!("{:?}", e.outcome))),
+            _ => {}
         }
     }
     found

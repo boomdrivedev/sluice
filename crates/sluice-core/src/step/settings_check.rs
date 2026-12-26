@@ -353,7 +353,10 @@ impl Sluice<'_> {
         rules: &Rules,
         now: &str,
     ) -> Result<bool> {
-        let c = RunOwner::from(line.candidate(id).expect("a polled candidate"));
+        // The reading of its runs can end it.
+        let Some(c) = line.candidate(id).map(RunOwner::from) else {
+            return Ok(true);
+        };
         let mut every = true;
         for i in holds::to_confirm(&c) {
             let r = &c.runs[i];

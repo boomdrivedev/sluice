@@ -209,11 +209,13 @@ impl Pooled {
 
 /// Each run's signed results that the store holds, in order.
 pub(crate) fn stored(f: &Fakes) -> Vec<sluice_seams::SignedRun> {
-    let decided = f.world.decided();
-    let changes = decided.iter().flat_map(|d| d.changes.iter());
-    changes
-        .filter_map(sluice_core::machine::results::signed_of)
-        .collect()
+    let signed = |event| match event {
+        sluice_events::Event::RunResultSigned(e) => {
+            Some(sluice_core::machine::log::results::signed_of(&e))
+        }
+        _ => None,
+    };
+    f.world.events().into_iter().filter_map(signed).collect()
 }
 
 /// What the host that leads `main` says as it records the pool's runs, whose

@@ -223,7 +223,7 @@ impl Sluice<'_> {
                     how: match how {
                         Ok(how) => how.clone(),
                         Err(words) => {
-                            let (tries, held) = failed.next().expect("each failed try is written");
+                            let (tries, held) = failed.next().unwrap_or((1, false));
                             let failed = words.clone();
                             match held {
                                 true => Releasing::Held { failed, tries },

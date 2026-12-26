@@ -527,7 +527,7 @@ mod tests {
             ));
             let tokens = crate::profiles::Tokens::default();
             let bound = held_in(&common, instance(), &stores, &programs);
-            decided(&*bound.state, f.world.decided());
+            written(&*bound.state, f.world.events());
             let before = programs_called(&kit);
             state(&common, instance(), &tokens, &stores, &programs).unwrap();
             let called = programs_called(&kit)[before.len()..].to_vec();
@@ -563,13 +563,27 @@ mod tests {
         .unwrap()
     }
 
-    /// Commits `decided`, decisions on `main` as another command made them,
-    /// to the store that `state` reads.
-    fn decided(state: &dyn sluice_seams::State, decided: Vec<sluice_events::v8::Decided>) {
+    /// The published example of a submission to `main`, with the fields of
+    /// `with` in place of its own.
+    fn submitted(with: serde_json::Value) -> sluice_events::Event {
+        let schema = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../sluice-events/schemas/v8/WorkSubmitted.schema.json"
+        ));
+        let schema: serde_json::Value = serde_json::from_str(schema).unwrap();
+        let mut args = schema["examples"][0].clone();
+        let fields = args.as_object_mut().unwrap();
+        fields.extend(with.as_object().unwrap().clone());
+        sluice_events::Event::read("v8.WorkSubmitted", args).unwrap()
+    }
+
+    /// Commits `events` of `main`, as another command made them, to the store
+    /// that `state` reads.
+    fn written(state: &dyn sluice_seams::State, events: Vec<sluice_events::Event>) {
         let _lock = state.wait_lock("main").unwrap();
         let commit = sluice_seams::StoreCommit {
             read_at: state.read("main").unwrap().version,
-            decided,
+            events,
             ..Default::default()
         };
         let written = state.commit("main", commit).unwrap();
@@ -617,19 +631,35 @@ mod tests {
             ));
             let bound = held_in(&common, instance(), &stores, &programs);
             let at = "2026-12-12T09:00:00Z";
-            let held = serde_json::json!({
-                "id": "0190b1c2-0001-7c3e-9e21-4f0d6b7c8a91", "repository": "scratch",
-                "branch": "main", "owner": null, "computer": "this-host", "at": at, "read": [],
-                "changes": [
-                    {
-                        "change": "LandingStarted", "beside": false, "commits": [],
-                        "covering": null, "from": root, "to": landing,
-                    },
-                    { "change": "LandingRefused", "at": at, "words": "push declined" },
-                ],
+            let event = |n: u32, name: &str, with: serde_json::Value| {
+                let mut args = serde_json::json!({
+                    "event_id": format!("0190b1c2-{n:04}-7c3e-9e21-4f0d6b7c8a91"),
+                    "repository": "scratch", "branch": "main", "branch_has_remote": false,
+                    "host": "this-host", "cause": null, "at": at, "lead_term": 1,
+                });
+                let fields = args.as_object_mut().unwrap();
+                fields.extend(with.as_object().unwrap().clone());
+                sluice_events::Event::read(name, args).unwrap()
+            };
+            let commit = serde_json::json!({
+                "submission_id": "s1", "landed_revision": landing, "combination_id": null,
             });
-            let held = serde_json::from_value(held).unwrap();
-            decided(&*bound.state, vec![held]);
+            let work = serde_json::json!({
+                "submission_id": "s1", "source_branch": "x", "head_revision": landing,
+            });
+            let began = serde_json::json!({
+                "landing_id": "l1", "from_revision": root, "to_revision": landing,
+                "commits": [commit],
+            });
+            let refused =
+                serde_json::json!({ "landing_id": "l1", "error_message": "push declined" });
+            let events = vec![
+                event(1, "v8.LeadAcquired", serde_json::json!({})),
+                submitted(work),
+                event(3, "v8.LandingStarted", began),
+                event(4, "v8.LandingPushRejected", refused),
+            ];
+            written(&*bound.state, events);
             let tokens = crate::profiles::Tokens::default();
             let looked = in_play(&common, instance(), &tokens, &stores, &programs, None).unwrap();
             assert!(looked.held, "{looked:?}");

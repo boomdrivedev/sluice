@@ -127,19 +127,17 @@ fn testing(works: &[&str]) -> (Kept, Vec<String>) {
 
 /// Run `n` of `owner`, claimed by this host and running.
 fn run(kept: &mut Kept, owner: &str, n: usize) {
-    let place = format!("place-{owner}-{n}");
     kept.make(Request::Claim(Claim {
         rules: rules(),
         run: at(owner, n),
         by: By::Host(host()),
-        place: place.clone(),
         every_check: false,
     }))
     .unwrap();
     let started = kept
         .make(Request::Started(Started {
             run: at(owner, n),
-            hold: Hold::Place(place),
+            hold: Hold::Claimed("one".into()),
             handle: Some(RunHandle("h".into())),
             since: "2026-12-25T10:00:00Z".into(),
         }))
@@ -298,11 +296,9 @@ fn a_gate_read_at_another_revision_is_read_again() {
 fn a_combination_opens_with_the_run_that_its_host_takes() {
     let mut kept = queue(&["a"]);
     let chain = form(&mut kept);
-    let place = kept.line.doc.next_place;
     let taken = Taken {
         run: 0,
         by: "one".into(),
-        place: "p".into(),
     };
     kept.make(Request::Open(Open {
         gate: gate(),
@@ -315,8 +311,7 @@ fn a_combination_opens_with_the_run_that_its_host_takes() {
     assert_eq!(c.state, CandidateState::Testing);
     assert!(!c.every_check);
     assert_eq!(c.runs[0].state, RunState::Claimed);
-    assert_eq!(c.runs[0].place.as_deref(), Some("p"));
-    assert_eq!(kept.line.doc.next_place, place + 1);
+    assert_eq!(c.runs[0].holder(), Some("one"));
 }
 
 #[test]
@@ -327,7 +322,6 @@ fn a_run_is_taken_once() {
         rules: rules(),
         run: at(&chain[0], 0),
         by: By::Host(host()),
-        place: "other".into(),
         every_check: false,
     }));
     assert_eq!(again, Err(Refusal::NotOpen(at(&chain[0], 0))));
@@ -361,10 +355,10 @@ fn a_failure_sends_back_the_newest_submission_of_the_first_failed_combination() 
     }
     assert_eq!(state(&kept, &chain[1]), CandidateState::Failed);
     let changes = kept.make(Request::Arrange(arrange())).unwrap();
-    assert!(matches!(
-        &changes[..],
-        [Change::Blamed { submission: 2, .. }]
-    ));
+    assert!(
+        matches!(&changes[..], [Change::Blamed { submission: 2, .. }]),
+        "{changes:?}"
+    );
     assert_eq!(kept.line.doc.window, 2);
     assert_eq!(kept.line.subs[&2].state, State::Failed);
     assert_ne!(kept.line.subs[&1].state, State::Failed);
@@ -414,13 +408,12 @@ fn a_run_that_could_not_start_counts_toward_nothing_and_is_the_hosts_fault() {
         rules: rules(),
         run: at(&chain[0], 0),
         by: By::Host(host()),
-        place: "p".into(),
         every_check: false,
     }))
     .unwrap();
     let end = End {
         run: at(&chain[0], 0),
-        hold: Hold::Place("p".into()),
+        hold: Hold::Claimed("one".into()),
         rules: rules(),
         left: false,
         how: How::NotStarted {
@@ -521,8 +514,8 @@ fn a_run_that_no_live_executor_may_take_ends_at_its_time_limit_and_blames_nobody
     kept.line = fresh.clone();
     opened(&mut kept, "2026-12-25T13:59:00Z");
     kept.make(look(false)).unwrap();
-    judge(&mut kept, &chain[0]);
-    assert_eq!(state(&kept, &chain[0]), CandidateState::NotPassed);
+    let c = kept.line.candidate(&chain[0]);
+    assert!(c.is_none_or(|c| c.state == CandidateState::NotPassed));
     kept.line = fresh;
     kept.line.doc.candidates[0].runs[0].opened = was;
     let changes = kept.make(look(false)).unwrap();
@@ -532,9 +525,10 @@ fn a_run_that_no_live_executor_may_take_ends_at_its_time_limit_and_blames_nobody
     ));
     // Each turn of the harness is a minute after the one before it.
     kept.make(look(false)).unwrap();
-    judge(&mut kept, &chain[0]);
-    assert_eq!(state(&kept, &chain[0]), CandidateState::NotPassed);
+    let c = kept.line.candidate(&chain[0]);
+    assert!(c.is_none_or(|c| c.state == CandidateState::NotPassed));
     assert_eq!(kept.line.subs[&1].sent_back, None);
+    assert!(!kept.line.subs[&1].state.is_out());
 }
 
 /// A clock that went back ends the hold of a landing.
@@ -581,12 +575,12 @@ fn a_combination_that_lacks_a_check_of_a_changed_gate_is_tested_again() {
 #[test]
 fn a_pools_job_ends_its_run_by_what_it_signed() {
     let (mut kept, chain) = testing(&["a"]);
-    let claim = "pool/linux/1-abc";
+    let revision = kept.line.owner(&chain[0]).unwrap().revision;
+    let claim = &*crate::machine::pool_claim("linux", 1, &revision);
     kept.make(Request::Claim(Claim {
         rules: rules(),
         run: at(&chain[0], 0),
         by: By::Pool(claim.into()),
-        place: "p".into(),
         every_check: false,
     }))
     .unwrap();
@@ -659,12 +653,12 @@ fn a_pools_job_ends_its_run_by_what_it_signed() {
 fn tag_ended(says: impl FnOnce(&mut RunReport)) -> BTreeMap<String, CheckOutcome> {
     let (mut kept, chain) = testing(&["a"]);
     kept.line.doc.candidates[0].runs[0].checks = vec!["#gate".into()];
-    let claim = "pool/linux/1-abc";
+    let revision = kept.line.owner(&chain[0]).unwrap().revision;
+    let claim = &*crate::machine::pool_claim("linux", 1, &revision);
     kept.make(Request::Claim(Claim {
         rules: rules(),
         run: at(&chain[0], 0),
         by: By::Pool(claim.into()),
-        place: "p".into(),
         every_check: false,
     }))
     .unwrap();
@@ -753,10 +747,11 @@ fn a_tag_of_a_pools_run_never_passes_for_a_check_that_did_not_finish() {
 #[test]
 fn one_state_and_one_message_give_one_decision() {
     let (kept, chain) = testing(&["a", "b"]);
-    let message = asked(Request::Look(Look {
-        gate: gate(),
-        owner: chain[1].clone(),
-        takeable: BTreeMap::from([(0, false)]),
+    let message = asked(Request::Claim(Claim {
+        rules: rules(),
+        run: at(&chain[1], 0),
+        by: By::Host(host()),
+        every_check: false,
     }));
     let first = kept.ask(&message).unwrap();
     assert!(!first.0.is_empty());

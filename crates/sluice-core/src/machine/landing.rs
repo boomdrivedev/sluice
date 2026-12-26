@@ -63,17 +63,13 @@ pub(super) fn clear(draft: &mut Draft, clear: &Clear) {
     }
 }
 
-/// The lead answers what it owes, in this order: each request to take a
-/// submission out and each submission that newer work replaces, but for one
-/// that lands, which waits for the landing's end; then the submission that a
-/// failed combination blames, once everything ahead of it has passed. A
-/// landing goes with a submission that leaves it, once no push of it is on its
-/// way.
-pub(super) fn answer(draft: &mut Draft) {
+/// Each submission that is to leave leaves, but for those of the landing that
+/// goes on, which it returns.
+pub(super) fn let_go(draft: &mut Draft) -> Vec<u64> {
     let owed = draft.line.doc.named.owed();
     if let Some(landing) = &draft.line.doc.landing {
         let leaves = landing.ids.iter().any(|id| owed.contains(id));
-        if draft.stood.push == Pushing::Free && leaves {
+        if draft.line.own.push == Pushing::Free && leaves {
             draft.change(Change::LandingDropped(WhyDropped::Left));
         }
     }
@@ -108,6 +104,17 @@ pub(super) fn answer(draft: &mut Draft) {
             });
         }
     }
+    lands
+}
+
+/// The lead answers what it owes, in this order: each request to take a
+/// submission out and each submission that newer work replaces, but for one
+/// that lands, which waits for the landing's end; then the submission that a
+/// failed combination blames, once everything ahead of it has passed. A
+/// landing goes with a submission that leaves it, once no push of it is on its
+/// way.
+pub(super) fn answer(draft: &mut Draft) {
+    let lands = let_go(draft);
     let asked: Vec<u64> = draft.line.doc.named.waiting.keys().copied().collect();
     for submission in asked {
         draft.reorder(submission);
@@ -636,20 +643,21 @@ pub enum Came {
 pub(super) fn push(draft: &mut Draft) {
     answer(draft);
     let doc = &draft.line.doc;
-    let (Some(landing), Some(id), Some(term)) = (&doc.landing, &doc.named.landing, draft.turn.term)
+    let (Some(landing), Some(id), Some(term)) =
+        (&doc.landing, &doc.named.landing, draft.line.own.term)
     else {
         return;
     };
     // Its start has its place in the order before anything is pushed.
-    let waiting = draft.stood.waiting.iter().flatten();
+    let own = &draft.line.own;
     let began = |e: &Event| matches!(e, Event::LandingStarted(e) if e.landing_id == *id);
-    if draft.stood.push != Pushing::Free || waiting.into_iter().any(began) {
+    if own.push != Pushing::Free || own.waiting.iter().any(began) {
         return;
     }
     // The second push in a row with no known end, and each after it, makes the
     // next wait. No other host would fare better at the same remote.
-    let unanswered = draft.stood.unanswered.as_ref();
-    if unanswered.is_some_and(|tries| tries.waits(1, &draft.turn.at)) {
+    let unanswered = own.unanswered.as_ref();
+    if unanswered.is_some_and(|tries| super::log::still_waits(tries, 1, &draft.turn.at)) {
         return;
     }
     let push = LandingPush {
@@ -668,7 +676,10 @@ pub(super) fn push(draft: &mut Draft) {
 pub(super) fn push_ended(draft: &mut Draft, push: &LandingPush, end: &End<Outcome>) {
     let named = &draft.line.doc.named;
     let open = named.landing.as_deref() == Some(&push.landing);
-    if !open || !named.leads(&draft.turn.client, push.term) || draft.turn.term != Some(push.term) {
+    if !open
+        || !named.leads(&draft.turn.client, push.term)
+        || draft.line.own.term != Some(push.term)
+    {
         return;
     }
     match end {

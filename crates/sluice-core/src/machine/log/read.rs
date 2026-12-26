@@ -210,6 +210,10 @@ impl Reads<'_> {
         match event {
             Event::WorkSubmitted(e) => self.submitted(line, e),
             Event::WithdrawalRequested(e) => {
+                if let Some(submission) = sent_back(line, &e.submission_id) {
+                    self.goes(line, submission, &e.requested_by);
+                    return Some(());
+                }
                 let number = line.doc.named.number(&e.submission_id)?;
                 let named = &mut line.doc.named;
                 named.asked_out(number, &e.event_id, &e.requested_by);
@@ -619,6 +623,14 @@ impl Reads<'_> {
             Some(group) => group.here.first().copied().unwrap_or(submission),
             None => submission,
         });
+        let pull = e.pull_request.map(|n| format!("pull/{}", count(n)));
+        let head = match pull {
+            // One whose branch is not known is named by its number alone.
+            Some(ref pull) => Some(&e.source_branch).filter(|b| *b != pull).cloned(),
+            None => e.merges_base_branch.clone(),
+        };
+        let worktree = pull.unwrap_or_else(|| e.source_branch.clone());
+        let attempt = u32::try_from(line.from_worktree(&worktree)).unwrap_or(u32::MAX);
         let new = NewSubmission {
             submission,
             id: e.submission_id.clone(),
@@ -628,13 +640,13 @@ impl Reads<'_> {
             head: Rev::new(&e.head_revision),
             from: Submitter {
                 agent: e.submitted_by.clone(),
-                worktree: e.source_branch.clone(),
+                worktree,
                 path: None,
-                head: None,
+                head,
                 host: Some(e.host.clone()),
                 session: None,
             },
-            attempt: u32::try_from(line.from_worktree(&e.source_branch)).unwrap_or(u32::MAX) + 1,
+            attempt: attempt.saturating_add(1),
             after,
             priority: e.priority,
             subject: e.title.clone(),
@@ -660,7 +672,25 @@ impl Reads<'_> {
             use v8::WorkSubmittedPromotionPolicy as Policy;
             waiting.manual = matches!(e.promotion_policy, Policy::Manual);
         }
+        // What was sent back has its end already, and goes once newer work of
+        // its branch came.
+        let waiting = line.doc.named.waiting.get(&submission);
+        if waiting.is_some_and(|w| !w.late && !w.broken) {
+            for before in line.sent_back(&e.source_branch) {
+                self.goes(line, before, crate::records::RESUBMISSION);
+            }
+        }
         Some(())
+    }
+
+    /// `submission`, which was sent back, leaves by the word of `by`.
+    fn goes(&mut self, line: &mut Line, submission: u64, by: &str) {
+        let change = Change::Withdrawn {
+            submission,
+            by: by.into(),
+            handed_over_to: None,
+        };
+        self.make(line, &change);
     }
 
     fn withdrawn(&mut self, line: &mut Line, e: &v8::SubmissionWithdrawn) -> Option<()> {
@@ -888,8 +918,7 @@ impl Reads<'_> {
                 }
                 _ => e.host.clone(),
             },
-            // The folder is a fact of the computer that made it.
-            place: None,
+            place: Some(place_of(&e.branch, &e.run_id)),
         };
         self.make(line, &change);
         if e.runs_every_check {
@@ -985,12 +1014,8 @@ impl Reads<'_> {
                 self.make(line, &change);
             }
         }
-        let mut not_run = not_run(&outcomes);
-        for n in &mut not_run {
-            let said = results.iter().find(|c| c.check == n.task);
-            n.key = said.and_then(|c| c.cache_key.clone());
-            n.file = said.and_then(|c| c.missing_input_file.clone());
-        }
+        let not_run = not_run(&outcomes);
+        let named_run = run.clone();
         // Where nothing failed and a planned check is missing, the end counts
         // toward the bound, whatever it says of that.
         let missing = |check: &String| {
@@ -1049,6 +1074,17 @@ impl Reads<'_> {
             host: v8::NameOrNone(e.file_host.clone()),
         });
         self.make_printing(line, &change, printed);
+        // Which file each check lacks, for the lead to hold the branch on.
+        let r = super::super::record::run_of(line, &named_run).map(|(_, r)| r);
+        for n in r
+            .and_then(|r| r.lost.as_mut())
+            .iter_mut()
+            .flat_map(|l| &mut l.not_run)
+        {
+            let said = results.iter().find(|c| c.check == n.task);
+            n.key = said.and_then(|c| c.cache_key.clone());
+            n.file = said.and_then(|c| c.missing_input_file.clone());
+        }
         Some(())
     }
 
@@ -1188,6 +1224,7 @@ impl Reads<'_> {
         let waits = matches!(e.reason, v8::CombinationFailedReason::NoHost);
         let (submissions, systems) = (c.submissions.clone(), open_systems(c));
         if waits {
+            line.no_outcome_on(&submissions, &e.at);
             line.doc.named.untaken(submissions, systems, &e.at);
         }
         self.make(line, &change);
@@ -1367,6 +1404,22 @@ impl Reads<'_> {
             self.make(line, &Change::CombinationDropped { combination, why });
         }
     }
+}
+
+/// The name of the place that a computer makes the run `id` of `branch` in. No
+/// event says it, and it is the same however the claims are ordered.
+fn place_of(branch: &str, id: &str) -> String {
+    // The end of an id is what differs most between two of one time.
+    let from = id.len().saturating_sub(12);
+    format!("sluice/try/{branch}/{}", id.get(from..).unwrap_or(id))
+}
+
+/// The submission `id`, where it was sent back and stays for its submitter to
+/// read.
+fn sent_back(line: &Line, id: &str) -> Option<u64> {
+    let mut all = line.subs.values();
+    let found = all.find(|s| s.uid.as_deref() == Some(id) && s.state.is_sent_back());
+    found.map(|s| s.id)
 }
 
 /// Forgets the names of what waits no more.

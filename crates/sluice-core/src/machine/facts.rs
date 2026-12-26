@@ -67,28 +67,13 @@ pub struct Released {
 /// before it and above `above`, what the branch's lead ref counts already.
 pub(super) fn take_lead(draft: &mut Draft, above: u64) {
     let doc = &draft.line.doc;
-    let leads = match draft.named() {
-        // Each process that leads took the lead itself.
-        true => draft
-            .turn
-            .term
-            .is_some_and(|term| doc.named.leads(&draft.turn.client, term)),
-        false => doc.lead.as_deref() == Some(draft.turn.host.as_str()),
-    };
-    if leads && doc.take > above {
+    // Each process that leads took the lead itself.
+    if draft.leads() && doc.take > above {
         return;
     }
     let take = doc.take.max(above) + 1;
     let host = draft.turn.host.clone();
     draft.change(Change::LeadTaken { host, take });
-}
-
-/// The deciding host says that it still leads the branch, where it does
-/// (`a-lead-keeps-a-branch-only-by-writing-its-records`).
-pub(super) fn keep_lead(draft: &mut Draft) {
-    if draft.line.doc.lead.as_deref() == Some(draft.turn.host.as_str()) {
-        draft.change(Change::LeadKept);
-    }
 }
 
 /// Only the hold that the operator read is ended by their word.

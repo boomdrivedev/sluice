@@ -47,7 +47,7 @@ pub fn events(line: &Line, decision: Decision<'_>, changes: &[Change]) -> Vec<Ev
         skips: changes
             .iter()
             .any(|c| matches!(c, Change::ChecksSkipped { .. })),
-        term: decision.turn.term.unwrap_or_default(),
+        term: line.own.term.unwrap_or_default(),
         events: Vec::new(),
     };
     for change in changes {
@@ -195,6 +195,14 @@ impl Says<'_> {
         number(self.term)
     }
 
+    /// Whether `submission` was sent back before this decision. Whoever reads
+    /// the withdrawal request or the newer work takes it out: nothing answers
+    /// for it.
+    fn was_sent_back(&self, submission: u64) -> bool {
+        let s = self.line.subs.get(&submission);
+        s.is_some_and(|s| s.state.is_sent_back())
+    }
+
     /// The id of the submission `n`; its number for one that no event names.
     fn submission(&self, n: u64) -> String {
         let made = self.ids.get(&n).cloned();
@@ -235,12 +243,18 @@ impl Says<'_> {
                     Some(_) => self.changes.iter().filter(of_group).count(),
                     None => 1,
                 };
+                let from = &new.from;
+                let pull = from.worktree.strip_prefix("pull/");
+                let pull = pull.and_then(|n| n.parse::<u64>().ok()).map(number);
+                // A pull request's branch is the one that it was opened from.
+                let opened = from.head.as_ref().filter(|b| !b.is_empty());
+                let branch = opened.filter(|_| pull.is_some());
                 say!(
                     self,
                     WorkSubmitted {
                         submission_id: id,
-                        source_branch: new.from.worktree.clone(),
-                        pull_request: None,
+                        source_branch: branch.unwrap_or(&from.worktree).clone(),
+                        pull_request: pull,
                         head_revision: new.head.0.clone(),
                         title: new.subject.as_deref().map(wire::title),
                         submitted_by: new.from.agent.clone(),
@@ -267,6 +281,7 @@ impl Says<'_> {
                     }
                 );
             }
+            Change::Withdrawn { submission, .. } if self.was_sent_back(*submission) => {}
             Change::Withdrawn { submission, by, .. } => {
                 self.given_up(Discard::Left, |c| c.submissions.contains(submission));
                 let submission_id = self.submission(*submission);

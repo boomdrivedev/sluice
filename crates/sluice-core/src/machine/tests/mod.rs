@@ -12,7 +12,7 @@ use super::*;
 use crate::line::Line;
 use crate::ops::SubmittedHead;
 
-/// A branch at the revision `b0`, with what is decided on it written into it.
+/// A branch at the revision `b0`, whose lead is this process, with what is decided on it written into it.
 pub(super) struct Kept {
     pub line: Line,
     turns: u64,
@@ -22,6 +22,17 @@ impl Kept {
     pub fn new() -> Kept {
         let mut line = Line::load("main", sluice_seams::Snapshot::default()).unwrap();
         line.doc.base = Some(Rev::new("b0"));
+        line.doc.named.lead = Some(log::Lead {
+            client: "copy-one".into(),
+            term: 1,
+        });
+        line.own = Own {
+            on_remote: true,
+            term: Some(1),
+            moved: true,
+            push: Pushing::Free,
+            ..Own::default()
+        };
         Kept { line, turns: 0 }
     }
 
@@ -34,11 +45,10 @@ impl Kept {
                 id: format!("e{}", self.turns),
                 host: "one".into(),
                 client: "copy-one".into(),
-                term: None,
                 repository: "o/r".into(),
                 outputs: "outputs".into(),
             },
-            stood: Stood::default(),
+            passed_over: Vec::new(),
         }
     }
 
@@ -65,10 +75,15 @@ impl Kept {
     pub fn hear(&mut self, message: &Message<Machine>) -> Result<Vec<Change>, Refusal> {
         let (events, _) = self.ask(message)?;
         self.turns += 1;
-        let mut changes = Vec::new();
-        for event in events {
-            event.apply(&mut self.line);
-            changes.extend(event.changes);
+        let said: Vec<_> = events.iter().map(|e| e.event.clone()).collect();
+        let files = events
+            .first()
+            .map(|e| e.brought.clone())
+            .unwrap_or_default();
+        log::read_own(&mut self.line, &said, "copy-one", &files, None);
+        let changes: Vec<_> = events.into_iter().flat_map(|e| e.changes).collect();
+        for change in &changes {
+            kept_here(&mut self.line, change);
         }
         Ok(changes)
     }

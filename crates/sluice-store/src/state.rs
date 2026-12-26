@@ -6,7 +6,7 @@
 //!
 //! A decision on a branch with a remote stands once the store's order has
 //! it, and one on a branch with no remote at its commit
-//! ([`super::decided::stands`]). Only `sluice host` opens the store, so the
+//! ([`crate::branch::stands`]). Only `sluice host` opens the store, so the
 //! lock of a branch is one of its process, and what this computer alone
 //! needs of a branch while the process runs is in its memory
 //! ([`Memory`]). Git is behind [`Git`], which the sluice crate gives.
@@ -17,22 +17,23 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
-use sluice_core::machine::things::{advanced, Thing};
-use sluice_core::machine::{alive, with_kept, Commit};
+use sluice_core::machine::{with_kept, BranchKey, Commit};
 use sluice_core::records::{parse_lines, submission_file, to_line, ResultLine};
 use sluice_events::{v8, Event};
+use sluice_seams::connected::Connected;
 use sluice_seams::{
-    log_kind, Alive, BesideWhy, Brought, Guard, Hand, KeptHere, KeptSubmitter, OpenAct,
-    ReadRefused, ResultAsk, Rev, Signed, SignedRun, Snapshot, State, StoreCommit, TaskProgress,
-    Waits, Written, FINISHED, KEPT_LOGS,
+    log_kind, Alive, BesideWhy, Brought, Guard, Hand, KeptHere, KeptSubmitter, NextNumber, OpenAct,
+    Own, ReadRefused, ResultAsk, Rev, Signed, SignedRun, Snapshot, State, StoreCommit,
+    TaskProgress, Waits, Written, FINISHED, KEPT_LOGS,
 };
 use weir_resident::queues::Tables;
 use weir_resident::store::OpenStore;
 use weir_resident::sync::Backend;
 
-use crate::decided::{read, write, BranchKey};
+use crate::branch;
 use crate::drive::{Drive, Stores};
 use crate::queues::BranchQueues;
+use crate::read;
 
 /// How long a commit waits for the store's order before it says that it
 /// waits. It goes on waiting, and goes on by itself.
@@ -107,6 +108,9 @@ pub(crate) struct Memory {
     /// The marker of each host's sign of life as it was first seen, and
     /// when, by the repository and the host.
     beats: Mutex<BTreeMap<(String, String), (String, String)>>,
+    /// Each host's last sign of life that this process has, by the repository
+    /// and the host, and how many came before it.
+    shown: Mutex<BTreeMap<(String, String), (u64, Alive)>>,
     /// The branches whose locks are held, and the wait for one to be let go.
     locks: Arc<(Mutex<BTreeSet<Of>>, Condvar)>,
     /// When a delivery last could not be recorded, by the drive and its key.
@@ -474,27 +478,55 @@ fn unread(why: String) -> anyhow::Error {
     anyhow!("the store's tables could not be read: {why}")
 }
 
-/// What `decided`, which wait for the store's order, decide, for a person: a
-/// landing before all else, and otherwise the submissions.
-fn what_waits(decided: &[v8::Decided]) -> String {
-    let changes = || decided.iter().flat_map(|one| &one.changes);
-    let landed = changes().filter_map(|change| match change {
-        v8::Change::Landed { commits, .. } | v8::Change::LandingStarted { commits, .. } => {
-            Some(commits.iter().map(|commit| commit.submission.0))
+/// What `events` of `branch`, which wait for the store's order, say, for a
+/// person: a landing before all else, and otherwise the submissions.
+fn what_waits(rows: &Tables, branch: &BranchKey, events: &[Event]) -> Result<String, String> {
+    let landed = events.iter().filter_map(|event| match event {
+        Event::LandingStarted(e) => Some(e.commits.iter().map(|c| c.submission_id.as_str())),
+        _ => None,
+    });
+    let submitted = events.iter().filter_map(|event| match event {
+        Event::WorkSubmitted(e) => Some(e.submission_id.as_str()),
+        _ => None,
+    });
+    let of = |ids: BTreeSet<&str>, what: &str| -> Result<Option<String>, String> {
+        let mut numbers = BTreeSet::new();
+        for id in ids {
+            numbers.extend(read::number_of(rows, branch, id)?);
         }
-        _ => None,
-    });
-    let submitted = changes().filter_map(|change| match change {
-        v8::Change::Submitted { submission, .. } => Some(submission.0),
-        _ => None,
-    });
-    let of = |numbers: BTreeSet<i64>, what: &str| {
         let numbers: Vec<String> = numbers.iter().map(|n| format!("#{n}")).collect();
-        (!numbers.is_empty()).then(|| format!("{}'s {what}", numbers.join(", ")))
+        Ok((!numbers.is_empty()).then(|| format!("{}'s {what}", numbers.join(", "))))
     };
-    of(landed.flatten().collect(), "landing")
-        .or_else(|| of(submitted.collect(), "submission"))
-        .unwrap_or_else(|| "a decision".into())
+    if let Some(landing) = of(landed.flatten().collect(), "landing")? {
+        return Ok(landing);
+    }
+    if let Some(submission) = of(submitted.collect(), "submission")? {
+        return Ok(submission);
+    }
+    let ended = |event: &Event| matches!(event, Event::LandingCompleted(_));
+    Ok(match events.iter().any(ended) {
+        true => "a landing".into(),
+        false => "a decision".into(),
+    })
+}
+
+/// The events of `branch` that wait for their place in the store's order; none
+/// in a store that no cloud orders, whose events have it at their commit.
+fn waiting(held: &Held, branch: &BranchKey) -> Vec<Event> {
+    if matches!(held.store.backend(), Backend::None) {
+        return Vec::new();
+    }
+    let Some(log) = held.store.log() else {
+        return Vec::new();
+    };
+    let states = log.sync_state();
+    let pending = states.borrow().pending.clone();
+    let of_branch = pending.into_iter().filter_map(|event| {
+        let event = Event::read(&event.name, event.args).ok()?;
+        let (of, _) = branch::branch_of(&event, held.store.client_id())?;
+        (of == *branch).then_some(event)
+    });
+    of_branch.collect()
 }
 
 /// Those of `found` that `client` recorded, as lines; nothing here reads a
@@ -562,22 +594,13 @@ impl State for StoreState {
         if matches!(held.store.backend(), Backend::None) || key.owner.is_some() {
             return Ok(None);
         }
-        let Some(log) = held.store.log() else {
+        let of_branch = waiting(&held, &key);
+        let Some(first) = of_branch.first() else {
             return Ok(None);
         };
-        let states = log.sync_state();
-        let pending = states.borrow().pending.clone();
-        let of_branch = pending.into_iter().filter_map(|event| {
-            let Ok(Event::Decided(decided)) = Event::read(&event.name, event.args) else {
-                return None;
-            };
-            (BranchKey::of(&decided)? == key).then_some(decided)
-        });
-        let of_branch: Vec<v8::Decided> = of_branch.collect();
-        let first = of_branch.first();
-        Ok(first.map(|first| Waits {
-            since: first.at.0.clone(),
-            what: what_waits(&of_branch),
+        Ok(Some(Waits {
+            since: branch::written_at(first).unwrap_or_default().into(),
+            what: what_waits(&held.tables, &key, &of_branch).map_err(unread)?,
         }))
     }
 
@@ -653,56 +676,53 @@ impl State for StoreState {
         if read::version(&held.tables, &key).map_err(unread)? != commit.read_at {
             return Ok(Written::Refused);
         }
-        let first = match read::last_number(&held.tables, &key).map_err(unread)? {
-            Some(last) => last + 1,
-            None => self.git.highest_landing(branch)?.unwrap_or(0) + 1,
-        };
-        let numbers = commit.decided.iter().flat_map(|d| &d.changes);
-        let numbers = numbers.filter_map(|change| match change {
-            v8::Change::Submitted { submission, .. } => Some(submission.0),
-            _ => None,
-        });
-        if (first..).zip(numbers).any(|(next, number)| next != number) {
-            return Ok(Written::Refused);
-        }
-        // What each one read, by the last event of it: that of the tables,
-        // or that of a decision before it in this commit.
-        let mut last = BTreeMap::new();
-        let mut decided = Vec::new();
-        for mut one in commit.decided {
-            one.repository = v8::Repository(held.repository.clone());
-            one.owner = v8::IdOrNone(key.owner.clone());
-            let things: Vec<Thing> = one.read.iter().map(|read| Thing::of(read).0).collect();
-            let mut reads = read::reads(&held.tables, &key, &things).map_err(unread)?;
-            for (read, thing) in reads.iter_mut().zip(&things) {
-                if let Some(event) = last.get(&thing.key_in(&key)) {
-                    *read = thing.read(Some(String::clone(event)));
-                }
-            }
-            one.read = reads;
-            for thing in advanced(&one) {
-                last.insert(thing, one.id.0.clone());
-            }
-            decided.push(one);
-        }
         // Each submitter first: one kept for a submission that never stands
         // counts for none, since it names the head.
         let clone = self.clone_name();
-        let submitters = commit.submitters.into_iter();
-        let submitters: Vec<Event> = submitters
-            .map(|kept| submitter_kept(&clone, branch, kept))
-            .collect();
-        self.stores.host_store().commit(submitters)?;
+        let kept = |submitters: Vec<KeptSubmitter>| {
+            let events = submitters.into_iter();
+            let events = events.map(|kept| submitter_kept(&clone, branch, kept));
+            self.stores.host_store().commit(events.collect())
+        };
+        kept(commit.submitters.clone())?;
         self.keep(&commit.files)?;
         let outputs = !commit.files.outputs.is_empty();
+        let mut events = commit.events;
+        for event in &mut events {
+            branch::place(event, &key);
+        }
+        let submitted: Vec<(String, String)> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::WorkSubmitted(e) => Some((e.submission_id.clone(), e.head_revision.clone())),
+                _ => None,
+            })
+            .collect();
         let request = Commit {
             read_at: Some(commit.read_at),
-            decided,
+            events,
             brought: commit.files,
         };
         if !self.queue(&held, &key, request)? {
             return Ok(Written::Refused);
         }
+        // The store's order gives the numbers, so another branch's work can have
+        // taken the one that this work was to get.
+        let mut others = Vec::new();
+        for (id, head) in submitted {
+            let number = read::number_of(&held.tables, &key, &id).map_err(unread)?;
+            let number = number.and_then(|number| u64::try_from(number).ok());
+            let by = commit.submitters.iter().find(|by| by.head.0 == head);
+            if let Some((submission, by)) = number.zip(by) {
+                if by.submission != submission {
+                    others.push(KeptSubmitter {
+                        submission,
+                        ..by.clone()
+                    });
+                }
+            }
+        }
+        kept(others)?;
         if outputs {
             if let Err(e) = self.drop_old_outputs(&held, &key) {
                 self.stores.say(&format!(
@@ -721,23 +741,18 @@ impl State for StoreState {
         held.queues.work(&key, act, hand)
     }
 
-    /// A fact of a branch goes through its queue, and rests on nothing. One
-    /// of the computer alone is of no queue.
-    fn note(&self, facts: Vec<v8::Decided>, files: Brought) -> Result<()> {
+    /// A fact goes through its branch's queue, and rests on nothing.
+    fn note(&self, facts: Vec<Event>, files: Brought) -> Result<()> {
         let held = self.held()?;
         self.keep(&files)?;
         for mut fact in facts {
-            fact.repository = v8::Repository(held.repository.clone());
-            let Some(branch) = fact.branch.0.clone() else {
-                let input = write::input(fact, held.store.client_id())?;
-                self.stores.block_on(held.store.commit(vec![input]))?;
-                continue;
-            };
-            let key = self.key(&held, &branch)?;
-            fact.owner = v8::IdOrNone(key.owner.clone());
+            let (of, _) = branch::branch_of(&fact, held.store.client_id())
+                .context("a fact of no branch is not for a branch's store")?;
+            let key = self.key(&held, &of.branch)?;
+            branch::place(&mut fact, &key);
             let commit = Commit {
                 read_at: None,
-                decided: vec![fact],
+                events: vec![fact],
                 brought: Brought::default(),
             };
             if !self.queue(&held, &key, commit)? {
@@ -747,14 +762,42 @@ impl State for StoreState {
         Ok(())
     }
 
-    fn next_number(&self, branch: &str) -> Result<u64> {
+    fn own(&self, branch: &str) -> Result<Own> {
         let held = self.held()?;
         let key = self.key(&held, branch)?;
-        let last = match read::last_number(&held.tables, &key).map_err(unread)? {
+        Ok(Own {
+            waiting: waiting(&held, &key),
+            ..held.queues.own(&key)
+        })
+    }
+
+    fn keep_own(&self, branch: &str, own: &Own) -> Result<()> {
+        let held = self.held()?;
+        let key = self.key(&held, branch)?;
+        held.queues.keep_own(&key, own);
+        Ok(())
+    }
+
+    fn number_of(&self, branch: &str, id: &str) -> Result<Option<u64>> {
+        let held = self.held()?;
+        let key = self.key(&held, branch)?;
+        let number = read::number_of(&held.tables, &key, id).map_err(unread)?;
+        Ok(number.map(u64::try_from).transpose()?)
+    }
+
+    fn next_number(&self, branch: &str) -> Result<NextNumber> {
+        let held = self.held()?;
+        let key = self.key(&held, branch)?;
+        let last = read::last_number(&held.tables, &key).map_err(unread)?;
+        let starts = last.is_none();
+        let last = match last {
             Some(last) => last,
             None => self.git.highest_landing(branch)?.unwrap_or(0),
         };
-        Ok(u64::try_from(last)? + 1)
+        Ok(NextNumber {
+            number: u64::try_from(last)? + 1,
+            starts,
+        })
     }
 
     /// Of a branch that counts signed results, those that a signature bears
@@ -805,14 +848,34 @@ impl State for StoreState {
         self.stores.files().folder()
     }
 
-    fn beats(&self) -> Result<BTreeMap<String, (String, Alive)>> {
+    fn connected(&self, branch: &str) -> Result<Connected> {
         let held = self.held()?;
-        let facts = read::computer_facts(&held.tables, &held.repository).map_err(unread)?;
-        let shown = facts.into_iter().filter_map(|fact| {
-            let alive = alive::read(&fact.said, &fact.at)?;
-            Some((fact.host, (fact.event, alive)))
+        let key = self.key(&held, branch)?;
+        let alone = key.owner.is_some() || matches!(held.store.backend(), Backend::None);
+        Ok(match alone {
+            true => Connected::Alone,
+            // The cloud's word of who is there does not reach this store yet,
+            // so nobody is known to be gone.
+            false => Connected::Unknown,
+        })
+    }
+
+    fn shows(&self, alive: Alive) -> Result<()> {
+        let of = (self.repository.clone(), self.host.clone());
+        let mut shown = locked(&self.stores.memory.shown);
+        let count = shown.get(&of).map_or(0, |(count, _)| count + 1);
+        shown.insert(of, (count, alive));
+        Ok(())
+    }
+
+    fn beats(&self) -> Result<BTreeMap<String, (String, Alive)>> {
+        let shown = locked(&self.stores.memory.shown);
+        let of_repository = shown.iter().filter(|((of, _), _)| *of == self.repository);
+        let beats = of_repository.map(|((_, host), (count, alive))| {
+            let marker = count.to_string();
+            (host.clone(), (marker, alive.clone()))
         });
-        Ok(shown.collect())
+        Ok(beats.collect())
     }
 
     fn observed_beat(&self, host: &str) -> Result<Option<(String, String)>> {

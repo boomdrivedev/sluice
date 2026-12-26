@@ -13,14 +13,14 @@ use weir_decide::{Act, Decide, End as Ends, Message};
 
 use super::super::forming::{Arrange, Chain, Gate, Open};
 use super::super::landing::{BranchRead, Came, Land, Pushed};
-use super::super::log::{read, write, Numbers};
+use super::super::log::{read, Numbers};
 use super::super::queue::Withdraw;
 use super::super::report::Report;
 use super::super::runs::{By, Claim, Claimer, End, Hold, How, Judge, Spare};
 use super::super::{
-    forming, BranchKey, Job, Machine, Outcome, Pushing, Refusal, Request, RunRef, Stood, Turn,
+    forming, BranchKey, Job, Machine, Outcome, Own, Pushing, Refusal, Request, RunRef, Turn,
 };
-use super::super::{Refused, Tries};
+use super::super::{StoreRefused, Tries};
 use super::{asked, submit};
 use crate::line::Line;
 use crate::ops::Requester;
@@ -70,7 +70,7 @@ struct Host {
     /// Its pushes in a row with no known end.
     unanswered: Option<Tries>,
     /// The store refused an event of it.
-    refused: Option<Refused>,
+    refused: Option<StoreRefused>,
     /// It stopped, and says nothing any more.
     stopped: bool,
     /// The commits that it alone has.
@@ -244,27 +244,32 @@ impl World {
         if own.stopped {
             return Ok(Vec::new());
         }
+        let mut line = self.seen(host);
+        line.own = Own {
+            on_remote: !self.alone,
+            term: own.term,
+            moved: own.moved,
+            push: own.push,
+            unanswered: own.unanswered.clone(),
+            refused: own.refused.clone(),
+            waiting: own.waiting.clone(),
+        };
         let branch = super::super::Branch {
-            line: self.seen(host),
+            line,
             turn: Turn {
                 at: self.now(),
-                id: super::super::event_id(&[&self.turns.to_be_bytes()]),
+                id: super::super::event_id(&[b"turn", &self.turns.to_be_bytes()]),
                 host: own.name.into(),
                 client: own.name.into(),
-                term: own.term,
                 repository: "o/r".into(),
                 outputs: "outputs".into(),
             },
-            stood: Stood {
-                waiting: Some(own.waiting.clone()),
-                moved: own.moved,
-                push: own.push,
-                unanswered: own.unanswered.clone(),
-                refused: own.refused.clone(),
-                ..Stood::default()
-            },
+            passed_over: Vec::new(),
         };
-        let name = BranchKey::with_remote("o/r", "main");
+        let name = match self.alone {
+            true => BranchKey::with_no_remote("o/r", own.name, "main"),
+            false => BranchKey::with_remote("o/r", "main"),
+        };
         let decision = Machine.decide(&name, &branch, message)?;
         for decided in decision.events() {
             let brought = decided.brought.clone();
@@ -272,18 +277,7 @@ impl World {
             self.files.small.extend(brought.small);
             self.files.outputs.extend(brought.outputs);
         }
-        let changes: Vec<_> = decision.events().flat_map(|e| e.changes.clone()).collect();
-        let cause = match message {
-            Message::Request { id, .. } => Some(id.as_str()),
-            _ => None,
-        };
-        let of = write::Decision {
-            turn: &branch.turn,
-            cause,
-            has_remote: !self.alone,
-            id_of: &|n| self.numbers().id(n),
-        };
-        let events = write::events(&branch.line, of, &changes);
+        let events: Vec<Event> = decision.events().map(|e| e.event.clone()).collect();
         for event in &events {
             event
                 .clone()
@@ -341,7 +335,7 @@ impl World {
                 let now = self.now();
                 let own = &mut self.hosts[host];
                 let before = own.refused.take().map(|r| r.tries);
-                own.refused = Some(Refused {
+                own.refused = Some(StoreRefused {
                     words: "it is too large".into(),
                     tries: Tries::again(before, &now),
                 });
@@ -608,7 +602,7 @@ impl World {
             home: None,
             listed: false,
         });
-        let place = format!("place-{name}");
+        let _place = format!("place-{name}");
         let rules = rules(self.requires());
         self.ask(
             host,
@@ -616,7 +610,6 @@ impl World {
                 rules,
                 run,
                 by,
-                place,
                 every_check: false,
             }),
         )
@@ -1272,6 +1265,41 @@ fn each_event_names_what_made_it() {
         ("SubmissionWithdrawn", "WithdrawalRequested"),
     ];
     assert_eq!(named, expected);
+}
+
+/// Newer work that another computer submitted, and that conflicts with the
+/// work it replaces, is sent back once: the earlier work leaves first.
+#[test]
+fn newer_work_that_conflicts_with_what_it_replaces_is_sent_back() {
+    let mut w = World::new(&["a", "b"]);
+    w.take_lead(A);
+    w.submit(B, "x", 1);
+    w.order(B);
+    w.submit(B, "x", 2);
+    w.order(B);
+    for _ in 0..3 {
+        let acts = w.ask(A, Request::Arrange(w.arrange(A))).unwrap();
+        let Some(act) = acts.into_iter().next() else {
+            break;
+        };
+        let Job::Merge(merge) = act.job().clone() else {
+            panic!("{act:?}");
+        };
+        let end = match merge.submission {
+            2 => Outcome::Conflict {
+                paths: vec!["a".into()],
+                with: Vec::new(),
+            },
+            _ => Outcome::Merged(commit("x-1")),
+        };
+        let end = Ends::Done(end);
+        w.hear(A, &Message::Ended { act, end }).unwrap();
+        w.order(A);
+    }
+    assert_eq!(w.state(1), State::Withdrawn);
+    assert_eq!(w.state(2), State::Conflict);
+    let conflicts = |(e, _): &&(Event, _)| matches!(e, Event::MergeConflictFound(_));
+    assert_eq!(w.log.iter().filter(conflicts).count(), 1);
 }
 
 /// Work of a lower lease never replaces that of a higher one.

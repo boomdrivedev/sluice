@@ -739,7 +739,6 @@ fn a_check_that_two_hosts_ask_for_runs_once() {
                 home: None,
                 listed: false,
             }),
-            place: "place".into(),
             every_check: false,
         };
         w.make(host, Request::Claim(claim));
@@ -788,7 +787,6 @@ fn a_run_that_a_pool_has_stays_the_pools_under_the_next_lead() {
         rules: rules("a:test"),
         run: run.clone(),
         by: By::Pool(holder.clone()),
-        place: "place".into(),
         every_check: false,
     };
     let refused = w.ask(B, Request::Claim(claim.clone())).unwrap_err();
@@ -1098,7 +1096,6 @@ fn pools_run(w: &mut World, (of, n): (u64, u64), every_check: bool, job: impl Fn
         rules: rules("a:test"),
         run: run.clone(),
         by: By::Pool(holder.clone()),
-        place: "place".into(),
         every_check,
     };
     w.make(A, Request::Claim(claim));

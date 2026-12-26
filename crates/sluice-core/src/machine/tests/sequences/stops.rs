@@ -10,6 +10,7 @@ use sluice_seams::SignedRun;
 use super::super::super::forming::{lacking, OpenLacking};
 use super::super::super::landing::FoundLanded;
 use super::super::super::lead::{reread, Barred, Cloud, Lead, Next, Reread, Sight};
+use super::super::super::log::still_waits;
 use super::*;
 
 /// What becomes of a run.
@@ -143,7 +144,7 @@ impl Rounds {
     fn quiet(&self, host: usize) -> bool {
         let own = &self.w.hosts[host];
         let refused = own.refused.as_ref();
-        own.stopped || refused.is_some_and(|r| r.tries.waits(0, &self.w.now()))
+        own.stopped || refused.is_some_and(|r| still_waits(&r.tries, 0, &self.w.now()))
     }
 
     /// What `host` sees of the lead.
@@ -459,7 +460,6 @@ impl Rounds {
                     home: None,
                     listed: false,
                 }),
-                place: format!("place-{name}"),
                 every_check: false,
             };
             self.tell(host, Request::Claim(claim));

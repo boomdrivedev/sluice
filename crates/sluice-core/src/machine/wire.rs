@@ -16,7 +16,6 @@ use sluice_seams::{
 };
 
 use super::record::Writer;
-use super::results::result_signed;
 use super::{Change, Judged, RunRead, RunRef, WhyDropped};
 use crate::line::Line;
 use crate::policy::POLICY_PATH;
@@ -849,7 +848,7 @@ impl Said {
                     };
                     self.changes.push(v8::Change::RunClaimed {
                         by: name(&taken.by),
-                        place: v8::RefOrNone(Some(taken.place.clone())),
+                        place: v8::RefOrNone(None),
                         run: run_id(&run),
                     });
                 }
@@ -1325,9 +1324,6 @@ impl Said {
                 outcome: came.result.into(),
                 why: words_or_none(came.why.as_deref()),
             }),
-            Change::LeadKept => self.changes.push(v8::Change::LeadKept {
-                host: name(by.host),
-            }),
             Change::CopyBehind {
                 host,
                 holds,
@@ -1568,6 +1564,39 @@ impl Said {
                 words: words(&f.words),
             });
         }
+    }
+}
+
+/// The signed results `signed`: of a run, by its id and its combination's
+/// where it is one's, or of an agent's own run at `revision`.
+fn result_signed(
+    signed: &sluice_seams::SignedRun,
+    run: Option<(&v8::Id, Option<&str>)>,
+    revision: Option<&str>,
+) -> v8::Change {
+    let (run, combination) = match run {
+        Some((run, combination)) => (Some(run.0.clone()), combination.map(str::to_string)),
+        None => (None, None),
+    };
+    let signatures = signed.signatures.iter();
+    v8::Change::ResultSigned {
+        bundle: v8::FileOrNone(signed.bundle.as_ref().map(|digest| v8::FileOrNoneInner {
+            digest: v8::Digest(digest.clone()),
+            host: v8::NameOrNone(None),
+        })),
+        combination: v8::IdOrNone(combination),
+        payload: v8::Base64(signed.payload.clone()),
+        payload_type: v8::Name(signed.payload_type.clone()),
+        revision: v8::RevisionOrNone(revision.map(str::to_string)),
+        run: v8::IdOrNone(run),
+        signatures: signatures
+            .map(|(keyid, sig)| v8::Signature {
+                keyid: v8::NameOrNone(keyid.clone()),
+                sig: v8::Sig(sig.clone()),
+            })
+            .collect(),
+        signer: v8::Name(signed.signer.clone()),
+        system: v8::NameOrNone(signed.system.clone()),
     }
 }
 

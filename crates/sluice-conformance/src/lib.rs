@@ -670,7 +670,7 @@ impl Rig for Harness {
     }
 
     fn host(&self) -> String {
-        "fake-host".into()
+        "this-host".into()
     }
 
     /// Step until a step changes nothing.

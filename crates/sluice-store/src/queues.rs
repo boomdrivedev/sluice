@@ -16,12 +16,11 @@ use livestore_schema::EventInput;
 use sluice_core::line::Line;
 use sluice_core::machine::act::within;
 use sluice_core::machine::landing::BranchRead;
-use sluice_core::machine::things::Thing;
 use sluice_core::machine::{
-    new_id, Branch, Commit, Decided, Job, Machine, Outcome, Refusal, Request, Stood, Turn,
+    log, new_id, Branch, BranchKey, Commit, Decided, Job, Machine, Outcome, Refusal, Request, Turn,
 };
-use sluice_events::{v8, Event};
-use sluice_seams::{ActCame, Brought, Hand, Looked, OpenAct, Rev, Snapshot};
+use sluice_events::Event;
+use sluice_seams::{ActCame, Brought, Hand, Looked, OpenAct, Own, Rev, Snapshot};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use weir_bounded::Halt;
@@ -31,7 +30,8 @@ use weir_resident::queues::{
 use weir_resident::store::{Logged, OpenStore};
 use weir_resident::tasks::Tasks;
 
-use crate::decided::{read, stands, write, BranchKey};
+use crate::branch::{branch_of, stands};
+use crate::read;
 use crate::state::{locked, Git};
 
 /// The name of this computer, which whoever first asks of its branches gives.
@@ -50,10 +50,23 @@ struct BranchRecords {
     client: String,
     host: Host,
     clock: Clock,
+    owns: Owns,
+}
+
+/// What this process knows of its own lead of each branch.
+type Owns = Arc<Mutex<BTreeMap<BranchKey, Own>>>;
+
+/// What `owns` holds of `branch`, with none of its events that wait.
+fn own_of(owns: &Owns, branch: &BranchKey) -> Own {
+    let own = locked(owns).get(branch).cloned().unwrap_or_default();
+    Own {
+        on_remote: branch.owner.is_none(),
+        ..own
+    }
 }
 
 /// `event` as the queue holds one that the store has.
-fn held(event: v8::Decided, client: &str, cause: Option<String>) -> Decided {
+fn held(event: Event, client: &str, cause: Option<String>) -> Decided {
     Decided {
         event,
         client: client.into(),
@@ -77,33 +90,16 @@ impl Records<Machine> for BranchRecords {
             version: read::version(tables, thing)?,
             files: read::live_files(tables, thing)?,
         };
-        let line = Line::load(&thing.branch, snapshot).map_err(|e| format!("{e:#}"))?;
-        let acts = line.doc.open_acts.iter();
-        let acts = acts.map(|act| Thing::Act(act.id.clone()));
-        // What a decision made here can rest on.
-        let things: Vec<Thing> = [Thing::Lead, Thing::Queue]
-            .into_iter()
-            .chain(acts)
-            .collect();
-        let reads = read::reads(tables, thing, &things)?;
-        let last = things.into_iter().zip(&reads);
-        let last = last.filter_map(|(on, read)| Some((on, Thing::of(read).1?.to_string())));
+        let mut line = Line::load(&thing.branch, snapshot).map_err(|e| format!("{e:#}"))?;
+        line.own = own_of(&self.owns, thing);
         let host = self.host.get().cloned().unwrap_or_default();
         Ok(Branch {
-            stood: Stood {
-                owner: thing.owner.clone(),
-                last: last.collect(),
-                last_number: read::last_number(tables, thing)?,
-                passed_over: read::last_passed_over(tables, thing)?,
-                waiting: None,
-                ..Stood::default()
-            },
+            passed_over: read::last_passed_over(tables, thing)?,
             turn: Turn {
                 at: now(&self.clock),
                 id: new_id(&host, &thing.branch),
                 host,
                 client: self.client.clone(),
-                term: None,
                 repository: thing.repository.clone(),
                 // No message of the queue's own says what a run printed.
                 outputs: String::new(),
@@ -113,17 +109,13 @@ impl Records<Machine> for BranchRecords {
     }
 
     fn event(&self, event: &Decided) -> Result<EventInput, String> {
-        write::input(event.event.clone(), &self.client).map_err(|refused| refused.to_string())
+        event.event.clone().input().map_err(|e| e.to_string())
     }
 
     fn stored(&self, logged: &Logged) -> Option<(BranchKey, Decided)> {
-        match Event::read(&logged.name, logged.args.clone()) {
-            Ok(Event::Decided(event)) => {
-                let branch = BranchKey::of(&event)?;
-                Some((branch, held(event, &self.client, None)))
-            }
-            _ => None,
-        }
+        let event = Event::read(&logged.name, logged.args.clone()).ok()?;
+        let (branch, _) = branch_of(&event, &self.client)?;
+        Some((branch, held(event, &self.client, None)))
     }
 
     fn confirm(&self, thing: &BranchKey) -> Confirm {
@@ -131,15 +123,13 @@ impl Records<Machine> for BranchRecords {
     }
 
     fn applied(&self, tables: &Tables, _: &BranchKey, events: &[Decided]) -> Result<bool, String> {
-        read::applied(tables, events.iter().map(|event| event.event.id.0.as_str()))
+        read::applied(tables, events.iter().filter_map(|d| log::id_of(&d.event)))
     }
 
     fn cause(&self, event: &Decided) -> Option<String> {
         event.cause.clone()
     }
 
-    /// A request has the id of its last event, so it stands where that does.
-    /// The answer names the event alone: whoever asked holds what it says.
     fn answered(
         &self,
         tables: &Tables,
@@ -147,19 +137,9 @@ impl Records<Machine> for BranchRecords {
         thing: &BranchKey,
         id: &str,
     ) -> Result<Vec<Decided>, String> {
-        let became = read::became(tables, id)?.filter(read::Became::applied);
-        let event = became.map(|became| v8::Decided {
-            at: v8::Time(became.at),
-            branch: v8::BranchOrNone(Some(thing.branch.clone())),
-            changes: Vec::new(),
-            computer: v8::Name(became.computer),
-            id: v8::EventId(became.id),
-            owner: v8::IdOrNone(thing.owner.clone()),
-            read: Vec::new(),
-            repository: v8::Repository(thing.repository.clone()),
-        });
-        let event = event.map(|event| held(event, &self.client, Some(id.into())));
-        Ok(event.into_iter().collect())
+        let events = read::answered(tables, thing, id)?.into_iter();
+        let events = events.map(|event| held(event, &self.client, Some(id.into())));
+        Ok(events.collect())
     }
 }
 
@@ -304,6 +284,7 @@ pub(crate) struct BranchQueues {
     tasks: Tasks,
     runtime: Handle,
     host: Host,
+    owns: Owns,
     desks: Arc<Desks>,
     clones: Clones,
     /// Moved by each event that stands.
@@ -330,10 +311,12 @@ impl BranchQueues {
     ) -> Result<BranchQueues> {
         let tasks = tasks.scope();
         let (host, desks) = (Host::default(), Arc::<Desks>::default());
+        let owns = Owns::default();
         let records = BranchRecords {
             client: store.client_id().into(),
             host: host.clone(),
             clock,
+            owns: owns.clone(),
         };
         let stores = Stores {
             store: store.clone(),
@@ -359,6 +342,7 @@ impl BranchQueues {
             tasks,
             runtime: Handle::current(),
             host,
+            owns,
             desks,
             clones,
             stood,
@@ -392,7 +376,8 @@ impl BranchQueues {
     /// Writes `commit` to `branch` in a turn of its own, all or none. False
     /// where the branch moved since the version that it was decided on.
     pub(crate) async fn commit(&self, branch: &BranchKey, commit: Commit) -> Result<bool> {
-        let Some(id) = commit.decided.last().map(|event| event.id.0.clone()) else {
+        let last = commit.events.last().and_then(log::id_of);
+        let Some(id) = last.map(str::to_string) else {
             return Ok(true);
         };
         let request = Request::Commit(commit);
@@ -428,11 +413,30 @@ impl BranchQueues {
         }
     }
 
+    /// What this process knows of its own lead of `branch`, with none of the
+    /// events that wait.
+    pub(crate) fn own(&self, branch: &BranchKey) -> Own {
+        own_of(&self.owns, branch)
+    }
+
+    /// Keeps `own` as what this process knows of its lead of `branch`.
+    pub(crate) fn keep_own(&self, branch: &BranchKey, own: &Own) {
+        let own = Own {
+            waiting: Vec::new(),
+            ..own.clone()
+        };
+        locked(&self.owns).insert(branch.clone(), own);
+    }
+
+    /// Whether the act `act` of `branch` has no end yet, and this process still
+    /// leads the branch, whose lead alone says how an act ended.
     fn is_open(&self, branch: &BranchKey, act: &str) -> Result<bool> {
         let tables = self.store.tables();
         let tables = tables.ok_or_else(|| anyhow!("the store is shut"))?;
-        let open = read::open_acts(&tables, branch).map_err(|why| anyhow!("{why}"))?;
-        Ok(open.iter().any(|open| open.act == act))
+        let doc = read::doc(&tables, branch).map_err(|why| anyhow!("{why}"))?;
+        let term = self.own(branch).term;
+        let leads = term.is_some_and(|term| doc.named.leads(self.store.client_id(), term));
+        Ok(leads && doc.open_acts.iter().any(|open| open.id == act))
     }
 
     /// [`sluice_seams::State::work`], from a thread that is not one of the

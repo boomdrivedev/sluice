@@ -34,7 +34,7 @@ fn order(kept: &Kept) -> Vec<u64> {
 /// Put `submissions` under test as one combination.
 fn test(kept: &mut Kept, submissions: &[u64]) {
     let id = "c1".to_string();
-    let mut draft = Draft::of(&kept.read());
+    let mut draft = Draft::of(&BranchKey::with_remote("o/r", "main"), &kept.read());
     draft.change(Change::Combined {
         combination: id.clone(),
         on: Rev::new("b0"),
@@ -123,8 +123,9 @@ fn a_submission_keeps_its_place_when_its_host_stops() {
     kept.make(Request::Submit(other)).unwrap();
     // The host `one`, which submitted #1, is heard of no more: nothing it
     // said or did is in the branch's state but what it wrote.
-    let decided = kept.ask(&Message::News).unwrap();
-    assert_eq!(decided, (Vec::new(), Vec::new()));
+    // The news has the lead read the branch, and changes nothing.
+    let (decided, _) = kept.ask(&Message::News).unwrap();
+    assert_eq!(decided, Vec::new());
     assert_eq!(order(&kept), [1, 2]);
 }
 

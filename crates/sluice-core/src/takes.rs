@@ -415,12 +415,13 @@ impl Sluice<'_> {
             if holds_take(l, base, head) {
                 return Ok(());
             }
+            let next = self.seams.state.next_number(branch)?;
             let take = Take {
-                number: self.seams.state.next_number(branch)?,
+                number: next.number,
                 base: base.into(),
                 head: head.clone(),
                 span: crate::life::span_of(None),
-                starts: false,
+                starts: next.starts,
             };
             self.settle(l, &now, Request::Take(take))?;
             Ok(())
@@ -553,7 +554,7 @@ mod tests {
         assert_eq!(
             take.from,
             sluice_seams::Submitter {
-                agent: "main".into(),
+                agent: "sluice".into(),
                 worktree: "main".into(),
                 path: None,
                 head: Some("main".into()),

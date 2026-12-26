@@ -73,6 +73,10 @@ fn create(
                 crate::hashes(&ids, None, &mut BTreeSet::new())
             ),
         ),
+        MakeRefusal::Led(lead) => (
+            Kind::Refused,
+            format!("refused: {} leads {branch}; make it there", lead.host),
+        ),
         MakeRefusal::Present(at) => return taken(s, branch, at.as_ref(), json, out),
     };
     told::tell(out, json, kind, &text, &[format!("sluice status {branch}")])?;

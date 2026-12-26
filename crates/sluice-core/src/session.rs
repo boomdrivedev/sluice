@@ -13,7 +13,7 @@ use sluice_seams::{
     TaskState,
 };
 
-use crate::machine::results;
+use crate::machine::log::results;
 use crate::policy::{CheckPlace, Policy, Rules};
 use crate::records::{ResultLine, UnprovenKey};
 use crate::release::Releasing;
@@ -843,14 +843,21 @@ impl Sluice<'_> {
         }
         // One event for each part of them that one holds, with its signature.
         let (mut facts, mut files) = (Vec::new(), sluice_seams::Brought::default());
-        for lines in lines.chunks(results::RESULTS) {
+        for lines in results::agent_parts(&lines) {
             let mut signed = Vec::new();
             if plan.rules.signed {
                 let bytes: Vec<u8> = lines.iter().flat_map(crate::records::to_line).collect();
                 signed = self.seams.state.signed(&plan.branch, &bytes)?.runs;
             }
-            let (checked, brought) = results::session_checked(lines, &signed, &self.peer.name)?;
-            facts.push(self.fact(Some(&plan.branch), checked));
+            let of = results::AgentRun {
+                repository: &self.peer.repository,
+                branch: &plan.branch,
+                has_remote: self.seams.branch.remote(&plan.branch)?.is_some(),
+                host: &self.peer.name,
+                id: &crate::turns::new_id(&self.peer.name, &plan.branch),
+            };
+            let (events, brought) = results::agent_run(of, &lines, &signed);
+            facts.extend(events);
             files.small.extend(brought.small);
         }
         self.seams.state.note(facts, files)?;

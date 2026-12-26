@@ -1,4 +1,4 @@
-//! The small files that a decision names by their digest, in a folder of
+//! The small files that an event names by their digest, in a folder of
 //! this host's own. The drive's store holds a digest and the computer that
 //! has the file, and never the text or its path.
 
@@ -20,9 +20,9 @@ impl HostFiles {
         }
     }
 
-    /// Keeps `bytes` under `digest`, whole or not at all. A decision that
-    /// names a file is committed after the file is kept, so that the event's
-    /// reader finds it.
+    /// Keeps `bytes` under `digest`, whole or not at all. An event that names
+    /// a file is committed after the file is kept, so that its reader finds
+    /// it.
     pub fn keep(&self, digest: &str, bytes: &[u8]) -> io::Result<()> {
         let path = self.path(digest).ok_or_else(not_a_digest)?;
         if path.exists() {

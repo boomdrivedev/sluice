@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use sluice_seams::{NotRun, RunHandle, SettingsRefusal, StartFailed};
 
 use super::checks::{
-    empty, failing, gate_of, given_checks, in_a_row, lost, ours, placed_checks, read_runs,
-    still_waits, waited_for, waits_there, with_none, RunsRead, AT_BOUND, LOST, NOT_RUN_BOUND,
-    NO_END, NO_LIVE_HOST, RESULT_REFUSED,
+    empty, failing, gate_of, given_checks, in_a_row, is_over, lost, ours, placed_checks, read_runs,
+    waited_for, waits_there, with_none, RunsRead, AT_BOUND, LOST, NOT_RUN_BOUND, NO_END,
+    NO_LIVE_HOST, RESULT_REFUSED,
 };
 use super::forming::Gate;
 use super::holds::Tree;
@@ -104,8 +104,6 @@ pub struct Claim {
     pub run: RunRef,
     /// Who takes it.
     pub by: By,
-    /// The place that it is made in.
-    pub place: String,
     /// What its combination changes could not be read, so that each of its
     /// checks runs.
     pub every_check: bool,
@@ -147,7 +145,8 @@ pub(super) fn claim(draft: &mut Draft, claim: &Claim) -> Result<(), Refusal> {
     draft.change(Change::RunClaimed {
         run: claim.run.clone(),
         by,
-        place: Some(claim.place.clone()),
+        // The reader names it by the run's id.
+        place: None,
     });
     Ok(())
 }
@@ -285,13 +284,9 @@ pub(super) fn look(draft: &mut Draft, look: &Look) -> Result<(), Refusal> {
         // A run that a live executor may take is under no limit while it
         // waits: its limit counts from its own start.
         let opened = r.opened.as_deref().or(owner.opened.as_deref());
-        // Where the clock went back, the limit counts from its new time to the
-        // old one, so a small step back ends no wait early and a large one
-        // prolongs none.
-        let over = rules.timeout.zip(opened).is_some_and(|(limit, opened)| {
-            let (limit, now) = (limit.as_secs_f64(), &draft.turn.at);
-            !still_waits(opened, limit, now) && !still_waits(now, limit, opened)
-        });
+        let limit = rules.timeout.zip(opened);
+        let over =
+            limit.is_some_and(|(limit, at)| is_over(at, limit.as_secs_f64(), &draft.turn.at));
         // One that the branch's own lists leave nowhere to run waits for the
         // mend of them.
         let places = rules.run_places(&placed_checks(&owner, r, rules));
@@ -402,8 +397,6 @@ pub(super) fn dispatched(draft: &mut Draft, sent: &Dispatched) {
 pub enum Hold {
     /// Open, and taken by nobody.
     Open,
-    /// Taken, to be made in this place.
-    Place(String),
     /// Taken under this claim, and not started.
     Claimed(String),
     /// Running under this claim.
@@ -418,9 +411,6 @@ impl Hold {
         let by = |claim: &str| r.holder().unwrap_or_default() == claim;
         match self {
             Hold::Open => r.state == RunState::Open && r.claim.is_none(),
-            Hold::Place(place) => {
-                r.state == RunState::Claimed && r.place.as_deref() == Some(place.as_str())
-            }
             Hold::Claimed(claim) => r.state == RunState::Claimed && by(claim),
             Hold::Running(claim) => r.state == RunState::Running && by(claim),
             Hold::Held(claim) => r.state.held() && by(claim),

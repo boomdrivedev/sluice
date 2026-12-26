@@ -12,8 +12,8 @@ use weir_resident::store::Opening;
 use weir_testing::{restart_cases, RestartScenario};
 
 use super::*;
-use crate::decided::HostFiles;
 use crate::drive::{fields, store_folders, SPOKEN, STORE};
+use crate::files::HostFiles;
 use crate::tables;
 
 const HOST: &str = "one";
@@ -32,17 +32,33 @@ impl Outside {
 /// the branch after news.
 struct Landing {
     outside: Outside,
+    /// The id of the store's copy, which stays through each stop.
+    client: Arc<Mutex<String>>,
 }
 
 impl Landing {
     fn new() -> Landing {
         let outside = Outside(Arc::new(Mutex::new((whole("b0"), Vec::new()))));
-        Landing { outside }
+        Landing {
+            outside,
+            client: Arc::default(),
+        }
     }
 }
 
 fn main() -> BranchKey {
     BranchKey::with_remote("o/r", "main")
+}
+
+/// What this process knows as it leads `main`: each case stands for one that
+/// took its lead before it.
+fn lead() -> Own {
+    Own {
+        on_remote: true,
+        term: Some(1),
+        moved: true,
+        ..Own::default()
+    }
 }
 
 /// The commit whose full id begins with `short`.
@@ -63,7 +79,7 @@ async fn led(kit: &Kit) -> Arc<OpenStore> {
             &store_folders(kit.state()),
             STORE,
             "local",
-            crate::decided::decided(tables::schema(), HostFiles::new(kit.state().join("files"))),
+            crate::branch::branches(tables::schema(), HostFiles::new(kit.state().join("files"))),
             SPOKEN,
             crate::drive::tests::build(),
         )
@@ -75,29 +91,19 @@ async fn led(kit: &Kit) -> Arc<OpenStore> {
     let tables = store.tables().expect("the store is open");
     if read::version(&tables, &main()).unwrap() == 0 {
         // This host leads the branch, which it read at b0.
-        let event = v8::Decided {
-            at: v8::Time("2026-12-25T12:00:00Z".into()),
-            branch: v8::BranchOrNone(Some("main".into())),
-            changes: vec![
-                v8::Change::LeadTaken {
-                    client: v8::Id(store.client_id().into()),
-                    from: v8::NameOrNone(None),
-                    host: v8::Name(HOST.into()),
-                    take: v8::Count(1),
-                },
-                v8::Change::BranchMoved {
-                    from: v8::Revision(whole("a0").to_string()),
-                    to: v8::Revision(whole("b0").to_string()),
-                },
-            ],
-            computer: v8::Name(HOST.into()),
-            id: v8::EventId("0190b1c2-0001-8c3e-9e21-4f0d6b7c8a91".into()),
-            owner: v8::IdOrNone(None),
-            read: vec![Thing::Lead.read(None), Thing::Queue.read(None)],
-            repository: v8::Repository("o/r".into()),
-        };
-        let input = write::input(event, store.client_id()).unwrap();
-        store.commit(vec![input]).await.unwrap();
+        let led = Event::LeadAcquired(v8::LeadAcquired {
+            event_id: "0190b1c2-0001-8c3e-9e21-4f0d6b7c8a91".into(),
+            repository: "o/r".into(),
+            branch: "main".into(),
+            branch_has_remote: true,
+            host: HOST.into(),
+            cause: None,
+            at: "2026-12-25T12:00:00Z".into(),
+            lead_term: 1,
+        });
+        let moved = moves(7, "b0");
+        let events = vec![led.input().unwrap(), moved.input().unwrap()];
+        store.commit(events).await.unwrap();
     }
     store
 }
@@ -148,10 +154,9 @@ impl RestartScenario for Landing {
     type Compared = (Option<Rev>, usize);
 
     async fn stores(&self, kit: &Kit) -> Stores {
-        Stores {
-            store: led(kit).await,
-            host: None,
-        }
+        let store = led(kit).await;
+        *locked(&self.client) = store.client_id().into();
+        Stores { store, host: None }
     }
 
     fn decide(&self) -> Machine {
@@ -160,9 +165,10 @@ impl RestartScenario for Landing {
 
     fn records(&self) -> BranchRecords {
         BranchRecords {
-            client: String::new(),
+            client: locked(&self.client).clone(),
             host: Arc::new(OnceLock::from(HOST.to_string())),
             clock: Arc::new(chrono::Utc::now),
+            owns: Arc::new(Mutex::new(BTreeMap::from([(main(), lead())]))),
         }
     }
 
@@ -203,30 +209,30 @@ async fn opened(kit: &Kit) -> BranchQueues {
     let queues = BranchQueues::open(led(kit).await, Arc::new(chrono::Utc::now), kit.tasks());
     let queues = queues.await.unwrap();
     queues.host.get_or_init(|| HOST.into());
+    queues.keep_own(&main(), &lead());
     queues
 }
 
 /// The event `n` of `main`, which moves the branch to `to`.
-fn moves(n: u32, to: &str) -> v8::Decided {
-    v8::Decided {
-        at: v8::Time("2026-12-25T12:01:00Z".into()),
-        branch: v8::BranchOrNone(Some("main".into())),
-        changes: vec![v8::Change::BranchMoved {
-            from: v8::Revision(whole("b0").to_string()),
-            to: v8::Revision(whole(to).to_string()),
-        }],
-        computer: v8::Name(HOST.into()),
-        id: v8::EventId(format!("0190b1c2-{n:04}-8c3e-9e21-4f0d6b7c8a91")),
-        owner: v8::IdOrNone(None),
-        read: Vec::new(),
-        repository: v8::Repository("o/r".into()),
-    }
+fn moves(n: u32, to: &str) -> Event {
+    Event::BranchMoved(v8::BranchMoved {
+        event_id: format!("0190b1c2-{n:04}-8c3e-9e21-4f0d6b7c8a91"),
+        repository: "o/r".into(),
+        branch: "main".into(),
+        branch_has_remote: true,
+        host: HOST.into(),
+        cause: None,
+        at: "2026-12-25T12:01:00Z".into(),
+        from_revision: None,
+        to_revision: whole(to).to_string(),
+        lead_term: 1,
+    })
 }
 
-fn commit(read_at: Option<u64>, event: v8::Decided) -> Commit {
+fn commit(read_at: Option<u64>, event: Event) -> Commit {
     Commit {
         read_at,
-        decided: vec![event],
+        events: vec![event],
         brought: Brought::default(),
     }
 }
@@ -242,7 +248,7 @@ async fn begun(queues: &BranchQueues) -> String {
     queues.queues.request(main(), id, request).await.unwrap();
     let open = read::open_acts(&tables(queues), &main()).unwrap();
     assert_eq!(open.len(), 1);
-    open[0].act.clone()
+    open[0].id.clone()
 }
 
 /// A push that never answers holds no message of its branch, nor of another
@@ -255,7 +261,7 @@ fn a_branch_never_waits_for_the_turn_of_another() {
         let _desk = queues.desks.take(&act).expect("nobody works at it");
         let other = BranchKey::with_remote("o/r", "other");
         let mut there = moves(2, "c1");
-        there.branch = v8::BranchOrNone(Some("other".into()));
+        crate::branch::place(&mut there, &other);
         assert!(queues.commit(&other, commit(Some(0), there)).await.unwrap());
         assert!(queues
             .commit(&main(), commit(None, moves(3, "b2")))

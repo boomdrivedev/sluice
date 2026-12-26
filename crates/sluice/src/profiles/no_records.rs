@@ -7,10 +7,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::{bail, Result};
-use sluice_events::v8;
+use sluice_events::Event;
+use sluice_seams::connected::Connected;
 use sluice_seams::{
-    Brought, Guard, Hand, OpenAct, ReadRefused, ResultAsk, Rev, Signed, Snapshot, State,
-    StoreCommit, TaskProgress, Written,
+    Alive, Brought, Guard, Hand, NextNumber, OpenAct, Own, ReadRefused, ResultAsk, Rev, Signed,
+    Snapshot, State, StoreCommit, TaskProgress, Written,
 };
 use sluice_store::Git as _;
 
@@ -54,6 +55,10 @@ impl State for NoRecords {
         self.read(branch)
     }
 
+    fn connected(&self, _branch: &str) -> Result<Connected> {
+        Ok(Connected::Unknown)
+    }
+
     fn stale(&self, branch: &str) -> Option<ReadRefused> {
         self.git.stale(branch)
     }
@@ -62,8 +67,24 @@ impl State for NoRecords {
         String::new()
     }
 
-    fn note(&self, _facts: Vec<v8::Decided>, _files: Brought) -> Result<()> {
+    fn note(&self, _facts: Vec<Event>, _files: Brought) -> Result<()> {
         unkept("a fact")
+    }
+
+    fn own(&self, _branch: &str) -> Result<Own> {
+        Ok(Own::default())
+    }
+
+    fn keep_own(&self, branch: &str, _own: &Own) -> Result<()> {
+        unkept(&format!("the lead of {branch}"))
+    }
+
+    fn number_of(&self, _branch: &str, _id: &str) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
+    fn shows(&self, _alive: Alive) -> Result<()> {
+        unkept("a sign of life")
     }
 
     fn open_in(&self, _branch: &str, _client: &str) -> Result<Option<Vec<u64>>> {
@@ -106,7 +127,7 @@ impl State for NoRecords {
         Ok(Vec::new())
     }
 
-    fn next_number(&self, branch: &str) -> Result<u64> {
+    fn next_number(&self, branch: &str) -> Result<NextNumber> {
         bail!("this process keeps no store, so it numbers no submission to {branch}")
     }
 

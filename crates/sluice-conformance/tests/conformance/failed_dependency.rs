@@ -157,7 +157,7 @@ fn the_dependencys_fail_is_recorded_under_its_key() {
     let l = &lines[0];
     assert_eq!((l.task.as_str(), l.outcome), (DEP, Outcome::Fail));
     assert_eq!(l.hash, sub.failed[0].hash);
-    assert_eq!(l.host.as_deref(), Some("fake-host"));
+    assert_eq!(l.host.as_deref(), Some("this-host"));
     assert_eq!(l.executor.as_ref().map(|e| e.kind.as_str()), Some("open"));
     assert!(results(&h).iter().all(|r| r.task != CHECK));
     assert!(h.events().iter().any(|e| matches!(
@@ -375,7 +375,7 @@ fn a_failed_dependency_outweighs_one_that_could_not_run() {
 /// The rig's sluice, signing as `box`.
 fn signer(h: &Harness) -> Sluice<'_> {
     h.sluice().as_peer(Peer {
-        name: "fake-host".into(),
+        name: "this-host".into(),
         repository: "this-repository".into(),
         lease: Duration::from_secs(300),
         alive: Duration::from_secs(120),

@@ -6,12 +6,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Result};
-use sluice_events::v8;
-use sluice_seams::Brought;
+use sluice_seams::{Brought, Written};
 use weir_decide::{Act, Decide, Message};
 
 use crate::line::Line;
-use crate::machine::{Branch, BranchKey, Change, Job, Machine, Refusal, Request, Stood, Turn};
+use crate::machine::log::read_own;
+use crate::machine::{kept_here, Branch, BranchKey, Change, Job, Machine, Refusal, Request, Turn};
 use crate::Sluice;
 
 /// A new id for an event that `host` makes of `branch`. The store numbers its
@@ -52,21 +52,6 @@ impl Sluice<'_> {
         self.seams.state.client()
     }
 
-    /// `changes`, facts that this host notes now and that rest on nothing, of
-    /// `branch` or, for none, of the host itself.
-    pub(crate) fn fact(&self, branch: Option<&str>, changes: Vec<v8::Change>) -> v8::Decided {
-        v8::Decided {
-            at: v8::Time(self.now()),
-            branch: v8::BranchOrNone(branch.map(str::to_string)),
-            changes,
-            computer: v8::Name(self.peer.name.clone()),
-            id: v8::EventId(new_id(&self.peer.name, branch.unwrap_or_default())),
-            owner: v8::IdOrNone(None),
-            read: Vec::new(),
-            repository: v8::Repository(self.peer.repository.clone()),
-        }
-    }
-
     /// `request` of `branch` under an id of its own, which its event gets.
     pub(crate) fn asked(&self, branch: &str, request: Request) -> Message<Machine> {
         Message::Request {
@@ -97,45 +82,70 @@ impl Sluice<'_> {
         now: &str,
         message: &Message<Machine>,
     ) -> std::result::Result<Answer, Refusal> {
+        let mut before = line.clone();
+        // Nothing that is not written yet has a place in the order.
+        before.own.waiting.extend(line.pending.iter().cloned());
         let state = Branch {
             turn: Turn {
                 at: now.into(),
                 id: new_id(&self.peer.name, &line.branch),
                 host: self.peer.name.clone(),
                 client: self.client(),
-                term: None,
                 repository: self.peer.repository.clone(),
                 outputs: self.seams.state.outputs(),
             },
-            line: line.clone(),
-            stood: Stood::default(),
+            line: before,
+            passed_over: Vec::new(),
         };
-        let name = BranchKey::with_remote(&self.peer.repository, &line.branch);
-        let decision = Machine.decide(&name, &state, message)?;
-        let mut changes = Vec::new();
-        for event in decision.events() {
-            event.apply(line);
-            if !event.event.changes.is_empty() {
-                line.pending.push(event.event.clone());
-                let Brought {
-                    small,
-                    outputs,
-                    folder,
-                } = event.brought.clone();
-                line.brought.folder = folder;
-                line.brought.small.extend(small);
-                line.brought.outputs.extend(outputs);
+        let name = match line.own.on_remote {
+            true => BranchKey::with_remote(&self.peer.repository, &line.branch),
+            false => {
+                let client = &state.turn.client;
+                BranchKey::with_no_remote(&self.peer.repository, client, &line.branch)
             }
-            changes.extend(event.changes.iter().cloned());
+        };
+        let decision = Machine.decide(&name, &state, message)?;
+        let (mut events, mut changes) = (Vec::new(), Vec::new());
+        let mut files = Brought::default();
+        for decided in decision.events() {
+            events.push(decided.event.clone());
+            changes.extend(decided.changes.iter().cloned());
+            let Brought {
+                small,
+                outputs,
+                folder,
+            } = decided.brought.clone();
+            if !small.is_empty() || !outputs.is_empty() {
+                files.folder = folder;
+                files.small.extend(small);
+                files.outputs.extend(outputs);
+            }
         }
+        let first = changes.iter().find_map(|change| match change {
+            Change::Submitted(new) => Some(new.submission),
+            _ => None,
+        });
+        read_own(line, &events, &state.turn.client, &files, first);
+        for change in &changes {
+            kept_here(line, change);
+        }
+        for event in &events {
+            line.own.says(event);
+        }
+        line.pending.extend(events);
+        if !files.small.is_empty() || !files.outputs.is_empty() {
+            line.brought.folder = files.folder;
+        }
+        line.brought.small.extend(files.small);
+        line.brought.outputs.extend(files.outputs);
         Ok(Answer {
             changes,
             acts: decision.acts().cloned().collect(),
         })
     }
 
-    /// Decide `request`, which this sluice makes itself from `line` as it
-    /// stands, so that nothing refuses it: each change that it made.
+    /// Decide `request`, which this sluice makes itself from `line`: each
+    /// change that it made ([`Sluice::decided`]).
     pub(crate) fn settle(
         &self,
         line: &mut Line,
@@ -143,9 +153,39 @@ impl Sluice<'_> {
         request: Request,
     ) -> Result<Vec<Change>> {
         let asked = self.asked(&line.branch, request);
-        match self.decide_at(line, now, &asked) {
-            Ok(answer) => Ok(answer.changes),
-            Err(refusal) => not_its_own(&line.branch, &refusal),
+        Ok(self.decided(line, now, &asked)?.changes)
+    }
+
+    /// Decide `message`, which this sluice gives itself, over `line` at the
+    /// time `now`. A decision that rests on an event with no place in the
+    /// store's order yet has every event decided so far committed first, and
+    /// is made again from the branch as the store then has it.
+    pub(crate) fn decided(
+        &self,
+        line: &mut Line,
+        now: &str,
+        message: &Message<Machine>,
+    ) -> Result<Answer> {
+        loop {
+            match self.decide_at(line, now, message) {
+                Ok(answer) => return Ok(answer),
+                Err(Refusal::Unordered) if !line.pending.is_empty() => self.stands(line)?,
+                Err(Refusal::Unordered) => return Err(Unsettled::Waits.into()),
+                Err(refusal) => {
+                    return not_its_own(&line.branch, &refusal);
+                }
+            }
+        }
+    }
+
+    /// Commit what was decided over `line`, and read it again.
+    fn stands(&self, line: &mut Line) -> Result<()> {
+        match self.write(line)? {
+            Written::Written(_) => {
+                *line = self.read_line(&line.branch)?;
+                Ok(())
+            }
+            Written::Refused => Err(Unsettled::Moved.into()),
         }
     }
 
@@ -181,6 +221,27 @@ impl Sluice<'_> {
         })
     }
 }
+
+/// Why a decision that this sluice makes itself is not made now. A round that
+/// meets it is over, and the next goes on from what stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unsettled {
+    /// The branch's records were written since they were read.
+    Moved,
+    /// An event that it rests on waits for its place in the store's order.
+    Waits,
+}
+
+impl std::fmt::Display for Unsettled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Unsettled::Moved => "the branch's records were written since they were read",
+            Unsettled::Waits => "an event that this rests on waits for the store's order",
+        })
+    }
+}
+
+impl std::error::Error for Unsettled {}
 
 /// A request was refused for what another kind of request is refused for,
 /// which the function never does.

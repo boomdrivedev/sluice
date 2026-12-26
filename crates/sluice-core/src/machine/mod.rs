@@ -35,7 +35,6 @@ pub mod queue;
 pub mod reading;
 mod record;
 pub mod report;
-pub mod results;
 pub mod runs;
 pub(crate) mod signed;
 pub mod takes;
@@ -44,11 +43,10 @@ mod tests;
 pub mod things;
 mod wire;
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use sluice_events::{v8, Event};
-use sluice_seams::{Changes, ReleaseFailure, Snapshot};
+use sluice_events::Event;
+use sluice_seams::ReleaseFailure;
 use weir_decide::{Act, Decide, Decision, End, Message};
 
 pub use crate::turns::new_id;
@@ -57,9 +55,11 @@ pub use change::{
     Change, CheckRead, Detail, Discard, Judged, Landed, NewSubmission, RunRead, RunRef, Taken,
     WhyDropped,
 };
+pub(crate) use record::kept_here;
 pub use record::{with_kept, Files};
 pub use sluice_seams::{ActCame, ActKind, ActResult, OpenAct};
 pub use sluice_seams::{Brought, Printed};
+pub use sluice_seams::{Own, Pushing, StoreRefused, Tries};
 pub use things::BranchKey;
 pub use wire::output_digest;
 pub(crate) use wire::{event_id, pool_claim};
@@ -83,10 +83,6 @@ pub struct Turn {
     pub host: String,
     /// The id of that host's copy of the store.
     pub client: String,
-    /// The term that this process leads the branch in, from its own take of
-    /// the lead; none where it took none. A computer that starts again takes
-    /// a new one.
-    pub term: Option<u64>,
     /// The repository, by the name that its drive registers.
     pub repository: String,
     /// The folder where that host keeps what a failed run printed.
@@ -96,97 +92,13 @@ pub struct Turn {
 /// A branch as its events give it, read for one turn.
 #[derive(Clone, Debug)]
 pub struct Branch {
-    /// The branch's records.
+    /// The branch's records, with what this process knows of its own lead.
     pub line: Line,
     /// The turn it was read for.
     pub turn: Turn,
-    /// What the store holds beside the records.
-    pub stood: Stood,
-}
-
-/// What the queue of a branch reads of its store beside the records, for the
-/// events that it writes itself and for those that it is asked to write.
-/// Whoever decides beside the queue has none of it.
-#[derive(Clone, Debug, Default)]
-pub struct Stood {
-    /// The store's copy that alone keeps the branch, where it has no remote.
-    pub owner: Option<String>,
-    /// The last event of each open act.
-    pub last: BTreeMap<things::Thing, String>,
-    /// The last number of a submission in the count that the branch is in.
-    pub last_number: Option<i64>,
-    /// The last decisions of the branch that were passed over, by their ids.
+    /// The branch's last events of this computer that changed nothing, by
+    /// their ids.
     pub passed_over: Vec<String>,
-    /// The branch's own events that wait for their place in the store's
-    /// order, for a branch whose events are named; none for one whose
-    /// decisions are one event each.
-    pub waiting: Option<Vec<Event>>,
-    /// The branch's lead ref names the term of this process, or the branch has
-    /// no remote. Until then the lead decides nothing: a push of the lead
-    /// before it can still move the branch.
-    pub moved: bool,
-    /// What this process knows of the pushes of the open landing.
-    pub push: Pushing,
-    /// Its last pushes of landings, where none of them had an end that is
-    /// known.
-    pub unanswered: Option<Tries>,
-    /// The store refused an event of the lead, each time that it tried since.
-    pub refused: Option<Refused>,
-}
-
-/// How often something went wrong in a row. No event says it, and what comes
-/// after waits longer each time.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Tries {
-    /// How many times.
-    pub times: u32,
-    /// When it was so first, and last.
-    pub since: String,
-    pub last: String,
-}
-
-impl Tries {
-    /// It went wrong at `now`, once more after `before`.
-    pub fn again(before: Option<Tries>, now: &str) -> Tries {
-        let before = before.map(|b| (b.times, b.since));
-        let (times, since) = before.unwrap_or_else(|| (0, now.into()));
-        let last = now.into();
-        Tries {
-            times: times + 1,
-            since,
-            last,
-        }
-    }
-
-    /// Whether the wait after the last time goes on at `now`; the first
-    /// `free` times have none.
-    pub fn waits(&self, free: u32, now: &str) -> bool {
-        self.times > free && log::waits(self.times - free, &self.last, now)
-    }
-}
-
-/// The store refused an event of the lead.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Refused {
-    /// The store's words.
-    pub words: String,
-    /// Each time that it did.
-    pub tries: Tries,
-}
-
-/// What a process knows of the pushes of the branch's open landing, in its own
-/// term. No event says it: a push that another process began can change
-/// nothing once the lead ref names a later term.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Pushing {
-    /// It did not read the branch since it took its term, so an earlier push
-    /// can have landed.
-    #[default]
-    Unread,
-    /// Its own push is on its way, from its ask to its end.
-    Out,
-    /// No push is on its way, and the branch does not hold the landing.
-    Free,
 }
 
 /// What a caller asks of a branch.
@@ -282,8 +194,6 @@ pub enum Request {
         /// lead: the take counts above it.
         above: u64,
     },
-    /// To say that the lead still leads.
-    KeepLead,
     /// To let the branch stand at a revision that lacks its last landing.
     Accept(facts::Accept),
     /// To say that sluice made the branch.
@@ -346,8 +256,8 @@ impl Request {
 pub struct Commit {
     /// The version, or none for facts, which rest on nothing.
     pub read_at: Option<u64>,
-    /// The events, in order. Each names an act that it begins.
-    pub decided: Vec<v8::Decided>,
+    /// The events, in order.
+    pub events: Vec<Event>,
     /// The files that they name.
     pub brought: Brought,
 }
@@ -417,18 +327,17 @@ impl fmt::Display for Refusal {
     }
 }
 
-/// One decision, which is written whole or not at all.
+/// One event of a decision, all of whose events are written, or none.
 #[derive(Clone, Debug)]
 pub struct Decided {
-    /// It as the store's event. The event that was the last of each thing
-    /// that it read is the store's to say, and so is the owner of a branch
-    /// with no remote.
-    pub event: v8::Decided,
+    /// The event.
+    pub event: Event,
     /// The id of the store's copy that it is written to.
     pub client: String,
-    /// What it changes, in the words of the branch's facts.
+    /// What the whole decision changes, in the words of the branch's facts,
+    /// with its first event.
     pub changes: Vec<Change>,
-    /// The files that the event names.
+    /// The files that the decision's events name, with its first event.
     pub brought: Brought,
     /// The id of the request that it is of, which every event of one answer
     /// has; none for an event of no request.
@@ -464,11 +373,11 @@ impl Decide for Machine {
 
     fn decide(
         &self,
-        _: &BranchKey,
+        thing: &BranchKey,
         branch: &Branch,
         message: &Message<Machine>,
     ) -> Result<Decision<Machine>, Refusal> {
-        let mut draft = Draft::of(branch);
+        let mut draft = Draft::of(thing, branch);
         match message {
             Message::Request {
                 id,
@@ -541,7 +450,6 @@ impl Decide for Machine {
                         draft.not_refused()?;
                         facts::take_lead(&mut draft, *above);
                     }
-                    Request::KeepLead => facts::keep_lead(&mut draft),
                     Request::Accept(accept) => facts::accept(&mut draft, accept)?,
                     Request::Made(made) => facts::made(&mut draft, made),
                     Request::Removed(at) => facts::removed(&mut draft, at),
@@ -570,7 +478,9 @@ impl Decide for Machine {
                 return Ok(Decision::new().retry(act.clone()));
             }
             Message::News => act::news(&mut draft),
-            Message::Unfinished(_) | Message::Stored(_) => {}
+            // Whoever waits for a place in the order is woken by it. The lead
+            // reads nothing of the remote again for it.
+            Message::Unfinished(_) | Message::Stored(_) | Message::EventsConfirmed => {}
         }
         Ok(draft.decision())
     }
@@ -579,74 +489,88 @@ impl Decide for Machine {
         let open = &branch.line.doc.open_acts;
         open.iter().map(act::act_of).collect()
     }
+
+    fn still_wait(&self, branch: &mut Branch, waiting: Vec<Decided>) {
+        branch.line.own.waiting = waiting.into_iter().map(|decided| decided.event).collect();
+    }
 }
 
 /// The decision that writes `commit`, the request `id`.
 fn committed(branch: &Branch, id: &str, commit: &Commit) -> Result<Decision<Machine>, Refusal> {
-    let stood = &branch.stood;
-    let numbers = commit.decided.iter().flat_map(|event| &event.changes);
-    let numbers = numbers.filter_map(|change| match change {
-        v8::Change::Submitted { submission, .. } => Some(submission.0),
-        _ => None,
-    });
-    let follow = |last: i64| {
-        (last + 1..)
-            .zip(numbers)
-            .all(|(next, number)| next == number)
+    let passed = |event: &Event| {
+        let id = log::id_of(event);
+        id.is_some_and(|id| branch.passed_over.iter().any(|passed| passed == id))
     };
-    let passed = |event: &v8::Decided| stood.passed_over.contains(&event.id.0);
     if commit.read_at.is_some_and(|at| at != branch.line.version)
-        || !stood.last_number.is_none_or(follow)
-        || commit.decided.iter().any(passed)
+        || commit.events.iter().any(passed)
     {
         return Err(Refusal::ReadAgain);
     }
-    let mut brought = Some(commit.brought.clone());
-    let mut decision = Decision::new();
-    for event in &commit.decided {
-        decision = with(
-            decision,
-            Decided {
-                event: event.clone(),
-                client: branch.turn.client.clone(),
-                changes: Vec::new(),
-                brought: brought.take().unwrap_or_default(),
-                cause: Some(id.into()),
-            },
-        );
-    }
-    Ok(decision)
+    let of = Of {
+        client: &branch.turn.client,
+        cause: Some(id),
+        changes: Vec::new(),
+        brought: commit.brought.clone(),
+    };
+    Ok(decision_of(&branch.line, of, commit.events.clone()))
 }
 
-/// `decision` with `event`, and the act that it begins.
-fn with(decision: Decision<Machine>, event: Decided) -> Decision<Machine> {
-    let begun = event.event.changes.iter().find_map(|change| match change {
-        v8::Change::ActStarted { act, kind, target } => Some(OpenAct {
-            id: act.0.clone(),
-            kind: kind.into(),
-            target: target.0.clone(),
-        }),
-        _ => None,
+/// What a decision's events have in common.
+struct Of<'a> {
+    client: &'a str,
+    cause: Option<&'a str>,
+    changes: Vec<Change>,
+    brought: Brought,
+}
+
+/// The decision that writes `events` of the branch `line`, each with the act
+/// that it begins.
+fn decision_of(line: &Line, of: Of<'_>, events: Vec<Event>) -> Decision<Machine> {
+    let begins = |event: &Event| matches!(event, Event::ExternalCallStarted(_));
+    let after = events.iter().any(begins).then(|| {
+        let mut after = line.clone();
+        log::read_own(&mut after, &events, of.client, &of.brought, None);
+        after
     });
-    match begun {
-        Some(open) => decision.begin(event, act::act_of(&open)),
-        None => decision.write(event),
+    let mut first = Some((of.changes, of.brought));
+    let mut decision = Decision::new();
+    for event in events {
+        let begun = match (&event, &after) {
+            (Event::ExternalCallStarted(e), Some(after)) => {
+                let mut open = after.doc.open_acts.iter();
+                open.find(|act| act.id == e.call_id).map(act::act_of)
+            }
+            _ => None,
+        };
+        let (changes, brought) = first.take().unwrap_or_default();
+        let decided = Decided {
+            event,
+            client: of.client.into(),
+            changes,
+            brought,
+            cause: of.cause.map(Into::into),
+        };
+        decision = match begun {
+            Some(act) => decision.begin(decided, act),
+            None => decision.write(decided),
+        };
     }
+    decision
 }
 
 /// A decision while it is made: the branch with each change so far in it,
 /// so that a later part of one decision reads what an earlier part changed.
 struct Draft {
+    /// The branch as it was read.
+    before: Line,
     line: Line,
     turn: Turn,
-    stood: Stood,
+    /// The branch is on a remote, and not on this computer alone.
+    on_remote: bool,
     changes: Vec<Change>,
-    /// The same changes as the store's event holds them, read into the
-    /// line one by one.
+    /// The same changes, read into the line one by one.
     said: wire::Said,
     reading: record::Reading,
-    /// The things that the changes rest on.
-    rests_on: BTreeSet<things::Thing>,
     /// The acts that change nothing outside, and that no event begins.
     reads: Vec<Act<Job>>,
     /// The id of the request that is decided.
@@ -654,15 +578,15 @@ struct Draft {
 }
 
 impl Draft {
-    fn of(branch: &Branch) -> Draft {
+    fn of(thing: &BranchKey, branch: &Branch) -> Draft {
         Draft {
+            before: branch.line.clone(),
             line: branch.line.clone(),
             turn: branch.turn.clone(),
-            stood: branch.stood.clone(),
+            on_remote: thing.owner.is_none(),
             changes: Vec::new(),
             said: wire::Said::kept_in(&branch.turn.outputs),
             reading: record::Reading::default(),
-            rests_on: BTreeSet::new(),
             reads: Vec::new(),
             cause: None,
         }
@@ -670,27 +594,27 @@ impl Draft {
 
     /// Whether this process's own push of the open landing is on its way.
     fn pushes(&self) -> bool {
-        self.named() && self.stood.push == Pushing::Out
+        self.line.own.push == Pushing::Out
     }
 
     /// Whether the branch's events are named.
     fn named(&self) -> bool {
-        self.stood.waiting.is_some()
+        true
     }
 
     /// Only the lead decides for the branch, and only once its take of the
     /// lead has its place in the order
     /// (`only-a-branchs-lead-decides-for-the-branch@14ac211cb757`).
     fn decides(&self) -> Result<(), Refusal> {
-        let named = &self.line.doc.named;
-        let leads = |term: &u64| named.leads(&self.turn.client, *term);
-        self.turn.term.filter(leads).ok_or(Refusal::NotLead)?;
+        if !self.leads() {
+            return Err(Refusal::NotLead);
+        }
         self.not_refused()?;
-        let waiting = self.stood.waiting.iter().flatten();
+        let own = &self.line.own;
         let took = |event: &Event| matches!(event, Event::LeadAcquired(_));
-        match waiting.into_iter().any(took) {
+        match own.waiting.iter().any(took) {
             true => Err(Refusal::Unordered),
-            false if !self.stood.moved => Err(Refusal::NotMoved),
+            false if !own.moved => Err(Refusal::NotMoved),
             false => Ok(()),
         }
     }
@@ -698,8 +622,8 @@ impl Draft {
     /// Refuses a decision of the lead while it waits, since the store refused
     /// an event of it.
     fn not_refused(&self) -> Result<(), Refusal> {
-        let refused = self.stood.refused.as_ref();
-        match refused.filter(|r| r.tries.waits(0, &self.turn.at)) {
+        let refused = self.line.own.refused.as_ref();
+        match refused.filter(|r| log::still_waits(&r.tries, 0, &self.turn.at)) {
             Some(refused) => Err(Refusal::Refused(refused.words.clone())),
             None => Ok(()),
         }
@@ -708,18 +632,18 @@ impl Draft {
     /// Refuses a decision on one of `combinations` while what this host says
     /// of a run of it has no place in the order: another end can come first.
     fn ordered(&self, combinations: &[&str]) -> Result<(), Refusal> {
-        let waiting = self.stood.waiting.as_deref().unwrap_or_default();
-        let of = log::combinations_of(&self.line, waiting);
+        let of = log::combinations_of(&self.line, &self.line.own.waiting);
         match combinations.iter().any(|id| of.contains(*id)) {
             true => Err(Refusal::Unordered),
             false => Ok(()),
         }
     }
 
-    /// Whether the host that decides leads the branch, or nobody does.
+    /// Whether this process leads the branch, in a term that it took itself.
     fn leads(&self) -> bool {
-        let lead = self.line.doc.lead.as_deref();
-        lead.is_none_or(|lead| lead == self.turn.host)
+        let named = &self.line.doc.named;
+        let term = self.line.own.term;
+        term.is_some_and(|term| named.leads(&self.turn.client, term))
     }
 
     /// Makes `change`.
@@ -732,7 +656,6 @@ impl Draft {
         let from = self.said.changes.len();
         self.said.say(&self.line, by, &change);
         for said in &self.said.changes[from..] {
-            self.rests_on.extend(things::reads_of(said, &self.line));
             self.reading
                 .apply(&mut self.line, by, &self.said.files, said);
         }
@@ -757,103 +680,23 @@ impl Draft {
             .collect()
     }
 
-    /// The decision: one event with every change, or none where nothing
-    /// changed, and the acts it asks for.
-    fn decision(mut self) -> Decision<Machine> {
-        // What ended by the clock ends with the next change of the branch.
-        if !self.changes.is_empty() {
-            self.end_refused_writes();
-        }
-        let mut decision = Decision::new();
-        if !self.changes.is_empty() {
-            let claims = self.rests_on.iter().filter(|t| t.is_claim());
-            let last = |thing: &things::Thing| thing.read(self.stood.last.get(thing).cloned());
-            let claims: Vec<v8::Read> = claims.map(last).collect();
-            let event = v8::Decided {
-                at: v8::Time(self.turn.at),
-                branch: v8::BranchOrNone(Some(self.line.branch)),
-                changes: Vec::new(),
-                computer: v8::Name(self.turn.host),
-                id: v8::EventId(self.turn.id),
-                owner: v8::IdOrNone(self.stood.owner.clone()),
-                read: self.rests_on.iter().map(last).collect(),
-                repository: v8::Repository(self.turn.repository),
-            };
-            let (before, last) = results::parted(self.said.changes);
-            for (n, changes) in (1_u64..).zip(before) {
-                decision = decision.write(Decided {
-                    event: v8::Decided {
-                        id: v8::EventId(wire::event_id(&[event.id.0.as_bytes(), &n.to_be_bytes()])),
-                        read: claims.clone(),
-                        changes,
-                        ..event.clone()
-                    },
-                    client: self.turn.client.clone(),
-                    changes: Vec::new(),
-                    brought: Brought::default(),
-                    cause: self.cause.clone(),
-                });
-            }
-            let last = Decided {
-                event: v8::Decided {
-                    changes: last,
-                    ..event
-                },
-                client: self.turn.client,
-                changes: self.changes,
-                brought: self.said.files,
-                cause: self.cause,
-            };
-            decision = with(decision, last);
-        }
+    /// The decision: an event for each thing that happened, or none where
+    /// nothing changed, and the acts it asks for.
+    fn decision(self) -> Decision<Machine> {
+        let of = log::write::Decision {
+            turn: &self.turn,
+            cause: self.cause.as_deref(),
+            has_remote: self.on_remote,
+            id_of: &|number| self.before.id_of(number),
+        };
+        let events = log::write::events(&self.before, of, &self.changes);
+        let of = Of {
+            client: &self.turn.client,
+            cause: self.cause.as_deref(),
+            changes: self.changes,
+            brought: self.said.files,
+        };
+        let decision = decision_of(&self.before, of, events);
         self.reads.into_iter().fold(decision, Decision::read)
     }
-}
-
-impl Decided {
-    /// Read the event into `line`, with what this host alone keeps of it.
-    pub fn apply(&self, line: &mut Line) {
-        read_event(line, &self.event, &self.client, &self.brought);
-        for change in &self.changes {
-            record::note(line, change);
-        }
-    }
-}
-
-/// Reads one event of the store into `line`, its branch as the events before
-/// it give it. The store's copy `client` wrote the event, and `files` holds
-/// what the event names by its digest. This is the one reader of an event:
-/// what a decision does to the branch that it was made on is what each copy
-/// of the store makes of it
-/// (`each-branchs-queue-is-a-state-machine-built-from-its-events@5dd71e94416f`).
-pub fn read_event(line: &mut Line, decided: &v8::Decided, client: &str, files: &dyn Files) {
-    if decided.changes.is_empty() {
-        return;
-    }
-    let by = record::Writer {
-        at: &decided.at.0,
-        host: &decided.computer.0,
-        client,
-    };
-    let mut reading = record::Reading::of_run(results::run_of(decided));
-    for change in &decided.changes {
-        reading.apply(line, by, files, change);
-    }
-    reading.finish(line, by);
-}
-
-/// What `decided`, in order, change of `branch`, whose documents are
-/// `snapshot`'s: what a store writes of them.
-pub fn replay(
-    branch: &str,
-    snapshot: Snapshot,
-    decided: &[v8::Decided],
-    client: &str,
-    files: &dyn Files,
-) -> anyhow::Result<Changes> {
-    let mut line = Line::load(branch, snapshot)?;
-    for event in decided {
-        read_event(&mut line, event, client, files);
-    }
-    Ok(line.changes())
 }

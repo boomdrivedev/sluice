@@ -662,6 +662,13 @@ pub(crate) fn still_waits(since: &str, wait: f64, now: &str) -> bool {
     seconds_between(since, now).is_some_and(|passed| (0.0..wait).contains(&passed))
 }
 
+/// Whether `limit` seconds passed since `since` at `now`. Where the clock went
+/// back, it counts from its new time to the old one, so a small step back ends
+/// nothing early and a large one prolongs nothing.
+pub(crate) fn is_over(since: &str, limit: f64, now: &str) -> bool {
+    !still_waits(since, limit, now) && !still_waits(now, limit, since)
+}
+
 /// How many candidates from the front of a chain may land: those that
 /// passed, in order; under deepest first, everything up to the deepest
 /// that passed with no failure ahead of it

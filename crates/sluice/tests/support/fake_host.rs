@@ -583,7 +583,7 @@ impl sluice::exec::Host for FakeHost {
     }
 
     fn name(&self) -> String {
-        "fake-host".into()
+        "this-host".into()
     }
 
     fn repository(&self) -> anyhow::Result<String> {

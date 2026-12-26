@@ -35,7 +35,11 @@ use std::time::Duration;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use sluice_events::v8;
+use sluice_events::{v8, Event};
+
+mod own;
+
+pub use own::{Own, Pushing, StoreRefused, Tries};
 
 /// A remote's or a forge's 5xx answer to a call, in the profile's words:
 /// its server could not answer just then, which says nothing of what it
@@ -3617,15 +3621,22 @@ pub trait Hand {
     fn look(&self, act: &OpenAct) -> Result<Looked>;
 }
 
+/// The number that the next submission gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NextNumber {
+    pub number: u64,
+    /// The store holds no number of the repository, so its count starts with
+    /// this one.
+    pub starts: bool,
+}
+
 /// The decisions of one write, as the branch's one store takes them.
 #[derive(Clone, Debug, Default)]
 pub struct StoreCommit {
     /// The version of the branch that they were made on.
     pub read_at: u64,
-    /// The decisions, in order. The store adds what it alone knows: the
-    /// event that was the last of each thing that a decision read, and the
-    /// owner of a branch with no remote.
-    pub decided: Vec<v8::Decided>,
+    /// The events that they give, in order.
+    pub events: Vec<Event>,
     /// The files that the decisions name by their digest.
     pub files: Brought,
     /// The submitters that this computer alone keeps.
@@ -3740,10 +3751,29 @@ pub trait State {
     /// commits then fail.
     fn client(&self) -> String;
 
-    /// Commit facts that rest on nothing, a sign of life and an agent's own
-    /// run among them, with the files that they name. Nobody can have
+    /// Commit facts that rest on nothing, an agent's own run among them, with the files that they name. Nobody can have
     /// changed what they read, so they stand at once, and no lock is held.
-    fn note(&self, facts: Vec<v8::Decided>, files: Brought) -> Result<()>;
+    fn note(&self, facts: Vec<Event>, files: Brought) -> Result<()>;
+
+    /// What this process knows of its own lead of the branch, with those of
+    /// the branch's events that wait for their place in the store's order.
+    fn own(&self, branch: &str) -> Result<Own>;
+
+    /// Keep `own` as what this process knows of its lead of the branch, while
+    /// it runs. The events that wait are the store's to know.
+    fn keep_own(&self, branch: &str, own: &Own) -> Result<()>;
+
+    /// The number of the submission of the branch's repository that has the
+    /// unique id `id`; none for one that the store does not hold.
+    fn number_of(&self, branch: &str, id: &str) -> Result<Option<u64>>;
+
+    /// Who is connected to the store that holds the branch's events. A
+    /// store that cannot be reached is an answer, never an error.
+    fn connected(&self, branch: &str) -> Result<connected::Connected>;
+
+    /// Show `alive`, this host's sign of life, to every host of the
+    /// repository. No event says it.
+    fn shows(&self, alive: Alive) -> Result<()>;
 
     /// Every host's last sign of life, by host: something that changes
     /// with every one, and what it says.
@@ -3904,7 +3934,7 @@ pub trait State {
     /// The number that the next submission to `branch` has: the one after
     /// the last of the count that the branch is in, which is the
     /// repository's. It is taken by the commit that uses it.
-    fn next_number(&self, branch: &str) -> Result<u64>;
+    fn next_number(&self, branch: &str) -> Result<NextNumber>;
 
     /// The lines of the repository's results log that `ask` names, one
     /// JSON document per line, as `branch`'s gate reads them: the branch

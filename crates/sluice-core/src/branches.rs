@@ -21,8 +21,8 @@ use sluice_seams::{Holder, Landed, Moved, Rev};
 
 use crate::acts::{self, Aside};
 use crate::line::Line;
-use crate::machine::checks::seconds_between;
 use crate::machine::facts::{Accept, Made};
+use crate::machine::lead::Next;
 use crate::machine::Request;
 use crate::{LeadMoved, Sluice};
 
@@ -42,6 +42,8 @@ pub enum MakeRefusal {
     Queued(Vec<u64>),
     /// It is present, at this revision.
     Present(Option<Rev>),
+    /// Another host leads the branch of this name, and alone makes it.
+    Led(Holder),
 }
 
 /// Why a branch was not removed
@@ -219,6 +221,9 @@ impl Sluice<'_> {
         if !queued.is_empty() {
             return Ok(Err(MakeRefusal::Queued(queued)));
         }
+        if let Err(lead) = self.lead_for(branch)? {
+            return Ok(Err(MakeRefusal::Led(lead)));
+        }
         Ok(match self.seams.branch.make(branch, &at)? {
             Moved::Moved => {
                 // It stands on the revision it was made at until its first
@@ -267,6 +272,10 @@ impl Sluice<'_> {
         if !self.seams.branch.contains(&target, &tip)? && !self.over(&line, &tip, into, &target)? {
             return Ok(Err(RemoveRefusal::NotLanded(tip)));
         }
+        let line = match self.lead_for(branch)? {
+            Ok(line) => line,
+            Err(lead) => return Ok(Err(RemoveRefusal::Led(lead))),
+        };
         Ok(
             match self
                 .seams
@@ -274,13 +283,10 @@ impl Sluice<'_> {
                 .remove(branch, &self.holder(&line), &tip)?
             {
                 Landed::Moved => {
-                    // No reader sees a hold on a branch that is gone.
-                    if self.read_line(branch)?.doc.held.is_some() {
-                        self.update(branch, |l| {
-                            self.settle(l, &self.now(), Request::Removed(Some(tip.clone())))?;
-                            Ok(())
-                        })?;
-                    }
+                    self.update(branch, |l| {
+                        self.settle(l, &self.now(), Request::Removed(Some(tip.clone())))?;
+                        Ok(())
+                    })?;
                     Ok(tip)
                 }
                 Landed::Elsewhere(found) => Err(RemoveRefusal::Elsewhere(found)),
@@ -338,7 +344,10 @@ impl Sluice<'_> {
             OtherLead::Lives(host) => return refused(AsideRefusal::InUse(InUse::Led(host))),
             OtherLead::Lapsed(lead) => return Ok(Tried::Lapsed(lead)),
         }
-        self.move_aside(&line, tip).map(Tried::Came)
+        match self.lead_for(branch)? {
+            Ok(line) => self.move_aside(&line, tip).map(Tried::Came),
+            Err(lead) => refused(AsideRefusal::InUse(InUse::Led(lead.host))),
+        }
     }
 
     /// Move `line`'s branch, which nothing uses, from `tip` to a free name.
@@ -429,25 +438,32 @@ impl Sluice<'_> {
         let Some(host) = named.as_ref().map(|lead| lead.host.clone()).or(recorded) else {
             return Ok(OtherLead::Nobody);
         };
-        if self.led_elsewhere(line)?.is_some() || !self.lease_passed(line)? {
+        if self.led_elsewhere(line)?.is_some() || self.sight(line)?.next() != Next::Takes {
             return Ok(OtherLead::Lives(host));
         }
         Ok(named.map_or(OtherLead::Nobody, OtherLead::Lapsed))
     }
 
-    /// Whether the records of `line`'s branch stood unchanged for the lease
-    /// since this host first saw them so. Records not seen before are seen
-    /// from now.
-    fn lease_passed(&self, line: &Line) -> Result<bool> {
-        let now = self.now();
-        let state = self.seams.state;
-        let seen = state.observed(&line.branch)?;
-        let Some((_, since)) = seen.filter(|(version, _)| *version == line.version) else {
-            state.observe(&line.branch, line.version, &now)?;
-            return Ok(false);
-        };
-        let lease = self.peer.lease.as_secs_f64();
-        Ok(seconds_between(&since, &now).is_some_and(|waited| waited >= lease))
+    /// `branch` once this process leads it, which each act of a person on the
+    /// branch itself needs; else who does.
+    fn lead_for(&self, branch: &str) -> Result<Result<Line, Holder>> {
+        let line = self.read_line(branch)?;
+        let may = self.leads_now(&line) || self.sight(&line)?.next() == Next::Takes;
+        let recorded = line.doc.lead.clone().filter(|l| *l != self.peer.name);
+        let recorded = recorded.map(|host| Holder {
+            client: String::new(),
+            host,
+            take: line.doc.take,
+        });
+        if may && self.leads(branch, line)? {
+            return Ok(Ok(self.read_line(branch)?));
+        }
+        let own = self.client();
+        let named = self.seams.branch.lead(branch)?;
+        match named.filter(|lead| lead.client != own).or(recorded) {
+            Some(lead) => Ok(Err(lead)),
+            None => bail!("this host does not lead {branch} yet; ask again"),
+        }
     }
 
     /// The entries on `branch` still in a chain.

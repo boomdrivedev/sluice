@@ -62,15 +62,13 @@ pub struct NewSubmission {
     pub takes: Option<String>,
 }
 
-/// The hold of a run that is taken: by whom, and in which place.
+/// The hold of a run that is taken, and by whom.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Taken {
     /// The run's place among its owner's runs.
     pub run: usize,
     /// The host.
     pub by: String,
-    /// The place that the run is made in.
-    pub place: String,
 }
 
 /// What the reading of a run's report said beside the outcome of each check.
@@ -613,8 +611,6 @@ pub enum Change {
         /// The count of the take.
         take: u64,
     },
-    /// The host that leads the branch still does.
-    LeadKept,
     /// Sluice made the branch.
     BranchCreated {
         /// The branch that it was made from.

@@ -162,13 +162,6 @@ fn names(checks: &[v8::Check]) -> Vec<String> {
 
 impl Reading {
     /// Of an event that rests on the claim of `run`, where it rests on one.
-    pub(super) fn of_run(run: Option<RunRef>) -> Reading {
-        Reading {
-            of: run,
-            ..Reading::default()
-        }
-    }
-
     /// Reads `change`, which `by` made, into `line`.
     pub(super) fn apply(
         &mut self,
@@ -269,12 +262,7 @@ impl Reading {
                 });
             }
             C::CombinationDropped { combination, .. } => {
-                let places = line
-                    .candidate(&combination.0)
-                    .map(|c| places_left(c, by.host))
-                    .unwrap_or_default();
                 line.doc.candidates.retain(|c| c.id != combination.0);
-                line.doc.release.extend(places);
             }
             C::RunOpened {
                 checks,
@@ -811,9 +799,7 @@ impl Reading {
         r.declined.remove(holder);
         r.no_executor = false;
         let system = r.system.clone();
-        if place.is_some() {
-            line.doc.next_place += 1;
-        }
+        line.doc.next_place += 1;
         // A pool's claim is said once its job is started.
         if holder.starts_with("pool/") {
             return;
@@ -829,22 +815,6 @@ impl Reading {
         );
         if self.began.as_ref() == Some(&run.owner) {
             self.say_began(line, now, place);
-            return;
-        }
-        // The branch's lead says what it tests; another host's claim is
-        // said by itself.
-        let leads = line.doc.lead.as_deref().is_none_or(|l| l == by.host);
-        let tested = line.candidate(&run.owner).filter(|_| leads);
-        if let (Some(c), Some(place)) = (tested, place) {
-            let submissions = c.submissions.clone();
-            line.log(
-                now,
-                Event::Testing {
-                    combination,
-                    submissions,
-                    place: place.into(),
-                },
-            );
         }
     }
 
@@ -1415,7 +1385,7 @@ fn not_run_of(n: &v8::NotRun) -> NotRun {
 }
 
 /// The run that `run` names, to change it, with what it runs at.
-fn run_of<'l>(line: &'l mut Line, run: &RunRef) -> Option<(Rev, &'l mut SystemRun)> {
+pub(super) fn run_of<'l>(line: &'l mut Line, run: &RunRef) -> Option<(Rev, &'l mut SystemRun)> {
     let x = line.owner_mut(&run.owner)?;
     let revision = x.revision;
     Some((revision, x.runs.get_mut(run.run)?))
@@ -1458,15 +1428,6 @@ fn tell_held(line: &mut Line) {
     for id in untold {
         owe_as(line, id, hold.notice_key(id), hold.told_as());
     }
-}
-
-/// The places that runs of `c` on `host` hold and have not let go.
-fn places_left(c: &Candidate, host: &str) -> Vec<String> {
-    c.runs
-        .iter()
-        .filter(|r| r.state != RunState::Closed && r.holder().is_none_or(|h| h == host))
-        .filter_map(|r| r.place.clone())
-        .collect()
 }
 
 /// The checks that a combination drops with their tasks: no result of them
@@ -1515,6 +1476,7 @@ fn submitted(line: &mut Line, now: &str, change: &v8::Change) {
         Submission {
             schema: SUBMISSION_SCHEMA.into(),
             id,
+            uid: None,
             branch: line.branch.clone(),
             head: rev(head),
             from: Submitter {
@@ -2233,8 +2195,8 @@ fn told(line: &mut Line, now: &str, change: &v8::Change) {
     }
 }
 
-/// What this computer alone keeps of the branch, since no other reads it:
-/// no event of the drive's store says it.
+/// What the events say of `change` beside the records, so that a later part
+/// of one decision reads it.
 pub(super) fn note(line: &mut Line, change: &super::Change) {
     match change {
         super::Change::WithdrawalAsked { submission, by } => {
@@ -2275,10 +2237,20 @@ pub(super) fn note(line: &mut Line, change: &super::Change) {
             line.doc.named.before = Some(landed.from.0.clone());
         }
         super::Change::BranchMoved { .. } => line.doc.named.before = None,
+        _ => kept_here(line, change),
+    }
+}
+
+/// What this computer alone keeps of the branch, since no other reads it:
+/// no event of the drive's store says it.
+pub(crate) fn kept_here(line: &mut Line, change: &super::Change) {
+    match change {
         super::Change::Submitted(new) => {
             line.submitters.extend(submitter_kept(new));
             if let Some(s) = line.subs.get_mut(&new.submission) {
-                s.from.clone_from(&new.from);
+                s.from.path.clone_from(&new.from.path);
+                s.from.session.clone_from(&new.from.session);
+                s.from.head.clone_from(&new.from.head);
                 s.trace.clone_from(&new.trace);
                 s.span.clone_from(&new.span);
             }
@@ -2301,7 +2273,8 @@ pub(super) fn note(line: &mut Line, change: &super::Change) {
 }
 
 /// Where the outcome of `new` is told on this computer, and what telemetry
-/// follows it by; none where it has neither.
+/// follows it by; none where it has neither. A branch that was submitted by
+/// name is kept with neither, which tells it from a worktree's work.
 fn submitter_kept(new: &super::NewSubmission) -> Option<KeptSubmitter> {
     let kept = KeptSubmitter {
         submission: new.submission,
@@ -2314,6 +2287,7 @@ fn submitter_kept(new: &super::NewSubmission) -> Option<KeptSubmitter> {
     let says = kept.session.is_some()
         || kept.path.is_some()
         || kept.trace.is_some()
+        || (new.from.by_name() && new.takes.is_none())
         || kept.span.is_some();
     says.then_some(kept)
 }
@@ -2342,6 +2316,9 @@ pub fn with_kept(files: &mut BTreeMap<String, Vec<u8>>, host: &str, kept: &KeptH
             {
                 s.from.session.clone_from(&by.session);
                 s.from.path.clone_from(&by.path);
+                if by.path.is_none() && by.session.is_none() && s.from.head.is_none() {
+                    s.from.head = Some(s.from.worktree.clone());
+                }
                 s.trace.clone_from(&by.trace);
                 s.span.clone_from(&by.span);
             }
@@ -2541,21 +2518,17 @@ fn landed(line: &mut Line, by: Writer<'_>) {
         }
     }
     // The combinations behind what landed hold exactly the tree they held:
-    // they extend the new revision, with their runs. One that landed whole
-    // while under test, on a deeper one's verdict, lets its places go.
-    let mut release = Vec::new();
+    // they extend the new revision, with their runs.
     line.doc.candidates.retain_mut(|c| {
         if c.on == landed.from && c.submissions.starts_with(&ids) {
             c.submissions.drain(..ids.len());
             c.on = landed.to.clone();
             if c.submissions.is_empty() {
-                release.extend(places_left(c, by.host));
                 return false;
             }
         }
         true
     });
-    line.doc.release.extend(release);
     line.doc.base = Some(landed.to.clone());
     line.doc.verified = true;
     line.doc.covered_by = landed.covering;

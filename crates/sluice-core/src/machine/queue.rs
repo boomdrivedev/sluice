@@ -221,16 +221,9 @@ pub(super) fn submit(draft: &mut Draft, submit: &Submit) -> Result<(), Refusal> 
     for head in &submit.heads {
         let work = &head.session.from.worktree;
         let attempt = draft.line.from_worktree(work) as u32 + 1;
-        let earlier: Vec<u64> = draft
-            .line
-            .subs
-            .values()
-            .filter(|s| s.from.worktree == *work)
-            .filter(|s| !s.state.is_final() && s.state != State::Landing)
-            .map(|s| s.id)
-            .collect();
-        // Where the events are named, the lead answers that newer work came.
-        let withdrawn = if draft.named() { Vec::new() } else { earlier };
+        // The lead answers for each that waits. One that was sent back has its
+        // end.
+        let withdrawn = draft.line.sent_back(work);
         for submission in withdrawn {
             draft.change(Change::Withdrawn {
                 submission,
@@ -413,6 +406,18 @@ pub(super) fn withdraw(draft: &mut Draft, withdraw: &Withdraw) -> Result<(), Ref
             submission: id,
             by: withdraw.by.word(),
         });
+        if draft
+            .line
+            .subs
+            .get(&id)
+            .is_some_and(|s| s.state.is_sent_back())
+        {
+            draft.change(Change::Withdrawn {
+                submission: id,
+                by: withdraw.by.word(),
+                handed_over_to: None,
+            });
+        }
         super::landing::answer_if_leads(draft);
         return Ok(());
     }

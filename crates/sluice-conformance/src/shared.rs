@@ -1817,25 +1817,23 @@ fn last_saw(h: &impl Rig, at: &Rev) {
     let _lock = s.seams().state.lock(BRANCH).unwrap().expect("the lock");
     let snapshot = s.seams().state.read(BRANCH).unwrap();
     let read_at = snapshot.version;
-    let from = Line::load(BRANCH, snapshot).unwrap().doc.base;
-    let moved = v8::Decided {
-        at: v8::Time("2026-10-01T00:00:00Z".into()),
-        branch: v8::BranchOrNone(Some(BRANCH.into())),
-        changes: vec![v8::Change::BranchMoved {
-            from: v8::Revision(from.unwrap_or_else(|| at.clone()).0),
-            to: v8::Revision(at.0.clone()),
-        }],
-        computer: v8::Name("here".into()),
-        id: v8::EventId("0190b1c2-0001-8c3e-9e21-4f0d6b7c8a91".into()),
-        owner: v8::IdOrNone(None),
-        read: vec![v8::Read::Queue {
-            event: v8::EventIdOrNone(None),
-        }],
-        repository: v8::Repository("o/r".into()),
+    let doc = Line::load(BRANCH, snapshot).unwrap().doc;
+    let lead = doc.named.lead.expect("a round led the branch");
+    let moved = v8::BranchMoved {
+        event_id: "0190b1c2-0001-8c3e-9e21-4f0d6b7c8a91".into(),
+        repository: "o/r".into(),
+        branch: BRANCH.into(),
+        branch_has_remote: h.on_remote(),
+        host: "here".into(),
+        cause: None,
+        at: "2026-10-01T00:00:00Z".into(),
+        from_revision: doc.base.map(|from| from.0),
+        to_revision: at.0.clone(),
+        lead_term: lead.term.try_into().unwrap(),
     };
     let commit = StoreCommit {
         read_at,
-        decided: vec![moved],
+        events: vec![sluice_events::Event::BranchMoved(moved)],
         ..StoreCommit::default()
     };
     let written = s.seams().state.commit(BRANCH, commit).unwrap();
