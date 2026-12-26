@@ -565,8 +565,9 @@ fn a_call_to_the_outside_stands_until_its_end() {
     assert_eq!(open.len(), 1);
     assert_eq!(open[0].target, "pull/7");
     // The same call is not begun again beside it.
-    w.make(B, Request::Begin(begin));
+    w.make(B, Request::Begin(begin.clone()));
     assert_eq!(w.line().doc.open_acts.len(), 1);
+    assert_eq!(w.line().doc.open_acts[0].id, open[0].id);
     let act = Act::new(
         &open[0].id,
         std::time::Duration::from_secs(1),
@@ -576,6 +577,11 @@ fn a_call_to_the_outside_stands_until_its_end() {
     w.hear(B, &Message::Ended { act, end }).unwrap();
     w.order(B);
     assert!(w.line().doc.open_acts.is_empty());
+    // Made again, it is a call of its own.
+    w.make(B, Request::Begin(begin));
+    let again = w.line().doc.open_acts;
+    assert_eq!(again.len(), 1);
+    assert_ne!(again[0].id, open[0].id);
 }
 
 /// A file that a check's key names and the branch lacks holds the work that

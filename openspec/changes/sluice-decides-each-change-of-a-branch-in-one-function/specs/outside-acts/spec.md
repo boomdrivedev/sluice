@@ -53,7 +53,8 @@ end.
 
 #### Scenario: A push made again
 
-- **WHEN** a push fails, its end is recorded, and it is made again
+- **WHEN** a comment on a pull request fails, its end is recorded, and
+  it is made again
 - **THEN** the record holds two ids, each with its own begin and its own
   end
 

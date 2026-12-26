@@ -189,15 +189,15 @@ Points PRF-25, DEC-10 and DEC-13 and three points of the fourth reader are out o
 | One queue decides each branch | DEC-12, LEAD-01 | sluice-conformance: `a_branch_never_waits_for_the_turn_of_another`, `two_commands_of_one_branch_are_decided_in_turn` |
 | One function gives a change or a refusal | the brief | sluice-core: `the_same_state_and_message_give_the_same_decision`, `a_refusal_gives_its_reason_and_no_change` |
 | A reading that went stale is made again | the brief | sluice-core: `a_stale_reading_is_asked_for_again`, `five_stale_readings_refuse_the_message` |
-| The queue goes on while a decision waits to stand | DEC-11 | sluice-conformance: `a_fallen_event_has_each_message_after_it_decided_again`, `no_answer_or_act_comes_before_its_event_stands` |
-| A decision that is too large is made smaller | DEC-06, DEC-07 | sluice-core: `a_landing_past_its_bound_lands_what_fits`, `only_words_a_person_reads_are_cut_with_a_count` |
+| The queue goes on while a decision waits to stand | DEC-11 | sluice-core: `a_refused_event_waits_until_it_is_taken_itself`, `a_lead_waits_until_its_lead_ref_is_moved`; sluice-store: `a_decision_not_yet_ordered_reads_as_waiting` |
+| A decision that is too large is made smaller | DEC-06, DEC-07 | sluice-core: `a_landing_past_its_bound_lands_what_fits`, `a_name_is_one_that_the_store_takes_and_two_stay_two`, `words_come_out_as_they_are_kept_and_stay_so` |
 | A take and a submission to the base never run at once | the claim | sluice-core: `a_take_waits_while_its_branch_is_submitted_to_its_base`, `a_branch_is_refused_at_its_base_while_its_take_is_queued` |
 | Submissions keep their order | NUM-10 | sluice-core: `a_submission_under_test_is_not_overtaken`, `a_submission_keeps_its_place_when_its_host_stops` |
 | A stop at any moment loses nothing | the brief | sluice-store: `the_restart_cases_hold_on_sluices_function_and_acts` |
 | **outside-acts** | | |
-| Each act has a begin, an end and a time limit | DEC-14 | sluice-conformance: `an_act_past_its_limit_ends_as_timed_out`, `an_acts_begin_is_recorded_before_it_runs` |
+| Each act has a begin, an end and a time limit | DEC-14 | sluice-conformance: `an_act_past_its_limit_ends_as_timed_out`; sluice-core: `a_call_to_the_outside_stands_until_its_end` |
 | A merge has no place in the record | the brief | sluice-store: `the_restart_cases_hold_on_sluices_function_and_acts` |
-| Each try of an act has an id of its own | the brief | sluice-conformance: `a_push_made_again_has_a_new_id_with_its_own_begin_and_end`, `a_restart_keeps_the_id_of_an_act_with_no_end` |
+| Each try of an act has an id of its own | the brief | sluice-core: `a_call_to_the_outside_stands_until_its_end`, `an_act_with_no_end_is_read_until_it_ends` |
 | An act with no end is looked at before anything is done again | DEC-14, LEAD-13 | sluice-conformance: `a_change_of_lead_goes_event_ref_read_act`, `a_landing_is_never_done_twice` |
 | What is owed is read from the record | DEC-15 | sluice-core: `no_owed_outcome_is_dropped_for_a_newer_one`; sluice-conformance: `a_submission_with_an_owed_act_can_be_withdrawn` |
 | A push names what it was decided on | RC-01, RC-02 | sluice-conformance: `a_push_carries_the_lease_it_was_decided_on`, `a_push_is_sent_again_only_where_the_remote_never_judged_it` |
@@ -273,11 +273,11 @@ Points PRF-25, DEC-10 and DEC-13 and three points of the fourth reader are out o
 | Each thing that happens is one event | DEC-01, DEC-02 | sluice-store: `work_lands_event_by_event`; sluice-core: the sequences of `machine/tests/sequences/stops.rs`, which stop the lead after each event |
 | A decision stands only on what still holds | REC-02, DEC-03, DEC-05 | sluice-store: `of_two_decisions_from_one_state_one_stands`, `claims_of_two_runs_both_stand` |
 | Which events stand at their commit | REC-03 | sluice-store: `an_event_of_a_branch_with_no_remote_stands_at_its_commit` |
-| An event never changes and is never lost apart from its disk | REC-04, REC-05, the fourth reader | sluice-store: `an_event_passed_over_stays_with_why` |
+| An event never changes and is never lost apart from its disk | REC-04, REC-05, the fourth reader | sluice-store: `an_event_passed_over_stays_and_changes_nothing` |
 | sluice writes only what it decided | REC-08, REC-12 | sluice-store: `a_state_is_worked_out_at_the_read` |
 | What one host alone needs stays there | REC-07, REC-10 | sluice-store: `what_one_host_needs_never_reaches_the_drives_store` |
 | Where commits and long texts are | REC-09, REC-11 | sluice-store: `a_long_text_is_named_by_digest_and_place` |
-| Every list of an event has a bound | DEC-08, DEC-09 | sluice-store: `the_largest_decision_fits_the_stores_limit`, `a_version_it_does_not_know_stops_sluice` |
+| Every list of an event has a bound | DEC-08, DEC-09 | sluice-store: `the_largest_event_fits_the_stores_limit`, `a_version_it_does_not_know_stops_sluice` |
 | A quiet store gains no event | the brief | sluice-store: `a_quiet_day_writes_no_event`, which the switch turns into a day with no event |
 | **run-records** | | |
 | A run's end is one event | DEC-04, POOL-07 | sluice-conformance: `a_change_of_lead_keeps_a_live_claim`, `s20_a_lapsed_claim_runs_again_elsewhere_and_its_late_report_is_not_written` |
@@ -294,7 +294,7 @@ Points PRF-25, DEC-10 and DEC-13 and three points of the fourth reader are out o
 | **branch-lead** | | |
 | Each decision of the lead reads the lead | LEAD-02 | sluice-store: `a_lead_that_slept_before_its_push_acts_on_nothing` |
 | The lead keeps its branch by its live connection | LEAD-03 | sluice-conformance: `a_lead_keeps_its_branch_through_a_run_longer_than_the_lease` |
-| How another host takes the lead | LEAD-04, LEAD-05 | sluice-conformance: `the_lease_is_measured_on_the_takers_clock`, `a_host_the_branch_does_not_accept_never_leads` |
+| How another host takes the lead | LEAD-04, LEAD-05 | sluice-conformance: `the_lease_is_measured_on_the_takers_clock`, `a_host_whose_signature_the_branch_does_not_accept_never_leads` |
 | A ref on the remote names the lead | LEAD-06, LEAD-07 | sluice-conformance: `a_change_of_lead_goes_event_ref_read_act`, `a_removed_branch_leaves_no_lead_ref` |
 | A landing moves the branch and the lead ref together | LEAD-08, LEAD-09 | sluice-conformance: `a_late_push_of_a_former_lead_is_refused_whole`, `a_push_refused_at_the_lead_ref_blames_nobody` |
 | Another store refuses and names the holder | LEAD-10, the fourth reader | sluice-conformance: `another_store_is_refused_and_told_who_leads`; sluice: `a_move_of_the_lead_names_what_stays_behind` |
