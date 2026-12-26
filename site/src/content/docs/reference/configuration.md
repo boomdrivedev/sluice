@@ -1509,7 +1509,7 @@ sets either is refused.
 
 | key | meaning |
 |---|---|
-| `lease` | How long this host waits, having not seen a branch's lead connected to the store, before it takes the lead. It counts by its own clock, never by the time another host wrote. The default is `"5m"`. |
+| `lease` | How long this host waits, having not seen a branch's lead connected to the store, before it takes the lead. It counts by its own clock, never by the time another host wrote, and the count begins again when this host itself connects again. The default is `"5m"`. |
 | `alive` | How long a host may be away from the store before its claims lapse. `sluice host` stays connected to the drive's store while it runs, however long a round or a release takes. A claim on a run lapses once its host has not been connected for this long, and another host runs it. It must be shorter than `lease`. The default is `"2m"`. |
 | `name` | What this host is called among the hosts that share a queue: as the lead of a branch, and on the runs it claims. The default is the host's own name. On a drive that syncs it must be the name that this computer attached under, because the cloud refuses any other; `sluice status` then gives the line to write. Where two hosts share a name, attach one again under a name of its own. |
 
