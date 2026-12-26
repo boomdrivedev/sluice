@@ -43,17 +43,20 @@ host process start afresh as the new one, whatever is queued.
    step.
 
 4. **Keep a copy of the old records.** Step 6 replaces a record on a remote
-   whole, and with it the only list of what was open there. For each remote
-   that your policy names, in one clone:
+   whole, and with it the only list of what was open there. In one clone,
+   run this for each remote that your policy names and each that the clone
+   fetched a record from, here `origin`:
 
    ```sh
-   git fetch origin '+refs/sluice/state/*:refs/sluice-earlier/*'
+   git for-each-ref --format='%(refname)' refs/sluice-fetched
+   git fetch origin '+refs/sluice/state/*:refs/sluice-earlier/origin/*'
    git for-each-ref --format='%(refname)' refs/sluice-earlier
    ```
 
-   The second command names each branch that has a record. If step 2 left
-   nothing open, that is all. Otherwise read [what was
-   open](#what-was-open) now.
+   The first command names the remotes that the clone fetched a record from,
+   as `refs/sluice-fetched/<remote>/state/<branch>`. The last one names each
+   branch that has a record, after its remote. If step 2 left nothing open,
+   that is all. Otherwise read [what was open](#what-was-open) now.
 
 5. **Install the new sluice, and start it on one host.** Any command that
    changes something starts it, or the service does. The command that
@@ -67,8 +70,10 @@ host process start afresh as the new one, whatever is queued.
    sluice mark-earlier
    ```
 
-   It marks the records in that clone, and those on each remote that a
-   policy of the repository names or that the clone fetched a record from.
+   It marks the records in that clone, and those on each remote that
+   any table of the default branch's policy names or that the clone fetched a
+   record from. It says which policy it could not read, and takes no remote
+   from it.
    An older sluice refuses a branch at the mark, and says to take a newer
    version. If a remote refuses, the command goes on with the others and
    names it. Run it again once that remote answers.
@@ -109,12 +114,12 @@ host process start afresh as the new one, whatever is queued.
 ## What was open
 
 An old record holds one file for each submission that wasn't finished, and
-the outcomes that were still to be told. In the copy of step 4, for `main`:
+the outcomes that were still to be told. In the copy of step 4, for `main` on `origin`:
 
 ```sh
-git ls-tree --name-only refs/sluice-earlier/main submissions/
-git show refs/sluice-earlier/main:submissions/14.json
-git show refs/sluice-earlier/main:branch.json
+git ls-tree --name-only refs/sluice-earlier/origin/main submissions/
+git show refs/sluice-earlier/origin/main:submissions/14.json
+git show refs/sluice-earlier/origin/main:branch.json
 ```
 
 The first command prints a file for each submission. In such a file,
@@ -129,7 +134,7 @@ replaces the file `version` there and leaves the others, but read them
 before you mark.
 
 Once you need the copy no more, remove its refs with `git update-ref -d
-refs/sluice-earlier/main`.
+refs/sluice-earlier/origin/main`.
 
 ## What to expect after
 
