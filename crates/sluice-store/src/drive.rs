@@ -49,7 +49,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
 use livestore::live_queries::Decoder;
@@ -1340,30 +1340,50 @@ impl Stores {
     /// Ends each run that this computer holds of a repository of which it has
     /// no clone left, on a branch with a remote: no round here would read the
     /// run again, and while this computer is connected no other host takes it.
-    /// A clone is left where this process knows it and it is not `gone`. Only
-    /// stores that are open are read, and nothing is ended where the drive of
-    /// a clone is not known.
-    pub fn end_with_no_clone(&self, gone: impl Fn(&Path) -> bool) -> Result<()> {
-        let mut served: BTreeMap<Drive, std::collections::BTreeSet<String>> = BTreeMap::new();
-        for repository in self.memory.repositories_here(gone) {
-            let (drive, name) = self.drive_of(&repository)?;
+    /// A clone is left where this process knows it and it is not `gone`, and
+    /// `unread` names the repositories of those that are there and do not read.
+    /// One failure that passes ends nothing: each call for ten minutes until
+    /// `at` found no clone. Only stores that are open are read, and nothing is
+    /// ended where the drive of a clone is not known.
+    pub fn end_with_no_clone(
+        &self,
+        gone: impl Fn(&Path) -> bool,
+        unread: &[String],
+        at: Instant,
+    ) -> Result<()> {
+        let mut served: BTreeMap<Drive, BTreeSet<String>> = BTreeMap::new();
+        let mut here = self.memory.repositories_here(gone);
+        here.extend_from_slice(unread);
+        for repository in here {
+            let of = self.drive_of(&repository);
+            let (drive, name) = of.inspect_err(|_| self.clones_unread())?;
             served.entry(drive).or_default().insert(name);
         }
-        let open: Vec<_> = {
-            let open = locked(&self.open);
-            let drives = open.iter().filter_map(|(of, opened)| match of {
-                Of::Drive(drive) if opened.live.is_some() => {
-                    Some((drive.clone(), opened.queues.clone()?))
-                }
-                _ => None,
-            });
-            drives.collect()
-        };
-        for (drive, queues) in open {
+        for (drive, queues) in self.synced() {
             let served = served.remove(&drive).unwrap_or_default();
-            queues.end_with_no_clone(&self.name, &served)?;
+            queues.end_with_no_clone(&self.name, &served, at)?;
         }
         Ok(())
+    }
+
+    /// Which clones are here is not known now, so the ten minutes of
+    /// [`Stores::end_with_no_clone`] begin again.
+    pub fn clones_unread(&self) {
+        for (_, queues) in self.synced() {
+            queues.clones_unread();
+        }
+    }
+
+    /// The queues of each drive's store that is open and syncs.
+    fn synced(&self) -> Vec<(Drive, Arc<BranchQueues>)> {
+        let open = locked(&self.open);
+        let drives = open.iter().filter_map(|(of, opened)| match of {
+            Of::Drive(drive) if opened.live.is_some() => {
+                Some((drive.clone(), opened.queues.clone()?))
+            }
+            _ => None,
+        });
+        drives.collect()
     }
 
     /// Whether this process asks of `what` for the first time, for what it

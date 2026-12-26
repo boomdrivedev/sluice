@@ -100,6 +100,13 @@ impl Index {
         Ok(listed)
     }
 
+    /// The names of each registered repository whose clone is there and does
+    /// not read.
+    pub(crate) fn unread(&self) -> Vec<String> {
+        let of = self.registered.iter();
+        of.flat_map(|registered| registered.unread()).collect()
+    }
+
     /// Every repository the file lists, read in `folder`.
     fn list_in(&self, folder: &Folder) -> Result<Vec<PathBuf>> {
         match folder.read(NAME) {
@@ -167,15 +174,21 @@ pub(crate) fn know_clones(index: &Index, stores: &crate::profiles::Stores) -> Re
 /// Tells `stores` of each of `clones` that it does not know, and has it end
 /// the runs of each repository that has none left. A clone whose name does not
 /// read can be of any repository, so none is ended while there is one.
+///
+/// `unread` names the repositories of the registered clones that are there and
+/// do not read.
 pub(crate) fn end_with_no_clone(
     clones: &[PathBuf],
+    unread: &[String],
     stores: &crate::profiles::Stores,
 ) -> Result<()> {
     know(clones, stores);
     if !clones.iter().all(|clone| stores.is_known_clone(clone)) {
+        stores.clones_unread();
         return Ok(());
     }
-    stores.end_with_no_clone(crate::profiles::repository_gone)
+    let gone = crate::profiles::repository_gone;
+    stores.end_with_no_clone(gone, unread, std::time::Instant::now())
 }
 
 fn know(clones: &[PathBuf], stores: &crate::profiles::Stores) {

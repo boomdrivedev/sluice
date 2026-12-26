@@ -2,11 +2,12 @@
 
 ### Requirement: A host ends the runs whose repository it has no clone of
 
-Where a host holds a run of a branch with a remote, and has no clone of
-the repository left, it SHALL end the run itself as lost, with no
-outcome, whoever leads the branch. A host that restarted SHALL do so for
-each such run that its store holds. It SHALL end none while a clone that
-it serves cannot be named.
+Where a host holds a run of a branch with a remote, and each look of its
+process for ten minutes found no clone of the repository, it SHALL end the
+run itself as lost, with no outcome, whoever leads the branch. A host that
+restarted SHALL do so for each such run that its store holds. A clone that
+is there and does not read is not gone. It SHALL end none while a clone
+that it serves cannot be named.
 
 #### Scenario: The only clone goes
 
@@ -15,6 +16,16 @@ it serves cannot be named.
 - **THEN** it ends the run, and another host claims its follow-up run
   (`a_run_ends_whose_connected_computer_lost_its_only_clone` in
   `crates/sluice-store/tests/store/two_hosts.rs`)
+
+#### Scenario: A clone that is away for a moment
+
+- **WHEN** the only clone is not found for less than ten minutes, or is
+  there and does not read
+- **THEN** the run stays the host's
+  (`a_run_ends_whose_connected_computer_lost_its_only_clone` in
+  `crates/sluice-store/tests/store/two_hosts.rs`, and
+  `a_registered_clone_that_does_not_read_is_still_there` in
+  `crates/sluice/src/host_process/registered.rs`)
 
 ### Requirement: The policy lists its pools in order
 

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
 use livestore_schema::EventInput;
@@ -289,6 +289,10 @@ impl BranchActs {
     }
 }
 
+/// How long no clone of a repository is found here until its runs here end:
+/// a disk that is away for a moment ends none.
+const NO_CLONE_FOR: Duration = Duration::from_secs(600);
+
 /// Why an act's end is not known where whoever worked at it went.
 const WENT: &str = "what worked at it stopped before it ended";
 
@@ -334,6 +338,8 @@ pub(crate) struct BranchQueues {
     clock: Clock,
     /// The ends of runs that no clone here reads any more are being written.
     ending: AtomicBool,
+    /// Each repository of which no clone is here, with since when.
+    missing: Mutex<BTreeMap<String, Instant>>,
 }
 
 /// What a thread that works at an act wakes for.
@@ -393,6 +399,7 @@ impl BranchQueues {
             settled: Mutex::default(),
             clock,
             ending: AtomicBool::new(false),
+            missing: Mutex::default(),
         })
     }
 
@@ -551,14 +558,17 @@ impl BranchQueues {
     }
 
     /// Ends each run that `host` holds on a branch with a remote, of each
-    /// repository of the store that `served` does not name. It returns at
+    /// repository of the store that no call named among `served` for
+    /// [`NO_CLONE_FOR`] until `at`. It returns at
     /// once: an end waits for the store's order on a task of its own, and
     /// nothing begins while one does.
     pub(crate) fn end_with_no_clone(
         self: &Arc<Self>,
         host: &str,
         served: &BTreeSet<String>,
+        at: Instant,
     ) -> Result<()> {
+        locked(&self.missing).retain(|repository, _| !served.contains(repository));
         if self.ending.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -570,6 +580,12 @@ impl BranchQueues {
         let mut ends = Vec::new();
         for repository in read::repositories(&tables).map_err(unread)? {
             if served.contains(&repository) {
+                continue;
+            }
+            let since = *locked(&self.missing)
+                .entry(repository.clone())
+                .or_insert(at);
+            if at.saturating_duration_since(since) < NO_CLONE_FOR {
                 continue;
             }
             for branch in read::branches(&tables, &repository).map_err(unread)? {
@@ -621,6 +637,12 @@ impl BranchQueues {
             queues.ending.store(false, Ordering::SeqCst);
         });
         Ok(())
+    }
+
+    /// Whether each clone here is there is not known now, so the time that a
+    /// repository has none begins again.
+    pub(crate) fn clones_unread(&self) {
+        locked(&self.missing).clear();
     }
 
     /// Writes `commit` to `branch` in a turn of its own, all or none. False

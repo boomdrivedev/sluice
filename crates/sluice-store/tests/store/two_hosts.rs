@@ -567,15 +567,28 @@ fn a_run_ends_whose_connected_computer_lost_its_only_clone() {
         until("a's claim at b", || runs(b) == runs(a));
 
         // While a has its clone, the run stays its own.
-        let ends = || a.stores.end_with_no_clone(|clone| !clone.is_dir());
-        ends().unwrap();
+        let began = Instant::now();
+        let ends = |unread: &[String], minutes: u64| {
+            let at = began + Duration::from_secs(60 * minutes);
+            let gone = |clone: &std::path::Path| !clone.is_dir();
+            a.stores.end_with_no_clone(gone, unread, at).unwrap();
+        };
+        ends(&[], 0);
         std::thread::sleep(HELD);
         assert_eq!(runs(a), [(Some("a".into()), false)]);
 
         std::fs::remove_dir(a._folder.path().join("clone")).unwrap();
         round(&fakes, b);
         assert_eq!(runs(b), [(Some("a".into()), false)], "b waits for it");
-        ends().unwrap();
+        // One that is gone for less, or that does not read, ends nothing.
+        ends(&[], 1);
+        ends(&[], 10);
+        ends(&[REPOSITORY.into()], 11);
+        ends(&[], 12);
+        ends(&[], 21);
+        std::thread::sleep(HELD);
+        assert_eq!(runs(a), [(Some("a".into()), false)]);
+        ends(&[], 22);
         until("the end at b", || runs(b)[0].1);
         fakes.world.be_host("b");
         fakes.world.has_room();

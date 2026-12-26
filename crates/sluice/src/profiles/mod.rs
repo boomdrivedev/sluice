@@ -21,7 +21,7 @@ pub mod pushed_refs;
 pub mod refusals;
 pub mod worktrunk;
 
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -708,8 +708,13 @@ fn holds_policy(local: &local_refs::LocalRefs, tips: &[Rev]) -> Result<bool> {
 /// directory. A git directory removed or moved away is gone, and so is a
 /// directory made again at its path that holds no repository, as a round in
 /// flight makes when it writes its records there after the directory went.
+/// One that this process may not read is there.
 pub fn repository_gone(dir: &Path) -> bool {
-    !dir.join("HEAD").is_file() || !dir.join("objects").is_dir()
+    let holds = |name: &str, is: fn(&std::fs::Metadata) -> bool| match dir.join(name).metadata() {
+        Ok(found) => is(&found),
+        Err(e) => !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+    };
+    !holds("HEAD", |m| m.is_file()) || !holds("objects", |m| m.is_dir())
 }
 
 /// The top of the git worktree holding `dir`, read with gix, absolute
@@ -891,6 +896,16 @@ mod tests {
             assert!(repository_gone(&dir));
             std::fs::create_dir_all(dir.join("sluice/main")).unwrap();
             assert!(repository_gone(&dir), "a folder of records alone");
+            use std::os::unix::fs::PermissionsExt;
+            let may = |mode| {
+                let mode = std::fs::Permissions::from_mode(mode);
+                std::fs::set_permissions(&dir, mode).unwrap();
+            };
+            may(0o000);
+            let refused = repository_gone(&dir);
+            may(0o700);
+            let root = nix::unistd::geteuid().is_root();
+            assert!(!refused || root, "one that may not be read is there");
             std::fs::remove_dir_all(&dir).unwrap();
         })
     }

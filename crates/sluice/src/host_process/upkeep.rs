@@ -291,10 +291,11 @@ impl Keeper {
         if let Some(listed) = &taken.listed {
             self.hosting.tasks.serve(listed);
             let (clones, stores) = (listed.clone(), self.hosting.stores.clone());
+            let unread = taken.unread;
             let ended = self
                 .hosting
                 .resident
-                .core_caught(move |_| index::end_with_no_clone(&clones, &stores));
+                .core_caught(move |_| index::end_with_no_clone(&clones, &unread, &stores));
             match ended.await {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => log(&format!(
@@ -319,6 +320,8 @@ impl Keeper {
 struct Taken {
     /// Each repository that left the index, its directory gone.
     gone: Vec<PathBuf>,
+    /// The names of those whose clone is there and does not read.
+    unread: Vec<String>,
     /// Each repository the host serves, to be looked at; none where no
     /// scan was taken, or the index did not read, which takes no repository
     /// away.
@@ -355,6 +358,7 @@ impl Taken {
                 // play there goes on to its end.
                 index.renew();
                 self.listed = index.list().ok();
+                self.unread = index.unread();
                 let listed = self.listed.clone().unwrap_or_default();
                 // The files of each repository something follows stay
                 // watched beside those it serves.
