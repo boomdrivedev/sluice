@@ -808,7 +808,7 @@ when unset, so four tries in all, and `0` holds it after the first.
 Read from the branch's current revision, as the rest of its rules are.
 A held checkout never holds the branch: the queue goes on in other
 checkouts. `sluice status <branch>` lists it, and `sluice release
-sluice/try/<branch>/<n>` runs its release again or, with
+sluice/try/<branch>/<id>` runs its release again or, with
 `--accept-failure`, frees it without
 ([commands](/reference/commands/#checkouts-held-because-their-release-failed)).
 A preview's release is tried the same number of times.

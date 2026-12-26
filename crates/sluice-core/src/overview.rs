@@ -810,7 +810,12 @@ impl Sluice<'_> {
         }
         view.stale = stale.map(|r| r.to_string());
         view.waits = self.seams.state.waits(branch)?;
-        view.home = Some(HomeView::of(self.seams.branch.remote(branch)?));
+        let remote = self.seams.branch.remote(branch)?;
+        if remote.is_none() {
+            // Every checkout of the branch is this host's.
+            view.held_checkouts.iter_mut().for_each(|f| f.host = None);
+        }
+        view.home = Some(HomeView::of(remote));
         view.refused_writes = crate::refused_writes::standing(&view.refused_writes, || self.now());
         Ok(view)
     }

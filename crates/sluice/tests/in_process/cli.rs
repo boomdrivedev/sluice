@@ -6599,7 +6599,6 @@ fn wait_names_the_task_a_check_was_failed_by() {
 /// sluice does not run the same combination again, with the way on.
 #[test]
 fn wait_says_why_a_pass_is_not_signed_and_what_to_do() {
-    use sluice_core::records::{CandidateState, CheckOutcome, Ended, RunState};
     let f = Fakes::new();
     f.world.init(
         BRANCH,
@@ -6621,37 +6620,8 @@ fn wait_says_why_a_pass_is_not_signed_and_what_to_do() {
     let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--no-wait"]);
     assert_eq!(code, 0, "{out}");
     pool_lead(&f).step(BRANCH).unwrap();
-    // A host that can write the state writes the run ended passed, with no
-    // signed result behind it.
-    let state = f.sluice().seams().state;
-    let mut line = sluice_core::line::Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
-    for c in &mut line.doc.candidates {
-        c.state = CandidateState::Passed;
-        for r in &mut c.runs {
-            r.state = RunState::Ended;
-            r.ended = Some(Ended {
-                at: "2026-11-16T09:00:00Z".into(),
-                outcomes: r
-                    .checks
-                    .iter()
-                    .map(|c| (c.clone(), CheckOutcome::Passed))
-                    .collect(),
-                timed_out: false,
-                why: None,
-                untaken: false,
-                never_cached: Vec::new(),
-                settings: Vec::new(),
-                unproven: Vec::new(),
-                quarantine_unread: None,
-            });
-            r.place = None;
-            r.run = None;
-        }
-    }
-    {
-        let _g = state.lock(BRANCH).unwrap().unwrap();
-        f.world.rewrite(BRANCH, line.version, line.changes());
-    }
+    // A host that can write the store writes the run ended passed.
+    sluice_conformance::forge_passed_on(&f.world, BRANCH);
     f.world.complete_all();
     pool_lead(&f).step(BRANCH).unwrap();
     let (code, out) = sluice(&f, &["wait", "1"]);
@@ -8391,9 +8361,11 @@ fn held_checkout(f: &Fakes) -> String {
     for _ in 0..4 {
         sluice(f, &["step", BRANCH]);
     }
-    let place = format!("sluice/try/{BRANCH}/1");
-    assert!(f.world.live_places().contains(&place));
-    place
+    let places = f.world.live_places();
+    let [place] = &places[..] else {
+        panic!("the one checkout, held: {places:?}");
+    };
+    place.clone()
 }
 
 /// `a-failed-release-holds-its-place-and-never-its-branch`: `sluice release
@@ -8528,8 +8500,7 @@ fn setup_one_retry() -> Fakes {
 #[test]
 fn a_waiting_submit_says_a_held_checkout_once() {
     let f = setup_one_retry();
-    let first = format!("sluice/try/{BRANCH}/1");
-    f.world.place_release_fails(&first, Some(RELEASE_FAILS));
+    f.world.next_place_release_fails(RELEASE_FAILS);
     let mut said = Vec::new();
     for (unit, file) in [("unit/a", "p2"), ("unit/b", "p3"), ("unit/c", "p4")] {
         work(&f, unit, unit, &[("plugin/lib/plan.py", Some(file))]);
@@ -8537,6 +8508,7 @@ fn a_waiting_submit_says_a_held_checkout_once() {
         assert_eq!(code, LANDED, "{out}");
         said.push(out);
     }
+    let first = f.world.release_attempts()[0].clone();
     let tried = |out: &str| {
         out.lines()
             .filter(|l| l.starts_with(&format!("could not release {first} (try 1 of 2): ")))
@@ -8691,8 +8663,7 @@ fn from_line<'a>(text: &'a str, head: &str) -> Vec<&'a str> {
 #[test]
 fn overview_names_a_held_checkout_under_its_branch() {
     let f = setup_one_retry();
-    let first = format!("sluice/try/{BRANCH}/1");
-    f.world.place_release_fails(&first, Some(RELEASE_FAILS));
+    f.world.next_place_release_fails(RELEASE_FAILS);
     work(
         &f,
         "unit/a",
@@ -8701,6 +8672,7 @@ fn overview_names_a_held_checkout_under_its_branch() {
     );
     let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/a"]);
     assert_eq!(code, LANDED, "{out}");
+    let first = f.world.release_attempts()[0].clone();
 
     let (_, text) = sluice(&f, &["overview"]);
     assert!(!text.contains(&first), "{text}");
@@ -9166,7 +9138,7 @@ fn a_release_failing_after_the_landing_leaves_it_landed() {
             Some(format!("passed · landed as {}", &tip.0[..7]).as_str()),
             "{out}"
         );
-        let place = format!("sluice/try/{BRANCH}/1");
+        let place = &f.world.release_attempts()[0];
         assert!(
             out.contains(&format!(
                 "could not release {place} (try 1 of 4): the release command of {place} failed\n"
@@ -9208,6 +9180,7 @@ fn a_push_failing_after_the_landing_leaves_it_landed() {
 /// the round.
 #[test]
 fn a_landing_whose_release_fails_is_one_document_under_json() {
+    let mut place = String::new();
     let err = stderr_said(|| {
         let f = setup();
         work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
@@ -9218,9 +9191,9 @@ fn a_landing_whose_release_fails_is_one_document_under_json() {
         let v = json(&out);
         assert_eq!(v["state"], "landed");
         assert_eq!(v["landed_as"], f.world.tip(BRANCH).0);
+        place = f.world.release_attempts()[0].clone();
     });
     assert!(after_the_landing(&err).is_empty(), "{err}");
-    let place = format!("sluice/try/{BRANCH}/1");
     assert!(
         err.contains(&format!("could not release {place} (try 1 of 4): ")),
         "{err}"
@@ -10144,21 +10117,44 @@ fn cause(
     })
 }
 
-/// The branch's state given `causes` of refused writes, as the hook's
-/// writes would have left them, its document made by a round first.
+/// The store of `build-1`, which reads them from here on, given each write of
+/// `causes`, as the hook's writes would have left them, the branch's records
+/// made by a round first. A cause's writes are spread over its time.
 fn refused_writes(f: &Fakes, causes: &[serde_json::Value]) {
+    use sluice_events::host::{v1::RefWriteRefused, Event};
     sluice(f, &["step", BRANCH]);
+    f.world.be_host("build-1");
+    let time = |at: &serde_json::Value| {
+        let at = chrono::DateTime::parse_from_rfc3339(at.as_str().unwrap()).unwrap();
+        at.with_timezone(&chrono::Utc)
+    };
+    let mut events = Vec::new();
+    for c in causes {
+        let (first, last) = (time(&c["first"]), time(&c["last"]));
+        let times = i32::try_from(c["times"].as_u64().unwrap()).unwrap();
+        for n in 0..times {
+            let at = first + (last - first) / (times - 1).max(1) * n;
+            let at = if n + 1 == times { last } else { at };
+            let event: RefWriteRefused = serde_json::from_value(serde_json::json!({
+                "at": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                "branch": BRANCH,
+                "command": c["command"],
+                "event_id": format!("{}-{n}", events.len()),
+                "repository_path": "",
+                "from_revision": c["from"],
+                "ref": c["ref"],
+                "repository": "this-repository",
+                "to_ref": null,
+                "to_revision": c["to"],
+            }))
+            .unwrap();
+            events.push(Event::RefWriteRefused(event));
+        }
+    }
     let state = f.seams().state;
-    let _lock = state.wait_lock(BRANCH).unwrap();
-    let read = state.read(BRANCH).unwrap();
-    let mut doc: serde_json::Value = serde_json::from_slice(&read.files["branch"]).unwrap();
-    doc["refused_writes"] = causes.into();
-    let mut changes = Changes::default();
-    changes.put.insert(
-        "branch".to_string(),
-        serde_json::to_vec_pretty(&doc).unwrap(),
-    );
-    f.world.rewrite(BRANCH, read.version, changes);
+    state
+        .keep_facts(BRANCH, events, std::collections::BTreeMap::new())
+        .unwrap();
 }
 
 /// The world's clock set to `at`; it moves a second on each ask after.
@@ -10311,10 +10307,14 @@ fn five_causes(f: &Fakes) -> Vec<serde_json::Value> {
                 n => format!("git branch -f {BRANCH} unit/{n}"),
             };
             cause(
-                &format!("build-{n}"),
+                "build-1",
                 &command,
                 n,
-                "2026-11-02T10:00:00Z",
+                // One refused once began as it ended.
+                match n {
+                    1 => "2026-11-02T11:00:00Z",
+                    _ => "2026-11-02T10:00:00Z",
+                },
                 &format!("2026-11-02T1{n}:00:00Z"),
                 Some("8079db3"),
             )
@@ -10347,14 +10347,14 @@ fn the_overview_shows_three_and_how_many_more() {
         lines[1..5],
         [
             format!(
-                "  sluice refused 5 writes on build-5, last 2026-11-02T15:00:00Z: \
+                "  sluice refused 5 writes on build-1, last 2026-11-02T15:00:00Z: \
                  git branch -f {BRANCH} unit/5"
             ),
             format!(
-                "  sluice refused 4 writes on build-4, last 2026-11-02T14:00:00Z: \
+                "  sluice refused 4 writes on build-1, last 2026-11-02T14:00:00Z: \
                  git branch -f {BRANCH} unit/4"
             ),
-            format!("  sluice refused 3 writes on build-3, last 2026-11-02T13:00:00Z: {cut}…"),
+            format!("  sluice refused 3 writes on build-1, last 2026-11-02T13:00:00Z: {cut}…"),
             format!("  and 2 more: sluice status {BRANCH}"),
         ],
         "{out}"
@@ -13083,12 +13083,12 @@ fn ended_with_settings(f: &Fakes) {
     let run = pooled_runs(f)[0].clone();
     assert_eq!(run.state, RunState::Closed);
     let ended = run.ended.expect("ended");
-    let entries: Vec<_> = ended
-        .settings
-        .iter()
-        .map(|r| (r.gate.as_deref(), r.entry.as_deref()))
-        .collect();
-    assert_eq!(entries, [(Some("main"), Some("#gate"))]);
+    let [refusal] = &ended.settings[..] else {
+        panic!("the one refusal: {ended:?}");
+    };
+    // The event holds its words, which name the gate and the entry.
+    let words = &refusal.why;
+    assert!(words.contains("main") && words.contains("#gate"), "{words}");
     assert_eq!(ended.outcomes.len(), 1, "{ended:?}");
     assert!(
         matches!(ended.outcomes["#gate"], CheckOutcome::None { .. }),

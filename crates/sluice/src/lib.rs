@@ -8810,10 +8810,11 @@ fn quarantine_status_lines(q: &sluice_core::ops::QuarantineView) -> Vec<String> 
 /// whoever runs it by hand.
 pub(crate) const BY_HAND: &str = "operator";
 
-/// The names of a combination's checkout begin so: `sluice/try/<branch>/<n>`.
+/// The names of a combination's checkout begin so: `sluice/try/<branch>/<id>`,
+/// `<id>` of its run.
 const CHECKOUT: &str = "sluice/try/";
 
-/// `sluice release sluice/try/<branch>/<n>`: the held checkout of that
+/// `sluice release sluice/try/<branch>/<id>`: the held checkout of that
 /// name on this host, its release run once more under its branch's lock,
 /// or with `accept` freed with nothing run. Exits 1, saying what failed,
 /// when its release fails again
@@ -8829,7 +8830,7 @@ fn release_checkout(
     let branch = name
         .strip_prefix(CHECKOUT)
         .and_then(|rest| rest.rsplit_once('/'))
-        .filter(|(b, n)| !b.is_empty() && !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+        .filter(|(b, n)| !b.is_empty() && !n.is_empty() && n.bytes().all(|c| c.is_ascii_hexdigit()))
         .map(|(b, _)| b);
     let outcome = match branch {
         Some(b) => {

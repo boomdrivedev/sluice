@@ -2113,9 +2113,13 @@ impl Sluice<'_> {
             .collect();
         let held: BTreeSet<u64> = awaiting.keys().copied().collect();
         let chain = line.order(at.as_ref(), true, &held).chain;
-        let home = Some(crate::overview::HomeView::of(
-            self.seams.branch.remote(branch)?,
-        ));
+        let remote = self.seams.branch.remote(branch)?;
+        let mut failed_releases = line.doc.failed_releases.clone();
+        if remote.is_none() {
+            // Every checkout of the branch is this host's.
+            failed_releases.iter_mut().for_each(|f| f.host = None);
+        }
+        let home = Some(crate::overview::HomeView::of(remote));
         let quarantine = rules
             .as_ref()
             .filter(|r| r.quarantine)
@@ -2174,7 +2178,7 @@ impl Sluice<'_> {
                 .values()
                 .map(|f| (f.id, f.name().to_string()))
                 .collect(),
-            failed_releases: line.doc.failed_releases.clone(),
+            failed_releases,
             refused_writes,
             on_remote,
             chain,

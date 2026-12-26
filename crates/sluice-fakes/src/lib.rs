@@ -649,6 +649,9 @@ struct Inner {
     before_release: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The release of these places fails, each with what it says.
     place_release_fails: BTreeMap<String, String>,
+    /// What the release of the next place that is let go says as it fails,
+    /// then and each time after.
+    next_place_release_fails: Option<String>,
     /// Every release asked of the place seam, by place, in order: what
     /// would run a release command.
     release_attempts: Vec<String>,
@@ -3480,6 +3483,11 @@ impl World {
         };
     }
 
+    /// [`World::place_release_fails`], of the next place that is let go.
+    pub fn next_place_release_fails(&self, message: &str) {
+        self.0.locked().next_place_release_fails = Some(message.into());
+    }
+
     /// A candidate's place's checkout is deleted by hand, with nothing
     /// released: its record stays.
     pub fn delete_checkout(&self, name: &str) {
@@ -5778,6 +5786,9 @@ impl FakeCheckout {
     fn attempt(&self, name: &str) -> Result<()> {
         let mut inner = self.0 .0.locked();
         inner.release_attempts.push(name.into());
+        if let Some(message) = inner.next_place_release_fails.take() {
+            inner.place_release_fails.insert(name.into(), message);
+        }
         match inner
             .place_release_fails
             .get(name)

@@ -747,10 +747,15 @@ impl Rig for Harness {
 /// branch, each check that it was planned with passed, naming no key, with
 /// no signed result behind it.
 pub fn forge_passed(h: &Harness) {
+    forge_passed_on(h.w(), BRANCH);
+}
+
+/// [`forge_passed`], on `branch` of `world`.
+pub fn forge_passed_on(world: &World, branch: &str) {
     use sluice_events::{v8, Event};
     use v8::RunFinishedCheckResultsItemOutcome as Outcome;
     use v8::RunFinishedCheckResultsItemOutcomeForGate as ForGate;
-    let events = h.w().events();
+    let events = world.events();
     let ended = |run: &str| {
         events
             .iter()
@@ -787,7 +792,7 @@ pub fn forge_passed(h: &Harness) {
         let Event::RunClaimed(claim) = event else {
             continue;
         };
-        if claim.branch != BRANCH || ended(&claim.run_id) {
+        if claim.branch != branch || ended(&claim.run_id) {
             continue;
         }
         let checks = planned(&claim.run_id).expect("a claimed run was planned");
@@ -825,6 +830,6 @@ pub fn forge_passed(h: &Harness) {
             signature_event_ids: Vec::new(),
             timed_out: false,
         };
-        h.w().says(BRANCH, Event::RunFinished(end));
+        world.says(branch, Event::RunFinished(end));
     }
 }
