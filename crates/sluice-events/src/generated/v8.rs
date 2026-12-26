@@ -925,6 +925,78 @@ impl ::std::convert::From<::std::option::Option<::std::string::String>> for Chec
         Self(value)
     }
 }
+///A combination can't land as it is.
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
+#[event(name = "v8.CombinationFailed")]
+pub struct CombinationFailed {
+    pub at: ::std::string::String,
+    ///False blames nobody, as when no host was found.
+    pub blames_submission: bool,
+    pub branch: ::std::string::String,
+    ///False for a branch that only this computer has.
+    pub branch_has_remote: bool,
+    ///The request or the event that made Sluice write this one, by its id.
+    pub cause: ::std::string::String,
+    pub combination_id: ::std::string::String,
+    pub event_id: ::std::string::String,
+    pub failed_checks: ::std::vec::Vec<::std::string::String>,
+    ///The computer that wrote the event.
+    pub host: ::std::string::String,
+    ///How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.
+    pub lead_term: i64,
+    pub reason: CombinationFailedReason,
+    pub repository: ::std::string::String,
+    ///Passed, but without a valid signature.
+    pub unsigned_checks: ::std::vec::Vec<::std::string::String>,
+}
+///`CombinationFailedReason`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub enum CombinationFailedReason {
+    #[serde(rename = "checks_failed")]
+    ChecksFailed,
+    #[serde(rename = "timed_out")]
+    TimedOut,
+    #[serde(rename = "no_result")]
+    NoResult,
+    #[serde(rename = "settings_invalid")]
+    SettingsInvalid,
+}
+///Submissions were merged onto the branch, in order, as one commit to test.
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
+#[event(name = "v8.CombinationFormed")]
+pub struct CombinationFormed {
+    pub at: ::std::string::String,
+    pub branch: ::std::string::String,
+    ///False for a branch that only this computer has.
+    pub branch_has_remote: bool,
+    ///The branch's commit it was merged onto.
+    pub branch_revision: ::std::string::String,
+    ///The request or the event that made Sluice write this one, by its id.
+    pub cause: ::std::string::String,
+    pub combination_id: ::std::string::String,
+    ///The commit to test.
+    pub combined_revision: ::std::string::String,
+    pub event_id: ::std::string::String,
+    ///The computer that wrote the event.
+    pub host: ::std::string::String,
+    ///How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.
+    pub lead_term: i64,
+    pub repository: ::std::string::String,
+    ///In order.
+    pub submission_ids: ::std::vec::Vec<::std::string::String>,
+}
 ///A combination's result.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub enum CombinationResult {
@@ -1536,6 +1608,186 @@ pub enum LandedHow {
     #[serde(rename = "elsewhere")]
     Elsewhere,
 }
+///A landing won't be made, and its submissions wait again.
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
+#[event(name = "v8.LandingCancelled")]
+pub struct LandingCancelled {
+    pub at: ::std::string::String,
+    pub branch: ::std::string::String,
+    ///False for a branch that only this computer has.
+    pub branch_has_remote: bool,
+    ///Where the branch was found.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub branch_revision: ::std::option::Option<::std::string::String>,
+    ///The request or the event that made Sluice write this one, by its id.
+    pub cause: ::std::string::String,
+    pub event_id: ::std::string::String,
+    ///The computer that wrote the event.
+    pub host: ::std::string::String,
+    pub landing_id: ::std::string::String,
+    ///How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.
+    pub lead_term: i64,
+    pub reason: LandingCancelledReason,
+    pub repository: ::std::string::String,
+}
+///`LandingCancelledReason`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub enum LandingCancelledReason {
+    #[serde(rename = "branch_moved")]
+    BranchMoved,
+    #[serde(rename = "commit_unavailable")]
+    CommitUnavailable,
+    #[serde(rename = "submission_left")]
+    SubmissionLeft,
+}
+///The branch now has the landing, so every submission in it has landed.
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
+#[event(name = "v8.LandingCompleted")]
+pub struct LandingCompleted {
+    pub at: ::std::string::String,
+    pub branch: ::std::string::String,
+    ///False for a branch that only this computer has.
+    pub branch_has_remote: bool,
+    ///The request or the event that made Sluice write this one, by its id.
+    pub cause: ::std::string::String,
+    pub event_id: ::std::string::String,
+    ///The computer that wrote the event.
+    pub host: ::std::string::String,
+    pub landing_id: ::std::string::String,
+    ///How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.
+    pub lead_term: i64,
+    pub repository: ::std::string::String,
+}
+///The remote refused the push. The landing is held, nobody is blamed, and Sluice tries it again.
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
+#[event(name = "v8.LandingPushRejected")]
+pub struct LandingPushRejected {
+    pub at: ::std::string::String,
+    pub branch: ::std::string::String,
+    ///False for a branch that only this computer has.
+    pub branch_has_remote: bool,
+    ///The request or the event that made Sluice write this one, by its id.
+    pub cause: ::std::string::String,
+    pub error_message: ::std::string::String,
+    pub event_id: ::std::string::String,
+    ///The computer that wrote the event.
+    pub host: ::std::string::String,
+    pub landing_id: ::std::string::String,
+    ///How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.
+    pub lead_term: i64,
+    pub repository: ::std::string::String,
+}
+///Sluice is about to push a landing.
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
+#[event(name = "v8.LandingStarted")]
+pub struct LandingStarted {
+    pub at: ::std::string::String,
+    pub branch: ::std::string::String,
+    ///False for a branch that only this computer has.
+    pub branch_has_remote: bool,
+    ///The request or the event that made Sluice write this one, by its id.
+    pub cause: ::std::string::String,
+    ///One per submission, in order.
+    pub commits: ::std::vec::Vec<LandingStartedCommitsItem>,
+    pub event_id: ::std::string::String,
+    ///The branch before.
+    pub from_revision: ::std::string::String,
+    ///The computer that wrote the event.
+    pub host: ::std::string::String,
+    pub landing_id: ::std::string::String,
+    ///How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.
+    pub lead_term: i64,
+    pub repository: ::std::string::String,
+    ///The branch after.
+    pub to_revision: ::std::string::String,
+}
+///`LandingStartedCommitsItem`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct LandingStartedCommitsItem {
+    ///The combination that tested it.
+    pub combination_id: ::std::string::String,
+    ///Its commit on the branch.
+    pub landed_revision: ::std::string::String,
+    pub submission_id: ::std::string::String,
+}
+///A host became the one that decides for the branch.
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
+#[event(name = "v8.LeadAcquired")]
+pub struct LeadAcquired {
+    pub at: ::std::string::String,
+    pub branch: ::std::string::String,
+    ///False for a branch that only this computer has.
+    pub branch_has_remote: bool,
+    ///The request or the event that made Sluice write this one, by its id.
+    pub cause: ::std::string::String,
+    pub event_id: ::std::string::String,
+    ///The computer that wrote the event.
+    pub host: ::std::string::String,
+    ///One higher than any before; if another host took the same number first, this event is ignored.
+    pub lead_term: i64,
+    pub repository: ::std::string::String,
+}
+///A submission doesn't merge onto the branch, and went back to its submitter.
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
+#[event(name = "v8.MergeConflictFound")]
+pub struct MergeConflictFound {
+    pub at: ::std::string::String,
+    pub branch: ::std::string::String,
+    ///False for a branch that only this computer has.
+    pub branch_has_remote: bool,
+    ///The branch's commit at the merge.
+    pub branch_revision: ::std::string::String,
+    ///The request or the event that made Sluice write this one, by its id.
+    pub cause: ::std::string::String,
+    ///All of them.
+    pub conflicting_path_count: i64,
+    ///The first 50.
+    pub conflicting_paths: ::std::vec::Vec<::std::string::String>,
+    pub conflicting_submission_ids: ::std::vec::Vec<::std::string::String>,
+    pub event_id: ::std::string::String,
+    ///The computer that wrote the event.
+    pub host: ::std::string::String,
+    ///How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.
+    pub lead_term: i64,
+    pub repository: ::std::string::String,
+    pub submission_id: ::std::string::String,
+}
 ///A name on one line that does not begin with /, so no absolute path is one.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(transparent)]
@@ -1909,6 +2161,256 @@ pub struct Room {
     ///How much memory, in bytes.
     pub memory_bytes: Count,
 }
+///A host took a run, for itself or for a pool job.
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
+#[event(name = "v8.RunClaimed")]
+pub struct RunClaimed {
+    pub at: ::std::string::String,
+    pub branch: ::std::string::String,
+    ///False for a branch that only this computer has.
+    pub branch_has_remote: bool,
+    ///The request or the event that made Sluice write this one, by its id.
+    pub cause: ::std::string::String,
+    pub event_id: ::std::string::String,
+    ///The computer that wrote the event.
+    pub host: ::std::string::String,
+    pub repository: ::std::string::String,
+    pub run_id: ::std::string::String,
+    ///The checkout made for it.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub workspace: ::std::option::Option<::std::string::String>,
+}
+///A run ended and reported.
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
+#[event(name = "v8.RunFinished")]
+pub struct RunFinished {
+    pub at: ::std::string::String,
+    pub branch: ::std::string::String,
+    ///False for a branch that only this computer has.
+    pub branch_has_remote: bool,
+    ///The request or the event that made Sluice write this one, by its id.
+    pub cause: ::std::string::String,
+    ///All of them, so a missing part is seen.
+    pub check_result_count: i64,
+    ///One plain record per check.
+    pub check_results: ::std::vec::Vec<RunFinishedCheckResultsItem>,
+    ///The claim must still be this one.
+    pub claim_event_id: ::std::string::String,
+    ///What confined it.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub confinement: ::std::option::Option<::std::string::String>,
+    ///Some checks got no result; three such runs in a row end the retries.
+    pub counts_toward_retry_limit: bool,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub cpu_limit: ::std::option::Option<i64>,
+    pub docker_access: bool,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub duration_ms: ::std::option::Option<i64>,
+    pub event_id: ::std::string::String,
+    ///The host that has the files, or null when the registry does.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub file_host: ::std::option::Option<::std::string::String>,
+    ///The computer that wrote the event.
+    pub host: ::std::string::String,
+    ///No agent session could reach it.
+    pub isolated_from_agents: bool,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub memory_limit_bytes: ::std::option::Option<i64>,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub network_access: ::std::option::Option<::std::string::String>,
+    ///The file with what it printed.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub output_sha256: ::std::option::Option<::std::string::String>,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub platform: ::std::option::Option<::std::string::String>,
+    pub repository: ::std::string::String,
+    pub run_id: ::std::string::String,
+    ///The RunResultSigned events that belong to it.
+    pub signature_event_ids: ::std::vec::Vec<::std::string::String>,
+    pub timed_out: bool,
+}
+///`RunFinishedCheckResultsItem`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct RunFinishedCheckResultsItem {
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub attempt_count: ::std::option::Option<i64>,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub cache_key: ::std::option::Option<::std::string::String>,
+    pub check: ::std::string::String,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub cpu_ms: ::std::option::Option<i64>,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub duration_ms: ::std::option::Option<i64>,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub error_message: ::std::option::Option<::std::string::String>,
+    ///Tasks it needed that failed.
+    pub failed_dependencies: ::std::vec::Vec<::std::string::String>,
+    ///The first 50.
+    pub failed_tests: ::std::vec::Vec<::std::string::String>,
+    pub from_cache: bool,
+    ///A file the check reads that is not on the branch.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub missing_input_file: ::std::option::Option<::std::string::String>,
+    pub never_cached: bool,
+    ///Why a pass does not count.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub not_counted_reason: ::std::option::Option<::std::string::String>,
+    ///What happened.
+    pub outcome: RunFinishedCheckResultsItemOutcome,
+    ///Differs from outcome when only quarantined tests failed.
+    pub outcome_for_gate: RunFinishedCheckResultsItemOutcomeForGate,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub peak_memory_bytes: ::std::option::Option<i64>,
+    ///These do not fail the check.
+    pub quarantined_tests_failed: ::std::vec::Vec<::std::string::String>,
+    pub quarantined_tests_passed: ::std::vec::Vec<::std::string::String>,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub test_report_sha256: ::std::option::Option<::std::string::String>,
+}
+///What happened.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub enum RunFinishedCheckResultsItemOutcome {
+    #[serde(rename = "passed")]
+    Passed,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "no_result")]
+    NoResult,
+}
+///Differs from outcome when only quarantined tests failed.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub enum RunFinishedCheckResultsItemOutcomeForGate {
+    #[serde(rename = "passed")]
+    Passed,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "no_result")]
+    NoResult,
+}
+///A run ended without a report. One that never started does not count toward the retry limit.
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
+#[event(name = "v8.RunLost")]
+pub struct RunLost {
+    pub at: ::std::string::String,
+    pub branch: ::std::string::String,
+    ///False for a branch that only this computer has.
+    pub branch_has_remote: bool,
+    ///The request or the event that made Sluice write this one, by its id.
+    pub cause: ::std::string::String,
+    ///The claim under which the run is done. If another host has claimed it since, this event is ignored.
+    pub claim_event_id: ::std::string::String,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub error_message: ::std::option::Option<::std::string::String>,
+    pub event_id: ::std::string::String,
+    ///The computer that wrote the event.
+    pub host: ::std::string::String,
+    ///Null when the host that claimed the run writes it itself.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub lead_term: ::std::option::Option<i64>,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub output_sha256: ::std::option::Option<::std::string::String>,
+    pub reason: RunLostReason,
+    pub repository: ::std::string::String,
+    pub run_id: ::std::string::String,
+}
+///`RunLostReason`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub enum RunLostReason {
+    #[serde(rename = "not_started")]
+    NotStarted,
+    #[serde(rename = "executor_stopped")]
+    ExecutorStopped,
+    #[serde(rename = "host_went_silent")]
+    HostWentSilent,
+}
+///A run of checks was created, and a host may claim it.
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
+#[event(name = "v8.RunPlanned")]
+pub struct RunPlanned {
+    pub at: ::std::string::String,
+    pub branch: ::std::string::String,
+    ///False for a branch that only this computer has.
+    pub branch_has_remote: bool,
+    ///The request or the event that made Sluice write this one, by its id.
+    pub cause: ::std::string::String,
+    pub checks: ::std::vec::Vec<::std::string::String>,
+    pub combination_id: ::std::string::String,
+    pub event_id: ::std::string::String,
+    ///The computer that wrote the event.
+    pub host: ::std::string::String,
+    pub ignore_cache: bool,
+    ///How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.
+    pub lead_term: i64,
+    ///All runs planned for the combination, this one among them; it cannot pass while one is missing.
+    pub planned_run_count: i64,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub platform: ::std::option::Option<::std::string::String>,
+    pub repository: ::std::string::String,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub retry_of_run_id: ::std::option::Option<::std::string::String>,
+    pub run_id: ::std::string::String,
+}
+///The host signed a run's results. It comes just before RunFinished. The fields are those of the DSSE standard.
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
+#[event(name = "v8.RunResultSigned")]
+pub struct RunResultSigned {
+    pub at: ::std::string::String,
+    pub branch: ::std::string::String,
+    ///False for a branch that only this computer has.
+    pub branch_has_remote: bool,
+    ///The full proof of a workflow's signature.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub bundle_sha256: ::std::option::Option<::std::string::String>,
+    ///The request or the event that made Sluice write this one, by its id.
+    pub cause: ::std::string::String,
+    ///Null for an agent's own run.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub claim_event_id: ::std::option::Option<::std::string::String>,
+    pub event_id: ::std::string::String,
+    ///The computer that wrote the event.
+    pub host: ::std::string::String,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub key_id: ::std::option::Option<::std::string::String>,
+    ///Base64.
+    pub payload: ::std::string::String,
+    pub payload_type: ::std::string::String,
+    pub repository: ::std::string::String,
+    pub run_id: ::std::string::String,
+    ///Base64.
+    pub signature: ::std::string::String,
+    ///Its name in the policy.
+    pub signer: ::std::string::String,
+}
 ///One check of an agent's own run. A replay is never one.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct SessionResult {
@@ -2016,6 +2518,89 @@ impl ::std::convert::From<i64> for Submission {
     fn from(value: i64) -> Self {
         Self(value)
     }
+}
+///The number that the first submission in this log gets, so that numbers go on from the landings already on the remote.
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
+#[event(name = "v8.SubmissionNumberingStarted")]
+pub struct SubmissionNumberingStarted {
+    pub at: ::std::string::String,
+    pub branch: ::std::string::String,
+    ///False for a branch that only this computer has.
+    pub branch_has_remote: bool,
+    ///The request or the event that made Sluice write this one, by its id.
+    pub cause: ::std::string::String,
+    pub event_id: ::std::string::String,
+    ///The first of these events counts, and later ones are ignored.
+    pub first_submission_number: i64,
+    ///The computer that wrote the event.
+    pub host: ::std::string::String,
+    pub repository: ::std::string::String,
+}
+///A submission caused a combination to fail, and went back to its submitter.
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
+#[event(name = "v8.SubmissionRejected")]
+pub struct SubmissionRejected {
+    pub at: ::std::string::String,
+    pub branch: ::std::string::String,
+    ///False for a branch that only this computer has.
+    pub branch_has_remote: bool,
+    ///The request or the event that made Sluice write this one, by its id.
+    pub cause: ::std::string::String,
+    ///The combination that failed.
+    pub combination_id: ::std::string::String,
+    pub event_id: ::std::string::String,
+    ///The computer that wrote the event.
+    pub host: ::std::string::String,
+    ///How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.
+    pub lead_term: i64,
+    pub repository: ::std::string::String,
+    pub submission_id: ::std::string::String,
+}
+///A submission left the queue without landing.
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
+#[event(name = "v8.SubmissionWithdrawn")]
+pub struct SubmissionWithdrawn {
+    pub at: ::std::string::String,
+    pub branch: ::std::string::String,
+    ///False for a branch that only this computer has.
+    pub branch_has_remote: bool,
+    ///The request or the event that made Sluice write this one, by its id.
+    pub cause: ::std::string::String,
+    pub event_id: ::std::string::String,
+    ///The computer that wrote the event.
+    pub host: ::std::string::String,
+    ///How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.
+    pub lead_term: i64,
+    ///Replaced: a newer submission came from the same branch.
+    pub reason: SubmissionWithdrawnReason,
+    pub repository: ::std::string::String,
+    pub submission_id: ::std::string::String,
+}
+///Replaced: a newer submission came from the same branch.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub enum SubmissionWithdrawnReason {
+    #[serde(rename = "requested")]
+    Requested,
+    #[serde(rename = "replaced")]
+    Replaced,
 }
 ///Where this computer tells the outcome of a submission, and the trace and the span that the submission goes on. It is written to the store of this computer alone, before the submission's own event, and never leaves the computer. It counts only where the submission's event names this computer and the same branch, number and head.
 #[derive(
@@ -2202,6 +2787,30 @@ pub struct Unproven {
     ///Why.
     pub why: ShortWords,
 }
+///Someone asked to take a submission out of the queue.
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
+#[event(name = "v8.WithdrawalRequested")]
+pub struct WithdrawalRequested {
+    pub at: ::std::string::String,
+    pub branch: ::std::string::String,
+    ///False for a branch that only this computer has.
+    pub branch_has_remote: bool,
+    ///The request or the event that made Sluice write this one, by its id.
+    pub cause: ::std::string::String,
+    pub event_id: ::std::string::String,
+    ///The computer that wrote the event.
+    pub host: ::std::string::String,
+    pub repository: ::std::string::String,
+    ///The program or person that asked.
+    pub requested_by: ::std::string::String,
+    pub submission_id: ::std::string::String,
+}
 ///Words that a person reads. Longer words are cut, and end with the count of the characters left out.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(transparent)]
@@ -2281,6 +2890,43 @@ impl ::std::convert::From<::std::option::Option<::std::string::String>> for Work
     fn from(value: ::std::option::Option<::std::string::String>) -> Self {
         Self(value)
     }
+}
+///One piece of work was submitted to land on the branch.
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
+#[event(name = "v8.WorkSubmitted")]
+pub struct WorkSubmitted {
+    pub at: ::std::string::String,
+    pub branch: ::std::string::String,
+    ///False for a branch that only this computer has.
+    pub branch_has_remote: bool,
+    ///The request or the event that made Sluice write this one, by its id.
+    pub cause: ::std::string::String,
+    pub event_id: ::std::string::String,
+    ///Commit submitted.
+    pub head_revision: ::std::string::String,
+    ///The computer that wrote the event.
+    pub host: ::std::string::String,
+    ///The lease under which Flume submits; a lower lease never replaces work of a higher one, and null is work without a launch.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub lease: ::std::option::Option<i64>,
+    ///Its number.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub pull_request: ::std::option::Option<i64>,
+    pub repository: ::std::string::String,
+    ///The branch the work is on; a newer submission from the same branch replaces the older.
+    pub source_branch: ::std::string::String,
+    ///Its number, such as #42, is its place among the submissions in the log.
+    pub submission_id: ::std::string::String,
+    ///The program or person that submitted it.
+    pub submitted_by: ::std::string::String,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub title: ::std::option::Option<::std::string::String>,
 }
 impl ::livestore_schema::SchemaType for ActKind {
     fn schema() -> ::livestore_schema::ValueSchema {
@@ -2949,6 +3595,16 @@ impl ::livestore_schema::SchemaType for CheckOrNone {
         > as ::livestore_schema::SchemaType>::schema()
     }
 }
+impl ::livestore_schema::SchemaType for CombinationFailedReason {
+    fn schema() -> ::livestore_schema::ValueSchema {
+        ::livestore_schema::value_schema::literals([
+            "checks_failed",
+            "timed_out",
+            "no_result",
+            "settings_invalid",
+        ])
+    }
+}
 impl ::livestore_schema::SchemaType for CombinationResult {
     fn schema() -> ::livestore_schema::ValueSchema {
         ::livestore_schema::value_schema::literals([
@@ -3267,6 +3923,33 @@ impl ::livestore_schema::SchemaType for LandedHow {
         ::livestore_schema::value_schema::literals(["tested", "beside", "elsewhere"])
     }
 }
+impl ::livestore_schema::SchemaType for LandingCancelledReason {
+    fn schema() -> ::livestore_schema::ValueSchema {
+        ::livestore_schema::value_schema::literals([
+            "branch_moved",
+            "commit_unavailable",
+            "submission_left",
+        ])
+    }
+}
+impl ::livestore_schema::SchemaType for LandingStartedCommitsItem {
+    fn schema() -> ::livestore_schema::ValueSchema {
+        ::livestore_schema::value_schema::struct_([
+            (
+                "combination_id",
+                <::std::string::String as ::livestore_schema::SchemaType>::schema(),
+            ),
+            (
+                "landed_revision",
+                <::std::string::String as ::livestore_schema::SchemaType>::schema(),
+            ),
+            (
+                "submission_id",
+                <::std::string::String as ::livestore_schema::SchemaType>::schema(),
+            ),
+        ])
+    }
+}
 impl ::livestore_schema::SchemaType for Name {
     fn schema() -> ::livestore_schema::ValueSchema {
         <::std::string::String as ::livestore_schema::SchemaType>::schema()
@@ -3448,6 +4131,115 @@ impl ::livestore_schema::SchemaType for Room {
         ])
     }
 }
+impl ::livestore_schema::SchemaType for RunFinishedCheckResultsItem {
+    fn schema() -> ::livestore_schema::ValueSchema {
+        ::livestore_schema::value_schema::struct_([
+            (
+                "attempt_count",
+                <::std::option::Option<i64> as ::livestore_schema::SchemaType>::schema(),
+            ),
+            (
+                "cache_key",
+                <::std::option::Option<
+                    ::std::string::String,
+                > as ::livestore_schema::SchemaType>::schema(),
+            ),
+            (
+                "check",
+                <::std::string::String as ::livestore_schema::SchemaType>::schema(),
+            ),
+            (
+                "cpu_ms",
+                <::std::option::Option<i64> as ::livestore_schema::SchemaType>::schema(),
+            ),
+            (
+                "duration_ms",
+                <::std::option::Option<i64> as ::livestore_schema::SchemaType>::schema(),
+            ),
+            (
+                "error_message",
+                <::std::option::Option<
+                    ::std::string::String,
+                > as ::livestore_schema::SchemaType>::schema(),
+            ),
+            (
+                "failed_dependencies",
+                <::std::vec::Vec<
+                    ::std::string::String,
+                > as ::livestore_schema::SchemaType>::schema(),
+            ),
+            (
+                "failed_tests",
+                <::std::vec::Vec<
+                    ::std::string::String,
+                > as ::livestore_schema::SchemaType>::schema(),
+            ),
+            ("from_cache", <bool as ::livestore_schema::SchemaType>::schema()),
+            (
+                "missing_input_file",
+                <::std::option::Option<
+                    ::std::string::String,
+                > as ::livestore_schema::SchemaType>::schema(),
+            ),
+            ("never_cached", <bool as ::livestore_schema::SchemaType>::schema()),
+            (
+                "not_counted_reason",
+                <::std::option::Option<
+                    ::std::string::String,
+                > as ::livestore_schema::SchemaType>::schema(),
+            ),
+            (
+                "outcome",
+                <RunFinishedCheckResultsItemOutcome as ::livestore_schema::SchemaType>::schema(),
+            ),
+            (
+                "outcome_for_gate",
+                <RunFinishedCheckResultsItemOutcomeForGate as ::livestore_schema::SchemaType>::schema(),
+            ),
+            (
+                "peak_memory_bytes",
+                <::std::option::Option<i64> as ::livestore_schema::SchemaType>::schema(),
+            ),
+            (
+                "quarantined_tests_failed",
+                <::std::vec::Vec<
+                    ::std::string::String,
+                > as ::livestore_schema::SchemaType>::schema(),
+            ),
+            (
+                "quarantined_tests_passed",
+                <::std::vec::Vec<
+                    ::std::string::String,
+                > as ::livestore_schema::SchemaType>::schema(),
+            ),
+            (
+                "test_report_sha256",
+                <::std::option::Option<
+                    ::std::string::String,
+                > as ::livestore_schema::SchemaType>::schema(),
+            ),
+        ])
+    }
+}
+impl ::livestore_schema::SchemaType for RunFinishedCheckResultsItemOutcome {
+    fn schema() -> ::livestore_schema::ValueSchema {
+        ::livestore_schema::value_schema::literals(["passed", "failed", "no_result"])
+    }
+}
+impl ::livestore_schema::SchemaType for RunFinishedCheckResultsItemOutcomeForGate {
+    fn schema() -> ::livestore_schema::ValueSchema {
+        ::livestore_schema::value_schema::literals(["passed", "failed", "no_result"])
+    }
+}
+impl ::livestore_schema::SchemaType for RunLostReason {
+    fn schema() -> ::livestore_schema::ValueSchema {
+        ::livestore_schema::value_schema::literals([
+            "not_started",
+            "executor_stopped",
+            "host_went_silent",
+        ])
+    }
+}
 impl ::livestore_schema::SchemaType for SessionResult {
     fn schema() -> ::livestore_schema::ValueSchema {
         ::livestore_schema::value_schema::struct_([
@@ -3489,6 +4281,11 @@ impl ::livestore_schema::SchemaType for Signature {
 impl ::livestore_schema::SchemaType for Submission {
     fn schema() -> ::livestore_schema::ValueSchema {
         <i64 as ::livestore_schema::SchemaType>::schema()
+    }
+}
+impl ::livestore_schema::SchemaType for SubmissionWithdrawnReason {
+    fn schema() -> ::livestore_schema::ValueSchema {
+        ::livestore_schema::value_schema::literals(["requested", "replaced"])
     }
 }
 impl ::livestore_schema::SchemaType for Target {
@@ -3582,12 +4379,84 @@ pub const SCHEMA: ::weir_instance::Version<'static> = ::weir_instance::Version {
     ),
     files: &[
         (
+            "CombinationFailed",
+            "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"CombinationFailed\",\n  \"description\": \"A combination can't land as it is.\",\n  \"x-permission\": \"boomdrive.host.report\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"event_id\",\n    \"repository\",\n    \"branch\",\n    \"branch_has_remote\",\n    \"host\",\n    \"cause\",\n    \"at\",\n    \"combination_id\",\n    \"reason\",\n    \"failed_checks\",\n    \"unsigned_checks\",\n    \"blames_submission\",\n    \"lead_term\"\n  ],\n  \"properties\": {\n    \"event_id\": {\n      \"type\": \"string\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"repository\": {\n      \"type\": \"string\"\n    },\n    \"branch\": {\n      \"type\": \"string\"\n    },\n    \"branch_has_remote\": {\n      \"type\": \"boolean\",\n      \"description\": \"False for a branch that only this computer has.\"\n    },\n    \"host\": {\n      \"type\": \"string\",\n      \"description\": \"The computer that wrote the event.\"\n    },\n    \"cause\": {\n      \"type\": \"string\",\n      \"description\": \"The request or the event that made Sluice write this one, by its id.\"\n    },\n    \"at\": {\n      \"type\": \"string\",\n      \"format\": \"date-time\"\n    },\n    \"combination_id\": {\n      \"type\": \"string\"\n    },\n    \"reason\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"checks_failed\",\n        \"timed_out\",\n        \"no_result\",\n        \"settings_invalid\"\n      ]\n    },\n    \"failed_checks\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"unsigned_checks\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      },\n      \"description\": \"Passed, but without a valid signature.\"\n    },\n    \"blames_submission\": {\n      \"type\": \"boolean\",\n      \"description\": \"False blames nobody, as when no host was found.\"\n    },\n    \"lead_term\": {\n      \"type\": \"integer\",\n      \"description\": \"How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.\",\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    }\n  },\n  \"examples\": [\n    {\n      \"event_id\": \"0190b1c2-001a-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"acme/shop\",\n      \"branch\": \"main\",\n      \"branch_has_remote\": true,\n      \"host\": \"studio\",\n      \"cause\": \"0190b1c2-001b-7c3e-9e21-4f0d6b7c8a91\",\n      \"at\": \"2026-12-25T09:20:00Z\",\n      \"combination_id\": \"c17\",\n      \"reason\": \"checks_failed\",\n      \"failed_checks\": [\n        \"cli:test\"\n      ],\n      \"unsigned_checks\": [],\n      \"blames_submission\": true,\n      \"lead_term\": 7\n    }\n  ]\n}\n",
+        ),
+        (
+            "CombinationFormed",
+            "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"CombinationFormed\",\n  \"description\": \"Submissions were merged onto the branch, in order, as one commit to test.\",\n  \"x-permission\": \"boomdrive.host.report\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"event_id\",\n    \"repository\",\n    \"branch\",\n    \"branch_has_remote\",\n    \"host\",\n    \"cause\",\n    \"at\",\n    \"combination_id\",\n    \"branch_revision\",\n    \"combined_revision\",\n    \"submission_ids\",\n    \"lead_term\"\n  ],\n  \"properties\": {\n    \"event_id\": {\n      \"type\": \"string\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"repository\": {\n      \"type\": \"string\"\n    },\n    \"branch\": {\n      \"type\": \"string\"\n    },\n    \"branch_has_remote\": {\n      \"type\": \"boolean\",\n      \"description\": \"False for a branch that only this computer has.\"\n    },\n    \"host\": {\n      \"type\": \"string\",\n      \"description\": \"The computer that wrote the event.\"\n    },\n    \"cause\": {\n      \"type\": \"string\",\n      \"description\": \"The request or the event that made Sluice write this one, by its id.\"\n    },\n    \"at\": {\n      \"type\": \"string\",\n      \"format\": \"date-time\"\n    },\n    \"combination_id\": {\n      \"type\": \"string\"\n    },\n    \"branch_revision\": {\n      \"type\": \"string\",\n      \"pattern\": \"^([0-9a-f]{40}|[0-9a-f]{64})$\",\n      \"description\": \"The branch's commit it was merged onto.\"\n    },\n    \"combined_revision\": {\n      \"type\": \"string\",\n      \"pattern\": \"^([0-9a-f]{40}|[0-9a-f]{64})$\",\n      \"description\": \"The commit to test.\"\n    },\n    \"submission_ids\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      },\n      \"description\": \"In order.\"\n    },\n    \"lead_term\": {\n      \"type\": \"integer\",\n      \"description\": \"How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.\",\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    }\n  },\n  \"examples\": [\n    {\n      \"event_id\": \"0190b1c2-000b-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"acme/shop\",\n      \"branch\": \"main\",\n      \"branch_has_remote\": true,\n      \"host\": \"studio\",\n      \"cause\": \"0190b1c2-000c-7c3e-9e21-4f0d6b7c8a91\",\n      \"at\": \"2026-12-25T09:20:00Z\",\n      \"combination_id\": \"c17\",\n      \"branch_revision\": \"4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f\",\n      \"combined_revision\": \"9b2d7c1e0f3a4b5c6d7e8f901a2b3c4d5e6f7a8b\",\n      \"submission_ids\": [\n        \"s2c9d\",\n        \"s8f3k\"\n      ],\n      \"lead_term\": 7\n    }\n  ]\n}\n",
+        ),
+        (
             "Decided",
             "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"description\": \"One decision of sluice, whole: the branch, what the decision read, and what it changes. It stands only where the last event of each thing that it read is still the one that it names, or where the thing still has none, by the events of this version that stood before it. It then becomes the last event of each thing that the descriptions of its changes name. The runs, the submissions and the work that a change does not name are those that the event read. A decision that does not stand changes nothing, and each copy keeps it with why. The things of a branch with no remote are those of its owner alone. The cloud takes no event above 900,000 bytes, so a decision that would be larger is made smaller or refused before its commit.\",\n  \"x-permission\": \"boomdrive.host.report\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"id\",\n    \"repository\",\n    \"branch\",\n    \"owner\",\n    \"computer\",\n    \"at\",\n    \"read\",\n    \"changes\"\n  ],\n  \"properties\": {\n    \"id\": {\n      \"$ref\": \"shared.schema.json#/$defs/event_id\",\n      \"description\": \"The decision's own id. The store numbers its events again when it orders them, so a number cannot name one.\"\n    },\n    \"repository\": {\n      \"$ref\": \"shared.schema.json#/$defs/repository\",\n      \"description\": \"The repository.\"\n    },\n    \"branch\": {\n      \"$ref\": \"shared.schema.json#/$defs/branch_or_none\",\n      \"description\": \"The branch, or null where each change is a fact of a computer and not of a branch.\"\n    },\n    \"owner\": {\n      \"$ref\": \"shared.schema.json#/$defs/id_or_none\",\n      \"description\": \"The client id of the store that alone keeps the branch, for a branch with no remote, or null for every other branch.\"\n    },\n    \"computer\": {\n      \"$ref\": \"shared.schema.json#/$defs/name\",\n      \"description\": \"The computer that decided.\"\n    },\n    \"at\": {\n      \"$ref\": \"shared.schema.json#/$defs/time\",\n      \"description\": \"When it was decided.\"\n    },\n    \"read\": {\n      \"description\": \"Each thing that the decision read. Empty for a fact, which rests on nothing.\",\n      \"type\": \"array\",\n      \"items\": {\n        \"$ref\": \"shared.schema.json#/$defs/read\"\n      },\n      \"maxItems\": 256\n    },\n    \"changes\": {\n      \"description\": \"What the decision changes, in order.\",\n      \"type\": \"array\",\n      \"items\": {\n        \"$ref\": \"shared.schema.json#/$defs/change\"\n      },\n      \"maxItems\": 300,\n      \"minItems\": 1\n    }\n  },\n  \"examples\": [\n    {\n      \"id\": \"0190b1c2-0001-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"numbers\",\n          \"event\": \"0190b1c2-0100-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"work\",\n          \"work\": \"change/wrap-lines\",\n          \"event\": null\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"Submitted\",\n          \"submission\": 42,\n          \"head\": \"4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f\",\n          \"work\": \"change/wrap-lines\",\n          \"agent\": \"wrap-lines\",\n          \"from_head\": null,\n          \"host\": null,\n          \"subject\": null,\n          \"submitted_at\": \"2026-12-25T09:20:00Z\",\n          \"attempt\": 1,\n          \"after\": [],\n          \"priority\": 0,\n          \"group\": null,\n          \"drive\": null,\n          \"promotion_policy\": \"auto\",\n          \"takes\": null\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0002-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"numbers\",\n          \"event\": \"0190b1c2-0110-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"work\",\n          \"work\": \"change/wrap-lines\",\n          \"event\": \"0190b1c2-0111-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"sub\",\n          \"submission\": 42,\n          \"event\": \"0190b1c2-0112-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"Withdrawn\",\n          \"submission\": 42,\n          \"by\": \"studio\",\n          \"handed_over_to\": null\n        },\n        {\n          \"change\": \"Submitted\",\n          \"submission\": 43,\n          \"head\": \"4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f\",\n          \"work\": \"change/wrap-lines\",\n          \"agent\": \"wrap-lines\",\n          \"from_head\": null,\n          \"host\": null,\n          \"subject\": null,\n          \"submitted_at\": \"2026-12-25T09:20:00Z\",\n          \"attempt\": 2,\n          \"after\": [\n            41\n          ],\n          \"priority\": 0,\n          \"group\": \"g-3\",\n          \"drive\": null,\n          \"promotion_policy\": \"auto\",\n          \"takes\": null\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0003-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"sub\",\n          \"submission\": 42,\n          \"event\": \"0190b1c2-0120-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"Amended\",\n          \"submission\": 42,\n          \"after\": [],\n          \"priority\": 10\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0004-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"queue\",\n          \"event\": \"0190b1c2-0130-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-0131-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"sub\",\n          \"submission\": 42,\n          \"event\": \"0190b1c2-0132-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"Conflicted\",\n          \"submission\": 42,\n          \"on\": \"1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d\",\n          \"paths\": [\n            \"src/lines.rs\"\n          ],\n          \"paths_left_out\": 0,\n          \"with\": [\n            41\n          ]\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0005-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"queue\",\n          \"event\": \"0190b1c2-0140-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-0141-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"sub\",\n          \"submission\": 42,\n          \"event\": \"0190b1c2-0142-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"Combined\",\n          \"combination\": \"c-17\",\n          \"on\": \"1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d\",\n          \"revision\": \"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d\",\n          \"submissions\": [\n            42\n          ],\n          \"every_check\": false,\n          \"runs\": [\n            {\n              \"run\": \"r-31\",\n              \"system\": null,\n              \"checks\": [\n                \"cli:test\",\n                \"ui:test\"\n              ],\n              \"no_replay\": false,\n              \"follows\": null\n            }\n          ]\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0006-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"queue\",\n          \"event\": \"0190b1c2-0150-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-0151-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"comb\",\n          \"combination\": \"c-17\",\n          \"event\": \"0190b1c2-0152-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"run\",\n          \"run\": \"r-31\",\n          \"event\": \"0190b1c2-0153-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"CombinationDropped\",\n          \"combination\": \"c-17\",\n          \"why\": \"submission 41 was withdrawn\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0007-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-0160-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"comb\",\n          \"combination\": \"c-17\",\n          \"event\": \"0190b1c2-0161-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"RunOpened\",\n          \"run\": \"r-32\",\n          \"combination\": \"c-17\",\n          \"system\": null,\n          \"checks\": [\n            \"cli:test\"\n          ],\n          \"follows\": \"r-31\",\n          \"no_replay\": true\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0008-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-0170-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"run\",\n          \"run\": \"r-31\",\n          \"event\": \"0190b1c2-0171-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"claim\",\n          \"run\": \"r-31\",\n          \"event\": null\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"RunClaimed\",\n          \"run\": \"r-31\",\n          \"by\": \"studio\",\n          \"place\": null\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0009-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-0180-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"run\",\n          \"run\": \"r-31\",\n          \"event\": \"0190b1c2-0181-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"RunDispatched\",\n          \"run\": \"r-31\",\n          \"pool\": \"linux\",\n          \"dispatched_at\": \"2026-12-25T09:21:30Z\",\n          \"unanswered\": null\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-000a-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"run\",\n          \"run\": \"r-31\",\n          \"event\": \"0190b1c2-0190-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"RunStarted\",\n          \"run\": \"r-31\",\n          \"handle\": \"sluice/try/main/17\",\n          \"started_at\": \"2026-12-25T09:21:40Z\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-000b-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"claim\",\n          \"run\": \"r-31\",\n          \"event\": \"0190b1c2-01a0-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"RunEnded\",\n          \"run\": \"r-31\",\n          \"outcomes\": [\n            {\n              \"check\": \"cli:test\",\n              \"outcome\": \"passed\",\n              \"why\": null,\n              \"failed_by\": null,\n              \"failed_by_left_out\": 0\n            },\n            {\n              \"check\": \"ui:test\",\n              \"outcome\": \"failed\",\n              \"why\": null,\n              \"failed_by\": null,\n              \"failed_by_left_out\": 0\n            }\n          ],\n          \"timed_out\": false,\n          \"why\": null,\n          \"untaken\": false,\n          \"never_cached\": [],\n          \"kept_out\": [],\n          \"detail\": {\n            \"took_ms\": 48210,\n            \"estimate_ms\": 120000,\n            \"changed\": [\n              \"src/lines.rs\"\n            ],\n            \"changed_left_out\": 0\n          },\n          \"output\": {\n            \"digest\": \"5555555555555555555555555555555555555555555555555555555555555555\",\n            \"host\": \"studio\"\n          },\n          \"page\": null\n        },\n        {\n          \"change\": \"ResultRecorded\",\n          \"check\": \"cli:test\",\n          \"key\": \"8f14e45fceea167a5a36dedd4bea2543\",\n          \"outcome\": \"pass\",\n          \"kind\": \"ran\",\n          \"host\": \"studio\",\n          \"executor\": {\n            \"kind\": \"sandbox\",\n            \"confined\": true,\n            \"processors\": 3,\n            \"memory_bytes\": null,\n            \"network\": \"localhost\",\n            \"docker\": false,\n            \"grant\": \"sb2:7f3a\"\n          },\n          \"combination\": \"c-17\",\n          \"system\": null,\n          \"signer\": null,\n          \"took_ms\": 30100,\n          \"attempts\": 1,\n          \"tests\": null,\n          \"figures\": {\n            \"cpu_ms\": 61000,\n            \"peak_memory_bytes\": 734003200,\n            \"unmeasured\": null,\n            \"run_cpu_ms\": null,\n            \"run_peak_memory_bytes\": null\n          }\n        },\n        {\n          \"change\": \"ResultRecorded\",\n          \"check\": \"ui:test\",\n          \"key\": \"c9f0f895fb98ab9159f51fd0297e236d\",\n          \"outcome\": \"fail\",\n          \"kind\": \"ran\",\n          \"host\": \"studio\",\n          \"executor\": null,\n          \"combination\": \"c-17\",\n          \"system\": null,\n          \"signer\": null,\n          \"took_ms\": null,\n          \"attempts\": null,\n          \"tests\": {\n            \"digest\": \"6666666666666666666666666666666666666666666666666666666666666666\",\n            \"host\": null\n          },\n          \"figures\": null\n        },\n        {\n          \"change\": \"ResultSigned\",\n          \"run\": \"r-31\",\n          \"revision\": null,\n          \"combination\": \"c-17\",\n          \"system\": null,\n          \"signer\": \"studio\",\n          \"payload\": \"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEifQ==\",\n          \"payload_type\": \"application/vnd.in-toto+json\",\n          \"signatures\": [\n            {\n              \"keyid\": \"studio\",\n              \"sig\": \"c2lnbmF0dXJl\"\n            }\n          ],\n          \"bundle\": null\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-000c-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"run\",\n          \"run\": \"r-31\",\n          \"event\": \"0190b1c2-01b0-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"RunLost\",\n          \"run\": \"r-31\",\n          \"host\": \"studio\",\n          \"system\": null,\n          \"not_run\": [\n            {\n              \"task\": \"cli:test\",\n              \"reason\": \"the computer slept\",\n              \"key\": null\n            }\n          ],\n          \"counts\": true\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-000d-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-01c0-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"claim\",\n          \"run\": \"r-31\",\n          \"event\": \"0190b1c2-01c1-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"ClaimLapsed\",\n          \"run\": \"r-31\",\n          \"host\": \"studio\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-000e-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-01d0-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"run\",\n          \"run\": \"r-31\",\n          \"event\": \"0190b1c2-01d1-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"RunClosed\",\n          \"run\": \"r-31\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-000f-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-01e0-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"run\",\n          \"run\": \"r-31\",\n          \"event\": \"0190b1c2-01e1-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"RunUnplaceable\",\n          \"run\": \"r-31\",\n          \"why\": \"no computer runs x86_64-linux\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0010-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [],\n      \"changes\": [\n        {\n          \"change\": \"RunDeclined\",\n          \"run\": \"r-31\",\n          \"host\": \"studio\",\n          \"why\": \"it has no Docker\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0011-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"queue\",\n          \"event\": \"0190b1c2-0200-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-0201-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"comb\",\n          \"combination\": \"c-17\",\n          \"event\": \"0190b1c2-0202-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"run\",\n          \"run\": \"r-31\",\n          \"event\": \"0190b1c2-0203-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"sub\",\n          \"submission\": 42,\n          \"event\": \"0190b1c2-0204-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"Judged\",\n          \"combination\": \"c-17\",\n          \"result\": \"failed\",\n          \"failed\": [\n            {\n              \"task\": \"ui:test\",\n              \"hash\": \"c9f0f895fb98ab9159f51fd0297e236d\",\n              \"system\": null,\n              \"not_run\": null,\n              \"failed_by\": [],\n              \"failed_by_left_out\": 0,\n              \"unsigned\": null,\n              \"unsigned_pass\": null,\n              \"flaky\": null\n            }\n          ],\n          \"unsigned\": [],\n          \"unproven\": [],\n          \"uncounted\": [],\n          \"quarantined\": [],\n          \"quarantine_unread\": null,\n          \"window\": 2\n        },\n        {\n          \"change\": \"Blamed\",\n          \"submission\": 42,\n          \"combination\": \"c-17\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0012-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"queue\",\n          \"event\": \"0190b1c2-0210-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-0211-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"comb\",\n          \"combination\": \"c-17\",\n          \"event\": \"0190b1c2-0212-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"run\",\n          \"run\": \"r-31\",\n          \"event\": \"0190b1c2-0213-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"sub\",\n          \"submission\": 42,\n          \"event\": \"0190b1c2-0214-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"Judged\",\n          \"combination\": \"c-17\",\n          \"result\": \"passed\",\n          \"failed\": [],\n          \"unsigned\": [],\n          \"unproven\": [],\n          \"uncounted\": [],\n          \"quarantined\": [],\n          \"quarantine_unread\": null,\n          \"window\": 2\n        },\n        {\n          \"change\": \"LandingStarted\",\n          \"from\": \"1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d\",\n          \"to\": \"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d\",\n          \"commits\": [\n            {\n              \"submission\": 42,\n              \"commit\": \"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d\",\n              \"tested\": \"c-17\"\n            }\n          ],\n          \"beside\": false,\n          \"covering\": null\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0013-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"queue\",\n          \"event\": \"0190b1c2-0220-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-0221-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"LandingRefused\",\n          \"words\": \"protected branch hook declined\",\n          \"at\": \"2026-12-25T09:25:10Z\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0014-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"queue\",\n          \"event\": \"0190b1c2-0230-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-0231-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"sub\",\n          \"submission\": 42,\n          \"event\": \"0190b1c2-0232-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"LandingDropped\",\n          \"why\": \"the branch moved\",\n          \"found\": \"0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0015-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"queue\",\n          \"event\": \"0190b1c2-0240-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-0241-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"Landed\",\n          \"commits\": [\n            {\n              \"submission\": 42,\n              \"commit\": \"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d\",\n              \"tested\": \"c-17\"\n            }\n          ],\n          \"how\": \"tested\"\n        },\n        {\n          \"change\": \"ReleaseDecided\",\n          \"places\": [\n            \"sluice/try/main/16\"\n          ]\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0016-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"queue\",\n          \"event\": \"0190b1c2-0250-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-0251-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"BranchMoved\",\n          \"from\": \"1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d\",\n          \"to\": \"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0017-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"bolt/lines\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"queue\",\n          \"event\": \"0190b1c2-0260-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-0261-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"BranchCreated\",\n          \"made_from\": \"main\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0049-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"bolt/lines\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"queue\",\n          \"event\": \"0190b1c2-0490-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-0491-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"BranchSetAside\",\n          \"ref\": \"refs/heads/ended/bolt/lines/1\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0018-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"queue\",\n          \"event\": \"0190b1c2-0270-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-0271-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"BranchHeld\",\n          \"read\": \"1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d\",\n          \"lacks\": \"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0019-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"queue\",\n          \"event\": \"0190b1c2-0280-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"BranchAccepted\",\n          \"revision\": \"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d\",\n          \"lacked\": \"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-001a-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"queue\",\n          \"event\": \"0190b1c2-0290-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-0291-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"KeyHeld\",\n          \"check\": \"cli:test\",\n          \"of\": \"key\",\n          \"file\": \"schemas/cli.json\",\n          \"why\": \"the key names a file that is not there\",\n          \"combination\": \"c-17\",\n          \"revision\": \"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d\",\n          \"submissions\": [\n            42\n          ]\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-001b-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"queue\",\n          \"event\": \"0190b1c2-02a0-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-02a1-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"KeyHoldEnded\",\n          \"check\": \"cli:test\",\n          \"of\": \"key\",\n          \"revision\": \"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-001c-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"queue\",\n          \"event\": \"0190b1c2-02b0-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-02b1-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"LeadTaken\",\n          \"host\": \"studio\",\n          \"client\": \"k3v9x2\",\n          \"from\": \"atlas\",\n          \"take\": 2\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-001d-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-02c0-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"LeadKept\",\n          \"host\": \"studio\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-001e-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [],\n      \"changes\": [\n        {\n          \"change\": \"PlaceReleased\",\n          \"place\": \"sluice/try/main/17\",\n          \"worktree\": \"change/wrap-lines\",\n          \"ran\": true,\n          \"failed\": null,\n          \"forced\": null,\n          \"gone\": false\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-001f-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [],\n      \"changes\": [\n        {\n          \"change\": \"ReleaseFailed\",\n          \"place\": \"sluice/try/main/17\",\n          \"host\": \"studio\",\n          \"failed\": \"docker compose down exited 1\",\n          \"tries\": 3,\n          \"stopped\": true\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0020-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [],\n      \"changes\": [\n        {\n          \"change\": \"CopyBehind\",\n          \"host\": \"studio\",\n          \"holds\": null,\n          \"lacks\": \"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d\",\n          \"why\": \"the worktree has changes\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0021-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [],\n      \"changes\": [\n        {\n          \"change\": \"CopyLevelled\",\n          \"host\": \"studio\",\n          \"holds\": \"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0022-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [],\n      \"changes\": [\n        {\n          \"change\": \"WriteRefused\",\n          \"host\": \"studio\",\n          \"ref\": \"refs/heads/main\",\n          \"command\": \"git push\",\n          \"from\": \"1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d\",\n          \"to\": null,\n          \"times\": 2,\n          \"first_at\": \"2026-12-25T08:00:00Z\",\n          \"last_at\": \"2026-12-25T08:05:00Z\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0023-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [],\n      \"changes\": [\n        {\n          \"change\": \"WriteRefusalEnded\",\n          \"host\": \"studio\",\n          \"ref\": \"refs/heads/main\",\n          \"command\": \"git push\",\n          \"from\": \"1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d\",\n          \"to\": null,\n          \"times\": 2,\n          \"first_at\": \"2026-12-25T08:00:00Z\",\n          \"last_at\": \"2026-12-25T08:05:00Z\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0024-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [],\n      \"changes\": [\n        {\n          \"change\": \"ProofMissing\",\n          \"host\": \"studio\",\n          \"why\": \"the runner kept no report\",\n          \"since_at\": \"2026-12-25T08:00:00Z\",\n          \"runs\": 2\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0025-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [],\n      \"changes\": [\n        {\n          \"change\": \"ProofKept\",\n          \"host\": \"studio\",\n          \"why\": \"the runner kept no report\",\n          \"since_at\": \"2026-12-25T08:00:00Z\",\n          \"runs\": 2\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0026-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [],\n      \"changes\": [\n        {\n          \"change\": \"StartFailed\",\n          \"host\": \"studio\",\n          \"system\": null,\n          \"step\": \"fetch\",\n          \"words\": \"no space left on device\",\n          \"since_at\": \"2026-12-25T08:00:00Z\",\n          \"runs\": 2,\n          \"asked\": false\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0027-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [],\n      \"changes\": [\n        {\n          \"change\": \"StartedAgain\",\n          \"host\": \"studio\",\n          \"system\": null,\n          \"step\": \"fetch\",\n          \"words\": \"no space left on device\",\n          \"since_at\": \"2026-12-25T08:00:00Z\",\n          \"runs\": 2,\n          \"asked\": false\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0028-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [],\n      \"changes\": [\n        {\n          \"change\": \"ReadRefused\",\n          \"host\": \"studio\",\n          \"remote\": \"origin\",\n          \"asked\": \"git fetch origin main\",\n          \"said\": \"connection timed out\",\n          \"of\": \"remote\",\n          \"since_at\": \"2026-12-25T08:00:00Z\",\n          \"rounds\": 4\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0029-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [],\n      \"changes\": [\n        {\n          \"change\": \"ReadAgain\",\n          \"host\": \"studio\",\n          \"remote\": \"origin\",\n          \"asked\": \"git fetch origin main\",\n          \"said\": \"connection timed out\",\n          \"of\": \"remote\",\n          \"since_at\": \"2026-12-25T08:00:00Z\",\n          \"rounds\": 4\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-002a-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": null,\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [],\n      \"changes\": [\n        {\n          \"change\": \"HostAlive\",\n          \"host\": \"studio\",\n          \"signer\": null,\n          \"system\": \"aarch64-darwin\",\n          \"systems\": [\n            \"aarch64-darwin\"\n          ],\n          \"held\": 1,\n          \"bound\": 4,\n          \"drained\": false,\n          \"allocation\": {\n            \"cores\": 12,\n            \"memory_bytes\": 34359738368\n          },\n          \"holds\": {\n            \"cores\": 3,\n            \"memory_bytes\": 8589934592\n          },\n          \"share\": 3\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-002b-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"queue\",\n          \"event\": \"0190b1c2-03a0-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-03a1-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"ChecksAsked\",\n          \"ask\": \"a-5\",\n          \"revision\": \"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d\",\n          \"checks\": [\n            {\n              \"check\": \"#check-slow\",\n              \"tasks\": [\n                \"cli:slow\"\n              ],\n              \"by\": \"studio\"\n            }\n          ],\n          \"runs\": [\n            {\n              \"run\": \"r-40\",\n              \"system\": null,\n              \"checks\": [\n                \"cli:slow\"\n              ],\n              \"no_replay\": false,\n              \"follows\": null\n            }\n          ]\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-002c-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"queue\",\n          \"event\": \"0190b1c2-03b0-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-03b1-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"AskFailed\",\n          \"ask\": \"a-5\",\n          \"error\": \"the commit holds no such task\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-002d-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"lead\",\n          \"event\": \"0190b1c2-03c0-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"ActStarted\",\n          \"act\": \"0190b1c2-7a10-7c3e-9e21-4f0d6b7c8a91\",\n          \"kind\": \"push_ref\",\n          \"target\": \"refs/heads/main\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-002e-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"act\",\n          \"act\": \"0190b1c2-7a10-7c3e-9e21-4f0d6b7c8a91\",\n          \"event\": \"0190b1c2-03d0-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"ActEnded\",\n          \"act\": \"0190b1c2-7a10-7c3e-9e21-4f0d6b7c8a91\",\n          \"outcome\": \"done\",\n          \"why\": null,\n          \"forge_id\": null\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-002f-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [],\n      \"changes\": [\n        {\n          \"change\": \"OutcomeNotDelivered\",\n          \"submission\": 42,\n          \"key\": \"42:landed\",\n          \"why\": \"no reader took it\"\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0030-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": \"k3v9x2\",\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"numbers\",\n          \"event\": null\n        },\n        {\n          \"entity\": \"work\",\n          \"work\": \"change/fix-typo\",\n          \"event\": null\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"Submitted\",\n          \"submission\": 1,\n          \"head\": \"4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f\",\n          \"work\": \"change/fix-typo\",\n          \"agent\": \"fix-typo\",\n          \"from_head\": null,\n          \"host\": null,\n          \"subject\": null,\n          \"submitted_at\": \"2026-12-25T09:20:00Z\",\n          \"attempt\": 1,\n          \"after\": [],\n          \"priority\": 0,\n          \"group\": null,\n          \"drive\": null,\n          \"promotion_policy\": \"auto\",\n          \"takes\": null\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0050-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"bolt/lines\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"numbers\",\n          \"event\": \"0190b1c2-0500-7c3e-9e21-4f0d6b7c8a91\"\n        },\n        {\n          \"entity\": \"work\",\n          \"work\": \"main\",\n          \"event\": null\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"Submitted\",\n          \"submission\": 43,\n          \"head\": \"7c6b5a4f4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d\",\n          \"work\": \"main\",\n          \"agent\": \"sluice\",\n          \"from_head\": null,\n          \"host\": null,\n          \"subject\": null,\n          \"submitted_at\": \"2026-12-25T09:20:00Z\",\n          \"attempt\": 1,\n          \"after\": [],\n          \"priority\": 0,\n          \"group\": null,\n          \"drive\": null,\n          \"promotion_policy\": \"auto\",\n          \"takes\": {\n            \"branch\": \"main\",\n            \"revision\": \"7c6b5a4f4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d\"\n          }\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0051-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [],\n      \"changes\": [\n        {\n          \"change\": \"SessionChecked\",\n          \"revision\": \"4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f\",\n          \"worktree\": \"change--wrap-lines\",\n          \"host\": \"studio\",\n          \"system\": null,\n          \"signer\": \"sessions\",\n          \"executor\": {\n            \"kind\": \"open\",\n            \"confined\": false,\n            \"processors\": null,\n            \"memory_bytes\": null,\n            \"network\": null,\n            \"docker\": true,\n            \"grant\": null\n          },\n          \"results\": [\n            {\n              \"check\": \"cli:test\",\n              \"key\": \"8f14e45fceea167a5a36dedd4bea2543\",\n              \"outcome\": \"pass\",\n              \"took_ms\": 30100,\n              \"attempts\": 1,\n              \"tests\": null,\n              \"figures\": null\n            }\n          ]\n        },\n        {\n          \"change\": \"ResultSigned\",\n          \"run\": null,\n          \"revision\": \"4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f\",\n          \"combination\": null,\n          \"system\": null,\n          \"signer\": \"sessions\",\n          \"payload\": \"eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEifQ==\",\n          \"payload_type\": \"application/vnd.in-toto+json\",\n          \"signatures\": [\n            {\n              \"keyid\": \"sessions\",\n              \"sig\": \"c2lnbmF0dXJl\"\n            }\n          ],\n          \"bundle\": null\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0052-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"act\",\n          \"act\": \"0190b1c2-7a11-7c3e-9e21-4f0d6b7c8a91\",\n          \"event\": \"0190b1c2-0520-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"ActEnded\",\n          \"act\": \"0190b1c2-7a11-7c3e-9e21-4f0d6b7c8a91\",\n          \"outcome\": \"unknown\",\n          \"why\": \"the comment could not be looked for: GitHub did not answer\",\n          \"forge_id\": null\n        }\n      ]\n    },\n    {\n      \"id\": \"0190b1c2-0053-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"o/r\",\n      \"branch\": \"main\",\n      \"owner\": null,\n      \"computer\": \"studio\",\n      \"at\": \"2026-12-25T09:26:00Z\",\n      \"read\": [\n        {\n          \"entity\": \"claim\",\n          \"run\": \"r-41\",\n          \"event\": \"0190b1c2-0530-7c3e-9e21-4f0d6b7c8a91\"\n        }\n      ],\n      \"changes\": [\n        {\n          \"change\": \"RunEnded\",\n          \"run\": \"r-41\",\n          \"outcomes\": [\n            {\n              \"check\": \"api:test\",\n              \"outcome\": \"failed\",\n              \"why\": null,\n              \"failed_by\": null,\n              \"failed_by_left_out\": 0\n            },\n            {\n              \"check\": \"root:test\",\n              \"outcome\": \"none\",\n              \"why\": \"a task that it depends on failed\",\n              \"failed_by\": \"api:test\",\n              \"failed_by_left_out\": 0\n            }\n          ],\n          \"timed_out\": false,\n          \"why\": null,\n          \"untaken\": false,\n          \"never_cached\": [],\n          \"kept_out\": [],\n          \"detail\": null,\n          \"output\": {\n            \"digest\": \"7777777777777777777777777777777777777777777777777777777777777777\",\n            \"host\": null\n          },\n          \"page\": \"https://github.com/o/r/actions/runs/101/job/202\"\n        }\n      ]\n    }\n  ]\n}\n",
         ),
         (
+            "LandingCancelled",
+            "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"LandingCancelled\",\n  \"description\": \"A landing won't be made, and its submissions wait again.\",\n  \"x-permission\": \"boomdrive.host.report\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"event_id\",\n    \"repository\",\n    \"branch\",\n    \"branch_has_remote\",\n    \"host\",\n    \"cause\",\n    \"at\",\n    \"landing_id\",\n    \"reason\",\n    \"branch_revision\",\n    \"lead_term\"\n  ],\n  \"properties\": {\n    \"event_id\": {\n      \"type\": \"string\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"repository\": {\n      \"type\": \"string\"\n    },\n    \"branch\": {\n      \"type\": \"string\"\n    },\n    \"branch_has_remote\": {\n      \"type\": \"boolean\",\n      \"description\": \"False for a branch that only this computer has.\"\n    },\n    \"host\": {\n      \"type\": \"string\",\n      \"description\": \"The computer that wrote the event.\"\n    },\n    \"cause\": {\n      \"type\": \"string\",\n      \"description\": \"The request or the event that made Sluice write this one, by its id.\"\n    },\n    \"at\": {\n      \"type\": \"string\",\n      \"format\": \"date-time\"\n    },\n    \"landing_id\": {\n      \"type\": \"string\"\n    },\n    \"reason\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"branch_moved\",\n        \"commit_unavailable\",\n        \"submission_left\"\n      ]\n    },\n    \"branch_revision\": {\n      \"type\": [\n        \"string\",\n        \"null\"\n      ],\n      \"pattern\": \"^([0-9a-f]{40}|[0-9a-f]{64})$\",\n      \"description\": \"Where the branch was found.\"\n    },\n    \"lead_term\": {\n      \"type\": \"integer\",\n      \"description\": \"How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.\",\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    }\n  },\n  \"examples\": [\n    {\n      \"event_id\": \"0190b1c2-0026-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"acme/shop\",\n      \"branch\": \"main\",\n      \"branch_has_remote\": true,\n      \"host\": \"studio\",\n      \"cause\": \"0190b1c2-0027-7c3e-9e21-4f0d6b7c8a91\",\n      \"at\": \"2026-12-25T09:20:00Z\",\n      \"landing_id\": \"l9\",\n      \"reason\": \"branch_moved\",\n      \"branch_revision\": \"9b2d7c1e0f3a4b5c6d7e8f901a2b3c4d5e6f7a8b\",\n      \"lead_term\": 7\n    }\n  ]\n}\n",
+        ),
+        (
+            "LandingCompleted",
+            "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"LandingCompleted\",\n  \"description\": \"The branch now has the landing, so every submission in it has landed.\",\n  \"x-permission\": \"boomdrive.host.report\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"event_id\",\n    \"repository\",\n    \"branch\",\n    \"branch_has_remote\",\n    \"host\",\n    \"cause\",\n    \"at\",\n    \"landing_id\",\n    \"lead_term\"\n  ],\n  \"properties\": {\n    \"event_id\": {\n      \"type\": \"string\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"repository\": {\n      \"type\": \"string\"\n    },\n    \"branch\": {\n      \"type\": \"string\"\n    },\n    \"branch_has_remote\": {\n      \"type\": \"boolean\",\n      \"description\": \"False for a branch that only this computer has.\"\n    },\n    \"host\": {\n      \"type\": \"string\",\n      \"description\": \"The computer that wrote the event.\"\n    },\n    \"cause\": {\n      \"type\": \"string\",\n      \"description\": \"The request or the event that made Sluice write this one, by its id.\"\n    },\n    \"at\": {\n      \"type\": \"string\",\n      \"format\": \"date-time\"\n    },\n    \"landing_id\": {\n      \"type\": \"string\"\n    },\n    \"lead_term\": {\n      \"type\": \"integer\",\n      \"description\": \"How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.\",\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    }\n  },\n  \"examples\": [\n    {\n      \"event_id\": \"0190b1c2-0024-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"acme/shop\",\n      \"branch\": \"main\",\n      \"branch_has_remote\": true,\n      \"host\": \"studio\",\n      \"cause\": \"0190b1c2-0025-7c3e-9e21-4f0d6b7c8a91\",\n      \"at\": \"2026-12-25T09:20:00Z\",\n      \"landing_id\": \"l9\",\n      \"lead_term\": 7\n    }\n  ]\n}\n",
+        ),
+        (
+            "LandingPushRejected",
+            "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"LandingPushRejected\",\n  \"description\": \"The remote refused the push. The landing is held, nobody is blamed, and Sluice tries it again.\",\n  \"x-permission\": \"boomdrive.host.report\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"event_id\",\n    \"repository\",\n    \"branch\",\n    \"branch_has_remote\",\n    \"host\",\n    \"cause\",\n    \"at\",\n    \"landing_id\",\n    \"error_message\",\n    \"lead_term\"\n  ],\n  \"properties\": {\n    \"event_id\": {\n      \"type\": \"string\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"repository\": {\n      \"type\": \"string\"\n    },\n    \"branch\": {\n      \"type\": \"string\"\n    },\n    \"branch_has_remote\": {\n      \"type\": \"boolean\",\n      \"description\": \"False for a branch that only this computer has.\"\n    },\n    \"host\": {\n      \"type\": \"string\",\n      \"description\": \"The computer that wrote the event.\"\n    },\n    \"cause\": {\n      \"type\": \"string\",\n      \"description\": \"The request or the event that made Sluice write this one, by its id.\"\n    },\n    \"at\": {\n      \"type\": \"string\",\n      \"format\": \"date-time\"\n    },\n    \"landing_id\": {\n      \"type\": \"string\"\n    },\n    \"error_message\": {\n      \"type\": \"string\"\n    },\n    \"lead_term\": {\n      \"type\": \"integer\",\n      \"description\": \"How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.\",\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    }\n  },\n  \"examples\": [\n    {\n      \"event_id\": \"0190b1c2-0022-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"acme/shop\",\n      \"branch\": \"main\",\n      \"branch_has_remote\": true,\n      \"host\": \"studio\",\n      \"cause\": \"0190b1c2-0023-7c3e-9e21-4f0d6b7c8a91\",\n      \"at\": \"2026-12-25T09:20:00Z\",\n      \"landing_id\": \"l9\",\n      \"error_message\": \"The remote is read-only.\",\n      \"lead_term\": 7\n    }\n  ]\n}\n",
+        ),
+        (
+            "LandingStarted",
+            "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"LandingStarted\",\n  \"description\": \"Sluice is about to push a landing.\",\n  \"x-permission\": \"boomdrive.host.report\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"event_id\",\n    \"repository\",\n    \"branch\",\n    \"branch_has_remote\",\n    \"host\",\n    \"cause\",\n    \"at\",\n    \"landing_id\",\n    \"from_revision\",\n    \"to_revision\",\n    \"commits\",\n    \"lead_term\"\n  ],\n  \"properties\": {\n    \"event_id\": {\n      \"type\": \"string\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"repository\": {\n      \"type\": \"string\"\n    },\n    \"branch\": {\n      \"type\": \"string\"\n    },\n    \"branch_has_remote\": {\n      \"type\": \"boolean\",\n      \"description\": \"False for a branch that only this computer has.\"\n    },\n    \"host\": {\n      \"type\": \"string\",\n      \"description\": \"The computer that wrote the event.\"\n    },\n    \"cause\": {\n      \"type\": \"string\",\n      \"description\": \"The request or the event that made Sluice write this one, by its id.\"\n    },\n    \"at\": {\n      \"type\": \"string\",\n      \"format\": \"date-time\"\n    },\n    \"landing_id\": {\n      \"type\": \"string\"\n    },\n    \"from_revision\": {\n      \"type\": \"string\",\n      \"pattern\": \"^([0-9a-f]{40}|[0-9a-f]{64})$\",\n      \"description\": \"The branch before.\"\n    },\n    \"to_revision\": {\n      \"type\": \"string\",\n      \"pattern\": \"^([0-9a-f]{40}|[0-9a-f]{64})$\",\n      \"description\": \"The branch after.\"\n    },\n    \"commits\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"submission_id\": {\n            \"type\": \"string\"\n          },\n          \"landed_revision\": {\n            \"type\": \"string\",\n            \"pattern\": \"^([0-9a-f]{40}|[0-9a-f]{64})$\",\n            \"description\": \"Its commit on the branch.\"\n          },\n          \"combination_id\": {\n            \"type\": \"string\",\n            \"description\": \"The combination that tested it.\"\n          }\n        },\n        \"required\": [\n          \"submission_id\",\n          \"landed_revision\",\n          \"combination_id\"\n        ],\n        \"additionalProperties\": false\n      },\n      \"description\": \"One per submission, in order.\"\n    },\n    \"lead_term\": {\n      \"type\": \"integer\",\n      \"description\": \"How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.\",\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    }\n  },\n  \"examples\": [\n    {\n      \"event_id\": \"0190b1c2-0020-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"acme/shop\",\n      \"branch\": \"main\",\n      \"branch_has_remote\": true,\n      \"host\": \"studio\",\n      \"cause\": \"0190b1c2-0021-7c3e-9e21-4f0d6b7c8a91\",\n      \"at\": \"2026-12-25T09:20:00Z\",\n      \"landing_id\": \"l9\",\n      \"from_revision\": \"4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f\",\n      \"to_revision\": \"9b2d7c1e0f3a4b5c6d7e8f901a2b3c4d5e6f7a8b\",\n      \"commits\": [\n        {\n          \"submission_id\": \"s8f3k\",\n          \"landed_revision\": \"4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f\",\n          \"combination_id\": \"c17\"\n        }\n      ],\n      \"lead_term\": 7\n    }\n  ]\n}\n",
+        ),
+        (
+            "LeadAcquired",
+            "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"LeadAcquired\",\n  \"description\": \"A host became the one that decides for the branch.\",\n  \"x-permission\": \"boomdrive.host.report\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"event_id\",\n    \"repository\",\n    \"branch\",\n    \"branch_has_remote\",\n    \"host\",\n    \"cause\",\n    \"at\",\n    \"lead_term\"\n  ],\n  \"properties\": {\n    \"event_id\": {\n      \"type\": \"string\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"repository\": {\n      \"type\": \"string\"\n    },\n    \"branch\": {\n      \"type\": \"string\"\n    },\n    \"branch_has_remote\": {\n      \"type\": \"boolean\",\n      \"description\": \"False for a branch that only this computer has.\"\n    },\n    \"host\": {\n      \"type\": \"string\",\n      \"description\": \"The computer that wrote the event.\"\n    },\n    \"cause\": {\n      \"type\": \"string\",\n      \"description\": \"The request or the event that made Sluice write this one, by its id.\"\n    },\n    \"at\": {\n      \"type\": \"string\",\n      \"format\": \"date-time\"\n    },\n    \"lead_term\": {\n      \"type\": \"integer\",\n      \"description\": \"One higher than any before; if another host took the same number first, this event is ignored.\",\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    }\n  },\n  \"examples\": [\n    {\n      \"event_id\": \"0190b1c2-001e-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"acme/shop\",\n      \"branch\": \"main\",\n      \"branch_has_remote\": true,\n      \"host\": \"studio\",\n      \"cause\": \"0190b1c2-001f-7c3e-9e21-4f0d6b7c8a91\",\n      \"at\": \"2026-12-25T09:20:00Z\",\n      \"lead_term\": 7\n    }\n  ]\n}\n",
+        ),
+        (
+            "MergeConflictFound",
+            "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"MergeConflictFound\",\n  \"description\": \"A submission doesn't merge onto the branch, and went back to its submitter.\",\n  \"x-permission\": \"boomdrive.host.report\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"event_id\",\n    \"repository\",\n    \"branch\",\n    \"branch_has_remote\",\n    \"host\",\n    \"cause\",\n    \"at\",\n    \"submission_id\",\n    \"branch_revision\",\n    \"conflicting_paths\",\n    \"conflicting_path_count\",\n    \"conflicting_submission_ids\",\n    \"lead_term\"\n  ],\n  \"properties\": {\n    \"event_id\": {\n      \"type\": \"string\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"repository\": {\n      \"type\": \"string\"\n    },\n    \"branch\": {\n      \"type\": \"string\"\n    },\n    \"branch_has_remote\": {\n      \"type\": \"boolean\",\n      \"description\": \"False for a branch that only this computer has.\"\n    },\n    \"host\": {\n      \"type\": \"string\",\n      \"description\": \"The computer that wrote the event.\"\n    },\n    \"cause\": {\n      \"type\": \"string\",\n      \"description\": \"The request or the event that made Sluice write this one, by its id.\"\n    },\n    \"at\": {\n      \"type\": \"string\",\n      \"format\": \"date-time\"\n    },\n    \"submission_id\": {\n      \"type\": \"string\"\n    },\n    \"branch_revision\": {\n      \"type\": \"string\",\n      \"pattern\": \"^([0-9a-f]{40}|[0-9a-f]{64})$\",\n      \"description\": \"The branch's commit at the merge.\"\n    },\n    \"conflicting_paths\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      },\n      \"description\": \"The first 50.\"\n    },\n    \"conflicting_path_count\": {\n      \"type\": \"integer\",\n      \"description\": \"All of them.\",\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    },\n    \"conflicting_submission_ids\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"lead_term\": {\n      \"type\": \"integer\",\n      \"description\": \"How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.\",\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    }\n  },\n  \"examples\": [\n    {\n      \"event_id\": \"0190b1c2-0009-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"acme/shop\",\n      \"branch\": \"main\",\n      \"branch_has_remote\": true,\n      \"host\": \"studio\",\n      \"cause\": \"0190b1c2-000a-7c3e-9e21-4f0d6b7c8a91\",\n      \"at\": \"2026-12-25T09:20:00Z\",\n      \"submission_id\": \"s8f3k\",\n      \"branch_revision\": \"9b2d7c1e0f3a4b5c6d7e8f901a2b3c4d5e6f7a8b\",\n      \"conflicting_paths\": [\n        \"src/lines.rs\"\n      ],\n      \"conflicting_path_count\": 1,\n      \"conflicting_submission_ids\": [\n        \"s2c9d\"\n      ],\n      \"lead_term\": 7\n    }\n  ]\n}\n",
+        ),
+        (
+            "RunClaimed",
+            "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"RunClaimed\",\n  \"description\": \"A host took a run, for itself or for a pool job.\",\n  \"x-permission\": \"boomdrive.host.report\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"event_id\",\n    \"repository\",\n    \"branch\",\n    \"branch_has_remote\",\n    \"host\",\n    \"cause\",\n    \"at\",\n    \"run_id\",\n    \"workspace\"\n  ],\n  \"properties\": {\n    \"event_id\": {\n      \"type\": \"string\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"repository\": {\n      \"type\": \"string\"\n    },\n    \"branch\": {\n      \"type\": \"string\"\n    },\n    \"branch_has_remote\": {\n      \"type\": \"boolean\",\n      \"description\": \"False for a branch that only this computer has.\"\n    },\n    \"host\": {\n      \"type\": \"string\",\n      \"description\": \"The computer that wrote the event.\"\n    },\n    \"cause\": {\n      \"type\": \"string\",\n      \"description\": \"The request or the event that made Sluice write this one, by its id.\"\n    },\n    \"at\": {\n      \"type\": \"string\",\n      \"format\": \"date-time\"\n    },\n    \"run_id\": {\n      \"type\": \"string\"\n    },\n    \"workspace\": {\n      \"type\": [\n        \"string\",\n        \"null\"\n      ],\n      \"description\": \"The checkout made for it.\"\n    }\n  },\n  \"examples\": [\n    {\n      \"event_id\": \"0190b1c2-000f-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"acme/shop\",\n      \"branch\": \"main\",\n      \"branch_has_remote\": true,\n      \"host\": \"studio\",\n      \"cause\": \"0190b1c2-0010-7c3e-9e21-4f0d6b7c8a91\",\n      \"at\": \"2026-12-25T09:20:00Z\",\n      \"run_id\": \"c17/0\",\n      \"workspace\": \"shop-c17-0\"\n    }\n  ]\n}\n",
+        ),
+        (
+            "RunFinished",
+            "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"RunFinished\",\n  \"description\": \"A run ended and reported.\",\n  \"x-permission\": \"boomdrive.host.report\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"event_id\",\n    \"repository\",\n    \"branch\",\n    \"branch_has_remote\",\n    \"host\",\n    \"cause\",\n    \"at\",\n    \"run_id\",\n    \"claim_event_id\",\n    \"timed_out\",\n    \"platform\",\n    \"confinement\",\n    \"isolated_from_agents\",\n    \"cpu_limit\",\n    \"memory_limit_bytes\",\n    \"network_access\",\n    \"docker_access\",\n    \"duration_ms\",\n    \"output_sha256\",\n    \"signature_event_ids\",\n    \"counts_toward_retry_limit\",\n    \"file_host\",\n    \"check_results\",\n    \"check_result_count\"\n  ],\n  \"properties\": {\n    \"event_id\": {\n      \"type\": \"string\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"repository\": {\n      \"type\": \"string\"\n    },\n    \"branch\": {\n      \"type\": \"string\"\n    },\n    \"branch_has_remote\": {\n      \"type\": \"boolean\",\n      \"description\": \"False for a branch that only this computer has.\"\n    },\n    \"host\": {\n      \"type\": \"string\",\n      \"description\": \"The computer that wrote the event.\"\n    },\n    \"cause\": {\n      \"type\": \"string\",\n      \"description\": \"The request or the event that made Sluice write this one, by its id.\"\n    },\n    \"at\": {\n      \"type\": \"string\",\n      \"format\": \"date-time\"\n    },\n    \"run_id\": {\n      \"type\": \"string\"\n    },\n    \"claim_event_id\": {\n      \"type\": \"string\",\n      \"description\": \"The claim must still be this one.\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"timed_out\": {\n      \"type\": \"boolean\"\n    },\n    \"platform\": {\n      \"type\": [\n        \"string\",\n        \"null\"\n      ]\n    },\n    \"confinement\": {\n      \"type\": [\n        \"string\",\n        \"null\"\n      ],\n      \"description\": \"What confined it.\",\n      \"pattern\": \"^(none|sandbox|container)$\"\n    },\n    \"isolated_from_agents\": {\n      \"type\": \"boolean\",\n      \"description\": \"No agent session could reach it.\"\n    },\n    \"cpu_limit\": {\n      \"type\": [\n        \"integer\",\n        \"null\"\n      ],\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    },\n    \"memory_limit_bytes\": {\n      \"type\": [\n        \"integer\",\n        \"null\"\n      ],\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    },\n    \"network_access\": {\n      \"type\": [\n        \"string\",\n        \"null\"\n      ],\n      \"pattern\": \"^(denied|localhost|allowed)$\"\n    },\n    \"docker_access\": {\n      \"type\": \"boolean\"\n    },\n    \"duration_ms\": {\n      \"type\": [\n        \"integer\",\n        \"null\"\n      ],\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    },\n    \"output_sha256\": {\n      \"type\": [\n        \"string\",\n        \"null\"\n      ],\n      \"pattern\": \"^[0-9a-f]{64}$\",\n      \"description\": \"The file with what it printed.\"\n    },\n    \"signature_event_ids\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      },\n      \"description\": \"The RunResultSigned events that belong to it.\"\n    },\n    \"counts_toward_retry_limit\": {\n      \"type\": \"boolean\",\n      \"description\": \"Some checks got no result; three such runs in a row end the retries.\"\n    },\n    \"file_host\": {\n      \"type\": [\n        \"string\",\n        \"null\"\n      ],\n      \"description\": \"The host that has the files, or null when the registry does.\"\n    },\n    \"check_results\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"check\": {\n            \"type\": \"string\"\n          },\n          \"cache_key\": {\n            \"type\": [\n              \"string\",\n              \"null\"\n            ]\n          },\n          \"outcome\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"passed\",\n              \"failed\",\n              \"no_result\"\n            ],\n            \"description\": \"What happened.\"\n          },\n          \"outcome_for_gate\": {\n            \"type\": \"string\",\n            \"enum\": [\n              \"passed\",\n              \"failed\",\n              \"no_result\"\n            ],\n            \"description\": \"Differs from outcome when only quarantined tests failed.\"\n          },\n          \"not_counted_reason\": {\n            \"type\": [\n              \"string\",\n              \"null\"\n            ],\n            \"description\": \"Why a pass does not count.\",\n            \"pattern\": \"^(unverified_cache_entry|untrusted_signer|record_not_saved)$\"\n          },\n          \"from_cache\": {\n            \"type\": \"boolean\"\n          },\n          \"never_cached\": {\n            \"type\": \"boolean\"\n          },\n          \"failed_dependencies\": {\n            \"type\": \"array\",\n            \"items\": {\n              \"type\": \"string\"\n            },\n            \"description\": \"Tasks it needed that failed.\"\n          },\n          \"missing_input_file\": {\n            \"type\": [\n              \"string\",\n              \"null\"\n            ],\n            \"description\": \"A file the check reads that is not on the branch.\"\n          },\n          \"error_message\": {\n            \"type\": [\n              \"string\",\n              \"null\"\n            ]\n          },\n          \"duration_ms\": {\n            \"type\": [\n              \"integer\",\n              \"null\"\n            ],\n            \"minimum\": 0,\n            \"maximum\": 9007199254740991\n          },\n          \"attempt_count\": {\n            \"type\": [\n              \"integer\",\n              \"null\"\n            ],\n            \"minimum\": 0,\n            \"maximum\": 9007199254740991\n          },\n          \"cpu_ms\": {\n            \"type\": [\n              \"integer\",\n              \"null\"\n            ],\n            \"minimum\": 0,\n            \"maximum\": 9007199254740991\n          },\n          \"peak_memory_bytes\": {\n            \"type\": [\n              \"integer\",\n              \"null\"\n            ],\n            \"minimum\": 0,\n            \"maximum\": 9007199254740991\n          },\n          \"failed_tests\": {\n            \"type\": \"array\",\n            \"items\": {\n              \"type\": \"string\"\n            },\n            \"description\": \"The first 50.\"\n          },\n          \"quarantined_tests_passed\": {\n            \"type\": \"array\",\n            \"items\": {\n              \"type\": \"string\"\n            }\n          },\n          \"quarantined_tests_failed\": {\n            \"type\": \"array\",\n            \"items\": {\n              \"type\": \"string\"\n            },\n            \"description\": \"These do not fail the check.\"\n          },\n          \"test_report_sha256\": {\n            \"type\": [\n              \"string\",\n              \"null\"\n            ],\n            \"pattern\": \"^[0-9a-f]{64}$\"\n          }\n        },\n        \"required\": [\n          \"check\",\n          \"cache_key\",\n          \"outcome\",\n          \"outcome_for_gate\",\n          \"not_counted_reason\",\n          \"from_cache\",\n          \"never_cached\",\n          \"failed_dependencies\",\n          \"missing_input_file\",\n          \"error_message\",\n          \"duration_ms\",\n          \"attempt_count\",\n          \"cpu_ms\",\n          \"peak_memory_bytes\",\n          \"failed_tests\",\n          \"quarantined_tests_passed\",\n          \"quarantined_tests_failed\",\n          \"test_report_sha256\"\n        ],\n        \"additionalProperties\": false\n      },\n      \"description\": \"One plain record per check.\"\n    },\n    \"check_result_count\": {\n      \"type\": \"integer\",\n      \"description\": \"All of them, so a missing part is seen.\",\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    }\n  },\n  \"examples\": [\n    {\n      \"event_id\": \"0190b1c2-0014-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"acme/shop\",\n      \"branch\": \"main\",\n      \"branch_has_remote\": true,\n      \"host\": \"studio\",\n      \"cause\": \"0190b1c2-0015-7c3e-9e21-4f0d6b7c8a91\",\n      \"at\": \"2026-12-25T09:20:00Z\",\n      \"run_id\": \"c17/0\",\n      \"claim_event_id\": \"0190b1c2-0016-7c3e-9e21-4f0d6b7c8a91\",\n      \"timed_out\": false,\n      \"platform\": \"linux-x64\",\n      \"confinement\": \"sandbox\",\n      \"isolated_from_agents\": true,\n      \"cpu_limit\": 4,\n      \"memory_limit_bytes\": 8589934592,\n      \"network_access\": \"localhost\",\n      \"docker_access\": false,\n      \"duration_ms\": 83000,\n      \"output_sha256\": \"5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c\",\n      \"signature_event_ids\": [\n        \"0190b1c2-0f00-7c3e-9e21-4f0d6b7c8a91\"\n      ],\n      \"counts_toward_retry_limit\": false,\n      \"file_host\": \"studio\",\n      \"check_results\": [\n        {\n          \"check\": \"cli:test\",\n          \"cache_key\": \"c4ca4238a0b92382\",\n          \"outcome\": \"failed\",\n          \"outcome_for_gate\": \"failed\",\n          \"not_counted_reason\": null,\n          \"from_cache\": false,\n          \"never_cached\": false,\n          \"failed_dependencies\": [],\n          \"missing_input_file\": null,\n          \"error_message\": null,\n          \"duration_ms\": 81200,\n          \"attempt_count\": 1,\n          \"cpu_ms\": 240100,\n          \"peak_memory_bytes\": 734003200,\n          \"failed_tests\": [\n            \"cli::a_refund_is_refused\"\n          ],\n          \"quarantined_tests_passed\": [],\n          \"quarantined_tests_failed\": [],\n          \"test_report_sha256\": \"5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c\"\n        }\n      ],\n      \"check_result_count\": 1\n    }\n  ]\n}\n",
+        ),
+        (
+            "RunLost",
+            "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"RunLost\",\n  \"description\": \"A run ended without a report. One that never started does not count toward the retry limit.\",\n  \"x-permission\": \"boomdrive.host.report\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"event_id\",\n    \"repository\",\n    \"branch\",\n    \"branch_has_remote\",\n    \"host\",\n    \"cause\",\n    \"at\",\n    \"run_id\",\n    \"claim_event_id\",\n    \"reason\",\n    \"error_message\",\n    \"output_sha256\",\n    \"lead_term\"\n  ],\n  \"properties\": {\n    \"event_id\": {\n      \"type\": \"string\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"repository\": {\n      \"type\": \"string\"\n    },\n    \"branch\": {\n      \"type\": \"string\"\n    },\n    \"branch_has_remote\": {\n      \"type\": \"boolean\",\n      \"description\": \"False for a branch that only this computer has.\"\n    },\n    \"host\": {\n      \"type\": \"string\",\n      \"description\": \"The computer that wrote the event.\"\n    },\n    \"cause\": {\n      \"type\": \"string\",\n      \"description\": \"The request or the event that made Sluice write this one, by its id.\"\n    },\n    \"at\": {\n      \"type\": \"string\",\n      \"format\": \"date-time\"\n    },\n    \"run_id\": {\n      \"type\": \"string\"\n    },\n    \"claim_event_id\": {\n      \"type\": \"string\",\n      \"description\": \"The claim under which the run is done. If another host has claimed it since, this event is ignored.\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"reason\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"not_started\",\n        \"executor_stopped\",\n        \"host_went_silent\"\n      ]\n    },\n    \"error_message\": {\n      \"type\": [\n        \"string\",\n        \"null\"\n      ]\n    },\n    \"output_sha256\": {\n      \"type\": [\n        \"string\",\n        \"null\"\n      ],\n      \"pattern\": \"^[0-9a-f]{64}$\"\n    },\n    \"lead_term\": {\n      \"type\": [\n        \"integer\",\n        \"null\"\n      ],\n      \"description\": \"Null when the host that claimed the run writes it itself.\",\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    }\n  },\n  \"examples\": [\n    {\n      \"event_id\": \"0190b1c2-0017-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"acme/shop\",\n      \"branch\": \"main\",\n      \"branch_has_remote\": true,\n      \"host\": \"studio\",\n      \"cause\": \"0190b1c2-0018-7c3e-9e21-4f0d6b7c8a91\",\n      \"at\": \"2026-12-25T09:20:00Z\",\n      \"run_id\": \"c17/0\",\n      \"claim_event_id\": \"0190b1c2-0019-7c3e-9e21-4f0d6b7c8a91\",\n      \"reason\": \"host_went_silent\",\n      \"error_message\": null,\n      \"output_sha256\": null,\n      \"lead_term\": 7\n    }\n  ]\n}\n",
+        ),
+        (
+            "RunPlanned",
+            "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"RunPlanned\",\n  \"description\": \"A run of checks was created, and a host may claim it.\",\n  \"x-permission\": \"boomdrive.host.report\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"event_id\",\n    \"repository\",\n    \"branch\",\n    \"branch_has_remote\",\n    \"host\",\n    \"cause\",\n    \"at\",\n    \"run_id\",\n    \"combination_id\",\n    \"planned_run_count\",\n    \"checks\",\n    \"platform\",\n    \"ignore_cache\",\n    \"retry_of_run_id\",\n    \"lead_term\"\n  ],\n  \"properties\": {\n    \"event_id\": {\n      \"type\": \"string\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"repository\": {\n      \"type\": \"string\"\n    },\n    \"branch\": {\n      \"type\": \"string\"\n    },\n    \"branch_has_remote\": {\n      \"type\": \"boolean\",\n      \"description\": \"False for a branch that only this computer has.\"\n    },\n    \"host\": {\n      \"type\": \"string\",\n      \"description\": \"The computer that wrote the event.\"\n    },\n    \"cause\": {\n      \"type\": \"string\",\n      \"description\": \"The request or the event that made Sluice write this one, by its id.\"\n    },\n    \"at\": {\n      \"type\": \"string\",\n      \"format\": \"date-time\"\n    },\n    \"run_id\": {\n      \"type\": \"string\"\n    },\n    \"combination_id\": {\n      \"type\": \"string\"\n    },\n    \"planned_run_count\": {\n      \"type\": \"integer\",\n      \"description\": \"All runs planned for the combination, this one among them; it cannot pass while one is missing.\",\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    },\n    \"checks\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"platform\": {\n      \"type\": [\n        \"string\",\n        \"null\"\n      ]\n    },\n    \"ignore_cache\": {\n      \"type\": \"boolean\"\n    },\n    \"retry_of_run_id\": {\n      \"type\": [\n        \"string\",\n        \"null\"\n      ]\n    },\n    \"lead_term\": {\n      \"type\": \"integer\",\n      \"description\": \"How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.\",\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    }\n  },\n  \"examples\": [\n    {\n      \"event_id\": \"0190b1c2-000d-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"acme/shop\",\n      \"branch\": \"main\",\n      \"branch_has_remote\": true,\n      \"host\": \"studio\",\n      \"cause\": \"0190b1c2-000e-7c3e-9e21-4f0d6b7c8a91\",\n      \"at\": \"2026-12-25T09:20:00Z\",\n      \"run_id\": \"c17/0\",\n      \"combination_id\": \"c17\",\n      \"planned_run_count\": 1,\n      \"checks\": [\n        \"cli:test\",\n        \"ui:test\"\n      ],\n      \"platform\": \"linux-x64\",\n      \"ignore_cache\": false,\n      \"retry_of_run_id\": null,\n      \"lead_term\": 7\n    }\n  ]\n}\n",
+        ),
+        (
+            "RunResultSigned",
+            "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"RunResultSigned\",\n  \"description\": \"The host signed a run's results. It comes just before RunFinished. The fields are those of the DSSE standard.\",\n  \"x-permission\": \"boomdrive.host.report\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"event_id\",\n    \"repository\",\n    \"branch\",\n    \"branch_has_remote\",\n    \"host\",\n    \"cause\",\n    \"at\",\n    \"run_id\",\n    \"signer\",\n    \"payload_type\",\n    \"payload\",\n    \"key_id\",\n    \"signature\",\n    \"bundle_sha256\",\n    \"claim_event_id\"\n  ],\n  \"properties\": {\n    \"event_id\": {\n      \"type\": \"string\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"repository\": {\n      \"type\": \"string\"\n    },\n    \"branch\": {\n      \"type\": \"string\"\n    },\n    \"branch_has_remote\": {\n      \"type\": \"boolean\",\n      \"description\": \"False for a branch that only this computer has.\"\n    },\n    \"host\": {\n      \"type\": \"string\",\n      \"description\": \"The computer that wrote the event.\"\n    },\n    \"cause\": {\n      \"type\": \"string\",\n      \"description\": \"The request or the event that made Sluice write this one, by its id.\"\n    },\n    \"at\": {\n      \"type\": \"string\",\n      \"format\": \"date-time\"\n    },\n    \"run_id\": {\n      \"type\": \"string\"\n    },\n    \"signer\": {\n      \"type\": \"string\",\n      \"description\": \"Its name in the policy.\"\n    },\n    \"payload_type\": {\n      \"type\": \"string\"\n    },\n    \"payload\": {\n      \"type\": \"string\",\n      \"description\": \"Base64.\"\n    },\n    \"key_id\": {\n      \"type\": [\n        \"string\",\n        \"null\"\n      ]\n    },\n    \"signature\": {\n      \"type\": \"string\",\n      \"description\": \"Base64.\"\n    },\n    \"bundle_sha256\": {\n      \"type\": [\n        \"string\",\n        \"null\"\n      ],\n      \"pattern\": \"^[0-9a-f]{64}$\",\n      \"description\": \"The full proof of a workflow's signature.\"\n    },\n    \"claim_event_id\": {\n      \"type\": [\n        \"string\",\n        \"null\"\n      ],\n      \"description\": \"Null for an agent's own run.\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    }\n  },\n  \"examples\": [\n    {\n      \"event_id\": \"0190b1c2-0011-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"acme/shop\",\n      \"branch\": \"main\",\n      \"branch_has_remote\": true,\n      \"host\": \"studio\",\n      \"cause\": \"0190b1c2-0012-7c3e-9e21-4f0d6b7c8a91\",\n      \"at\": \"2026-12-25T09:20:00Z\",\n      \"run_id\": \"c17/0\",\n      \"signer\": \"studio\",\n      \"payload_type\": \"application/vnd.in-toto+json\",\n      \"payload\": \"e30=\",\n      \"key_id\": \"studio\",\n      \"signature\": \"c2ln\",\n      \"bundle_sha256\": null,\n      \"claim_event_id\": \"0190b1c2-0013-7c3e-9e21-4f0d6b7c8a91\"\n    }\n  ]\n}\n",
+        ),
+        (
+            "SubmissionNumberingStarted",
+            "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"SubmissionNumberingStarted\",\n  \"description\": \"The number that the first submission in this log gets, so that numbers go on from the landings already on the remote.\",\n  \"x-permission\": \"boomdrive.host.report\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"event_id\",\n    \"repository\",\n    \"branch\",\n    \"branch_has_remote\",\n    \"host\",\n    \"cause\",\n    \"at\",\n    \"first_submission_number\"\n  ],\n  \"properties\": {\n    \"event_id\": {\n      \"type\": \"string\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"repository\": {\n      \"type\": \"string\"\n    },\n    \"branch\": {\n      \"type\": \"string\"\n    },\n    \"branch_has_remote\": {\n      \"type\": \"boolean\",\n      \"description\": \"False for a branch that only this computer has.\"\n    },\n    \"host\": {\n      \"type\": \"string\",\n      \"description\": \"The computer that wrote the event.\"\n    },\n    \"cause\": {\n      \"type\": \"string\",\n      \"description\": \"The request or the event that made Sluice write this one, by its id.\"\n    },\n    \"at\": {\n      \"type\": \"string\",\n      \"format\": \"date-time\"\n    },\n    \"first_submission_number\": {\n      \"type\": \"integer\",\n      \"description\": \"The first of these events counts, and later ones are ignored.\",\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    }\n  },\n  \"examples\": [\n    {\n      \"event_id\": \"0190b1c2-0001-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"acme/shop\",\n      \"branch\": \"main\",\n      \"branch_has_remote\": true,\n      \"host\": \"studio\",\n      \"cause\": \"0190b1c2-0002-7c3e-9e21-4f0d6b7c8a91\",\n      \"at\": \"2026-12-25T09:20:00Z\",\n      \"first_submission_number\": 562\n    }\n  ]\n}\n",
+        ),
+        (
+            "SubmissionRejected",
+            "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"SubmissionRejected\",\n  \"description\": \"A submission caused a combination to fail, and went back to its submitter.\",\n  \"x-permission\": \"boomdrive.host.report\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"event_id\",\n    \"repository\",\n    \"branch\",\n    \"branch_has_remote\",\n    \"host\",\n    \"cause\",\n    \"at\",\n    \"submission_id\",\n    \"combination_id\",\n    \"lead_term\"\n  ],\n  \"properties\": {\n    \"event_id\": {\n      \"type\": \"string\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"repository\": {\n      \"type\": \"string\"\n    },\n    \"branch\": {\n      \"type\": \"string\"\n    },\n    \"branch_has_remote\": {\n      \"type\": \"boolean\",\n      \"description\": \"False for a branch that only this computer has.\"\n    },\n    \"host\": {\n      \"type\": \"string\",\n      \"description\": \"The computer that wrote the event.\"\n    },\n    \"cause\": {\n      \"type\": \"string\",\n      \"description\": \"The request or the event that made Sluice write this one, by its id.\"\n    },\n    \"at\": {\n      \"type\": \"string\",\n      \"format\": \"date-time\"\n    },\n    \"submission_id\": {\n      \"type\": \"string\"\n    },\n    \"combination_id\": {\n      \"type\": \"string\",\n      \"description\": \"The combination that failed.\"\n    },\n    \"lead_term\": {\n      \"type\": \"integer\",\n      \"description\": \"How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.\",\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    }\n  },\n  \"examples\": [\n    {\n      \"event_id\": \"0190b1c2-001c-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"acme/shop\",\n      \"branch\": \"main\",\n      \"branch_has_remote\": true,\n      \"host\": \"studio\",\n      \"cause\": \"0190b1c2-001d-7c3e-9e21-4f0d6b7c8a91\",\n      \"at\": \"2026-12-25T09:20:00Z\",\n      \"submission_id\": \"s8f3k\",\n      \"combination_id\": \"c17\",\n      \"lead_term\": 7\n    }\n  ]\n}\n",
+        ),
+        (
+            "SubmissionWithdrawn",
+            "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"SubmissionWithdrawn\",\n  \"description\": \"A submission left the queue without landing.\",\n  \"x-permission\": \"boomdrive.host.report\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"event_id\",\n    \"repository\",\n    \"branch\",\n    \"branch_has_remote\",\n    \"host\",\n    \"cause\",\n    \"at\",\n    \"submission_id\",\n    \"reason\",\n    \"lead_term\"\n  ],\n  \"properties\": {\n    \"event_id\": {\n      \"type\": \"string\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"repository\": {\n      \"type\": \"string\"\n    },\n    \"branch\": {\n      \"type\": \"string\"\n    },\n    \"branch_has_remote\": {\n      \"type\": \"boolean\",\n      \"description\": \"False for a branch that only this computer has.\"\n    },\n    \"host\": {\n      \"type\": \"string\",\n      \"description\": \"The computer that wrote the event.\"\n    },\n    \"cause\": {\n      \"type\": \"string\",\n      \"description\": \"The request or the event that made Sluice write this one, by its id.\"\n    },\n    \"at\": {\n      \"type\": \"string\",\n      \"format\": \"date-time\"\n    },\n    \"submission_id\": {\n      \"type\": \"string\"\n    },\n    \"reason\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"requested\",\n        \"replaced\"\n      ],\n      \"description\": \"Replaced: a newer submission came from the same branch.\"\n    },\n    \"lead_term\": {\n      \"type\": \"integer\",\n      \"description\": \"How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.\",\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    }\n  },\n  \"examples\": [\n    {\n      \"event_id\": \"0190b1c2-0007-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"acme/shop\",\n      \"branch\": \"main\",\n      \"branch_has_remote\": true,\n      \"host\": \"studio\",\n      \"cause\": \"0190b1c2-0008-7c3e-9e21-4f0d6b7c8a91\",\n      \"at\": \"2026-12-25T09:20:00Z\",\n      \"submission_id\": \"s8f3k\",\n      \"reason\": \"requested\",\n      \"lead_term\": 7\n    }\n  ]\n}\n",
+        ),
+        (
             "SubmitterKept",
             "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"A submitter kept\",\n  \"description\": \"Where this computer tells the outcome of a submission, and the trace and the span that the submission goes on. It is written to the store of this computer alone, before the submission's own event, and never leaves the computer. It counts only where the submission's event names this computer and the same branch, number and head.\",\n  \"x-permission\": \"sluice.claim\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"repository\",\n    \"branch\",\n    \"submission\",\n    \"head\",\n    \"session\",\n    \"worktree\",\n    \"trace\",\n    \"span\"\n  ],\n  \"properties\": {\n    \"repository\": {\n      \"$ref\": \"shared.schema.json#/$defs/host_path\",\n      \"description\": \"The folder of the repository's clone on this computer.\"\n    },\n    \"branch\": {\n      \"$ref\": \"shared.schema.json#/$defs/branch\",\n      \"description\": \"The branch that the work was submitted to.\"\n    },\n    \"submission\": {\n      \"$ref\": \"shared.schema.json#/$defs/submission\",\n      \"description\": \"The submission, by its number.\"\n    },\n    \"head\": {\n      \"$ref\": \"shared.schema.json#/$defs/revision\",\n      \"description\": \"The commit that was submitted.\"\n    },\n    \"session\": {\n      \"$ref\": \"shared.schema.json#/$defs/name_or_none\",\n      \"description\": \"The session to tell, or null, as for a submission of a named branch or of a pull request.\"\n    },\n    \"worktree\": {\n      \"$ref\": \"shared.schema.json#/$defs/host_path_or_none\",\n      \"description\": \"The worktree that it was submitted from, or null for a submission of a named branch or of a pull request.\"\n    },\n    \"trace\": {\n      \"$ref\": \"shared.schema.json#/$defs/trace_or_none\",\n      \"description\": \"The trace that the submission goes on, or null.\"\n    },\n    \"span\": {\n      \"$ref\": \"shared.schema.json#/$defs/trace_or_none\",\n      \"description\": \"The span that the submission goes on, or null.\"\n    }\n  },\n  \"examples\": [\n    {\n      \"repository\": \"/w/r\",\n      \"branch\": \"main\",\n      \"submission\": 42,\n      \"head\": \"4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f\",\n      \"session\": \"wrap-lines\",\n      \"worktree\": \"/w/change--wrap-lines\",\n      \"trace\": \"4bf92f3577b34da6a3ce929d0e0e4736\",\n      \"span\": \"00f067aa0ba902b7\"\n    },\n    {\n      \"repository\": \"/home/ada/shop\",\n      \"branch\": \"bolt/checkout\",\n      \"submission\": 7,\n      \"head\": \"9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d\",\n      \"session\": null,\n      \"worktree\": null,\n      \"trace\": null,\n      \"span\": null\n    }\n  ]\n}\n",
+        ),
+        (
+            "WithdrawalRequested",
+            "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"WithdrawalRequested\",\n  \"description\": \"Someone asked to take a submission out of the queue.\",\n  \"x-permission\": \"boomdrive.host.report\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"event_id\",\n    \"repository\",\n    \"branch\",\n    \"branch_has_remote\",\n    \"host\",\n    \"cause\",\n    \"at\",\n    \"submission_id\",\n    \"requested_by\"\n  ],\n  \"properties\": {\n    \"event_id\": {\n      \"type\": \"string\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"repository\": {\n      \"type\": \"string\"\n    },\n    \"branch\": {\n      \"type\": \"string\"\n    },\n    \"branch_has_remote\": {\n      \"type\": \"boolean\",\n      \"description\": \"False for a branch that only this computer has.\"\n    },\n    \"host\": {\n      \"type\": \"string\",\n      \"description\": \"The computer that wrote the event.\"\n    },\n    \"cause\": {\n      \"type\": \"string\",\n      \"description\": \"The request or the event that made Sluice write this one, by its id.\"\n    },\n    \"at\": {\n      \"type\": \"string\",\n      \"format\": \"date-time\"\n    },\n    \"submission_id\": {\n      \"type\": \"string\"\n    },\n    \"requested_by\": {\n      \"type\": \"string\",\n      \"description\": \"The program or person that asked.\"\n    }\n  },\n  \"examples\": [\n    {\n      \"event_id\": \"0190b1c2-0005-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"acme/shop\",\n      \"branch\": \"main\",\n      \"branch_has_remote\": true,\n      \"host\": \"studio\",\n      \"cause\": \"0190b1c2-0006-7c3e-9e21-4f0d6b7c8a91\",\n      \"at\": \"2026-12-25T09:20:00Z\",\n      \"submission_id\": \"s8f3k\",\n      \"requested_by\": \"flume\"\n    }\n  ]\n}\n",
+        ),
+        (
+            "WorkSubmitted",
+            "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\",\n  \"title\": \"WorkSubmitted\",\n  \"description\": \"One piece of work was submitted to land on the branch.\",\n  \"x-permission\": \"boomdrive.host.report\",\n  \"type\": \"object\",\n  \"additionalProperties\": false,\n  \"required\": [\n    \"event_id\",\n    \"repository\",\n    \"branch\",\n    \"branch_has_remote\",\n    \"host\",\n    \"cause\",\n    \"at\",\n    \"submission_id\",\n    \"source_branch\",\n    \"pull_request\",\n    \"head_revision\",\n    \"title\",\n    \"submitted_by\",\n    \"lease\"\n  ],\n  \"properties\": {\n    \"event_id\": {\n      \"type\": \"string\",\n      \"pattern\": \"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$\"\n    },\n    \"repository\": {\n      \"type\": \"string\"\n    },\n    \"branch\": {\n      \"type\": \"string\"\n    },\n    \"branch_has_remote\": {\n      \"type\": \"boolean\",\n      \"description\": \"False for a branch that only this computer has.\"\n    },\n    \"host\": {\n      \"type\": \"string\",\n      \"description\": \"The computer that wrote the event.\"\n    },\n    \"cause\": {\n      \"type\": \"string\",\n      \"description\": \"The request or the event that made Sluice write this one, by its id.\"\n    },\n    \"at\": {\n      \"type\": \"string\",\n      \"format\": \"date-time\"\n    },\n    \"submission_id\": {\n      \"type\": \"string\",\n      \"description\": \"Its number, such as #42, is its place among the submissions in the log.\"\n    },\n    \"source_branch\": {\n      \"type\": \"string\",\n      \"description\": \"The branch the work is on; a newer submission from the same branch replaces the older.\"\n    },\n    \"pull_request\": {\n      \"type\": [\n        \"integer\",\n        \"null\"\n      ],\n      \"description\": \"Its number.\",\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    },\n    \"head_revision\": {\n      \"type\": \"string\",\n      \"pattern\": \"^([0-9a-f]{40}|[0-9a-f]{64})$\",\n      \"description\": \"Commit submitted.\"\n    },\n    \"title\": {\n      \"type\": [\n        \"string\",\n        \"null\"\n      ]\n    },\n    \"submitted_by\": {\n      \"type\": \"string\",\n      \"description\": \"The program or person that submitted it.\"\n    },\n    \"lease\": {\n      \"type\": [\n        \"integer\",\n        \"null\"\n      ],\n      \"description\": \"The lease under which Flume submits; a lower lease never replaces work of a higher one, and null is work without a launch.\",\n      \"minimum\": 0,\n      \"maximum\": 9007199254740991\n    }\n  },\n  \"examples\": [\n    {\n      \"event_id\": \"0190b1c2-0003-7c3e-9e21-4f0d6b7c8a91\",\n      \"repository\": \"acme/shop\",\n      \"branch\": \"main\",\n      \"branch_has_remote\": true,\n      \"host\": \"studio\",\n      \"cause\": \"0190b1c2-0004-7c3e-9e21-4f0d6b7c8a91\",\n      \"at\": \"2026-12-25T09:20:00Z\",\n      \"submission_id\": \"s8f3k\",\n      \"source_branch\": \"change/wrap-lines\",\n      \"pull_request\": null,\n      \"head_revision\": \"4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f\",\n      \"title\": \"Wrap long lines\",\n      \"submitted_by\": \"flume\",\n      \"lease\": 2\n    }\n  ]\n}\n",
         ),
     ],
 };

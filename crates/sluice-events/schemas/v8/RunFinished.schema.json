@@ -1,0 +1,360 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RunFinished",
+  "description": "A run ended and reported.",
+  "x-permission": "boomdrive.host.report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_id",
+    "repository",
+    "branch",
+    "branch_has_remote",
+    "host",
+    "cause",
+    "at",
+    "run_id",
+    "claim_event_id",
+    "timed_out",
+    "platform",
+    "confinement",
+    "isolated_from_agents",
+    "cpu_limit",
+    "memory_limit_bytes",
+    "network_access",
+    "docker_access",
+    "duration_ms",
+    "output_sha256",
+    "signature_event_ids",
+    "counts_toward_retry_limit",
+    "file_host",
+    "check_results",
+    "check_result_count"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "branch": {
+      "type": "string"
+    },
+    "branch_has_remote": {
+      "type": "boolean",
+      "description": "False for a branch that only this computer has."
+    },
+    "host": {
+      "type": "string",
+      "description": "The computer that wrote the event."
+    },
+    "cause": {
+      "type": "string",
+      "description": "The request or the event that made Sluice write this one, by its id."
+    },
+    "at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "claim_event_id": {
+      "type": "string",
+      "description": "The claim must still be this one.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "timed_out": {
+      "type": "boolean"
+    },
+    "platform": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "confinement": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "What confined it.",
+      "pattern": "^(none|sandbox|container)$"
+    },
+    "isolated_from_agents": {
+      "type": "boolean",
+      "description": "No agent session could reach it."
+    },
+    "cpu_limit": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "memory_limit_bytes": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "network_access": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^(denied|localhost|allowed)$"
+    },
+    "docker_access": {
+      "type": "boolean"
+    },
+    "duration_ms": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "output_sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "The file with what it printed."
+    },
+    "signature_event_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The RunResultSigned events that belong to it."
+    },
+    "counts_toward_retry_limit": {
+      "type": "boolean",
+      "description": "Some checks got no result; three such runs in a row end the retries."
+    },
+    "file_host": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The host that has the files, or null when the registry does."
+    },
+    "check_results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "check": {
+            "type": "string"
+          },
+          "cache_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "passed",
+              "failed",
+              "no_result"
+            ],
+            "description": "What happened."
+          },
+          "outcome_for_gate": {
+            "type": "string",
+            "enum": [
+              "passed",
+              "failed",
+              "no_result"
+            ],
+            "description": "Differs from outcome when only quarantined tests failed."
+          },
+          "not_counted_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why a pass does not count.",
+            "pattern": "^(unverified_cache_entry|untrusted_signer|record_not_saved)$"
+          },
+          "from_cache": {
+            "type": "boolean"
+          },
+          "never_cached": {
+            "type": "boolean"
+          },
+          "failed_dependencies": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tasks it needed that failed."
+          },
+          "missing_input_file": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A file the check reads that is not on the branch."
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "attempt_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "cpu_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "peak_memory_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "failed_tests": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The first 50."
+          },
+          "quarantined_tests_passed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "quarantined_tests_failed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "These do not fail the check."
+          },
+          "test_report_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "required": [
+          "check",
+          "cache_key",
+          "outcome",
+          "outcome_for_gate",
+          "not_counted_reason",
+          "from_cache",
+          "never_cached",
+          "failed_dependencies",
+          "missing_input_file",
+          "error_message",
+          "duration_ms",
+          "attempt_count",
+          "cpu_ms",
+          "peak_memory_bytes",
+          "failed_tests",
+          "quarantined_tests_passed",
+          "quarantined_tests_failed",
+          "test_report_sha256"
+        ],
+        "additionalProperties": false
+      },
+      "description": "One plain record per check."
+    },
+    "check_result_count": {
+      "type": "integer",
+      "description": "All of them, so a missing part is seen.",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "examples": [
+    {
+      "event_id": "0190b1c2-0014-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "acme/shop",
+      "branch": "main",
+      "branch_has_remote": true,
+      "host": "studio",
+      "cause": "0190b1c2-0015-7c3e-9e21-4f0d6b7c8a91",
+      "at": "2026-12-25T09:20:00Z",
+      "run_id": "c17/0",
+      "claim_event_id": "0190b1c2-0016-7c3e-9e21-4f0d6b7c8a91",
+      "timed_out": false,
+      "platform": "linux-x64",
+      "confinement": "sandbox",
+      "isolated_from_agents": true,
+      "cpu_limit": 4,
+      "memory_limit_bytes": 8589934592,
+      "network_access": "localhost",
+      "docker_access": false,
+      "duration_ms": 83000,
+      "output_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+      "signature_event_ids": [
+        "0190b1c2-0f00-7c3e-9e21-4f0d6b7c8a91"
+      ],
+      "counts_toward_retry_limit": false,
+      "file_host": "studio",
+      "check_results": [
+        {
+          "check": "cli:test",
+          "cache_key": "c4ca4238a0b92382",
+          "outcome": "failed",
+          "outcome_for_gate": "failed",
+          "not_counted_reason": null,
+          "from_cache": false,
+          "never_cached": false,
+          "failed_dependencies": [],
+          "missing_input_file": null,
+          "error_message": null,
+          "duration_ms": 81200,
+          "attempt_count": 1,
+          "cpu_ms": 240100,
+          "peak_memory_bytes": 734003200,
+          "failed_tests": [
+            "cli::a_refund_is_refused"
+          ],
+          "quarantined_tests_passed": [],
+          "quarantined_tests_failed": [],
+          "test_report_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+        }
+      ],
+      "check_result_count": 1
+    }
+  ]
+}

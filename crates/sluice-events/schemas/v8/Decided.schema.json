@@ -1,0 +1,1708 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One decision of sluice, whole: the branch, what the decision read, and what it changes. It stands only where the last event of each thing that it read is still the one that it names, or where the thing still has none, by the events of this version that stood before it. It then becomes the last event of each thing that the descriptions of its changes name. The runs, the submissions and the work that a change does not name are those that the event read. A decision that does not stand changes nothing, and each copy keeps it with why. The things of a branch with no remote are those of its owner alone. The cloud takes no event above 900,000 bytes, so a decision that would be larger is made smaller or refused before its commit.",
+  "x-permission": "boomdrive.host.report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "repository",
+    "branch",
+    "owner",
+    "computer",
+    "at",
+    "read",
+    "changes"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "shared.schema.json#/$defs/event_id",
+      "description": "The decision's own id. The store numbers its events again when it orders them, so a number cannot name one."
+    },
+    "repository": {
+      "$ref": "shared.schema.json#/$defs/repository",
+      "description": "The repository."
+    },
+    "branch": {
+      "$ref": "shared.schema.json#/$defs/branch_or_none",
+      "description": "The branch, or null where each change is a fact of a computer and not of a branch."
+    },
+    "owner": {
+      "$ref": "shared.schema.json#/$defs/id_or_none",
+      "description": "The client id of the store that alone keeps the branch, for a branch with no remote, or null for every other branch."
+    },
+    "computer": {
+      "$ref": "shared.schema.json#/$defs/name",
+      "description": "The computer that decided."
+    },
+    "at": {
+      "$ref": "shared.schema.json#/$defs/time",
+      "description": "When it was decided."
+    },
+    "read": {
+      "description": "Each thing that the decision read. Empty for a fact, which rests on nothing.",
+      "type": "array",
+      "items": {
+        "$ref": "shared.schema.json#/$defs/read"
+      },
+      "maxItems": 256
+    },
+    "changes": {
+      "description": "What the decision changes, in order.",
+      "type": "array",
+      "items": {
+        "$ref": "shared.schema.json#/$defs/change"
+      },
+      "maxItems": 300,
+      "minItems": 1
+    }
+  },
+  "examples": [
+    {
+      "id": "0190b1c2-0001-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "numbers",
+          "event": "0190b1c2-0100-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "work",
+          "work": "change/wrap-lines",
+          "event": null
+        }
+      ],
+      "changes": [
+        {
+          "change": "Submitted",
+          "submission": 42,
+          "head": "4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f",
+          "work": "change/wrap-lines",
+          "agent": "wrap-lines",
+          "from_head": null,
+          "host": null,
+          "subject": null,
+          "submitted_at": "2026-12-25T09:20:00Z",
+          "attempt": 1,
+          "after": [],
+          "priority": 0,
+          "group": null,
+          "drive": null,
+          "promotion_policy": "auto",
+          "takes": null
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0002-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "numbers",
+          "event": "0190b1c2-0110-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "work",
+          "work": "change/wrap-lines",
+          "event": "0190b1c2-0111-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "sub",
+          "submission": 42,
+          "event": "0190b1c2-0112-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "Withdrawn",
+          "submission": 42,
+          "by": "studio",
+          "handed_over_to": null
+        },
+        {
+          "change": "Submitted",
+          "submission": 43,
+          "head": "4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f",
+          "work": "change/wrap-lines",
+          "agent": "wrap-lines",
+          "from_head": null,
+          "host": null,
+          "subject": null,
+          "submitted_at": "2026-12-25T09:20:00Z",
+          "attempt": 2,
+          "after": [
+            41
+          ],
+          "priority": 0,
+          "group": "g-3",
+          "drive": null,
+          "promotion_policy": "auto",
+          "takes": null
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0003-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "sub",
+          "submission": 42,
+          "event": "0190b1c2-0120-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "Amended",
+          "submission": 42,
+          "after": [],
+          "priority": 10
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0004-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "queue",
+          "event": "0190b1c2-0130-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "lead",
+          "event": "0190b1c2-0131-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "sub",
+          "submission": 42,
+          "event": "0190b1c2-0132-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "Conflicted",
+          "submission": 42,
+          "on": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+          "paths": [
+            "src/lines.rs"
+          ],
+          "paths_left_out": 0,
+          "with": [
+            41
+          ]
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0005-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "queue",
+          "event": "0190b1c2-0140-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "lead",
+          "event": "0190b1c2-0141-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "sub",
+          "submission": 42,
+          "event": "0190b1c2-0142-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "Combined",
+          "combination": "c-17",
+          "on": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+          "revision": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
+          "submissions": [
+            42
+          ],
+          "every_check": false,
+          "runs": [
+            {
+              "run": "r-31",
+              "system": null,
+              "checks": [
+                "cli:test",
+                "ui:test"
+              ],
+              "no_replay": false,
+              "follows": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0006-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "queue",
+          "event": "0190b1c2-0150-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "lead",
+          "event": "0190b1c2-0151-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "comb",
+          "combination": "c-17",
+          "event": "0190b1c2-0152-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "run",
+          "run": "r-31",
+          "event": "0190b1c2-0153-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "CombinationDropped",
+          "combination": "c-17",
+          "why": "submission 41 was withdrawn"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0007-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "lead",
+          "event": "0190b1c2-0160-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "comb",
+          "combination": "c-17",
+          "event": "0190b1c2-0161-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "RunOpened",
+          "run": "r-32",
+          "combination": "c-17",
+          "system": null,
+          "checks": [
+            "cli:test"
+          ],
+          "follows": "r-31",
+          "no_replay": true
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0008-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "lead",
+          "event": "0190b1c2-0170-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "run",
+          "run": "r-31",
+          "event": "0190b1c2-0171-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "claim",
+          "run": "r-31",
+          "event": null
+        }
+      ],
+      "changes": [
+        {
+          "change": "RunClaimed",
+          "run": "r-31",
+          "by": "studio",
+          "place": null
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0009-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "lead",
+          "event": "0190b1c2-0180-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "run",
+          "run": "r-31",
+          "event": "0190b1c2-0181-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "RunDispatched",
+          "run": "r-31",
+          "pool": "linux",
+          "dispatched_at": "2026-12-25T09:21:30Z",
+          "unanswered": null
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-000a-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "run",
+          "run": "r-31",
+          "event": "0190b1c2-0190-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "RunStarted",
+          "run": "r-31",
+          "handle": "sluice/try/main/17",
+          "started_at": "2026-12-25T09:21:40Z"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-000b-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "claim",
+          "run": "r-31",
+          "event": "0190b1c2-01a0-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "RunEnded",
+          "run": "r-31",
+          "outcomes": [
+            {
+              "check": "cli:test",
+              "outcome": "passed",
+              "why": null,
+              "failed_by": null,
+              "failed_by_left_out": 0
+            },
+            {
+              "check": "ui:test",
+              "outcome": "failed",
+              "why": null,
+              "failed_by": null,
+              "failed_by_left_out": 0
+            }
+          ],
+          "timed_out": false,
+          "why": null,
+          "untaken": false,
+          "never_cached": [],
+          "kept_out": [],
+          "detail": {
+            "took_ms": 48210,
+            "estimate_ms": 120000,
+            "changed": [
+              "src/lines.rs"
+            ],
+            "changed_left_out": 0
+          },
+          "output": {
+            "digest": "5555555555555555555555555555555555555555555555555555555555555555",
+            "host": "studio"
+          },
+          "page": null
+        },
+        {
+          "change": "ResultRecorded",
+          "check": "cli:test",
+          "key": "8f14e45fceea167a5a36dedd4bea2543",
+          "outcome": "pass",
+          "kind": "ran",
+          "host": "studio",
+          "executor": {
+            "kind": "sandbox",
+            "confined": true,
+            "processors": 3,
+            "memory_bytes": null,
+            "network": "localhost",
+            "docker": false,
+            "grant": "sb2:7f3a"
+          },
+          "combination": "c-17",
+          "system": null,
+          "signer": null,
+          "took_ms": 30100,
+          "attempts": 1,
+          "tests": null,
+          "figures": {
+            "cpu_ms": 61000,
+            "peak_memory_bytes": 734003200,
+            "unmeasured": null,
+            "run_cpu_ms": null,
+            "run_peak_memory_bytes": null
+          }
+        },
+        {
+          "change": "ResultRecorded",
+          "check": "ui:test",
+          "key": "c9f0f895fb98ab9159f51fd0297e236d",
+          "outcome": "fail",
+          "kind": "ran",
+          "host": "studio",
+          "executor": null,
+          "combination": "c-17",
+          "system": null,
+          "signer": null,
+          "took_ms": null,
+          "attempts": null,
+          "tests": {
+            "digest": "6666666666666666666666666666666666666666666666666666666666666666",
+            "host": null
+          },
+          "figures": null
+        },
+        {
+          "change": "ResultSigned",
+          "run": "r-31",
+          "revision": null,
+          "combination": "c-17",
+          "system": null,
+          "signer": "studio",
+          "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEifQ==",
+          "payload_type": "application/vnd.in-toto+json",
+          "signatures": [
+            {
+              "keyid": "studio",
+              "sig": "c2lnbmF0dXJl"
+            }
+          ],
+          "bundle": null
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-000c-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "run",
+          "run": "r-31",
+          "event": "0190b1c2-01b0-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "RunLost",
+          "run": "r-31",
+          "host": "studio",
+          "system": null,
+          "not_run": [
+            {
+              "task": "cli:test",
+              "reason": "the computer slept",
+              "key": null
+            }
+          ],
+          "counts": true
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-000d-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "lead",
+          "event": "0190b1c2-01c0-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "claim",
+          "run": "r-31",
+          "event": "0190b1c2-01c1-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "ClaimLapsed",
+          "run": "r-31",
+          "host": "studio"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-000e-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "lead",
+          "event": "0190b1c2-01d0-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "run",
+          "run": "r-31",
+          "event": "0190b1c2-01d1-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "RunClosed",
+          "run": "r-31"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-000f-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "lead",
+          "event": "0190b1c2-01e0-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "run",
+          "run": "r-31",
+          "event": "0190b1c2-01e1-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "RunUnplaceable",
+          "run": "r-31",
+          "why": "no computer runs x86_64-linux"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0010-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [],
+      "changes": [
+        {
+          "change": "RunDeclined",
+          "run": "r-31",
+          "host": "studio",
+          "why": "it has no Docker"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0011-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "queue",
+          "event": "0190b1c2-0200-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "lead",
+          "event": "0190b1c2-0201-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "comb",
+          "combination": "c-17",
+          "event": "0190b1c2-0202-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "run",
+          "run": "r-31",
+          "event": "0190b1c2-0203-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "sub",
+          "submission": 42,
+          "event": "0190b1c2-0204-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "Judged",
+          "combination": "c-17",
+          "result": "failed",
+          "failed": [
+            {
+              "task": "ui:test",
+              "hash": "c9f0f895fb98ab9159f51fd0297e236d",
+              "system": null,
+              "not_run": null,
+              "failed_by": [],
+              "failed_by_left_out": 0,
+              "unsigned": null,
+              "unsigned_pass": null,
+              "flaky": null
+            }
+          ],
+          "unsigned": [],
+          "unproven": [],
+          "uncounted": [],
+          "quarantined": [],
+          "quarantine_unread": null,
+          "window": 2
+        },
+        {
+          "change": "Blamed",
+          "submission": 42,
+          "combination": "c-17"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0012-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "queue",
+          "event": "0190b1c2-0210-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "lead",
+          "event": "0190b1c2-0211-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "comb",
+          "combination": "c-17",
+          "event": "0190b1c2-0212-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "run",
+          "run": "r-31",
+          "event": "0190b1c2-0213-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "sub",
+          "submission": 42,
+          "event": "0190b1c2-0214-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "Judged",
+          "combination": "c-17",
+          "result": "passed",
+          "failed": [],
+          "unsigned": [],
+          "unproven": [],
+          "uncounted": [],
+          "quarantined": [],
+          "quarantine_unread": null,
+          "window": 2
+        },
+        {
+          "change": "LandingStarted",
+          "from": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+          "to": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
+          "commits": [
+            {
+              "submission": 42,
+              "commit": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
+              "tested": "c-17"
+            }
+          ],
+          "beside": false,
+          "covering": null
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0013-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "queue",
+          "event": "0190b1c2-0220-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "lead",
+          "event": "0190b1c2-0221-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "LandingRefused",
+          "words": "protected branch hook declined",
+          "at": "2026-12-25T09:25:10Z"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0014-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "queue",
+          "event": "0190b1c2-0230-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "lead",
+          "event": "0190b1c2-0231-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "sub",
+          "submission": 42,
+          "event": "0190b1c2-0232-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "LandingDropped",
+          "why": "the branch moved",
+          "found": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0015-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "queue",
+          "event": "0190b1c2-0240-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "lead",
+          "event": "0190b1c2-0241-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "Landed",
+          "commits": [
+            {
+              "submission": 42,
+              "commit": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
+              "tested": "c-17"
+            }
+          ],
+          "how": "tested"
+        },
+        {
+          "change": "ReleaseDecided",
+          "places": [
+            "sluice/try/main/16"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0016-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "queue",
+          "event": "0190b1c2-0250-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "lead",
+          "event": "0190b1c2-0251-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "BranchMoved",
+          "from": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+          "to": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0017-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "bolt/lines",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "queue",
+          "event": "0190b1c2-0260-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "lead",
+          "event": "0190b1c2-0261-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "BranchCreated",
+          "made_from": "main"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0049-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "bolt/lines",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "queue",
+          "event": "0190b1c2-0490-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "lead",
+          "event": "0190b1c2-0491-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "BranchSetAside",
+          "ref": "refs/heads/ended/bolt/lines/1"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0018-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "queue",
+          "event": "0190b1c2-0270-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "lead",
+          "event": "0190b1c2-0271-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "BranchHeld",
+          "read": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+          "lacks": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0019-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "queue",
+          "event": "0190b1c2-0280-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "BranchAccepted",
+          "revision": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
+          "lacked": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-001a-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "queue",
+          "event": "0190b1c2-0290-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "lead",
+          "event": "0190b1c2-0291-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "KeyHeld",
+          "check": "cli:test",
+          "of": "key",
+          "file": "schemas/cli.json",
+          "why": "the key names a file that is not there",
+          "combination": "c-17",
+          "revision": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
+          "submissions": [
+            42
+          ]
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-001b-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "queue",
+          "event": "0190b1c2-02a0-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "lead",
+          "event": "0190b1c2-02a1-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "KeyHoldEnded",
+          "check": "cli:test",
+          "of": "key",
+          "revision": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-001c-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "queue",
+          "event": "0190b1c2-02b0-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "lead",
+          "event": "0190b1c2-02b1-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "LeadTaken",
+          "host": "studio",
+          "client": "k3v9x2",
+          "from": "atlas",
+          "take": 2
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-001d-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "lead",
+          "event": "0190b1c2-02c0-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "LeadKept",
+          "host": "studio"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-001e-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [],
+      "changes": [
+        {
+          "change": "PlaceReleased",
+          "place": "sluice/try/main/17",
+          "worktree": "change/wrap-lines",
+          "ran": true,
+          "failed": null,
+          "forced": null,
+          "gone": false
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-001f-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [],
+      "changes": [
+        {
+          "change": "ReleaseFailed",
+          "place": "sluice/try/main/17",
+          "host": "studio",
+          "failed": "docker compose down exited 1",
+          "tries": 3,
+          "stopped": true
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0020-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [],
+      "changes": [
+        {
+          "change": "CopyBehind",
+          "host": "studio",
+          "holds": null,
+          "lacks": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
+          "why": "the worktree has changes"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0021-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [],
+      "changes": [
+        {
+          "change": "CopyLevelled",
+          "host": "studio",
+          "holds": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0022-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [],
+      "changes": [
+        {
+          "change": "WriteRefused",
+          "host": "studio",
+          "ref": "refs/heads/main",
+          "command": "git push",
+          "from": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+          "to": null,
+          "times": 2,
+          "first_at": "2026-12-25T08:00:00Z",
+          "last_at": "2026-12-25T08:05:00Z"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0023-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [],
+      "changes": [
+        {
+          "change": "WriteRefusalEnded",
+          "host": "studio",
+          "ref": "refs/heads/main",
+          "command": "git push",
+          "from": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+          "to": null,
+          "times": 2,
+          "first_at": "2026-12-25T08:00:00Z",
+          "last_at": "2026-12-25T08:05:00Z"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0024-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [],
+      "changes": [
+        {
+          "change": "ProofMissing",
+          "host": "studio",
+          "why": "the runner kept no report",
+          "since_at": "2026-12-25T08:00:00Z",
+          "runs": 2
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0025-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [],
+      "changes": [
+        {
+          "change": "ProofKept",
+          "host": "studio",
+          "why": "the runner kept no report",
+          "since_at": "2026-12-25T08:00:00Z",
+          "runs": 2
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0026-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [],
+      "changes": [
+        {
+          "change": "StartFailed",
+          "host": "studio",
+          "system": null,
+          "step": "fetch",
+          "words": "no space left on device",
+          "since_at": "2026-12-25T08:00:00Z",
+          "runs": 2,
+          "asked": false
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0027-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [],
+      "changes": [
+        {
+          "change": "StartedAgain",
+          "host": "studio",
+          "system": null,
+          "step": "fetch",
+          "words": "no space left on device",
+          "since_at": "2026-12-25T08:00:00Z",
+          "runs": 2,
+          "asked": false
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0028-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [],
+      "changes": [
+        {
+          "change": "ReadRefused",
+          "host": "studio",
+          "remote": "origin",
+          "asked": "git fetch origin main",
+          "said": "connection timed out",
+          "of": "remote",
+          "since_at": "2026-12-25T08:00:00Z",
+          "rounds": 4
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0029-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [],
+      "changes": [
+        {
+          "change": "ReadAgain",
+          "host": "studio",
+          "remote": "origin",
+          "asked": "git fetch origin main",
+          "said": "connection timed out",
+          "of": "remote",
+          "since_at": "2026-12-25T08:00:00Z",
+          "rounds": 4
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-002a-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": null,
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [],
+      "changes": [
+        {
+          "change": "HostAlive",
+          "host": "studio",
+          "signer": null,
+          "system": "aarch64-darwin",
+          "systems": [
+            "aarch64-darwin"
+          ],
+          "held": 1,
+          "bound": 4,
+          "drained": false,
+          "allocation": {
+            "cores": 12,
+            "memory_bytes": 34359738368
+          },
+          "holds": {
+            "cores": 3,
+            "memory_bytes": 8589934592
+          },
+          "share": 3
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-002b-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "queue",
+          "event": "0190b1c2-03a0-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "lead",
+          "event": "0190b1c2-03a1-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "ChecksAsked",
+          "ask": "a-5",
+          "revision": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
+          "checks": [
+            {
+              "check": "#check-slow",
+              "tasks": [
+                "cli:slow"
+              ],
+              "by": "studio"
+            }
+          ],
+          "runs": [
+            {
+              "run": "r-40",
+              "system": null,
+              "checks": [
+                "cli:slow"
+              ],
+              "no_replay": false,
+              "follows": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-002c-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "queue",
+          "event": "0190b1c2-03b0-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "lead",
+          "event": "0190b1c2-03b1-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "AskFailed",
+          "ask": "a-5",
+          "error": "the commit holds no such task"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-002d-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "lead",
+          "event": "0190b1c2-03c0-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "ActStarted",
+          "act": "0190b1c2-7a10-7c3e-9e21-4f0d6b7c8a91",
+          "kind": "push_ref",
+          "target": "refs/heads/main"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-002e-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "act",
+          "act": "0190b1c2-7a10-7c3e-9e21-4f0d6b7c8a91",
+          "event": "0190b1c2-03d0-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "ActEnded",
+          "act": "0190b1c2-7a10-7c3e-9e21-4f0d6b7c8a91",
+          "outcome": "done",
+          "why": null,
+          "forge_id": null
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-002f-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [],
+      "changes": [
+        {
+          "change": "OutcomeNotDelivered",
+          "submission": 42,
+          "key": "42:landed",
+          "why": "no reader took it"
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0030-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": "k3v9x2",
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "numbers",
+          "event": null
+        },
+        {
+          "entity": "work",
+          "work": "change/fix-typo",
+          "event": null
+        }
+      ],
+      "changes": [
+        {
+          "change": "Submitted",
+          "submission": 1,
+          "head": "4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f",
+          "work": "change/fix-typo",
+          "agent": "fix-typo",
+          "from_head": null,
+          "host": null,
+          "subject": null,
+          "submitted_at": "2026-12-25T09:20:00Z",
+          "attempt": 1,
+          "after": [],
+          "priority": 0,
+          "group": null,
+          "drive": null,
+          "promotion_policy": "auto",
+          "takes": null
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0050-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "bolt/lines",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "numbers",
+          "event": "0190b1c2-0500-7c3e-9e21-4f0d6b7c8a91"
+        },
+        {
+          "entity": "work",
+          "work": "main",
+          "event": null
+        }
+      ],
+      "changes": [
+        {
+          "change": "Submitted",
+          "submission": 43,
+          "head": "7c6b5a4f4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d",
+          "work": "main",
+          "agent": "sluice",
+          "from_head": null,
+          "host": null,
+          "subject": null,
+          "submitted_at": "2026-12-25T09:20:00Z",
+          "attempt": 1,
+          "after": [],
+          "priority": 0,
+          "group": null,
+          "drive": null,
+          "promotion_policy": "auto",
+          "takes": {
+            "branch": "main",
+            "revision": "7c6b5a4f4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d"
+          }
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0051-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [],
+      "changes": [
+        {
+          "change": "SessionChecked",
+          "revision": "4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f",
+          "worktree": "change--wrap-lines",
+          "host": "studio",
+          "system": null,
+          "signer": "sessions",
+          "executor": {
+            "kind": "open",
+            "confined": false,
+            "processors": null,
+            "memory_bytes": null,
+            "network": null,
+            "docker": true,
+            "grant": null
+          },
+          "results": [
+            {
+              "check": "cli:test",
+              "key": "8f14e45fceea167a5a36dedd4bea2543",
+              "outcome": "pass",
+              "took_ms": 30100,
+              "attempts": 1,
+              "tests": null,
+              "figures": null
+            }
+          ]
+        },
+        {
+          "change": "ResultSigned",
+          "run": null,
+          "revision": "4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f",
+          "combination": null,
+          "system": null,
+          "signer": "sessions",
+          "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEifQ==",
+          "payload_type": "application/vnd.in-toto+json",
+          "signatures": [
+            {
+              "keyid": "sessions",
+              "sig": "c2lnbmF0dXJl"
+            }
+          ],
+          "bundle": null
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0052-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "act",
+          "act": "0190b1c2-7a11-7c3e-9e21-4f0d6b7c8a91",
+          "event": "0190b1c2-0520-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "ActEnded",
+          "act": "0190b1c2-7a11-7c3e-9e21-4f0d6b7c8a91",
+          "outcome": "unknown",
+          "why": "the comment could not be looked for: GitHub did not answer",
+          "forge_id": null
+        }
+      ]
+    },
+    {
+      "id": "0190b1c2-0053-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "o/r",
+      "branch": "main",
+      "owner": null,
+      "computer": "studio",
+      "at": "2026-12-25T09:26:00Z",
+      "read": [
+        {
+          "entity": "claim",
+          "run": "r-41",
+          "event": "0190b1c2-0530-7c3e-9e21-4f0d6b7c8a91"
+        }
+      ],
+      "changes": [
+        {
+          "change": "RunEnded",
+          "run": "r-41",
+          "outcomes": [
+            {
+              "check": "api:test",
+              "outcome": "failed",
+              "why": null,
+              "failed_by": null,
+              "failed_by_left_out": 0
+            },
+            {
+              "check": "root:test",
+              "outcome": "none",
+              "why": "a task that it depends on failed",
+              "failed_by": "api:test",
+              "failed_by_left_out": 0
+            }
+          ],
+          "timed_out": false,
+          "why": null,
+          "untaken": false,
+          "never_cached": [],
+          "kept_out": [],
+          "detail": null,
+          "output": {
+            "digest": "7777777777777777777777777777777777777777777777777777777777777777",
+            "host": null
+          },
+          "page": "https://github.com/o/r/actions/runs/101/job/202"
+        }
+      ]
+    }
+  ]
+}

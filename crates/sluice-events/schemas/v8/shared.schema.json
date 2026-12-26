@@ -1,0 +1,3478 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "The definitions of version 8's events: the things that a decision reads, its named changes and their types, and the types of a kept submitter. `<type>_or_none` is `<type>` or null. Each list and each text has a bound.",
+  "$defs": {
+    "act_kind": {
+      "description": "What an act outside the queue does.",
+      "type": "string",
+      "enum": [
+        "push_ref",
+        "dispatch",
+        "check_run",
+        "comment",
+        "report"
+      ]
+    },
+    "act_result": {
+      "description": "How an act ended.",
+      "type": "string",
+      "enum": [
+        "done",
+        "failed",
+        "timed_out",
+        "unknown"
+      ]
+    },
+    "address": {
+      "description": "The address of a page, which begins with https://.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "pattern": "^https://"
+    },
+    "address_or_none": {
+      "description": "The address of a page, which begins with https://. Or null.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 300,
+      "pattern": "^https://"
+    },
+    "agent": {
+      "description": "An agent, by its own name or by the name of its branch.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[^/\\r\\n][^\\r\\n]*$"
+    },
+    "asked_check": {
+      "description": "A check that was asked for.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "check",
+        "tasks",
+        "by"
+      ],
+      "properties": {
+        "check": {
+          "$ref": "#/$defs/check",
+          "description": "The check, as it was asked for."
+        },
+        "tasks": {
+          "description": "The tasks that the check means at the commit.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/check"
+          },
+          "maxItems": 200
+        },
+        "by": {
+          "$ref": "#/$defs/name",
+          "description": "The computer that asked."
+        }
+      }
+    },
+    "base64": {
+      "description": "Bytes, as base64.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200000,
+      "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+    },
+    "base_commit": {
+      "description": "A base branch at a commit, which a take merges into a branch that follows it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "branch",
+        "revision"
+      ],
+      "properties": {
+        "branch": {
+          "$ref": "#/$defs/branch",
+          "description": "The base branch, which the branch follows."
+        },
+        "revision": {
+          "$ref": "#/$defs/revision",
+          "description": "The commit of the base branch that is merged into the branch."
+        }
+      }
+    },
+    "base_commit_or_none": {
+      "description": "A base branch at a commit, which a take merges into a branch that follows it. Or null.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "branch",
+        "revision"
+      ],
+      "properties": {
+        "branch": {
+          "$ref": "#/$defs/branch",
+          "description": "The base branch, which the branch follows."
+        },
+        "revision": {
+          "$ref": "#/$defs/revision",
+          "description": "The commit of the base branch that is merged into the branch."
+        }
+      }
+    },
+    "bool": {
+      "description": "True or false.",
+      "type": "boolean"
+    },
+    "branch": {
+      "description": "A branch, by its name in git.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[^/\\r\\n][^\\r\\n]*$"
+    },
+    "branch_or_none": {
+      "description": "A branch, by its name in git. Or null.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[^/\\r\\n][^\\r\\n]*$"
+    },
+    "change": {
+      "description": "One named change.",
+      "oneOf": [
+        {
+          "description": "Work was submitted to the branch. Reads: numbers, work. Becomes the last event of: numbers, work, the submission.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "submission",
+            "head",
+            "work",
+            "agent",
+            "from_head",
+            "host",
+            "subject",
+            "submitted_at",
+            "attempt",
+            "after",
+            "priority",
+            "group",
+            "drive",
+            "promotion_policy",
+            "takes"
+          ],
+          "properties": {
+            "change": {
+              "const": "Submitted"
+            },
+            "submission": {
+              "$ref": "#/$defs/submission",
+              "description": "The submission, by its number."
+            },
+            "head": {
+              "$ref": "#/$defs/revision",
+              "description": "The commit that was submitted."
+            },
+            "work": {
+              "$ref": "#/$defs/work",
+              "description": "The work, as its driver names it."
+            },
+            "agent": {
+              "$ref": "#/$defs/agent",
+              "description": "The agent that submitted it."
+            },
+            "from_head": {
+              "$ref": "#/$defs/branch_or_none",
+              "description": "The branch that a pull request was opened from, or null for work that no pull request holds."
+            },
+            "host": {
+              "$ref": "#/$defs/name_or_none",
+              "description": "The computer, by the name that its peers know it by."
+            },
+            "subject": {
+              "$ref": "#/$defs/title_or_none",
+              "description": "The submitter's words for what lands, or null."
+            },
+            "submitted_at": {
+              "$ref": "#/$defs/time",
+              "description": "When it was submitted."
+            },
+            "attempt": {
+              "$ref": "#/$defs/count",
+              "description": "How many times its work was submitted to the branch, this time counted."
+            },
+            "after": {
+              "description": "The submissions that it lands after.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/submission"
+              },
+              "maxItems": 100
+            },
+            "priority": {
+              "$ref": "#/$defs/priority",
+              "description": "Its priority."
+            },
+            "group": {
+              "$ref": "#/$defs/id_or_none",
+              "description": "The group of submissions that it was submitted in, or null."
+            },
+            "drive": {
+              "$ref": "#/$defs/id_or_none",
+              "description": "The drive that its work belongs to, as its submit named it, or null."
+            },
+            "promotion_policy": {
+              "$ref": "#/$defs/promotion_policy",
+              "description": "The promotion policy that its caller named. It is no approval."
+            },
+            "takes": {
+              "$ref": "#/$defs/base_commit_or_none",
+              "description": "The base branch and its commit, where sluice itself submitted the merge of a landing on the base into this branch, or null for every other work."
+            }
+          }
+        },
+        {
+          "description": "A submission was withdrawn. A resubmission holds this change and Submitted in one event. Reads: the submission, work. Becomes the last event of: the submission, each work read.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "submission",
+            "by",
+            "handed_over_to"
+          ],
+          "properties": {
+            "change": {
+              "const": "Withdrawn"
+            },
+            "submission": {
+              "$ref": "#/$defs/submission",
+              "description": "The submission, by its number."
+            },
+            "by": {
+              "$ref": "#/$defs/agent",
+              "description": "Who did it."
+            },
+            "handed_over_to": {
+              "$ref": "#/$defs/name_or_none",
+              "description": "The computer that the branch's intake was handed to, or null."
+            }
+          }
+        },
+        {
+          "description": "The order of a submission was changed. Reads: the submission. Becomes the last event of: the submission.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "submission",
+            "after",
+            "priority"
+          ],
+          "properties": {
+            "change": {
+              "const": "Amended"
+            },
+            "submission": {
+              "$ref": "#/$defs/submission",
+              "description": "The submission, by its number."
+            },
+            "after": {
+              "description": "The submissions that it lands after.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/submission"
+              },
+              "maxItems": 100
+            },
+            "priority": {
+              "$ref": "#/$defs/priority",
+              "description": "Its priority."
+            }
+          }
+        },
+        {
+          "description": "A submission does not merge onto the branch. Reads: queue, the submission. Becomes the last event of: queue, the submission.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "submission",
+            "on",
+            "paths",
+            "paths_left_out",
+            "with"
+          ],
+          "properties": {
+            "change": {
+              "const": "Conflicted"
+            },
+            "submission": {
+              "$ref": "#/$defs/submission",
+              "description": "The submission, by its number."
+            },
+            "on": {
+              "$ref": "#/$defs/revision",
+              "description": "The commit of the branch that it was formed on."
+            },
+            "paths": {
+              "description": "The first paths that conflict.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/path"
+              },
+              "maxItems": 50
+            },
+            "paths_left_out": {
+              "$ref": "#/$defs/count",
+              "description": "How many more paths conflict."
+            },
+            "with": {
+              "description": "The submissions that it conflicts with.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/submission"
+              },
+              "maxItems": 100
+            }
+          }
+        },
+        {
+          "description": "Submissions were combined for a test. The runs of one combination hold 200 checks together at most. Reads: queue, each submission. Becomes the last event of: queue, each submission, the combination, each run.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "combination",
+            "on",
+            "revision",
+            "submissions",
+            "every_check",
+            "runs"
+          ],
+          "properties": {
+            "change": {
+              "const": "Combined"
+            },
+            "combination": {
+              "$ref": "#/$defs/id",
+              "description": "The combination, by its id."
+            },
+            "on": {
+              "$ref": "#/$defs/revision",
+              "description": "The commit of the branch that it was formed on."
+            },
+            "revision": {
+              "$ref": "#/$defs/revision",
+              "description": "The commit of the combination."
+            },
+            "submissions": {
+              "description": "The submissions, in order.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/submission"
+              },
+              "maxItems": 100
+            },
+            "every_check": {
+              "$ref": "#/$defs/bool",
+              "description": "No verdict covers the commit that it was formed on, so every required check has to run."
+            },
+            "runs": {
+              "description": "Its runs.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/planned_run"
+              },
+              "maxItems": 16
+            }
+          }
+        },
+        {
+          "description": "A combination is tested no more, and lands nothing. Reads: queue, the combination, each run. Becomes the last event of: queue, the combination, each run read.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "combination",
+            "why"
+          ],
+          "properties": {
+            "change": {
+              "const": "CombinationDropped"
+            },
+            "combination": {
+              "$ref": "#/$defs/id",
+              "description": "The combination, by its id."
+            },
+            "why": {
+              "$ref": "#/$defs/words",
+              "description": "Why it is dropped."
+            }
+          }
+        },
+        {
+          "description": "One more run of a combination, or of an ask for checks, is to be done. Reads: the combination. Becomes the last event of: the combination, the run.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "run",
+            "combination",
+            "system",
+            "checks",
+            "follows",
+            "no_replay"
+          ],
+          "properties": {
+            "change": {
+              "const": "RunOpened"
+            },
+            "run": {
+              "$ref": "#/$defs/id",
+              "description": "The run, by its id."
+            },
+            "combination": {
+              "$ref": "#/$defs/id_or_none",
+              "description": "The combination, by its id, or null for a run of an ask for checks."
+            },
+            "system": {
+              "$ref": "#/$defs/name_or_none",
+              "description": "The system, by the name that the policy gives it, or null for any system."
+            },
+            "checks": {
+              "description": "The checks.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/check"
+              },
+              "maxItems": 200
+            },
+            "follows": {
+              "$ref": "#/$defs/id_or_none",
+              "description": "The run that this one follows, or null."
+            },
+            "no_replay": {
+              "$ref": "#/$defs/bool",
+              "description": "The checks run again, and no result is replayed."
+            }
+          }
+        },
+        {
+          "description": "A computer or a pool's job took a run. Reads: the run, its claim. Becomes the last event of: the run, its claim.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "run",
+            "by",
+            "place"
+          ],
+          "properties": {
+            "change": {
+              "const": "RunClaimed"
+            },
+            "run": {
+              "$ref": "#/$defs/id",
+              "description": "The run, by its id."
+            },
+            "by": {
+              "$ref": "#/$defs/name",
+              "description": "The computer, or the job of a pool as pool/<pool>/<n>."
+            },
+            "place": {
+              "$ref": "#/$defs/ref_or_none",
+              "description": "The place that the run has, by its name, or null for a pool's job."
+            }
+          }
+        },
+        {
+          "description": "The job of a pool was asked for a run. Reads: the run. Becomes the last event of: the run.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "run",
+            "pool",
+            "dispatched_at",
+            "unanswered"
+          ],
+          "properties": {
+            "change": {
+              "const": "RunDispatched"
+            },
+            "run": {
+              "$ref": "#/$defs/id",
+              "description": "The run, by its id."
+            },
+            "pool": {
+              "$ref": "#/$defs/name",
+              "description": "The pool, by its name."
+            },
+            "dispatched_at": {
+              "$ref": "#/$defs/time",
+              "description": "When the job was asked for."
+            },
+            "unanswered": {
+              "$ref": "#/$defs/words_or_none",
+              "description": "The forge's words, where its answer to the dispatch could not be read, or null."
+            }
+          }
+        },
+        {
+          "description": "The checks of a run started. Reads: the run. Becomes the last event of: the run.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "run",
+            "handle",
+            "started_at"
+          ],
+          "properties": {
+            "change": {
+              "const": "RunStarted"
+            },
+            "run": {
+              "$ref": "#/$defs/id",
+              "description": "The run, by its id."
+            },
+            "handle": {
+              "$ref": "#/$defs/ref",
+              "description": "The name of the checks that were started."
+            },
+            "started_at": {
+              "$ref": "#/$defs/time",
+              "description": "When the checks began, as the pool's job says it, else when it was decided."
+            }
+          }
+        },
+        {
+          "description": "A run ended. The event holds the results of the run and its signed result too, and reads the run's claim alone, so only a lapse or another claim passes it over. A combination's checks that end with no run opened end under the id of the combination with `/dropped` or `/settings` behind it. The output is one JSON object: what the run printed, and what each failed check printed, by its name. Reads: the run's claim. Becomes the last event of: the run.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "run",
+            "outcomes",
+            "timed_out",
+            "why",
+            "untaken",
+            "never_cached",
+            "kept_out",
+            "detail",
+            "output",
+            "page"
+          ],
+          "properties": {
+            "change": {
+              "const": "RunEnded"
+            },
+            "run": {
+              "$ref": "#/$defs/id",
+              "description": "The run, by its id."
+            },
+            "outcomes": {
+              "description": "Each check that the run was given, with its outcome. A tag stands as one of them, and beside it each of its tasks that failed or has no result.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/check_end"
+              },
+              "maxItems": 200
+            },
+            "timed_out": {
+              "$ref": "#/$defs/bool",
+              "description": "Its time limit ended it."
+            },
+            "why": {
+              "$ref": "#/$defs/words_or_none",
+              "description": "Why it ended with checks undecided, or null."
+            },
+            "untaken": {
+              "$ref": "#/$defs/bool",
+              "description": "No computer that can take it was there before the time limit."
+            },
+            "never_cached": {
+              "description": "The checks whose results the runner never keeps.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/check"
+              },
+              "maxItems": 200
+            },
+            "kept_out": {
+              "description": "The required checks that the runner leaves out.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/check"
+              },
+              "maxItems": 200
+            },
+            "detail": {
+              "$ref": "#/$defs/detail_or_none",
+              "description": "What the runner said of the whole run, which no verdict reads, or null."
+            },
+            "output": {
+              "$ref": "#/$defs/file_or_none",
+              "description": "What a failed run printed, or null."
+            },
+            "page": {
+              "$ref": "#/$defs/address_or_none",
+              "description": "The page of the pool's job, or null."
+            }
+          }
+        },
+        {
+          "description": "A run ended with checks not run, and judged nothing. Reads: the run. Becomes the last event of: the run.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "run",
+            "host",
+            "system",
+            "not_run",
+            "counts"
+          ],
+          "properties": {
+            "change": {
+              "const": "RunLost"
+            },
+            "run": {
+              "$ref": "#/$defs/id",
+              "description": "The run, by its id."
+            },
+            "host": {
+              "$ref": "#/$defs/name",
+              "description": "The computer that lost it."
+            },
+            "system": {
+              "$ref": "#/$defs/name_or_none",
+              "description": "The system that it ran on, or null where the policy names none."
+            },
+            "not_run": {
+              "description": "Each check that it left not run.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/not_run"
+              },
+              "maxItems": 200
+            },
+            "counts": {
+              "$ref": "#/$defs/bool",
+              "description": "It counts toward the runs in a row with no outcome. False only where the run never began."
+            }
+          }
+        },
+        {
+          "description": "A claim of a run lapsed, since its holder showed no sign of life. Reads: the run's claim. Becomes the last event of: the run's claim.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "run",
+            "host"
+          ],
+          "properties": {
+            "change": {
+              "const": "ClaimLapsed"
+            },
+            "run": {
+              "$ref": "#/$defs/id",
+              "description": "The run, by its id."
+            },
+            "host": {
+              "$ref": "#/$defs/name",
+              "description": "The computer whose claim lapsed."
+            }
+          }
+        },
+        {
+          "description": "Nothing of a run is left to do. Reads: the run. Becomes the last event of: the run.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "run"
+          ],
+          "properties": {
+            "change": {
+              "const": "RunClosed"
+            },
+            "run": {
+              "$ref": "#/$defs/id",
+              "description": "The run, by its id."
+            }
+          }
+        },
+        {
+          "description": "No computer and no pool can take a run. Reads: the run. Becomes the last event of: the run.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "run",
+            "why"
+          ],
+          "properties": {
+            "change": {
+              "const": "RunUnplaceable"
+            },
+            "run": {
+              "$ref": "#/$defs/id",
+              "description": "The run, by its id."
+            },
+            "why": {
+              "$ref": "#/$defs/words",
+              "description": "Why."
+            }
+          }
+        },
+        {
+          "description": "A computer turned a run down for what the computer lacks. Reads: none. Becomes the last event of: none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "run",
+            "host",
+            "why"
+          ],
+          "properties": {
+            "change": {
+              "const": "RunDeclined"
+            },
+            "run": {
+              "$ref": "#/$defs/id",
+              "description": "The run, by its id."
+            },
+            "host": {
+              "$ref": "#/$defs/name",
+              "description": "The computer, by the name that its peers know it by."
+            },
+            "why": {
+              "$ref": "#/$defs/words",
+              "description": "What it lacks."
+            }
+          }
+        },
+        {
+          "description": "A check has a result. It stands in the event that ends the run, or, where the run has more than 200 results, in one before it. Reads: the run's claim. Becomes the last event of: none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "check",
+            "key",
+            "outcome",
+            "kind",
+            "host",
+            "executor",
+            "combination",
+            "system",
+            "signer",
+            "took_ms",
+            "attempts",
+            "tests",
+            "figures"
+          ],
+          "properties": {
+            "change": {
+              "const": "ResultRecorded"
+            },
+            "check": {
+              "$ref": "#/$defs/check",
+              "description": "The check."
+            },
+            "key": {
+              "$ref": "#/$defs/key",
+              "description": "The check's key."
+            },
+            "outcome": {
+              "$ref": "#/$defs/outcome",
+              "description": "The check's result."
+            },
+            "kind": {
+              "$ref": "#/$defs/result_kind",
+              "description": "Whether it ran or was replayed."
+            },
+            "host": {
+              "$ref": "#/$defs/name_or_none",
+              "description": "The computer that ran the check, or null for a replay."
+            },
+            "executor": {
+              "$ref": "#/$defs/executor_or_none",
+              "description": "What the executor held the run to, or null for a replay."
+            },
+            "combination": {
+              "$ref": "#/$defs/id_or_none",
+              "description": "The combination, by its id, or null for a run of an ask for checks."
+            },
+            "system": {
+              "$ref": "#/$defs/name_or_none",
+              "description": "The system that it ran on, or null where the policy names none."
+            },
+            "signer": {
+              "$ref": "#/$defs/name_or_none",
+              "description": "The signer, by the name that the policy gives it, or null where nobody signed."
+            },
+            "took_ms": {
+              "$ref": "#/$defs/count_or_none",
+              "description": "How long it took, in milliseconds, or null."
+            },
+            "attempts": {
+              "$ref": "#/$defs/count_or_none",
+              "description": "How many times the runner tried it, or null."
+            },
+            "tests": {
+              "$ref": "#/$defs/file_or_none",
+              "description": "The report of its tests, or null where it has none."
+            },
+            "figures": {
+              "$ref": "#/$defs/figures_or_none",
+              "description": "What its processes measured, or null."
+            }
+          }
+        },
+        {
+          "description": "The signed result of a run, as a DSSE envelope of an in-toto statement. It stands in the event that ends the run. That of an agent's own run stands beside its SessionChecked, and reads nothing. Reads: the run's claim. Becomes the last event of: none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "run",
+            "revision",
+            "combination",
+            "system",
+            "signer",
+            "payload",
+            "payload_type",
+            "signatures",
+            "bundle"
+          ],
+          "properties": {
+            "change": {
+              "const": "ResultSigned"
+            },
+            "run": {
+              "$ref": "#/$defs/id_or_none",
+              "description": "The run, by its id, or null for an agent's own run."
+            },
+            "revision": {
+              "$ref": "#/$defs/revision_or_none",
+              "description": "The commit of an agent's own run, or null for every other run."
+            },
+            "combination": {
+              "$ref": "#/$defs/id_or_none",
+              "description": "The combination, by its id, or null for a run of an ask for checks and for an agent's own run."
+            },
+            "system": {
+              "$ref": "#/$defs/name_or_none",
+              "description": "The system that it ran on, or null where the policy names none."
+            },
+            "signer": {
+              "$ref": "#/$defs/name",
+              "description": "The signer, by the name that the policy gives it."
+            },
+            "payload": {
+              "$ref": "#/$defs/base64",
+              "description": "The bytes of the statement, as base64."
+            },
+            "payload_type": {
+              "$ref": "#/$defs/name",
+              "description": "The type of the payload."
+            },
+            "signatures": {
+              "description": "The signatures over the payload and its type.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/signature"
+              },
+              "maxItems": 8
+            },
+            "bundle": {
+              "$ref": "#/$defs/file_or_none",
+              "description": "The file in the registry with the whole proof of a result that a workflow signed, or null for a computer's own key."
+            }
+          }
+        },
+        {
+          "description": "The checks that an agent's own run ran at a commit, in a worktree that held exactly that commit. More than 200 results go into a second event. Where the branch has signers, it stands in one event with the ResultSigned of exactly its results. Reads: none. Becomes the last event of: none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "revision",
+            "worktree",
+            "host",
+            "system",
+            "signer",
+            "executor",
+            "results"
+          ],
+          "properties": {
+            "change": {
+              "const": "SessionChecked"
+            },
+            "revision": {
+              "$ref": "#/$defs/revision",
+              "description": "The commit that the checks ran at."
+            },
+            "worktree": {
+              "$ref": "#/$defs/work_or_none",
+              "description": "The worktree that they ran in, by its folder's name, or null."
+            },
+            "host": {
+              "$ref": "#/$defs/name",
+              "description": "The computer, by the name that its peers know it by."
+            },
+            "system": {
+              "$ref": "#/$defs/name_or_none",
+              "description": "The system that they ran on, or null where the policy names none."
+            },
+            "signer": {
+              "$ref": "#/$defs/name_or_none",
+              "description": "The signer, by the name that the policy gives it, or null where nobody signed."
+            },
+            "executor": {
+              "$ref": "#/$defs/executor",
+              "description": "What the executor held the run to."
+            },
+            "results": {
+              "description": "Each check that ran, with its result. A replay is never in it.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/session_result"
+              },
+              "maxItems": 200
+            }
+          }
+        },
+        {
+          "description": "A combination has its result. A required check stands in one of failed, unproven, uncounted and quarantined at most. Reads: queue, the combination, each run, each submission. Becomes the last event of: queue, the combination, each run read, each submission read.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "combination",
+            "result",
+            "failed",
+            "unsigned",
+            "unproven",
+            "uncounted",
+            "quarantined",
+            "quarantine_unread",
+            "window"
+          ],
+          "properties": {
+            "change": {
+              "const": "Judged"
+            },
+            "combination": {
+              "$ref": "#/$defs/id",
+              "description": "The combination, by its id."
+            },
+            "result": {
+              "$ref": "#/$defs/combination_result",
+              "description": "The result."
+            },
+            "failed": {
+              "description": "The required checks that failed, or that have no result.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/failed_check"
+              },
+              "maxItems": 200
+            },
+            "unsigned": {
+              "description": "The checks that no signed result bears out.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/check"
+              },
+              "maxItems": 200
+            },
+            "unproven": {
+              "description": "The replays that no counted pass proves.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/unproven"
+              },
+              "maxItems": 200
+            },
+            "uncounted": {
+              "description": "The checks whose results the gate does not count.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/uncounted"
+              },
+              "maxItems": 200
+            },
+            "quarantined": {
+              "description": "The checks that pass because each test that failed is in quarantine.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/quarantined"
+              },
+              "maxItems": 200
+            },
+            "quarantine_unread": {
+              "$ref": "#/$defs/words_or_none",
+              "description": "Why the list of tests in quarantine could not be read, or null."
+            },
+            "window": {
+              "$ref": "#/$defs/count",
+              "description": "How many combinations the branch may test at once."
+            }
+          }
+        },
+        {
+          "description": "A submission is the cause of a combination's failure, and goes back to its submitter. Reads: queue, the submission. Becomes the last event of: queue, the submission.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "submission",
+            "combination"
+          ],
+          "properties": {
+            "change": {
+              "const": "Blamed"
+            },
+            "submission": {
+              "$ref": "#/$defs/submission",
+              "description": "The submission, by its number."
+            },
+            "combination": {
+              "$ref": "#/$defs/id",
+              "description": "The combination, by its id."
+            }
+          }
+        },
+        {
+          "description": "A landing was decided, before the branch moves. Reads: queue, lead, each submission. Becomes the last event of: queue, each submission.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "from",
+            "to",
+            "commits",
+            "beside",
+            "covering"
+          ],
+          "properties": {
+            "change": {
+              "const": "LandingStarted"
+            },
+            "from": {
+              "$ref": "#/$defs/revision",
+              "description": "The commit that it moves from."
+            },
+            "to": {
+              "$ref": "#/$defs/revision",
+              "description": "The commit that it moves to."
+            },
+            "commits": {
+              "description": "The landing commits, in order.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/commit"
+              },
+              "maxItems": 100
+            },
+            "beside": {
+              "$ref": "#/$defs/bool",
+              "description": "It lands beside the queue, with no check run."
+            },
+            "covering": {
+              "$ref": "#/$defs/covering_or_none",
+              "description": "The verdict that covers the commit that it lands on, for a landing beside the queue, or null."
+            }
+          }
+        },
+        {
+          "description": "The remote refused the push of a landing. Reads: queue. Becomes the last event of: queue.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "words",
+            "at"
+          ],
+          "properties": {
+            "change": {
+              "const": "LandingRefused"
+            },
+            "words": {
+              "$ref": "#/$defs/words",
+              "description": "What was said."
+            },
+            "at": {
+              "$ref": "#/$defs/time",
+              "description": "When."
+            }
+          }
+        },
+        {
+          "description": "A landing that was decided is not made. Reads: queue, each submission. Becomes the last event of: queue, each submission read.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "why",
+            "found"
+          ],
+          "properties": {
+            "change": {
+              "const": "LandingDropped"
+            },
+            "why": {
+              "$ref": "#/$defs/words",
+              "description": "Why it is not made."
+            },
+            "found": {
+              "$ref": "#/$defs/revision_or_none",
+              "description": "The commit that the branch was found at, or null."
+            }
+          }
+        },
+        {
+          "description": "Work is on the branch, as the branch in Git holds it. Reads: queue. Becomes the last event of: queue, each submission.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "commits",
+            "how"
+          ],
+          "properties": {
+            "change": {
+              "const": "Landed"
+            },
+            "commits": {
+              "description": "The landing commits, in order.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/commit"
+              },
+              "maxItems": 100
+            },
+            "how": {
+              "$ref": "#/$defs/landed_how",
+              "description": "How it landed."
+            }
+          }
+        },
+        {
+          "description": "The branch moved by a push that sluice did not make. Reads: queue. Becomes the last event of: queue.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "from",
+            "to"
+          ],
+          "properties": {
+            "change": {
+              "const": "BranchMoved"
+            },
+            "from": {
+              "$ref": "#/$defs/revision",
+              "description": "The commit that it moves from."
+            },
+            "to": {
+              "$ref": "#/$defs/revision",
+              "description": "The commit that it moves to."
+            }
+          }
+        },
+        {
+          "description": "The branch was made from another. Reads: queue. Becomes the last event of: queue.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "made_from"
+          ],
+          "properties": {
+            "change": {
+              "const": "BranchCreated"
+            },
+            "made_from": {
+              "$ref": "#/$defs/branch",
+              "description": "The branch that it was made from."
+            }
+          }
+        },
+        {
+          "description": "The branch of an ended group was moved aside in Git with each commit on it, so that a new branch can take its name. It ends the queue that the branch had. Reads: queue. Becomes the last event of: queue.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "ref"
+          ],
+          "properties": {
+            "change": {
+              "const": "BranchSetAside"
+            },
+            "ref": {
+              "$ref": "#/$defs/ref",
+              "description": "The ref where the old branch now stands."
+            }
+          }
+        },
+        {
+          "description": "The branch was read at a commit that lacks a landing that it must hold, so nothing lands on it. Reads: queue. Becomes the last event of: queue.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "read",
+            "lacks"
+          ],
+          "properties": {
+            "change": {
+              "const": "BranchHeld"
+            },
+            "read": {
+              "$ref": "#/$defs/revision",
+              "description": "The commit that the branch was read at."
+            },
+            "lacks": {
+              "$ref": "#/$defs/revision",
+              "description": "The commit of the landing that is missing."
+            }
+          }
+        },
+        {
+          "description": "A person accepted the branch at a commit that lacks a landing. Reads: queue. Becomes the last event of: queue.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "revision",
+            "lacked"
+          ],
+          "properties": {
+            "change": {
+              "const": "BranchAccepted"
+            },
+            "revision": {
+              "$ref": "#/$defs/revision",
+              "description": "The commit that was accepted."
+            },
+            "lacked": {
+              "$ref": "#/$defs/revision",
+              "description": "The commit of the landing that it lacks."
+            }
+          }
+        },
+        {
+          "description": "The branch waits on a check, since its key or the branch's own settings name a file that is not there. Reads: queue. Becomes the last event of: queue.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "check",
+            "of",
+            "file",
+            "why",
+            "combination",
+            "revision",
+            "submissions"
+          ],
+          "properties": {
+            "change": {
+              "const": "KeyHeld"
+            },
+            "check": {
+              "$ref": "#/$defs/check",
+              "description": "The check."
+            },
+            "of": {
+              "$ref": "#/$defs/hold_of",
+              "description": "What lacks the file: the check's key, or the branch's own settings."
+            },
+            "file": {
+              "$ref": "#/$defs/path",
+              "description": "The file that is not there."
+            },
+            "why": {
+              "$ref": "#/$defs/words",
+              "description": "Why."
+            },
+            "combination": {
+              "$ref": "#/$defs/id_or_none",
+              "description": "The combination that was refused, by its id, or null where none was formed."
+            },
+            "revision": {
+              "$ref": "#/$defs/revision",
+              "description": "The commit of the branch that the combination was formed on."
+            },
+            "submissions": {
+              "description": "The submissions that wait.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/submission"
+              },
+              "maxItems": 100
+            }
+          }
+        },
+        {
+          "description": "The branch waits no more on the file that a check's key or the branch's own settings lacked. Reads: queue. Becomes the last event of: queue.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "check",
+            "of",
+            "revision"
+          ],
+          "properties": {
+            "change": {
+              "const": "KeyHoldEnded"
+            },
+            "check": {
+              "$ref": "#/$defs/check",
+              "description": "The check."
+            },
+            "of": {
+              "$ref": "#/$defs/hold_of",
+              "description": "What lacked the file: the check's key, or the branch's own settings."
+            },
+            "revision": {
+              "$ref": "#/$defs/revision",
+              "description": "The commit of the branch at which it ended."
+            }
+          }
+        },
+        {
+          "description": "A computer took the lead of the branch. Reads: lead, queue. Becomes the last event of: lead, queue.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "host",
+            "client",
+            "from",
+            "take"
+          ],
+          "properties": {
+            "change": {
+              "const": "LeadTaken"
+            },
+            "host": {
+              "$ref": "#/$defs/name",
+              "description": "The computer that took the lead."
+            },
+            "client": {
+              "$ref": "#/$defs/id",
+              "description": "The client id of the computer's copy of the store."
+            },
+            "from": {
+              "$ref": "#/$defs/name_or_none",
+              "description": "The computer that led the branch before, or null where none did."
+            },
+            "take": {
+              "$ref": "#/$defs/count",
+              "description": "How many times the lead of the branch was taken, this time counted."
+            }
+          }
+        },
+        {
+          "description": "The computer that leads the branch keeps the lead. Reads: lead. Becomes the last event of: lead.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "host"
+          ],
+          "properties": {
+            "change": {
+              "const": "LeadKept"
+            },
+            "host": {
+              "$ref": "#/$defs/name",
+              "description": "The computer, by the name that its peers know it by."
+            }
+          }
+        },
+        {
+          "description": "Places are to be released. Reads: none. Becomes the last event of: none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "places"
+          ],
+          "properties": {
+            "change": {
+              "const": "ReleaseDecided"
+            },
+            "places": {
+              "description": "The places, by their names.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ref"
+              },
+              "maxItems": 100
+            }
+          }
+        },
+        {
+          "description": "A place was released. Reads: none. Becomes the last event of: none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "place",
+            "worktree",
+            "ran",
+            "failed",
+            "forced",
+            "gone"
+          ],
+          "properties": {
+            "change": {
+              "const": "PlaceReleased"
+            },
+            "place": {
+              "$ref": "#/$defs/ref",
+              "description": "The place that sluice made, by its name."
+            },
+            "worktree": {
+              "$ref": "#/$defs/work_or_none",
+              "description": "The work that the place was made for, or null."
+            },
+            "ran": {
+              "$ref": "#/$defs/bool",
+              "description": "A release command was run."
+            },
+            "failed": {
+              "$ref": "#/$defs/words_or_none",
+              "description": "How the release failed, or null."
+            },
+            "forced": {
+              "$ref": "#/$defs/words_or_none",
+              "description": "What failed last, where a person had the place freed in spite of it, or null."
+            },
+            "gone": {
+              "$ref": "#/$defs/bool",
+              "description": "The folder of the working copy was already gone when its release ran."
+            }
+          }
+        },
+        {
+          "description": "The release of a place failed. Reads: none. Becomes the last event of: none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "place",
+            "host",
+            "failed",
+            "tries",
+            "stopped"
+          ],
+          "properties": {
+            "change": {
+              "const": "ReleaseFailed"
+            },
+            "place": {
+              "$ref": "#/$defs/ref",
+              "description": "The place that sluice made, by its name."
+            },
+            "host": {
+              "$ref": "#/$defs/name",
+              "description": "The computer, by the name that its peers know it by."
+            },
+            "failed": {
+              "$ref": "#/$defs/words",
+              "description": "What failed."
+            },
+            "tries": {
+              "$ref": "#/$defs/count",
+              "description": "How many times it was tried."
+            },
+            "stopped": {
+              "$ref": "#/$defs/bool",
+              "description": "It is tried no more."
+            }
+          }
+        },
+        {
+          "description": "A computer's copy of the branch was left behind a landing. Reads: none. Becomes the last event of: none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "host",
+            "holds",
+            "lacks",
+            "why"
+          ],
+          "properties": {
+            "change": {
+              "const": "CopyBehind"
+            },
+            "host": {
+              "$ref": "#/$defs/name",
+              "description": "The computer, by the name that its peers know it by."
+            },
+            "holds": {
+              "$ref": "#/$defs/revision_or_none",
+              "description": "The commit that the copy holds, or null."
+            },
+            "lacks": {
+              "$ref": "#/$defs/revision",
+              "description": "The commit of the landing that is missing."
+            },
+            "why": {
+              "$ref": "#/$defs/words",
+              "description": "Why the copy could not be moved."
+            }
+          }
+        },
+        {
+          "description": "A computer's copy of the branch is level again. Reads: none. Becomes the last event of: none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "host",
+            "holds"
+          ],
+          "properties": {
+            "change": {
+              "const": "CopyLevelled"
+            },
+            "host": {
+              "$ref": "#/$defs/name",
+              "description": "The computer, by the name that its peers know it by."
+            },
+            "holds": {
+              "$ref": "#/$defs/revision_or_none",
+              "description": "The commit that the copy holds, or null."
+            }
+          }
+        },
+        {
+          "description": "The protection of a branch refused a write. Reads: none. Becomes the last event of: none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "host",
+            "ref",
+            "command",
+            "from",
+            "to",
+            "times",
+            "first_at",
+            "last_at"
+          ],
+          "properties": {
+            "change": {
+              "const": "WriteRefused"
+            },
+            "host": {
+              "$ref": "#/$defs/name",
+              "description": "The computer, by the name that its peers know it by."
+            },
+            "ref": {
+              "$ref": "#/$defs/ref",
+              "description": "The ref."
+            },
+            "command": {
+              "$ref": "#/$defs/words",
+              "description": "The command that tried it."
+            },
+            "from": {
+              "$ref": "#/$defs/revision",
+              "description": "The commit that the ref held."
+            },
+            "to": {
+              "$ref": "#/$defs/revision_or_none",
+              "description": "The commit that the write would have set, or null for a deletion."
+            },
+            "times": {
+              "$ref": "#/$defs/count",
+              "description": "How many writes were refused."
+            },
+            "first_at": {
+              "$ref": "#/$defs/time",
+              "description": "When the first one was refused."
+            },
+            "last_at": {
+              "$ref": "#/$defs/time",
+              "description": "When the last one was refused."
+            }
+          }
+        },
+        {
+          "description": "The protection of a branch refuses a write no more. Reads: none. Becomes the last event of: none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "host",
+            "ref",
+            "command",
+            "from",
+            "to",
+            "times",
+            "first_at",
+            "last_at"
+          ],
+          "properties": {
+            "change": {
+              "const": "WriteRefusalEnded"
+            },
+            "host": {
+              "$ref": "#/$defs/name",
+              "description": "The computer, by the name that its peers know it by."
+            },
+            "ref": {
+              "$ref": "#/$defs/ref",
+              "description": "The ref."
+            },
+            "command": {
+              "$ref": "#/$defs/words",
+              "description": "The command that tried it."
+            },
+            "from": {
+              "$ref": "#/$defs/revision",
+              "description": "The commit that the ref held."
+            },
+            "to": {
+              "$ref": "#/$defs/revision_or_none",
+              "description": "The commit that the write would have set, or null for a deletion."
+            },
+            "times": {
+              "$ref": "#/$defs/count",
+              "description": "How many writes were refused."
+            },
+            "first_at": {
+              "$ref": "#/$defs/time",
+              "description": "When the first one was refused."
+            },
+            "last_at": {
+              "$ref": "#/$defs/time",
+              "description": "When the last one was refused."
+            }
+          }
+        },
+        {
+          "description": "The runs of a computer kept no proof of their passes. Reads: none. Becomes the last event of: none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "host",
+            "why",
+            "since_at",
+            "runs"
+          ],
+          "properties": {
+            "change": {
+              "const": "ProofMissing"
+            },
+            "host": {
+              "$ref": "#/$defs/name",
+              "description": "The computer, by the name that its peers know it by."
+            },
+            "why": {
+              "$ref": "#/$defs/words",
+              "description": "Why."
+            },
+            "since_at": {
+              "$ref": "#/$defs/time",
+              "description": "Since when."
+            },
+            "runs": {
+              "$ref": "#/$defs/count",
+              "description": "How many of its runs it touched."
+            }
+          }
+        },
+        {
+          "description": "The runs of a computer keep proof of their passes again. Reads: none. Becomes the last event of: none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "host",
+            "why",
+            "since_at",
+            "runs"
+          ],
+          "properties": {
+            "change": {
+              "const": "ProofKept"
+            },
+            "host": {
+              "$ref": "#/$defs/name",
+              "description": "The computer, by the name that its peers know it by."
+            },
+            "why": {
+              "$ref": "#/$defs/words",
+              "description": "Why."
+            },
+            "since_at": {
+              "$ref": "#/$defs/time",
+              "description": "Since when."
+            },
+            "runs": {
+              "$ref": "#/$defs/count",
+              "description": "How many of its runs it touched."
+            }
+          }
+        },
+        {
+          "description": "The runs of a computer could not start. Reads: none. Becomes the last event of: none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "host",
+            "system",
+            "step",
+            "words",
+            "since_at",
+            "runs",
+            "asked"
+          ],
+          "properties": {
+            "change": {
+              "const": "StartFailed"
+            },
+            "host": {
+              "$ref": "#/$defs/name",
+              "description": "The computer, by the name that its peers know it by."
+            },
+            "system": {
+              "$ref": "#/$defs/name_or_none",
+              "description": "The system whose runs could not start, or null where the policy names none."
+            },
+            "step": {
+              "$ref": "#/$defs/name",
+              "description": "The step that failed."
+            },
+            "words": {
+              "$ref": "#/$defs/words",
+              "description": "What was said."
+            },
+            "since_at": {
+              "$ref": "#/$defs/time",
+              "description": "Since when."
+            },
+            "runs": {
+              "$ref": "#/$defs/count",
+              "description": "How many of its runs could not start."
+            },
+            "asked": {
+              "$ref": "#/$defs/bool",
+              "description": "They were runs of an ask for checks."
+            }
+          }
+        },
+        {
+          "description": "The runs of a computer start again. Reads: none. Becomes the last event of: none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "host",
+            "system",
+            "step",
+            "words",
+            "since_at",
+            "runs",
+            "asked"
+          ],
+          "properties": {
+            "change": {
+              "const": "StartedAgain"
+            },
+            "host": {
+              "$ref": "#/$defs/name",
+              "description": "The computer, by the name that its peers know it by."
+            },
+            "system": {
+              "$ref": "#/$defs/name_or_none",
+              "description": "The system whose runs could not start, or null where the policy names none."
+            },
+            "step": {
+              "$ref": "#/$defs/name",
+              "description": "The step that failed."
+            },
+            "words": {
+              "$ref": "#/$defs/words",
+              "description": "What was said."
+            },
+            "since_at": {
+              "$ref": "#/$defs/time",
+              "description": "Since when."
+            },
+            "runs": {
+              "$ref": "#/$defs/count",
+              "description": "How many of its runs could not start."
+            },
+            "asked": {
+              "$ref": "#/$defs/bool",
+              "description": "They were runs of an ask for checks."
+            }
+          }
+        },
+        {
+          "description": "A remote refused a read. Reads: none. Becomes the last event of: none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "host",
+            "remote",
+            "asked",
+            "said",
+            "of",
+            "since_at",
+            "rounds"
+          ],
+          "properties": {
+            "change": {
+              "const": "ReadRefused"
+            },
+            "host": {
+              "$ref": "#/$defs/name",
+              "description": "The computer, by the name that its peers know it by."
+            },
+            "remote": {
+              "$ref": "#/$defs/name",
+              "description": "The remote or the pool that was asked."
+            },
+            "asked": {
+              "$ref": "#/$defs/words",
+              "description": "What was asked."
+            },
+            "said": {
+              "$ref": "#/$defs/words",
+              "description": "What the remote said."
+            },
+            "of": {
+              "$ref": "#/$defs/read_of",
+              "description": "What could not be read."
+            },
+            "since_at": {
+              "$ref": "#/$defs/time",
+              "description": "Since when."
+            },
+            "rounds": {
+              "$ref": "#/$defs/count",
+              "description": "How many rounds it was refused."
+            }
+          }
+        },
+        {
+          "description": "A remote answers a read again. Reads: none. Becomes the last event of: none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "host",
+            "remote",
+            "asked",
+            "said",
+            "of",
+            "since_at",
+            "rounds"
+          ],
+          "properties": {
+            "change": {
+              "const": "ReadAgain"
+            },
+            "host": {
+              "$ref": "#/$defs/name",
+              "description": "The computer, by the name that its peers know it by."
+            },
+            "remote": {
+              "$ref": "#/$defs/name",
+              "description": "The remote or the pool that was asked."
+            },
+            "asked": {
+              "$ref": "#/$defs/words",
+              "description": "What was asked."
+            },
+            "said": {
+              "$ref": "#/$defs/words",
+              "description": "What the remote said."
+            },
+            "of": {
+              "$ref": "#/$defs/read_of",
+              "description": "What could not be read."
+            },
+            "since_at": {
+              "$ref": "#/$defs/time",
+              "description": "Since when."
+            },
+            "rounds": {
+              "$ref": "#/$defs/count",
+              "description": "How many rounds it was refused."
+            }
+          }
+        },
+        {
+          "description": "A sign of life of a computer: what it can run, what it holds and what room it has. Its event has no branch. Reads: none. Becomes the last event of: none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "host",
+            "signer",
+            "system",
+            "systems",
+            "held",
+            "bound",
+            "drained",
+            "allocation",
+            "holds",
+            "share"
+          ],
+          "properties": {
+            "change": {
+              "const": "HostAlive"
+            },
+            "host": {
+              "$ref": "#/$defs/name",
+              "description": "The computer, by the name that its peers know it by."
+            },
+            "signer": {
+              "$ref": "#/$defs/name_or_none",
+              "description": "The signer that its results are signed by, or null."
+            },
+            "system": {
+              "$ref": "#/$defs/name_or_none",
+              "description": "The system that it is, or null where the policy names none."
+            },
+            "systems": {
+              "description": "The systems that it can run.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/name"
+              },
+              "maxItems": 32
+            },
+            "held": {
+              "$ref": "#/$defs/count",
+              "description": "How many runs it holds."
+            },
+            "bound": {
+              "$ref": "#/$defs/count",
+              "description": "How many runs it may hold at once."
+            },
+            "drained": {
+              "$ref": "#/$defs/bool",
+              "description": "It takes no new run."
+            },
+            "allocation": {
+              "$ref": "#/$defs/room",
+              "description": "The cores and the memory that sluice may use."
+            },
+            "holds": {
+              "$ref": "#/$defs/room",
+              "description": "The cores and the memory that its runs hold."
+            },
+            "share": {
+              "$ref": "#/$defs/count",
+              "description": "How many cores are an even share of a run."
+            }
+          }
+        },
+        {
+          "description": "Checks were asked for at a commit that is on the branch. The runs of one ask hold 200 checks together at most. Reads: queue. Becomes the last event of: queue, each run.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "ask",
+            "revision",
+            "checks",
+            "runs"
+          ],
+          "properties": {
+            "change": {
+              "const": "ChecksAsked"
+            },
+            "ask": {
+              "$ref": "#/$defs/id",
+              "description": "The ask, by its id."
+            },
+            "revision": {
+              "$ref": "#/$defs/revision",
+              "description": "The commit that the checks are asked at."
+            },
+            "checks": {
+              "description": "What was asked for.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/asked_check"
+              },
+              "maxItems": 20
+            },
+            "runs": {
+              "description": "The runs.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/planned_run"
+              },
+              "maxItems": 16
+            }
+          }
+        },
+        {
+          "description": "An ask for checks cannot be run. Reads: queue. Becomes the last event of: queue.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "ask",
+            "error"
+          ],
+          "properties": {
+            "change": {
+              "const": "AskFailed"
+            },
+            "ask": {
+              "$ref": "#/$defs/id",
+              "description": "The ask, by its id."
+            },
+            "error": {
+              "$ref": "#/$defs/words",
+              "description": "Why."
+            }
+          }
+        },
+        {
+          "description": "An act outside the queue is to begin. Reads: lead. Becomes the last event of: the act.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "act",
+            "kind",
+            "target"
+          ],
+          "properties": {
+            "change": {
+              "const": "ActStarted"
+            },
+            "act": {
+              "$ref": "#/$defs/id",
+              "description": "The act, by its id. An act that is tried again has a new id."
+            },
+            "kind": {
+              "$ref": "#/$defs/act_kind",
+              "description": "What the act does."
+            },
+            "target": {
+              "$ref": "#/$defs/target",
+              "description": "What it acts on: a ref, a pull request or a run. It is whole, since the lead looks at it before it repeats an act that has no recorded end."
+            }
+          }
+        },
+        {
+          "description": "An act outside the queue ended. Reads: the act. Becomes the last event of: the act.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "act",
+            "outcome",
+            "why",
+            "forge_id"
+          ],
+          "properties": {
+            "change": {
+              "const": "ActEnded"
+            },
+            "act": {
+              "$ref": "#/$defs/id",
+              "description": "The act, by its id. An act that is tried again has a new id."
+            },
+            "outcome": {
+              "$ref": "#/$defs/act_result",
+              "description": "How it ended. An act whose end is unknown may have happened, and nothing could tell. It is not begun again."
+            },
+            "why": {
+              "$ref": "#/$defs/words_or_none",
+              "description": "Why, where it was not done, or null."
+            },
+            "forge_id": {
+              "$ref": "#/$defs/id_or_none",
+              "description": "The id that the forge gave it, or null."
+            }
+          }
+        },
+        {
+          "description": "An outcome of a submission could not be delivered. Reads: none. Becomes the last event of: none.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "change",
+            "submission",
+            "key",
+            "why"
+          ],
+          "properties": {
+            "change": {
+              "const": "OutcomeNotDelivered"
+            },
+            "submission": {
+              "$ref": "#/$defs/submission",
+              "description": "The submission, by its number."
+            },
+            "key": {
+              "$ref": "#/$defs/id",
+              "description": "The notification of the outcome, as <n>:<outcome>."
+            },
+            "why": {
+              "$ref": "#/$defs/words",
+              "description": "Why."
+            }
+          }
+        }
+      ]
+    },
+    "check": {
+      "description": "A check or a task, by the name that the branch's gate gives it.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\r\\n]+$"
+    },
+    "check_end": {
+      "description": "One check's outcome at a run's end.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "check",
+        "outcome",
+        "why",
+        "failed_by",
+        "failed_by_left_out"
+      ],
+      "properties": {
+        "check": {
+          "$ref": "#/$defs/check",
+          "description": "The check."
+        },
+        "outcome": {
+          "$ref": "#/$defs/end_outcome",
+          "description": "The outcome."
+        },
+        "why": {
+          "$ref": "#/$defs/short_words_or_none",
+          "description": "Why, where the check has no result, or null."
+        },
+        "failed_by": {
+          "$ref": "#/$defs/check_or_none",
+          "description": "The first task that it depends on and that failed, or null."
+        },
+        "failed_by_left_out": {
+          "$ref": "#/$defs/count",
+          "description": "How many more of the tasks that it depends on failed."
+        }
+      }
+    },
+    "check_or_none": {
+      "description": "A check or a task, by the name that the branch's gate gives it. Or null.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\r\\n]+$"
+    },
+    "combination_result": {
+      "description": "A combination's result.",
+      "type": "string",
+      "enum": [
+        "passed",
+        "failed",
+        "timed out",
+        "not passed"
+      ]
+    },
+    "commit": {
+      "description": "One landing commit.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "submission",
+        "commit",
+        "tested"
+      ],
+      "properties": {
+        "submission": {
+          "$ref": "#/$defs/submission",
+          "description": "The submission that it lands."
+        },
+        "commit": {
+          "$ref": "#/$defs/revision",
+          "description": "The landing commit."
+        },
+        "tested": {
+          "$ref": "#/$defs/id_or_none",
+          "description": "The combination whose verdict it landed on, or null."
+        }
+      }
+    },
+    "count": {
+      "description": "A whole number from 0.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "count_or_none": {
+      "description": "A whole number from 0. Or null.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "covering": {
+      "description": "The verdict that covers the revision that work lands on beside the queue.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revision",
+        "result",
+        "ran",
+        "replayed"
+      ],
+      "properties": {
+        "revision": {
+          "$ref": "#/$defs/revision",
+          "description": "The commit of the branch whose landing named it."
+        },
+        "result": {
+          "$ref": "#/$defs/combination_result",
+          "description": "The result."
+        },
+        "ran": {
+          "$ref": "#/$defs/count",
+          "description": "How many checks ran."
+        },
+        "replayed": {
+          "$ref": "#/$defs/count",
+          "description": "How many checks were replayed."
+        }
+      }
+    },
+    "covering_or_none": {
+      "description": "The verdict that covers the revision that work lands on beside the queue. Or null.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "revision",
+        "result",
+        "ran",
+        "replayed"
+      ],
+      "properties": {
+        "revision": {
+          "$ref": "#/$defs/revision",
+          "description": "The commit of the branch whose landing named it."
+        },
+        "result": {
+          "$ref": "#/$defs/combination_result",
+          "description": "The result."
+        },
+        "ran": {
+          "$ref": "#/$defs/count",
+          "description": "How many checks ran."
+        },
+        "replayed": {
+          "$ref": "#/$defs/count",
+          "description": "How many checks were replayed."
+        }
+      }
+    },
+    "detail": {
+      "description": "What the runner said of the whole run.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "took_ms",
+        "estimate_ms",
+        "changed",
+        "changed_left_out"
+      ],
+      "properties": {
+        "took_ms": {
+          "$ref": "#/$defs/count_or_none",
+          "description": "How long it took, in milliseconds, or null."
+        },
+        "estimate_ms": {
+          "$ref": "#/$defs/count_or_none",
+          "description": "How long the runner estimates for the run with nothing replayed, in milliseconds, or null."
+        },
+        "changed": {
+          "description": "The first files that the runner took as changed.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/path"
+          },
+          "maxItems": 50
+        },
+        "changed_left_out": {
+          "$ref": "#/$defs/count",
+          "description": "How many more files the runner took as changed."
+        }
+      }
+    },
+    "detail_or_none": {
+      "description": "What the runner said of the whole run. Or null.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "took_ms",
+        "estimate_ms",
+        "changed",
+        "changed_left_out"
+      ],
+      "properties": {
+        "took_ms": {
+          "$ref": "#/$defs/count_or_none",
+          "description": "How long it took, in milliseconds, or null."
+        },
+        "estimate_ms": {
+          "$ref": "#/$defs/count_or_none",
+          "description": "How long the runner estimates for the run with nothing replayed, in milliseconds, or null."
+        },
+        "changed": {
+          "description": "The first files that the runner took as changed.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/path"
+          },
+          "maxItems": 50
+        },
+        "changed_left_out": {
+          "$ref": "#/$defs/count",
+          "description": "How many more files the runner took as changed."
+        }
+      }
+    },
+    "digest": {
+      "description": "The SHA-256 of a file, as 64 hexadecimal digits.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "end_outcome": {
+      "description": "A check's outcome at a run's end.",
+      "type": "string",
+      "enum": [
+        "passed",
+        "failed",
+        "unproven",
+        "none"
+      ]
+    },
+    "event_id": {
+      "description": "An event's own id, a UUID in lower case that its writer makes.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "event_id_or_none": {
+      "description": "An event's own id, a UUID in lower case that its writer makes. Or null.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "executor": {
+      "description": "What the executor held the run to.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "confined",
+        "processors",
+        "memory_bytes",
+        "network",
+        "docker",
+        "grant"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/executor_kind",
+          "description": "The executor's profile."
+        },
+        "confined": {
+          "$ref": "#/$defs/bool",
+          "description": "No session could reach the run's place or what it wrote."
+        },
+        "processors": {
+          "$ref": "#/$defs/count_or_none",
+          "description": "The processors that it could use, or null for no limit."
+        },
+        "memory_bytes": {
+          "$ref": "#/$defs/count_or_none",
+          "description": "The memory that it could use, in bytes, or null for no limit."
+        },
+        "network": {
+          "$ref": "#/$defs/network_or_none",
+          "description": "The network that it could reach, or null where nothing held it."
+        },
+        "docker": {
+          "$ref": "#/$defs/bool",
+          "description": "The run could reach the computer's container engine."
+        },
+        "grant": {
+          "$ref": "#/$defs/name_or_none",
+          "description": "What the run could reach, as one word that results are weighed under, or null."
+        }
+      }
+    },
+    "executor_kind": {
+      "description": "The executor's profile.",
+      "type": "string",
+      "enum": [
+        "open",
+        "sandbox",
+        "container"
+      ]
+    },
+    "executor_or_none": {
+      "description": "What the executor held the run to. Or null.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "confined",
+        "processors",
+        "memory_bytes",
+        "network",
+        "docker",
+        "grant"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/executor_kind",
+          "description": "The executor's profile."
+        },
+        "confined": {
+          "$ref": "#/$defs/bool",
+          "description": "No session could reach the run's place or what it wrote."
+        },
+        "processors": {
+          "$ref": "#/$defs/count_or_none",
+          "description": "The processors that it could use, or null for no limit."
+        },
+        "memory_bytes": {
+          "$ref": "#/$defs/count_or_none",
+          "description": "The memory that it could use, in bytes, or null for no limit."
+        },
+        "network": {
+          "$ref": "#/$defs/network_or_none",
+          "description": "The network that it could reach, or null where nothing held it."
+        },
+        "docker": {
+          "$ref": "#/$defs/bool",
+          "description": "The run could reach the computer's container engine."
+        },
+        "grant": {
+          "$ref": "#/$defs/name_or_none",
+          "description": "What the run could reach, as one word that results are weighed under, or null."
+        }
+      }
+    },
+    "failed_check": {
+      "description": "A required check that failed, or that has no result.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task",
+        "hash",
+        "system",
+        "not_run",
+        "failed_by",
+        "failed_by_left_out",
+        "unsigned",
+        "unsigned_pass",
+        "flaky"
+      ],
+      "properties": {
+        "task": {
+          "$ref": "#/$defs/check",
+          "description": "The check."
+        },
+        "hash": {
+          "$ref": "#/$defs/key_or_none",
+          "description": "The check's key, or null where no run gave it one."
+        },
+        "system": {
+          "$ref": "#/$defs/name_or_none",
+          "description": "The system that it failed on, or null."
+        },
+        "not_run": {
+          "$ref": "#/$defs/short_words_or_none",
+          "description": "Why it could not run, or null."
+        },
+        "failed_by": {
+          "description": "The first tasks that it depends on and that failed. Each is in the list of failed checks too.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/check"
+          },
+          "maxItems": 8
+        },
+        "failed_by_left_out": {
+          "$ref": "#/$defs/count",
+          "description": "How many more of the tasks that it depends on failed."
+        },
+        "unsigned": {
+          "$ref": "#/$defs/short_words_or_none",
+          "description": "Why the combination does not bear its key out, or null."
+        },
+        "unsigned_pass": {
+          "$ref": "#/$defs/short_words_or_none",
+          "description": "Why no signed result bears out its pass, or null."
+        },
+        "flaky": {
+          "$ref": "#/$defs/flaky_or_none",
+          "description": "What its key holds, where that is a pass and a fail, or null."
+        }
+      }
+    },
+    "figures": {
+      "description": "What the check's processes measured.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cpu_ms",
+        "peak_memory_bytes",
+        "unmeasured",
+        "run_cpu_ms",
+        "run_peak_memory_bytes"
+      ],
+      "properties": {
+        "cpu_ms": {
+          "$ref": "#/$defs/count_or_none",
+          "description": "The CPU time of its processes, in milliseconds, or null."
+        },
+        "peak_memory_bytes": {
+          "$ref": "#/$defs/count_or_none",
+          "description": "The most memory that its processes held at once, in bytes, or null."
+        },
+        "unmeasured": {
+          "$ref": "#/$defs/short_words_or_none",
+          "description": "Why nothing was measured, or null."
+        },
+        "run_cpu_ms": {
+          "$ref": "#/$defs/count_or_none",
+          "description": "The CPU time of the whole run, in milliseconds, where the check has none of its own, or null."
+        },
+        "run_peak_memory_bytes": {
+          "$ref": "#/$defs/count_or_none",
+          "description": "The most memory of the whole run, in bytes, where the check has none of its own, or null."
+        }
+      }
+    },
+    "figures_or_none": {
+      "description": "What the check's processes measured. Or null.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "cpu_ms",
+        "peak_memory_bytes",
+        "unmeasured",
+        "run_cpu_ms",
+        "run_peak_memory_bytes"
+      ],
+      "properties": {
+        "cpu_ms": {
+          "$ref": "#/$defs/count_or_none",
+          "description": "The CPU time of its processes, in milliseconds, or null."
+        },
+        "peak_memory_bytes": {
+          "$ref": "#/$defs/count_or_none",
+          "description": "The most memory that its processes held at once, in bytes, or null."
+        },
+        "unmeasured": {
+          "$ref": "#/$defs/short_words_or_none",
+          "description": "Why nothing was measured, or null."
+        },
+        "run_cpu_ms": {
+          "$ref": "#/$defs/count_or_none",
+          "description": "The CPU time of the whole run, in milliseconds, where the check has none of its own, or null."
+        },
+        "run_peak_memory_bytes": {
+          "$ref": "#/$defs/count_or_none",
+          "description": "The most memory of the whole run, in bytes, where the check has none of its own, or null."
+        }
+      }
+    },
+    "file": {
+      "description": "A file by its digest. It is in the drive's registry where host is null, else on that host's disk.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "digest",
+        "host"
+      ],
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/digest",
+          "description": "The file's digest."
+        },
+        "host": {
+          "$ref": "#/$defs/name_or_none",
+          "description": "The computer whose disk holds it, or null where the drive's registry holds it."
+        }
+      }
+    },
+    "file_or_none": {
+      "description": "A file by its digest. It is in the drive's registry where host is null, else on that host's disk. Or null.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "digest",
+        "host"
+      ],
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/digest",
+          "description": "The file's digest."
+        },
+        "host": {
+          "$ref": "#/$defs/name_or_none",
+          "description": "The computer whose disk holds it, or null where the drive's registry holds it."
+        }
+      }
+    },
+    "flaky": {
+      "description": "A key that holds a pass and a fail.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "here",
+        "at",
+        "host",
+        "other"
+      ],
+      "properties": {
+        "here": {
+          "$ref": "#/$defs/outcome",
+          "description": "What this run observed."
+        },
+        "at": {
+          "$ref": "#/$defs/time_or_none",
+          "description": "When this run's result was recorded, or null."
+        },
+        "host": {
+          "$ref": "#/$defs/name_or_none",
+          "description": "The computer that ran it, or null for a replay."
+        },
+        "other": {
+          "$ref": "#/$defs/other_result",
+          "description": "The newest result at the key that says otherwise."
+        }
+      }
+    },
+    "flaky_or_none": {
+      "description": "A key that holds a pass and a fail. Or null.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "here",
+        "at",
+        "host",
+        "other"
+      ],
+      "properties": {
+        "here": {
+          "$ref": "#/$defs/outcome",
+          "description": "What this run observed."
+        },
+        "at": {
+          "$ref": "#/$defs/time_or_none",
+          "description": "When this run's result was recorded, or null."
+        },
+        "host": {
+          "$ref": "#/$defs/name_or_none",
+          "description": "The computer that ran it, or null for a replay."
+        },
+        "other": {
+          "$ref": "#/$defs/other_result",
+          "description": "The newest result at the key that says otherwise."
+        }
+      }
+    },
+    "hold_of": {
+      "description": "What lacks a file that a branch waits on: a check's key, or the branch's own settings.",
+      "type": "string",
+      "enum": [
+        "key",
+        "settings"
+      ]
+    },
+    "host_path": {
+      "description": "A path on this computer, absolute, of 1 to 4096 characters.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^/"
+    },
+    "host_path_or_none": {
+      "description": "A path on this computer, absolute, of 1 to 4096 characters. Or null.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^/"
+    },
+    "id": {
+      "description": "An id that sluice makes: of a combination, a run, an act, an ask or a store's client.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[^/\\r\\n][^\\r\\n]*$"
+    },
+    "id_or_none": {
+      "description": "An id that sluice makes: of a combination, a run, an act, an ask or a store's client. Or null.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[^/\\r\\n][^\\r\\n]*$"
+    },
+    "key": {
+      "description": "A check's key: the task runner's hash of its inputs.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\r\\n]+$"
+    },
+    "key_or_none": {
+      "description": "A check's key: the task runner's hash of its inputs. Or null.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\r\\n]+$"
+    },
+    "landed_how": {
+      "description": "How work landed: tested, beside the queue, or by a landing that this queue did not make.",
+      "type": "string",
+      "enum": [
+        "tested",
+        "beside",
+        "elsewhere"
+      ]
+    },
+    "name": {
+      "description": "A name on one line that does not begin with /, so no absolute path is one.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[^/\\r\\n][^\\r\\n]*$"
+    },
+    "name_or_none": {
+      "description": "A name on one line that does not begin with /, so no absolute path is one. Or null.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[^/\\r\\n][^\\r\\n]*$"
+    },
+    "network": {
+      "description": "The network that the executor held the run to.",
+      "type": "string",
+      "enum": [
+        "denied",
+        "localhost",
+        "allowed"
+      ]
+    },
+    "network_or_none": {
+      "description": "The network that the executor held the run to. Or null.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^(denied|localhost|allowed)$"
+    },
+    "not_run": {
+      "description": "A check that a run left with no result.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task",
+        "reason",
+        "key"
+      ],
+      "properties": {
+        "task": {
+          "$ref": "#/$defs/check",
+          "description": "The check."
+        },
+        "reason": {
+          "$ref": "#/$defs/short_words",
+          "description": "Why."
+        },
+        "key": {
+          "$ref": "#/$defs/key_or_none",
+          "description": "The key of the record that is missing, or null."
+        }
+      }
+    },
+    "other_result": {
+      "description": "The result at the key that says otherwise.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "outcome",
+        "at",
+        "branch",
+        "revision",
+        "host"
+      ],
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/outcome",
+          "description": "The outcome."
+        },
+        "at": {
+          "$ref": "#/$defs/time",
+          "description": "When it was recorded."
+        },
+        "branch": {
+          "$ref": "#/$defs/branch",
+          "description": "The branch."
+        },
+        "revision": {
+          "$ref": "#/$defs/revision",
+          "description": "The commit that it was recorded for."
+        },
+        "host": {
+          "$ref": "#/$defs/name_or_none",
+          "description": "The computer that ran it, or null."
+        }
+      }
+    },
+    "outcome": {
+      "description": "A check's result.",
+      "type": "string",
+      "enum": [
+        "pass",
+        "fail"
+      ]
+    },
+    "path": {
+      "description": "A path in the repository, relative to its top.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[^/]"
+    },
+    "planned_run": {
+      "description": "A run that is to be done.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run",
+        "system",
+        "checks",
+        "no_replay",
+        "follows"
+      ],
+      "properties": {
+        "run": {
+          "$ref": "#/$defs/id",
+          "description": "The run, by its id."
+        },
+        "system": {
+          "$ref": "#/$defs/name_or_none",
+          "description": "The system that its checks must pass on, or null for any system."
+        },
+        "checks": {
+          "description": "The checks.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/check"
+          },
+          "maxItems": 200
+        },
+        "no_replay": {
+          "$ref": "#/$defs/bool",
+          "description": "The checks run again, and no result is replayed."
+        },
+        "follows": {
+          "$ref": "#/$defs/id_or_none",
+          "description": "The run that this one follows, or null."
+        }
+      }
+    },
+    "priority": {
+      "description": "A priority: a higher number lands sooner.",
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "promotion_policy": {
+      "description": "Whether work lands once its required checks pass, or also waits for an approval.",
+      "type": "string",
+      "enum": [
+        "auto",
+        "manual"
+      ]
+    },
+    "quarantined": {
+      "description": "A check whose failed tests are all in quarantine.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "check",
+        "tests"
+      ],
+      "properties": {
+        "check": {
+          "$ref": "#/$defs/check",
+          "description": "The check."
+        },
+        "tests": {
+          "$ref": "#/$defs/file",
+          "description": "The report of its tests: those that failed and those that are flaky."
+        }
+      }
+    },
+    "read": {
+      "description": "One thing that the decision read, with the last event of it that the decision saw, or null where it saw none.",
+      "oneOf": [
+        {
+          "description": "The queue of the branch.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "entity",
+            "event"
+          ],
+          "properties": {
+            "entity": {
+              "const": "queue"
+            },
+            "event": {
+              "$ref": "#/$defs/event_id_or_none",
+              "description": "The id of the last event of it that the decision saw, or null where it saw none."
+            }
+          }
+        },
+        {
+          "description": "The lead of the branch.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "entity",
+            "event"
+          ],
+          "properties": {
+            "entity": {
+              "const": "lead"
+            },
+            "event": {
+              "$ref": "#/$defs/event_id_or_none",
+              "description": "The id of the last event of it that the decision saw, or null where it saw none."
+            }
+          }
+        },
+        {
+          "description": "The count of submission numbers of the repository, or of one computer where the event has an owner.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "entity",
+            "event"
+          ],
+          "properties": {
+            "entity": {
+              "const": "numbers"
+            },
+            "event": {
+              "$ref": "#/$defs/event_id_or_none",
+              "description": "The id of the last event of it that the decision saw, or null where it saw none."
+            }
+          }
+        },
+        {
+          "description": "A piece of work on the branch.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "entity",
+            "work",
+            "event"
+          ],
+          "properties": {
+            "entity": {
+              "const": "work"
+            },
+            "work": {
+              "$ref": "#/$defs/work",
+              "description": "The work, as its driver names it."
+            },
+            "event": {
+              "$ref": "#/$defs/event_id_or_none",
+              "description": "The id of the last event of it that the decision saw, or null where it saw none."
+            }
+          }
+        },
+        {
+          "description": "A submission.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "entity",
+            "submission",
+            "event"
+          ],
+          "properties": {
+            "entity": {
+              "const": "sub"
+            },
+            "submission": {
+              "$ref": "#/$defs/submission",
+              "description": "The submission, by its number."
+            },
+            "event": {
+              "$ref": "#/$defs/event_id_or_none",
+              "description": "The id of the last event of it that the decision saw, or null where it saw none."
+            }
+          }
+        },
+        {
+          "description": "A combination.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "entity",
+            "combination",
+            "event"
+          ],
+          "properties": {
+            "entity": {
+              "const": "comb"
+            },
+            "combination": {
+              "$ref": "#/$defs/id",
+              "description": "The combination, by its id."
+            },
+            "event": {
+              "$ref": "#/$defs/event_id_or_none",
+              "description": "The id of the last event of it that the decision saw, or null where it saw none."
+            }
+          }
+        },
+        {
+          "description": "A run.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "entity",
+            "run",
+            "event"
+          ],
+          "properties": {
+            "entity": {
+              "const": "run"
+            },
+            "run": {
+              "$ref": "#/$defs/id",
+              "description": "The run, by its id."
+            },
+            "event": {
+              "$ref": "#/$defs/event_id_or_none",
+              "description": "The id of the last event of it that the decision saw, or null where it saw none."
+            }
+          }
+        },
+        {
+          "description": "The claim of a run.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "entity",
+            "run",
+            "event"
+          ],
+          "properties": {
+            "entity": {
+              "const": "claim"
+            },
+            "run": {
+              "$ref": "#/$defs/id",
+              "description": "The run, by its id."
+            },
+            "event": {
+              "$ref": "#/$defs/event_id_or_none",
+              "description": "The id of the last event of it that the decision saw, or null where it saw none."
+            }
+          }
+        },
+        {
+          "description": "An act outside the queue.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "entity",
+            "act",
+            "event"
+          ],
+          "properties": {
+            "entity": {
+              "const": "act"
+            },
+            "act": {
+              "$ref": "#/$defs/id",
+              "description": "The act, by its id. An act that is tried again has a new id."
+            },
+            "event": {
+              "$ref": "#/$defs/event_id_or_none",
+              "description": "The id of the last event of it that the decision saw, or null where it saw none."
+            }
+          }
+        }
+      ]
+    },
+    "read_of": {
+      "description": "What could not be read: the branch at its remote, its intake, or a pool.",
+      "type": "string",
+      "enum": [
+        "remote",
+        "intake",
+        "pool"
+      ]
+    },
+    "ref": {
+      "description": "A ref, by its full name in git.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "pattern": "^[^/\\r\\n][^\\r\\n]*$"
+    },
+    "ref_or_none": {
+      "description": "A ref, by its full name in git. Or null.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 300,
+      "pattern": "^[^/\\r\\n][^\\r\\n]*$"
+    },
+    "repository": {
+      "description": "The repository, as sluice names it: owner/name from the address of its origin, else its folder's name.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[^/]+(/[^/]+)?$"
+    },
+    "result_kind": {
+      "description": "Whether the check ran, or its result was replayed.",
+      "type": "string",
+      "enum": [
+        "ran",
+        "replayed"
+      ]
+    },
+    "revision": {
+      "description": "A commit, by its full id.",
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "revision_or_none": {
+      "description": "A commit, by its full id. Or null.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "room": {
+      "description": "Cores and memory.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cores",
+        "memory_bytes"
+      ],
+      "properties": {
+        "cores": {
+          "$ref": "#/$defs/count",
+          "description": "How many cores."
+        },
+        "memory_bytes": {
+          "$ref": "#/$defs/count",
+          "description": "How much memory, in bytes."
+        }
+      }
+    },
+    "session_result": {
+      "description": "One check of an agent's own run. A replay is never one.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "check",
+        "key",
+        "outcome",
+        "took_ms",
+        "attempts",
+        "tests",
+        "figures"
+      ],
+      "properties": {
+        "check": {
+          "$ref": "#/$defs/check",
+          "description": "The check."
+        },
+        "key": {
+          "$ref": "#/$defs/key",
+          "description": "The check's key."
+        },
+        "outcome": {
+          "$ref": "#/$defs/outcome",
+          "description": "The check's result."
+        },
+        "took_ms": {
+          "$ref": "#/$defs/count_or_none",
+          "description": "How long it took, in milliseconds, or null."
+        },
+        "attempts": {
+          "$ref": "#/$defs/count_or_none",
+          "description": "How many times the runner tried it, or null."
+        },
+        "tests": {
+          "$ref": "#/$defs/file_or_none",
+          "description": "The report of its tests, or null where it has none."
+        },
+        "figures": {
+          "$ref": "#/$defs/figures_or_none",
+          "description": "What its processes measured, or null."
+        }
+      }
+    },
+    "short_words": {
+      "description": "Words that a person reads of one check. Longer words are cut, and end with the count of the characters left out.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "short_words_or_none": {
+      "description": "Words that a person reads of one check. Longer words are cut, and end with the count of the characters left out. Or null.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "sig": {
+      "description": "A signature's bytes, as base64.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+    },
+    "signature": {
+      "description": "One signature over the payload.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keyid",
+        "sig"
+      ],
+      "properties": {
+        "keyid": {
+          "$ref": "#/$defs/name_or_none",
+          "description": "The key that signed it, as the signer names it, or null."
+        },
+        "sig": {
+          "$ref": "#/$defs/sig",
+          "description": "The signature."
+        }
+      }
+    },
+    "submission": {
+      "description": "A submission, by its number.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "target": {
+      "description": "What an act acts on, whole, on one line. A longer one is refused, and never cut.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000,
+      "pattern": "^[^/\\r\\n][^\\r\\n]*$"
+    },
+    "time": {
+      "description": "A time, by RFC 3339 with its offset, as the writer's clock read it.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "time_or_none": {
+      "description": "A time, by RFC 3339 with its offset, as the writer's clock read it. Or null.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "title": {
+      "description": "Words that name what lands, on one line. Longer words are cut, and end with the count of the characters left out.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "title_or_none": {
+      "description": "Words that name what lands, on one line. Longer words are cut, and end with the count of the characters left out. Or null.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 300
+    },
+    "trace": {
+      "description": "The trace or the span that a submission goes on, as its submitter gave it.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "trace_or_none": {
+      "description": "The trace or the span that a submission goes on, as its submitter gave it. Or null.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "uncounted": {
+      "description": "A check whose result the gate does not count.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "check",
+        "host"
+      ],
+      "properties": {
+        "check": {
+          "$ref": "#/$defs/check",
+          "description": "The check."
+        },
+        "host": {
+          "$ref": "#/$defs/name",
+          "description": "The computer whose result is not counted."
+        }
+      }
+    },
+    "unproven": {
+      "description": "A replay that no counted pass proves.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "check",
+        "key",
+        "why"
+      ],
+      "properties": {
+        "check": {
+          "$ref": "#/$defs/check",
+          "description": "The check."
+        },
+        "key": {
+          "$ref": "#/$defs/key",
+          "description": "The replay's key."
+        },
+        "why": {
+          "$ref": "#/$defs/short_words",
+          "description": "Why."
+        }
+      }
+    },
+    "words": {
+      "description": "Words that a person reads. Longer words are cut, and end with the count of the characters left out.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "words_or_none": {
+      "description": "Words that a person reads. Longer words are cut, and end with the count of the characters left out. Or null.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "work": {
+      "description": "The work submitted, as its driver names it: a branch, or pull/<n>.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[^/\\r\\n][^\\r\\n]*$"
+    },
+    "work_or_none": {
+      "description": "The work submitted, as its driver names it: a branch, or pull/<n>. Or null.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[^/\\r\\n][^\\r\\n]*$"
+    }
+  }
+}

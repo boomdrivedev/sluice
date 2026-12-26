@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MergeConflictFound",
+  "description": "A submission doesn't merge onto the branch, and went back to its submitter.",
+  "x-permission": "boomdrive.host.report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_id",
+    "repository",
+    "branch",
+    "branch_has_remote",
+    "host",
+    "cause",
+    "at",
+    "submission_id",
+    "branch_revision",
+    "conflicting_paths",
+    "conflicting_path_count",
+    "conflicting_submission_ids",
+    "lead_term"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "branch": {
+      "type": "string"
+    },
+    "branch_has_remote": {
+      "type": "boolean",
+      "description": "False for a branch that only this computer has."
+    },
+    "host": {
+      "type": "string",
+      "description": "The computer that wrote the event."
+    },
+    "cause": {
+      "type": "string",
+      "description": "The request or the event that made Sluice write this one, by its id."
+    },
+    "at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "submission_id": {
+      "type": "string"
+    },
+    "branch_revision": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+      "description": "The branch's commit at the merge."
+    },
+    "conflicting_paths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The first 50."
+    },
+    "conflicting_path_count": {
+      "type": "integer",
+      "description": "All of them.",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "conflicting_submission_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "lead_term": {
+      "type": "integer",
+      "description": "How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "examples": [
+    {
+      "event_id": "0190b1c2-0009-7c3e-9e21-4f0d6b7c8a91",
+      "repository": "acme/shop",
+      "branch": "main",
+      "branch_has_remote": true,
+      "host": "studio",
+      "cause": "0190b1c2-000a-7c3e-9e21-4f0d6b7c8a91",
+      "at": "2026-12-25T09:20:00Z",
+      "submission_id": "s8f3k",
+      "branch_revision": "9b2d7c1e0f3a4b5c6d7e8f901a2b3c4d5e6f7a8b",
+      "conflicting_paths": [
+        "src/lines.rs"
+      ],
+      "conflicting_path_count": 1,
+      "conflicting_submission_ids": [
+        "s2c9d"
+      ],
+      "lead_term": 7
+    }
+  ]
+}

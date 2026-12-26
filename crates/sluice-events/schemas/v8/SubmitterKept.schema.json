@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A submitter kept",
+  "description": "Where this computer tells the outcome of a submission, and the trace and the span that the submission goes on. It is written to the store of this computer alone, before the submission's own event, and never leaves the computer. It counts only where the submission's event names this computer and the same branch, number and head.",
+  "x-permission": "sluice.claim",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "repository",
+    "branch",
+    "submission",
+    "head",
+    "session",
+    "worktree",
+    "trace",
+    "span"
+  ],
+  "properties": {
+    "repository": {
+      "$ref": "shared.schema.json#/$defs/host_path",
+      "description": "The folder of the repository's clone on this computer."
+    },
+    "branch": {
+      "$ref": "shared.schema.json#/$defs/branch",
+      "description": "The branch that the work was submitted to."
+    },
+    "submission": {
+      "$ref": "shared.schema.json#/$defs/submission",
+      "description": "The submission, by its number."
+    },
+    "head": {
+      "$ref": "shared.schema.json#/$defs/revision",
+      "description": "The commit that was submitted."
+    },
+    "session": {
+      "$ref": "shared.schema.json#/$defs/name_or_none",
+      "description": "The session to tell, or null, as for a submission of a named branch or of a pull request."
+    },
+    "worktree": {
+      "$ref": "shared.schema.json#/$defs/host_path_or_none",
+      "description": "The worktree that it was submitted from, or null for a submission of a named branch or of a pull request."
+    },
+    "trace": {
+      "$ref": "shared.schema.json#/$defs/trace_or_none",
+      "description": "The trace that the submission goes on, or null."
+    },
+    "span": {
+      "$ref": "shared.schema.json#/$defs/trace_or_none",
+      "description": "The span that the submission goes on, or null."
+    }
+  },
+  "examples": [
+    {
+      "repository": "/w/r",
+      "branch": "main",
+      "submission": 42,
+      "head": "4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f",
+      "session": "wrap-lines",
+      "worktree": "/w/change--wrap-lines",
+      "trace": "4bf92f3577b34da6a3ce929d0e0e4736",
+      "span": "00f067aa0ba902b7"
+    },
+    {
+      "repository": "/home/ada/shop",
+      "branch": "bolt/checkout",
+      "submission": 7,
+      "head": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
+      "session": null,
+      "worktree": null,
+      "trace": null,
+      "span": null
+    }
+  ]
+}
