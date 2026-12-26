@@ -20,9 +20,11 @@ pub fn outcome(o: Outcome) -> &'static str {
     }
 }
 
-/// Where a recorded run ran: a session's worktree, or a combination.
+/// Where a recorded run ran: a session's worktree, which an older record
+/// names, or a combination.
 pub fn recorded_place(r: &Recorded) -> String {
     match &r.worktree {
+        Some(w) if w.is_empty() => "in an agent's own run".into(),
         Some(w) => format!("in {w}"),
         None => format!("on {}", r.combination.short()),
     }
@@ -722,6 +724,30 @@ pub fn held_of(holds: &sluice_seams::Cost, allocation: &sluice_seams::Cost) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A result of an agent's own run names no folder, since no event says it.
+    #[test]
+    fn a_flaky_key_says_that_the_other_run_was_an_agents_own() {
+        let key = FlakyKey {
+            here: Outcome::Fail,
+            at: None,
+            host: None,
+            other: Recorded {
+                outcome: Outcome::Pass,
+                at: "2026-12-25T12:00:00Z".into(),
+                branch: "main".into(),
+                combination: Rev::new("b".repeat(40)),
+                host: Some("studio".into()),
+                worktree: Some(String::new()),
+                log: None,
+            },
+        };
+        assert_eq!(
+            flaky("a:test", &key),
+            "a:test failed in this run and passed on the same inputs at \
+             2026-12-25T12:00:00Z in an agent's own run"
+        );
+    }
 
     /// branch-reads' "Another host queued it": what finds no submission
     /// gives the age of each copy that it read, says where one was never
