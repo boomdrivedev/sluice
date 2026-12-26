@@ -1,0 +1,1233 @@
+//! The Git side of a branch's state over repositories built in the test's
+//! own process, each remote reached through the tests' fake way.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+
+use sluice_core::records::{to_line, ResultKind, ResultLine, RESULT_SCHEMA};
+use sluice_seams::{
+    read_refused, Branch, Enforced, Holder, Landed, LandingCommit, Outcome, Over, ReadRefused, Rev,
+    SignedRun, Taken,
+};
+use sluice_store::Git as _;
+use ssh_key::{Algorithm, PrivateKey};
+use weir_resident::kit::Kit;
+
+use super::{BranchGit, Bundles};
+use crate::identity::Author;
+use crate::instance::Signing;
+use crate::profiles::branches::Branches;
+use crate::profiles::fetches::floor_passes;
+use crate::profiles::github::keyless::Identity;
+use crate::profiles::local_refs::LocalRefs;
+use crate::profiles::pushed_refs::fake::{commit_over, World, TRACKING};
+use crate::scratch_repo::ScratchRepo;
+use crate::signing::runs::{bundled_run, SignerKey};
+use crate::signing::sha256_hex;
+use crate::Locked as _;
+
+const POLICY: &str = ".config/sluice.toml";
+
+/// A policy that keeps `main` on origin and names no signer.
+const ON_ORIGIN: &str = "[branches.main]\nremote = \"origin\"\n";
+
+/// A `[[checkout.cache]]` table, whose policy sluice refuses whole.
+const CACHE: &str = "\n[[checkout.cache]]\nkey = [\"Cargo.lock\"]\npaths = [\"target\"]\n";
+
+/// A bundle of the public-good instance, issued to prefix-dev's workflow
+/// `action.yaml` on its `main`, its statement a conda package's.
+const PUBLIC_GOOD: &str = include_str!("../../../tests/profiles/forge/public-good.sigstore.json");
+
+fn key() -> PrivateKey {
+    PrivateKey::random(&mut rand_core::OsRng, Algorithm::Ed25519).unwrap()
+}
+
+/// The table of each signer in `signers`, with its keys.
+fn signer_tables(signers: &[(&str, &[&PrivateKey])]) -> String {
+    let mut out = String::new();
+    for (name, keys) in signers {
+        let lines: Vec<String> = keys
+            .iter()
+            .map(|k| format!("{name} {}", k.public_key().to_openssh().unwrap()))
+            .collect();
+        out += &format!("[signers.{name}]\nssh = \"{}\"\n\n", lines.join("\\n"));
+    }
+    out
+}
+
+/// A policy keeping `main` and `release` on origin, naming each signer in
+/// `signers` with its keys, every one trusted.
+fn signers_policy(signers: &[(&str, &[&PrivateKey])]) -> String {
+    let mut out = signer_tables(signers);
+    let trust: Vec<String> = signers.iter().map(|(n, _)| format!("\"{n}\"")).collect();
+    for b in ["main", "release"] {
+        out += &format!(
+            "[branches.{b}]\nremote = \"origin\"\ntrust = [{}]\n\n",
+            trust.join(", ")
+        );
+    }
+    out
+}
+
+/// A policy keeping `main` and `release` on origin, which trusts the job of
+/// `workflow` on `main` as the signer `forge`.
+fn forge_policy(workflow: &str) -> String {
+    let mut out = format!(
+        "[signers.forge]\ngithub = {{ workflow = \"{workflow}\", ref = \"refs/heads/main\" }}\n\n"
+    );
+    for b in ["main", "release"] {
+        out += &format!("[branches.{b}]\nremote = \"origin\"\ntrust = [\"forge\"]\n\n");
+    }
+    out
+}
+
+/// A world whose `origin` holds `main` with `policy` as its policy.
+fn under(kit: &Kit, name: &str, policy: &str) -> World {
+    World::new(kit, name, &[(POLICY, policy)])
+}
+
+/// A world whose `main` is on origin with no signer, and two hosts' clones.
+fn two_hosts(kit: &Kit, name: &str) -> (World, ScratchRepo, ScratchRepo) {
+    let world = under(kit, name, ON_ORIGIN);
+    let (a, b) = (world.clone("a"), world.clone("b"));
+    (world, a, b)
+}
+
+/// The Git side of `repo`'s branches, as a binding gives it, reaching
+/// `origin` through the world's way, signing as `signing` says and reading
+/// each bundle through `bundles`.
+fn bound(
+    world: &World,
+    repo: &ScratchRepo,
+    signing: Option<Signing>,
+    bundles: Bundles,
+) -> BranchGit {
+    let policy = Arc::new(crate::retry::Policy::command().recording());
+    let branches = Branches::open_as(repo.path(), None, policy, world.programs())
+        .unwrap()
+        .through(world.remotes.clone());
+    BranchGit::new(&repo.git_dir(), branches, signing, bundles)
+}
+
+/// As [`bound`], of a host that signs nothing and reads no bundle.
+fn host(world: &World, repo: &ScratchRepo) -> BranchGit {
+    host_signing(world, repo, None)
+}
+
+/// As [`bound`], of a host that reads no bundle.
+fn host_signing(world: &World, repo: &ScratchRepo, signing: Option<Signing>) -> BranchGit {
+    let none: Bundles = Box::new(|_, _| panic!("no bundle is read"));
+    bound(world, repo, signing, none)
+}
+
+/// Each read of a bundle: the branch it was for and the digest.
+type Asked = Arc<Mutex<Vec<(String, String)>>>;
+
+/// A registry that answers each read of a bundle with the next of
+/// `answers`, an `Err` one that cannot be read this time, and the reads
+/// made of it.
+fn registry(answers: Vec<Result<Option<&str>, &str>>) -> (Asked, Bundles) {
+    let asked = Asked::default();
+    let reads = asked.clone();
+    let answers: VecDeque<Result<Option<Vec<u8>>, String>> = answers
+        .into_iter()
+        .map(|a| match a {
+            Ok(bundle) => Ok(bundle.map(|b| b.as_bytes().to_vec())),
+            Err(why) => Err(why.to_string()),
+        })
+        .collect();
+    let answers = Mutex::new(answers);
+    let bundles: Bundles = Box::new(move |branch: &str, digest: &str| {
+        reads.locked().push((branch.into(), digest.into()));
+        let next = answers.locked().pop_front();
+        next.expect("a read that the test answers")
+            .map_err(|why| anyhow::anyhow!(why))
+    });
+    (asked, bundles)
+}
+
+/// What a host signs as: `signer`, with `k` in a key file of its own under
+/// the kit's state folder.
+fn signing(state: &Path, signer: &str, k: &PrivateKey) -> Signing {
+    use std::os::unix::fs::PermissionsExt as _;
+    static FILES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = FILES.fetch_add(1, Ordering::Relaxed);
+    let dir = state.join(format!("keys-{n}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("signing");
+    k.write_openssh_file(&path, ssh_key::LineEnding::LF)
+        .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    Signing {
+        signer: signer.into(),
+        key: path,
+    }
+}
+
+/// A pass of `task` on a combination of `branch`, run by a confined
+/// container on `linux-x64`.
+fn passed_on(task: &str, branch: &str) -> ResultLine {
+    ResultLine {
+        schema: RESULT_SCHEMA.into(),
+        at: "2026-10-19T12:00:00Z".into(),
+        kind: ResultKind::Ran,
+        task: task.into(),
+        hash: format!("{task}-key"),
+        outcome: Outcome::Pass,
+        host: Some("box".into()),
+        executor: Some(Enforced {
+            kind: "container".into(),
+            confined: true,
+            processors: None,
+            memory: None,
+            network: None,
+            docker: false,
+            grant: None,
+        }),
+        branch: branch.into(),
+        combination: Rev::new("c0ffee"),
+        worktree: None,
+        system: Some("linux-x64".into()),
+        signer: None,
+        took_ms: None,
+        attempts: None,
+        tests: None,
+        figures: Default::default(),
+    }
+}
+
+/// A pass of `task` on `branch` as a host of `repo` signs it, as `signer`
+/// with `k`.
+fn signed(
+    kit: &Kit,
+    world: &World,
+    repo: &ScratchRepo,
+    (signer, k): (&str, &PrivateKey),
+    (task, branch): (&str, &str),
+) -> Vec<SignedRun> {
+    let own = host_signing(world, repo, Some(signing(kit.state(), signer, k)));
+    let runs = own
+        .sign(branch, &to_line(&passed_on(task, branch)))
+        .unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].signer, signer);
+    runs
+}
+
+/// The checks of those of `runs` that count for `branch`, in order.
+fn counted(git: &BranchGit, branch: &str, runs: &[SignedRun]) -> Vec<String> {
+    let lines = git.verified(branch, runs).unwrap();
+    assert!(lines.iter().all(|l| l.signer.is_some()), "{lines:?}");
+    let mut tasks: Vec<String> = lines.into_iter().map(|l| l.task).collect();
+    tasks.sort();
+    tasks
+}
+
+/// How many times `git` read a branch's policy whole for its signers.
+fn lists_read(git: &BranchGit) -> u64 {
+    git.lists_read.load(Ordering::SeqCst)
+}
+
+/// The revision `repo`'s ref `name` holds.
+fn ref_at(repo: &ScratchRepo, name: &str) -> Option<Rev> {
+    LocalRefs::open(repo.path())
+        .unwrap()
+        .read_ref(name)
+        .unwrap()
+}
+
+/// Whether `repo` holds the object `rev`.
+fn holds(repo: &ScratchRepo, rev: &Rev) -> bool {
+    repo.repo
+        .has_object(gix::ObjectId::from_hex(rev.as_str().as_bytes()).unwrap())
+}
+
+/// `name` gone from `origin`, as another host's push removes it.
+fn gone_from_origin(world: &World, name: &str) {
+    LocalRefs::open(world.origin.path())
+        .unwrap()
+        .delete_ref(name)
+        .unwrap();
+}
+
+/// A branch `name` of `repo` made from its `main` by a commit holding
+/// `files`, pushed to `origin` as a person pushes a branch where `push`
+/// says so: the commit.
+fn branch(
+    world: &World,
+    repo: &ScratchRepo,
+    name: &str,
+    files: &[(&str, &str)],
+    push: bool,
+) -> Rev {
+    let base = ref_at(repo, "refs/heads/main").unwrap();
+    let made = commit_over(repo, &base, files);
+    repo.set_ref(&format!("refs/heads/{name}"), &made);
+    if push {
+        world.push(repo, &made, &format!("refs/heads/{name}"));
+        repo.set_ref(&format!("refs/remotes/origin/{name}"), &made);
+    }
+    made
+}
+
+/// A world whose `main` names `main`'s signers and whose `release`, a
+/// branch of it on origin too, names `release`'s; and a host's clone
+/// holding both.
+fn branches_on_origin(
+    kit: &Kit,
+    name: &str,
+    main: &[(&str, &[&PrivateKey])],
+    release: &[(&str, &[&PrivateKey])],
+) -> (World, ScratchRepo) {
+    let world = under(kit, name, &signers_policy(main));
+    let a = world.clone("a");
+    let policy = signers_policy(release);
+    branch(&world, &a, "release", &[(POLICY, &policy)], true);
+    (world, a)
+}
+
+/// `origin` moved aside while `during` runs, so its address holds no
+/// repository.
+fn out_of_reach<T>(world: &World, during: impl FnOnce() -> T) -> T {
+    let aside = world.origin.path().with_extension("aside");
+    std::fs::rename(world.origin.path(), &aside).unwrap();
+    let out = during();
+    std::fs::rename(&aside, world.origin.path()).unwrap();
+    out
+}
+
+/// `main` lists key A for `box` and `release` key B; each branch's runs
+/// are verified with its own key, whichever branch one binding reads first.
+#[test]
+fn each_branch_reads_runs_with_its_own_key_whichever_is_read_first() {
+    crate::in_kit(|kit, _| {
+        let (ka, kb) = (key(), key());
+        let (world, a) =
+            branches_on_origin(&kit, "bg-own-keys", &[("box", &[&ka])], &[("box", &[&kb])]);
+        let mut runs = signed(&kit, &world, &a, ("box", &ka), ("a:test", "main"));
+        runs.extend(signed(
+            &kit,
+            &world,
+            &a,
+            ("box", &kb),
+            ("b:test", "release"),
+        ));
+        for order in [["main", "release"], ["release", "main"]] {
+            let git = host(&world, &a);
+            let read: BTreeMap<&str, Vec<String>> = order
+                .iter()
+                .map(|b| (*b, counted(&git, b, &runs)))
+                .collect();
+            assert_eq!(read["main"], ["a:test"], "read {order:?}");
+            assert_eq!(read["release"], ["b:test"], "read {order:?}");
+        }
+    })
+}
+
+/// A statement verified with one branch's key for a signer is not read as
+/// verified for another branch, which lists another key for that signer,
+/// and is again for the first.
+#[test]
+fn a_statement_verified_with_one_key_is_unverified_with_another() {
+    crate::in_kit(|kit, _| {
+        let (ka, kb) = (key(), key());
+        let (world, a) =
+            branches_on_origin(&kit, "bg-two-keys", &[("box", &[&ka])], &[("box", &[&kb])]);
+        let runs = signed(&kit, &world, &a, ("box", &ka), ("a:test", "main"));
+        let git = host(&world, &a);
+        assert_eq!(counted(&git, "main", &runs), ["a:test"]);
+        assert!(
+            counted(&git, "release", &runs).is_empty(),
+            "verified with key A, asked with B"
+        );
+        assert_eq!(counted(&git, "main", &runs), ["a:test"]);
+    })
+}
+
+/// A run whose statement was changed after it was signed counts for
+/// nothing, whether the signed one was read before it or not, and hides no
+/// other run.
+#[test]
+fn a_run_changed_after_it_was_signed_counts_for_nothing() {
+    crate::in_kit(|kit, _| {
+        let k = key();
+        let world = under(&kit, "bg-forged", &signers_policy(&[("box", &[&k])]));
+        let a = world.clone("a");
+        let runs = signed(&kit, &world, &a, ("box", &k), ("a:test", "main"));
+        let other = signed(&kit, &world, &a, ("box", &k), ("b:test", "main"));
+        let forged = SignedRun {
+            payload: other[0].payload.clone(),
+            ..runs[0].clone()
+        };
+        let git = host(&world, &a);
+        assert!(counted(&git, "main", std::slice::from_ref(&forged)).is_empty());
+        let both = [runs[0].clone(), forged];
+        assert_eq!(counted(&git, "main", &both), ["a:test"]);
+        assert_eq!(counted(&git, "main", &both), ["a:test"]);
+    })
+}
+
+/// A host signing as `box` with key A has runs that count for `main`, whose
+/// policy lists A, and none for `release`, whose policy lists B for `box`;
+/// a host that signs nothing has none; each branch's list is read once at a
+/// revision (`a-run-is-taken-only-by-its-system-and-a-listed-key`).
+#[test]
+fn a_hosts_runs_count_only_where_the_branch_lists_its_key() {
+    crate::in_kit(|kit, _| {
+        let (ka, kb) = (key(), key());
+        let (world, a) = branches_on_origin(
+            &kit,
+            "bg-own-claims",
+            &[("box", &[&ka])],
+            &[("box", &[&kb])],
+        );
+        let git = host_signing(&world, &a, Some(signing(kit.state(), "box", &ka)));
+        let main = ref_at(&a, "refs/heads/main").unwrap();
+        let release = ref_at(&a, "refs/heads/release").unwrap();
+        assert!(git.verifies_own("main", &main).unwrap());
+        assert!(!git.verifies_own("release", &release).unwrap());
+        assert!(!host(&world, &a).verifies_own("main", &main).unwrap());
+        let unnamed = host_signing(&world, &a, Some(signing(kit.state(), "other", &ka)));
+        assert!(!unnamed.verifies_own("main", &main).unwrap(), "no signer");
+        assert_eq!(lists_read(&git), 2, "one read of each branch's list");
+        assert!(git.verifies_own("main", &main).unwrap());
+        assert_eq!(lists_read(&git), 2, "no read again at a revision read");
+    })
+}
+
+/// A signer only the second branch names counts for it; a key added to
+/// `main` on origin while a binding lives counts once the host fetched the
+/// revision, its policy read again once for the move and not again while
+/// the revision stands.
+#[test]
+fn a_signer_only_the_second_branch_names_and_a_key_added_later_count() {
+    crate::in_kit(|kit, _| {
+        let (ka, kb, kc) = (key(), key(), key());
+        let (world, a) = branches_on_origin(
+            &kit,
+            "bg-later-key",
+            &[("box", &[&ka])],
+            &[("box", &[&ka]), ("ci", &[&kc])],
+        );
+        let mut runs = signed(&kit, &world, &a, ("box", &ka), ("a:test", "main"));
+        runs.extend(signed(&kit, &world, &a, ("box", &kb), ("b:test", "main")));
+        runs.extend(signed(&kit, &world, &a, ("ci", &kc), ("c:test", "release")));
+        let git = host(&world, &a);
+        assert_eq!(counted(&git, "main", &runs), ["a:test"]);
+        assert_eq!(counted(&git, "release", &runs), ["a:test", "c:test"]);
+        let read = lists_read(&git);
+        assert_eq!(counted(&git, "main", &runs), ["a:test"]);
+        assert_eq!(lists_read(&git), read, "nothing moved, nothing read");
+
+        let later = signers_policy(&[("box", &[&ka, &kb])]);
+        world.moved("main", &[(POLICY, &later)]);
+        world.fetch(&a, &[TRACKING]);
+        assert_eq!(counted(&git, "main", &runs), ["a:test", "b:test"]);
+        assert_eq!(lists_read(&git), read + 1, "read again for the move");
+        assert_eq!(counted(&git, "main", &runs), ["a:test", "b:test"]);
+        assert_eq!(lists_read(&git), read + 1, "not again at one revision");
+        assert_eq!(counted(&git, "release", &runs), ["a:test", "c:test"]);
+    })
+}
+
+/// `release` is routed to origin, which holds no `release`, and the host's
+/// own `release` names `box`: no signed run counts for it, while `main`,
+/// which origin holds, reads box's run.
+#[test]
+fn a_branch_its_remote_does_not_hold_reads_no_signed_run() {
+    crate::in_kit(|kit, _| {
+        let k = key();
+        let world = under(&kit, "bg-unheld", &signers_policy(&[("box", &[&k])]));
+        let a = world.clone("a");
+        branch(&world, &a, "release", &[("notes", "only here\n")], false);
+        let runs = signed(&kit, &world, &a, ("box", &k), ("a:test", "release"));
+        let git = host(&world, &a);
+        assert_eq!(git.remote("release").unwrap().as_deref(), Some("origin"));
+        assert!(counted(&git, "release", &runs).is_empty());
+        assert_eq!(counted(&git, "main", &runs), ["a:test"]);
+    })
+}
+
+/// `scratch` is on no remote and its policy names no signer, `main` on
+/// origin names `box`: none of box's runs counts for `scratch`. `own`, on
+/// no remote with a signer of its own, reads its own list. Results count by
+/// a signature alone only on a branch on a remote whose policy names
+/// signers.
+#[test]
+fn a_branch_on_no_remote_reads_its_own_list() {
+    crate::in_kit(|kit, _| {
+        let (ka, kb) = (key(), key());
+        let world = under(&kit, "bg-no-remote", &signers_policy(&[("box", &[&ka])]));
+        let a = world.clone("a");
+        branch(
+            &world,
+            &a,
+            "scratch",
+            &[(POLICY, "[branches.scratch]\n")],
+            false,
+        );
+        let own = format!("{}[branches.own]\n", signer_tables(&[("box", &[&kb])]));
+        branch(&world, &a, "own", &[(POLICY, &own)], false);
+        let unsigned = "[branches.unsigned]\nremote = \"origin\"\n";
+        branch(&world, &a, "unsigned", &[(POLICY, unsigned)], true);
+        let mut runs = signed(&kit, &world, &a, ("box", &ka), ("a:test", "scratch"));
+        runs.extend(signed(&kit, &world, &a, ("box", &kb), ("b:test", "own")));
+        let git = host(&world, &a);
+        assert_eq!(counted(&git, "main", &runs), ["a:test"]);
+        assert_eq!(git.remote("scratch").unwrap(), None);
+        assert!(counted(&git, "scratch", &runs).is_empty());
+        assert_eq!(git.remote("own").unwrap(), None);
+        assert_eq!(counted(&git, "own", &runs), ["b:test"]);
+        let signs: Vec<bool> = ["main", "scratch", "own", "unsigned"]
+            .iter()
+            .map(|b| git.counts_signed(b).unwrap())
+            .collect();
+        assert_eq!(signs, [true, false, false, false]);
+    })
+}
+
+/// A host whose settings name no signing key signs no result of a branch
+/// that counts signed ones, and says why; with no result there is nothing
+/// to sign.
+#[test]
+fn a_host_with_no_signing_key_signs_nothing_and_says_so() {
+    crate::in_kit(|kit, _| {
+        let world = under(&kit, "bg-unsigned", &signers_policy(&[("box", &[&key()])]));
+        let git = host(&world, &world.clone("a"));
+        let line = to_line(&passed_on("a:test", "main"));
+        let err = format!("{:#}", git.sign("main", &line).unwrap_err());
+        assert!(err.contains("[signing]") && err.contains("main"), "{err}");
+        assert!(git.sign("main", b"").unwrap().is_empty());
+        assert_eq!(world.remotes.made("push"), 0);
+    })
+}
+
+/// A binding for branch protection reads no key, so no run counts through
+/// it, its own host's among them, and it signs nothing; it still says which
+/// remote a branch is on.
+#[test]
+fn a_binding_for_protection_verifies_and_signs_nothing() {
+    crate::in_kit(|kit, _| {
+        let k = key();
+        let world = under(&kit, "bg-guarding", &signers_policy(&[("box", &[&k])]));
+        let a = world.clone("a");
+        let runs = signed(&kit, &world, &a, ("box", &k), ("a:test", "main"));
+        let as_box = Signing {
+            signer: "box".into(),
+            key: kit.state().join("no-such-key"),
+        };
+        let git = host_signing(&world, &a, Some(as_box)).guarding();
+        let main = ref_at(&a, "refs/heads/main").unwrap();
+        assert_eq!(git.remote("main").unwrap().as_deref(), Some("origin"));
+        assert!(counted(&git, "main", &runs).is_empty());
+        assert!(!git.verifies_own("main", &main).unwrap());
+        let line = to_line(&passed_on("a:test", "main"));
+        assert!(git.sign("main", &line).is_err());
+        assert_eq!(lists_read(&git), 0);
+    })
+}
+
+/// The host's own `main`, the default branch, holds a policy this sluice
+/// refuses where the routing reads it, its `remote` no remote's name.
+/// `main` is refused in the policy's words, alone, and `bolt/a` is on
+/// origin as before and reads its signed runs.
+#[test]
+fn a_refused_main_hides_no_other_branch() {
+    crate::in_kit(|kit, _| {
+        let k = key();
+        let policy = signers_policy(&[("box", &[&k])])
+            .replace("[branches.release]", "[branches.\"bolt/*\"]");
+        let world = under(&kit, "bg-refused-main", &policy);
+        let main = world.on_origin("refs/heads/main").unwrap();
+        world.origin.set_ref("refs/heads/bolt/a", &main);
+        let a = world.clone("a");
+        a.set_ref("refs/heads/bolt/a", &main);
+        let runs = signed(&kit, &world, &a, ("box", &k), ("a:test", "bolt/a"));
+        let refused = policy.replacen("remote = \"origin\"", "remote = 1", 1);
+        let own = commit_over(&a, &main, &[(POLICY, &refused)]);
+        a.set_ref("refs/heads/main", &own);
+
+        let git = host(&world, &a);
+        for said in [
+            format!("{:#}", git.remote("main").unwrap_err()),
+            format!("{:#}", git.verified("main", &runs).unwrap_err()),
+        ] {
+            assert!(
+                said.contains("remote must be the name of a git remote"),
+                "{said}"
+            );
+        }
+        assert_eq!(git.remote("bolt/a").unwrap().as_deref(), Some("origin"));
+        assert!(git.counts_signed("bolt/a").unwrap());
+        assert_eq!(counted(&git, "bolt/a", &runs), ["a:test"]);
+    })
+}
+
+/// The host's own `main`, moved past the protection, holds a policy sluice
+/// refuses whole, a `[[checkout.cache]]` table, while origin's `main` names
+/// `[signers.box]`. `main` is still on origin, and the host's runs, signed
+/// as box, count by the key origin's policy names. Once origin's own policy
+/// is refused so, no run is read, and why names the branch, the remote and
+/// the revision.
+#[test]
+fn a_host_whose_own_main_is_refused_counts_the_remotes_signers() {
+    crate::in_kit(|kit, _| {
+        let k = key();
+        let policy = signers_policy(&[("box", &[&k])]);
+        let world = under(&kit, "bg-own-main-refused", &policy);
+        let a = world.clone("a");
+        let theirs = ref_at(&a, "refs/remotes/origin/main").unwrap();
+        let cache = format!("{policy}{CACHE}");
+        let own = commit_over(&a, &theirs, &[(POLICY, &cache)]);
+        a.set_ref("refs/heads/main", &own);
+        let runs = signed(&kit, &world, &a, ("box", &k), ("a:test", "main"));
+        let git = host_signing(&world, &a, Some(signing(kit.state(), "box", &k)));
+        assert_eq!(git.remote("main").unwrap().as_deref(), Some("origin"));
+        assert!(git.counts_signed("main").unwrap());
+        assert!(git.verifies_own("main", &theirs).unwrap());
+        assert_eq!(counted(&git, "main", &runs), ["a:test"]);
+
+        let refused = world.moved("main", &[(POLICY, &cache)]);
+        world.fetch(&a, &[TRACKING]);
+        let said = format!("{:#}", git.verified("main", &runs).unwrap_err());
+        assert!(
+            said.contains(&format!("main's policy on origin at {refused}")),
+            "{said}"
+        );
+    })
+}
+
+/// A host's clone in the world, its `origin` configured at `address`.
+fn clone_at(world: &World, address: &str) -> ScratchRepo {
+    let a = world.clone("a");
+    let config = a.git_dir().join("config");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let was = world.origin.path().display().to_string();
+    assert!(text.contains(&was), "{text}");
+    std::fs::write(&config, text.replace(&was, address)).unwrap();
+    a
+}
+
+/// A `github` signer is its workflow at its ref in the repository that the
+/// branch's remote names on GitHub. Its run is verified with the bundle
+/// that the run names, read by its digest for the branch; another bundle
+/// counts for nothing, one that is to be had no more counts for nothing,
+/// and each is read once. A run that names no bundle counts for nothing
+/// with none read, and so does every run where the remote is no repository
+/// on GitHub.
+#[test]
+fn a_github_signers_run_counts_only_with_its_own_bundle() {
+    crate::in_kit(|kit, _| {
+        let workflow = ".github/workflows/action.yaml";
+        let world = under(&kit, "bg-forge", &forge_policy(workflow));
+        let a = clone_at(&world, "https://github.com/prefix-dev/sigstore-example.git");
+        let run = bundled_run("forge", PUBLIC_GOOD.as_bytes(), None).unwrap();
+        let digest = sha256_hex(PUBLIC_GOOD.as_bytes());
+        let runs = [run.clone()];
+        for answer in [Some("{}"), None] {
+            let (asked, bundles) = registry(vec![Ok(answer)]);
+            let git = bound(&world, &a, None, bundles);
+            assert!(counted(&git, "main", &runs).is_empty(), "{answer:?}");
+            assert!(counted(&git, "main", &runs).is_empty(), "{answer:?}");
+            assert_eq!(*asked.locked(), [("main".to_string(), digest.clone())]);
+        }
+
+        let git = host(&world, &a);
+        let signers = git.signers_of("main").unwrap();
+        let SignerKey::Keyless(Some(identity)) = &signers["forge"] else {
+            panic!("{signers:?}");
+        };
+        let ours = Identity::workflow(
+            "prefix-dev",
+            "sigstore-example",
+            workflow,
+            "refs/heads/main",
+        );
+        assert_eq!(*identity, ours);
+        // With its own bundle the signature holds, and what is left to
+        // refuse is that the recorded statement is of a package.
+        let read = crate::signing::runs::verify("forge", &signers["forge"], &run, |named| {
+            assert_eq!(named, digest);
+            Ok(Some(PUBLIC_GOOD.as_bytes().to_vec()))
+        });
+        let said = format!("{:#}", read.unwrap_err());
+        assert!(
+            said.contains("the bundle's statement is no run's"),
+            "{said}"
+        );
+
+        let unnamed = SignedRun {
+            bundle: None,
+            ..run
+        };
+        assert!(counted(&git, "main", &[unnamed]).is_empty());
+
+        let elsewhere = under(&kit, "bg-forge-none", &forge_policy(workflow));
+        let b = clone_at(&elsewhere, "https://git.example.com/acme/widgets.git");
+        let git = host(&elsewhere, &b);
+        let signers = git.signers_of("main").unwrap();
+        assert!(
+            matches!(signers["forge"], SignerKey::Keyless(None)),
+            "{signers:?}"
+        );
+        assert!(counted(&git, "main", &runs).is_empty());
+    })
+}
+
+/// A bundle that cannot be read this time fails the read of the results in
+/// the registry's words, and decides nothing: it is read again at the next,
+/// and no more once it was read.
+#[test]
+fn a_bundle_that_cannot_be_read_is_read_again_at_the_next() {
+    crate::in_kit(|kit, _| {
+        let policy = forge_policy(".github/workflows/action.yaml");
+        let world = under(&kit, "bg-forge-away", &policy);
+        let a = clone_at(&world, "https://github.com/prefix-dev/sigstore-example.git");
+        let runs = [bundled_run("forge", PUBLIC_GOOD.as_bytes(), None).unwrap()];
+        let away = "the registry does not answer";
+        let (asked, bundles) = registry(vec![Err(away), Err(away), Ok(Some(PUBLIC_GOOD))]);
+        let git = bound(&world, &a, None, bundles);
+        for n in 1..=2 {
+            let said = format!("{:#}", git.verified("main", &runs).unwrap_err());
+            assert!(said.contains(away), "{said}");
+            assert_eq!(asked.locked().len(), n);
+        }
+        for _ in 0..2 {
+            assert!(
+                counted(&git, "main", &runs).is_empty(),
+                "no run's statement"
+            );
+            assert_eq!(asked.locked().len(), 3);
+        }
+    })
+}
+
+/// `main` and `release` name two workflows for one signer: what was read of
+/// a run for the first is never taken as read for the second, whose own
+/// identity it is verified with.
+#[test]
+fn a_run_read_for_one_workflow_is_read_again_for_another() {
+    crate::in_kit(|kit, _| {
+        let policy = forge_policy(".github/workflows/other.yaml");
+        let world = under(&kit, "bg-forge-two", &policy);
+        let a = clone_at(&world, "https://github.com/prefix-dev/sigstore-example.git");
+        let own = forge_policy(".github/workflows/action.yaml");
+        let base = ref_at(&a, "refs/heads/main").unwrap();
+        let release = commit_over(&a, &base, &[(POLICY, &own)]);
+        a.set_ref("refs/heads/release", &release);
+        a.set_ref("refs/remotes/origin/release", &release);
+        let runs = [bundled_run("forge", PUBLIC_GOOD.as_bytes(), None).unwrap()];
+        let (asked, bundles) = registry(vec![Ok(Some(PUBLIC_GOOD)); 2]);
+        let git = bound(&world, &a, None, bundles);
+        for _ in 0..2 {
+            assert!(counted(&git, "main", &runs).is_empty());
+            assert!(counted(&git, "release", &runs).is_empty());
+        }
+        let of: Vec<String> = asked.locked().iter().map(|(b, _)| b.clone()).collect();
+        assert_eq!(of, ["main", "release"]);
+    })
+}
+
+/// `each-host-reads-a-shared-branchs-records-while-another-is-unreachable`:
+/// an ask the remote refuses leaves every branch on it read as last
+/// fetched, and says why: the remote, what the ask asked and git's words;
+/// an ask within the wait gets that refusal too, and the next that reaches
+/// the remote after the wait ends it. A branch on no remote is never stale.
+#[test]
+fn a_refused_ask_is_stale_with_why() {
+    crate::in_kit(|kit, _| {
+        let world = under(&kit, "bg-refused", &signers_policy(&[("box", &[&key()])]));
+        let a = world.clone("a");
+        branch(&world, &a, "release", &[("notes", "r\n")], true);
+        branch(
+            &world,
+            &a,
+            "scratch",
+            &[(POLICY, "[branches.scratch]\n")],
+            false,
+        );
+        let all: Vec<String> = ["main", "release", "scratch"].map(String::from).into();
+        let git = host(&world, &a);
+        git.fetch_work("main").unwrap();
+        assert_eq!(git.stale("main"), None);
+        assert!(git.stale_of(&all).is_empty());
+        let tracked = ref_at(&a, "refs/remotes/origin/main");
+        let moved = world.moved("main", &[("moved", "on the remote\n")]);
+        floor_passes();
+        let (asked, stale, again) = out_of_reach(&world, || {
+            let asked = git.fetch_work("main");
+            (asked, git.stale("main"), git.fetch_work("main"))
+        });
+        let stale = stale.expect("a stale read");
+        assert_eq!(stale.remote, "origin");
+        assert_eq!(stale.asked, "every branch and sluice's records");
+        assert!(
+            stale
+                .said
+                .contains("does not appear to be a git repository"),
+            "{stale:?}"
+        );
+        for (e, said) in [(asked, "the ask's refusal"), (again, "the wait's refusal")] {
+            let e = e.unwrap_err();
+            assert_eq!(read_refused(&e), Some(&stale), "{said}");
+        }
+        let of = git.stale_of(&all);
+        assert_eq!(of.keys().collect::<Vec<_>>(), ["main", "release"]);
+        assert!(of.values().all(|r| *r == stale), "{of:?}");
+        assert_eq!(ref_at(&a, "refs/remotes/origin/main"), tracked);
+
+        floor_passes();
+        git.fetch_work("main").unwrap();
+        assert_eq!(git.stale("main"), None);
+        assert!(git.stale_of(&all).is_empty());
+        assert_eq!(ref_at(&a, "refs/remotes/origin/main"), Some(moved));
+    })
+}
+
+/// What another binding's last ask was refused with is said of its branches
+/// until the next seed; where this one's own ask was refused, its own
+/// refusal is what is said.
+#[test]
+fn a_seeded_refusal_is_stale_until_the_next_seed() {
+    crate::in_kit(|kit, _| {
+        let (world, a, _b) = two_hosts(&kit, "bg-seeded");
+        let git = host(&world, &a);
+        let refused = ReadRefused {
+            remote: "origin".into(),
+            asked: "every branch and sluice's records".into(),
+            said: "fatal: the remote hung up".into(),
+            note: None,
+        };
+        let seeded = BTreeMap::from([("main".to_string(), refused.clone())]);
+        git.seed(seeded.clone());
+        assert_eq!(git.stale("main"), Some(refused.clone()));
+        assert_eq!(git.stale("bolt/x"), None);
+        let all = ["main".to_string(), "bolt/x".to_string()];
+        assert_eq!(git.stale_of(&all), seeded);
+        let own = out_of_reach(&world, || {
+            git.fetch_work("main").unwrap_err();
+            git.stale("main").expect("a stale read")
+        });
+        assert_ne!(own, refused);
+        assert!(own.said.contains("does not appear to be"), "{own:?}");
+        floor_passes();
+        git.fetch_work("main").unwrap();
+        assert_eq!(git.stale("main"), Some(refused));
+        git.seed(BTreeMap::new());
+        assert_eq!(git.stale("main"), None);
+    })
+}
+
+/// `a-host-fetches-only-for-an-act-even-under-load@c0d95988d7a2`: a round's
+/// read of a branch reads its remote, its signers and its landings as the
+/// last ask fetched them: a key that another host's landing listed since
+/// counts after the next ask, and no read fetches it.
+#[test]
+fn a_rounds_read_fetches_nothing() {
+    crate::in_kit(|kit, _| {
+        let (ka, kb) = (key(), key());
+        let world = under(&kit, "bg-round", &signers_policy(&[("box", &[&ka])]));
+        let a = world.clone("a");
+        let runs = signed(&kit, &world, &a, ("box", &kb), ("b:test", "main"));
+        let git = host(&world, &a);
+        git.fetch_work("main").unwrap();
+        let later = signers_policy(&[("box", &[&ka, &kb])]);
+        world.moved("main", &[(POLICY, &later)]);
+        floor_passes();
+        let before = world.remotes.calls().len();
+        git.next_pass();
+        assert!(counted(&git, "main", &runs).is_empty(), "as last fetched");
+        assert!(git.counts_signed("main").unwrap());
+        assert_eq!(git.highest_landing("main").unwrap(), None);
+        assert_eq!(world.remotes.calls().len(), before, "no read fetched");
+        git.fetch_work("main").unwrap();
+        assert_eq!(counted(&git, "main", &runs), ["b:test"]);
+    })
+}
+
+/// `a-host-fetches-only-for-an-act-even-under-load@c0d95988d7a2`: ten
+/// minutes of reads every 100 milliseconds, of each branch's remote, its
+/// revision as held, its signed runs, whether this host's own count, its
+/// highest landing and its staleness, call no remote; twenty asks within a
+/// floor make one call, and asks a floor apart one each.
+#[test]
+fn reads_call_no_remote() {
+    crate::in_kit(|kit, _| {
+        let k = key();
+        let list: &[(&str, &[&PrivateKey])] = &[("box", &[&k])];
+        let (world, a) = branches_on_origin(&kit, "bg-under-load", list, list);
+        let runs = signed(&kit, &world, &a, ("box", &k), ("a:test", "main"));
+        let git = host_signing(&world, &a, Some(signing(kit.state(), "box", &k)));
+        git.fetch_work("main").unwrap();
+        let at = ref_at(&a, "refs/remotes/origin/main").unwrap();
+        let calls = || world.remotes.calls().len();
+        let before = calls();
+        let tenth = std::time::Duration::from_millis(100);
+        let mut last = at.clone();
+        for n in 0..6000 {
+            if n % 600 == 0 {
+                last = world.moved("main", &[("moved", &format!("{n}\n"))]);
+                git.next_pass();
+            }
+            for branch in ["main", "release"] {
+                assert_eq!(git.remote(branch).unwrap().as_deref(), Some("origin"));
+                assert!(git.counts_signed(branch).unwrap());
+                assert_eq!(git.verified(branch, &runs).unwrap().len(), 1);
+                assert_eq!(git.highest_landing(branch).unwrap(), None);
+                assert_eq!(git.stale(branch), None);
+            }
+            assert!(git.verifies_own("main", &at).unwrap());
+            let held = Branch::held(&git.branches, "main").unwrap();
+            assert_eq!(held.as_ref(), Some(&at), "as last fetched");
+            tokio::runtime::Handle::current().block_on(tokio::time::advance(tenth));
+        }
+        assert_eq!(calls(), before, "{:?}", world.remotes.calls());
+        floor_passes();
+        for _ in 0..20 {
+            git.fetch_work("main").unwrap();
+            tokio::runtime::Handle::current()
+                .block_on(tokio::time::advance(std::time::Duration::from_millis(400)));
+        }
+        assert_eq!(calls(), before + 1, "twenty asks within a floor");
+        let held = Branch::held(&git.branches, "main").unwrap();
+        assert_eq!(held, Some(last), "as the ask fetched it");
+        for n in 2..=4 {
+            floor_passes();
+            git.fetch_work("main").unwrap();
+            assert_eq!(calls(), before + n, "asks a floor apart");
+        }
+    })
+}
+
+/// An act's ask brings, in its one fetch, the branch into its tracking ref,
+/// every other branch, the work another host submitted and the combinations
+/// formed on it.
+#[test]
+fn an_ask_brings_the_branches_and_the_work_in_one_fetch() {
+    crate::in_kit(|kit, _| {
+        let (world, a, b) = two_hosts(&kit, "bg-one-fetch");
+        let (ga, gb) = (host(&world, &a), host(&world, &b));
+        let base = ref_at(&b, "refs/heads/main").unwrap();
+        let moved = world.moved("main", &[("moved", "on the remote\n")]);
+        let late = world.origin.commit(&[&base], &[("late.txt", "late\n")]);
+        world.origin.set_ref("refs/heads/bolt/late", &late);
+        let head = b.commit(&[&base], &[("work", "b's\n")]);
+        gb.publish_head("main", &head).unwrap();
+        let combination = b.commit(&[&base], &[("both", "1 and 2\n")]);
+        gb.publish_candidate("main", "c1", &combination).unwrap();
+        for rev in [&moved, &late, &head, &combination] {
+            assert!(!holds(&a, rev));
+        }
+
+        let fetches = world.remotes.made("fetch");
+        ga.fetch_work("main").unwrap();
+        assert_eq!(world.remotes.made("fetch"), fetches + 1, "one fetch");
+        assert_eq!(ref_at(&a, "refs/remotes/origin/main"), Some(moved.clone()));
+        assert_eq!(
+            ref_at(&a, "refs/remotes/origin/bolt/late"),
+            Some(late.clone())
+        );
+        for rev in [&moved, &late, &head, &combination] {
+            assert!(holds(&a, rev));
+        }
+        assert_eq!(ga.stale("main"), None);
+    })
+}
+
+/// `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them@31f5f6683fe2`:
+/// a repository that names `origin` and holds nothing of it is on no remote
+/// for `main`, and an ask of `main` calls none; its ask of every remote
+/// brings the branch and the work submitted to it in one call.
+#[test]
+fn a_repository_that_holds_nothing_reads_a_branch_once_it_asks_every_remote() {
+    crate::in_kit(|kit, _| {
+        let (world, _a, b) = two_hosts(&kit, "bg-every-remote");
+        let base = ref_at(&b, "refs/heads/main").unwrap();
+        let head = b.commit(&[&base], &[("work", "b's\n")]);
+        host(&world, &b).publish_head("main", &head).unwrap();
+        let empty = ScratchRepo::new(kit.state(), "bg-every-remote-empty");
+        empty.config(&format!(
+            "[remote \"origin\"]\n\turl = {}\n",
+            world.origin.path().display()
+        ));
+        let git = host(&world, &empty);
+        assert_eq!(git.remote("main").unwrap(), None);
+        let before = world.remotes.made("fetch");
+        Branch::ask(&git.branches, "main").unwrap();
+        assert_eq!(world.remotes.made("fetch"), before, "no remote to ask");
+
+        Branch::ask_every_remote(&git.branches).unwrap();
+        assert_eq!(world.remotes.made("fetch"), before + 1, "one call");
+        assert_eq!(git.remote("main").unwrap().as_deref(), Some("origin"));
+        assert!(holds(&empty, &head));
+    })
+}
+
+/// A combination is fetched by its own ref alone, into the ref that an ask
+/// fills; one the remote does not hold fetches nothing and is no failure.
+#[test]
+fn a_combination_is_fetched_by_its_own_ref() {
+    crate::in_kit(|kit, _| {
+        let (world, a, b) = two_hosts(&kit, "bg-one-combination");
+        let base = ref_at(&b, "refs/heads/main").unwrap();
+        let rev = b.commit(&[&base], &[("both", "1 and 2\n")]);
+        let other = b.commit(&[&base], &[("both", "1 and 3\n")]);
+        let gb = host(&world, &b);
+        gb.publish_candidate("main", "c1", &rev).unwrap();
+        gb.publish_candidate("main", "c2", &other).unwrap();
+        let git = host(&world, &a);
+        git.fetch_candidate("main", "c1").unwrap();
+        git.fetch_candidate("main", "c9").unwrap();
+        let copy = |id: &str| {
+            let name = format!("refs/sluice-fetched/origin/combinations/main/{id}");
+            ref_at(&a, &name)
+        };
+        assert_eq!(copy("c1"), Some(rev.clone()));
+        assert!(holds(&a, &rev));
+        assert_eq!((copy("c2"), copy("c9")), (None, None));
+        assert!(!holds(&a, &other));
+    })
+}
+
+/// Where the remote no longer holds the branch, an ask is answered all the
+/// same, and leaves no revision of the branch to name as the remote's: no
+/// signed run counts for it, and its landings are those of this host's own
+/// ref.
+#[test]
+fn a_branch_the_remote_lacks_leaves_no_revision_of_it() {
+    crate::in_kit(|kit, _| {
+        let k = key();
+        let world = under(&kit, "bg-no-branch", &signers_policy(&[("box", &[&k])]));
+        let a = world.clone("a");
+        let runs = signed(&kit, &world, &a, ("box", &k), ("a:test", "main"));
+        let git = host(&world, &a);
+        assert_eq!(counted(&git, "main", &runs), ["a:test"]);
+        gone_from_origin(&world, "refs/heads/main");
+        git.fetch_work("main").unwrap();
+        assert_eq!(git.stale("main"), None);
+        assert_eq!(ref_at(&a, "refs/remotes/origin/main"), None);
+        assert_eq!(git.remote("main").unwrap().as_deref(), Some("origin"));
+        assert!(counted(&git, "main", &runs).is_empty());
+        assert_eq!(git.highest_landing("main").unwrap(), None);
+    })
+}
+
+/// A head on the remote, by this host's push or by its last ask, is pushed
+/// no more, and is removed once; one that the remote does not hold is
+/// removed with no call.
+#[test]
+fn a_head_is_pushed_once_and_removed_once() {
+    crate::in_kit(|kit, _| {
+        let (world, a, b) = two_hosts(&kit, "bg-head-once");
+        let (ga, gb) = (host(&world, &a), host(&world, &b));
+        let base = ref_at(&a, "refs/heads/main").unwrap();
+        let head = a.commit(&[&base], &[("work", "a's\n")]);
+        let name = format!("refs/sluice/heads/{head}");
+        let pushes = world.remotes.made("push");
+        ga.unpublish_head("main", &head).unwrap();
+        assert_eq!(world.remotes.made("push"), pushes, "never pushed, no call");
+        ga.publish_head("main", &head).unwrap();
+        ga.publish_head("main", &head).unwrap();
+        assert_eq!(world.remotes.made("push"), pushes + 1, "pushed once");
+        assert_eq!(world.on_origin(&name), Some(head.clone()));
+        gb.fetch_work("main").unwrap();
+        gb.publish_head("main", &head).unwrap();
+        assert_eq!(
+            world.remotes.made("push"),
+            pushes + 1,
+            "a head the last ask found is not pushed again"
+        );
+        gb.unpublish_head("main", &head).unwrap();
+        gb.unpublish_head("main", &head).unwrap();
+        assert_eq!(world.remotes.made("push"), pushes + 2, "removed once");
+        assert_eq!(world.on_origin(&name), None);
+        let copy = format!("refs/sluice-fetched/origin/heads/{head}");
+        assert_eq!(ref_at(&b, &copy), None);
+    })
+}
+
+/// A combination this host never pushed, and the remote does not hold, is
+/// removed with no call to the remote; one it pushed is removed with one
+/// call, and the copy of the remote's refs no longer holds it. One formed
+/// again at another revision replaces the first there, and an id that no
+/// ref can hold is refused with no call.
+#[test]
+fn a_combination_is_pushed_once_and_removed_once() {
+    crate::in_kit(|kit, _| {
+        let (world, a, _b) = two_hosts(&kit, "bg-combination-once");
+        let git = host(&world, &a);
+        let base = ref_at(&a, "refs/heads/main").unwrap();
+        let rev = a.commit(&[&base], &[("work", "a's\n")]);
+        let again = a.commit(&[&base], &[("work", "a's again\n")]);
+        let pushes = world.remotes.made("push");
+        git.unpublish_candidate("main", "c1").unwrap();
+        assert!(git.publish_candidate("main", "c..1", &rev).is_err());
+        assert_eq!(world.remotes.made("push"), pushes, "no call");
+        git.publish_candidate("main", "c2", &rev).unwrap();
+        git.publish_candidate("main", "c2", &rev).unwrap();
+        assert_eq!(world.remotes.made("push"), pushes + 1, "pushed once");
+        let name = "refs/sluice/combinations/main/c2";
+        assert_eq!(world.on_origin(name), Some(rev));
+        git.publish_candidate("main", "c2", &again).unwrap();
+        assert_eq!(world.remotes.made("push"), pushes + 2, "the other revision");
+        assert_eq!(world.on_origin(name), Some(again));
+        git.unpublish_candidate("main", "c2").unwrap();
+        git.unpublish_candidate("main", "c2").unwrap();
+        assert_eq!(world.remotes.made("push"), pushes + 3, "removed once");
+        assert_eq!(world.on_origin(name), None);
+        let copy = "refs/sluice-fetched/origin/combinations/main/c2";
+        assert_eq!(ref_at(&a, copy), None);
+    })
+}
+
+/// A ref that another host took off the remote since this one's last ask is
+/// removed all the same, whether the remote takes the removal or answers
+/// that it has no such ref; a removal the remote refuses for a reason of its
+/// own fails in its words, and the copy still holds the ref, so the next
+/// removal asks again.
+#[test]
+fn a_ref_the_remote_no_longer_holds_is_removed() {
+    crate::in_kit(|kit, _| {
+        let (world, a, _b) = two_hosts(&kit, "bg-gone-ref");
+        let git = host(&world, &a);
+        let base = ref_at(&a, "refs/heads/main").unwrap();
+        let rev = a.commit(&[&base], &[("work", "a's\n")]);
+        let name = |id: &str| format!("refs/sluice/combinations/main/{id}");
+        let copy = |id: &str| {
+            let name = format!("refs/sluice-fetched/origin/combinations/main/{id}");
+            ref_at(&a, &name)
+        };
+        for id in ["c1", "c2", "c3"] {
+            git.publish_candidate("main", id, &rev).unwrap();
+            assert_eq!(copy(id), Some(rev.clone()));
+        }
+        let lacks = format!(
+            "error: unable to delete '{}': remote ref does not exist",
+            name("c2")
+        );
+        let origin = world.origin.path();
+        world.remotes.decline(origin, &name("c2"), &lacks);
+        for id in ["c1", "c2"] {
+            gone_from_origin(&world, &name(id));
+            git.unpublish_candidate("main", id).unwrap();
+            assert_eq!(copy(id), None, "{id}");
+        }
+        world
+            .remotes
+            .decline(origin, &name("c3"), "refs/sluice/ is protected");
+        for _ in 0..2 {
+            let pushes = world.remotes.made("push");
+            let said = format!("{:#}", git.unpublish_candidate("main", "c3").unwrap_err());
+            assert!(said.contains("refs/sluice/ is protected"), "{said}");
+            assert!(said.contains(&name("c3")), "{said}");
+            assert_eq!(world.remotes.made("push"), pushes + 1);
+            assert_eq!(copy("c3"), Some(rev.clone()));
+        }
+    })
+}
+
+/// Every push of the state's work to the remote, the lead's and a landing's
+/// with it, is of the branch or of a ref under `refs/sluice/`, and of
+/// nothing else.
+#[test]
+fn sluice_pushes_only_the_branch_and_refs_under_refs_sluice() {
+    crate::in_kit(|kit, _| {
+        let k = key();
+        let world = under(&kit, "bg-only-sluice", &signers_policy(&[("box", &[&k])]));
+        let a = world.clone("a");
+        let git = host_signing(&world, &a, Some(signing(kit.state(), "box", &k)));
+        let base = ref_at(&a, "refs/heads/main").unwrap();
+        let head = commit_over(&a, &base, &[("work", "a's\n")]);
+        git.publish_head("main", &head).unwrap();
+        git.fetch_work("main").unwrap();
+        git.unpublish_head("main", &head).unwrap();
+        git.publish_candidate("main", "c1", &head).unwrap();
+        git.unpublish_candidate("main", "c1").unwrap();
+        let pushes = world.remotes.made("push");
+        assert_eq!(pushes, 4);
+        let runs = git
+            .sign("main", &to_line(&passed_on("a:test", "main")))
+            .unwrap();
+        assert_eq!(counted(&git, "main", &runs), ["a:test"]);
+        assert_eq!(world.remotes.made("push"), pushes, "a result is not pushed");
+        let landing = world.pushed(&a);
+        let by = Holder {
+            client: "c1".into(),
+            host: "box".into(),
+            take: 1,
+        };
+        let took = Branch::take_lead(&landing, "main", &by, Over::Store(&[])).unwrap();
+        assert_eq!(took, Taken::Named);
+        let landed = Branch::move_to(&landing, "main", &by, &base, &head).unwrap();
+        assert_eq!(landed, Landed::Moved);
+        let pushed: Vec<String> = world
+            .remotes
+            .calls()
+            .iter()
+            .filter(|l| l[0] == "push")
+            .flat_map(|l| l.iter().skip_while(|word| *word != "origin").skip(1))
+            .map(|refspec| refspec.rsplit(':').next().unwrap().to_string())
+            .collect();
+        assert!(pushed.len() > pushes + 2, "{pushed:?}");
+        assert!(pushed.contains(&"refs/heads/main".to_string()));
+        for name in &pushed {
+            assert!(
+                name == "refs/heads/main" || name.starts_with("refs/sluice/"),
+                "sluice pushed {name}"
+            );
+        }
+    })
+}
+
+/// A landing on `onto` in `repo` that names the submission `number`.
+fn landing(repo: &ScratchRepo, onto: &Rev, number: i64) -> Rev {
+    let head = commit_over(repo, onto, &[("work", &format!("{number}\n"))]);
+    let commit = LandingCommit {
+        tree_of: head.clone(),
+        parent: onto.clone(),
+        head,
+        message: format!("chore(land): #{number} a unit\n\nSluice-Submission: {number}\n"),
+    };
+    LocalRefs::open(repo.path())
+        .unwrap()
+        .commit_as(&commit, &Author::sluice())
+        .unwrap()
+}
+
+/// The highest landing of a branch is the higher of what this host's own ref
+/// of it and its copy of the remote's name, whichever is ahead, with no
+/// fetch; a branch on no remote has its own ref alone, and one with no
+/// landing, or not here at all, has none.
+#[test]
+fn the_highest_landing_is_of_the_branch_and_its_remotes_copy() {
+    crate::in_kit(|kit, _| {
+        let (world, a, _b) = two_hosts(&kit, "bg-highest");
+        let git = host(&world, &a);
+        let base = ref_at(&a, "refs/heads/main").unwrap();
+        assert_eq!(git.highest_landing("main").unwrap(), None);
+        assert_eq!(git.highest_landing("bolt/none").unwrap(), None);
+        let three = landing(&a, &base, 3);
+        let eight = landing(&a, &three, 8);
+        let calls = world.remotes.calls().len();
+        for (own, theirs, highest) in [
+            (&base, &three, Some(3)),
+            (&three, &eight, Some(8)),
+            (&eight, &three, Some(8)),
+            (&three, &base, Some(3)),
+            (&base, &base, None),
+        ] {
+            a.set_ref("refs/heads/main", own);
+            a.set_ref("refs/remotes/origin/main", theirs);
+            assert_eq!(git.highest_landing("main").unwrap(), highest);
+        }
+        let policy = [(POLICY, "[branches.scratch]\n")];
+        let scratch = commit_over(&a, &base, &policy);
+        a.set_ref("refs/heads/scratch", &landing(&a, &scratch, 5));
+        a.set_ref("refs/remotes/origin/scratch", &landing(&a, &scratch, 40));
+        assert_eq!(git.remote("scratch").unwrap(), None);
+        assert_eq!(git.highest_landing("scratch").unwrap(), Some(5));
+        assert_eq!(world.remotes.calls().len(), calls, "nothing fetched");
+    })
+}

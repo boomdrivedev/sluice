@@ -253,21 +253,39 @@ struct Meta {
     mark: Option<String>,
 }
 
-/// What a pool's job left once its run ended and its sign job signed, as
-/// the sign job hands it to its own record, or downloaded for the host
-/// that leads the branch to record
-/// (`the-leading-host-records-a-pools-signed-result`): the run job's
-/// directory, holding its report and proof or why it holds none, where
-/// the run kept one; the sign job's signed result, a Sigstore bundle
-/// verified against the pool's signer, where it signed any key; why its
-/// signed result counts for nothing, where it does not verify; and where
-/// the pool keeps the run's log.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What a pool's sign job left, for the host that leads the branch to record
+/// (`the-leading-host-records-a-pools-signed-result@493f8781b50e`).
+#[derive(Clone, Debug, PartialEq)]
 pub struct Handed {
-    pub report: Option<PathBuf>,
-    pub bundle: Option<PathBuf>,
-    pub refused: Option<String>,
+    /// The run's signed result, or why it counts for nothing: the registry
+    /// holds none, or what it holds is not one that the pool's signer signed
+    /// of this run.
+    pub signed: std::result::Result<Box<Signed>, String>,
+    /// Where the pool keeps the log of the run.
     pub at: Option<String>,
+}
+
+/// A signed result whose signature is verified.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Signed {
+    pub run: crate::pool_hand_over::SignedRun,
+    /// The bundle, as the registry holds it, and its digest there.
+    pub bundle: Vec<u8>,
+    pub digest: String,
+}
+
+/// The run whose result the leading host asks a pool for, and where the
+/// policy says that it lies.
+#[derive(Clone, Copy, Debug)]
+pub struct Asked<'a> {
+    pub kind: &'a (String, Setting),
+    /// The identity of the pool's signer, which alone may have signed it.
+    pub signer: &'a (String, Setting),
+    /// The host of the registry that the pool's results lie in.
+    pub registry: &'a str,
+    pub remote: Option<&'a str>,
+    /// The run, as the branch's records hold it.
+    pub of: crate::pool_hand_over::Of<'a>,
 }
 
 /// A pool the binding hands this profile, to start runs on.
@@ -281,20 +299,11 @@ pub trait Launcher: Send + Sync {
         remote: Option<&str>,
     ) -> Result<sluice_seams::Job>;
     fn wake(&self, kind: &(String, Setting), branch: &str, remote: Option<&str>) -> Result<()>;
-    /// What the job `claim` holds handed over, once its run ended and its
-    /// sign job signed, downloaded into `into` for the host that leads the
-    /// branch to record, its signed result verified against `signer`, the
-    /// pool's signer's identity; `None` while it runs, where its sign job
-    /// did not end done, and for a pool whose own jobs record their runs,
-    /// as a CodeBuild sign build does.
-    fn handed(
-        &self,
-        _kind: &(String, Setting),
-        _signer: &(String, Setting),
-        _claim: &str,
-        _remote: Option<&str>,
-        _into: &Path,
-    ) -> Result<Option<Handed>> {
+    /// What the sign job of the run `asked` left, once that job ended with
+    /// success; `None` while the run goes, and where its sign job did not end
+    /// so. A pool or a registry that could not be read is an error, and is
+    /// asked again.
+    fn handed(&self, _asked: &Asked<'_>) -> Result<Option<Handed>> {
         Ok(None)
     }
 }
@@ -325,19 +334,12 @@ pub struct Checks {
 }
 
 impl Checks {
-    /// What the job `claim` holds of the pool of `kind` handed over, as
-    /// its pool's [`Launcher::handed`] gives it; `None` from a pool this
-    /// host cannot ask.
-    pub fn handed(
-        &self,
-        kind: &(String, Setting),
-        signer: &(String, Setting),
-        claim: &str,
-        remote: Option<&str>,
-        into: &Path,
-    ) -> Result<Option<Handed>> {
-        match self.pools.get(&kind.0) {
-            Some(p) => p.handed(kind, signer, claim, remote, into),
+    /// What the sign job of the run `asked` left, as its pool's
+    /// [`Launcher::handed`] gives it; `None` from a pool that this host
+    /// cannot ask.
+    pub fn handed(&self, asked: &Asked<'_>) -> Result<Option<Handed>> {
+        match self.pools.get(&asked.kind.0) {
+            Some(p) => p.handed(asked),
             None => Ok(None),
         }
     }
@@ -3033,6 +3035,17 @@ impl Tests for Checks {
         Ok(())
     }
 
+    /// moon's archive of each check that ran and passed, which moon names
+    /// by the check's key. A check with no outputs has none.
+    fn keep_files(&self, run: &RunHandle, report: &RunReport, dir: &Path) -> Result<()> {
+        let meta: Meta = serde_json::from_value(self.runs.request(&run.0)?.meta)
+            .with_context(|| format!("reading run {}", run.0))?;
+        if meta.runner != "moon" {
+            return Ok(());
+        }
+        archives_of(&report.tasks, &super::moon::archives(&meta.place), dir)
+    }
+
     /// Each key of a run job's `report` checked against the tree of
     /// `revision`, which this repository holds, by the manifests the job
     /// kept in `dir`, as [`proven`] checks a run's own: a command runner's
@@ -3419,6 +3432,30 @@ impl Checks {
             })
         })
     }
+}
+
+/// Copy into `dir` the archive in `from` of each check of `tasks` that ran
+/// and passed, `<key>.tar.gz`. A key that is no plain name, an archive that
+/// is no regular file, such as a link that a check left, and a check with no
+/// archive are passed over.
+fn archives_of(tasks: &[sluice_seams::TaskResult], from: &Path, dir: &Path) -> Result<()> {
+    let passed = tasks.iter().filter(|t| {
+        t.outcome == sluice_seams::Outcome::Pass
+            && matches!(t.source, sluice_seams::Source::Ran { .. })
+            && !t.hash.is_empty()
+            && t.hash.bytes().all(|b| b.is_ascii_alphanumeric())
+    });
+    for t in passed {
+        let name = format!("{}.tar.gz", t.hash);
+        let archive = from.join(&name);
+        if !std::fs::symlink_metadata(&archive).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
+        std::fs::copy(&archive, dir.join(&name))
+            .with_context(|| format!("keeping {}", archive.display()))?;
+    }
+    Ok(())
 }
 
 /// Where the moon run `run`, recorded as `meta`, keeps its manifests, which
@@ -4297,6 +4334,47 @@ mod tests {
         }
     }
 
+    /// A run keeps the archive of each check that ran and passed, by its
+    /// key, and no other file of moon's folder.
+    #[test]
+    fn a_run_keeps_the_archives_of_its_passed_checks() {
+        use sluice_seams::{Outcome, Source, TaskResult};
+        let from = tempfile::tempdir().unwrap();
+        let task = |hash: &str, outcome: Outcome, source: Source| TaskResult {
+            task: format!("a:{hash}"),
+            hash: hash.into(),
+            outcome,
+            source,
+            took_ms: None,
+            attempts: None,
+            tests: None,
+            figures: Default::default(),
+        };
+        let ran = || Source::Ran { host: "h".into() };
+        let replayed = Source::Replayed { from_run_at: None };
+        let tasks = [
+            task("aa11", Outcome::Pass, ran()),
+            task("bb22", Outcome::Fail, ran()),
+            task("cc33", Outcome::Pass, replayed),
+            task("dd44", Outcome::Pass, ran()),
+            task("ee55", Outcome::Pass, ran()),
+            task("../aa11", Outcome::Pass, ran()),
+        ];
+        for key in ["aa11", "bb22", "cc33", "ff66"] {
+            std::fs::write(from.path().join(format!("{key}.tar.gz")), key).unwrap();
+        }
+        // ee55's is a link, and dd44 has none.
+        std::os::unix::fs::symlink("/etc/hosts", from.path().join("ee55.tar.gz")).unwrap();
+        let into = tempfile::tempdir().unwrap();
+        let dir = into.path().join("files");
+        archives_of(&tasks, from.path(), &dir).unwrap();
+        let kept: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(kept, ["aa11.tar.gz"]);
+    }
+
     /// The command runner's one check reads every change, asked of nothing.
     #[test]
     fn the_command_runner_reads_every_check() {
@@ -4339,40 +4417,41 @@ mod tests {
                 programs.clone(),
             )
             .with_pool("github", Box::new(Named("actions", calls.clone())))
-            .with_pool("codebuild", Box::new(Named("fleet", calls.clone())));
+            .with_pool("another", Box::new(Named("fleet", calls.clone())));
             let kind = |k: &str| (k.to_string(), Setting::Text(String::new()));
-            let runners =
-                BTreeMap::from([("linux-x64".to_string(), "sluice-run-linux-x64".to_string())]);
+            let runners = BTreeMap::from([("linux-x64".to_string(), "ubuntu-24.04".to_string())]);
             let launch = |k: &str, claim: &str| sluice_seams::Launch {
                 pool: k.into(),
                 kind: kind(k),
-                signer: kind("kms"),
-                runner: "sluice-run-linux-x64".into(),
+                signer: kind("ssh"),
+                runner: "ubuntu-24.04".into(),
                 remote: Some("origin".into()),
                 branch: "main".into(),
-                candidate: "c3".into(),
+                base: sluice_seams::Rev::new("ba5e"),
+                candidate: Some("c3".into()),
                 combination: sluice_seams::Rev::new("c0ffee"),
+                checks: vec!["#gate".into()],
+                since: None,
                 system: Some("linux-x64".into()),
+                no_replay: false,
                 claim: claim.into(),
             };
-            checks
-                .launch(&launch("codebuild", "pool/codebuild/4"))
-                .unwrap();
+            checks.launch(&launch("another", "pool/another/4")).unwrap();
             checks.launch(&launch("github", "pool/forge/5")).unwrap();
             checks
-                .job(&kind("codebuild"), &runners, "pool/codebuild/4", None)
+                .job(&kind("another"), &runners, "pool/another/4", None)
                 .unwrap();
             checks
                 .job(&kind("github"), &runners, "pool/forge/5", None)
                 .unwrap();
-            checks.wake(&kind("codebuild"), "main", None).unwrap();
+            checks.wake(&kind("another"), "main", None).unwrap();
             assert_eq!(
                 *calls.locked(),
                 [
-                    "fleet launch pool/codebuild/4",
+                    "fleet launch pool/another/4",
                     "actions launch pool/forge/5",
-                    "fleet job pool/codebuild/4 [\"sluice-run-linux-x64\"]",
-                    "actions job pool/forge/5 [\"sluice-run-linux-x64\"]",
+                    "fleet job pool/another/4 [\"ubuntu-24.04\"]",
+                    "actions job pool/forge/5 [\"ubuntu-24.04\"]",
                     "fleet wake main",
                 ]
             );
@@ -5553,7 +5632,6 @@ mod tests {
             caches,
             expire_after: sluice_core::EXPIRE_AFTER,
             telemetry: None,
-            aws: Default::default(),
             managed: false,
             clones: Default::default(),
             early_check: None,

@@ -259,13 +259,13 @@ fn change_request_from(
             init: command.clone(),
         },
         Some(Command::Pool {
-            command: crate::PoolCommand::Check { branch, profile },
+            command: crate::PoolCommand::Check { branch },
         }) => Request::PoolCheck {
             folder,
             caller: crate::caller::set_up(),
             branch: branch.clone(),
-            profile: profile.clone(),
         },
+        Some(Command::MarkEarlier) => Request::MarkEarlier { folder, caller },
         Some(Command::Protect {
             remove,
             json,

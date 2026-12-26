@@ -71,7 +71,7 @@ fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
         | Request::Release { folder, .. }
         | Request::Check { folder, .. }
         | Request::Branch { folder, .. } => vec![(folder.clone(), Put::Back)],
-        Request::Subscribe { folders } => folders
+        Request::Subscribe { folders, .. } => folders
             .iter()
             .filter(|added| added.kind != FollowKind::Watch)
             .map(|added| (added.folder.clone(), Put::Install))
@@ -80,6 +80,7 @@ fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
         | Request::ForgeCheck { .. }
         | Request::Init { .. }
         | Request::PoolCheck { .. }
+        | Request::MarkEarlier { .. }
         | Request::Guard { .. }
         | Request::Protected { .. }
         | Request::ReferenceTransaction { .. }
@@ -395,6 +396,7 @@ mod tests {
                     kind: FollowKind::Watch,
                 },
             ],
+            alive: true,
         };
         assert_eq!(asked(&run), vec![(folder, Put::Install)]);
     }

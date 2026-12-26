@@ -11,16 +11,17 @@
 #[path = "../support/in_process.rs"]
 mod support;
 
+mod branch_lead;
 mod cli;
 mod dist;
 mod equip;
 mod exec;
 mod gate_targets;
 mod instance;
-mod local_files;
 mod outcomes;
 mod overview_watch;
 mod plugin_docs;
+mod pool_hand_over;
 mod previews;
 mod reader_tick;
 mod requests;

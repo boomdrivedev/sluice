@@ -988,9 +988,6 @@ fn bind(
             .with_room(crate::profiles::checks::RoomHandle::Here(
                 hosting.room.clone(),
             )),
-        state: bound
-            .state
-            .map(|records| records.reading_results(crate::profiles::records::ResultsFrom::Indexed)),
         host_process: Box::new(Running {
             hosting: hosting.clone(),
             repository: repository.to_path_buf(),

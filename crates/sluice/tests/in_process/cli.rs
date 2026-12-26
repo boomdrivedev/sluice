@@ -1,5 +1,6 @@
 //! The CLI over the fakes: the walkthrough's output and exits.
 
+use crate::pool_hand_over::stored;
 use crate::support;
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -130,16 +131,6 @@ fn as_sluice_of<T>(version: Option<&str>, run: impl FnOnce() -> T) -> T {
     let ran = run();
     support::VERSION.with(|c| c.set(Some(&support::FAKES_VERSION)));
     ran
-}
-
-/// What a pool's setup or check says from a sluice of no version, as
-/// `sluice <command>`.
-fn needs_a_release(command: &str) -> String {
-    format!(
-        "sluice {command} needs a sluice installed from a release: this sluice's package names \
-         no version (revision {})",
-        sluice::REVISION
-    )
 }
 
 /// The error `sluice <args>` stops with, in its words.
@@ -677,7 +668,7 @@ fn a_flaky_failure_says_so() {
     // When and where each run was, from the lines recorded before the
     // verdict: this run's `ran` line, and the run it contradicts.
     let last_ran = |f: &Fakes| {
-        let log = String::from_utf8(f.world.files(BRANCH)["log.jsonl"].clone()).unwrap();
+        let log = String::from_utf8(f.world.files(BRANCH)["log"].clone()).unwrap();
         log.lines()
             .rev()
             .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
@@ -2023,7 +2014,7 @@ fn a_landed_submission_moves_to_the_finished_records() {
     assert!(files.contains_key(".finished/1.json"), "{:?}", files.keys());
     assert!(!files.contains_key("submissions/1.json"));
     assert_eq!(
-        std::str::from_utf8(&files["finished.jsonl"]).unwrap(),
+        std::str::from_utf8(&files["finished"]).unwrap(),
         "{\"id\":1,\"state\":\"landed\",\"worktree\":\"unit/a\"}\n"
     );
     let (_, out) = sluice(&f, &["status", "1", "--json"]);
@@ -2642,10 +2633,7 @@ fn edit_record(f: &Fakes, id: u64, edit: impl FnOnce(&mut serde_json::Value)) {
     changes
         .put
         .insert(path, serde_json::to_vec_pretty(&doc).unwrap());
-    assert!(matches!(
-        state.write(BRANCH, read.version, changes).unwrap(),
-        sluice_seams::Written::Written(_)
-    ));
+    f.world.rewrite(BRANCH, read.version, changes);
 }
 
 /// The column a row's state begins at.
@@ -2868,16 +2856,15 @@ fn overview_orders_branches_by_the_revision_this_host_holds() {
     {
         let _lock = f.state.lock("main").unwrap().unwrap();
         let read = f.state.read("main").unwrap();
-        let mut doc: serde_json::Value =
-            serde_json::from_slice(&read.files["branch.json"]).unwrap();
+        let mut doc: serde_json::Value = serde_json::from_slice(&read.files["branch"]).unwrap();
         doc["base"] = saw.0.clone().into();
         let mut put = std::collections::BTreeMap::new();
-        put.insert("branch.json".to_string(), serde_json::to_vec(&doc).unwrap());
+        put.insert("branch".to_string(), serde_json::to_vec(&doc).unwrap());
         let changes = Changes {
             put,
             ..Changes::default()
         };
-        f.state.write("main", read.version, changes).unwrap();
+        f.world.rewrite("main", read.version, changes);
     }
     let holds = f.world.work(
         &saw,
@@ -2940,16 +2927,15 @@ fn overview_shows_a_branch_whose_policy_is_refused_and_every_other() {
     {
         let _lock = f.state.lock(stale).unwrap().unwrap();
         let read = f.state.read(stale).unwrap();
-        let mut doc: serde_json::Value =
-            serde_json::from_slice(&read.files["branch.json"]).unwrap();
+        let mut doc: serde_json::Value = serde_json::from_slice(&read.files["branch"]).unwrap();
         doc["base"] = at.0.clone().into();
         let mut put = std::collections::BTreeMap::new();
-        put.insert("branch.json".to_string(), serde_json::to_vec(&doc).unwrap());
+        put.insert("branch".to_string(), serde_json::to_vec(&doc).unwrap());
         let changes = Changes {
             put,
             ..Changes::default()
         };
-        f.state.write(stale, read.version, changes).unwrap();
+        f.world.rewrite(stale, read.version, changes);
     }
 
     let (code, json) = sluice(&f, &["overview", "--json"]);
@@ -5552,7 +5538,7 @@ fn exec_leaves_out_a_check_kept_to_a_pool_of_other_hosts() {
     assert_eq!(ran, ["a:test"]);
 }
 
-/// codebuild-pool's "sluice pool check names a pool of hosts": the pool is
+/// "sluice pool check names a pool of hosts": the pool is
 /// named by its signer, with whether the branch trusts it, and the check
 /// fails only where the branch requires one kept to pools of hosts it does
 /// not trust. No service is asked: the fakes' host reaches none.
@@ -6306,6 +6292,11 @@ fn overview_room_counts_two_combinations_and_an_agents_checks() {
     );
 }
 
+/// A sign of life, from its document.
+fn alive(document: serde_json::Value) -> sluice_seams::Alive {
+    serde_json::from_value(document).unwrap()
+}
+
 /// standing-executor's "A host whose runs declare no memory": where the
 /// box's last sign of life gives an allocation of twelve cores and 48 GiB
 /// and one run holding four cores and no memory, `sluice overview` says its
@@ -6313,7 +6304,7 @@ fn overview_room_counts_two_combinations_and_an_agents_checks() {
 #[test]
 fn overview_says_a_hosts_memory_is_not_declared() {
     let f = setup();
-    let beat = serde_json::json!({
+    f.world.shows(alive(serde_json::json!({
         "host": "box",
         "signer": "box",
         "system": "x86_64-linux",
@@ -6324,8 +6315,7 @@ fn overview_says_a_hosts_memory_is_not_declared() {
         "holds": {"cores": 4, "memory": 0},
         "share": 4,
         "at": "2026-12-16T12:00:00Z",
-    });
-    sluice_seams::State::beat(&f.state, "box", beat.to_string().as_bytes()).unwrap();
+    })));
     let (code, out) = sluice(&f, &["overview"]);
     assert_eq!(code, 0, "{out}");
     assert!(
@@ -6344,7 +6334,7 @@ fn overview_says_a_hosts_memory_is_not_declared() {
 #[test]
 fn overview_shows_a_hosts_cores_and_memory_held() {
     let f = setup();
-    let beat = serde_json::json!({
+    f.world.shows(alive(serde_json::json!({
         "host": "box",
         "signer": "box",
         "system": "x86_64-linux",
@@ -6355,8 +6345,7 @@ fn overview_shows_a_hosts_cores_and_memory_held() {
         "holds": {"cores": 8, "memory": 12_u64 << 30},
         "share": 4,
         "at": "2026-12-16T12:00:00Z",
-    });
-    sluice_seams::State::beat(&f.state, "box", beat.to_string().as_bytes()).unwrap();
+    })));
     let (code, out) = sluice(&f, &["overview"]);
     assert_eq!(code, 0, "{out}");
     assert!(
@@ -6646,6 +6635,8 @@ fn wait_says_why_a_pass_is_not_signed_and_what_to_do() {
                 untaken: false,
                 never_cached: Vec::new(),
                 settings: Vec::new(),
+                unproven: Vec::new(),
+                quarantine_unread: None,
             });
             r.place = None;
             r.run = None;
@@ -6653,10 +6644,7 @@ fn wait_says_why_a_pass_is_not_signed_and_what_to_do() {
     }
     {
         let _g = state.lock(BRANCH).unwrap().unwrap();
-        assert!(matches!(
-            state.write(BRANCH, line.version, line.changes()).unwrap(),
-            sluice_seams::Written::Written(_)
-        ));
+        f.world.rewrite(BRANCH, line.version, line.changes());
     }
     f.world.complete_all();
     pool_lead(&f).step(BRANCH).unwrap();
@@ -7702,7 +7690,149 @@ fn wait_finds_what_it_waits_on() {
 
     let (code, out) = sluice(&f, &["wait", "9999", "--json"]);
     assert_eq!(code, FAILED);
-    assert_eq!(json(&out)["error"]["message"], "no submission 9999");
+    assert_eq!(
+        json(&out)["error"]["message"],
+        "the drive local holds no submission 9999"
+    );
+}
+
+/// The list of quarantined tests of a repository that the drive `d2` holds:
+/// what names the repository's drive.
+struct InDriveTwo;
+
+impl sluice_seams::Quarantine for InDriveTwo {
+    fn repository(&self) -> String {
+        "o/r".into()
+    }
+
+    fn drive(&self) -> anyhow::Result<String> {
+        Ok("d2".into())
+    }
+
+    fn default_branch(&self) -> Option<String> {
+        None
+    }
+
+    fn list(&self) -> anyhow::Result<Vec<sluice_seams::QuarantineRow>> {
+        Ok(Vec::new())
+    }
+
+    fn add(&self, _: &[sluice_seams::QuarantineEvent]) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+/// record-start's "An older number": in a repository that moved to the drive
+/// `d2`, a wait on a number of the drive it was in ends, and says that `d2`
+/// holds no such submission; so does one that names the branch.
+#[test]
+fn a_wait_on_a_number_of_another_drive_says_so() {
+    let f = setup();
+    let wait = |args: &[&str]| {
+        let line = ["sluice", "wait", "7"].iter().chain(args).copied();
+        let cli = Cli::try_parse_from(line).unwrap();
+        let seams = sluice_core::Seams {
+            quarantine: &InDriveTwo,
+            ..f.seams()
+        };
+        let host = support::FakeHost::new(f.world.clone(), 0);
+        let pause = Rounds(Cell::new(0));
+        let mut out = Vec::new();
+        let code = run(cli, seams, &host, &(), &(), &f.clock, &pause, &mut out).unwrap();
+        (code, String::from_utf8(out).unwrap())
+    };
+    let said = "the drive d2 holds no submission 7";
+    assert_eq!(wait(&[]), (FAILED, format!("{said}\n")));
+    assert_eq!(
+        wait(&["--branch", BRANCH]),
+        (FAILED, format!("{said} on {BRANCH}\n"))
+    );
+    let (code, out) = wait(&["--json"]);
+    assert_eq!(code, FAILED, "{out}");
+    assert_eq!(json(&out)["error"]["kind"], "not_found");
+    assert_eq!(json(&out)["error"]["message"], said);
+}
+
+/// branch-reads' read that finds no submission: a status, a wait, a
+/// submit's status and the overview each give how old this host's copy of
+/// the branch's remote is, and name `sluice refresh`, since another host
+/// may have queued what this one has not fetched. They fetch nothing. A
+/// branch in this host's own refs has no copy, so its reads give no age.
+#[test]
+fn a_read_that_finds_nothing_gives_its_copys_age_and_the_refresh() {
+    let copy = |remote: &str, at: &str| sluice::profiles::fetches::CopyAge {
+        remote: remote.into(),
+        began: Some(at.into()),
+        ended: Some(at.into()),
+        refused: None,
+    };
+    let on = |f: &Fakes, args: &[&str]| -> (i32, String) {
+        let cli =
+            Cli::try_parse_from(std::iter::once("sluice").chain(args.iter().copied())).unwrap();
+        let mut host = support::FakeHost::new(f.world.clone(), 0);
+        host.copies = vec![
+            copy("fork", "2026-12-12T08:00:00Z"),
+            copy("origin", "2026-12-12T09:58:02Z"),
+        ];
+        let mut out = Vec::new();
+        let pause = Rounds(Cell::new(0));
+        let code = run(cli, f.seams(), &host, &(), &(), &f.clock, &pause, &mut out).unwrap();
+        (code, String::from_utf8(out).unwrap())
+    };
+    let age = "origin as fetched at 2026-12-12T09:58:02Z";
+    let other = "fork as fetched at 2026-12-12T08:00:00Z";
+    let status = ["submit", "main", "--status", "--worktree", "unit/c"];
+    let wait = ["wait", "main", "--worktree", "unit/c"];
+
+    let f = bolts(true);
+    work_on(&f, "main", "unit/c");
+    // One that names its branch gives the age of its remote's copy alone.
+    for args in [
+        &["status", "9999", "--branch", "main"][..],
+        &["wait", "9999", "--branch", "main"],
+        &wait,
+        &status,
+        &["status", "main"],
+    ] {
+        let (_, out) = on(&f, args);
+        assert!(out.contains(age), "{args:?}: {out}");
+        assert!(out.contains("sluice refresh"), "{args:?}: {out}");
+        assert!(!out.contains(other), "{args:?}: {out}");
+    }
+    // One of no branch, or of one that no copy holds, gives each copy's.
+    for args in [
+        &["status", "9999"][..],
+        &["wait", "9999"],
+        &["status", "nosuch"],
+        &["overview"],
+    ] {
+        let (_, out) = on(&f, args);
+        for word in [age, other, "sluice refresh"] {
+            assert!(out.contains(word), "{args:?}: {word}: {out}");
+        }
+    }
+    let (code, out) = on(&f, &["wait", "9999", "--json"]);
+    assert_eq!(code, FAILED, "{out}");
+    assert_eq!(json(&out)["error"]["next"][0], "sluice refresh", "{out}");
+
+    let f = bolts(false);
+    work_on(&f, "main", "unit/c");
+    for args in [
+        &["status", "9999", "--branch", "main"][..],
+        &wait,
+        &status,
+        &["status", "main"],
+    ] {
+        let (_, out) = on(&f, args);
+        assert!(!out.contains("as fetched at"), "{args:?}: {out}");
+        assert!(!out.contains("sluice refresh"), "{args:?}: {out}");
+    }
+}
+
+/// A session in `worktree` at one change on `branch`'s tip.
+fn work_on(f: &Fakes, branch: &str, worktree: &str) {
+    let head = f.world.work(&f.world.tip(branch), &[("c.txt", Some("c"))]);
+    f.world.session(worktree, "agent-c", &head);
 }
 
 /// A pause a wait never takes once a read or a round failed as the forge
@@ -9845,7 +9975,7 @@ fn a_round_beside_a_group_forms_none_of_it_alone() {
     work(&f, "unit/b1", "agent-1", &[("plugin/one", Some("1"))]);
     work(&f, "unit/b2", "agent-2", &[("plugin/two", Some("2"))]);
     work(&f, "unit/b3", "agent-3", &[("tests/three", Some("3"))]);
-    f.world.after_allocating(|world, _| {
+    f.world.before_commit(|world| {
         let beside = Fakes::of(world.clone());
         assert_eq!(sluice(&beside, &["step", BRANCH]).0, 0);
     });
@@ -10015,17 +10145,14 @@ fn refused_writes(f: &Fakes, causes: &[serde_json::Value]) {
     let state = f.seams().state;
     let _lock = state.wait_lock(BRANCH).unwrap();
     let read = state.read(BRANCH).unwrap();
-    let mut doc: serde_json::Value = serde_json::from_slice(&read.files["branch.json"]).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_slice(&read.files["branch"]).unwrap();
     doc["refused_writes"] = causes.into();
     let mut changes = Changes::default();
     changes.put.insert(
-        "branch.json".to_string(),
+        "branch".to_string(),
         serde_json::to_vec_pretty(&doc).unwrap(),
     );
-    assert!(matches!(
-        state.write(BRANCH, read.version, changes).unwrap(),
-        sluice_seams::Written::Written(_)
-    ));
+    f.world.rewrite(BRANCH, read.version, changes);
 }
 
 /// The world's clock set to `at`; it moves a second on each ask after.
@@ -10644,7 +10771,7 @@ mod refused_alone {
         let f = queued(false);
         let (code, out) = sluice(&f, &["wait", "9999"]);
         assert_eq!(code, FAILED, "{out}");
-        assert_eq!(out, "no submission 9999\n");
+        assert_eq!(out, "the drive local holds no submission 9999\n");
     }
 
     /// The line `sluice run` says a branch it passed by with.
@@ -10883,15 +11010,12 @@ mod refused_alone {
 /// pass over the fakes.
 mod read_once {
     use std::cell::Cell;
-    use std::path::Path;
 
     use clap::Parser;
-    use sluice::profiles::local_files::LocalFiles;
     use sluice::{run, Cli, Pause};
     use sluice_core::policy::POLICY_PATH;
-    use sluice_core::{Seams, Sluice, SubmitHead, SubmitRequest};
+    use sluice_core::Seams;
     use sluice_fakes::Fakes;
-    use sluice_seams::State as _;
 
     use super::support;
     use super::{setup, work, Between, Rounds, BRANCH};
@@ -10977,202 +11101,43 @@ mod read_once {
         assert_eq!(again, reads);
     }
 
-    /// The fakes, with the records in local files under `dir`.
-    fn with_files<'a>(f: &'a Fakes, files: &'a LocalFiles) -> Seams<'a> {
-        Seams {
-            state: files,
-            ..f.seams()
-        }
-    }
-
-    /// The fakes over local files under a scratch directory holding one
-    /// landed submission of the branch.
-    fn landed_on_files(kit: &weir_resident::kit::Kit, name: &str) -> (Fakes, std::path::PathBuf) {
-        let f = setup();
-        let dir = support::folder(kit, name);
-        let files = LocalFiles::new(dir.as_path());
-        work(&f, "unit/a", "agent", &[("plugin/lib/plan.py", Some("a"))]);
-        let (code, out) = on(
-            &f,
-            with_files(&f, &files),
-            &Rounds(Cell::new(0)),
-            &["submit", BRANCH, "--worktree", "unit/a"],
-        );
-        assert_eq!(code, sluice::LANDED, "{out}");
-        (f, dir)
-    }
-
-    /// A submission of `worktree`'s work, written to the records under
-    /// `dir` by another process.
-    fn submit_elsewhere(f: &Fakes, dir: &Path, worktree: &str, path: &str) {
-        work(f, worktree, "agent-b", &[(path, Some("b"))]);
-        let files = LocalFiles::new(dir);
-        let s = Sluice::new(with_files(f, &files), &f.clock);
-        s.submit(&SubmitRequest {
-            head: SubmitHead::Worktree(worktree.into()),
-            branch: BRANCH.into(),
-            after: vec![],
-            priority: 0,
-            subject: None,
-            trace: None,
-            drive: None,
-        })
-        .unwrap()
-        .unwrap();
-    }
-
-    /// The state of the branch's submission `id` in the records under
-    /// `dir`.
-    fn state_of(f: &Fakes, dir: &Path, id: u64) -> String {
-        let files = LocalFiles::new(dir);
-        let (_, out) = on(
-            f,
-            with_files(f, &files),
-            &Rounds(Cell::new(0)),
-            &["status", &id.to_string(), "--json"],
-        );
-        super::json(&out)["state"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string()
-    }
-
-    /// Records are read again once they moved: between three idle passes
-    /// the branch's records change on disk under their version, which no
-    /// write of sluice's does, and are not walked again; once another
-    /// process's submission moves their version, the next pass reads them
-    /// whole and queues it, as it always has.
+    /// The records of an idle branch are read afresh by no pass while their
+    /// version stands, and by the next pass once another process's
+    /// submission moved it: between two passes a submission comes in, and it
+    /// lands.
     #[test]
     fn records_are_read_again_once_they_moved() {
-        support::in_kit(|kit| {
-            let (f, dir) = landed_on_files(&kit, "tick-records");
-            let records = dir
-                .as_path()
-                .join("sluice")
-                .join(BRANCH)
-                .join("branch.json");
-            let kept = std::fs::read(&records).unwrap();
-            let between = |n: usize| match n {
-                1 => std::fs::write(&records, "not the records\n").unwrap(),
-                3 => {
-                    std::fs::write(&records, &kept).unwrap();
-                    submit_elsewhere(&f, dir.as_path(), "unit/b", "tests/t_cards.py");
-                }
-                _ => {}
-            };
+        let f = setup();
+        queue(&f, "unit/a", "plugin/lib/plan.py");
+        let run = |rounds: usize, between: &dyn Fn(usize)| {
             let pause = Between {
                 n: Cell::new(0),
-                rounds: 8,
-                between: &between,
+                rounds,
+                between,
             };
-            let files = LocalFiles::new(dir.as_path());
-            let (code, out) = on(
-                &f,
-                with_files(&f, &files),
-                &pause,
-                &["run", "--rounds", "9"],
-            );
-            assert_eq!(code, 0, "walked while their version stood: {out}");
-            assert!(!out.contains("could not be read"), "{out}");
-            assert_eq!(state_of(&f, dir.as_path(), 2), "landed", "{out}");
-        });
-    }
+            let passes = (rounds + 1).to_string();
+            on(&f, f.seams(), &pause, &["run", "--rounds", &passes])
+        };
+        let landed = |id: &str| {
+            let (_, out) = super::sluice(&f, &["status", id, "--json"]);
+            assert_eq!(super::json(&out)["state"], "landed", "{out}");
+        };
+        let (code, out) = run(6, &|_| ());
+        assert_eq!(code, 0, "{out}");
+        landed("1");
 
-    /// Every file under `from`, copied to `to`.
-    fn copy(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for e in std::fs::read_dir(from).unwrap() {
-            let e = e.unwrap();
-            let at = to.join(e.file_name());
-            match e.file_type().unwrap().is_dir() {
-                true => copy(&e.path(), &at),
-                false => {
-                    std::fs::copy(e.path(), &at).unwrap();
-                }
+        let read = Cell::new(0);
+        let (code, out) = run(8, &|n| match n {
+            1 => read.set(f.world.state_reads()),
+            3 => {
+                assert_eq!(f.world.state_reads(), read.get(), "read while it stood");
+                queue(&f, "unit/b", "tests/t_cards.py");
             }
-        }
-    }
-
-    /// The files of a branch's records under `dir`, by path, leaving out
-    /// the version, the lock and anything dotted.
-    fn branch_files(dir: &Path) -> std::collections::BTreeMap<String, String> {
-        let mut out = std::collections::BTreeMap::new();
-        fn visit(at: &Path, base: &Path, out: &mut std::collections::BTreeMap<String, String>) {
-            for e in std::fs::read_dir(at).unwrap() {
-                let e = e.unwrap();
-                let name = e.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') || (at == base && (name == "version" || name == "lock")) {
-                    continue;
-                }
-                match e.file_type().unwrap().is_dir() {
-                    true => visit(&e.path(), base, out),
-                    false => {
-                        let rel = e.path().strip_prefix(base).unwrap().display().to_string();
-                        out.insert(rel, std::fs::read_to_string(e.path()).unwrap());
-                    }
-                }
-            }
-        }
-        visit(dir, dir, &mut out);
-        out
-    }
-
-    /// A submission written mid-tick is not lost: a write of a submission
-    /// to the branch's records stopped with its pending write on disk, none
-    /// of its files changed; the next pass reads the records as that write
-    /// leaves them, and the submission lands.
-    #[test]
-    fn a_submission_written_mid_tick_is_not_lost() {
-        support::in_kit(|kit| {
-            let (f, dir) = landed_on_files(&kit, "tick-pending");
-            let branch = dir.as_path().join("sluice").join(BRANCH);
-            let between = |n: usize| {
-                if n != 1 {
-                    return;
-                }
-                // The write as another process made it, in a copy of the
-                // records, left pending here.
-                let elsewhere = support::folder(&kit, "tick-pending-elsewhere");
-                copy(dir.as_path(), elsewhere.as_path());
-                submit_elsewhere(&f, elsewhere.as_path(), "unit/b", "tests/t_cards.py");
-                let written = elsewhere.as_path().join("sluice").join(BRANCH);
-                let (was, now) = (branch_files(&branch), branch_files(&written));
-                let put: std::collections::BTreeMap<&String, &String> = now
-                    .iter()
-                    .filter(|(p, t)| was.get(*p) != Some(*t))
-                    .collect();
-                let remove: Vec<&String> = was.keys().filter(|p| !now.contains_key(*p)).collect();
-                let version: u64 = std::fs::read_to_string(written.join("version"))
-                    .unwrap()
-                    .trim()
-                    .parse()
-                    .unwrap();
-                let pending = serde_json::json!({
-                    "version": version,
-                    "put": put,
-                    "append": {},
-                    "lengths": {},
-                    "remove": remove,
-                });
-                std::fs::write(branch.join(".pending.json"), pending.to_string()).unwrap();
-            };
-            let pause = Between {
-                n: Cell::new(0),
-                rounds: 6,
-                between: &between,
-            };
-            let files = LocalFiles::new(dir.as_path());
-            let (code, out) = on(
-                &f,
-                with_files(&f, &files),
-                &pause,
-                &["run", "--rounds", "7"],
-            );
-            assert_eq!(code, 0, "{out}");
-            assert!(!branch.join(".pending.json").exists(), "{out}");
-            assert_eq!(state_of(&f, dir.as_path(), 2), "landed", "{out}");
-            assert!(files.read(BRANCH).unwrap().version > 0);
+            _ => {}
         });
+        assert_eq!(code, 0, "{out}");
+        assert!(!out.contains("could not be read"), "{out}");
+        landed("2");
     }
 }
 
@@ -11427,16 +11392,12 @@ mod number_on_two_branches {
     #[test]
     fn a_branch_named_holding_no_such_number_is_no_submission_there() {
         let f = both_queued();
-        for args in [
-            &["status", "27", "--branch", A][..],
-            &["wait", "27", "--branch", A],
+        for (ask, said) in [
+            ("status", "no submission 27 on bolt/a\n"),
+            ("wait", "the drive local holds no submission 27 on bolt/a\n"),
         ] {
-            let (code, out) = sluice(&f, args);
-            assert_eq!(
-                (code, out.as_str()),
-                (FAILED, "no submission 27 on bolt/a\n"),
-                "{args:?}"
-            );
+            let (code, out) = sluice(&f, &[ask, "27", "--branch", A]);
+            assert_eq!((code, out.as_str()), (FAILED, said), "{ask}");
         }
         let (code, out) = sluice(&f, &["status", "27", "--branch", A, "--json"]);
         assert_eq!(code, FAILED, "{out}");
@@ -11998,7 +11959,7 @@ const POOLED: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
     \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
     \n[signers.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
     \n[pools.forge]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"forge\"\n\
-    runners = { macos-arm64 = \"macos-15\" }\n\
+    registry = \"ghcr.io\"\nrunners = { macos-arm64 = \"macos-15\" }\n\
     \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
     macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
 
@@ -12092,91 +12053,57 @@ fn runs_on(f: &Fakes, branch: &str) -> Vec<sluice_core::records::SystemRun> {
     doc.candidates[0].runs.clone()
 }
 
-/// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another`: a
-/// pool's run job runs the run's checks and writes its report, and records
-/// nothing; a claim that holds no run of the branch starts nothing, and
-/// says why.
-#[test]
-fn job_run_writes_its_report_and_records_nothing() {
-    support::in_kit(|kit| {
-        let f = Fakes::new();
-        let claim = pooled(&f, &["a"]);
-        // The lead writes the run running from its run job's start, before
-        // the job reads its records.
-        f.world.be_host("a");
-        let since = "2026-11-16T03:00:00Z".to_string();
-        f.world.move_job(
-            &claim,
-            sluice_seams::Job::Running {
-                since: since.clone(),
-            },
-        );
-        pool_lead(&f).step("main").unwrap();
-        f.world.be_host("runner");
-        let runs = pooled_runs(&f);
-        assert_eq!(runs[0].state, sluice_core::records::RunState::Running);
-        assert_eq!(runs[0].running.as_deref(), Some(since.as_str()));
-        let version = f.world.version("main");
-        let results = f.world.results_log();
-        let out = support::folder(&kit, "job-run");
-        let dir = out.as_path().join("sluice-run");
-        let (code, said) = sluice(
-            &f,
-            &[
-                "job",
-                "run",
-                "--claim",
-                &claim,
-                "--branch",
-                "main",
-                "--out",
-                dir.to_str().unwrap(),
-                "--checkout",
-                out.as_path().join("sluice-checkout").to_str().unwrap(),
-            ],
-        );
-        assert_eq!(code, 0, "{said}");
-        assert!(said.contains("1 passed, 0 failed"), "{said}");
-        let report: sluice_seams::RunReport =
-            serde_json::from_slice(&std::fs::read(dir.join("report.json")).unwrap()).unwrap();
-        assert_eq!(report.tasks.len(), 1);
-        assert_eq!(report.tasks[0].task, "a:test");
-        assert_eq!(report.tasks[0].outcome, Outcome::Pass);
-        let keys = std::fs::read_to_string(dir.join("proof/keys")).unwrap();
-        assert!(keys.starts_with("a:test "), "{keys}");
-        assert_eq!(f.world.version("main"), version, "no state written");
-        assert_eq!(f.world.results_log(), results, "nothing recorded");
-        assert_eq!(pooled_runs(&f), runs, "the run as the lead left it");
+/// The start of `claim`'s job, as the host that leads the branch sent it.
+fn start_of(f: &Fakes, claim: &str) -> sluice::pool_hand_over::Start {
+    let launches = f.world.launches();
+    let launch = launches.iter().find(|l| l.claim == claim).unwrap();
+    sluice::pool_hand_over::Start {
+        claim: claim.into(),
+        runner: launch.runner.clone(),
+        run: sluice::pool_hand_over::RunInputs {
+            branch: launch.branch.clone(),
+            base: launch.base.clone(),
+            combination: launch.candidate.clone(),
+            revision: launch.combination.clone(),
+            checks: launch.checks.clone(),
+            since: launch.since.clone(),
+            system: launch.system.clone(),
+            no_replay: launch.no_replay,
+        },
+    }
+}
 
-        // A claim that holds no run of the branch starts nothing, and says why.
-        let none = out.as_path().join("none");
-        let (code, said) = sluice(
-            &f,
-            &[
-                "job",
-                "run",
-                "--claim",
-                "pool/forge/99",
-                "--branch",
-                "main",
-                "--out",
-                none.to_str().unwrap(),
-                "--checkout",
-                out.as_path().join("none-checkout").to_str().unwrap(),
-            ],
-        );
-        assert_eq!(code, sluice::INTERNAL, "{said}");
-        let why = std::fs::read_to_string(none.join("why")).unwrap();
-        assert!(
-            why.contains("no run of main waits for its job under pool/forge/99"),
-            "{why}"
-        );
-        assert!(!none.join("report.json").exists());
-        assert!(
-            !out.as_path().join("none-checkout").exists(),
-            "no checkout made, no file"
-        );
-    });
+/// The event of the workflow run that `start` started, in `dir`, as GitHub
+/// leaves it for each job.
+fn event_in(dir: &std::path::Path, start: &sluice::pool_hand_over::Start) -> String {
+    let event = serde_json::json!({ "inputs": start.inputs().unwrap() });
+    let path = dir.join("event.json");
+    std::fs::write(&path, event.to_string()).unwrap();
+    path.to_str().unwrap().into()
+}
+
+/// The event of the workflow run of `claim`'s job, in `dir`.
+fn event_of(f: &Fakes, claim: &str, dir: &std::path::Path) -> String {
+    event_in(dir, &start_of(f, claim))
+}
+
+/// What the run job of `claim` left in `dir`.
+fn left_in(dir: &std::path::Path, claim: &str) -> sluice::pool_hand_over::RunEnd {
+    let left = sluice::pool_hand_over::HandOver::read_in(dir, claim);
+    left.unwrap().end
+}
+
+/// The report that the run job of `claim` left in `dir`.
+fn report_in(dir: &std::path::Path, claim: &str) -> sluice_seams::RunReport {
+    match left_in(dir, claim) {
+        sluice::pool_hand_over::RunEnd::Reported(report) => *report,
+        other => panic!("no report: {other:?}"),
+    }
+}
+
+/// Whether a run job left anything of its run in `dir`.
+fn left_nothing(dir: &std::path::Path) -> bool {
+    !dir.join("hand-over.json").exists()
 }
 
 /// `POOLED` with its pool on GitHub, naming `setup`, a line of its table.
@@ -12188,159 +12115,153 @@ fn setup_on_github(setup: &str) -> String {
 }
 
 /// satisfies: `a-pool-names-the-setup-of-its-machines@6ba3a963658c`:
-/// `sluice job setup` answers each setup that the combination its claim
-/// holds names for the claim's pool, in order, with each release it
-/// installs, its archives and their SHA-256 as sluice's setup crate holds
-/// them, the command that enters it, or the earlier setup that gives it,
-/// and writes nothing; a pool the branch's policy does not name on GitHub,
-/// and a claim that holds no run, each print nothing on standard output,
-/// say why and exit 1.
+/// `sluice job setup` answers each setup that the combination under test
+/// names for the claim's pool, in order, with each release it installs, its
+/// archives and their SHA-256 as sluice's setup crate holds them, the
+/// command that enters it, or the earlier setup that gives it, and writes
+/// nothing; a claim of a pool that the branch's policy does not name on
+/// GitHub is refused, saying so.
 #[test]
 fn job_setup_names_the_pools_setup() {
-    let on_github = setup_on_github;
-    let f = Fakes::new();
-    let claim = pooled_as(&f, &on_github("setup = [\"nix\", \"proto\"]\n"), &["a"]);
-    let version = f.world.version("main");
-    let results = f.world.results_log();
-    let (code, said) = job_setup(&f, "main", &["--claim", &claim, "--json"]);
-    assert_eq!(code, 0, "{said}");
-    assert_eq!(said.lines().count(), 1, "one JSON document: {said}");
-    let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
-    assert_eq!(answer["pool"], "github", "{said}");
-    let systems = [
-        ("linux", "x86_64"),
-        ("linux", "aarch64"),
-        ("macos", "aarch64"),
-    ];
-    let setup = answer["setup"].as_array().unwrap();
-    assert_eq!(setup.len(), 2, "{said}");
-    for (s, (name, version)) in setup.iter().zip([("nix", "2.36.0"), ("proto", "0.64.2")]) {
-        assert_eq!(s["name"], name, "{said}");
-        assert_eq!(
-            s["given_by"],
-            serde_json::Value::Null,
-            "{name} is given by none"
-        );
-        assert_eq!(
-            s["entering"],
-            serde_json::Value::Null,
-            "{name} is entered by none"
-        );
-        let installs = s["installs"].as_array().unwrap();
-        assert_eq!(installs.len(), 1, "{name}: {said}");
-        assert_eq!(installs[0]["name"], name);
-        assert_eq!(installs[0]["version"], version);
-        let archives = installs[0]["archives"].as_array().unwrap();
-        let at: Vec<(&str, &str)> = archives
-            .iter()
-            .map(|a| (a["os"].as_str().unwrap(), a["arch"].as_str().unwrap()))
-            .collect();
-        assert_eq!(at, systems, "{name}");
-        for a in archives {
-            let url = a["url"].as_str().unwrap();
-            assert!(
-                url.starts_with("https://") && url.contains(version),
-                "{url}"
+    support::in_kit(|kit| {
+        let dir = kit.state();
+        let on_github = setup_on_github;
+        let f = Fakes::new();
+        let claim = pooled_as(&f, &on_github("setup = [\"nix\", \"proto\"]\n"), &["a"]);
+        let version = f.world.version("main");
+        let results = f.world.results_log();
+        let (code, said) = job_setup_of(&f, &claim, dir, true);
+        assert_eq!(code, 0, "{said}");
+        assert_eq!(said.lines().count(), 1, "one JSON document: {said}");
+        let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(answer["pool"], "github", "{said}");
+        let systems = [
+            ("linux", "x86_64"),
+            ("linux", "aarch64"),
+            ("macos", "aarch64"),
+        ];
+        let setup = answer["setup"].as_array().unwrap();
+        assert_eq!(setup.len(), 2, "{said}");
+        for (s, (name, version)) in setup.iter().zip([("nix", "2.36.0"), ("proto", "0.64.2")]) {
+            assert_eq!(s["name"], name, "{said}");
+            assert_eq!(
+                s["given_by"],
+                serde_json::Value::Null,
+                "{name} is given by none"
             );
-            let sha256 = a["sha256"].as_str().unwrap();
-            assert!(
-                sha256.len() == 64
-                    && sha256
-                        .bytes()
-                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
-                "{sha256}"
+            assert_eq!(
+                s["entering"],
+                serde_json::Value::Null,
+                "{name} is entered by none"
             );
+            let installs = s["installs"].as_array().unwrap();
+            assert_eq!(installs.len(), 1, "{name}: {said}");
+            assert_eq!(installs[0]["name"], name);
+            assert_eq!(installs[0]["version"], version);
+            let archives = installs[0]["archives"].as_array().unwrap();
+            let at: Vec<(&str, &str)> = archives
+                .iter()
+                .map(|a| (a["os"].as_str().unwrap(), a["arch"].as_str().unwrap()))
+                .collect();
+            assert_eq!(at, systems, "{name}");
+            for a in archives {
+                let url = a["url"].as_str().unwrap();
+                assert!(
+                    url.starts_with("https://") && url.contains(version),
+                    "{url}"
+                );
+                let sha256 = a["sha256"].as_str().unwrap();
+                assert!(
+                    sha256.len() == 64
+                        && sha256
+                            .bytes()
+                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                    "{sha256}"
+                );
+            }
         }
-    }
-    // Each release as sluice's setup crate holds it.
-    assert_eq!(
-        answer["setup"],
-        serde_json::to_value(sluice_setup::resolve(&["nix", "proto"], |_| None).unwrap()).unwrap()
-    );
-    let (code, said) = job_setup(&f, "main", &["--claim", &claim]);
-    assert_eq!(code, 0, "{said}");
-    assert_eq!(
-        said, "nix 2.36.0\nproto 0.64.2\n",
-        "one setup to a line, in install order"
-    );
-    assert_eq!(f.world.version("main"), version, "no state written");
-    assert_eq!(f.world.results_log(), results, "nothing recorded");
+        // Each release as sluice's setup crate holds it.
+        assert_eq!(
+            answer["setup"],
+            serde_json::to_value(sluice_setup::resolve(&["nix", "proto"], |_| None).unwrap())
+                .unwrap()
+        );
+        let (code, said) = job_setup_of(&f, &claim, dir, false);
+        assert_eq!(code, 0, "{said}");
+        assert_eq!(
+            said, "nix 2.36.0\nproto 0.64.2\n",
+            "one setup to a line, in install order"
+        );
+        assert_eq!(f.world.version("main"), version, "no state written");
+        assert_eq!(f.world.results_log(), results, "nothing recorded");
 
-    // A setup that an earlier one gives: devenv installs Nix and itself,
-    // and its shell gives proto.
-    let f = Fakes::new();
-    let claim = pooled_as(&f, &on_github("setup = [\"devenv\", \"proto\"]\n"), &["a"]);
-    let (code, said) = job_setup(&f, "main", &["--claim", &claim, "--json"]);
-    assert_eq!(code, 0, "{said}");
-    let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
-    let setup = answer["setup"].as_array().unwrap();
-    let installs: Vec<(&str, &str)> = setup[0]["installs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|i| (i["name"].as_str().unwrap(), i["version"].as_str().unwrap()))
-        .collect();
-    assert_eq!(setup[0]["name"], "devenv");
-    assert_eq!(installs, [("nix", "2.36.0"), ("devenv", "2.4.0")]);
-    assert_eq!(
-        setup[0]["entering"],
-        serde_json::json!(["devenv", "print-dev-env"])
-    );
-    assert!(
-        setup[0]["installs"][1]["archives"][0]["store_path"]
-            .as_str()
+        // A setup that an earlier one gives: devenv installs Nix and itself,
+        // and its shell gives proto.
+        let f = Fakes::new();
+        let claim = pooled_as(&f, &on_github("setup = [\"devenv\", \"proto\"]\n"), &["a"]);
+        let (code, said) = job_setup_of(&f, &claim, dir, true);
+        assert_eq!(code, 0, "{said}");
+        let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
+        let setup = answer["setup"].as_array().unwrap();
+        let installs: Vec<(&str, &str)> = setup[0]["installs"]
+            .as_array()
             .unwrap()
-            .starts_with("/nix/store/"),
-        "{said}"
-    );
-    assert_eq!(
-        setup[1],
-        serde_json::json!({
-            "name": "proto",
-            "given_by": "devenv",
-            "installs": [],
-            "entering": null,
-        })
-    );
-    let (code, said) = job_setup(&f, "main", &["--claim", &claim]);
-    assert_eq!(code, 0, "{said}");
-    assert_eq!(
-        said,
-        "devenv 2.4.0, with nix 2.36.0\nproto, given by devenv\n"
-    );
+            .iter()
+            .map(|i| (i["name"].as_str().unwrap(), i["version"].as_str().unwrap()))
+            .collect();
+        assert_eq!(setup[0]["name"], "devenv");
+        assert_eq!(installs, [("nix", "2.36.0"), ("devenv", "2.4.0")]);
+        assert_eq!(
+            setup[0]["entering"],
+            serde_json::json!(["devenv", "print-dev-env"])
+        );
+        assert!(
+            setup[0]["installs"][1]["archives"][0]["store_path"]
+                .as_str()
+                .unwrap()
+                .starts_with("/nix/store/"),
+            "{said}"
+        );
+        assert_eq!(
+            setup[1],
+            serde_json::json!({
+                "name": "proto",
+                "given_by": "devenv",
+                "installs": [],
+                "entering": null,
+            })
+        );
+        let (code, said) = job_setup_of(&f, &claim, dir, false);
+        assert_eq!(code, 0, "{said}");
+        assert_eq!(
+            said,
+            "devenv 2.4.0, with nix 2.36.0\nproto, given by devenv\n"
+        );
 
-    // A combination that names no setup.
-    let f = Fakes::new();
-    let claim = pooled_as(&f, &on_github(""), &["a"]);
-    let (code, said) = job_setup(&f, "main", &["--claim", &claim, "--json"]);
-    assert_eq!(code, 0, "{said}");
-    assert_eq!(said, "{\"pool\":\"github\",\"setup\":[]}\n");
-    let (code, said) = job_setup(&f, "main", &["--claim", &claim]);
-    assert_eq!((code, said.as_str()), (0, ""), "no setup, no line");
+        // A combination that names no setup.
+        let f = Fakes::new();
+        let claim = pooled_as(&f, &on_github(""), &["a"]);
+        let (code, said) = job_setup_of(&f, &claim, dir, true);
+        assert_eq!(code, 0, "{said}");
+        assert_eq!(said, "{\"pool\":\"github\",\"setup\":[]}\n");
+        let (code, said) = job_setup_of(&f, &claim, dir, false);
+        assert_eq!((code, said.as_str()), (0, ""), "no setup, no line");
 
-    // A claim of a pool the policy does not name on GitHub, and a claim
-    // that holds no run of the branch.
-    for (claim, why) in [
-        (
-            "pool/other/4",
-            "main's policy names no pool other on GitHub",
-        ),
-        (
-            "pool/github/9",
-            "no run of main is held under pool/github/9",
-        ),
-    ] {
-        let ((code, said), lines) =
-            sluice::telemetry::capturing(|| job_setup(&f, "main", &["--claim", claim, "--json"]));
-        assert_eq!(code, sluice::FAILED, "{said}");
-        assert_eq!(said, "", "nothing on standard output");
-        assert!(lines.iter().any(|l| l.contains(why)), "{lines:?}");
-    }
+        // A claim of a pool that the policy does not name on GitHub.
+        let mut other = start_of(&f, &claim);
+        other.claim = "pool/other/4".into();
+        let event = event_in(dir, &other);
+        let why = sluice_err(&f, &["job", "setup", "--event", &event, "--json"]);
+        assert!(
+            why.contains("main's policy names no pool other on GitHub"),
+            "{why}"
+        );
+    });
 }
 
 /// satisfies: `a-pool-names-the-setup-of-its-machines@6ba3a963658c`, point
 /// 12: a pull request's head names its own job's setup, whatever the
-/// branch names: `--head`'s, or with neither `--head` nor `--claim` the
+/// branch names: `--head`'s, or with neither `--head` nor `--event` the
 /// commit checked out where the command runs, as sluice's action makes it.
 /// The two are never given together.
 #[test]
@@ -12368,7 +12289,7 @@ fn job_setup_of_a_head_reads_the_heads_tree() {
         f.world.session(".", "agent-a", &head);
         assert_eq!(job_setup(&f, "main", &[]), named, "the commit checked out");
     }
-    let both = ["--head", "c1", "--claim", "pool/github/4"];
+    let both = ["--head", "c1", "--event", "event.json"];
     let args = [&["sluice", "job", "setup", "--branch", "main"], &both[..]].concat();
     assert!(Cli::try_parse_from(args).is_err(), "one or the other");
 }
@@ -12382,58 +12303,60 @@ fn job_setup_of_a_head_reads_the_heads_tree() {
 /// no version, and the branch's own `.prototools` decides nothing.
 #[test]
 fn job_setup_refuses_a_version_the_setup_crate_does_not_hold() {
-    // A combination whose tree names `tree`'s version of proto, on a
-    // branch that names `branch`'s.
-    let claimed = |setup: &str, branch: &str, tree: &str| {
-        let f = Fakes::new();
-        let names = |version: &str| format!("proto = \"{version}\"\n");
-        f.world.init(
-            "main",
-            &[
-                (POLICY_PATH, setup_on_github(setup).as_str()),
-                (".prototools", names(branch).as_str()),
-                ("a/lib", "a1"),
-            ],
+    support::in_kit(|kit| {
+        let dir = kit.state();
+        // A combination whose tree names `tree`'s version of proto, on a
+        // branch that names `branch`'s.
+        let claimed = |setup: &str, branch: &str, tree: &str| {
+            let f = Fakes::new();
+            let names = |version: &str| format!("proto = \"{version}\"\n");
+            f.world.init(
+                "main",
+                &[
+                    (POLICY_PATH, setup_on_github(setup).as_str()),
+                    (".prototools", names(branch).as_str()),
+                    ("a/lib", "a1"),
+                ],
+            );
+            f.world.task("a:test", "a/");
+            let head = f.world.work(
+                &f.world.tip("main"),
+                &[
+                    (".prototools", Some(names(tree).as_str())),
+                    ("a/lib", Some("a2")),
+                ],
+            );
+            let launch = pooled_head(&f, "main", &head);
+            (f, launch)
+        };
+        let (f, launch) = claimed("setup = \"proto\"\n", "0.64.2", "0.63.1");
+        let version = f.world.version("main");
+        let ((code, said), lines) =
+            sluice::telemetry::capturing(|| job_setup_of(&f, &launch.claim, dir, true));
+        assert_eq!(code, sluice::FAILED, "{said}");
+        assert_eq!(said, "", "nothing on standard output");
+        let tree = format!("the tree at {}", launch.combination);
+        assert!(
+            lines.iter().any(|l| l.contains(&tree)
+                && l.contains(".prototools names proto 0.63.1")
+                && l.contains("sluice holds proto 0.64.2")),
+            "{lines:?}"
         );
-        f.world.task("a:test", "a/");
-        let head = f.world.work(
-            &f.world.tip("main"),
-            &[
-                (".prototools", Some(names(tree).as_str())),
-                ("a/lib", Some("a2")),
-            ],
-        );
-        let launch = pooled_head(&f, "main", &head);
-        (f, launch)
-    };
-    let (f, launch) = claimed("setup = \"proto\"\n", "0.64.2", "0.63.1");
-    let version = f.world.version("main");
-    let ((code, said), lines) = sluice::telemetry::capturing(|| {
-        job_setup(&f, "main", &["--claim", &launch.claim, "--json"])
+        assert_eq!(f.world.version("main"), version, "no state written");
+
+        // The branch's own version, which sluice does not hold, decides nothing.
+        let (f, launch) = claimed("setup = \"proto\"\n", "0.63.1", "0.64.2");
+        let said = job_setup_of(&f, &launch.claim, dir, false);
+        assert_eq!(said, (0, "proto 0.64.2\n".to_string()));
+
+        // The same version, of a proto that devenv gives.
+        let (f, launch) = claimed("setup = [\"devenv\", \"proto\"]\n", "0.64.2", "0.63.1");
+        let (code, said) = job_setup_of(&f, &launch.claim, dir, true);
+        assert_eq!(code, 0, "{said}");
+        let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(answer["setup"][1]["name"], "proto", "{said}");
+        assert_eq!(answer["setup"][1]["given_by"], "devenv", "{said}");
     });
-    assert_eq!(code, sluice::FAILED, "{said}");
-    assert_eq!(said, "", "nothing on standard output");
-    let tree = format!("the tree at {}", launch.combination);
-    assert!(
-        lines.iter().any(|l| l.contains(&tree)
-            && l.contains(".prototools names proto 0.63.1")
-            && l.contains("sluice holds proto 0.64.2")),
-        "{lines:?}"
-    );
-    assert_eq!(f.world.version("main"), version, "no state written");
-
-    // The branch's own version, which sluice does not hold, decides nothing.
-    let (f, launch) = claimed("setup = \"proto\"\n", "0.63.1", "0.64.2");
-    let said = job_setup(&f, "main", &["--claim", &launch.claim]);
-    assert_eq!(said, (0, "proto 0.64.2\n".to_string()));
-
-    // The same version, of a proto that devenv gives.
-    let (f, launch) = claimed("setup = [\"devenv\", \"proto\"]\n", "0.64.2", "0.63.1");
-    let (code, said) = job_setup(&f, "main", &["--claim", &launch.claim, "--json"]);
-    assert_eq!(code, 0, "{said}");
-    let answer: serde_json::Value = serde_json::from_str(&said).unwrap();
-    assert_eq!(answer["setup"][1]["name"], "proto", "{said}");
-    assert_eq!(answer["setup"][1]["given_by"], "devenv", "{said}");
 }
 
 /// satisfies: `a-pool-names-the-setup-of-its-machines@6ba3a963658c`: on a
@@ -12443,8 +12366,7 @@ fn job_setup_refuses_a_version_the_setup_crate_does_not_hold() {
 /// inside the ones before it by the setup crate's one command for the
 /// chain; a pool that names `proto`, or no setup, has no toolchain step,
 /// one that names `devenv`, alone or with `proto` before or after it,
-/// enters by `devenv print-dev-env` alone; a CodeBuild pool's run keeps
-/// `[tests]` as the policy writes it.
+/// enters by `devenv print-dev-env` alone.
 #[test]
 fn job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain() {
     support::in_kit(|kit| {
@@ -12513,7 +12435,7 @@ fn job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain() {
             let out = support::folder(&kit, &format!("job-run-brings-{n}"));
             let launch = pooled_head(&f, "main", &head);
             assert_eq!(
-                job_setup(&f, "main", &["--claim", &launch.claim]),
+                job_setup_of(&f, &launch.claim, kit.state(), false),
                 (0, "devenv 2.4.0, with nix 2.36.0\n".to_string())
             );
             job_run(&f, &launch.claim, out.as_path());
@@ -12524,19 +12446,6 @@ fn job_run_on_a_pool_on_github_enters_its_setup_in_place_of_the_toolchain() {
             assert_eq!(last_toolchain(&f), words(&["devenv", "print-dev-env"]));
             assert_eq!(f.world.started().last(), Some(&head));
         }
-
-        // A CodeBuild pool's run keeps `[tests]` as the policy writes it.
-        let aws = support::aws::FakeAws::new();
-        let key = aws.with_key("alias/sluice-sign");
-        let f = Fakes::new();
-        let on_codebuild = on_codebuild(&support::aws::public(&key)).replace(
-            "runner = \"fake\"\n",
-            &format!("runner = \"fake\"\ntoolchain = {devenv}\n"),
-        );
-        let claim = pooled_as(&f, &on_codebuild, &["a"]);
-        let out = support::folder(&kit, "job-run-setup-codebuild");
-        job_run(&f, &claim, out.as_path());
-        assert_eq!(last_toolchain(&f), words(&["devenv", "print-dev-env"]));
     });
 }
 
@@ -12559,9 +12468,21 @@ fn job_setup(f: &Fakes, branch: &str, args: &[&str]) -> (i32, String) {
     sluice(f, &[&["job", "setup", "--branch", branch], args].concat())
 }
 
+/// `sluice job setup` of the run that `claim`'s job is given, its event
+/// kept in `dir`.
+fn job_setup_of(f: &Fakes, claim: &str, dir: &std::path::Path, json: bool) -> (i32, String) {
+    let event = event_of(f, claim, dir);
+    let mut args = vec!["job", "setup", "--event", &event];
+    if json {
+        args.push("--json");
+    }
+    sluice(f, &args)
+}
+
 /// `sluice job run` of the pull request's head `head` on `main`, its
-/// report and its checkout's name under `out`.
+/// checkout's name under `out`.
 fn head_run(f: &Fakes, head: &Rev, out: &std::path::Path) -> (i32, String) {
+    std::fs::create_dir_all(out).unwrap();
     sluice(
         f,
         &[
@@ -12573,8 +12494,6 @@ fn head_run(f: &Fakes, head: &Rev, out: &std::path::Path) -> (i32, String) {
             "main",
             "--system",
             "macos-arm64",
-            "--out",
-            out.join("sluice-run").to_str().unwrap(),
             "--checkout",
             out.join("sluice-checkout").to_str().unwrap(),
         ],
@@ -12593,9 +12512,9 @@ fn setup_beside_toolchain(setup: &str) -> String {
 /// `a-pool-names-the-setup-of-its-machines@6ba3a963658c`: where the tree
 /// under test names a setup sluice does not know, `sluice job setup` prints
 /// nothing on standard output, names it and the setups sluice knows, and
-/// exits 1, and `sluice job run` starts nothing and hands over why its run
-/// could not start and the step `setup`, for a pull request's head and for
-/// a claim's run.
+/// exits 1, and `sluice job run` starts nothing and says why its run could
+/// not start, for a pull request's head and for a claim's run, whose
+/// hand-over holds why and the step `setup`.
 #[test]
 fn a_pools_job_says_why_its_trees_setup_cannot_be_read() {
     support::in_kit(|kit| {
@@ -12617,44 +12536,41 @@ fn a_pools_job_says_why_its_trees_setup_cannot_be_read() {
         );
         // The claim's run, of a combination that a newer sluice, which
         // knows the setup, started the job of.
-        {
-            let state = f.seams().state;
-            let _lock = state.wait_lock("main").unwrap();
-            let snap = state.read("main").unwrap();
-            let mut line = sluice_core::line::Line::load("main", snap).unwrap();
-            line.doc.candidates[0].revision = bun.clone();
-            assert!(matches!(
-                state.write("main", line.version, line.changes()).unwrap(),
-                sluice_seams::Written::Written(_)
-            ));
-        }
+        let mut start = start_of(&f, &launch.claim);
+        start.run.revision = bun.clone();
+        let event = event_in(kit.state(), &start);
         let version = f.world.version("main");
 
-        for under_test in [["--head", bun.as_str()], ["--claim", &launch.claim]] {
-            let ((code, said), lines) =
-                sluice::telemetry::capturing(|| job_setup(&f, "main", &under_test));
+        for (n, under_test) in [
+            vec!["--head", bun.as_str(), "--branch", "main"],
+            vec!["--event", &event],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ((code, said), lines) = sluice::telemetry::capturing(|| {
+                sluice(&f, &[&["job", "setup"], &under_test[..]].concat())
+            });
             assert_eq!(code, sluice::FAILED, "{said}");
             assert_eq!(said, "", "nothing on standard output");
             assert!(lines.iter().any(|l| l.contains(&why)), "{lines:?}");
 
-            let out = support::folder(&kit, &format!("job-run-bun{}", under_test[0]));
+            let out = support::folder(&kit, &format!("job-run-bun-{n}"));
             let dir = out.as_path().join("sluice-run");
-            let mut args = vec!["job", "run", "--branch", "main"];
-            args.extend(under_test);
             let file = out.as_path().join("sluice-checkout");
-            args.extend(["--out", dir.to_str().unwrap()]);
+            let claimed = under_test[0] == "--event";
+            let mut args = [&["job", "run"], &under_test[..]].concat();
             args.extend(["--checkout", file.to_str().unwrap()]);
+            if claimed {
+                args.extend(["--out", dir.to_str().unwrap()]);
+            }
             let (code, said) = sluice(&f, &args);
-            assert_eq!(code, sluice::INTERNAL, "{said}");
-            assert_eq!(
-                std::fs::read_to_string(dir.join("why")).unwrap(),
-                format!("could not start: {why}")
-            );
-            assert_eq!(
-                std::fs::read_to_string(dir.join("step")).unwrap(),
-                "setup\n"
-            );
-            assert!(!dir.join("report.json").exists(), "no report kept");
+            assert!(said.contains(&format!("could not start: {why}")), "{said}");
+            // The head's job fails, and the claim's leaves why to be signed.
+            assert_eq!(code, if claimed { 0 } else { sluice::INTERNAL }, "{said}");
+            if claimed {
+                assert_eq!(left_in(&dir, &launch.claim), could_not_start("setup", &why));
+            }
             assert!(!file.exists(), "no checkout made");
         }
         assert!(f.world.requests().is_empty(), "no check ran");
@@ -12822,11 +12738,11 @@ fn an_older_branch_takes_in_a_setup_and_its_first_run_starts() {
             .merge_onto("unit/takes-main", &newer, "take main in");
 
         let launch = pooled_head(&f, "bolt/x", &head);
-        let (code, said) = job_setup(&f, "bolt/x", &["--claim", &launch.claim]);
+        let (code, said) = job_setup_of(&f, &launch.claim, kit.state(), false);
         assert_eq!((code, said.as_str()), (0, "proto 0.64.2\n"));
         let out = support::folder(&kit, "job-run-older-branch");
-        let ran = job_run_on(&f, "bolt/x", &launch.claim, out.as_path());
-        assert!(ran.join("report.json").exists());
+        let ran = job_run(&f, &launch.claim, out.as_path());
+        assert_eq!(report_in(&ran, &launch.claim).tasks.len(), 1);
         assert_eq!(last_toolchain(&f), None, "no toolchain step");
 
         let runs = runs_on(&f, "bolt/x");
@@ -12865,8 +12781,6 @@ fn job_run_of_a_head_holds_only_the_checks_its_pool_may_run() {
                 "main",
                 "--system",
                 "macos-arm64",
-                "--out",
-                out.as_path().join("run").to_str().unwrap(),
                 "--checkout",
                 out.as_path().join("checkout").to_str().unwrap(),
             ],
@@ -12892,13 +12806,12 @@ fn job_run_keeps_its_checkout_for_the_jobs_own_steps() {
         let out = support::folder(&kit, "job-run-keep");
         let dir = out.as_path().join("sluice-run");
         let file = out.as_path().join("sluice-checkout");
+        let event = event_of(&f, &claim, &out);
         let args = [
             "job",
             "run",
-            "--claim",
-            &claim,
-            "--branch",
-            "main",
+            "--event",
+            &event,
             "--out",
             dir.to_str().unwrap(),
             "--checkout",
@@ -12928,11 +12841,8 @@ fn job_run_keeps_its_checkout_for_the_jobs_own_steps() {
             "the checkout stands, with its ports and scratch"
         );
         assert!(!f.world.released_places().contains(&place));
-        assert!(
-            dir.join("report.json").exists(),
-            "what the run wrote is kept"
-        );
-        assert!(!dir.join("why").exists());
+        let report = report_in(&dir, &claim);
+        assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{report:?}");
 
         // A run whose check failed keeps its checkout too.
         let f = Fakes::new();
@@ -12940,13 +12850,12 @@ fn job_run_keeps_its_checkout_for_the_jobs_own_steps() {
         f.world.fails_with("a:test", "a/lib", "a2");
         let dir = out.as_path().join("failed-run");
         let file = out.as_path().join("failed-checkout");
+        let event = event_of(&f, &claim, &out);
         let args = [
             "job",
             "run",
-            "--claim",
-            &claim,
-            "--branch",
-            "main",
+            "--event",
+            &event,
             "--out",
             dir.to_str().unwrap(),
             "--checkout",
@@ -12954,7 +12863,7 @@ fn job_run_keeps_its_checkout_for_the_jobs_own_steps() {
         ];
         let (code, said) = sluice(&f, &args);
         assert_eq!(code, 0, "{said}");
-        assert!(said.contains("0 passed, 1 failed"), "{said}");
+        assert!(said.contains("failed: a:test"), "{said}");
         let place = f.world.made_places().last().cloned().unwrap();
         assert!(std::fs::read_to_string(&file)
             .unwrap()
@@ -12966,8 +12875,9 @@ fn job_run_keeps_its_checkout_for_the_jobs_own_steps() {
 
 /// satisfies: `a-pools-job-releases-its-checkout-before-it-ends`,
 /// `a-release-ends-everything-started-in-its-place`: a job stopped while
-/// its run goes ends the run's process group, runs the release, says it
-/// kept no report, writes no `--checkout` file, and exits.
+/// its run goes ends the run's process group, runs the release, says why
+/// there is no report, leaves nothing for a sign job, writes no
+/// `--checkout` file, and exits.
 #[test]
 fn job_run_stopped_releases_its_checkout() {
     support::in_kit(|kit| {
@@ -12982,16 +12892,15 @@ fn job_run_stopped_releases_its_checkout() {
         f.world.hold_runs(true);
         let out = support::folder(&kit, "job-run-stopped");
         let dir = out.as_path().join("sluice-run");
+        let event = event_of(&f, &claim, &out);
         let (code, said) = sluice_with(
             &f,
             &Stop,
             &[
                 "job",
                 "run",
-                "--claim",
-                &claim,
-                "--branch",
-                "main",
+                "--event",
+                &event,
                 "--out",
                 dir.to_str().unwrap(),
                 "--checkout",
@@ -13005,7 +12914,10 @@ fn job_run_stopped_releases_its_checkout() {
             .last()
             .cloned()
             .expect("a checkout made");
-        assert!(said.contains("no report: the job was stopped"), "{said}");
+        assert!(
+            said.contains("no report: the job was stopped before its run ended"),
+            "{said}"
+        );
         assert!(
             said.contains(&format!("released its checkout {place}")),
             "{said}"
@@ -13017,12 +12929,7 @@ fn job_run_stopped_releases_its_checkout() {
             "its release ran"
         );
         assert!(!f.world.live_places().contains(&place));
-        assert!(!dir.join("report.json").exists());
-        let why = std::fs::read_to_string(dir.join("why")).unwrap();
-        assert!(
-            why.contains("the job was stopped before its run ended"),
-            "{why}"
-        );
+        assert!(left_nothing(&dir));
         assert!(
             !out.as_path().join("sluice-checkout").exists(),
             "stopped, it names no checkout"
@@ -13030,33 +12937,36 @@ fn job_run_stopped_releases_its_checkout() {
     });
 }
 
-/// `sluice job run` under `claim` on `main`, keeping its report in
-/// `dir` and naming its checkout in `file`.
-fn job_run_keeping(f: &Fakes, claim: &str, dir: &std::path::Path, file: &std::path::Path) {
-    let (code, said) = sluice(
-        f,
-        &[
-            "job",
-            "run",
-            "--claim",
-            claim,
-            "--branch",
-            "main",
-            "--out",
-            dir.to_str().unwrap(),
-            "--checkout",
-            file.to_str().unwrap(),
-        ],
-    );
+/// `sluice job run` of `claim`'s run, leaving it in `dir` and naming its
+/// checkout in `file`; what it said.
+fn job_run_keeping(
+    f: &Fakes,
+    claim: &str,
+    dir: &std::path::Path,
+    file: &std::path::Path,
+) -> String {
+    let event = event_of(f, claim, file.parent().unwrap());
+    let args = [
+        "job",
+        "run",
+        "--event",
+        &event,
+        "--out",
+        dir.to_str().unwrap(),
+        "--checkout",
+        file.to_str().unwrap(),
+    ];
+    let (code, said) = sluice(f, &args);
     assert_eq!(code, 0, "{said}");
+    said
 }
 
 /// satisfies: `a-pools-job-releases-its-checkout-before-it-ends`: after the
 /// repository's own steps, `sluice job release` releases the checkout
 /// `sluice job run` kept, by the release the policy names, its ports and
 /// scratch freed, and removes the file; a release that fails is said in
-/// its output and in the hand-over's `why` beside the report, keeps the
-/// file, and exits 1.
+/// its output, changes nothing of the hand-over, keeps the file, and exits
+/// 1.
 #[test]
 fn job_release_releases_the_kept_checkout() {
     support::in_kit(|kit| {
@@ -13070,14 +12980,7 @@ fn job_release_releases_the_kept_checkout() {
         assert!(f.world.live_places().contains(&place));
         let (code, said) = sluice(
             &f,
-            &[
-                "job",
-                "release",
-                "--checkout",
-                file.to_str().unwrap(),
-                "--out",
-                dir.to_str().unwrap(),
-            ],
+            &["job", "release", "--checkout", file.to_str().unwrap()],
         );
         assert_eq!(code, 0, "{said}");
         assert!(
@@ -13096,10 +12999,9 @@ fn job_release_releases_the_kept_checkout() {
         );
         assert_eq!(f.world.live_runs(), 0);
         assert!(!file.exists(), "the file is removed");
-        assert!(dir.join("report.json").exists());
-        assert!(!dir.join("why").exists());
+        assert_eq!(report_in(&dir, &claim).tasks.len(), 1);
 
-        // A release that fails: said, beside the report, the file kept, and
+        // A release that fails: said, the hand-over and the file kept, and
         // the run's outcome stands.
         let f = Fakes::new();
         let claim = pooled(&f, &["a"]);
@@ -13107,28 +13009,17 @@ fn job_release_releases_the_kept_checkout() {
         let file = out.as_path().join("failed-checkout");
         job_run_keeping(&f, &claim, &dir, &file);
         f.world.release_fails(Some("the stack would not stop"));
+        let left = left_in(&dir, &claim);
         let (code, said) = sluice(
             &f,
-            &[
-                "job",
-                "release",
-                "--checkout",
-                file.to_str().unwrap(),
-                "--out",
-                dir.to_str().unwrap(),
-            ],
+            &["job", "release", "--checkout", file.to_str().unwrap()],
         );
         assert_eq!(code, FAILED, "{said}");
         assert!(
             said.contains("was not released") && said.contains("the stack would not stop"),
             "{said}"
         );
-        assert!(dir.join("report.json").exists(), "the report stands");
-        let why = std::fs::read_to_string(dir.join("why")).unwrap();
-        assert!(
-            why.contains("was not released") && why.contains("the stack would not stop"),
-            "{why}"
-        );
+        assert_eq!(left_in(&dir, &claim), left, "the hand-over stands");
         assert!(file.exists(), "kept for another try");
     });
 }
@@ -13151,360 +13042,20 @@ fn job_release_with_nothing_kept_releases_nothing() {
     });
 }
 
-/// `main` on `origin`, its runs for `linux-x64`, which this world's hosts
-/// are not, taken by the CodeBuild pool `codebuild`, whose `kms` signer
-/// lists `public`.
-fn on_codebuild(public: &str) -> String {
-    format!(
-        "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-         [branches.main]\nrequire = [\"#gate\"]\nparallel = 4\ntimeout = \"20m\"\n\
-         trust = [\"box\", \"codebuild\"]\nremote = \"origin\"\nsystems = [\"linux-x64\"]\n\
-         \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n\
-         \n[signers.codebuild]\nkms = {{ key = \"{key}\", public = \"{public}\" }}\nsystems = [\"linux-x64\"]\n\
-         \n[pools.codebuild]\ncodebuild = {{ region = \"us-east-1\", sign = \"sluice-sign\" }}\nsigner = \"codebuild\"\n\
-         runners = {{ linux-x64 = \"sluice-run-linux-x64\" }}\n\
-         \n[systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n\
-         macos-arm64 = {{ os = \"macos\", arch = \"aarch64\" }}\n",
-        key = support::aws::KEY
-    )
-}
-
-/// The run build of `claim`'s run on `main` the CodeBuild fake holds, its
-/// hand-over the zip of `ran` as CodeBuild recorded it; its ARN.
-fn run_build(aws: &support::aws::FakeAws, claim: &str, ran: &std::path::Path) -> String {
-    let zip = support::aws_here::zip_of(ran);
-    aws.put_object(
-        "sluice-hand-over",
-        "sluice-run-linux-x64/1/sluice-run.zip",
-        &zip,
-    );
-    aws.put_build(
-        "sluice-run-linux-x64",
-        "SUCCEEDED",
-        &[
-            ("SLUICE_CLAIM", claim),
-            ("SLUICE_BRANCH", "main"),
-            ("SLUICE_SYSTEM", "linux-x64"),
-        ],
-        Some((
-            "arn:aws:s3:::sluice-hand-over/sluice-run-linux-x64/1/sluice-run.zip",
-            &support::aws_here::sha256(&zip),
-        )),
-    )
-}
-
-/// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another`:
-/// the sign build keeps a run build's hand-over only where its SHA-256 is
-/// the one CodeBuild recorded, signs what the tree bears out with the
-/// pool's key, and otherwise signs nothing and the run ends with no
-/// outcome saying so, nobody blamed; a build no pool's run project made,
-/// one not ended, and one naming no claim are refused.
-#[test]
-fn job_sign_keeps_a_hand_over_only_as_codebuild_recorded_it() {
-    support::in_kit(|kit| {
-        use sluice_core::records::{CheckOutcome, RunState};
-        let aws = support::aws::FakeAws::new();
-        let key = aws.with_key("alias/sluice-sign");
-        aws.point_here();
-        let f = Fakes::new();
-        let claim = pooled_as(&f, &on_codebuild(&support::aws::public(&key)), &["a"]);
-        let out = support::folder(&kit, "job-sign-build");
-        let ran = job_run(&f, &claim, out.as_path());
-        let arn = run_build(&aws, &claim, &ran);
-
-        // As CodeBuild recorded it: what the tree bears out is signed.
-        let sign = out.as_path().join("sign");
-        let (code, said) = sluice(
-            &f,
-            &[
-                "job",
-                "sign",
-                "--build",
-                &arn,
-                "--out",
-                sign.to_str().unwrap(),
-            ],
-        );
-        assert_eq!(code, 0, "{said}");
-        assert!(said.contains("signed 1 keys"), "{said}");
-        assert!(sign.join("run/report.json").exists());
-        let envelope: sluice::signing::dsse::Envelope =
-            serde_json::from_slice(&std::fs::read(sign.join("record.json")).unwrap()).unwrap();
-        assert_eq!(envelope.signatures[0].keyid, support::aws::KEY);
-        let half = sluice::signing::kms::public_half(&support::aws::public(&key)).unwrap();
-        sluice::signing::kms::verify(&envelope, support::aws::KEY, &half).unwrap();
-        let statement = sluice::signing::statement::Statement::from_envelope(&envelope).unwrap();
-        assert_eq!(statement.predicate.claim.as_deref(), Some(claim.as_str()));
-        assert_eq!(statement.predicate.claims.system, "linux-x64");
-        assert_eq!(statement.predicate.results[0].check, "a:test");
-        let ops = aws.operations();
-        assert!(ops.contains(&"BatchGetBuilds".to_string()), "{ops:?}");
-        assert!(ops.contains(&"Sign".to_string()), "{ops:?}");
-
-        // Another build's object in its place: nothing signed.
-        let forged = out.as_path().join("forged");
-        std::fs::create_dir_all(&forged).unwrap();
-        std::fs::write(forged.join("report.json"), b"{}").unwrap();
-        aws.put_object(
-            "sluice-hand-over",
-            "sluice-run-linux-x64/1/sluice-run.zip",
-            &support::aws_here::zip_of(&forged),
-        );
-        let differs = out.as_path().join("differs");
-        let (code, said) = sluice(
-            &f,
-            &[
-                "job",
-                "sign",
-                "--build",
-                &arn,
-                "--out",
-                differs.to_str().unwrap(),
-            ],
-        );
-        assert_eq!(code, 0, "{said}");
-        assert!(said.contains("is not what CodeBuild recorded"), "{said}");
-        assert!(!differs.join("record.json").exists());
-        assert!(!differs.join("run/report.json").exists());
-        // Builds a sign build refuses.
-        let stray = aws.put_build(
-            "someone-elses-project",
-            "SUCCEEDED",
-            &[("SLUICE_CLAIM", &claim), ("SLUICE_BRANCH", "main")],
-            None,
-        );
-        let running = aws.put_build(
-            "sluice-run-linux-x64",
-            "IN_PROGRESS",
-            &[("SLUICE_CLAIM", &claim), ("SLUICE_BRANCH", "main")],
-            None,
-        );
-        let unclaimed = aws.put_build("sluice-run-linux-x64", "SUCCEEDED", &[], None);
-        for (build, said) in [
-            (&stray, "names for no system"),
-            (&running, "has not ended"),
-            (&unclaimed, "names no SLUICE_CLAIM"),
-        ] {
-            let dir = out.as_path().join("refused");
-            let e = sluice_err(
-                &f,
-                &[
-                    "job",
-                    "sign",
-                    "--build",
-                    build,
-                    "--out",
-                    dir.to_str().unwrap(),
-                ],
-            );
-            assert!(e.contains(said), "{build}: {e}");
-            assert!(!dir.join("record.json").exists());
-        }
-
-        let (code, said) = sluice(
-            &f,
-            &[
-                "job",
-                "record",
-                "--build",
-                &arn,
-                "--from",
-                differs.to_str().unwrap(),
-            ],
-        );
-        assert_eq!(code, 0, "{said}");
-        let runs = pooled_runs(&f);
-        assert_eq!(runs[0].state, RunState::Closed);
-        let ended = runs[0].ended.as_ref().expect("ended");
-        let why = ended.why.clone().unwrap_or_default();
-        assert!(why.contains("is not what CodeBuild recorded"), "{why}");
-        assert!(ended
-            .outcomes
-            .values()
-            .all(|o| matches!(o, CheckOutcome::None { .. })));
-        assert!(f.world.results_log().is_empty(), "nothing recorded");
-    });
-}
-
-/// satisfies: `a-signers-run-records-are-only-added-to`,
-/// `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`: the sign
-/// build's record of both passes, signed by the pool's key, is added among
-/// `codebuild`'s runs, and the run reads ended and closed under its claim
-/// in one write; recorded again under a claim that no longer holds the
-/// run, nothing is written. The sign build's repository is an empty one
-/// naming `origin` alone, as the stack makes it, which holds nothing of
-/// the remote until the sign asks every remote.
-#[test]
-fn job_record_build_ends_the_run_with_what_the_key_signed() {
-    support::in_kit(|kit| {
-        use sluice_core::records::{CheckOutcome, RunState};
-        let aws = support::aws::FakeAws::new();
-        let key = aws.with_key("alias/sluice-sign");
-        aws.point_here();
-        let f = Fakes::new();
-        let claim = pooled_as(&f, &on_codebuild(&support::aws::public(&key)), &["a", "b"]);
-        let out = support::folder(&kit, "job-record-build");
-        let ran = job_run(&f, &claim, out.as_path());
-        let arn = run_build(&aws, &claim, &ran);
-        f.world.holds_nothing_yet("runner");
-        let sign = out.as_path().join("sign");
-        let (code, said) = sluice(
-            &f,
-            &[
-                "job",
-                "sign",
-                "--build",
-                &arn,
-                "--out",
-                sign.to_str().unwrap(),
-            ],
-        );
-        assert_eq!(code, 0, "{said}");
-        assert!(said.contains("signed 2 keys"), "{said}");
-        let record = std::fs::read(sign.join("record.json")).unwrap();
-
-        let version = f.world.version("main");
-        let results = f.world.results_log();
-        let (code, said) = sluice(
-            &f,
-            &[
-                "job",
-                "record",
-                "--build",
-                &arn,
-                "--from",
-                sign.to_str().unwrap(),
-            ],
-        );
-        assert_eq!(code, 0, "{said}");
-        assert!(said.contains(&format!("ended {claim}'s run")), "{said}");
-        assert!(said.contains("2 of 2 signed results passed"), "{said}");
-        assert_eq!(f.world.version("main"), version + 1, "one write");
-        let adds = f.world.signed_adds();
-        assert_eq!(adds.len(), 1, "one envelope among the signer's runs");
-        assert_eq!(adds[0].0, "codebuild", "refs/sluice/runs/codebuild");
-        let combination = pooled_combination(&f);
-        assert!(
-            adds[0].1.starts_with(&format!("{combination}/linux-x64/")),
-            "{}",
-            adds[0].1
-        );
-        assert_eq!(adds[0].2, record);
-        let envelope: sluice::signing::dsse::Envelope = serde_json::from_slice(&adds[0].2).unwrap();
-        let half = sluice::signing::kms::public_half(&support::aws::public(&key)).unwrap();
-        sluice::signing::kms::verify(&envelope, support::aws::KEY, &half).unwrap();
-        let statement = sluice::signing::statement::Statement::from_envelope(&envelope).unwrap();
-        let mut checks: Vec<&str> = statement
-            .predicate
-            .results
-            .iter()
-            .map(|r| r.check.as_str())
-            .collect();
-        checks.sort();
-        assert_eq!(checks, ["a:test", "b:test"]);
-        let run = pooled_runs(&f)[0].clone();
-        assert_eq!(run.state, RunState::Closed);
-        let ended = run.ended.expect("ended");
-        for check in ["a:test", "b:test"] {
-            assert_eq!(
-                ended.outcomes.get(check),
-                Some(&CheckOutcome::Passed),
-                "{ended:?}"
-            );
-        }
-        assert_eq!(f.world.results_log(), results, "nothing of this host's");
-
-        // Its claim no longer holds the run: refused, with nothing written.
-        let version = f.world.version("main");
-        let (code, said) = sluice(
-            &f,
-            &[
-                "job",
-                "record",
-                "--build",
-                &arn,
-                "--from",
-                sign.to_str().unwrap(),
-            ],
-        );
-        assert_eq!(code, FAILED, "{said}");
-        assert!(said.contains("no longer holds a run"), "{said}");
-        assert_eq!(f.world.version("main"), version, "nothing written");
-        assert_eq!(f.world.signed_adds().len(), 1);
-    });
-}
-
-/// `sluice job run` under `claim` on `main`, its directory under `out`.
+/// `sluice job run` of `claim`'s run, its directory under `out`.
 fn job_run(f: &Fakes, claim: &str, out: &std::path::Path) -> std::path::PathBuf {
-    job_run_on(f, "main", claim, out)
-}
-
-/// `sluice job run` under `claim` on `branch`, its directory under `out`.
-fn job_run_on(f: &Fakes, branch: &str, claim: &str, out: &std::path::Path) -> std::path::PathBuf {
     let dir = out.join("sluice-run");
-    let (code, said) = sluice(
-        f,
-        &[
-            "job",
-            "run",
-            "--claim",
-            claim,
-            "--branch",
-            branch,
-            "--out",
-            dir.to_str().unwrap(),
-            "--checkout",
-            out.join("sluice-checkout").to_str().unwrap(),
-        ],
-    );
-    assert_eq!(code, 0, "{said}");
+    job_run_keeping(f, claim, &dir, &out.join("sluice-checkout"));
     dir
 }
 
-/// `sluice job run` of `claim`, where no task of its combination's tree
-/// gives `#gate`: its directory, holding the refusal in place of a report.
-fn job_run_refused(f: &Fakes, claim: &str, out: &std::path::Path) -> std::path::PathBuf {
-    f.world.drops_when("a:test", |_| true);
-    let dir = out.join("sluice-run");
-    let checkout = out.join("sluice-checkout");
-    let (code, said) = sluice(
-        f,
-        &[
-            "job",
-            "run",
-            "--claim",
-            claim,
-            "--branch",
-            "main",
-            "--out",
-            dir.to_str().unwrap(),
-            "--checkout",
-            checkout.to_str().unwrap(),
-        ],
-    );
-    assert_eq!(code, sluice::INTERNAL, "{said}");
-    assert!(
-        said.contains("no report: the tree fails the settings check"),
-        "{said}"
-    );
-    assert!(f.world.started().is_empty(), "no task started");
-    assert!(!dir.join("report.json").exists());
-    assert!(!checkout.exists(), "no checkout kept for the job's steps");
-    assert!(f.world.live_places().is_empty(), "its checkout released");
-    let why = std::fs::read_to_string(dir.join("why")).unwrap();
-    assert!(
-        why.contains("no task of the tree has the tag gate"),
-        "{why}"
-    );
-    assert_eq!(settings_of(&dir), ["#gate"]);
-    dir
-}
-
-/// The checks the refusals `dir` hands over name.
-fn settings_of(dir: &std::path::Path) -> Vec<String> {
-    let bytes = std::fs::read(dir.join("settings.json")).unwrap();
-    let refused: Vec<sluice_seams::SettingsRefusal> = serde_json::from_slice(&bytes).unwrap();
-    refused.into_iter().filter_map(|r| r.entry).collect()
+/// A run job's end where its run could not start: its step, and its words.
+fn could_not_start(step: &str, words: &str) -> sluice::pool_hand_over::RunEnd {
+    use sluice::pool_hand_over::{FailedStart, RunEnd, Unstarted};
+    RunEnd::Unstarted(Unstarted::Failed(FailedStart {
+        step: step.into(),
+        words: words.into(),
+    }))
 }
 
 /// `main`'s one pooled run, ended by its record for a settings refusal the
@@ -13525,169 +13076,45 @@ fn ended_with_settings(f: &Fakes) {
         matches!(ended.outcomes["#gate"], CheckOutcome::None { .. }),
         "{ended:?}"
     );
-    assert!(f.world.signed_adds().is_empty(), "nothing signed is kept");
+    assert!(stored(f).is_empty(), "nothing signed is kept");
 }
 
 /// satisfies: settings-check, "In a pool": a pool's job whose tree requires
-/// a check no task gives starts no task and hands the refusal over in place
-/// of a report; its sign job signs nothing for it, and its record ends the
-/// run with the refusal and no outcome of a check.
+/// a check no task gives starts no task, keeps no checkout, and hands the
+/// refusal over in place of a report; its sign job signs that with no
+/// result, and its record ends the run with the refusal and no outcome of a
+/// check.
 #[test]
 fn job_run_hands_over_a_settings_refusal() {
     support::in_kit(|kit| {
+        use sluice::pool_hand_over::{RunEnd, Unstarted};
         let f = Fakes::new();
         let claim = pooled(&f, &["a"]);
+        f.world.drops_when("a:test", |_| true);
         let out = support::folder(&kit, "job-run-settings");
-        let ran = job_run_refused(&f, &claim, out.as_path());
-        let sign = out.as_path().join("sluice-sign");
-        let (code, said) = sluice(
-            &f,
-            &[
-                "job",
-                "sign",
-                "--claim",
-                &claim,
-                "--branch",
-                "main",
-                "--from",
-                ran.to_str().unwrap(),
-                "--out",
-                sign.to_str().unwrap(),
-            ],
-        );
-        assert_eq!(code, 0, "{said}");
-        assert!(said.contains("nothing to sign: the tree fails"), "{said}");
-        assert!(!sign.join("subjects").exists());
-        let (code, said) = sluice(
-            &f,
-            &[
-                "job",
-                "record",
-                "--claim",
-                &claim,
-                "--branch",
-                "main",
-                "--from",
-                out.as_path().to_str().unwrap(),
-            ],
-        );
-        assert_eq!(code, 0, "{said}");
-        ended_with_settings(&f);
-    });
-}
-
-/// satisfies: settings-check, "In a pool": a CodeBuild run build hands the
-/// refusal over as a job on GitHub does, its sign build signs nothing with
-/// the pool's key, and its record ends the run with it.
-#[test]
-fn a_codebuild_job_hands_over_a_settings_refusal() {
-    support::in_kit(|kit| {
-        let aws = support::aws::FakeAws::new();
-        let key = aws.with_key("alias/sluice-sign");
-        aws.point_here();
-        let f = Fakes::new();
-        let claim = pooled_as(&f, &on_codebuild(&support::aws::public(&key)), &["a"]);
-        let out = support::folder(&kit, "job-build-settings");
-        let ran = job_run_refused(&f, &claim, out.as_path());
-        let arn = run_build(&aws, &claim, &ran);
-        let sign = out.as_path().join("sign");
-        let sign = sign.to_str().unwrap();
-        let (code, said) = sluice(&f, &["job", "sign", "--build", &arn, "--out", sign]);
-        assert_eq!(code, 0, "{said}");
-        assert!(said.contains("nothing to sign: the tree fails"), "{said}");
-        let from = std::path::Path::new(sign);
-        assert!(!from.join("record.json").exists());
-        assert_eq!(settings_of(&from.join("run")), ["#gate"]);
-        let signs = aws.operations().iter().filter(|o| *o == "Sign").count();
-        assert_eq!(signs, 0, "the key is not used");
-        let (code, said) = sluice(&f, &["job", "record", "--build", &arn, "--from", sign]);
-        assert_eq!(code, 0, "{said}");
-        ended_with_settings(&f);
-    });
-}
-
-/// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another`:
-/// the sign job signs only what the combination's tree bears out.
-#[test]
-fn job_sign_signs_only_what_the_tree_bears_out() {
-    support::in_kit(|kit| {
-        let f = Fakes::new();
-        let claim = pooled(&f, &["a", "b"]);
-        let out = support::folder(&kit, "job-sign");
-        let ran = job_run(&f, &claim, out.as_path());
-        let report: sluice_seams::RunReport =
-            serde_json::from_slice(&std::fs::read(ran.join("report.json")).unwrap()).unwrap();
-        let key_of = |task: &str| {
-            report
-                .tasks
-                .iter()
-                .find(|t| t.task == task)
-                .unwrap_or_else(|| panic!("{task} in the report"))
-                .hash
-                .clone()
+        let dir = out.join("sluice-run");
+        let checkout = out.join("sluice-checkout");
+        let said = job_run_keeping(&f, &claim, &dir, &checkout);
+        assert!(said.contains("the tree fails the settings check"), "{said}");
+        assert!(f.world.started().is_empty(), "no task started");
+        assert!(!checkout.exists(), "no checkout kept for the job's steps");
+        assert!(f.world.live_places().is_empty(), "its checkout released");
+        let RunEnd::Unstarted(Unstarted::Settings(refused)) = left_in(&dir, &claim) else {
+            panic!("the settings check refused the tree");
         };
-        let (a, _) = (key_of("a:test"), key_of("b:test"));
-        // b:test's key is one the combination's tree does not bear out.
-        f.world.forges("b:test");
-        let starts = f.world.run_starts().len();
-        let version = f.world.version("main");
-        let results = f.world.results_log();
-        let sign = out.as_path().join("sluice-sign");
-        let (code, said) = sluice(
-            &f,
-            &[
-                "job",
-                "sign",
-                "--claim",
-                &claim,
-                "--branch",
-                "main",
-                "--from",
-                out.as_path().to_str().unwrap(),
-                "--out",
-                sign.to_str().unwrap(),
-            ],
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].entry.as_deref(), Some("#gate"));
+        let words = refused[0].to_string();
+        assert!(
+            words.contains("no task of the tree has the tag gate"),
+            "{words}"
         );
-        assert_eq!(code, 0, "{said}");
-        assert!(said.contains("not signed: b:test"), "{said}");
-        assert!(said.contains("signs 1 keys"), "{said}");
-        let subjects = std::fs::read_to_string(sign.join("subjects")).unwrap();
-        assert_eq!(subjects, format!("{a}  a:test@macos-arm64\n"));
-        let run: sluice::signing::statement::Run =
-            serde_json::from_slice(&std::fs::read(sign.join("predicate.json")).unwrap()).unwrap();
-        assert_eq!(run.results.len(), 1);
-        assert_eq!(run.results[0].check, "a:test");
-        assert_eq!(run.claim.as_deref(), Some(claim.as_str()));
-        assert_eq!(run.claims.system, "macos-arm64");
-        assert_eq!(run.combination, pooled_combination(&f));
-        assert_eq!(
-            std::fs::read_to_string(sign.join("predicate-type")).unwrap(),
-            sluice::signing::statement::RUN_PREDICATE
-        );
-        assert_eq!(f.world.run_starts().len(), starts, "nothing of it ran");
-        assert_eq!(f.world.version("main"), version, "no state written");
-        assert_eq!(f.world.results_log(), results, "nothing recorded");
 
-        // Every key refused: no subjects, so nothing is signed.
-        f.world.forges("a:test");
-        let (code, said) = sluice(
-            &f,
-            &[
-                "job",
-                "sign",
-                "--claim",
-                &claim,
-                "--branch",
-                "main",
-                "--from",
-                ran.to_str().unwrap(),
-                "--out",
-                sign.to_str().unwrap(),
-            ],
-        );
-        assert_eq!(code, 0, "{said}");
-        assert!(said.contains("no key the tree bears out"), "{said}");
-        assert!(!sign.join("subjects").exists());
+        let signed = job_sign(&f, &claim, &dir, &out);
+        assert!(signed.run.results.is_empty(), "{signed:?}");
+        assert_eq!(signed.unstarted, Some(Unstarted::Settings(refused)));
+        recorded_by_the_lead(&f, Ok(signed));
+        ended_with_settings(&f);
     });
 }
 
@@ -13702,103 +13129,77 @@ fn pooled_combination(f: &Fakes) -> Rev {
         .clone()
 }
 
-/// `sluice job sign` under `claim` on `main`, from `from`, into `out`'s
-/// `sluice-sign`; and the bundle `actions/attest` would make of what it
-/// wrote, its signatures aside.
-fn job_sign(f: &Fakes, claim: &str, from: &std::path::Path, out: &std::path::Path) -> String {
-    use base64::Engine as _;
+/// What `sluice job sign` gives to sign of the run that `claim`'s run job
+/// left in `ran`, its artifact and what it writes under `out`.
+fn job_sign(
+    f: &Fakes,
+    claim: &str,
+    ran: &std::path::Path,
+    out: &std::path::Path,
+) -> sluice::pool_hand_over::SignedRun {
+    let zip = out.join("sluice-run.zip");
+    std::fs::write(&zip, crate::pool_hand_over::zipped(ran)).unwrap();
+    let event = event_of(f, claim, out);
     let sign = out.join("sluice-sign");
-    let (code, said) = sluice(
-        f,
-        &[
-            "job",
-            "sign",
-            "--claim",
-            claim,
-            "--branch",
-            "main",
-            "--from",
-            from.to_str().unwrap(),
-            "--out",
-            sign.to_str().unwrap(),
-        ],
-    );
+    let args = [
+        "job",
+        "sign",
+        "--event",
+        &event,
+        "--from",
+        zip.to_str().unwrap(),
+        "--out",
+        sign.to_str().unwrap(),
+    ];
+    let (code, said) = sluice(f, &args);
     assert_eq!(code, 0, "{said}");
-    let run: sluice::signing::statement::Run =
-        serde_json::from_slice(&std::fs::read(sign.join("predicate.json")).unwrap()).unwrap();
-    let statement = sluice::signing::statement::Statement::of(run);
-    let payload =
-        base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&statement).unwrap());
-    serde_json::json!({
-        "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
-        "dsseEnvelope": {
-            "payloadType": "application/vnd.in-toto+json",
-            "payload": payload,
-            "signatures": [],
-        },
-    })
-    .to_string()
+    let predicate = std::fs::read(sign.join("predicate.json")).unwrap();
+    serde_json::from_slice(&predicate).unwrap()
 }
 
-/// `sluice job record` under `claim` on `main`, with `bundle` where given.
-fn job_record(f: &Fakes, claim: &str, bundle: Option<&std::path::Path>) -> (i32, String) {
-    let mut args = vec!["job", "record", "--claim", claim, "--branch", "main"];
-    if let Some(b) = bundle {
-        args.extend(["--bundle", b.to_str().unwrap()]);
-    }
-    sluice(f, &args)
+/// The workflow run of the pool's newest job.
+fn workflow_run(f: &Fakes) -> String {
+    let n = f.world.launches().len();
+    format!("https://github.com/o/r/actions/runs/{n}")
 }
 
-/// A pool on GitHub whose job left its run's report and its bundle in the
-/// folder given, as the host that leads the branch downloads them.
-struct LeftBy(std::path::PathBuf);
+/// What `main`'s lead says as it records the pool's newest job, which left
+/// `signed`; the world's host is then the pool's job's again.
+fn recorded_by_the_lead(
+    f: &Fakes,
+    signed: Result<sluice::pool_hand_over::SignedRun, String>,
+) -> Vec<String> {
+    f.world.be_host("a");
+    let said = crate::pool_hand_over::recorded(f, signed, &workflow_run(f));
+    f.world.be_host("runner");
+    said
+}
 
-impl sluice::profiles::checks::Launcher for LeftBy {
-    fn launch(&self, _: &sluice_seams::Launch) -> anyhow::Result<()> {
-        Ok(())
-    }
+/// `run` as the store holds it: what `forge` signed, with the digest of its
+/// bundle.
+fn as_stored(run: &sluice::pool_hand_over::SignedRun) -> sluice_seams::SignedRun {
+    let bundle = crate::pool_hand_over::bundle(run);
+    let system = Some(run.run.claims.system.clone());
+    sluice::signing::runs::bundled_run("forge", &bundle, system).unwrap()
+}
 
-    fn job(
-        &self,
-        _: &(String, sluice_seams::Setting),
-        _: &std::collections::BTreeMap<String, String>,
-        _: &str,
-        _: Option<&str>,
-    ) -> anyhow::Result<sluice_seams::Job> {
-        Ok(sluice_seams::Job::None)
-    }
-
-    fn wake(
-        &self,
-        _: &(String, sluice_seams::Setting),
-        _: &str,
-        _: Option<&str>,
-    ) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    fn handed(
-        &self,
-        _: &(String, sluice_seams::Setting),
-        _: &(String, sluice_seams::Setting),
-        _: &str,
-        _: Option<&str>,
-        _: &std::path::Path,
-    ) -> anyhow::Result<Option<sluice::profiles::checks::Handed>> {
-        Ok(Some(sluice::profiles::checks::Handed {
-            report: Some(self.0.join("sluice-run")),
-            bundle: Some(self.0.join("bundle.json")),
-            refused: None,
-            at: Some("https://github.com/o/r/actions/runs/7".into()),
-        }))
-    }
+/// The run of `claim` that its run job left in `ran`, signed, and recorded
+/// by the lead, which says so.
+fn sign_and_record(f: &Fakes, claim: &str, ran: &std::path::Path, out: &std::path::Path) -> String {
+    let signed = job_sign(f, claim, ran, out);
+    let said = recorded_by_the_lead(f, Ok(signed));
+    assert!(
+        said[0].starts_with(&format!("ended {claim}'s run of ")),
+        "{said:?}"
+    );
+    said.join("\n")
 }
 
 /// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`,
 /// `the-leading-host-records-a-pools-signed-result`: a pool's job runs an
 /// asked check at the revision it was asked at, and signs it under that
-/// revision where a combination's would be; its record, or the leading
-/// host's, ends the run, and keeps the job's address where a check failed.
+/// revision where a combination's would be; the leading host's record ends
+/// the run, and keeps the job's address where a check failed.
 #[test]
 fn a_pools_job_signs_an_asked_check_under_its_revision() {
     support::in_kit(|kit| {
@@ -13809,11 +13210,7 @@ fn a_pools_job_signs_an_asked_check_under_its_revision() {
             assert!(doc.candidates.is_empty(), "no combination");
             doc.asked[0].clone()
         };
-        for (name, fails, by_lead) in [
-            ("asked-passed", false, false),
-            ("asked-failed", true, false),
-            ("asked-by-lead", true, true),
-        ] {
+        for (name, fails) in [("asked-passed", false), ("asked-failed", true)] {
             let f = Fakes::new();
             let files = [(POLICY_PATH, POOLED), ("a/lib", "a1"), ("b/lib", "b1")];
             f.world.init("main", &files);
@@ -13837,6 +13234,7 @@ fn a_pools_job_signs_an_asked_check_under_its_revision() {
             let launches = f.world.launches();
             assert_eq!(launches.len(), 1, "the pool's job dispatched");
             assert_eq!(launches[0].combination, revision);
+            assert_eq!(launches[0].candidate, None, "no combination");
             let claim = launches[0].claim.clone();
             f.world.be_host("runner");
 
@@ -13845,44 +13243,12 @@ fn a_pools_job_signs_an_asked_check_under_its_revision() {
             let kept = std::fs::read_to_string(out.as_path().join("sluice-checkout")).unwrap();
             let place = f.world.made_places().last().cloned().unwrap();
             assert!(kept.ends_with(&format!("\n{place}\n")), "{kept}");
-            let bundle = out.as_path().join("bundle.json");
-            std::fs::write(&bundle, job_sign(&f, &claim, &ran, out.as_path())).unwrap();
-            let signed: sluice::signing::statement::Run = serde_json::from_slice(
-                &std::fs::read(out.as_path().join("sluice-sign/predicate.json")).unwrap(),
-            )
-            .unwrap();
-            assert_eq!(signed.combination, revision);
-            assert_eq!(signed.results.len(), 2);
-
-            match by_lead {
-                true => {
-                    let checks = sluice::profiles::checks::Checks::new(
-                        std::path::Path::new("/nonexistent/repo.git"),
-                        "sluice".into(),
-                        sluice::instance::Instance::from_file(None, 4).unwrap(),
-                        sluice::programs::Programs::of_command().unwrap(),
-                    )
-                    .with_pool("github", Box::new(LeftBy(out.as_path().to_path_buf())));
-                    f.world.be_host("a");
-                    let said = sluice::job::record_ended(&pool_lead(&f), &checks, "main").unwrap();
-                    assert!(said[0].starts_with("ended pool/forge/"), "{said:?}");
-                }
-                false => {
-                    let (code, said) = sluice::caller::as_caller(in_a_workflow_run("7"), || {
-                        let from = ran.to_str().unwrap();
-                        let bundle = bundle.to_str().unwrap();
-                        let job = ["job", "record", "--claim", &claim, "--branch", "main"];
-                        let left = ["--bundle", bundle, "--from", from];
-                        sluice(&f, &[&job[..], &left[..]].concat())
-                    });
-                    assert_eq!(code, 0, "{said}");
-                }
-            }
-            let adds = f.world.signed_adds();
-            assert_eq!(adds.len(), 1);
-            assert_eq!(adds[0].0, "forge");
-            let at = format!("{revision}/macos-arm64/");
-            assert!(adds[0].1.starts_with(&at), "{}", adds[0].1);
+            let signed = job_sign(&f, &claim, &ran, &out);
+            assert_eq!(signed.run.combination, revision);
+            assert_eq!(signed.run.results.len(), 2);
+            let said = recorded_by_the_lead(&f, Ok(signed.clone()));
+            assert!(said[0].starts_with("ended pool/forge/"), "{said:?}");
+            assert_eq!(stored(&f), [as_stored(&signed)]);
 
             let e = entry(&f);
             assert_eq!(e.runs[0].state, RunState::Closed);
@@ -13892,58 +13258,47 @@ fn a_pools_job_signs_an_asked_check_under_its_revision() {
             assert_eq!(failed, fails, "{ended:?}");
             assert!(e.ended(), "nothing of it is left to run");
             let log = e.run_logs.get(&0).map(String::as_str);
-            let address = "https://github.com/o/r/actions/runs/7";
-            assert_eq!(log, fails.then_some(address));
+            let address = workflow_run(&f);
+            assert_eq!(log, fails.then_some(address.as_str()));
         }
     });
 }
 
 /// run-signing's "A run that names its files counts as the same run without
-/// them": a pool's bundle whose passed check names a file, pushed, ends the
-/// run with the outcomes it holds, and is added to its signer's runs byte
-/// for byte.
+/// them": a pool's signed result whose passed check names a file, pushed,
+/// ends the run with the outcomes it holds, and is kept in the store as it
+/// was signed.
 #[test]
-fn job_record_takes_a_run_that_names_its_files() {
+fn a_signed_run_that_names_its_files_is_recorded() {
     support::in_kit(|kit| {
-        use base64::Engine as _;
-        use sluice::signing::statement::{Run, Statement};
         use sluice_core::records::{CheckOutcome, RunState};
-        let base64 = base64::engine::general_purpose::STANDARD;
         let f = Fakes::new();
         let claim = pooled(&f, &["a", "b"]);
         let out = support::folder(&kit, "job-record-files");
         let ran = job_run(&f, &claim, out.as_path());
-        let mut bundle: serde_json::Value =
-            serde_json::from_str(&job_sign(&f, &claim, &ran, out.as_path())).unwrap();
-        let payload = &mut bundle["dsseEnvelope"]["payload"];
-        let signed = base64.decode(payload.as_str().unwrap()).unwrap();
-        let mut run: Run = serde_json::from_value(
-            serde_json::from_slice::<serde_json::Value>(&signed).unwrap()["predicate"].take(),
-        )
-        .unwrap();
-        for r in &mut run.results {
+        let mut signed = job_sign(&f, &claim, &ran, &out);
+        for r in &mut signed.run.results {
             if r.check == "a:test" {
                 r.files.insert(format!("{}.tar.gz", r.key), "e8".repeat(32));
             } else {
-                r.outcome = sluice_seams::Outcome::Fail;
+                r.outcome = Outcome::Fail;
             }
         }
-        run.pushed = Some(true);
-        let statement = Statement::of(run);
-        assert_eq!(statement.subject.len(), 3, "two checks and one file");
-        *payload = base64
-            .encode(serde_json::to_vec(&statement).unwrap())
-            .into();
-        let bytes = serde_json::to_vec_pretty(&bundle).unwrap();
-        let path = out.as_path().join("bundle.json");
-        std::fs::write(&path, &bytes).unwrap();
+        signed.run.pushed = Some(true);
+        let statement = signed.statement().unwrap();
+        let subjects = statement["subject"].as_array().unwrap();
+        assert_eq!(subjects.len(), 3, "two checks and one file");
 
-        let (code, said) = job_record(&f, &claim, Some(&path));
-        assert_eq!(code, 0, "{said}");
-        let adds = f.world.signed_adds();
-        assert_eq!(adds.len(), 1);
-        assert_eq!(adds[0].0, "forge");
-        assert_eq!(adds[0].2, bytes, "byte for byte");
+        let said = recorded_by_the_lead(&f, Ok(signed.clone()));
+        assert!(said[0].starts_with(&format!("ended {claim}")), "{said:?}");
+        let kept = stored(&f);
+        assert_eq!(kept, [as_stored(&signed)]);
+        let bundle = crate::pool_hand_over::bundle(&signed);
+        let bytes = sluice::pool_hand_over::statement_in(&bundle).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+            statement
+        );
         let run = pooled_runs(&f)[0].clone();
         assert_eq!(run.state, RunState::Closed);
         let ended = run.ended.expect("ended");
@@ -13953,35 +13308,24 @@ fn job_record_takes_a_run_that_names_its_files() {
 }
 
 /// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`:
-/// a record under a lapsed claim is refused.
+/// a signed result ends the run under the claim that holds it, in one
+/// write; one of a claim that lapsed records nothing.
 #[test]
-fn job_record_under_a_lapsed_claim_is_refused() {
+fn a_signed_result_of_a_lapsed_claim_is_not_recorded() {
     support::in_kit(|kit| {
         use sluice_core::records::{CheckOutcome, RunState};
-        // Under the claim that holds the run: the bundle among the pool's
-        // signer's runs, and the run ended from it and closed in one write.
+        // Under the claim that holds the run.
         let f = Fakes::new();
         let claim = pooled(&f, &["a"]);
         let out = support::folder(&kit, "job-record");
         let ran = job_run(&f, &claim, out.as_path());
-        let bundle = out.as_path().join("bundle.json");
-        std::fs::write(&bundle, job_sign(&f, &claim, &ran, out.as_path())).unwrap();
+        let signed = job_sign(&f, &claim, &ran, &out);
         let version = f.world.version("main");
-        let (code, said) = job_record(&f, &claim, Some(&bundle));
-        assert_eq!(code, 0, "{said}");
+        let said = recorded_by_the_lead(&f, Ok(signed.clone()));
+        assert!(said[0].starts_with(&format!("ended {claim}")), "{said:?}");
         assert_eq!(f.world.version("main"), version + 1, "one write");
-        let adds = f.world.signed_adds();
-        assert_eq!(adds.len(), 1);
-        assert_eq!(adds[0].0, "forge");
-        let combination = pooled_combination(&f);
-        assert!(
-            adds[0]
-                .1
-                .starts_with(&format!("{combination}/macos-arm64/")),
-            "{}",
-            adds[0].1
-        );
-        assert_eq!(adds[0].2, std::fs::read(&bundle).unwrap());
+        assert_eq!(signed.run.combination, pooled_combination(&f));
+        assert_eq!(stored(&f), [as_stored(&signed)]);
         let run = pooled_runs(&f)[0].clone();
         assert_eq!(run.state, RunState::Closed);
         let ended = run.ended.expect("ended");
@@ -13991,23 +13335,13 @@ fn job_record_under_a_lapsed_claim_is_refused() {
             "{ended:?}"
         );
 
-        // A claim that lapsed: refused, with nothing written.
+        // A claim that lapsed: nothing is written.
         let f = Fakes::new();
         let claim = pooled(&f, &["a"]);
         let out = support::folder(&kit, "job-record-lapsed");
         let ran = job_run(&f, &claim, out.as_path());
-        let bundle = out.as_path().join("bundle.json");
-        std::fs::write(&bundle, job_sign(&f, &claim, &ran, out.as_path())).unwrap();
-        f.world.be_host("a");
-        f.world.move_job(
-            &claim,
-            sluice_seams::Job::Ended {
-                recorded: false,
-                why: None,
-            },
-        );
-        pool_lead(&f).step("main").unwrap();
-        f.world.be_host("runner");
+        let signed = job_sign(&f, &claim, &ran, &out);
+        loses_its_job(&f);
         let lapsed = pooled_runs(&f)[0].clone();
         assert_eq!(
             lapsed.state,
@@ -14015,102 +13349,64 @@ fn job_record_under_a_lapsed_claim_is_refused() {
             "the lead ended the lapsed claim"
         );
         let version = f.world.version("main");
-        let (code, said) = job_record(&f, &claim, Some(&bundle));
-        assert_eq!(code, sluice::FAILED, "{said}");
-        assert!(said.contains("no longer holds a run of main"), "{said}");
+        let said = recorded_by_the_lead(&f, Ok(signed));
+        assert_eq!(said, Vec::<String>::new());
         assert_eq!(f.world.version("main"), version, "nothing written");
-        assert!(f.world.signed_adds().is_empty(), "no bundle added");
+        assert!(stored(&f).is_empty(), "no signed result kept");
         assert_eq!(pooled_runs(&f)[0], lapsed);
-
-        // With no bundle, after a run job that kept no report: ended with no
-        // outcome, for why the run job gave.
-        let f = Fakes::new();
-        let claim = pooled(&f, &["a"]);
-        let out = support::folder(&kit, "job-record-none");
-        let ran = out.as_path().join("sluice-run");
-        std::fs::create_dir_all(&ran).unwrap();
-        std::fs::write(ran.join("why"), "the runner had no room for the run").unwrap();
-        let (code, said) = sluice(
-            &f,
-            &[
-                "job",
-                "record",
-                "--claim",
-                &claim,
-                "--branch",
-                "main",
-                "--from",
-                out.as_path().to_str().unwrap(),
-            ],
-        );
-        assert_eq!(code, 0, "{said}");
-        let run = pooled_runs(&f)[0].clone();
-        assert_eq!(run.state, RunState::Closed);
-        assert_eq!(
-            run.ended.unwrap().outcomes["#gate"],
-            CheckOutcome::None {
-                why: "the runner had no room for the run".into()
-            }
-        );
-        assert!(f.world.signed_adds().is_empty());
     });
 }
 
-/// GitHub's names for the workflow run a job runs in, as each of its jobs
-/// is given them.
-fn in_a_workflow_run(id: &str) -> std::collections::BTreeMap<String, String> {
-    [
-        ("GITHUB_SERVER_URL", "https://github.com"),
-        ("GITHUB_REPOSITORY", "o/r"),
-        ("GITHUB_RUN_ID", id),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_string(), v.to_string()))
-    .collect()
+/// The pool's newest job ends with nothing signed, as where its run was
+/// lost or its sign job failed, and the lead reads that.
+fn loses_its_job(f: &Fakes) {
+    let claim = f.world.launches().last().expect("dispatched").claim.clone();
+    let at = workflow_run(f);
+    let why = format!("{claim}'s job ended with no signed result; its log is at {at}");
+    let ended = sluice_seams::Job::Ended {
+        recorded: false,
+        why: Some(why),
+    };
+    f.world.move_job(&claim, ended);
+    f.world.be_host("a");
+    pool_lead(f).step("main").unwrap();
+    f.world.be_host("runner");
 }
 
-/// `rounds` rounds of a pool's run of `main`'s one submission whose sign
-/// job, in the workflow run `<n>` of the `n`th dispatch, records its run
-/// from a run job's directory holding `why` and `step`, or nothing; the
-/// lead steps after each record, once any wait the record began is over.
-/// The claims dispatched, in order.
-fn records_with_no_report(
+/// `rounds` rounds of a pool's run of `main`'s one submission that could
+/// not start at `step`, for `words`; the lead steps after each record, once
+/// any wait the record began is over. The claims dispatched, in order.
+fn cannot_start(
     f: &Fakes,
     kit: &weir_resident::kit::Kit,
-    why: Option<&str>,
-    step: Option<&str>,
+    step: &str,
+    words: &str,
     rounds: usize,
 ) -> Vec<String> {
     pooled(f, &["a"]);
     for _ in 0..rounds {
-        records_one(f, kit, why, step);
+        records_unstarted(f, kit, step, words);
         lead_steps_past_the_wait(f);
     }
     f.world.launches().into_iter().map(|l| l.claim).collect()
 }
 
-/// The run of the pool's newest job recorded, as [`records_with_no_report`]
-/// has it, with no round of the lead after it.
-fn records_one(f: &Fakes, kit: &weir_resident::kit::Kit, why: Option<&str>, step: Option<&str>) {
-    let n = f.world.launches().len().to_string();
+/// The run of the pool's newest job signed and recorded, whose run job says
+/// that it could not start at `step`, for `words`.
+fn records_unstarted(f: &Fakes, kit: &weir_resident::kit::Kit, step: &str, words: &str) {
     let claim = f.world.launches().last().expect("dispatched").claim.clone();
     // Each record's own, whatever other world of the test has its own first.
     static RECORDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let nth = RECORDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let from = support::folder(kit, &format!("job-record-{nth}"));
-    let ran = from.join("sluice-run");
-    for (file, words) in [("why", why), ("step", step)] {
-        if let Some(words) = words {
-            std::fs::create_dir_all(&ran).unwrap();
-            std::fs::write(ran.join(file), words).unwrap();
-        }
-    }
-    let from = from.to_str().unwrap();
-    let args = [
-        "job", "record", "--claim", &claim, "--branch", "main", "--from", from,
-    ];
-    let (code, said) = sluice::caller::as_caller(in_a_workflow_run(&n), || sluice(f, &args));
-    assert_eq!(code, 0, "{said}");
+    let out = support::folder(kit, &format!("job-record-{nth}"));
+    let ran = out.join("sluice-run");
+    std::fs::create_dir_all(&ran).unwrap();
+    let left = sluice::pool_hand_over::HandOver {
+        claim: claim.clone(),
+        end: could_not_start(step, words),
+    };
+    left.write(&ran).unwrap();
+    sign_and_record(f, &claim, &ran, &out);
 }
 
 /// A round of `main`'s lead, once the pool's wait is over.
@@ -14128,9 +13424,8 @@ fn main_sub(f: &Fakes, id: u64) -> sluice_core::records::Submission {
     line.subs.get(&id).cloned().expect("a live submission")
 }
 
-/// A pool's run that its sign job's record ends after a run job that
-/// handed over no report and no why, three times, reads the combination
-/// failed, and is dispatched no more.
+/// A pool's run whose job is lost three times reads the combination failed,
+/// for what the pool `said` of it, and is dispatched no more.
 fn reads_failed_at_the_bound(f: &Fakes, claims: &[String], said: &str) {
     assert_eq!(claims.len(), 3, "three dispatches: {claims:?}");
     for _ in 0..2 {
@@ -14151,39 +13446,28 @@ fn reads_failed_at_the_bound(f: &Fakes, claims: &[String], said: &str) {
         );
     }
     assert!(f.world.results_log().is_empty(), "nothing under any key");
-    assert!(f.world.signed_adds().is_empty(), "nothing signed");
+    assert!(stored(f).is_empty(), "nothing signed");
 }
 
 /// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
+/// `a-run-whose-executor-stopped-has-no-outcome`,
 /// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`: a
-/// pool's run that its sign job's record ends after a run job that handed
-/// over no report and no why is a lapsed claim, and counts toward the runs
+/// pool's run whose job ended with nothing signed, since its run was lost
+/// or one of its jobs failed, is a lapsed claim, and counts toward the runs
 /// in a row: at the bound the combination reads failed, each check named
-/// with the record's words and where GitHub keeps the log, nothing under a
+/// with the pool's words and where GitHub keeps the log, nothing under a
 /// key, and no job dispatched again (timber #257 and #258 on 2026-12-21,
 /// whose macOS run job's `sluice job setup` exited 134, dispatched 330
 /// times).
 #[test]
-fn a_pools_runs_recorded_with_no_report_count_toward_the_runs_in_a_row() {
-    support::in_kit(|kit| {
-        let f = Fakes::new();
-        let claims = records_with_no_report(&f, &kit, None, None, 3);
-        reads_failed_at_the_bound(&f, &claims, "the run job kept no report");
-    });
-}
-
-/// satisfies: `a-run-whose-executor-stopped-has-no-outcome`,
-/// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`: a
-/// pool's run whose run job says its run started and was lost counts
-/// toward the runs in a row as a host's lost run does.
-#[test]
-fn a_pools_runs_recorded_lost_count_toward_the_runs_in_a_row() {
-    support::in_kit(|kit| {
-        let f = Fakes::new();
-        let lost = "the run's executor stopped before it reported";
-        let claims = records_with_no_report(&f, &kit, Some(lost), None, 3);
-        reads_failed_at_the_bound(&f, &claims, lost);
-    });
+fn a_pools_jobs_with_nothing_signed_count_toward_the_runs_in_a_row() {
+    let f = Fakes::new();
+    pooled(&f, &["a"]);
+    for _ in 0..3 {
+        loses_its_job(&f);
+    }
+    let claims: Vec<String> = f.world.launches().into_iter().map(|l| l.claim).collect();
+    reads_failed_at_the_bound(&f, &claims, "job ended with no signed result");
 }
 
 /// satisfies: `a-run-whose-gate-never-started-blames-no-one`,
@@ -14197,7 +13481,7 @@ fn a_pools_runs_that_could_not_start_count_toward_nothing() {
     support::in_kit(|kit| {
         let f = Fakes::new();
         let why = format!("could not start: {PROTO_FAILS}");
-        let claims = records_with_no_report(&f, &kit, Some(&why), Some("equip"), 5);
+        let claims = cannot_start(&f, &kit, "equip", PROTO_FAILS, 5);
         assert!(claims.len() > 5, "tried past the runs in a row: {claims:?}");
         let sub = main_sub(&f, 1);
         assert_ne!(sub.state, sluice_core::records::State::Failed);
@@ -14246,7 +13530,7 @@ fn start_failed_lines(f: &Fakes) -> usize {
 /// stopped before it could say why": a run job that hands over the step
 /// `setup` could not start its run, time after time, so nobody is blamed
 /// and the status names the pool, the step and its words; one that hands
-/// over neither is a lapsed claim, which counts.
+/// over nothing is a lapsed claim, which counts.
 #[test]
 fn a_setup_that_could_not_be_installed_is_a_run_that_could_not_start() {
     support::in_kit(|kit| {
@@ -14256,8 +13540,7 @@ fn a_setup_that_could_not_be_installed_is_a_run_that_could_not_start() {
         };
         let f = Fakes::new();
         let digest = "the archive of proto 0.64.2 has another SHA-256";
-        let why = format!("could not start: {digest}");
-        records_with_no_report(&f, &kit, Some(&why), Some("setup"), 4);
+        cannot_start(&f, &kit, "setup", digest, 4);
         let (code, said) = sluice(&f, &["status", "main"]);
         assert_eq!(code, 0, "{said}");
         let line = said
@@ -14270,30 +13553,30 @@ fn a_setup_that_could_not_be_installed_is_a_run_that_could_not_start() {
         assert_eq!(doc(&f).candidates[0].not_run_runs, 0);
 
         let f = Fakes::new();
-        records_with_no_report(&f, &kit, None, None, 1);
+        pooled(&f, &["a"]);
+        loses_its_job(&f);
         assert!(doc(&f).start_failures.is_empty(), "a lapsed claim");
         assert_eq!(doc(&f).candidates[0].not_run_runs, 1);
         let ended = doc(&f).candidates[0].runs[0].ended.clone().unwrap();
-        assert!(format!("{ended:?}").contains("the run job kept no report"));
+        assert!(format!("{ended:?}").contains("ended with no signed result"));
     });
 }
 
 /// actions-pool's "Equipping fails in the run job" and "The checkout cannot
-/// be made", and a machine with no room: the run job's directory names the
-/// step its start failed at beside why, and it exits 3.
+/// be made", and a machine with no room: the run job's hand-over names the
+/// step its start failed at and why, and the job ends with success, so its
+/// sign job runs.
 #[test]
 fn job_run_hands_over_the_step_its_start_failed_at() {
     support::in_kit(|kit| {
         let lacks = "fatal: invalid reference: 05b3ce00";
         type Fails<'a> = &'a dyn Fn(&Fakes);
-        let cases: [(&str, String, Fails<'_>); 3] = [
-            ("equip", format!("could not start: {PROTO_FAILS}"), &|f| {
+        let cases: [(&str, &str, Fails<'_>); 3] = [
+            ("equip", PROTO_FAILS, &|f| {
                 f.world.start_fails(Some(PROTO_FAILS))
             }),
-            ("checkout", format!("could not start: {lacks}"), &|f| {
-                f.world.checkout_fails(Some(lacks))
-            }),
-            ("room", "the runner had no room for the run".into(), &|f| {
+            ("checkout", lacks, &|f| f.world.checkout_fails(Some(lacks))),
+            ("room", "the runner had no room for the run", &|f| {
                 f.world.refuse_next_start()
             }),
         ];
@@ -14304,24 +13587,8 @@ fn job_run_hands_over_the_step_its_start_failed_at() {
             let out = support::folder(&kit, &format!("job-run-{step}"));
             let dir = out.join("sluice-run");
             let checkout = out.join("sluice-checkout");
-            let args = [
-                "job",
-                "run",
-                "--claim",
-                &claim,
-                "--branch",
-                "main",
-                "--out",
-                dir.to_str().unwrap(),
-                "--checkout",
-                checkout.to_str().unwrap(),
-            ];
-            let (code, said) = sluice(&f, &args);
-            assert_eq!(code, 3, "{step}: {said}");
-            let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
-            assert_eq!(read("step"), format!("{step}\n"));
-            assert_eq!(read("why").trim_end(), why, "{step}");
-            assert!(!dir.join("report.json").exists(), "{step}");
+            job_run_keeping(&f, &claim, &dir, &checkout);
+            assert_eq!(left_in(&dir, &claim), could_not_start(step, why));
         }
     });
 }
@@ -14352,8 +13619,7 @@ fn the_fault(f: &Fakes) -> (serde_json::Value, String) {
 /// The run of the pool's newest job recorded as one that `proto install`
 /// kept from starting.
 fn proto_fails(f: &Fakes, kit: &weir_resident::kit::Kit) {
-    let why = format!("could not start: {PROTO_FAILS}");
-    records_one(f, kit, Some(&why), Some("equip"));
+    records_unstarted(f, kit, "equip", PROTO_FAILS);
 }
 
 /// run-outcome's "The operator's words": `sluice status <branch>` says a
@@ -14364,8 +13630,7 @@ fn proto_fails(f: &Fakes, kit: &weir_resident::kit::Kit) {
 fn status_says_a_pools_fault_and_its_next_try() {
     support::in_kit(|kit| {
         let f = Fakes::new();
-        let why = format!("could not start: {PROTO_FAILS}");
-        records_with_no_report(&f, &kit, Some(&why), Some("equip"), 4);
+        cannot_start(&f, &kit, "equip", PROTO_FAILS, 4);
         proto_fails(&f, &kit);
         let (fault, line) = the_fault(&f);
         assert_eq!(fault["host"], "pool/forge");
@@ -14472,7 +13737,7 @@ fn a_wait_names_the_fault_and_goes_on_waiting() {
                     8 => {
                         lead_steps_past_the_wait(&f);
                         let name = format!("a-wait-{as_json}");
-                        records_signing_nothing(&f, kit, &name, HandedOver::Report);
+                        records_signing_nothing(&f, kit, &name, HandedOver::NoTask);
                         for _ in 0..3 {
                             lead_steps_past_the_wait(&f);
                         }
@@ -14522,36 +13787,33 @@ fn pooled_requiring_none() -> String {
     policy
 }
 
-/// What a pool's run job hands over to a sign job that signs nothing.
+/// What a pool's job that signed no result left of its run.
 #[derive(Clone, Copy, Debug)]
 enum HandedOver {
     Nothing,
-    /// The report of its run.
+    /// That it ran, and that each of its checks has no result.
     Report,
-    /// A report that passed and names no task, whatever its run did.
+    /// That it passed and names no task, whatever its run did.
     NoTask,
 }
 
-/// The newest pool's job of `main` run and recorded, handing over `what`
-/// with nothing signed, in the folder `name`; and the lead's round after.
+/// The newest pool's job of `main` run and recorded, leaving `what` with no
+/// result signed, in the folder `name`; and the lead's round after.
 fn records_signing_nothing(f: &Fakes, kit: &weir_resident::kit::Kit, name: &str, what: HandedOver) {
     let claim = f.world.launches().last().expect("dispatched").claim.clone();
     let out = support::folder(kit, name);
-    if !matches!(what, HandedOver::Nothing) {
-        let report = job_run(f, &claim, out.as_path()).join("report.json");
-        if matches!(what, HandedOver::NoTask) {
-            let mut ran: sluice_seams::RunReport =
-                serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
-            ran.tasks.clear();
-            std::fs::write(&report, serde_json::to_vec(&ran).unwrap()).unwrap();
-        }
+    if matches!(what, HandedOver::Nothing) {
+        return loses_its_job(f);
     }
-    let from = out.as_path().to_str().unwrap();
-    let args = [
-        "job", "record", "--claim", &claim, "--branch", "main", "--from", from,
-    ];
-    let (code, said) = sluice(f, &args);
-    assert_eq!(code, 0, "{said}");
+    let ran = job_run(f, &claim, out.as_path());
+    let mut signed = job_sign(f, &claim, &ran, &out);
+    let results = std::mem::take(&mut signed.run.results);
+    if matches!(what, HandedOver::Report) {
+        assert!(!results.is_empty(), "{signed:?}");
+        signed.missing = results.into_iter().map(|r| r.check).collect();
+    }
+    let said = recorded_by_the_lead(f, Ok(signed));
+    assert!(said[0].starts_with(&format!("ended {claim}")), "{said:?}");
     f.world.be_host("a");
     pool_lead(f).step("main").unwrap();
     f.world.be_host("runner");
@@ -14608,7 +13870,7 @@ fn a_pools_run_that_plans_no_task_lands_after_one_run() {
     support::in_kit(|kit| {
         let f = Fakes::new();
         pooled_as(&f, &pooled_requiring_none(), &["a"]);
-        records_signing_nothing(&f, &kit, "planned-none", HandedOver::Report);
+        records_signing_nothing(&f, &kit, "planned-none", HandedOver::NoTask);
         f.world.be_host("a");
         pool_lead(&f).step("main").unwrap();
         assert_eq!(first_state(&f), sluice_core::records::State::Landed);
@@ -14619,12 +13881,11 @@ fn a_pools_run_that_plans_no_task_lands_after_one_run() {
 /// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
 /// `a-launched-run-runs-in-one-job-and-is-signed-in-another`,
 /// `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
-/// the run job, the sign job and its record each run on a pool's machine
-/// whose checkout holds nothing of the remote yet, as a GitHub runner's
-/// does; each asks every remote first, finds the run of `main` that its
-/// claim holds, and the run is ended and closed under it.
+/// the run job and the sign job each run on a pool's machine whose checkout
+/// holds nothing of the remote yet, as a GitHub runner's does; each fetches
+/// what its inputs name, and the run is ended and closed under its claim.
 #[test]
-fn a_pools_jobs_find_the_run_of_main_their_claim_holds_on_a_machine_that_holds_nothing() {
+fn a_pools_jobs_fetch_their_run_on_a_machine_that_holds_nothing() {
     support::in_kit(|kit| {
         use sluice_core::records::{CheckOutcome, RunState};
         let f = Fakes::new();
@@ -14632,19 +13893,13 @@ fn a_pools_jobs_find_the_run_of_main_their_claim_holds_on_a_machine_that_holds_n
         let out = support::folder(&kit, "job-holds-nothing");
         f.world.holds_nothing_yet("runner");
         let ran = job_run(&f, &claim, out.as_path());
-        let report: sluice_seams::RunReport =
-            serde_json::from_slice(&std::fs::read(ran.join("report.json")).unwrap()).unwrap();
+        let report = report_in(&ran, &claim);
         assert_eq!(report.tasks.len(), 1);
         assert_eq!(report.tasks[0].task, "a:test");
 
         // The sign job's machine is another, holding nothing either.
         f.world.holds_nothing_yet("runner");
-        let bundle = out.as_path().join("bundle.json");
-        std::fs::write(&bundle, job_sign(&f, &claim, &ran, out.as_path())).unwrap();
-        f.world.holds_nothing_yet("runner");
-        let (code, said) = job_record(&f, &claim, Some(&bundle));
-        assert_eq!(code, 0, "{said}");
-        assert!(said.contains(&format!("ended {claim}'s run")), "{said}");
+        sign_and_record(&f, &claim, &ran, &out);
         let run = pooled_runs(&f)[0].clone();
         assert_eq!(run.state, RunState::Closed);
         assert_eq!(
@@ -14660,7 +13915,7 @@ fn a_pools_jobs_find_the_run_of_main_their_claim_holds_on_a_machine_that_holds_n
 /// out is left without a result when the run ends, and its follow-up holds
 /// it, never read as passed under the tag.
 #[test]
-fn job_record_leaves_a_key_the_tree_does_not_bear_out_without_a_result() {
+fn a_key_the_tree_does_not_bear_out_is_left_without_a_result() {
     support::in_kit(|kit| {
         use sluice_core::records::{CandidateState, CheckOutcome, RunState};
         let f = Fakes::new();
@@ -14669,24 +13924,7 @@ fn job_record_leaves_a_key_the_tree_does_not_bear_out_without_a_result() {
         let ran = job_run(&f, &claim, out.as_path());
         // b:test's key is one the combination's tree does not bear out.
         f.world.forges("b:test");
-        let bundle = out.as_path().join("bundle.json");
-        std::fs::write(&bundle, job_sign(&f, &claim, &ran, out.as_path())).unwrap();
-        let (code, said) = sluice(
-            &f,
-            &[
-                "job",
-                "record",
-                "--claim",
-                &claim,
-                "--branch",
-                "main",
-                "--bundle",
-                bundle.to_str().unwrap(),
-                "--from",
-                ran.to_str().unwrap(),
-            ],
-        );
-        assert_eq!(code, 0, "{said}");
+        let said = sign_and_record(&f, &claim, &ran, &out);
         assert!(said.contains("left without a result: b:test"), "{said}");
         let run = pooled_runs(&f)[0].clone();
         assert_eq!(run.state, RunState::Closed);
@@ -14735,27 +13973,13 @@ fn a_pools_follow_up_holds_only_the_checks_its_run_was_given() {
             let claim = pooled_as(&f, &policy, &["a"]);
             let out = support::folder(&kit, &format!("job-record-beyond-{n}"));
             let ran = job_run(&f, &claim, out.as_path());
-            let report: sluice_seams::RunReport =
-                serde_json::from_slice(&std::fs::read(ran.join("report.json")).unwrap()).unwrap();
+            let report = report_in(&ran, &claim);
             assert_eq!(report.tasks.len(), 2, "the report names both");
             // The combination's tree bears out neither key, so the sign job
             // signs nothing.
             f.world.forges("a:test");
             f.world.forges("a:dist-x86_64-linux");
-            let (code, said) = sluice(
-                &f,
-                &[
-                    "job",
-                    "record",
-                    "--claim",
-                    &claim,
-                    "--branch",
-                    "main",
-                    "--from",
-                    ran.to_str().unwrap(),
-                ],
-            );
-            assert_eq!(code, 0, "{said}");
+            sign_and_record(&f, &claim, &ran, &out);
             let ended = pooled_runs(&f)[0].ended.clone().expect("ended");
             assert!(
                 matches!(ended.outcomes["a:test"], CheckOutcome::None { .. }),
@@ -14800,24 +14024,7 @@ fn a_pools_run_keeps_the_fail_of_a_task_its_check_depends_on() {
             let claim = pooled_as(&f, &policy, &["a"]);
             let out = support::folder(&kit, &format!("job-record-failed-by-{n}"));
             let ran = job_run(&f, &claim, out.as_path());
-            let bundle = out.as_path().join("bundle.json");
-            std::fs::write(&bundle, job_sign(&f, &claim, &ran, out.as_path())).unwrap();
-            let (code, said) = sluice(
-                &f,
-                &[
-                    "job",
-                    "record",
-                    "--claim",
-                    &claim,
-                    "--branch",
-                    "main",
-                    "--bundle",
-                    bundle.to_str().unwrap(),
-                    "--from",
-                    ran.to_str().unwrap(),
-                ],
-            );
-            assert_eq!(code, 0, "{said}");
+            sign_and_record(&f, &claim, &ran, &out);
             let ended = pooled_runs(&f)[0].ended.clone().expect("ended");
             assert_eq!(
                 ended.outcomes.get("a:install"),
@@ -14963,7 +14170,7 @@ fn init_actions_writes_both_workflows_and_the_pool() {
                 "names [signers.github] and no pool on GitHub",
             ),
             (
-                "\n[pools.github]\ncodebuild = { project = \"sluice-run\" }\nsigner = \"aws\"\n",
+                "\n[pools.github]\nhosts = {}\nsigner = \"studio\"\n",
                 "names [pools.github], which is no pool on GitHub",
             ),
         ] {
@@ -15103,8 +14310,7 @@ const EARLIER_SLUICE_PR: &str = include_str!("../profiles/github/earlier-sluice-
 /// wrote, each with a run job named `run` holding the same steps,
 /// `sluice.yml`'s with `packages: write`, are left unless forced; forced,
 /// each is written as this sluice writes it, with those steps carried into
-/// its `checks` job's room and `sluice.yml`'s `checks` job keeping
-/// `packages: write`.
+/// its `checks` job's room and no permission carried.
 #[test]
 fn init_actions_keeps_the_repositorys_own_steps() {
     support::in_kit(|kit| {
@@ -15157,10 +14363,7 @@ fn init_actions_keeps_the_repositorys_own_steps() {
         let (code, said) = init_actions(&f, dir.as_path(), true);
         assert_eq!(code, 0, "{said}");
         assert!(
-            said.contains(
-                "sluice.yml: written, with the repository's own steps and the run job's \
-                 packages: write"
-            ),
+            said.contains("sluice.yml: written, with the repository's own steps\n"),
             "{said}"
         );
         assert!(
@@ -15168,13 +14371,7 @@ fn init_actions_keeps_the_repositorys_own_steps() {
             "{said}"
         );
         assert!(!said.contains("are not carried"), "{said}");
-        let checks = "  checks:\n    if: github.event_name == 'workflow_dispatch'\n    \
-                      runs-on: ${{ inputs.runner }}\n    permissions:\n      contents: read\n";
-        assert_eq!(ours.matches(checks).count(), 1, "{ours}");
-        assert_eq!(
-            std::fs::read_to_string(&at).unwrap(),
-            ours.replacen(checks, &format!("{checks}      packages: write\n"), 1)
-        );
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), ours);
         let runners = std::collections::BTreeMap::from([(
             "linux-x64".to_string(),
             "ubuntu-24.04".to_string(),
@@ -15243,590 +14440,48 @@ fn init_actions_refuses_own_steps_that_leave_the_run_job() {
     });
 }
 
-/// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another`:
-/// `packages: write` after `contents: read` in the `checks` job, its token
-/// writing the repository's packages, reads as sluice writes it and
-/// `--force` keeps it, over an earlier sluice's run job too; in the sign
-/// job, or `id-token: write` in its place, the workflow differs.
+/// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another`: a
+/// permission that writes, `packages: write` or `id-token: write`, in the
+/// `checks` job, which runs the combination's code, makes the workflow
+/// differ. `--force` drops it and keeps the repository's own steps. A
+/// permission added to the sign job differs too.
 #[test]
-fn init_actions_takes_the_run_jobs_packages_write_alone() {
+fn init_actions_takes_no_permission_beyond_its_own() {
     support::in_kit(|kit| {
         let f = setup();
         let dir = copy_with(&kit, INIT_POLICY);
         let (code, said) = init_actions(&f, dir.as_path(), false);
         assert_eq!(code, 0, "{said}");
         let at = dir.as_path().join(".github/workflows/sluice.yml");
-        let written = std::fs::read_to_string(&at).unwrap();
-        let checks = "  checks:\n    if: github.event_name == 'workflow_dispatch'\n    \
-                      runs-on: ${{ inputs.runner }}\n    permissions:\n      contents: read\n";
-        assert_eq!(written.matches(checks).count(), 1, "{written}");
-        let packages = written.replacen(checks, &format!("{checks}      packages: write\n"), 1);
-        std::fs::write(&at, &packages).unwrap();
-        let (code, said) = init_actions(&f, dir.as_path(), false);
-        assert_eq!(code, 0, "{said}");
-        assert!(
-            said.contains("sluice.yml: as sluice writes it, with the run job's packages: write"),
-            "{said}"
-        );
-        // Forced, the line is kept, and over an earlier sluice's run job,
-        // carried into `checks`.
-        let (code, said) = init_actions(&f, dir.as_path(), true);
-        assert_eq!(code, 0, "{said}");
-        assert_eq!(std::fs::read_to_string(&at).unwrap(), packages);
-        let run = "  run:\n    if: github.event_name == 'workflow_dispatch'\n    \
-                   runs-on: ${{ inputs.runner }}\n    permissions:\n      contents: read\n";
-        let earlier = EARLIER_SLUICE.replacen(run, &format!("{run}      packages: write\n"), 1);
-        assert_ne!(earlier, EARLIER_SLUICE);
-        std::fs::write(&at, &earlier).unwrap();
-        let (code, said) = init_actions(&f, dir.as_path(), true);
-        assert_eq!(code, 0, "{said}");
-        assert_eq!(std::fs::read_to_string(&at).unwrap(), packages);
-
-        // `id-token: write` there instead differs.
-        let identity = written.replacen(checks, &format!("{checks}      id-token: write\n"), 1);
-        std::fs::write(&at, &identity).unwrap();
-        let (code, said) = init_actions(&f, dir.as_path(), false);
-        assert_eq!(code, FAILED, "{said}");
-        assert!(said.contains("holds \"id-token: write\""), "{said}");
-        // In the sign job, `packages: write` differs too.
-        let sign = "    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n";
-        assert_eq!(written.matches(sign).count(), 1, "the sign job");
-        let signs = written.replacen(sign, &format!("{sign}      packages: write\n"), 1);
-        std::fs::write(&at, &signs).unwrap();
-        let (code, said) = init_actions(&f, dir.as_path(), false);
-        assert_eq!(code, FAILED, "{said}");
-        assert!(said.contains("holds \"packages: write\""), "{said}");
-    });
-}
-
-/// A working copy holding `policy`, its origin `acme/widgets` on GitHub,
-/// for `sluice init codebuild`: its repository written as the files gix
-/// reads a remote's address from, with no git started.
-fn codebuild_copy(kit: &weir_resident::kit::Kit, policy: &str) -> std::path::PathBuf {
-    let dir = copy_with(kit, policy);
-    let git = dir.as_path().join(".git");
-    for sub in ["objects", "refs/heads", "refs/tags"] {
-        std::fs::create_dir_all(git.join(sub)).unwrap();
-    }
-    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-    std::fs::write(
-        git.join("config"),
-        "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\
-         [remote \"origin\"]\n\turl = https://github.com/acme/widgets.git\n\
-         \tfetch = +refs/heads/*:refs/remotes/origin/*\n",
-    )
-    .unwrap();
-    dir
-}
-
-/// `sluice init codebuild` in `dir`, with `more` after it.
-fn init_codebuild(f: &Fakes, dir: &std::path::Path, more: &[&str]) -> (i32, String) {
-    let mut args = vec!["init", "codebuild", "--worktree", dir.to_str().unwrap()];
-    args.extend(more);
-    sluice(f, &args)
-}
-
-/// A repository with no pool gets the template for the systems given, one
-/// fleet and one run project each, naming the release that writes it and
-/// the repository its builds clone; how to deploy it, the secret to fill
-/// and `sluice init codebuild --stack` said; with no systems given, each
-/// `[systems]` names that CodeBuild runs on Linux, the others said.
-#[test]
-fn init_codebuild_writes_the_stack() {
-    support::in_kit(|kit| {
-        use sluice::profiles::codebuild::template::{self, System};
-        let f = setup();
-        let dir = codebuild_copy(&kit, INIT_POLICY);
-        let (code, said) = init_codebuild(&f, dir.as_path(), &["--systems", "linux-x64"]);
-        assert_eq!(code, 0, "{said}");
-        let written =
-            std::fs::read_to_string(dir.as_path().join(".config/sluice-codebuild.yml")).unwrap();
-        let x64 = System::linux("linux-x64", "linux", "x86_64").unwrap();
-        assert_eq!(
-            written,
-            template::render(&fakes(), "acme/widgets", std::slice::from_ref(&x64))
-        );
-        assert_eq!(written.matches("Type: AWS::CodeBuild::Fleet").count(), 1);
-        assert!(written.contains("RunLinuxX64:") && !written.contains("RunLinuxArm64:"));
-        assert!(
-            said.contains("written, a fleet and a run project for linux-x64"),
-            "{said}"
-        );
-        assert!(
-            said.contains("aws cloudformation deploy --template-file .config/sluice-codebuild.yml"),
-            "{said}"
-        );
-        assert!(
-            said.contains("aws secretsmanager put-secret-value --secret-id sluice-app-key"),
-            "{said}"
-        );
-        assert!(
-            said.contains("sluice init codebuild --stack sluice"),
-            "{said}"
-        );
-        assert!(
-            said.contains(
-                "--parameter-overrides StartPrincipal=<the ARN the hosts that may run the branch's \
-                 queue reach AWS as>"
-            ),
-            "{said}"
-        );
-        assert!(
-            said.contains(
-                "name the profile that assumes the stack's start role as [aws] profile on each host \
-                 that may run the branch's queue"
-            ),
-            "{said}"
-        );
-        assert!(
-            !said
-                .to_lowercase()
-                .split(|c: char| !c.is_alphanumeric())
-                .any(|w| ["lead", "leads", "leading", "led"].contains(&w)),
-            "{said}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
-            INIT_POLICY,
-            "the policy is the stack's to name"
-        );
-        let (code, said) = init_codebuild(&f, dir.as_path(), &["--systems", "linux-x64"]);
-        assert_eq!(code, 0, "{said}");
-        assert!(
-            said.contains("sluice-codebuild.yml: as sluice writes it"),
-            "{said}"
-        );
-
-        // The policy's systems: each CodeBuild runs on Linux, and the others
-        // named.
-        let systems = format!(
-            "{INIT_POLICY}\n[systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n\
-             linux-arm64 = {{ os = \"linux\", arch = \"aarch64\" }}\n\
-             macos-arm64 = {{ os = \"macos\", arch = \"aarch64\" }}\n"
-        );
-        let dir = codebuild_copy(&kit, &systems);
-        let (code, said) = init_codebuild(&f, dir.as_path(), &[]);
-        assert_eq!(code, 0, "{said}");
-        let written =
-            std::fs::read_to_string(dir.as_path().join(".config/sluice-codebuild.yml")).unwrap();
-        assert!(written.contains("RunLinuxX64:") && written.contains("RunLinuxArm64:"));
-        assert!(
-            said.contains("a fleet and a run project for linux-arm64, linux-x64"),
-            "{said}"
-        );
-        assert!(
-            said.contains(
-                "CodeBuild runs no Linux fleet for macos-arm64 (macos aarch64); it is left out"
-            ),
-            "{said}"
-        );
-        let e = sluice_err(
-            &f,
-            &[
-                "init",
-                "codebuild",
-                "--worktree",
-                dir.as_path().to_str().unwrap(),
-                "--systems",
-                "macos-arm64",
-            ],
-        );
-        assert!(
-            e.contains("CodeBuild runs no Linux fleet for macos-arm64"),
-            "{e}"
-        );
-    });
-}
-
-/// The stack that `sluice init codebuild` writes downloads the release of
-/// the version that the writing sluice's package names, and its
-/// description names that sluice
-/// (`a-tool-reads-its-version-from-the-package-that-installed-it`).
-#[test]
-fn init_codebuild_pins_the_version_its_package_names() {
-    support::in_kit(|kit| {
-        let f = setup();
-        let dir = codebuild_copy(&kit, INIT_POLICY);
-        let (code, said) = as_sluice_of(Some("9.8.7"), || {
-            init_codebuild(&f, dir.as_path(), &["--systems", "linux-x64"])
-        });
-        assert_eq!(code, 0, "{said}");
-        let written =
-            std::fs::read_to_string(dir.as_path().join(".config/sluice-codebuild.yml")).unwrap();
-        for words in [
-            "written by sluice 9.8.7",
-            "SLUICE_VERSION: \"9.8.7\"",
-            "/releases/download/v$SLUICE_VERSION/",
+        let ours = with_own_steps(OWN_STEPS);
+        let checks = "  checks:\n    runs-on: ${{ inputs.runner }}\n    permissions:\n      \
+                      contents: read\n";
+        let sign = "    runs-on: ubuntu-latest\n    permissions:\n      actions: read\n";
+        for (job, more) in [
+            (checks, "packages: write"),
+            (checks, "id-token: write"),
+            (sign, "deployments: write"),
         ] {
-            assert!(written.contains(words), "{words:?} in {written}");
+            assert_eq!(ours.matches(job).count(), 1, "{ours}");
+            let asks = ours.replacen(job, &format!("{job}      {more}\n"), 1);
+            std::fs::write(&at, &asks).unwrap();
+            let (code, said) = init_actions(&f, dir.as_path(), false);
+            assert_eq!(code, FAILED, "{said}");
+            assert!(said.contains(&format!("holds \"{more}\"")), "{said}");
+            assert_eq!(std::fs::read_to_string(&at).unwrap(), asks, "left");
+            let (code, said) = init_actions(&f, dir.as_path(), true);
+            assert_eq!(code, 0, "{said}");
+            assert_eq!(std::fs::read_to_string(&at).unwrap(), ours);
         }
     });
 }
 
-/// `sluice init codebuild`, with `--stack` or without, and `sluice pool
-/// check` from a sluice whose package names no version write no stack or
-/// policy and read no pool, exit 2, and say they need a sluice installed
-/// from a release, naming its revision.
-#[test]
-fn pool_setup_refuses_a_sluice_of_no_version() {
-    support::in_kit(|kit| {
-        let f = setup();
-        let dir = codebuild_copy(&kit, INIT_POLICY);
-        let (code, said) = as_sluice_of(None, || {
-            init_codebuild(&f, dir.as_path(), &["--systems", "linux-x64"])
-        });
-        assert_eq!(code, 2, "{said}");
-        assert!(said.contains(&needs_a_release("init codebuild")), "{said}");
-        assert!(
-            !dir.as_path().join(".config/sluice-codebuild.yml").exists(),
-            "a stack written"
-        );
-    });
-    support::in_kit(|kit| {
-        let aws = support::aws::FakeAws::new();
-        aws.with_key("alias/sluice-sign");
-        aws.point_here();
-        let f = setup();
-        let dir = codebuild_copy(&kit, INIT_POLICY);
-        let (code, said) = as_sluice_of(None, || {
-            init_codebuild(
-                &f,
-                dir.as_path(),
-                &["--stack", "sluice", "--region", "us-east-1"],
-            )
-        });
-        assert_eq!(code, 2, "{said}");
-        assert!(
-            said.contains(&needs_a_release("init codebuild --stack")),
-            "{said}"
-        );
-        assert!(aws.operations().is_empty(), "{:?}", aws.operations());
-        assert_eq!(
-            std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
-            INIT_POLICY,
-            "the policy written"
-        );
-    });
-    let (aws, key) = fleet_deployed();
-    let f = Fakes::new();
-    let policy = fleet_policy(&support::aws::public(&key), "");
-    f.world.init("main", &[(POLICY_PATH, policy.as_str())]);
-    let (code, said) = as_sluice_of(None, || sluice(&f, &["pool", "check", "main"]));
-    assert_eq!(code, 2, "{said}");
-    assert!(said.contains(&needs_a_release("pool check")), "{said}");
-    assert!(aws.operations().is_empty(), "{:?}", aws.operations());
-}
-
-/// A template already there: one that differs is left, said how, exit 1,
-/// and written with `--force`.
-#[test]
-fn init_codebuild_leaves_a_differing_template_unless_forced() {
-    support::in_kit(|kit| {
-        use sluice::profiles::codebuild::template::{self, System};
-        let f = setup();
-        let dir = codebuild_copy(&kit, INIT_POLICY);
-        let x64 = System::linux("linux-x64", "linux", "x86_64").unwrap();
-        let wants = template::render(&fakes(), "acme/widgets", std::slice::from_ref(&x64));
-        let edited = wants.replace("    Default: 4\n", "    Default: 12\n");
-        assert_ne!(edited, wants);
-        std::fs::write(dir.as_path().join(".config/sluice-codebuild.yml"), &edited).unwrap();
-        let (code, said) = init_codebuild(&f, dir.as_path(), &[]);
-        assert_eq!(code, FAILED, "{said}");
-        assert!(
-            said.contains("sluice-codebuild.yml: left as it is; line ")
-                && said.contains(
-                    "holds \"Default: 12\", where sluice writes \"Default: 4\"; --force writes it"
-                ),
-            "{said}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.as_path().join(".config/sluice-codebuild.yml")).unwrap(),
-            edited
-        );
-        let (code, said) = init_codebuild(&f, dir.as_path(), &["--force"]);
-        assert_eq!(code, 0, "{said}");
-        assert_eq!(
-            std::fs::read_to_string(dir.as_path().join(".config/sluice-codebuild.yml")).unwrap(),
-            wants
-        );
-    });
-}
-
-/// A template whose linux-x64 run project holds commands of the
-/// repository's between its `# sluice:` lines reads as sluice writes it;
-/// forced for linux-x64 and linux-arm64, linux-x64's run project holds them
-/// and linux-arm64's none; forced for linux-arm64 alone, linux-x64's are
-/// said and not carried; and the deploy command names RunPolicies.
-#[test]
-fn init_codebuild_keeps_the_repositorys_own_commands() {
-    support::in_kit(|kit| {
-        use sluice::profiles::codebuild::template::{self, System};
-        let f = setup();
-        let dir = codebuild_copy(&kit, INIT_POLICY);
-        let at = dir.as_path().join(".config/sluice-codebuild.yml");
-        let (code, said) = init_codebuild(&f, dir.as_path(), &["--systems", "linux-x64"]);
-        assert_eq!(code, 0, "{said}");
-        assert!(
-            said.contains("RunPolicies=<the ARNs of the managed policies your own commands"),
-            "{said}"
-        );
-        let open = format!("                {}\n", template::ROOM_OPEN);
-        let own = "                - ./push \"$SLUICE_CHECKOUT\"\n";
-        let written = std::fs::read_to_string(&at).unwrap();
-        assert_eq!(written.matches(&open).count(), 1, "{written}");
-        let ours = written.replacen(&open, &format!("{open}{own}"), 1);
-        std::fs::write(&at, &ours).unwrap();
-        let (code, said) = init_codebuild(&f, dir.as_path(), &["--systems", "linux-x64"]);
-        assert_eq!(code, 0, "{said}");
-        assert!(
-            said.contains(
-                "sluice-codebuild.yml: as sluice writes it, with the repository's own commands"
-            ),
-            "{said}"
-        );
-        assert_eq!(std::fs::read_to_string(&at).unwrap(), ours, "left");
-
-        let (code, said) = init_codebuild(
-            &f,
-            dir.as_path(),
-            &["--systems", "linux-x64", "linux-arm64", "--force"],
-        );
-        assert_eq!(code, 0, "{said}");
-        assert!(
-            said.contains("written, a fleet and a run project for linux-x64, linux-arm64, with the repository's own commands"),
-            "{said}"
-        );
-        let both = std::fs::read_to_string(&at).unwrap();
-        let x64 = System::linux("linux-x64", "linux", "x86_64").unwrap();
-        let arm = System::linux("linux-arm64", "linux", "aarch64").unwrap();
-        let rendered = template::render(&fakes(), "acme/widgets", &[x64, arm]);
-        assert_eq!(both, rendered.replacen(&open, &format!("{open}{own}"), 1));
-        let arm_at = both.find("  # system linux-arm64\n").unwrap();
-        assert!(
-            both[..arm_at].contains(&format!("{open}{own}")),
-            "linux-x64's commands in its own room"
-        );
-        assert!(
-            !both[arm_at..].contains(own),
-            "linux-arm64's room holds none"
-        );
-
-        let (code, said) =
-            init_codebuild(&f, dir.as_path(), &["--systems", "linux-arm64", "--force"]);
-        assert_eq!(code, 0, "{said}");
-        assert!(
-            said.contains("the repository's own commands of the run project for linux-x64, which it no longer writes, are not carried"),
-            "{said}"
-        );
-        assert!(!std::fs::read_to_string(&at).unwrap().contains(own));
-    });
-}
-
-/// A deployed stack: the stack's key read by its alias, and the signer,
-/// its ARN and public half, and the pool, its region, sign project and run
-/// project, appended to the policy, its own lines untouched; again,
-/// nothing changes; a key of another spec refused, with nothing written.
-#[test]
-fn init_codebuild_from_a_stack_appends_the_pool() {
-    support::in_kit(|kit| {
-        let aws = support::aws::FakeAws::new();
-        let key = aws.with_key("alias/sluice-sign");
-        aws.point_here();
-        let f = setup();
-        let dir = codebuild_copy(&kit, INIT_POLICY);
-        let (code, said) = init_codebuild(
-            &f,
-            dir.as_path(),
-            &["--stack", "sluice", "--region", "us-east-1"],
-        );
-        assert_eq!(code, 0, "{said}");
-        assert!(said.contains(support::aws::KEY), "{said}");
-        assert!(said.contains("sluice pool check"), "{said}");
-        assert!(
-            said.contains(
-                "a branch's `trust` names codebuild and the signer the hosts that may run its queue \
-                 sign as, its `systems` naming theirs where agents run their checks on them, or \
-                 `systems = []` where they only run its queue, and the branch's `systems` the \
-                 systems its runs need"
-            ),
-            "{said}"
-        );
-        assert_eq!(aws.operations(), ["GetPublicKey"]);
-        let asked: serde_json::Value = serde_json::from_str(&aws.requests()[0].body).unwrap();
-        assert_eq!(asked["KeyId"], "alias/sluice-sign");
-        let policy = std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap();
-        assert!(
-            policy.starts_with(INIT_POLICY),
-            "its own lines untouched: {policy}"
-        );
-        let p = sluice_core::policy::Policy::parse(&policy).expect("the policy parses");
-        let signer = &p.signers["codebuild"];
-        assert_eq!(signer.identity.0, "kms");
-        let sluice_seams::Setting::Tables(t) = &signer.identity.1 else {
-            panic!("{:?}", signer.identity)
-        };
-        assert_eq!(
-            t[0]["key"],
-            sluice_seams::Setting::Text(support::aws::KEY.into())
-        );
-        assert_eq!(
-            t[0]["public"],
-            sluice_seams::Setting::Text(support::aws::public(&key))
-        );
-        assert_eq!(p.pools.len(), 1);
-        let pool = &p.pools[0];
-        assert_eq!(
-            (pool.name.as_str(), pool.signer.as_str()),
-            ("codebuild", "codebuild")
-        );
-        assert_eq!(pool.kind.0, "codebuild");
-        let sluice_seams::Setting::Tables(t) = &pool.kind.1 else {
-            panic!("{:?}", pool.kind)
-        };
-        assert_eq!(
-            t[0]["region"],
-            sluice_seams::Setting::Text("us-east-1".into())
-        );
-        assert_eq!(
-            t[0]["sign"],
-            sluice_seams::Setting::Text("sluice-sign".into())
-        );
-        assert_eq!(
-            pool.runners,
-            std::collections::BTreeMap::from([(
-                "linux-x64".to_string(),
-                "sluice-run-linux-x64".to_string()
-            )])
-        );
-
-        let (code, said) = init_codebuild(
-            &f,
-            dir.as_path(),
-            &["--stack", "sluice", "--region", "us-east-1"],
-        );
-        assert_eq!(code, 0, "{said}");
-        assert!(
-            said.contains("names [signers.codebuild] and [pools.codebuild] already"),
-            "{said}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.as_path().join(POLICY_PATH)).unwrap(),
-            policy
-        );
-
-        // A key of another spec: refused, the policy as it was.
-        aws.held.lock().unwrap().spec = Some("RSA_2048".into());
-        let other = codebuild_copy(&kit, INIT_POLICY);
-        let e = sluice_err(
-            &f,
-            &[
-                "init",
-                "codebuild",
-                "--worktree",
-                other.as_path().to_str().unwrap(),
-                "--stack",
-                "sluice",
-                "--region",
-                "us-east-1",
-            ],
-        );
-        assert!(e.contains("RSA_2048") && e.contains("ECC_NIST_P256"), "{e}");
-        assert_eq!(
-            std::fs::read_to_string(other.as_path().join(POLICY_PATH)).unwrap(),
-            INIT_POLICY
-        );
-    });
-}
-
-/// `main` on `origin` trusting the CodeBuild pool `codebuild`, its key's
-/// public half `public`, and `box`, the signer the hosts that may run its
-/// queue sign as, which may claim no system, testing as `rules` say.
-fn fleet_policy(public: &str, rules: &str) -> String {
-    format!(
-        "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
-         [branches.main]\nrequire = [\"#gate\"]\n{rules}timeout = \"45m\"\n\
-         trust = [\"box\", \"codebuild\"]\nremote = \"origin\"\nsystems = [\"linux-x64\"]\n\
-         \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\nsystems = []\n\
-         \n[signers.codebuild]\nkms = {{ key = \"{key}\", public = \"{public}\" }}\nsystems = [\"linux-x64\"]\n\
-         \n[pools.codebuild]\ncodebuild = {{ region = \"us-east-1\", sign = \"sluice-sign\" }}\nsigner = \"codebuild\"\n\
-         runners = {{ linux-x64 = \"sluice-run-linux-x64\" }}\n\
-         \n[systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n",
-        key = support::aws::KEY
-    )
-}
-
-/// A fake AWS holding the stack `sluice` for `acme/widgets`, its fleet
-/// growing to ten, the tests' host pointed at it.
-fn fleet_deployed() -> (support::aws::FakeAws, p256::ecdsa::SigningKey) {
-    let aws = support::aws::FakeAws::new();
-    let key = aws.with_key("alias/sluice-sign");
-    aws.deploy("sluice", "acme/widgets", 10);
-    aws.point_here();
-    (aws, key)
-}
-
-/// A branch that tests one combination at a time: with `batch = true` and
-/// `parallel = 3` beside a fleet growing to ten, `sluice pool check` says
-/// a branch on a fleet tests side by side, `batch = false` with
-/// `parallel = 10`, and exits 0 where every other line passes.
-#[test]
-fn pool_check_says_a_fleet_tests_side_by_side() {
-    let (aws, key) = fleet_deployed();
-    let f = Fakes::new();
-    let policy = fleet_policy(&support::aws::public(&key), "batch = true\nparallel = 3\n");
-    f.world.init("main", &[(POLICY_PATH, policy.as_str())]);
-    let (code, said) = sluice(&f, &["pool", "check", "main"]);
-    assert_eq!(code, 0, "{said}");
-    assert!(!said.contains("failed"), "{said}");
-    for line in [
-        "ok      main's queue is run by a host signing as box",
-        "ok      [pools.codebuild] is reached in us-east-1 as arn:aws:sts::111122223333:assumed-role/sluice-start/host",
-        "ok      sluice-run-linux-x64 runs linux-x64 on the reserved-capacity fleet sluice-linux-x64, LINUX_EC2",
-        "ok      sluice-run-linux-x64's buildspec is as sluice",
-        "ok      sluice-run-linux-x64 may take 90 minutes, longer than the branch's timeout of 45",
-        "ok      sluice-sign's buildspec is as sluice",
-        "is ECC_NIST_P256, SIGN_VERIFY, and its public half is the one [signers.codebuild] lists",
-        "note    a branch on a fleet tests side by side: batch = false, with parallel = 10, the fleets' maximum",
-    ] {
-        assert!(said.contains(line), "{line}\n{said}");
-    }
-    let ops = aws.operations();
-    for op in [
-        "GetCallerIdentity",
-        "BatchGetProjects",
-        "BatchGetFleets",
-        "GetPublicKey",
-    ] {
-        assert!(ops.iter().any(|o| o == op), "{op}: {ops:?}");
-    }
-
-    // Side by side at the fleets' size: nothing to say.
-    let f = Fakes::new();
-    let policy = fleet_policy(
-        &support::aws::public(&key),
-        "batch = false\nparallel = 10\n",
-    );
-    f.world.init("main", &[(POLICY_PATH, policy.as_str())]);
-    let (code, said) = sluice(&f, &["pool", "check", "main"]);
-    assert_eq!(code, 0, "{said}");
-    assert!(!said.contains("note"), "{said}");
-}
-
-/// satisfies: `no-host-signs-as-a-key-service-signer`: with `main` trusting
-/// the pool's signer alone, `sluice pool check main` says no host can run
-/// its queue and exits 1.
+/// With `main` trusting the pool's signer alone, `sluice pool check main`
+/// says no host can run its queue and exits 1.
 #[test]
 fn pool_check_names_a_branch_whose_queue_no_host_can_run() {
-    let (_aws, key) = fleet_deployed();
     let f = Fakes::new();
-    let policy = fleet_policy(
-        &support::aws::public(&key),
-        "batch = false\nparallel = 10\n",
-    )
-    .replace(
-        "trust = [\"box\", \"codebuild\"]",
-        "trust = [\"codebuild\"]",
-    );
+    let policy = POOLED.replace("trust = [\"box\", \"forge\"]", "trust = [\"forge\"]");
     f.world.init("main", &[(POLICY_PATH, policy.as_str())]);
     let (code, said) = sluice(&f, &["pool", "check", "main"]);
     assert_eq!(code, FAILED, "{said}");
@@ -15837,102 +14492,6 @@ fn pool_check_names_a_branch_whose_queue_no_host_can_run() {
              the pool's, naming their system where agents run their checks on them, or with \
              systems = [] where they only run its queue"
         ),
-        "{said}"
-    );
-    assert_eq!(said.matches("failed").count(), 1, "{said}");
-}
-
-/// A key the policy does not list: the key KMS answers differs from the
-/// half `[signers.codebuild]` lists, and `sluice pool check` names the key
-/// and exits 1.
-#[test]
-fn pool_check_names_a_key_the_policy_does_not_list() {
-    let (_aws, _key) = fleet_deployed();
-    let another = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
-    let f = Fakes::new();
-    let policy = fleet_policy(
-        &support::aws::public(&another),
-        "batch = false\nparallel = 10\n",
-    );
-    f.world.init("main", &[(POLICY_PATH, policy.as_str())]);
-    let (code, said) = sluice(&f, &["pool", "check", "main"]);
-    assert_eq!(code, FAILED, "{said}");
-    assert!(
-        said.contains(&format!(
-            "failed  the key {}'s public half is not the one [signers.codebuild] lists",
-            support::aws::KEY
-        )),
-        "{said}"
-    );
-    assert_eq!(said.matches("failed").count(), 1, "{said}");
-}
-
-/// The deployed run project's buildspec with `lines` between its
-/// `# sluice:` lines.
-fn run_buildspec_with(aws: &support::aws::FakeAws, lines: &str) {
-    use sluice::profiles::codebuild::template;
-    let mut held = aws.held.lock().unwrap();
-    let project = held
-        .projects
-        .iter_mut()
-        .find(|p| p["name"] == "sluice-run-linux-x64")
-        .unwrap();
-    let had = project["source"]["buildspec"].as_str().unwrap().to_string();
-    let open = format!("      {}\n", template::ROOM_OPEN);
-    assert_eq!(had.matches(&open).count(), 1, "{had}");
-    project["source"]["buildspec"] =
-        serde_json::Value::String(had.replacen(&open, &format!("{open}{lines}"), 1));
-}
-
-/// A run project's buildspec as sluice writes it but for a command of the
-/// repository's between its `# sluice:` lines passes, said so.
-#[test]
-fn pool_check_reads_a_buildspec_with_the_repositorys_own_commands() {
-    let (aws, key) = fleet_deployed();
-    run_buildspec_with(&aws, "      - ./push \"$SLUICE_CHECKOUT\"\n");
-    let f = Fakes::new();
-    let policy = fleet_policy(
-        &support::aws::public(&key),
-        "batch = false\nparallel = 10\n",
-    );
-    f.world.init("main", &[(POLICY_PATH, policy.as_str())]);
-    let (code, said) = sluice(&f, &["pool", "check", "main"]);
-    assert_eq!(code, 0, "{said}");
-    assert!(
-        said.contains(&format!(
-            "ok      sluice-run-linux-x64's buildspec is as sluice {} writes it, cloning acme/widgets, with the repository's own commands",
-            fakes()
-        )),
-        "{said}"
-    );
-    assert!(!said.contains("failed"), "{said}");
-}
-
-/// A line between a run project's `# sluice:` lines at the buildspec's top
-/// level, outside its commands, fails, naming the run project and the line.
-#[test]
-fn pool_check_names_own_commands_that_leave_the_buildspec() {
-    let (aws, key) = fleet_deployed();
-    run_buildspec_with(&aws, "      - ./push\nartifacts:\n");
-    let line = aws.held.lock().unwrap().projects[0]["source"]["buildspec"]
-        .as_str()
-        .unwrap()
-        .lines()
-        .position(|l| l == "artifacts:")
-        .unwrap()
-        + 1;
-    let f = Fakes::new();
-    let policy = fleet_policy(
-        &support::aws::public(&key),
-        "batch = false\nparallel = 10\n",
-    );
-    f.world.init("main", &[(POLICY_PATH, policy.as_str())]);
-    let (code, said) = sluice(&f, &["pool", "check", "main"]);
-    assert_eq!(code, FAILED, "{said}");
-    assert!(
-        said.contains(&format!(
-            "failed  sluice-run-linux-x64's buildspec: its line {line}, \"artifacts:\" leaves its post_build commands"
-        )),
         "{said}"
     );
     assert_eq!(said.matches("failed").count(), 1, "{said}");
@@ -15981,95 +14540,6 @@ fn init_actions_keeps_a_pool_the_policy_names() {
                 "{pr}"
             );
         }
-    });
-}
-
-/// satisfies: `a-pull-requests-head-run-counts-by-its-key`: a pull
-/// request's head run, run and signed with no claim, has its bundle added
-/// among the pool's signer's runs, and no state is written.
-#[test]
-fn job_record_of_a_head_adds_its_bundle_with_no_claim() {
-    support::in_kit(|kit| {
-        use base64::Engine as _;
-        let f = Fakes::new();
-        pooled(&f, &["a"]);
-        let head = f.world.tip("main");
-        let out = support::folder(&kit, "job-head");
-        let ran = out.as_path().join("sluice-run");
-        let sign = out.as_path().join("sluice-sign");
-        let checkout = out.as_path().join("sluice-checkout");
-        let version = f.world.version("main");
-        for args in [
-            vec![
-                "job",
-                "run",
-                "--head",
-                head.as_str(),
-                "--branch",
-                "main",
-                "--system",
-                "macos-arm64",
-                "--out",
-                ran.to_str().unwrap(),
-                "--checkout",
-                checkout.to_str().unwrap(),
-            ],
-            vec![
-                "job",
-                "sign",
-                "--head",
-                head.as_str(),
-                "--branch",
-                "main",
-                "--system",
-                "macos-arm64",
-                "--from",
-                ran.to_str().unwrap(),
-                "--out",
-                sign.to_str().unwrap(),
-            ],
-        ] {
-            let (code, said) = sluice(&f, &args);
-            assert_eq!(code, 0, "{said}");
-        }
-        let run: sluice::signing::statement::Run =
-            serde_json::from_slice(&std::fs::read(sign.join("predicate.json")).unwrap()).unwrap();
-        assert_eq!(run.claim, None);
-        assert_eq!(run.combination, head);
-        let payload = base64::engine::general_purpose::STANDARD
-            .encode(serde_json::to_vec(&sluice::signing::statement::Statement::of(run)).unwrap());
-        let bundle = out.as_path().join("bundle.json");
-        std::fs::write(
-            &bundle,
-            serde_json::json!({
-                "dsseEnvelope": { "payloadType": "application/vnd.in-toto+json", "payload": payload, "signatures": [] },
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let (code, said) = sluice(
-            &f,
-            &[
-                "job",
-                "record",
-                "--head",
-                head.as_str(),
-                "--branch",
-                "main",
-                "--bundle",
-                bundle.to_str().unwrap(),
-            ],
-        );
-        assert_eq!(code, 0, "{said}");
-        let adds = f.world.signed_adds();
-        assert_eq!(adds.len(), 1);
-        assert_eq!(adds[0].0, "forge");
-        assert!(
-            adds[0].1.starts_with(&format!("{head}/macos-arm64/")),
-            "{}",
-            adds[0].1
-        );
-        assert_eq!(f.world.version("main"), version, "no state written");
     });
 }
 
@@ -16192,6 +14662,59 @@ fn a_bolt_is_made_landed_on_and_deleted() {
         let (_, out) = sluice(&f, &["status", "main", "--json"]);
         assert_eq!(json(&out)["gone"], false, "{out}");
     }
+}
+
+/// A name that a branch holds is refused with the command that frees it, in
+/// words and in the JSON answer, and with what uses the branch where something
+/// does. That command moves the branch aside and says its new name, and the
+/// name is made again.
+#[test]
+fn a_refused_name_gives_the_command_that_frees_it() {
+    let f = bolts(false);
+    let create = ["branch", "create", "bolt/x", "--from", "main"];
+    let create_json = ["branch", "create", "bolt/x", "--from", "main", "--json"];
+    let frees = "sluice branch set-aside bolt/x";
+    let main = f.world.tip("main");
+    assert_eq!(sluice(&f, &create).0, 0);
+
+    let (code, out) = sluice(&f, &create);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains(&format!("`{frees}`")), "{out}");
+    let (code, out) = sluice(&f, &create_json);
+    assert_eq!(code, 2, "{out}");
+    let error = json(&out)["error"].clone();
+    assert_eq!(error["kind"], "refused", "{out}");
+    assert_eq!(error["frees_name"], frees, "{out}");
+    assert_eq!(error["next"][0], frees, "{out}");
+    assert!(error.get("in_use").is_none(), "{out}");
+
+    f.world.check_out("/w/bolt", Some("bolt/x"));
+    let (code, out) = sluice(&f, &create);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("the worktree /w/bolt is on it"), "{out}");
+    let (_, out) = sluice(&f, &create_json);
+    let error = json(&out)["error"].clone();
+    assert_eq!(error["frees_name"], frees, "{out}");
+    assert_eq!(error["in_use"]["worktree"], "/w/bolt", "{out}");
+    let (code, out) = sluice(&f, &["branch", "set-aside", "bolt/x", "--json"]);
+    assert_eq!(code, 2, "{out}");
+    let error = json(&out)["error"].clone();
+    assert_eq!(error["in_use"]["worktree"], "/w/bolt", "{out}");
+    f.world.check_out("/w/bolt", None);
+
+    let (code, out) = sluice(&f, &["branch", "set-aside", "bolt/x", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    assert_eq!(doc["branch"], "bolt/x", "{out}");
+    assert_eq!(doc["set_aside_as"], "ended/bolt/x", "{out}");
+    assert_eq!(doc["at"], main.as_str(), "{out}");
+    assert_eq!(sluice(&f, &create).0, 0);
+    let (code, out) = sluice(&f, &["branch", "set-aside", "bolt/x"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("aside to ended/bolt/x-2, at"), "{out}");
+    let (code, out) = sluice(&f, &["branch", "set-aside", "bolt/x"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("no branch bolt/x"), "{out}");
 }
 
 /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
@@ -16497,83 +15020,6 @@ fn push_and_set_aside_are_no_commands() {
     }
 }
 
-/// satisfies: `a-wait-reports-its-own-submissions-end-and-never-anothers`,
-/// `a-carried-submission-keeps-its-number-where-the-new-home-holds-none`:
-/// host b's own queue holds #1 while the branch's policy names no signers;
-/// a landing brings signers and `remote = "origin"`, and host a, with no
-/// records of its own, has #1 on origin. `sluice wait 1 --json` on b
-/// follows b's #1 as b's host process moves the queue, which carries it to
-/// origin under the next number: the wait follows it there, never origin's
-/// own #1, until it lands, exits as a landing, and its document is the
-/// record it has now, naming `was` 1 and `carried_from` this host's
-/// own files.
-#[test]
-fn a_wait_follows_its_submission_to_its_queues_new_home() {
-    let f = setup();
-    f.world.be_host("b");
-    work(&f, "unit/y", "agent-y", &[("plugin/y", Some("y"))]);
-    f.world.from_host("unit/y", "b");
-    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/y", "--no-wait"]);
-    assert_eq!(code, 0, "{out}");
-    assert_eq!(state_of(&f, 1), "queued");
-    let signed = POLICY.replace(
-        "trust = [\"open\", \"sandbox\", \"container\"]\n",
-        "trust = [\"box\"]\nremote = \"origin\"\n",
-    ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n";
-    f.world
-        .hand_commit(BRANCH, &[(POLICY_PATH, Some(signed.as_str()))]);
-    f.world.numbers_from(1);
-    f.world.be_host("a");
-    work(&f, "unit/x", "agent-x", &[("tests/x", Some("x"))]);
-    f.world.from_host("unit/x", "a");
-    let (code, out) = sluice(
-        &f,
-        &[
-            "submit",
-            BRANCH,
-            "--worktree",
-            "unit/x",
-            "--no-wait",
-            "--json",
-        ],
-    );
-    assert_eq!(code, 0, "{out}");
-    assert_eq!(json(&out)["id"], 1, "origin's own #1: {out}");
-
-    f.world.be_host("b");
-    f.world.signs_as("box");
-    let host = support::FakeHost {
-        peer: sluice_core::Peer {
-            signer: Some("box".into()),
-            ..sluice_core::Peer::default()
-        },
-        ..support::FakeHost::new(f.world.clone(), 0)
-    };
-    let cli =
-        Cli::try_parse_from(["sluice", "wait", "1", "--json", "--worktree", "unit/y"]).unwrap();
-    let mut out = Vec::new();
-    let code = run(
-        cli,
-        f.seams(),
-        &host,
-        &(),
-        &(),
-        &f.clock,
-        &Rounds(Cell::new(0)),
-        &mut out,
-    )
-    .unwrap();
-    let out = String::from_utf8(out).unwrap();
-    assert_eq!(code, LANDED, "{out}");
-    let last = out.rfind("\n{").map_or(0, |at| at + 1);
-    let doc = json(&out[last..]);
-    assert_eq!(doc["state"], "landed", "{doc}");
-    assert_eq!(doc["was"], 1, "{doc}");
-    assert_eq!(doc["carried_from"], "here", "{doc}");
-    assert_ne!(doc["id"], 1, "never origin's own #1: {doc}");
-    assert_eq!(doc["from"]["worktree"], "unit/y", "{doc}");
-}
-
 /// `main` on `origin`, its heavy checks in no gate: `#check-tools` and
 /// `#check-e2e` run in the pool `forge` alone, whose runners `RUNNERS` and
 /// systems `SYSTEMS` name.
@@ -16655,9 +15101,7 @@ fn from_the_pool(f: &Fakes, revision: &Rev, task: &str, passed: bool, when: &str
     };
     // The fakes sign a line as the host that records it does.
     f.world.signs_as("forge");
-    let s = f.sluice();
-    let recorded = s.seams().state.record_results(&to_line(&line));
-    recorded.expect("the result records");
+    f.world.record_results(&to_line(&line));
     f.world.signs_as("box");
 }
 
@@ -16690,6 +15134,7 @@ fn job_ends(f: &Fakes, results: &[(&str, bool)], why: &str, timed_out: bool) {
         report: Some(&report),
         at: Some("https://github.com/acme/widget/actions/runs/18234567890"),
         start: sluice_core::JobStart::Started,
+        signature: None,
     };
     let uncounted = sluice_core::Unsigned::Uncounted;
     assert!(pool_lead(f)

@@ -172,7 +172,7 @@ pub fn has_sluice(repository: &Path, programs: &crate::programs::Programs) -> Re
         Arc::new(crate::retry::Policy::command().recording_where_set()),
         programs,
     )?;
-    if !sluice_seams::State::branches(&bound.state)?.is_empty() {
+    if !bound.state.branches()?.is_empty() {
         return Ok(true);
     }
     let tips = bound.tips()?;
@@ -222,7 +222,7 @@ pub fn in_play(
         &sluice_core::SystemClock,
         asked.map(|asked| (asked, repository)),
     );
-    let stale = bound.state.stale_all();
+    let stale = bound.stale_all();
     Ok(super::tasks::Looked {
         refused: stale.values().next().map(ToString::to_string),
         stale,
@@ -472,8 +472,7 @@ mod tests {
                           [branches.main]\nrequired = [\"#gate\"]\ntrust = [\"a\"]\n\
                           remote = \"origin\"\n\n\
                           [branches.main.pull_requests]\nreviews = 0\n";
-            // `main`'s records with a submission in them, as another host
-            // wrote them to the remote.
+            // A submission to `main`, as another host decided it.
             let f = sluice_fakes::Fakes::new();
             let tip = f
                 .world
@@ -493,18 +492,7 @@ mod tests {
                 })
                 .unwrap()
                 .unwrap();
-            let files: Vec<(String, String)> = f
-                .world
-                .files("main")
-                .into_iter()
-                .map(|(path, bytes)| (path, String::from_utf8(bytes).unwrap()))
-                .collect();
-            let files: Vec<(&str, &str)> = files
-                .iter()
-                .map(|(p, c)| (p.as_str(), c.as_str()))
-                .collect();
-
-            // This host's clone, both as last fetched, its remote a GitHub
+            // This host's clone, as last fetched, its remote a GitHub
             // repository git reaches at a folder that is not there.
             let repo = crate::scratch_repo::ScratchRepo::at(&s.0.join("repo"));
             repo.config(&format!(
@@ -516,10 +504,6 @@ mod tests {
             let main = repo.commit(&[], &[(sluice_core::policy::POLICY_PATH, policy)]);
             repo.set_ref("refs/heads/main", &main);
             repo.set_ref("refs/remotes/origin/main", &main);
-            repo.set_ref(
-                "refs/sluice-fetched/origin/state/main",
-                &repo.commit(&[], &files),
-            );
             let common = std::fs::canonicalize(repo.git_dir()).unwrap();
 
             let instance = || Instance {
@@ -542,6 +526,8 @@ mod tests {
                 crate::store_build(),
             ));
             let tokens = crate::profiles::Tokens::default();
+            let bound = held_in(&common, instance(), &stores, &programs);
+            decided(&*bound.state, f.world.decided());
             let before = programs_called(&kit);
             state(&common, instance(), &tokens, &stores, &programs).unwrap();
             let called = programs_called(&kit)[before.len()..].to_vec();
@@ -551,10 +537,43 @@ mod tests {
                     || c.contains("not-there")),
                 "{called:?}"
             );
-            // The submission is in the records that it read.
+            // The submission is in the queue that it read.
             let looked = in_play(&common, instance(), &tokens, &stores, &programs, None).unwrap();
             assert!(looked.in_play, "{looked:?}");
         })
+    }
+
+    /// The repository at `common` bound over `stores`, as sluice host binds
+    /// it.
+    fn held_in(
+        common: &Path,
+        instance: crate::instance::Instance,
+        stores: &Arc<crate::profiles::Stores>,
+        programs: &crate::programs::Programs,
+    ) -> Bound {
+        Bound::open_holding(
+            common,
+            std::env::current_exe().unwrap(),
+            instance,
+            Arc::new(crate::retry::Policy::command()),
+            &crate::profiles::Tokens::default(),
+            Some(stores),
+            programs,
+        )
+        .unwrap()
+    }
+
+    /// Commits `decided`, decisions on `main` as another command made them,
+    /// to the store that `state` reads.
+    fn decided(state: &dyn sluice_seams::State, decided: Vec<sluice_events::v8::Decided>) {
+        let _lock = state.wait_lock("main").unwrap();
+        let commit = sluice_seams::StoreCommit {
+            read_at: state.read("main").unwrap().version,
+            decided,
+            ..Default::default()
+        };
+        let written = state.commit("main", commit).unwrap();
+        assert!(matches!(written, sluice_seams::Written::Written(_)));
     }
 
     /// Each program the kit's scripted child call was asked for so far,
@@ -575,8 +594,7 @@ mod tests {
     #[test]
     fn a_look_pushes_no_held_landing() {
         use sluice_core::line::Line;
-        use sluice_core::records::{LandingIntent, LandingRefused};
-        use sluice_seams::{Branch as _, State as _};
+        use sluice_seams::Branch as _;
         crate::in_kit(|kit, programs| {
             let s = Scratch::new(kit.state(), "held-landing");
             let policy = (
@@ -589,34 +607,6 @@ mod tests {
             repo.set_ref("refs/heads/main", &root);
             let common = std::fs::canonicalize(repo.git_dir()).unwrap();
             let instance = || crate::instance::Instance::from_file(None, 1).unwrap();
-            let bound = Bound::open_with(
-                &common,
-                std::env::current_exe().unwrap(),
-                instance(),
-                Arc::new(crate::retry::Policy::command()),
-                &programs,
-            )
-            .unwrap();
-            {
-                let _lock = bound.state.wait_lock("main").unwrap();
-                let mut line = Line::load("main", bound.state.read("main").unwrap()).unwrap();
-                line.doc.landing = Some(LandingIntent {
-                    ids: Vec::new(),
-                    from: root.clone(),
-                    to: landing,
-                    commits: Vec::new(),
-                    beside: false,
-                    covering: None,
-                    refused: Some(LandingRefused {
-                        words: "push declined".into(),
-                        at: "2026-12-12T09:00:00Z".into(),
-                    }),
-                });
-                bound
-                    .state
-                    .write("main", line.version, line.changes())
-                    .unwrap();
-            }
             let host = kit.state().join("host");
             std::fs::create_dir_all(&host).unwrap();
             let stores = Arc::new(crate::profiles::Stores::new(
@@ -625,6 +615,21 @@ mod tests {
                 sluice_store::drive::SPOKEN,
                 crate::store_build(),
             ));
+            let bound = held_in(&common, instance(), &stores, &programs);
+            let at = "2026-12-12T09:00:00Z";
+            let held = serde_json::json!({
+                "id": "0190b1c2-0001-7c3e-9e21-4f0d6b7c8a91", "repository": "scratch",
+                "branch": "main", "owner": null, "computer": "this-host", "at": at, "read": [],
+                "changes": [
+                    {
+                        "change": "LandingStarted", "beside": false, "commits": [],
+                        "covering": null, "from": root, "to": landing,
+                    },
+                    { "change": "LandingRefused", "at": at, "words": "push declined" },
+                ],
+            });
+            let held = serde_json::from_value(held).unwrap();
+            decided(&*bound.state, vec![held]);
             let tokens = crate::profiles::Tokens::default();
             let looked = in_play(&common, instance(), &tokens, &stores, &programs, None).unwrap();
             assert!(looked.held, "{looked:?}");

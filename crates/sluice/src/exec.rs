@@ -38,20 +38,15 @@ pub trait Host {
     /// The child call a command's own programs run through: `sluice
     /// host`'s, where every command but a pool's job runs.
     fn programs(&self) -> anyhow::Result<crate::programs::Programs>;
-    /// How a command reaches AWS for a CodeBuild pool: as the host's
-    /// `[aws]` settings, `settings`, name it.
-    fn aws(&self, settings: &crate::instance::Aws) -> crate::profiles::codebuild::sdk::Chain {
-        crate::profiles::codebuild::sdk::Chain::of(settings)
-    }
-
     /// sluice's host process, as this command asks it: through its socket,
     /// or, in the host process's own tasks and the tests' host, in place.
     fn host_process(&self) -> &dyn crate::host_process::HostProcess;
     /// Each run of `branch` a pool's job holds whose run ended with its
-    /// sign job done, recorded by this host from what the job left on its
-    /// run, before the branch's round reads its claims
-    /// (`the-leading-host-records-a-pools-signed-result`): what it said,
-    /// one line each. A host with no pool it can ask records none.
+    /// sign job done, recorded by this host from the signed result that the
+    /// job left in its pool's registry, before the branch's round reads its
+    /// claims
+    /// (`the-leading-host-records-a-pools-signed-result@493f8781b50e`): what
+    /// it said, one line each. A host with no pool it can ask records none.
     fn record_pool_ends(&self, _s: &Sluice<'_>, _branch: &str) -> Vec<String> {
         Vec::new()
     }
@@ -1098,7 +1093,7 @@ impl Exec<'_> {
             say(
                 out,
                 json,
-                &format!("  {}", words::failed_by(&f.task, &f.by)),
+                &format!("  {}", words::failed_by(&f.task, &f.by, 0)),
             )?;
         }
         if !report.missing.is_empty() {

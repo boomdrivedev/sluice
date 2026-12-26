@@ -2509,7 +2509,7 @@ impl Worker for RepositoryWorker {
         // A release whose words no pass has told yet keeps the worker, so
         // the next pass tells them.
         let report = report.map(|r| {
-            let stale = self.bound.state.stale_all();
+            let stale = self.bound.stale_all();
             crate::host_process::pass::Report {
                 refused: r
                     .refused
@@ -2746,9 +2746,6 @@ fn bind(
     )?;
     Ok(Bound {
         tests: bound.tests.with_room(RoomHandle::Here(room.clone())),
-        state: bound
-            .state
-            .map(|records| records.reading_results(crate::profiles::records::ResultsFrom::Indexed)),
         host_process: Box::new(Inside {
             room: room.clone(),
             named: named.clone(),
@@ -5185,7 +5182,7 @@ mod tests {
         fn remote(
             &self,
             remote: &str,
-        ) -> anyhow::Result<Box<dyn crate::profiles::github::request_refs::RemoteRefs + '_>>
+        ) -> anyhow::Result<Box<dyn crate::profiles::github::request_refs::ForgeRefs + '_>>
         {
             self.remote_url(remote)?;
             Ok(Box::new(GitHubsGit(self)))
@@ -5195,7 +5192,7 @@ mod tests {
     /// GitHub's git as the pull request driver fetches from it.
     struct GitHubsGit<'a>(&'a GitHub);
 
-    impl crate::profiles::github::request_refs::RemoteRefs for GitHubsGit<'_> {
+    impl crate::profiles::github::request_refs::ForgeRefs for GitHubsGit<'_> {
         fn name(&self) -> &str {
             "origin"
         }

@@ -2,24 +2,23 @@
 //! may name a tool (`each-seam-is-bound-by-naming-one-profile`).
 //!
 //! The branch is bound to [`local_refs`], or [`pushed_refs`] where its
-//! policy names a remote, through [`branches`]; the records to
-//! [`local_files`], the check to [`checks`], the place to [`places`] and the
-//! driver to [`worktrunk`].
+//! policy names a remote, through [`branches`]; the queue to the store of the
+//! repository's drive, with [`branch_git`] beside it; the check to
+//! [`checks`], the place to [`places`] and the driver to [`worktrunk`].
 
+pub mod branch_git;
 pub mod branches;
 pub mod checks;
-pub mod codebuild;
 pub mod fetches;
 pub mod git_read;
 pub mod github;
-pub mod local_files;
+pub mod lead_ref;
 pub mod local_refs;
 pub mod moon;
+pub mod no_records;
 pub mod places;
 pub mod pushed_refs;
-pub mod records;
 pub mod refusals;
-pub mod remote_refs;
 pub mod worktrunk;
 
 use std::io::Write;
@@ -42,7 +41,7 @@ pub use github::app::Tokens;
 /// The stores of the drives the host serves, which sluice's host process
 /// holds and each binding it makes commits its writes through.
 pub use sluice_store::drive::Stores;
-use sluice_store::{Previewed, Recorded};
+use sluice_store::{Previewed, StoreState};
 
 /// The variables a multiplexer's pane names its session by, as the
 /// driver profile reads them: what nothing started outside a pane
@@ -62,10 +61,11 @@ pub struct Bound {
     pub tests: checks::Checks,
     pub branch: branches::Branches,
     pub driver: Drivers,
-    /// The branch's records, which a binding sluice host makes commits
-    /// each write of to the store of the repository's drive; a binding
-    /// with no stores has the records alone.
-    pub state: Recorded<records::Records>,
+    /// The queue of each branch, in the store of the repository's drive; a
+    /// binding with no stores, a pool's job's, reads and keeps none.
+    pub state: Box<dyn sluice_seams::State + Send + Sync>,
+    /// What the state needs of Git, and what it read of each remote.
+    pub git: Arc<branch_git::BranchGit>,
     /// The pull request driver, which also takes pull requests in.
     pub pulls: Arc<github::pulls::Pulls>,
     /// sluice's host process, reached through its socket, or, in its
@@ -173,10 +173,9 @@ impl Bound {
     }
 
     /// As [`Bound::open_with`], its identity holding its tokens in `tokens`,
-    /// which other bindings of this process hold theirs in too, and each
-    /// write of its records committed to its drive's store among `stores`,
-    /// where it is given them, as sluice's host process gives each binding
-    /// it makes. Each program of its profiles runs through `programs`.
+    /// which other bindings of this process hold theirs in too, its queues
+    /// in its drive's store among `stores`, where it is given them, as
+    /// sluice's host process gives each binding it makes. Each program of its profiles runs through `programs`.
     pub fn open_holding(
         dir: &Path,
         program: PathBuf,
@@ -205,8 +204,7 @@ impl Bound {
     /// policy read only as far as guarding needs, every other field passed
     /// over (`the-protection-passes-what-it-cannot-read-said-once`), every
     /// call to a remote under `retry`, its identity holding its tokens in
-    /// `tokens`, and each write of its records committed to its drive's
-    /// store among `stores`.
+    /// `tokens`, and its queues in its drive's store among `stores`.
     pub fn guarding(
         dir: &Path,
         program: PathBuf,
@@ -244,7 +242,7 @@ impl Bound {
         let identity = app
             .clone()
             .map(|a| (a as Arc<dyn Identity>, program.clone()));
-        let forge = app.map(|a| a as Arc<dyn github::Forge>);
+        let forge = app.map(|a| a as Arc<dyn github::Forge + Send + Sync>);
         // The user's own directory, or the tests' folder standing for it,
         // holds back every read of a remote host that refused a fetch, for
         // each of the user's sluice host processes.
@@ -253,6 +251,18 @@ impl Bound {
             branches::Branches::open_as(dir, identity.clone(), retry.clone(), programs.clone())?
                 .sharing(user.clone());
         let common = branch.common_dir()?;
+        // Said once by the host process, whatever it binds the clone for.
+        if let Some(stores) = stores {
+            if stores.first(&format!("earlier {}", common.display())) {
+                match crate::earlier::found(branch.local()) {
+                    Ok(None) => {}
+                    Ok(Some(line)) => stores.say(&line),
+                    Err(e) => {
+                        stores.say(&format!("looking for an earlier sluice's records: {e:#}"))
+                    }
+                }
+            }
+        }
         // The repository each metric names, read once.
         let repository = branch.local().repository_name()?;
         // Each branch's open pull requests asked for at the host's
@@ -292,16 +302,22 @@ impl Bound {
         ));
         // The host a session's submit is recorded on, as its peers name it.
         let host = instance.peers.name.clone().unwrap_or_else(checks::hostname);
-        // A branch's records are in the home its records name, and, where
-        // none does, on its remote when its policy names signers and this
-        // host's own files otherwise
-        // (`a-queues-home-is-read-from-its-records-and-moves-in-written-steps`).
-        let state =
-            records::Records::new(&common, branch.again(), instance.signing.clone()).as_host(&host);
-        let state = if guarding { state.guarding() } else { state };
-        let state = match stores {
-            Some(stores) => Recorded::new(state, &repository, stores.clone()),
-            None => Recorded::alone(state),
+        let git = branch_git::BranchGit::new(
+            &common,
+            branch.again(),
+            instance.signing.clone(),
+            crate::pool_hand_over::bundles(&common, branch.again(), app_for_pool.clone()),
+        );
+        let git = Arc::new(if guarding { git.guarding() } else { git });
+        let state: Box<dyn sluice_seams::State + Send + Sync> = match stores {
+            Some(stores) => Box::new(StoreState::new(
+                stores.clone(),
+                git.clone(),
+                &repository,
+                &common,
+                &host,
+            )),
+            None => Box::new(no_records::NoRecords::new(git.clone())),
         };
         let deliveries: Box<dyn sluice_seams::Deliveries + Send + Sync> = match stores {
             Some(stores) => Box::new(sluice_store::StoreDeliveries::new(stores.clone())),
@@ -357,49 +373,16 @@ impl Bound {
                 }
             },
             tests: {
-                let (aws, alive) = (instance.aws.clone(), instance.peers.alive);
                 let checks = checks::Checks::new(&common, program, instance, programs.clone());
                 // With sluice's app, GitHub Actions is a pool this host can
                 // start runs on; the binding hands it over.
-                let checks = match &app_for_pool {
+                match &app_for_pool {
                     Some(app) => checks.with_pool(
                         "github",
                         Box::new(github::actions::Actions::new(app.clone(), dir)),
                     ),
                     None => checks,
-                };
-                // A CodeBuild fleet always, its credentials found at each
-                // call by the host's AWS chain; its run builds read the
-                // repository with a token of sluice's app, which a host with
-                // none cannot buy.
-                let reader = app_for_pool.clone().map(|app| {
-                    let dir = dir.to_path_buf();
-                    Box::new(move |remote: Option<&str>| {
-                        let remote = remote.unwrap_or("origin");
-                        let url = pushed_refs::remote_url(&dir, remote)?;
-                        let repo = github::Repo::from_url(&url).ok_or_else(|| {
-                            anyhow::anyhow!("{remote} ({url}) is no repository on GitHub")
-                        })?;
-                        Ok(app.reading(&repo)?.secret)
-                    }) as codebuild::Reader
-                });
-                let calls = retry.clone();
-                checks.with_pool(
-                    "codebuild",
-                    Box::new(codebuild::CodeBuild::new(
-                        Box::new(move |region| {
-                            Arc::new(codebuild::sdk::Sdk::new(
-                                codebuild::sdk::Chain::of(&aws),
-                                region,
-                                calls.clone(),
-                            )) as Arc<dyn codebuild::aws::Aws>
-                        }),
-                        reader,
-                        &common,
-                        &crate::instance::state_dir()?,
-                        alive,
-                    )),
-                )
+                }
             },
             branch,
             driver: Drivers {
@@ -407,6 +390,7 @@ impl Bound {
                 pulls: pulls.clone(),
             },
             state,
+            git,
             pulls,
             host_process: Box::new(crate::host_process::Socketed::default()),
             repository,
@@ -415,13 +399,20 @@ impl Bound {
         })
     }
 
+    /// Each branch with a queue that is read as its remote was last fetched,
+    /// with the refusal.
+    pub fn stale_all(&self) -> std::collections::BTreeMap<String, sluice_seams::ReadRefused> {
+        self.git
+            .stale_of(&self.state.branches().unwrap_or_default())
+    }
+
     pub fn seams(&self) -> sluice_core::Seams<'_> {
         sluice_core::Seams {
             checkout: &self.checkout,
             tests: &self.tests,
             branch: &self.branch,
             driver: &self.driver,
-            state: &self.state,
+            state: &*self.state,
             deliveries: &*self.deliveries,
             // No reader of Rollway's approvals is bound yet: every process
             // reads none, so a manual branch's submissions wait and
@@ -862,7 +853,7 @@ impl crate::exec::Host for Bound {
 
     fn next_pass(&self) {
         self.branch.next_pass();
-        self.state.next_pass();
+        self.git.next_pass();
         self.pulls.next_pass();
     }
 

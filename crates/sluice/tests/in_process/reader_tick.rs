@@ -199,11 +199,8 @@ fn a_branch_whose_records_cannot_be_read_is_refused_alone() {
         "state": "testing",
         "runs": [{ "checks": ["#gate"], "state": "testing" }],
     }]);
-    f.world.put_file(
-        REFUSED,
-        "branch.json",
-        &serde_json::to_vec_pretty(&doc).unwrap(),
-    );
+    f.world
+        .put_file(REFUSED, "branch", &serde_json::to_vec_pretty(&doc).unwrap());
     let records = (f.world.files(REFUSED), f.world.version(REFUSED));
     let head = f
         .world

@@ -20,9 +20,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context as _, Result};
 
 use super::ask::{Here, Holding, HostProcess};
+use super::changes::{alive, STILL_MAKING};
 use super::joined::Joined;
 use super::pass::Report;
 use super::protocol::{Named, Output, Reading, Request, RoomView};
@@ -462,12 +463,8 @@ fn bind_read_with(
         Some(&hosting.stores),
         &hosting.programs,
     )?;
+    bound.git.seed(reading.stale.clone());
     let bound = crate::profiles::Bound {
-        state: bound.state.map(|records| {
-            records
-                .reading_results(crate::profiles::records::ResultsFrom::Indexed)
-                .seeded(reading.stale.clone())
-        }),
         host_process: answering(hosting, repository, reading, runtime),
         ..bound
     };
@@ -493,10 +490,38 @@ pub(crate) fn answering(
     })
 }
 
+/// Take the wait's step `ask` and send its answer on `writer`, with a
+/// `stderr` line every [`STILL_MAKING`] until then, as a change's client
+/// gets
+/// (`sluice-host-sends-a-line-every-ten-seconds-while-it-makes-a-change`),
+/// so a client that bounds its wait for each line waits while the step
+/// lasts. A client that leaves stops nothing: the step is taken, and the
+/// error says its answer did not reach its client.
+pub(crate) async fn wait_on(
+    hosting: &Arc<Hosting>,
+    folder: PathBuf,
+    caller: std::collections::BTreeMap<String, String>,
+    ask: super::protocol::WaitAsk,
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+) -> Result<()> {
+    let taking = wait(hosting, folder, caller, ask);
+    alive(writer, taking, STILL_MAKING, still_waiting)
+        .await
+        .context("the wait's step was taken, and its answer did not reach its client")
+}
+
+/// The line that says a wait's step still reads, `since` after it was asked.
+fn still_waiting(since: std::time::Duration) -> String {
+    format!(
+        "waiting: sluice host is reading what the wait follows ({}s since it was asked)",
+        since.as_secs()
+    )
+}
+
 /// Answer a wait's step: the folder resolved and the repository read as a
 /// read's are, then one core call that binds the folder and takes the step.
 /// A panic of the step ends the wait with its words.
-pub(crate) async fn wait(
+async fn wait(
     hosting: &Arc<Hosting>,
     folder: PathBuf,
     caller: std::collections::BTreeMap<String, String>,
@@ -778,6 +803,55 @@ mod tests {
             };
             assert_eq!(past_its_time(stopped, now).stopped, Some(crate::STOPPED));
         })
+    }
+
+    /// branch-reads' "A wait of an hour": a wait's step that lasts gives its
+    /// client a line every ten seconds, each saying since when, and then its
+    /// answer; one answered as its first line is due sends its answer alone.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_wait_that_lasts_gives_a_line_every_ten_seconds() {
+        use crate::host_process::protocol::{Answer, WaitStep};
+        use std::time::Duration;
+        use tokio::io::AsyncBufReadExt;
+        let ended = || {
+            Answer::Waited(WaitStep::Ended(Output {
+                stdout: "#7 landed\n".into(),
+                stderr: Vec::new(),
+                code: 0,
+                pass: None,
+            }))
+        };
+        for (lasts, lines) in [(10, 0), (25, 2), (3600, 359)] {
+            let (client, mut host) = tokio::io::duplex(1 << 16);
+            let taking = async move {
+                tokio::time::sleep(Duration::from_secs(lasts)).await;
+                ended()
+            };
+            let host =
+                tokio::spawn(
+                    async move { alive(&mut host, taking, STILL_MAKING, still_waiting).await },
+                );
+            let mut read = tokio::io::BufReader::new(client).lines();
+            let mut said = Vec::new();
+            let answer = loop {
+                let line = tokio::time::timeout(Duration::from_secs(11), read.next_line())
+                    .await
+                    .expect("a line every ten seconds")
+                    .unwrap()
+                    .expect("a line");
+                match serde_json::from_str::<Answer>(&line).unwrap() {
+                    Answer::Stderr(words) => said.push(words),
+                    other => break other,
+                }
+            };
+            host.await.unwrap().expect("answered");
+            assert_eq!(answer, ended());
+            assert_eq!(said.len(), lines, "{lasts}s");
+            for (n, line) in said.iter().enumerate() {
+                let since = format!("({}s since it was asked)", 10 * (n + 1));
+                assert!(line.contains(&since), "{line}");
+            }
+        }
     }
 
     /// A status of a number is run as from the folder its client ran in, so

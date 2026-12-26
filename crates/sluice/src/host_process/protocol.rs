@@ -127,7 +127,8 @@ pub struct Added {
 pub type SubscriptionAsk = super::subscription::Ask<FollowKind>;
 
 /// A line `sluice host` sends on a subscription: a folder's `document`, a
-/// folder's `pass`, a forecast, a followed worktree's line, or an error.
+/// folder's `pass`, a forecast, a followed worktree's line, a part of a
+/// followed state, a line that says it lives, or an error.
 pub type SubscriptionLine = super::subscription::Sent<serde_json::Value, Report, WorktreeLine>;
 
 /// A followed worktree, as `sluice host` reads it with gix.
@@ -635,8 +636,13 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         caller: BTreeMap<String, String>,
         branch: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        profile: Option<String>,
+    },
+    /// `sluice mark-earlier`, run in `sluice host`, whose git pushes the
+    /// marks.
+    MarkEarlier {
+        folder: PathBuf,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        caller: BTreeMap<String, String>,
     },
     /// `sluice guard`: why the Claude Code guard refuses the Bash call
     /// `command`, run in `folder`, as `sluice host` judges it.
@@ -781,10 +787,14 @@ pub enum Request {
         json: bool,
     },
     /// Serve `folders`, and the folders that the client adds after on the
-    /// connection, each with its newest overview.
+    /// connection, each with its newest overview. With `alive`, a line comes
+    /// every ten seconds too, whatever changes, so the client can bound its
+    /// wait for one.
     Subscribe {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         folders: Vec<Added>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        alive: bool,
     },
     /// The repository has work: hold it, and pass it at once.
     Serve { repository: PathBuf },
@@ -1372,6 +1382,7 @@ mod tests {
                 folder: "/w/feat".into(),
                 kind: FollowKind::Wait,
             }],
+            alive: false,
         };
         let line = serde_json::to_string(&subscribe).unwrap();
         assert_eq!(
@@ -1381,7 +1392,17 @@ mod tests {
         assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), subscribe);
         assert_eq!(
             serde_json::from_str::<Request>(r#"{"ask":"subscribe"}"#).unwrap(),
-            Request::Subscribe { folders: vec![] }
+            Request::Subscribe {
+                folders: vec![],
+                alive: false
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<Request>(r#"{"ask":"subscribe","alive":true}"#).unwrap(),
+            Request::Subscribe {
+                folders: vec![],
+                alive: true
+            }
         );
         let add: SubscriptionAsk = serde_json::from_str(r#"{"add":"/w/feat"}"#).unwrap();
         assert_eq!(

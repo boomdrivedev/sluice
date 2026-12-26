@@ -689,7 +689,7 @@ mod tests {
     use std::time::Duration;
 
     use sluice_events::{v2, v3};
-    use sluice_store::written::Event;
+    use sluice_store::Event;
     use weir_resident::kit::Kit;
 
     use super::super::registered::tests as registered;

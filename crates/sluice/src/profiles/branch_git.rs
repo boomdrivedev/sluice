@@ -1,0 +1,477 @@
+//! What the state of a branch needs of Git beside its store
+//! ([`sluice_store::Git`]): the remote that its policy names, the refs under
+//! `refs/sluice/` by which another computer gets a head or a combination, and
+//! the signatures of its results, each verified with the keys that the
+//! branch's own policy lists and with no other
+//! (`a-run-counts-only-through-a-signer-the-gate-trusts`).
+//!
+//! A head and a combination are pushed and removed once each: the copy of
+//! the remote's refs under `refs/sluice-fetched/<remote>/` says which of
+//! them the remote has.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use anyhow::{anyhow, bail, Context, Result};
+use sluice_core::policy::{Policy, POLICY_PATH};
+use sluice_core::records::{parse_lines, ResultLine};
+use sluice_seams::{Branch as _, ReadRefused, Rev, Setting, SignedRun};
+
+use super::branches::Branches;
+use super::github::{keyless, Repo};
+use super::pushed_refs::{remote_url, Pushed, PushedRefs};
+use crate::instance;
+use crate::signing::runs::{self, SignerKey};
+use crate::signing::ssh;
+use crate::Locked as _;
+
+/// A branch's signers and the keys its runs are verified with.
+type Signers = Arc<BTreeMap<String, SignerKey>>;
+
+/// What reads the bundle of a forge's signature by its digest, for the
+/// results of a branch; none where it is to be had no more.
+pub type Bundles = Box<dyn Fn(&str, &str) -> Result<Option<Vec<u8>>> + Send + Sync>;
+
+/// A statement already read, by the SHA-256 of what was signed and of its
+/// signatures, the signer and the digest of the key.
+type Verified = BTreeMap<(String, String, String), Option<Vec<ResultLine>>>;
+
+/// The Git side of the branches of one clone.
+pub struct BranchGit {
+    branches: Branches,
+    common: PathBuf,
+    signing: Option<instance::Signing>,
+    /// Whether it is bound for branch protection, which verifies and
+    /// signs no run.
+    guarding: bool,
+    bundles: Bundles,
+    /// Each branch's signers and their keys, as its own policy names
+    /// them, with the revision they were read at, or none where no
+    /// revision was there to read; read again only once the branch's
+    /// revision moves.
+    lists: Mutex<BTreeMap<String, (Option<Rev>, Signers)>>,
+    /// How many times a branch's policy was read whole for its signers.
+    lists_read: AtomicU64,
+    /// The key this computer signs with, once read.
+    own_key: Mutex<Option<ssh_key::PrivateKey>>,
+    /// Statements already read, so that each is verified once with one key,
+    /// and one verified with a branch's key is never taken as verified with
+    /// another's.
+    verified: Mutex<Verified>,
+    /// The branches whose remote refused another binding's last ask, with
+    /// the refusal: what a reading made before this one says of them.
+    seeded: Mutex<BTreeMap<String, ReadRefused>>,
+}
+
+impl BranchGit {
+    /// The clone whose common folder is `common`, its refs and policies
+    /// read through `branches`, its results signed as `signing` says.
+    pub fn new(
+        common: &Path,
+        branches: Branches,
+        signing: Option<instance::Signing>,
+        bundles: Bundles,
+    ) -> BranchGit {
+        BranchGit {
+            branches,
+            common: common.to_path_buf(),
+            signing,
+            guarding: false,
+            bundles,
+            lists: Mutex::default(),
+            lists_read: AtomicU64::new(0),
+            own_key: Mutex::default(),
+            verified: Mutex::default(),
+            seeded: Mutex::default(),
+        }
+    }
+
+    /// The same clone, for branch protection alone: it reads no key and
+    /// fetches nothing.
+    pub fn guarding(self) -> BranchGit {
+        BranchGit {
+            guarding: true,
+            ..self
+        }
+    }
+
+    /// Start a pass: the policies the last did not use are forgotten.
+    pub fn next_pass(&self) {
+        self.branches.next_pass();
+    }
+
+    /// Reads each branch of `stale` as last fetched, with the refusal, where
+    /// its own remote says nothing of it.
+    pub fn seed(&self, stale: BTreeMap<String, ReadRefused>) {
+        *self.seeded.locked() = stale;
+    }
+
+    /// Those of `branches` that are read as last fetched, with the refusal
+    /// of the last ask of their remote.
+    pub fn stale_of(&self, branches: &[String]) -> BTreeMap<String, ReadRefused> {
+        let stale = |b: &String| Some((b.clone(), sluice_store::Git::stale(self, b)?));
+        branches.iter().filter_map(stale).collect()
+    }
+
+    /// The refs of the remote that `branch` is on.
+    fn pushed(&self, branch: &str) -> Result<Arc<PushedRefs>> {
+        let remote = self.branches.remote(branch)?;
+        let remote = remote.ok_or_else(|| anyhow!("{branch} is on no remote"))?;
+        self.branches.on_remote(&remote)
+    }
+
+    /// The signers `branch`'s runs are verified with, and their keys: those
+    /// its own policy names, read whole at its revision on its remote as the
+    /// last ask fetched it, never another branch's. Where the remote holds
+    /// no revision of it, it has no signer: the clone's own copy is never
+    /// read for one. A branch on no remote reads them at the revision its
+    /// routing read.
+    ///
+    /// Read again only once that revision moves, never while it stands. A
+    /// policy refused there fails, naming the branch, the remote and the
+    /// revision.
+    fn signers_of(&self, branch: &str) -> Result<Signers> {
+        if self.guarding {
+            return Ok(Signers::default());
+        }
+        let remote = self.branches.remote(branch)?;
+        let rev = match &remote {
+            Some(remote) => self.branches.on_remote(remote)?.held(branch)?,
+            None => self
+                .branches
+                .policy_of(branch)?
+                .filter(|(_, policy)| !policy.signers.is_empty())
+                .map(|(at, _)| at),
+        };
+        self.signers_at(branch, remote.as_deref(), rev)
+    }
+
+    /// `branch`'s signers as its policy at `rev` names them, none where
+    /// there is no revision: the list kept for the branch while `rev` is
+    /// the revision it was read at, otherwise read whole there and kept in
+    /// its place.
+    fn signers_at(&self, branch: &str, remote: Option<&str>, rev: Option<Rev>) -> Result<Signers> {
+        if let Some((at, list)) = self.lists.locked().get(branch) {
+            if *at == rev {
+                return Ok(list.clone());
+            }
+        }
+        let list = match &rev {
+            Some(at) => Arc::new(self.read_signers(branch, remote, at)?),
+            None => Signers::default(),
+        };
+        self.lists
+            .locked()
+            .insert(branch.into(), (rev, list.clone()));
+        Ok(list)
+    }
+
+    /// The keys of the signers that the policy at `rev`, read whole, names
+    /// for `branch`'s runs, on `remote` where it is on one.
+    fn read_signers(
+        &self,
+        branch: &str,
+        remote: Option<&str>,
+        rev: &Rev,
+    ) -> Result<BTreeMap<String, SignerKey>> {
+        let Some(bytes) = self.branches.file_at(rev, POLICY_PATH)? else {
+            return Ok(BTreeMap::new());
+        };
+        self.lists_read.fetch_add(1, Ordering::SeqCst);
+        let policy = Policy::read(&bytes).with_context(|| match remote {
+            Some(remote) => format!("{branch}'s policy on {remote} at {rev}"),
+            None => format!("{branch}'s policy at {rev}"),
+        })?;
+        let mut signers = BTreeMap::new();
+        for (name, s) in &policy.signers {
+            let key = match (&s.identity.0[..], &s.identity.1) {
+                ("ssh", Setting::Text(v)) => {
+                    let text = if v.split_whitespace().count() >= 2 {
+                        v.clone()
+                    } else {
+                        let bytes = self.branches.file_at(rev, v)?.with_context(|| {
+                            format!("[signers.{name}] ssh names {v}, which {rev} does not hold")
+                        })?;
+                        String::from_utf8(bytes)?
+                    };
+                    SignerKey::ssh(&text).with_context(|| format!("[signers.{name}] ssh"))?
+                }
+                // A forge job's identity, its workflow at its ref in the
+                // repository the branch's remote names.
+                ("github", table) => SignerKey::Keyless(self.keyless(table, remote)),
+                _ => SignerKey::Keyless(None),
+            };
+            signers.insert(name.clone(), key);
+        }
+        Ok(signers)
+    }
+
+    /// The keyless identity a `github` signer's table names, `workflow` at
+    /// `ref`, in the repository on GitHub the branch's `remote` is; `None`
+    /// where either names none.
+    fn keyless(&self, table: &Setting, remote: Option<&str>) -> Option<keyless::Identity> {
+        let Setting::Tables(t) = table else {
+            return None;
+        };
+        let text = |key: &str| match t.first()?.get(key)? {
+            Setting::Text(v) => Some(v.clone()),
+            _ => None,
+        };
+        let workflow = text("workflow")?;
+        let git_ref = text("ref").unwrap_or_else(|| "refs/heads/main".into());
+        let url = remote_url(&self.common, remote.unwrap_or("origin")).ok()?;
+        let repo = Repo::from_url(&url)?;
+        Some(keyless::Identity::workflow(
+            &repo.owner,
+            &repo.name,
+            &workflow,
+            &git_ref,
+        ))
+    }
+
+    /// What this computer signs its results as, and the key; none where it
+    /// signs nothing.
+    fn own_key(&self) -> Result<Option<(&str, ssh_key::PrivateKey)>> {
+        let Some(signing) = self.signing.as_ref().filter(|_| !self.guarding) else {
+            return Ok(None);
+        };
+        let mut kept = self.own_key.locked();
+        let key = match &*kept {
+            Some(key) => key.clone(),
+            None => {
+                let read = ssh::private_key(&signing.key)?;
+                kept.insert(read).clone()
+            }
+        };
+        Ok(Some((&signing.signer, key)))
+    }
+
+    /// The results of `run` as `signer` listed as `key` signed it; none, and
+    /// why in the log, where it does not verify. A bundle that could not be
+    /// read this time is read again the next.
+    fn verified_once(
+        &self,
+        branch: &str,
+        run: &SignedRun,
+        key: &SignerKey,
+    ) -> Result<Option<Vec<ResultLine>>> {
+        let signed = serde_json::to_vec(&(
+            &run.payload_type,
+            &run.payload,
+            &run.signatures,
+            &run.bundle,
+        ))?;
+        let of = (
+            crate::signing::sha256_hex(&signed),
+            run.signer.clone(),
+            key.digest().to_string(),
+        );
+        if let Some(read) = self.verified.locked().get(&of) {
+            return Ok(read.clone());
+        }
+        // Read ahead of the check, so that a registry that does not answer
+        // is told from a signature that does not hold.
+        let bundle = match (&run.bundle, key) {
+            (Some(digest), SignerKey::Keyless(Some(_))) => (self.bundles)(branch, digest)?,
+            _ => None,
+        };
+        let read = match runs::verify(&run.signer, key, run, |_| Ok(bundle.clone())) {
+            Ok(lines) => Some(lines),
+            Err(why) => {
+                tracing::warn!(
+                    branch,
+                    signer = run.signer,
+                    "a signed run is left out: {why:#}"
+                );
+                None
+            }
+        };
+        self.verified.locked().insert(of, read.clone());
+        Ok(read)
+    }
+}
+
+/// Where a remote's ref `name` is fetched to here.
+fn fetched(pushed: &PushedRefs, name: &str) -> String {
+    let rest = name.strip_prefix("refs/sluice/").unwrap_or(name);
+    format!("refs/sluice-fetched/{}/{rest}", pushed.remote())
+}
+
+fn head_ref(head: &Rev) -> String {
+    format!("refs/sluice/heads/{head}")
+}
+
+/// The ref of the combination `id` of `branch`, refused where the branch's
+/// name is not one that a ref can hold.
+fn combination_ref(branch: &str, id: &str) -> Result<String> {
+    let name = format!("refs/sluice/combinations/{branch}/{id}");
+    gix::validate::reference::name(name.as_str().into())
+        .map_err(|e| anyhow!("{name} is no name of a ref: {e}"))?;
+    Ok(name)
+}
+
+/// Pushes `rev` to `name` on the remote, and reads it here as fetched.
+fn publish(pushed: &PushedRefs, spec: &str, name: &str, rev: &Rev) -> Result<()> {
+    if let Some(why) = pushed.push(None, spec, name, Some(rev.as_str()))?.why() {
+        bail!("pushing {name} to {} failed: {why}", pushed.remote());
+    }
+    pushed.local().write_ref(&fetched(pushed, name), rev)
+}
+
+/// Removes `name` from the remote where the copy of the remote's refs holds
+/// it, by this computer's push or its last ask, and the copy's ref after; a
+/// ref the copy lacks costs no call, and one that the remote no longer holds
+/// is removed.
+fn unpublish(pushed: &PushedRefs, name: &str) -> Result<()> {
+    let copy = fetched(pushed, name);
+    if pushed.read_ref(&copy)?.is_none() {
+        return Ok(());
+    }
+    let answer = pushed.push(None, &format!(":{name}"), name, None)?;
+    let gone = match &answer {
+        Pushed::Refused(out) => {
+            let said = [&out.stdout[..], &out.stderr[..]].concat();
+            String::from_utf8_lossy(&said).contains("does not exist")
+        }
+        _ => false,
+    };
+    if let Some(why) = answer.why().filter(|_| !gone) {
+        bail!("removing {name} from {} failed: {why}", pushed.remote());
+    }
+    pushed.local().delete_ref(&copy)
+}
+
+impl sluice_store::Git for BranchGit {
+    fn remote(&self, branch: &str) -> Result<Option<String>> {
+        self.branches.remote(branch)
+    }
+
+    /// Pushed only where the copy of the remote's refs lacks the head.
+    fn publish_head(&self, branch: &str, head: &Rev) -> Result<()> {
+        let pushed = self.pushed(branch)?;
+        let name = head_ref(head);
+        if pushed.read_ref(&fetched(&pushed, &name))?.is_some() {
+            return Ok(());
+        }
+        publish(&pushed, &format!("{head}:{name}"), &name, head)
+    }
+
+    fn unpublish_head(&self, branch: &str, head: &Rev) -> Result<()> {
+        unpublish(&*self.pushed(branch)?, &head_ref(head))
+    }
+
+    /// Pushed only where the copy of the remote's refs lacks the
+    /// combination at `rev`.
+    fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<()> {
+        let name = combination_ref(branch, id)?;
+        let pushed = self.pushed(branch)?;
+        if pushed.read_ref(&fetched(&pushed, &name))?.as_ref() == Some(rev) {
+            return Ok(());
+        }
+        publish(&pushed, &format!("+{rev}:{name}"), &name, rev)
+    }
+
+    fn unpublish_candidate(&self, branch: &str, id: &str) -> Result<()> {
+        let name = combination_ref(branch, id)?;
+        unpublish(&*self.pushed(branch)?, &name)
+    }
+
+    /// An act's ask of the remote, which brings every submitted head and
+    /// every combination open to claims.
+    fn fetch_work(&self, branch: &str) -> Result<()> {
+        self.pushed(branch)?.ask()
+    }
+
+    /// Into the ref that an ask fills, so the two agree; a combination that
+    /// the remote no longer holds fetches nothing.
+    fn fetch_candidate(&self, branch: &str, id: &str) -> Result<()> {
+        let name = combination_ref(branch, id)?;
+        let pushed = self.pushed(branch)?;
+        pushed.fetch_ref(&name, &fetched(&pushed, &name))?;
+        Ok(())
+    }
+
+    fn stale(&self, branch: &str) -> Option<ReadRefused> {
+        // A branch on no remote, or whose policy cannot be read, has no ask.
+        let own = self.pushed(branch).ok().and_then(|p| p.refusal());
+        own.or_else(|| self.seeded.locked().get(branch).cloned())
+    }
+
+    fn tip(&self, branch: &str) -> Result<Option<Rev>> {
+        match self.branches.remote(branch)? {
+            Some(remote) => self.branches.on_remote(&remote)?.held(branch),
+            None => self.branches.local().held(branch),
+        }
+    }
+
+    fn contains(&self, tip: &Rev, rev: &Rev) -> Result<bool> {
+        self.branches.local().contains(tip, rev)
+    }
+
+    fn highest_landing(&self, branch: &str) -> Result<Option<i64>> {
+        let own = self.branches.local().held(branch)?;
+        let there = match self.branches.remote(branch)? {
+            Some(remote) => self.branches.on_remote(&remote)?.held(branch)?,
+            None => None,
+        };
+        let mut highest = None;
+        for tip in [own, there].into_iter().flatten() {
+            highest = highest.max(self.branches.local().highest_submission(&tip)?);
+        }
+        Ok(highest)
+    }
+
+    fn counts_signed(&self, branch: &str) -> Result<bool> {
+        if self.branches.remote(branch)?.is_none() {
+            return Ok(false);
+        }
+        let policy = self.branches.policy_of(branch)?;
+        Ok(policy.is_some_and(|(_, policy)| !policy.signers.is_empty()))
+    }
+
+    fn sign(&self, branch: &str, lines: &[u8]) -> Result<Vec<SignedRun>> {
+        let lines: Vec<ResultLine> = parse_lines(lines)?;
+        match self.own_key()? {
+            _ if lines.is_empty() => Ok(Vec::new()),
+            Some((signer, key)) => runs::sign(signer, lines, &key),
+            None => bail!(
+                "{branch} counts signed results, and this host's settings have no [signing]: name \
+                 its signer and key there"
+            ),
+        }
+    }
+
+    fn verified(&self, branch: &str, runs: &[SignedRun]) -> Result<Vec<ResultLine>> {
+        if runs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let signers = self.signers_of(branch)?;
+        let mut lines = Vec::new();
+        for run in runs {
+            let Some(key) = signers.get(&run.signer) else {
+                continue;
+            };
+            lines.extend(self.verified_once(branch, run, key)?.into_iter().flatten());
+        }
+        Ok(lines)
+    }
+
+    /// Whether `branch`'s policy at `at`, read whole, lists the key that this
+    /// computer signs with for the signer that it signs as; read with no
+    /// fetch, at the revision the round read. A computer that signs nothing
+    /// has no run that counts.
+    fn verifies_own(&self, branch: &str, at: &Rev) -> Result<bool> {
+        let Some((signer, key)) = self.own_key()? else {
+            return Ok(false);
+        };
+        let remote = self.branches.remote(branch)?;
+        let signers = self.signers_at(branch, remote.as_deref(), Some(at.clone()))?;
+        let listed = signers.get(signer);
+        Ok(listed.is_some_and(|listed| listed.lists(key.public_key())))
+    }
+}
+
+#[cfg(test)]
+mod tests;

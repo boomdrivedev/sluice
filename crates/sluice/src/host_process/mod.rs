@@ -81,6 +81,7 @@ pub mod refresh;
 mod registered;
 pub mod results;
 pub mod room;
+pub mod state;
 pub mod subscription;
 pub mod tasks;
 pub mod transaction;
@@ -2942,6 +2943,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         | Request::ForgeCheck { .. }
         | Request::Init { .. }
         | Request::PoolCheck { .. }
+        | Request::MarkEarlier { .. }
         | Request::ReferenceTransaction { .. }
         | Request::Claim { .. }
         | Request::ReleaseClaim { .. }
@@ -2953,12 +2955,13 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             caller,
             wait,
         } => {
-            let answer = reads::wait(hosting, folder, caller, wait).await;
-            send(&mut writer, &answer).await
+            // A line every ten seconds while the step lasts, then its
+            // answer.
+            reads::wait_on(hosting, folder, caller, wait, &mut writer).await
         }
-        Request::Subscribe { folders } => {
+        Request::Subscribe { folders, alive } => {
             drop(asking);
-            subscribe(hosting, folders, lines, writer).await
+            subscribe(hosting, folders, alive, lines, writer).await
         }
         Request::Serve { repository } => {
             note(hosting, &repository);
@@ -3146,6 +3149,7 @@ impl subscription::Serves for Subscribed {
     type Guard = tasks::Follower;
     type Worktree = protocol::WorktreeLine;
     type Following = worktrees::Following;
+    type Stating = tokio_util::sync::DropGuard;
 
     async fn serve(
         &self,
@@ -3243,13 +3247,25 @@ impl subscription::Serves for Subscribed {
     fn unfollowed(&self, line: &protocol::WorktreeLine) -> bool {
         !line.set_up && line.error.is_none()
     }
+
+    /// The state of the repository that holds `folder`, followed.
+    fn state(
+        &self,
+        folder: PathBuf,
+        after: std::collections::BTreeMap<String, u64>,
+        works: Vec<String>,
+    ) -> subscription::Stated<serde_json::Value, tokio_util::sync::DropGuard> {
+        state::follow(&self.0, folder, after, works)
+    }
 }
 
 /// Serve a subscription on the connection, until the client closes it or
-/// the host process stops.
+/// the host process stops, with a line every ten seconds where the client
+/// asked for them, `alive`.
 async fn subscribe(
     hosting: &Arc<Hosting>,
     folders: Vec<protocol::Added>,
+    alive: bool,
     lines: Lines,
     writer: tokio::net::unix::OwnedWriteHalf,
 ) -> Result<()> {
@@ -3261,6 +3277,7 @@ async fn subscribe(
         folders,
         lines,
         sink,
+        alive.then_some(changes::STILL_MAKING),
         hosting.connected.token().child_token(),
     )
     .await
@@ -3286,10 +3303,7 @@ fn results_of(
         Some(&hosting.stores),
         &hosting.programs,
     )?;
-    let state = bound
-        .state
-        .map(|records| records.reading_results(crate::profiles::records::ResultsFrom::Indexed));
-    sluice_seams::State::results_for(&state, branch, ask)
+    bound.state.results_for(branch, ask)
 }
 
 /// What each of `tasks` measured in the last results on `branch` that this
@@ -3310,14 +3324,7 @@ fn measured_of(
         Some(&hosting.stores),
         &hosting.programs,
     )?;
-    let logs: Vec<_> = bound
-        .state
-        .records()
-        .own_results(branch)?
-        .iter()
-        .map(|log| results::of(log))
-        .collect();
-    results::measured(&logs, branch, tasks)
+    results::measured(&*bound.state, branch, tasks)
 }
 
 /// Note `repository` in the index, for a change: the host serves it

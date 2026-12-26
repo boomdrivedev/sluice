@@ -37,33 +37,20 @@ pub struct Layout<'a> {
     pub open: &'a str,
     /// The line that closes it.
     pub close: &'a str,
-    /// The key of the room, or of the further line, at `at` among a file's
-    /// `lines`: what a room is carried by.
+    /// The key of the room at `at` among a file's `lines`: what a room is
+    /// carried by.
     pub key: &'a dyn Fn(&[&str], usize) -> String,
     /// Where, in the parsed file, the entries of the room keyed so join a
     /// list.
     pub list: &'a dyn Fn(&str) -> Vec<Seg>,
-    /// One further line the caller names as the repository's.
-    pub own_line: Option<OwnLine<'a>>,
-}
-
-/// One further line a caller names as the repository's: taken out with
-/// the rooms where it stands directly after `after`, at its indentation,
-/// in the part of the file keyed `key`, and accepted by the parse in the
-/// mapping at `at` alone.
-pub struct OwnLine<'a> {
-    pub line: &'a str,
-    pub after: &'a str,
-    pub key: &'a str,
-    pub at: Vec<Seg>,
 }
 
 /// How a file reads against what sluice writes it as.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reading {
     /// As sluice writes it: `rooms` names each room that holds lines of
-    /// the repository's, and `own_line` whether the further line stands.
-    AsWritten { rooms: Vec<String>, own_line: bool },
+    /// the repository's.
+    AsWritten { rooms: Vec<String> },
     /// It differs outside its rooms.
     Differs(Differs),
     /// A room's lines reach beyond the list its entries join.
@@ -74,7 +61,7 @@ impl Reading {
     /// Whether the file holds anything of the repository's own.
     #[cfg(test)]
     pub fn holds_own(&self) -> bool {
-        matches!(self, Reading::AsWritten { rooms, own_line } if !rooms.is_empty() || *own_line)
+        matches!(self, Reading::AsWritten { rooms } if !rooms.is_empty())
     }
 }
 
@@ -118,13 +105,11 @@ impl std::fmt::Display for Leaves {
     }
 }
 
-/// What a file is, line by line: sluice's own lines, a room's, or the
-/// further line.
+/// What a file is, line by line: sluice's own lines, or a room's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tag {
     Kept,
     Room(usize),
-    Own,
 }
 
 /// A file split into its lines, each tagged, and its rooms.
@@ -143,7 +128,6 @@ impl<'t> Split<'t> {
             .map(|l| l.trim_end_matches(['\n', '\r']))
             .collect();
         let trimmed = |i: usize| plain[i].trim();
-        let indent = |i: usize| plain[i].len() - plain[i].trim_start().len();
         let mut tags = vec![Tag::Kept; lines.len()];
         let mut rooms = Vec::new();
         let mut i = 0;
@@ -159,17 +143,6 @@ impl<'t> Split<'t> {
                     rooms.push(((layout.key)(&plain, i), i, (i + 1..j).collect()));
                     i = j + 1;
                     continue;
-                }
-            }
-            if let Some(own) = &layout.own_line {
-                if i > 0
-                    && tags[i - 1] == Tag::Kept
-                    && trimmed(i) == own.line
-                    && trimmed(i - 1) == own.after
-                    && indent(i) == indent(i - 1)
-                    && (layout.key)(&plain, i) == own.key
-                {
-                    tags[i] = Tag::Own;
                 }
             }
             i += 1;
@@ -266,8 +239,7 @@ fn splice(f: &mut Vec<Yaml>, s: &[Yaml]) -> bool {
     false
 }
 
-/// What sluice writes, parsed, each path its rooms and further line name
-/// read through.
+/// What sluice writes, parsed, each path its rooms name read through.
 struct Wants {
     doc: Yaml,
     keys: Vec<String>,
@@ -283,16 +255,11 @@ impl Wants {
                 .and_then(|l| l.as_vec().map(|_| ()))
                 .with_context(|| format!("what sluice writes has no list for {key}'s room"))?;
         }
-        if let Some(own) = &layout.own_line {
-            walk(&mut doc, &own.at)
-                .and_then(|m| m.as_hash().map(|_| ()))
-                .context("what sluice writes has no mapping for its further line")?;
-        }
         Ok(Wants { doc, keys })
     }
 
-    /// Whether `text` parses as what sluice writes, each room's entries and
-    /// the further line taken out.
+    /// Whether `text` parses as what sluice writes, each room's entries
+    /// taken out.
     fn read_by(&self, text: &str, layout: &Layout<'_>) -> bool {
         let Ok(mut docs) = YamlLoader::load_from_str(text) else {
             return false;
@@ -314,31 +281,15 @@ impl Wants {
                 return false;
             }
         }
-        if let Some(own) = &layout.own_line {
-            let Ok(line) = YamlLoader::load_from_str(own.line) else {
-                return false;
-            };
-            let Some(Yaml::Hash(s)) = walk(&mut wants, &own.at).cloned() else {
-                return false;
-            };
-            let Some(Yaml::Hash(f)) = walk(&mut doc, &own.at) else {
-                return false;
-            };
-            for (k, v) in line.first().and_then(Yaml::as_hash).into_iter().flatten() {
-                if !s.contains_key(k) && f.get(k) == Some(v) {
-                    f.remove(k);
-                }
-            }
-        }
         doc == wants
     }
 }
 
-/// `had` read against `wants`, what sluice writes, the rooms and the
-/// further line `layout` names: as sluice writes it, with or without the
-/// repository's own lines; differing, naming the first line it differs
-/// at; or the repository's own lines leaving their place, naming the first
-/// line of a room that reaches beyond it.
+/// `had` read against `wants`, what sluice writes, by the rooms `layout`
+/// names: as sluice writes it, with or without the repository's own lines;
+/// differing, naming the first line it differs at; or the repository's own
+/// lines leaving their place, naming the first line of a room that reaches
+/// beyond it.
 pub fn read(had: &str, wants: &str, layout: &Layout<'_>) -> Result<Reading> {
     let h = Split::of(had, layout);
     let w = Split::of(wants, layout);
@@ -352,16 +303,6 @@ pub fn read(had: &str, wants: &str, layout: &Layout<'_>) -> Result<Reading> {
     }
     let keys: Vec<String> = w.rooms.iter().map(|(k, _, _)| k.clone()).collect();
     let parsed = Wants::of(wants, layout, keys)?;
-    // The further line alone: where the parse refuses it, it stands where
-    // sluice reads none.
-    let outside = |t: Tag| !matches!(t, Tag::Room(_));
-    if !parsed.read_by(&h.assemble(|_, t| outside(t)), layout) {
-        if let Some(d) =
-            first_difference(&h.numbered(outside), &w.numbered(|t| t == Tag::Kept), ends)
-        {
-            return Ok(Reading::Differs(d));
-        }
-    }
     // Each room in turn, beside those before it: where it reaches beyond
     // its list, the line that does is the one after the most of its lines
     // the parse still reads as sluice writes them.
@@ -395,22 +336,18 @@ pub fn read(had: &str, wants: &str, layout: &Layout<'_>) -> Result<Reading> {
         .map(|(k, _, _)| k.clone())
         .collect();
     rooms.dedup();
-    Ok(Reading::AsWritten {
-        rooms,
-        own_line: h.tags.contains(&Tag::Own),
-    })
+    Ok(Reading::AsWritten { rooms })
 }
 
-/// `text` with its rooms emptied and its further line taken out: what a
-/// sluice wrote it as, by its own lines alone. `None` where it holds no
-/// room.
+/// `text` with its rooms emptied: what a sluice wrote it as, by its own
+/// lines alone. `None` where it holds no room.
 pub fn emptied(text: &str, layout: &Layout<'_>) -> Option<String> {
     let split = Split::of(text, layout);
     (!split.rooms.is_empty()).then(|| split.assemble(|_, t| t == Tag::Kept))
 }
 
 /// `wants`, what sluice writes, with each room of `had` carried into its
-/// room of the same key, and the further line where `had` holds it.
+/// room of the same key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Carry {
     /// The file written so, and each key of `had`'s rooms holding lines
@@ -429,12 +366,6 @@ pub fn carry(had: &str, wants: &str, layout: &Layout<'_>) -> Result<Carry> {
     for (key, _, lines) in &h.rooms {
         by_key.entry(key).or_default().extend(lines);
     }
-    let own = h.tags.iter().position(|t| *t == Tag::Own);
-    let w_plain: Vec<&str> = w
-        .lines
-        .iter()
-        .map(|l| l.trim_end_matches(['\n', '\r']))
-        .collect();
     let mut text = String::new();
     // For each line written, the line of `had` it carries, where it does.
     let mut from: Vec<Option<usize>> = Vec::new();
@@ -456,14 +387,6 @@ pub fn carry(had: &str, wants: &str, layout: &Layout<'_>) -> Result<Carry> {
                     }
                     from.push(Some(at));
                 }
-            }
-        }
-        if let (Some(at), Some(o)) = (own, &layout.own_line) {
-            let next_is_own = w_plain.get(i + 1).is_some_and(|l| l.trim() == o.line);
-            if w_plain[i].trim() == o.after && (layout.key)(&w_plain, i) == o.key && !next_is_own {
-                let indent = &w_plain[i][..w_plain[i].len() - w_plain[i].trim_start().len()];
-                text.push_str(&format!("{indent}{}\n", o.line));
-                from.push(Some(at));
             }
         }
     }
@@ -549,12 +472,6 @@ parts:
             close: "# room: end",
             key: &part,
             list: &entries,
-            own_line: Some(OwnLine {
-                line: "write: yes",
-                after: "read: yes",
-                key: "first",
-                at: keys(&["parts", "first", "settings"]),
-            }),
         }
     }
 
@@ -566,61 +483,41 @@ parts:
     }
 
     /// A file as sluice writes it reads so, with or without lines in its
-    /// rooms or the further line; one missing a line of a pair, holding
-    /// one twice, or differing elsewhere differs, naming the line; and
-    /// `carry` writes what sluice writes with each room's lines in the
-    /// room of its key, the further line after its anchor, and a room of a
-    /// key sluice no longer writes said.
+    /// rooms; one missing a line of a pair, holding one twice, or differing
+    /// elsewhere differs, naming the line; and `carry` writes what sluice
+    /// writes with each room's lines in the room of its key, and a room of
+    /// a key sluice no longer writes said.
     #[test]
     fn a_room_is_read_emptied_and_carried() {
         let l = layout();
         assert_eq!(
             read(WRITTEN, WRITTEN, &l).unwrap(),
-            Reading::AsWritten {
-                rooms: vec![],
-                own_line: false
-            }
+            Reading::AsWritten { rooms: vec![] }
         );
         let own = with(
             9,
             "      - do: mine\n        with: a value\n      - do: more",
         );
-        let own = own.replacen(
-            "      read: yes\n",
-            "      read: yes\n      write: yes\n",
-            1,
-        );
         let reading = read(&own, WRITTEN, &l).unwrap();
         assert_eq!(
             reading,
             Reading::AsWritten {
-                rooms: vec!["first".into()],
-                own_line: true
+                rooms: vec!["first".into()]
             }
         );
         assert!(reading.holds_own());
 
-        // The further line in the second part's settings is no line of the
-        // repository's there.
-        let second = WRITTEN.replacen(
-            "  second:\n    settings:\n      read: yes\n",
-            "  second:\n    settings:\n      read: yes\n      write: yes\n",
-            1,
-        );
-        match read(&second, WRITTEN, &l).unwrap() {
-            Reading::Differs(d) => {
-                assert_eq!(d.line, 15, "{d}");
-                assert_eq!(d.had.as_deref(), Some("      write: yes"));
+        // A line added outside the rooms differs, in either part.
+        let write = |at: usize| with(at, "      write: yes");
+        for (after, line) in [(6, 7), (14, 15)] {
+            match read(&write(after), WRITTEN, &l).unwrap() {
+                Reading::Differs(d) => {
+                    assert_eq!(d.line, line, "{d}");
+                    assert_eq!(d.had.as_deref(), Some("      write: yes"));
+                }
+                other => panic!("{other:?}"),
             }
-            other => panic!("{other:?}"),
         }
-        // Another line where the further line goes differs.
-        let other = WRITTEN.replacen(
-            "      read: yes\n",
-            "      read: yes\n      other: yes\n",
-            1,
-        );
-        assert!(matches!(read(&other, WRITTEN, &l).unwrap(), Reading::Differs(d) if d.line == 7));
 
         // A pair missing its closing line, or opened twice, differs.
         let unclosed = WRITTEN.replacen("      # room: end\n", "", 1);
@@ -644,7 +541,7 @@ parts:
         );
 
         // Carried into a file sluice writes again: the first part's room
-        // and the further line kept; a part it no longer writes said.
+        // kept; a part it no longer writes said.
         let wants = WRITTEN.replace("# written by a writer", "# written by a later writer");
         let older = format!(
             "{own}  third:\n    entries:\n      # room: yours\n      - do: gone\n      # room: end\n"
@@ -656,13 +553,10 @@ parts:
                 assert!(text.contains(
                     "      # room: yours\n      - do: mine\n        with: a value\n      - do: more\n      # room: end\n      - do: two\n"
                 ), "{text}");
-                assert!(text.contains("      read: yes\n      write: yes\n    entries:"));
-                assert_eq!(text.matches("write: yes").count(), 1);
                 assert_eq!(
                     read(&text, &wants, &l).unwrap(),
                     Reading::AsWritten {
-                        rooms: vec!["first".into()],
-                        own_line: true
+                        rooms: vec!["first".into()]
                     }
                 );
             }
@@ -730,7 +624,7 @@ parts:
         );
         assert!(matches!(
             read(&held, WRITTEN, &l).unwrap(),
-            Reading::AsWritten { rooms, .. } if rooms == ["first"]
+            Reading::AsWritten { rooms } if rooms == ["first"]
         ));
         // In the second room, beside a first that stays.
         let second = with(17, "      - do: fine\n  third: added");

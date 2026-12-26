@@ -551,15 +551,24 @@ pub fn quarantine_unread(why: &str) -> String {
 }
 
 /// A required check its runner skipped for the tasks `by` it depends on,
-/// which ran and failed; the tasks joined with `, ` and the last with
-/// ` and `.
-pub fn failed_by(check: &str, by: &[String]) -> String {
-    let what = if by.len() > 1 {
+/// which ran and failed, and `more` that `by` does not name; the tasks
+/// joined with `, ` and the last with ` and `.
+pub fn failed_by(check: &str, by: &[String], more: usize) -> String {
+    let what = if by.len() + more > 1 {
         "tasks it depends on"
     } else {
         "a task it depends on"
     };
-    format!("{check} failed by {}, {what}", and_list(by))
+    format!(
+        "{check} failed by {}, {what}",
+        and_list(&and_more(by, more))
+    )
+}
+
+/// `items`, and last how many `more` there are, where there are any.
+pub fn and_more(items: &[String], more: usize) -> Vec<String> {
+    let more = (more > 0).then(|| format!("{more} more"));
+    items.iter().cloned().chain(more).collect()
 }
 
 /// `items` joined with `, `, the last with ` and `.
@@ -630,14 +639,17 @@ pub fn settings_refusal(
 /// `copies` that it read is, in the overview's words, and `sluice refresh`
 /// before `next`, since another host may have queued what this one has not
 /// fetched. With no copy, the branch is kept on this host alone, whose
-/// records are read as they stand, and no refresh finds more.
+/// records are read as they stand: they have no age, and no refresh finds
+/// more.
 pub fn found_none(said: &str, copies: &[CopyAge], next: Vec<String>) -> (String, Vec<String>) {
     if copies.is_empty() {
-        let text = format!("{said}, read now from this host's own records");
-        return (text, next);
+        return (said.to_string(), next);
     }
     let ages: Vec<String> = copies.iter().map(CopyAge::words).collect();
-    let text = format!("{said} in this host's copy: {}", ages.join("; "));
+    let text = format!(
+        "{said} in this host's copy: {}; sluice refresh fetches it again",
+        ages.join("; ")
+    );
     let refresh = std::iter::once("sluice refresh".to_string());
     (text, refresh.chain(next).collect())
 }
@@ -727,10 +739,17 @@ mod tests {
         let next = || vec!["sluice status main".to_string()];
         let at = "2026-12-22T10:00:00Z";
         let origin = copy("origin", Some(at), None);
-        let (text, then) = found_none("no submission 7 on main", &[origin.clone()], next());
+        let (text, then) = found_none(
+            "no submission 7 on main",
+            std::slice::from_ref(&origin),
+            next(),
+        );
         assert_eq!(
             text,
-            format!("no submission 7 on main in this host's copy: origin as fetched at {at}")
+            format!(
+                "no submission 7 on main in this host's copy: origin as fetched at {at}; \
+                 sluice refresh fetches it again"
+            )
         );
         assert_eq!(then, ["sluice refresh", "sluice status main"]);
 
@@ -745,10 +764,7 @@ mod tests {
         assert!(!text.contains('\n'), "{text}");
 
         let (text, then) = found_none("no submission 7 on main", &[], next());
-        assert!(
-            text.ends_with("read now from this host's own records"),
-            "{text}"
-        );
+        assert_eq!(text, "no submission 7 on main", "it has no age");
         assert_eq!(then, next());
     }
 
@@ -1178,7 +1194,7 @@ mod tests {
     #[test]
     fn a_check_failed_by_its_dependencies_names_each() {
         assert_eq!(
-            failed_by("root:integration", &["api:integration".into()]),
+            failed_by("root:integration", &["api:integration".into()], 0),
             "root:integration failed by api:integration, a task it depends on"
         );
         assert_eq!(
@@ -1188,10 +1204,15 @@ mod tests {
                     "api:integration".into(),
                     "ui:integration".into(),
                     "web:integration".into()
-                ]
+                ],
+                0
             ),
             "root:integration failed by api:integration, ui:integration and web:integration, \
              tasks it depends on"
+        );
+        assert_eq!(
+            failed_by("root:integration", &["api:integration".into()], 2),
+            "root:integration failed by api:integration and 2 more, tasks it depends on"
         );
     }
 

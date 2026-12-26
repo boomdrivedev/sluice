@@ -2,7 +2,7 @@
 //! on the git remote its policy's `remote` names. Only an act asks the
 //! remote, through the repository's one fetcher ([`super::fetches`]): one
 //! fetch of every branch and of sluice's records, submitted heads,
-//! combinations, signed runs and hosts' signs of life, which every ask
+//! combinations, signed runs, hosts' signs of life and leads, which every ask
 //! within the floor of its start joins
 //! (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
 //! Every other read reads the remote-tracking refs as the last ask left
@@ -10,7 +10,8 @@
 //! a pull request's head or one combination by its own ref, fetches that
 //! ref alone, at once. A landing is a push leased on the revision the
 //! combination was formed on
-//! (`a-landing-moves-the-branch-only-from-the-revision-it-expects`); a push
+//! (`a-landing-moves-the-branch-only-from-the-revision-it-expects`), which
+//! moves the branch's lead ref with it ([`super::lead_ref`]); a push
 //! the remote refused or answered at the ref fetches that branch alone, at
 //! once and outside the floor, as the write's own. Forming and committing
 //! stay local refs: every object is on this host.
@@ -55,10 +56,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use sluice_seams::{
-    read_refused, Branch, Formed, HostCopy, LandingCommit, Merges, Moved, ReadRefused, Rev,
+    read_refused, Branch, Formed, Holder, HostCopy, Landed, LandingCommit, Merges, Moved, Over,
+    ReadRefused, Rev, Taken,
 };
 use weir_bounded::span;
 
+use super::lead_ref::{Answer, LeadRefs, Remote, Step};
 use super::local_refs::LocalRefs;
 use crate::identity::{
     withheld, Author, Credentials, Identity, ASKED_VAR, PASSWORD_VAR, USERNAME_VAR,
@@ -375,7 +378,7 @@ impl PushedRefs {
         // does neither, and a process that runs under a fetch of sluice's
         // own takes no slot, since that fetch holds one.
         let (held, slots) = match call {
-            Call::Push { .. } => (None, None),
+            Call::Push { .. } | Call::Together { .. } => (None, None),
             Call::Fetch { .. } | Call::List { .. } | Call::Head => (
                 self.held_under()?,
                 match std::env::var_os(FETCH_HELD_VAR) {
@@ -714,6 +717,11 @@ fn asked_of(call: &Call<'_>) -> String {
         Call::List { patterns } => patterns.join(", "),
         Call::Head => "HEAD".into(),
         Call::Push { refspec, .. } => (*refspec).into(),
+        Call::Together { steps } => steps
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
     }
 }
 
@@ -1053,10 +1061,10 @@ fn asked(remote: &str) -> Vec<String> {
     specs
 }
 
-/// The kinds of sluice's refs an ask fetches: each branch's records, the
-/// hosts' signs of life, the submitted heads, the combinations open to
-/// claims and the signed runs.
-pub(crate) const ASKED: [&str; 5] = ["state", "hosts", "heads", "combinations", "runs"];
+/// The kinds of sluice's refs an ask fetches: the submitted heads, the
+/// combinations open to claims and who leads each branch. Whatever else an
+/// older sluice left under `refs/sluice` stays there, read by nothing.
+pub(crate) const ASKED: [&str; 3] = ["heads", "combinations", "lead"];
 
 /// How a refusal of an ask names what it asked.
 pub(crate) const ASKED_NAMED: &str = "every branch and sluice's records";
@@ -1105,7 +1113,12 @@ const ANSWERED: &[&str] = &[
     NOT_OUR_REF,
     UNADVERTISED,
     "remote ref does not exist",
+    NO_ATOMIC,
 ];
+
+/// What git prints for a push of several refs together to a remote that
+/// does not take one: nothing of it was sent.
+const NO_ATOMIC: &str = "the receiving end does not support --atomic push";
 
 /// What git prints when a request it sent the remote over HTTP failed,
 /// git's `remote-curl.c`: after a push was sent, so its answer was lost.
@@ -1176,19 +1189,16 @@ fn told(mut out: Output, said: &str) -> Output {
     out
 }
 
-/// A leased push of a branch from `expected` to `to`, `None` for a removal,
-/// that the remote answered for the ref with a refusal, a hook's, a
-/// ruleset's or push protection's, read against the branch as fetched after
-/// it, `found`: holding `to`, it moved; still where the move expected it,
-/// the forge refused the move, in its words whole; elsewhere, it was moved
-/// meanwhile
-/// (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
-fn answered_refusal(found: Option<Rev>, expected: &str, to: Option<&Rev>, out: &Output) -> Moved {
+/// A push that makes a branch at `at`, leased on its absence, that the
+/// remote answered for the ref with a refusal, a hook's, a ruleset's or push
+/// protection's, read against the branch as fetched after it, `found`:
+/// holding `at`, it was made; still absent, the forge refused it, in its
+/// words whole; elsewhere, another host made it meanwhile.
+fn answered_refusal(found: Option<Rev>, at: &Rev, out: &Output) -> Moved {
     match found {
-        Some(f) if Some(&f) == to => Moved::Moved,
-        None if to.is_none() => Moved::Moved,
-        f if f.as_ref().map_or("", Rev::as_str) == expected => Moved::Refused(refusal(out)),
-        f => Moved::Elsewhere(f),
+        Some(f) if f == *at => Moved::Moved,
+        None => Moved::Refused(refusal(out)),
+        found => Moved::Elsewhere(found),
     }
 }
 
@@ -1374,89 +1384,104 @@ impl Branch for PushedRefs {
         self.local.landed_by(tip, rev)
     }
 
-    /// Push `to`, accepted only while the remote's branch is `expected`. A
-    /// push the remote never judged, its credential refused among them, is
-    /// tried again under the retry policy with the same lease; a refusal
-    /// at the ref is reported with what the remote holds, never retried
-    /// blind (`a-push-is-tried-again-only-with-its-first-lease`); any
-    /// other failure is an error, which leaves the landing for the next
-    /// step to settle. An accepted push is the move, whatever the host's
-    /// copy does next.
-    fn move_to(&self, branch: &str, expected: &Rev, to: &Rev) -> Result<Moved> {
-        self.leased(branch, expected.as_str(), Some(to))
+    fn remote(&self, _: &str) -> Result<Option<String>> {
+        Ok(Some(PushedRefs::remote(self).into()))
+    }
+
+    fn lead(&self, branch: &str) -> Result<Option<Holder>> {
+        Ok(LeadRefs::new(self).held(branch)?.map(|lead| lead.holder))
+    }
+
+    fn take_lead(&self, branch: &str, by: &Holder, over: Over<'_>) -> Result<Taken> {
+        LeadRefs::new(self).take(branch, by, over)
+    }
+
+    /// Push `to` and the branch's lead ref in one atomic push, accepted only
+    /// while the remote's branch is `expected` and the ref names `by`
+    /// ([`LeadRefs::land`]). An accepted push is the move, whatever the
+    /// host's copy does next.
+    fn move_to(&self, branch: &str, by: &Holder, expected: &Rev, to: &Rev) -> Result<Landed> {
+        LeadRefs::new(self).land(branch, by, expected, to)
     }
 
     /// Push `at` as the branch, leased on its being absent
     /// (`--force-with-lease=<ref>:` with nothing after the colon)
-    /// (`sluice-makes-a-branch-only-from-a-branch-it-lands-on`).
+    /// (`sluice-makes-a-branch-only-from-a-branch-it-lands-on`). A push the
+    /// remote never judged, its credential refused among them, is tried
+    /// again under the retry policy with the same lease; a refusal at the
+    /// ref is reported with what the remote holds, never retried blind
+    /// (`a-push-is-tried-again-only-with-its-first-lease`). One whose answer
+    /// git never read is settled by reading the branch; any other failure
+    /// is an error.
     fn make(&self, branch: &str, at: &Rev) -> Result<Moved> {
-        self.leased(branch, "", Some(at))
+        let name = format!("refs/heads/{branch}");
+        let refspec = format!("{at}:{name}");
+        let pushed = self.push(Some(""), &refspec, &name, Some(at.as_str()))?;
+        if let Pushed::Refused(out) = &pushed {
+            let report = String::from_utf8_lossy(&out.stdout);
+            let mut refused = report.lines().filter(|l| l.starts_with('!')).peekable();
+            // A refusal the remote answered for the ref, `[remote rejected]`
+            // by a hook, a ruleset or push protection, is read against the
+            // branch, fetched; one at the lease says that it is there.
+            if refused.peek().is_some() {
+                let found = self.fetch_alone(branch)?;
+                return Ok(match refused.any(|l| l.contains("[rejected]")) {
+                    true => Moved::Elsewhere(found),
+                    false => answered_refusal(found, at, out),
+                });
+            }
+        }
+        if let Some(why) = pushed.why() {
+            bail!("pushing {branch} to {} failed: {why}", self.remote);
+        }
+        // What the remote took is what this host holds of it, so a read
+        // with no ask reads the branch, as the next ask would bring it.
+        self.local.write_ref(&self.tracking(branch), at)?;
+        Ok(Moved::Moved)
     }
 
-    /// Delete the remote's branch, leased on `expected`; once it is gone, so
-    /// are its local branch and remote-tracking ref.
-    fn remove(&self, branch: &str, expected: &Rev) -> Result<Moved> {
-        let moved = self.leased(branch, expected.as_str(), None)?;
-        if moved == Moved::Moved {
-            self.local.delete_ref(&format!("refs/heads/{branch}"))?;
-            self.local.delete_ref(&self.tracking(branch))?;
-        }
-        Ok(moved)
+    /// Delete the remote's branch and its lead ref in one atomic push,
+    /// leased on `expected` and on the ref naming `by`; once they are gone,
+    /// so are this host's branch and its copies of both
+    /// ([`LeadRefs::remove`]).
+    fn remove(&self, branch: &str, by: &Holder, expected: &Rev) -> Result<Landed> {
+        LeadRefs::new(self).remove(branch, by, expected)
+    }
+
+    /// Make the new name and delete the branch and its lead ref on the
+    /// remote in one atomic push, and then move this host's copies
+    /// ([`LeadRefs::set_aside`]).
+    fn set_aside(&self, branch: &str, to: &str, by: &Holder, expected: &Rev) -> Result<Landed> {
+        LeadRefs::new(self).set_aside(branch, to, by, expected)
     }
 }
 
-impl PushedRefs {
-    /// Set the branch to `to`, or remove it when `to` is `None`, accepted
-    /// only while the remote's branch is `expected`, or absent when
-    /// `expected` is empty. A push the remote never judged, its credential
-    /// refused among them, is tried again under the retry policy with the
-    /// same lease; a refusal at the ref is reported with what the remote
-    /// holds, never retried blind
-    /// (`a-push-is-tried-again-only-with-its-first-lease`). A push whose
-    /// answer git never read is never made again: the branch is read, and
-    /// the move is made when the remote holds `to`; otherwise, and on any
-    /// other failure, it is an error, which leaves a landing for the next
-    /// step to settle.
-    fn leased(&self, branch: &str, expected: &str, to: Option<&Rev>) -> Result<Moved> {
-        let name = format!("refs/heads/{branch}");
-        let refspec = format!("{}:{name}", to.map_or("", Rev::as_str));
-        let pushed = self.push(Some(expected), &refspec, &name, to.map(Rev::as_str))?;
-        if let Pushed::Refused(out) = &pushed {
-            let report = String::from_utf8_lossy(&out.stdout);
-            let refused_at_the_ref = report
-                .lines()
-                .any(|l| l.starts_with('!') && l.contains("[rejected]"));
-            if refused_at_the_ref {
-                return Ok(Moved::Elsewhere(self.fetch_alone(branch)?));
-            }
-            // A refusal the remote answered for the ref, `[remote rejected]`
-            // by a hook, a ruleset or push protection, is read against the
-            // branch, fetched: still where the move expected it, the forge
-            // refused the move, in its words whole; holding `to`, it moved;
-            // elsewhere, it was moved meanwhile.
-            let answered_for_the_ref = report.lines().any(|l| l.starts_with('!'));
-            if answered_for_the_ref {
-                return Ok(answered_refusal(
-                    self.fetch_alone(branch)?,
-                    expected,
-                    to,
-                    out,
-                ));
-            }
-        }
-        match pushed.why() {
-            None => {
-                // What the remote took is what this host holds of it, so a
-                // read with no ask reads the move, as the next ask would
-                // bring it.
-                match to {
-                    Some(to) => self.local.write_ref(&self.tracking(branch), to)?,
-                    None => self.local.delete_ref(&self.tracking(branch))?,
-                }
-                Ok(Moved::Moved)
-            }
-            Some(why) => bail!("pushing {branch} to {} failed: {why}", self.remote),
-        }
+/// The calls that the lead refs make to the remote, each under the retry
+/// policy as every call is.
+impl Remote for PushedRefs {
+    fn name(&self) -> &str {
+        &self.remote
+    }
+
+    fn local(&self) -> &LocalRefs {
+        &self.local
+    }
+
+    fn fetch(&self, name: &str, into: &str) -> Result<Option<Rev>> {
+        self.fetch_ref(name, into)
+    }
+
+    fn push_together(&self, steps: &[Step]) -> Result<Answer> {
+        let called = self.call(Kind::Push, Call::Together { steps })?;
+        let out = match called.note {
+            Some(note) => told(called.out, &note),
+            None => called.out,
+        };
+        Ok(match called.judged {
+            None => Answer::Taken,
+            Some(Judged::Unknown) => Answer::Unread(out),
+            Some(_) => Answer::Refused(out),
+        })
     }
 }
 
@@ -1475,7 +1500,9 @@ mod tests {
     use crate::identity::{Author, Credentials, Identity, Withheld};
     use crate::retry::{Judged, Kind, Policy};
     use crate::scratch_repo::ScratchRepo;
-    use sluice_seams::{Branch as _, HostCopy, Named as Is, ReadRefused};
+    use sluice_seams::{
+        Branch as _, Holder, HostCopy, Landed, Named as Is, Over, ReadRefused, Taken,
+    };
 
     /// The git a call to the remote starts, a reading's fetch among them,
     /// names `sluice host` to the hook where its programs run in `sluice
@@ -2412,16 +2439,14 @@ mod tests {
         }
     }
 
-    /// A refusal the remote answered for the ref is read against the branch
-    /// fetched after it: still where the move expected it, the forge refused
-    /// the move, its porcelain reason and its words both said; holding the
-    /// landing, it moved; a removal it holds no branch for, done; anywhere
-    /// else, moved meanwhile, with what it holds
-    /// (`a_refused_push_with_the_branch_moved_reads_as_elsewhere`).
+    /// A refusal the remote answered for a branch that is made is read
+    /// against the branch fetched after it: still absent, the forge refused
+    /// it, its porcelain reason and its words both said; holding what was
+    /// pushed, it was made; anywhere else, another made it meanwhile.
     #[test]
     fn a_refusal_for_the_ref_is_read_against_the_branch() {
-        let (base, to, side) = (Rev::new("b0"), Rev::new("c1"), Rev::new("s2"));
-        match answered_refusal(Some(base.clone()), "b0", Some(&to), &declined()) {
+        let (at, side) = (Rev::new("c1"), Rev::new("s2"));
+        match answered_refusal(None, &at, &declined()) {
             Moved::Refused(words) => {
                 assert!(
                     words.contains("[remote rejected] (pre-receive hook declined)"),
@@ -2435,21 +2460,25 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(
-            answered_refusal(Some(to.clone()), "b0", Some(&to), &declined()),
+            answered_refusal(Some(at.clone()), &at, &declined()),
             Moved::Moved
         );
         assert_eq!(
-            answered_refusal(None, "b0", None, &declined()),
-            Moved::Moved
-        );
-        assert_eq!(
-            answered_refusal(Some(side.clone()), "b0", Some(&to), &declined()),
+            answered_refusal(Some(side.clone()), &at, &declined()),
             Moved::Elsewhere(Some(side))
         );
-        assert_eq!(
-            answered_refusal(None, "b0", Some(&to), &declined()),
-            Moved::Elsewhere(None)
-        );
+    }
+
+    /// `p`'s host named the lead of `branch` at its first take: who it is.
+    fn leads(p: &super::PushedRefs, branch: &str) -> Holder {
+        let by = Holder {
+            client: "client-host".into(),
+            host: "host".into(),
+            take: 1,
+        };
+        let took = p.take_lead(branch, &by, Over::Store(&[])).unwrap();
+        assert_eq!(took, Taken::Named);
+        by
     }
 
     /// A world whose `origin` holds `main` at a commit of its own, and a
@@ -2523,7 +2552,8 @@ mod tests {
             let main = world.on_origin("refs/heads/main").unwrap();
             let bolt = world.origin.commit(&[&main], &[("bolt", "1\n")]);
             world.origin.set_ref("refs/heads/bolt/x", &bolt);
-            world.origin.set_ref("refs/sluice/state/main", &bolt);
+            world.origin.set_ref("refs/sluice/lead/main", &bolt);
+            world.origin.set_ref("refs/sluice/heads/x", &bolt);
             world.origin.set_ref("refs/sluice/runs/box", &bolt);
             let before = world.remotes.calls().len();
             p.ask().unwrap();
@@ -2544,24 +2574,24 @@ mod tests {
             assert_eq!(copy.refused, None);
             for spec in [
                 "+refs/heads/*:refs/remotes/origin/*",
-                "+refs/sluice/state/*:refs/sluice-fetched/origin/state/*",
-                "+refs/sluice/hosts/*:refs/sluice-fetched/origin/hosts/*",
                 "+refs/sluice/heads/*:refs/sluice-fetched/origin/heads/*",
                 "+refs/sluice/combinations/*:refs/sluice-fetched/origin/combinations/*",
-                "+refs/sluice/runs/*:refs/sluice-fetched/origin/runs/*",
+                "+refs/sluice/lead/*:refs/sluice-fetched/origin/lead/*",
             ] {
                 assert!(line.contains(spec), "{line}");
             }
             assert!(line.contains("--prune"), "{line}");
             assert_eq!(at(&repo, "refs/remotes/origin/bolt/x"), Some(bolt.clone()));
             assert_eq!(
-                at(&repo, "refs/sluice-fetched/origin/state/main"),
+                at(&repo, "refs/sluice-fetched/origin/lead/main"),
                 Some(bolt.clone())
             );
             assert_eq!(
-                at(&repo, "refs/sluice-fetched/origin/runs/box"),
+                at(&repo, "refs/sluice-fetched/origin/heads/x"),
                 Some(bolt.clone())
             );
+            // The runs that an older sluice signed stay there as history.
+            assert_eq!(at(&repo, "refs/sluice-fetched/origin/runs/box"), None);
             for _ in 0..20 {
                 assert_eq!(p.fetch("bolt/x").unwrap(), Some(bolt.clone()));
                 assert_eq!(p.held("main").unwrap(), Some(main.clone()));
@@ -2609,8 +2639,9 @@ mod tests {
             let (world, repo, p, base) = cloned(&kit, "pushed-lands");
             let head = repo.commit(&[&base], &[("README", "scratch\n"), ("u", "1\n")]);
             let to = p.commit("main", &landing(&repo, &base, &head)).unwrap();
+            let by = leads(&p, "main");
             std::fs::write(repo.git_dir().join("refs/heads/main.lock"), "").unwrap();
-            assert_eq!(p.move_to("main", &base, &to).unwrap(), Moved::Moved);
+            assert_eq!(p.move_to("main", &by, &base, &to).unwrap(), Landed::Moved);
             assert_eq!(world.on_origin("refs/heads/main"), Some(to));
             assert_eq!(at(&repo, "refs/heads/main"), Some(base));
         })
@@ -2625,12 +2656,13 @@ mod tests {
             let (world, repo, p, base) = cloned(&kit, "pushed-moved");
             let head = repo.commit(&[&base], &[("README", "scratch\n"), ("u", "1\n")]);
             let to = p.commit("main", &landing(&repo, &base, &head)).unwrap();
+            let by = leads(&p, "main");
             let moved = world.moved("main", &[("b", "2\n")]);
             assert_eq!(
-                p.move_to("main", &base, &to).unwrap(),
-                Moved::Elsewhere(Some(moved.clone()))
+                p.move_to("main", &by, &base, &to).unwrap(),
+                Landed::Elsewhere(Some(moved.clone()))
             );
-            assert_eq!(world.remotes.made("push"), 1, "one push");
+            assert_eq!(world.remotes.made("push"), 2, "the take, and one push");
             assert_eq!(world.on_origin("refs/heads/main"), Some(moved));
             assert_eq!(at(&repo, "refs/heads/main"), Some(base));
         })
@@ -2653,8 +2685,9 @@ mod tests {
             let err = format!("{:#}", p.push_branch(&head, "unit/u").unwrap_err());
             assert!(err.contains("pre-receive hook declined"), "{err}");
             let to = p.commit("main", &landing(&repo, &base, &head)).unwrap();
-            match p.move_to("main", &base, &to).unwrap() {
-                Moved::Refused(said) => {
+            let by = leads(&p, "main");
+            match p.move_to("main", &by, &base, &to).unwrap() {
+                Landed::Refused(said) => {
                     assert!(said.contains(words), "{said}");
                     assert!(said.contains("pre-receive hook declined"), "{said}");
                 }
@@ -2698,20 +2731,25 @@ mod tests {
         })
     }
 
-    /// A landing pushed to a remote out of reach fails, saying so, and
-    /// moves nothing; once the remote is back, the branch reads.
+    /// A landing pushed to a remote out of reach goes unanswered, in git's
+    /// words, and moves nothing; once the remote is back, the branch reads.
     #[test]
-    fn a_landing_to_a_remote_out_of_reach_fails_and_moves_nothing() {
+    fn a_landing_to_a_remote_out_of_reach_is_unanswered_and_moves_nothing() {
         crate::in_kit(|kit, _| {
             let (world, repo, p, base) = cloned(&kit, "pushed-unreachable");
             let head = repo.commit(&[&base], &[("README", "scratch\n"), ("u", "1\n")]);
             let to = p.commit("main", &landing(&repo, &base, &head)).unwrap();
+            let by = leads(&p, "main");
             let aside = world.origin.path().with_extension("aside");
             std::fs::rename(world.origin.path(), &aside).unwrap();
-            let push = p.move_to("main", &base, &to).map_err(|e| e.to_string());
+            let push = p.move_to("main", &by, &base, &to);
             std::fs::rename(&aside, world.origin.path()).unwrap();
-            let push = push.unwrap_err();
-            assert!(push.contains("pushing main to origin failed"), "{push}");
+            match push.unwrap() {
+                Landed::Unanswered(said) => {
+                    assert!(said.contains("does not appear to be a git"), "{said}")
+                }
+                other => panic!("{other:?}"),
+            }
             assert_eq!(at(&repo, "refs/heads/main"), Some(base.clone()));
             assert_eq!(p.fetch("main").unwrap(), Some(base));
         })
@@ -2965,7 +3003,9 @@ mod tests {
             assert_eq!(world.on_origin("refs/heads/bolt/x"), Some(base.clone()));
             assert_eq!(p.level("bolt/x", None, &base).unwrap(), Moved::Moved);
             assert_eq!(at(&repo, "refs/remotes/origin/bolt/x"), Some(base.clone()));
-            assert_eq!(p.remove("bolt/x", &base).unwrap(), Moved::Moved);
+            let by = leads(&p, "bolt/x");
+            assert_eq!(p.remove("bolt/x", &by, &base).unwrap(), Landed::Moved);
+            assert_eq!(world.on_origin("refs/sluice/lead/bolt/x"), None);
             assert_eq!(world.on_origin("refs/heads/bolt/x"), None);
             assert_eq!(at(&repo, "refs/heads/bolt/x"), None);
             assert_eq!(at(&repo, "refs/remotes/origin/bolt/x"), None);
@@ -3121,7 +3161,8 @@ mod tests {
                 .read_ref("refs/heads/main")
                 .unwrap()
                 .unwrap();
-            let fetches = way.made_to(&at, "fetch");
+            let by = leads(&a, "main");
+            let (fetches, pushes) = (way.made_to(&at, "fetch"), way.made_to(&at, "push"));
             for _ in 0..4 {
                 let slot = slots.take(Duration::ZERO).unwrap().expect("a free slot");
                 held.locked().push(slot);
@@ -3133,8 +3174,8 @@ mod tests {
 
             let head = clone.commit(&[&base], &[("README", "scratch\n"), ("w", "1\n")]);
             let to = a.commit("main", &landing(&clone, &base, &head)).unwrap();
-            assert_eq!(a.move_to("main", &base, &to).unwrap(), Moved::Moved);
-            assert_eq!(way.made_to(&at, "push"), 1, "the push ran");
+            assert_eq!(a.move_to("main", &by, &base, &to).unwrap(), Landed::Moved);
+            assert_eq!(way.made_to(&at, "push"), pushes + 1, "the push ran");
             assert_eq!(paused.load(Ordering::SeqCst), 0, "at once");
             assert_eq!(held.locked().len(), 4, "while the four held their slots");
 

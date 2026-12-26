@@ -39,7 +39,7 @@ use anyhow::{anyhow, Result};
 use serde_json::json;
 use sluice_events::v5;
 use sluice_store::drive::Stores;
-use sluice_store::written::Event;
+use sluice_store::Event;
 use tokio::net::UnixStream;
 use weir_resident::tasks::Tasks as Resident;
 
