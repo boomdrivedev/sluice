@@ -326,6 +326,16 @@ fn a_claimed_run_whose_combination_the_remote_no_longer_holds_never_began() {
     };
     assert!(why.contains("invalid reference"), "{why}");
     assert!(h.w().requests().is_empty(), "nothing started");
+    // The machine of a pool is no lead, so its word ends nothing. The lead
+    // ends the run by what the job handed over.
+    assert!(not_run(&h).is_empty());
+    assert_eq!(runs(&h)[0].state, RunState::Claimed);
+    let failed = StartFailed {
+        step: StartFailed::CHECKOUT.into(),
+        words: why.clone(),
+    };
+    let start = JobStart::Failed(&failed);
+    ends(&h, &claim, start, Unsigned::Uncounted);
     let why = stored(&why);
     assert_eq!(not_run(&h), [gate_not_run(&why)]);
     assert_eq!(in_a_row(&h), 0, "it counts toward nothing");
@@ -334,8 +344,9 @@ fn a_claimed_run_whose_combination_the_remote_no_longer_holds_never_began() {
     assert!(ended_with_none(r, "#gate", &why), "{r:?}");
     // The lead, whose own clone holds the combination that it formed, opens
     // its follow-up in its next round, and, no host being live, gives it a
-    // claim of its own on the pool.
+    // claim of its own on the pool once that may be tried again.
     h.w().lack(&combination, false);
+    h.pass_waits();
     keeper(&h).step(BRANCH).unwrap();
     let follow = &runs(&h)[1];
     assert_eq!(follow.follows, Some(0));

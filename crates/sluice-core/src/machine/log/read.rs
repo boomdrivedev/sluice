@@ -1215,7 +1215,10 @@ impl Reads<'_> {
         };
         match e.reason {
             v8::RunLostReason::NotStarted => {
-                self.make(line, &lost(false));
+                // One that its host had no room for is recorded as nothing.
+                if e.failed_step.is_some() && !e.settings_refused {
+                    self.make(line, &lost(false));
+                }
                 // Whose fault a refusal of the settings is, the lead's own
                 // reading says. Where no step failed, as where the host had no
                 // room, it is nobody's.
