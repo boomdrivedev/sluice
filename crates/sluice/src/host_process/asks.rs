@@ -503,6 +503,8 @@ impl Asks {
             let id = open.ask.preview.clone();
             let name = record.as_ref().map(|p| p.name.clone());
             match (todo, name) {
+                // An ask can have started and ended since it was read.
+                (Todo::Take, _) if !self.may_start(&open) => self.settle(&id),
                 (Todo::Take, _) => {
                     let taker = locked(&self.taker).clone();
                     if let Some(taker) = taker {
@@ -548,6 +550,21 @@ impl Asks {
                 _ => {}
             }
         }
+    }
+
+    /// Whether a preview may start for `open` as the store holds it now. An
+    /// ask that cannot be read again starts nothing.
+    fn may_start(&self, open: &Open) -> bool {
+        let id = &open.ask.preview;
+        self.stores
+            .may_start(&open.drive, id)
+            .unwrap_or_else(|error| {
+                log(&format!(
+                    "sluice host: the ask {id} could not be read again, and is within a minute: \
+                     {error:#}"
+                ));
+                false
+            })
     }
 
     /// Releases the preview `name` made for `open`, as `sluice release`

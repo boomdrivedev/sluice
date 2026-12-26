@@ -1221,6 +1221,28 @@ mod tests {
             }
         }
 
+        /// An ask is taken only while the store holds it open: a copy of it
+        /// read before its preview started and was released starts nothing.
+        #[test]
+        fn an_ask_that_ended_since_it_was_read_is_not_taken() {
+            in_kit(|a| {
+                let open = a.asked(None, false);
+                a.release(true);
+                assert_eq!(a.taken(), 1);
+                let name = a.made(true);
+                let ran = Ran {
+                    code: 0,
+                    refused: None,
+                };
+                a.asks.answered(&repository(), &open, Ok(ran));
+                assert!(a.s().release_preview(&name).unwrap());
+                assert_eq!(a.ends().len(), 1);
+                a.release(true);
+                assert_eq!(a.taken(), 1, "it is not taken again");
+                assert!(a.asks.of(&repository()).is_empty());
+            })
+        }
+
         /// An ask whose lease ended before it was taken makes nothing and
         /// has no event.
         #[test]

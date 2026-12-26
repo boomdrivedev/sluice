@@ -702,6 +702,7 @@ pub(crate) struct Known {
     /// 1 where its branch is on a remote, as its ask or its start said. The
     /// branch can be deleted before the preview ends.
     pub has_remote: Option<i64>,
+    pub declined_at: Option<String>,
     pub started_at: Option<String>,
     pub ready_at: Option<String>,
     pub ended_at: Option<String>,
@@ -710,7 +711,7 @@ pub(crate) struct Known {
 /// The query of [`Known`], one row for any preview.
 const KNOWN: &str = "select a.event_id as request, a.stop_event_id as stop, \
      coalesce(a.branch_has_remote, p.branch_has_remote) as has_remote, \
-     p.started_at as started_at, \
+     a.declined_at as declined_at, p.started_at as started_at, \
      p.ready_at as ready_at, coalesce(a.ended_at, p.ended_at) as ended_at \
      from (select ? as preview) as one left join \"preview_asks\" as a using (preview) \
      left join \"previews\" as p on p.preview = one.preview";
@@ -1081,6 +1082,14 @@ impl Stores {
             self.say_refused(drive, &ask.preview, "end", error);
         }
         written.is_ok()
+    }
+
+    /// Whether a preview may start for the ask `preview`: `drive`'s store
+    /// holds it open and not started, whatever an earlier read of it said.
+    pub fn may_start(&self, drive: &Drive, preview: &str) -> Result<bool> {
+        let known = self.known(drive, preview)?;
+        let over = [&known.declined_at, &known.started_at, &known.ended_at];
+        Ok(known.request.is_some() && over.into_iter().all(Option::is_none))
     }
 
     /// Whether `drive`'s store lacks an event of the preview `of`.
