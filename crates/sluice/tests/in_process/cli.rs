@@ -5331,7 +5331,7 @@ fn exec_records_a_clean_run_and_not_a_dirty_one() {
         assert_eq!(l.kind, sluice_core::records::ResultKind::Ran);
         assert_eq!(l.combination, head);
         assert_eq!(l.branch, BRANCH);
-        assert_eq!(l.worktree.as_deref(), Some("unit/a"));
+        assert_eq!(l.worktree.as_deref(), Some("a"), "its folder's name");
         assert_eq!(l.host.as_deref(), Some("fake-host"));
         let e = l.executor.as_ref().unwrap();
         assert_eq!((e.kind.as_str(), e.confined), ("open", false));
@@ -6508,7 +6508,7 @@ fn exec_names_a_check_failed_by_its_dependency() {
     assert!(!l.hash.is_empty());
     assert_eq!(l.kind, sluice_core::records::ResultKind::Ran);
     assert_eq!(l.combination, head);
-    assert_eq!(l.worktree.as_deref(), Some("unit/a"));
+    assert_eq!(l.worktree.as_deref(), Some("a"), "its folder's name");
     let last = &overview_doc(&f, 0)["sessions"][0]["last_result"];
     assert_eq!(last["outcome"], "fail", "{last}");
     assert_eq!(last["recorded"], true, "{last}");
@@ -9000,8 +9000,8 @@ fn status_and_overview_show_a_hold_while_it_lasts() {
             // #1's landing, which nobody confirmed.
             "OWED".to_string(),
             "  unit/a · never confirmed".to_string(),
-            "    1:landed #1  owed until 2026-10-18T09:00:20Z · handed over by notice at \
-             2026-10-11T09:00:21Z, wait at 2026-10-11T09:00:26Z"
+            "    1:landed #1  owed until 2026-10-18T09:00:23Z · handed over by notice at \
+             2026-10-11T09:00:24Z, wait at 2026-10-11T09:00:30Z"
                 .to_string(),
             "confirm one with: sluice confirm <key>, in its worktree, or sluice confirm <key> \
              --as operator"
@@ -10080,7 +10080,7 @@ fn status_shows_this_hosts_copy_behind_while_it_lasts() {
                 "{BRANCH} at {} · 0 in the queue · testing 0 at once (up to 4)",
                 &landing.0[..7]
             ),
-            HOME.to_string(),
+            "its queue is on origin".to_string(),
             format!(
                 "this host's {BRANCH} is at {}, behind the landing {}: {lock}",
                 &made.0[..7],
@@ -10190,7 +10190,7 @@ fn status_shows_the_writes_its_protection_refused() {
     assert_eq!(
         lines[1..6],
         [
-            HOME.to_string(),
+            "its queue is on origin".to_string(),
             format!(
                 "sluice refused writes to {BRANCH} in the last day, by commands that are not sluice's:"
             ),
@@ -10390,7 +10390,7 @@ fn neither_status_nor_the_overview_shows_a_cause_a_day_after_its_last() {
             Some("8079db3"),
         )],
     );
-    clock_at(&f, "2026-11-03T16:01:10Z");
+    clock_at(&f, "2026-11-03T16:00:30Z");
     let (_, out) = sluice(&f, &["status", BRANCH]);
     assert!(out.contains(TIMER), "{out}");
     let (_, out) = sluice(&f, &["overview"]);
@@ -11219,6 +11219,8 @@ fn status_and_wait_say_a_combination_waits_for_a_host_whose_engine_answers() {
     );
     f.world.task("plugin:test", "plugin/");
     f.world.engine_unmet(Some(why));
+    // An event holds no path of a computer.
+    let why = "no container engine answers: no socket at <path>";
     work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
     sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--no-wait"]);
     sluice(&f, &["step", BRANCH]);
@@ -14821,6 +14823,8 @@ fn a_submit_while_its_take_is_open_names_the_take() {
     f.world.session("unit/b", "agent-b", &head);
     let (code, out) = sluice(&f, &["submit", "main", "--worktree", "unit/b"]);
     assert_eq!(code, LANDED, "{out}");
+    // The round of `bolt/x` queues the take before it forms anything.
+    f.sluice().take_base("bolt/x").unwrap();
     let (code, out) = sluice(&f, &["status", "bolt/x", "--json"]);
     assert_eq!(code, 0, "{out}");
     let doc = json(&out);

@@ -283,8 +283,7 @@ impl Pool {
             ),
             (None, None) => bail!(
                 "the pool {name} has no registry for its signed results: name an OCI registry's \
-                 host at [pools.{name}] registry, such as \"ghcr.io\", or give the drive an \
-                 account"
+                 host at [pools.{name}] registry, such as \"ghcr.io\""
             ),
         }
     }

@@ -6936,6 +6936,9 @@ impl Following {
         self.ends("main", &[other]);
         self.g
             .step_until("landed", |_| self.on("main", other).state == State::Landed);
+        // The round of `bolt/x` queues the take before it forms anything.
+        let s = self.g.f.sluice().as_peer(peer("a"));
+        s.take_base("bolt/x").unwrap();
         let take = self.take();
         if made == TakeMade::Testing {
             self.round_of_bolt();
@@ -6994,8 +6997,8 @@ fn a_take_waits_while_its_branchs_pull_request_is_queued() {
 }
 
 /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
-/// `bolt/x`'s pull request lands on `main` while its take waits, and that
-/// landing withdraws the take, with no round of `bolt/x`.
+/// `bolt/x`'s pull request lands on `main` while its take waits, and the
+/// next round of `bolt/x` withdraws the take for that landing.
 #[test]
 fn a_pull_requests_landing_withdraws_the_take_that_waits() {
     support::in_kit(|kit| {
@@ -7006,6 +7009,7 @@ fn a_pull_requests_landing_withdraws_the_take_that_waits() {
         b.waits(take, "before the landing");
         b.ends("main", &[id]);
         b.g.step_until("landed", |_| b.on("main", id).state == State::Landed);
+        b.round_of_bolt();
         let gone = b.on("bolt/x", take);
         assert_eq!(gone.state, State::Withdrawn);
         assert_eq!(gone.withdrawn.unwrap().by, "landing");

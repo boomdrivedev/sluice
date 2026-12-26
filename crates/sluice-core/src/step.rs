@@ -3633,7 +3633,7 @@ impl Sluice<'_> {
             let Some(k) = &f.flaky else {
                 continue;
             };
-            match self.kept_log(line, &f.task, &k.other) {
+            match self.kept_log(line, Some(&c.id), &f.task, &k.other) {
                 Ok(log) => logs.extend(log.map(|log| (f.task.clone(), log))),
                 Err(e) => warn!(
                     sluice.branch = %line.branch,
@@ -6500,8 +6500,16 @@ impl Sluice<'_> {
     /// Where `task`'s output in the recorded run `r` is kept, as its
     /// branch's records name it: on the candidate that ran it, or on the
     /// submission blamed for it, live or finished. A session run's is on
-    /// its place, not here.
-    fn kept_log(&self, line: &Line, task: &str, r: &Recorded) -> Result<Option<String>> {
+    /// its place, not here. `own` is the combination that contradicts `r`:
+    /// the same head on the same revision is the same commit, so it may be
+    /// the one that `r` ran at, and its own output is not `r`'s.
+    pub(crate) fn kept_log(
+        &self,
+        line: &Line,
+        own: Option<&str>,
+        task: &str,
+        r: &Recorded,
+    ) -> Result<Option<String>> {
         if r.worktree.is_some() {
             return Ok(None);
         }
@@ -6519,13 +6527,11 @@ impl Sluice<'_> {
                 .find(|f| f.task == task)
                 .and_then(|f| f.log.clone())
         };
-        // The same head on the same revision is the same combination, so
-        // a candidate of it may be this run's own, with nothing kept yet.
         let held = line
             .doc
             .candidates
             .iter()
-            .filter(|c| &c.revision == on)
+            .filter(|c| &c.revision == on && Some(c.id.as_str()) != own)
             .find_map(|c| kept(&c.failed))
             .or_else(|| {
                 let asked = line.doc.asked.iter().filter(|a| &a.revision == on);
@@ -6537,8 +6543,9 @@ impl Sluice<'_> {
             return Ok(held);
         }
         let log = Line::read_log(&self.seams.state.read(&line.branch)?)?;
-        let blamed = log.iter().rev().find_map(|l| match &l.event {
-            Event::Blamed { id, combination } if combination == on => Some(*id),
+        // The first blame after the result: a later one is of a later run.
+        let blamed = log.iter().find_map(|l| match &l.event {
+            Event::Blamed { id, combination } if combination == on && l.at >= r.at => Some(*id),
             _ => None,
         });
         let Some(id) = blamed else {

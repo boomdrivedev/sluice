@@ -335,7 +335,9 @@ impl Event {
         };
         written.unwrap_or(::serde_json::Value::Null)
     }
-    /// Holds the event's arguments to its version.
+    /// Holds the event's arguments to its version. A writer makes its
+    /// event from JSON with `write`, which refuses a property that the
+    /// version lacks and names its place.
     pub fn check(&self) -> ::std::result::Result<(), ::weir_instance::Refused> {
         self::check(self.name(), &self.args())
     }
@@ -343,14 +345,32 @@ impl Event {
     /// arguments: leaves out each property that the event's version
     /// lacks, at any depth, and holds the rest to the version. A
     /// name of no event is refused, and so are arguments whose rest
-    /// the check refuses, as it refuses it. A writer holds its JSON
-    /// to `check` first, which refuses a property that this read
-    /// would leave out.
+    /// the check refuses, as it refuses it. A writer makes its event
+    /// with `write`, which refuses a property that this read would
+    /// leave out.
     pub fn read(
         name: &str,
         args: ::serde_json::Value,
     ) -> ::std::result::Result<Event, ::weir_instance::Refused> {
         let args = ::weir_instance::read(SCHEMA, name, args)?;
+        Event::typed(name, args)
+    }
+    /// Makes the event of `name`, which a tool means to write, from
+    /// its arguments. It refuses a property that the event's version
+    /// lacks, at any depth, naming the place of each, and then what
+    /// the check refuses. It writes nothing.
+    pub fn write(
+        name: &str,
+        args: ::serde_json::Value,
+    ) -> ::std::result::Result<Event, ::weir_instance::Refused> {
+        ::weir_instance::write(SCHEMA, name, &args)?;
+        Event::typed(name, args)
+    }
+    /// The event of `name` from arguments that its version takes.
+    fn typed(
+        name: &str,
+        args: ::serde_json::Value,
+    ) -> ::std::result::Result<Event, ::weir_instance::Refused> {
         let unread = || ::weir_instance::Refused::Unread {
             name: name.to_string(),
         };

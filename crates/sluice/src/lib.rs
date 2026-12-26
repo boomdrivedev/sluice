@@ -1889,7 +1889,7 @@ pub struct JobMachine {
     /// The machine was made for this one run and is gone after it, as
     /// a runner GitHub hosts is: it holds the policy's sandbox, so the
     /// checks and the release command run under the open executor, and
-    /// a memory or network limit is refused. sluice's action passes it
+    /// a memory limit is refused. sluice's action passes it
     /// to `sluice job run` and `sluice job release` on a runner GitHub
     /// hosts alone.
     #[arg(long)]
@@ -5181,6 +5181,9 @@ fn follow_submission(
             let held = view
                 .as_ref()
                 .and_then(|v| v.submissions.iter().find(|x| x.id == follows.id))
+                // A document may hold another store's queue, which gives
+                // the number to other work.
+                .filter(|x| sluice_core::same_work(x, &follows))
                 .cloned();
             // One held after the forge refused its landing is, as a
             // decided one, a step's to end.

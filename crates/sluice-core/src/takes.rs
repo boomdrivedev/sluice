@@ -281,7 +281,8 @@ impl Sluice<'_> {
     /// a branch with a take owed is in play ([`Sluice::in_play`]). Where
     /// another host landed it and this clone lacks its commits, the base is
     /// fetched, once, and a fetch that the remote refuses fails the round.
-    pub(crate) fn take_base(&self, branch: &str) -> Result<()> {
+    /// It queues the take alone: the rest of the round forms it.
+    pub fn take_base(&self, branch: &str) -> Result<()> {
         let line = self.read_line(branch)?;
         let (base, head) = match self.owed_take(&line) {
             Ok(None) => return Ok(()),

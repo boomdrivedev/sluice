@@ -10,6 +10,7 @@
           "ended_at": "2026-12-22T21:15:51Z",
           "failed": [
             {
+              "log": "https://github.com/acme/widget/actions/runs/18234567890",
               "task": "cli:e2e"
             }
           ],

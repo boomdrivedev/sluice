@@ -1685,7 +1685,7 @@ fn judged(
             };
         }
         if let Some(k) = f.flaky.as_mut().filter(|k| k.other.branch == branch) {
-            k.other.log = kept_log(line, &f.task, &k.other.combination);
+            k.other.log = kept_log(line, c, &f.task, &k.other.combination);
         }
         all.push(f);
     }
@@ -1721,7 +1721,7 @@ fn judged(
 }
 
 /// Where the output of `task` in a combination of this branch is kept.
-fn kept_log(line: &Line, task: &str, combination: &Rev) -> Option<String> {
+fn kept_log(line: &Line, own: &Candidate, task: &str, combination: &Rev) -> Option<String> {
     let of = |failed: &[FailedTask]| {
         let f = failed.iter().find(|f| f.task == task)?;
         f.log.clone()
@@ -1732,7 +1732,7 @@ fn kept_log(line: &Line, task: &str, combination: &Rev) -> Option<String> {
         tested.is_some_and(|t| t.combination == *combination)
     });
     formed
-        .filter(|c| c.revision == *combination)
+        .filter(|c| c.revision == *combination && c.id != own.id)
         .find_map(|c| of(&c.failed))
         .or_else(|| blamed.into_iter().find_map(|s| of(&s.failed)))
 }

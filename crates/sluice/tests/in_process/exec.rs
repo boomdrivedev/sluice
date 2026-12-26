@@ -190,11 +190,11 @@ fn exec_reads_the_branch_and_its_gate_as_last_fetched() {
 /// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
 /// item 2: exec's forecast forms on the submissions as this host last
 /// fetched them, and fetches nothing. Where this host lacks a queued
-/// submission's head, as another host's would be lacked, it forms none:
-/// `forecast` is `null`, and the checks run. Where it holds it, a conflict
+/// submission's head, as another host's would be lacked, the forecast leaves
+/// it out, by its number, and the checks run. Where it holds it, a conflict
 /// with it is said first.
 #[test]
-fn exec_forms_no_forecast_on_work_this_host_lacks() {
+fn exec_leaves_out_of_its_forecast_the_work_this_host_lacks() {
     let (f, _) = on_origin();
     let host = support::FakeHost::new(f.world.clone(), 0);
     let theirs = f
@@ -228,7 +228,9 @@ fn exec_forms_no_forecast_on_work_this_host_lacks() {
     let fetched = f.world.fetches();
     let (code, out) = exec_on(&f, &host, &rounds(), "main", &["--json"]);
     assert_eq!(code, LANDED, "{out}");
-    assert_eq!(json(&out)["forecast"], serde_json::Value::Null, "{out}");
+    let forecast = &json(&out)["forecast"];
+    assert_eq!(forecast["left_out"][0]["id"], 1, "{out}");
+    assert_eq!(forecast["conflict"], serde_json::Value::Null, "{out}");
     assert_eq!(f.world.requests().len(), 1, "the checks ran");
     assert_eq!(f.world.fetches(), fetched, "nothing is fetched");
 
@@ -555,7 +557,7 @@ fn a_hosts_run_keeps_the_toolchain_where_its_pool_names_a_setup() {
                   systems = [\"linux-x64\"]\n\n[signers.github]\n\
                   github = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\n\
                   [pools.github]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\n\
-                  signer = \"github\"\nrunners = { macos-arm64 = \"macos-15\" }\nsetup = \"proto\"\n\n\
+                  signer = \"github\"\nregistry = \"ghcr.io\"\nrunners = { macos-arm64 = \"macos-15\" }\nsetup = \"proto\"\n\n\
                   [systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
                   macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
     let (f, host) = signed_on_origin(policy, "box", ("linux", "x86_64"));

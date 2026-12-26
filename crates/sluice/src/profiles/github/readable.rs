@@ -1117,8 +1117,9 @@ mod tests {
         assert_eq!(asked(&[], &[(PR, "jobs: [")]), [PR, AT]);
     }
 
-    /// This repository's own policy and sluice's two workflows are read as the
-    /// check reads any tree's, and nothing of them is refused.
+    /// This repository's own policy, and sluice's two workflows as `sluice init
+    /// actions --force` writes them again over its own, are read as the check
+    /// reads any tree's, and nothing of them is refused.
     #[test]
     fn this_repositorys_own_workflows_are_read() {
         crate::in_kit(|_kit, programs| {
@@ -1128,19 +1129,30 @@ mod tests {
                 crate::instance::Instance::from_file(None, 4).unwrap(),
                 programs.clone(),
             );
+            let policy = include_str!("../../../../../.config/sluice.toml");
+            let wants = workflows::pool_of(policy).unwrap().files();
+            let again = |had: &str, name: &str| {
+                let (_, wants) = wants.iter().find(|(n, _)| *n == name).unwrap();
+                match workflows::carry(had, wants).unwrap() {
+                    crate::own_steps::Carry::Carried { text, dropped } => {
+                        assert!(dropped.is_empty(), "{name}: {dropped:?}");
+                        text
+                    }
+                    left => panic!("{name}: {left:?}"),
+                }
+            };
+            let sluice = again(
+                include_str!("../../../../../.github/workflows/sluice.yml"),
+                workflows::SLUICE,
+            );
+            let pulls = again(
+                include_str!("../../../../../.github/workflows/sluice-pr.yml"),
+                workflows::SLUICE_PR,
+            );
             let own = Files::from([
-                (
-                    POLICY_PATH,
-                    include_str!("../../../../../.config/sluice.toml"),
-                ),
-                (
-                    AT,
-                    include_str!("../../../../../.github/workflows/sluice.yml"),
-                ),
-                (
-                    PR,
-                    include_str!("../../../../../.github/workflows/sluice-pr.yml"),
-                ),
+                (POLICY_PATH, policy),
+                (AT, sluice.as_str()),
+                (PR, pulls.as_str()),
             ]);
             for branch in ["main", "bolt/x"] {
                 let read =

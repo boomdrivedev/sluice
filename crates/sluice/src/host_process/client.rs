@@ -345,7 +345,7 @@ impl Client {
         let Ok(named) = receive::<Named>(&mut reader) else {
             return Ok(None);
         };
-        reader.get_ref().set_read_timeout(None)?;
+        wait_at_most(reader.get_ref(), None)?;
         Ok(Some(Connection {
             reader,
             writer,
@@ -954,6 +954,16 @@ fn ended(named: &Named, why: &anyhow::Error) -> anyhow::Error {
     )
 }
 
+/// Each read of `stream` waits `most` at the longest. macOS refuses to set
+/// it on a stream whose other end closed, `EINVAL`: a read of that one waits
+/// for nothing, and what was sent before the close is still to be read.
+fn wait_at_most(stream: &UnixStream, most: Option<Duration>) -> std::io::Result<()> {
+    match stream.set_read_timeout(most) {
+        Err(e) if e.kind() == ErrorKind::InvalidInput => Ok(()),
+        set => set,
+    }
+}
+
 impl Connection {
     /// A read's output on this connection: what the command prints and its
     /// exit code. Each `stderr` line that the host process sends before it,
@@ -1006,7 +1016,7 @@ impl Connection {
     /// The next line of what this connection asked, waited for `within`
     /// where given: past it, the error is a [`NoLine`].
     fn heard(&mut self, within: Option<Duration>) -> Result<Answer> {
-        self.reader.get_ref().set_read_timeout(within)?;
+        wait_at_most(self.reader.get_ref(), within)?;
         receive::<Answer>(&mut self.reader).map_err(|e| match within {
             Some(within) if timed_out(&e) => NoLine {
                 within,
@@ -1316,7 +1326,7 @@ impl Connection {
     /// The next answer on the connection, waiting up to `wait`
     /// where given: `None` where none came within it.
     pub fn next(&mut self, wait: Option<Duration>) -> Result<Option<Answer>> {
-        self.reader.get_ref().set_read_timeout(wait)?;
+        wait_at_most(self.reader.get_ref(), wait)?;
         match receive::<Answer>(&mut self.reader) {
             Ok(a) => Ok(Some(a)),
             Err(e) => {
@@ -1354,7 +1364,7 @@ impl Connection {
                 .chain(bound)
                 .min()
                 .map(|read| read.max(Duration::from_millis(1)));
-            self.reader.get_ref().set_read_timeout(read)?;
+            wait_at_most(self.reader.get_ref(), read)?;
             match receive::<SubscriptionLine>(&mut self.reader) {
                 Ok(line) => {
                     if let Some((_, last)) = &mut self.follows {

@@ -576,7 +576,11 @@ impl<'a> Sluice<'a> {
             if !ended.is_empty() {
                 let at = self.now();
                 for s in ended {
-                    self.send_life(&line.branch, s, &at);
+                    // It ends with its last step, where the write ended one.
+                    let steps = line.steps_ended().iter().rev();
+                    let last = steps.into_iter().find(|e| e.submission == s.id);
+                    let at = last.map_or(at.as_str(), |e| e.ended.as_str());
+                    self.send_life(&line.branch, s, at);
                 }
             }
             // The write stands whatever this does: a line not marked is
@@ -1226,6 +1230,15 @@ pub(crate) fn rewrite(
     let mut line = s.read_line(branch).unwrap();
     change(&mut line);
     f.world.rewrite(branch, line.version, line.changes());
+}
+
+/// Whether `a` and `b` are one submission, told by its work, its head and
+/// when it was submitted, whatever number each read gives it.
+pub fn same_work(a: &Submission, b: &Submission) -> bool {
+    a.head == b.head
+        && a.submitted == b.submitted
+        && a.from.worktree == b.from.worktree
+        && a.from.host == b.from.host
 }
 
 #[cfg(test)]
