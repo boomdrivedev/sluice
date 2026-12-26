@@ -716,8 +716,8 @@ fn a_check_no_report_holds_three_runs_in_a_row_is_blamed_with_why() {
     h.settle();
     assert_eq!(h.sub(one).state, State::Failed);
     assert_eq!(h.w().started().len(), 3, "a run and two follow-ups");
-    // The first run passed `a:test`; the second alone decided nothing.
-    assert_eq!(h.sub(one).runs_with_no_outcome, 1);
+    // The first run passed `a:test`; the two after it decided nothing.
+    assert_eq!(h.sub(one).runs_with_no_outcome, 2);
     let failed = &h.sub(one).failed;
     assert_eq!(failed.len(), 1, "{failed:?}");
     assert_eq!(failed[0].task, "b:test");
@@ -1233,29 +1233,29 @@ fn a_run_no_live_executor_may_take_blames_no_one() {
     );
     h.w().advance(chrono::Duration::minutes(2));
     lead(&h).step(BRANCH).unwrap();
-    let c = candidates(&h)
+    // Read not passed, it is over at once, and its submission is queued.
+    assert!(candidates(&h).is_empty());
+    let ended: Vec<Event> = h
+        .events()
         .into_iter()
-        .find(|c| c.id == first.id)
-        .expect("the combination, read not passed");
-    assert_eq!(c.state, CandidateState::NotPassed);
-    let ended = c.runs[0].ended.as_ref().expect("its run ended");
-    assert!(ended.untaken);
-    assert_eq!(
-        ended.outcomes.get("#gate"),
-        Some(&CheckOutcome::None {
-            why: "no host that may take it was live".into()
-        })
+        .filter(|e| matches!(e, Event::Ended { .. }))
+        .collect();
+    assert!(
+        matches!(
+            &ended[..],
+            [Event::Ended { system: Some(s), why: Some(w), .. }]
+                if s == "macos-arm64" && w == "no host that may take it was live"
+        ),
+        "{ended:?}"
     );
-    assert_eq!(c.runs[0].state, RunState::Closed);
-    assert!(c.failed.is_empty(), "no check failed");
     assert!(h.results().is_empty(), "results.jsonl gains nothing");
     let sub = h.sub(one);
     assert_eq!(sub.state, State::Queued, "not blamed, and queued");
-    assert!(sub.failed.is_empty());
+    assert!(sub.failed.is_empty(), "no check failed");
     assert!(!h.events().iter().any(|e| matches!(e, Event::Blamed { .. })));
-    assert_eq!(c.not_run_runs, 0, "it counts toward nothing");
 
-    // The next round forms it again.
+    // It is formed again once its wait is over.
+    h.w().advance(chrono::Duration::minutes(2));
     lead(&h).step(BRANCH).unwrap();
     let again = candidates(&h);
     assert_eq!(again.len(), 1);

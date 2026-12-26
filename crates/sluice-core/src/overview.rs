@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize, Serializer};
 use sluice_seams::connected::{Connected, Presence};
-use sluice_seams::{Rev, Snapshot, Submitter, TaskProgress};
+use sluice_seams::{Own, Rev, Snapshot, Submitter, TaskProgress};
 
 use crate::line::Line;
 use crate::policy::{Policy, Rules};
@@ -44,6 +44,8 @@ const RECENT_EVENTS: [&str; 3] = ["landed", "blamed", "conflict"];
 pub struct BranchRead {
     pub branch: String,
     pub snapshot: Snapshot,
+    /// What this process knows of its own lead of the branch.
+    pub own: Own,
     pub rules: Option<Rules>,
     /// The executor `[executor] kind` names; `None` names none.
     pub executor: Option<String>,
@@ -473,13 +475,14 @@ pub fn branch_view(read: BranchRead) -> Result<BranchView> {
     let BranchRead {
         branch,
         snapshot,
+        own,
         rules,
         executor,
         mut progress,
         now,
     } = read;
     let log = snapshot.files.get(LOG_FILE).cloned().unwrap_or_default();
-    let line = Line::load(&branch, snapshot)?;
+    let line = Line::load(&branch, snapshot)?.with_own(own);
     let events: Vec<LogLine> = parse_lines(&log)?;
     let started = |revision: &Rev| {
         events.iter().rev().find_map(|l| match &l.event {
@@ -777,6 +780,7 @@ impl Sluice<'_> {
             progress: self.seams.state.progress(branch)?,
             branch: branch.to_string(),
             snapshot,
+            own: self.seams.state.own(branch)?,
             rules,
             now: self.now(),
         })?;
@@ -1215,6 +1219,7 @@ mod tests {
             .unwrap()
             .cloned();
         branch_view(BranchRead {
+            own: Own::default(),
             branch: "main".into(),
             snapshot: Snapshot {
                 version: 1,

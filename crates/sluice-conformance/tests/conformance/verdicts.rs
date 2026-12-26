@@ -481,10 +481,6 @@ fn a_combination_behind_a_landing_that_adds_a_check_runs_it_before_it_lands() {
     h.w().complete(&c1);
     h.step();
     assert_eq!(h.sub(one).state, State::Landed);
-    assert!(
-        !h.doc().verified,
-        "a landing that changes the gate covers nothing"
-    );
 
     // #2's run of a:test passes, and #2 does not land with no result for
     // b:test: it gets a run of it, and its verdict waits for that run.
@@ -522,6 +518,37 @@ fn a_combination_behind_a_landing_that_adds_a_check_runs_it_before_it_lands() {
     let sd = h.sub(d);
     assert_eq!(sd.beside, Some(Beside::Landed));
     assert_eq!(sd.covered_by.map(|c| c.at), s.landed_as);
+}
+
+/// satisfies: `an-uncovered-revision-runs-every-required-check@77cc01a1885f`:
+/// a landing that changes the gate covers nothing, so work that no required
+/// check reads does not land beside on its verdict: it runs every check.
+#[test]
+fn work_after_a_landing_that_adds_a_check_lands_beside_nothing() {
+    for adds in [false, true] {
+        let h = Harness::new(&requiring_a(2));
+        let mut gate = h.policy_text(&requiring_a(2)) + "\n";
+        if adds {
+            gate = gate.replace("[\"a:test\"]", "[\"a:test\", \"b:test\"]");
+        }
+        h.work(
+            "unit/gate",
+            "agent-g",
+            &[(".config/sluice.toml", Some(&gate))],
+        );
+        h.submit("unit/gate");
+        h.settle();
+        h.work("unit/d", "agent-d", &[("docs/guide.md", Some("guide"))]);
+        let d = h.submit("unit/d");
+        h.settle();
+        let s = h.sub(d);
+        assert_eq!(s.state, State::Landed);
+        assert_eq!(s.beside, (!adds).then_some(Beside::Landed));
+        let ran = s
+            .tested
+            .is_some_and(|t| result_on(&h, &t.combination, "b:test"));
+        assert_eq!(ran, adds);
+    }
 }
 
 /// satisfies: `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict@c52b8da997cc`,
@@ -1188,10 +1215,7 @@ fn systems_policy(extra: &str) -> String {
 }
 
 fn runs_of(h: &Harness) -> Vec<sluice_core::records::SystemRun> {
-    let s = h.sluice();
-    let snap = s.seams().state.read(BRANCH).unwrap();
-    let line = sluice_core::line::Line::load(BRANCH, snap).unwrap();
-    line.doc.candidates[0].runs.clone()
+    h.doc().candidates[0].runs.clone()
 }
 
 /// satisfies: `a-pass-on-one-system-never-stands-for-another`,

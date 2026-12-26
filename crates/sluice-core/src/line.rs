@@ -767,6 +767,26 @@ impl Line {
         )
     }
 
+    /// The branch with what this process knows of its own lead of it.
+    pub fn with_own(mut self, own: sluice_seams::Own) -> Line {
+        self.own = own;
+        self.mark_unplaceable();
+        self
+    }
+
+    /// Marks each open run that this process last found no live executor for.
+    pub(crate) fn mark_unplaceable(&mut self) {
+        let none = &self.own.unplaceable;
+        let candidates = self.doc.candidates.iter_mut();
+        let candidates = candidates.map(|c| (&c.id, &mut c.runs));
+        let asked = self.doc.asked.iter_mut().map(|a| (&a.id, &mut a.runs));
+        for (id, runs) in candidates.chain(asked) {
+            for (n, r) in runs.iter_mut().enumerate() {
+                r.no_executor = r.state == RunState::Open && none.contains(&(id.clone(), n));
+            }
+        }
+    }
+
     /// The owner of the runs under `id`.
     pub fn owner(&self, id: &str) -> Option<RunOwner> {
         self.owners().find(|o| o.id == id)

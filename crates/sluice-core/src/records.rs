@@ -840,9 +840,9 @@ pub struct SystemRun {
     pub follows: Option<usize>,
     /// While it is open, the lead's last reading found no live executor
     /// that may take it, so a status reads it as waiting for a host of its
-    /// system rather than for room; `false` once one may, and in records
-    /// written before it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// system rather than for room; `false` once one may. No event says it
+    /// ([`sluice_seams::Own::unplaceable`]).
+    #[serde(skip)]
     pub no_executor: bool,
     /// Its end counts toward the runs in a row that end the retries.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

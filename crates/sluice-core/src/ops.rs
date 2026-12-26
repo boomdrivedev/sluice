@@ -1924,7 +1924,7 @@ impl Sluice<'_> {
     /// has emptied, and is read, or dropped as obsolete, at the driver's
     /// next pass.
     pub fn in_play(&self, branch: &str) -> Result<bool> {
-        let line = Line::load(branch, self.seams.state.read_held(branch)?)?;
+        let line = self.held_line(branch)?;
         // A landing of its base that it lacks is taken in by its next round
         // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
         if matches!(self.owed_take(&line), Ok(Some(_))) {
@@ -1979,10 +1979,11 @@ impl Sluice<'_> {
     /// revision the host holds of it, with no fetch
     /// (`sluice-removes-a-branch-only-once-its-work-landed-elsewhere`).
     pub fn status(&self, branch: &str) -> Result<Status> {
+        let own = self.seams.state.own(branch)?;
         let snapshot = self.state_read(branch)?;
         let found = snapshot.version > 0 || !snapshot.files.is_empty();
         let kept_out = kept_out(&Line::read_log(&snapshot)?);
-        let line = Line::load(branch, snapshot)?;
+        let line = Line::load(branch, snapshot)?.with_own(own);
         // The revision this host holds of the branch, read with no fetch,
         // once the branch is read where its records have seen no revision:
         // what says it gone and what its policy is read at.

@@ -1363,8 +1363,9 @@ fn settings_that_a_pool_refused_are_read_again() {
     assert!(!w.state(1).is_out());
 }
 
-/// Where the lead cannot read what the work changes, each run of it runs every
-/// check, and whoever reads the events knows that.
+/// On a branch that no verdict covers, and where the lead cannot read what the
+/// work changes, each run of it runs every check, and whoever reads the events
+/// knows that.
 #[test]
 fn a_run_says_that_it_runs_every_check() {
     let mut w = passed(&["a"], &["x"]);
@@ -1382,7 +1383,7 @@ fn a_run_says_that_it_runs_every_check() {
         Event::RunPlanned(e) => Some(e.runs_every_check),
         _ => None,
     });
-    assert_eq!(planned.collect::<Vec<_>>(), [false, false, true]);
+    assert_eq!(planned.collect::<Vec<_>>(), [true, false, true]);
 }
 
 /// A pass counts for a later run only under the limits, the reach and the

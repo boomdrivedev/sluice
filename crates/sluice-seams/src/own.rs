@@ -93,6 +93,9 @@ pub struct Own {
     /// The ids of the runs whose end the store refused: each ends with no
     /// result.
     pub ends_refused: BTreeSet<String>,
+    /// The open runs that no live executor may take, as the lead last looked:
+    /// each by the combination or the ask that has it, and its place there.
+    pub unplaceable: BTreeSet<(String, usize)>,
     /// The policy does not let the lead lead, though it is connected.
     pub unfit: Option<Unfit>,
     /// The branch's own events that wait for their place in the store's order.

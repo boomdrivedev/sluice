@@ -11,7 +11,7 @@ use sluice_seams::{
     RunHandle, Submitter, TaskLog,
 };
 
-use super::checks::seconds_between;
+use super::checks::{seconds_between, NOT_RUN_BOUND};
 use super::wire;
 use super::RunRef;
 use crate::line::Line;
@@ -982,7 +982,12 @@ impl Reading {
         // What a run read failed printed is kept, or was gone before it was
         // read; a pool's own log alone says what its job printed.
         let of_host = r_of_host && !self.lapsed.contains_key(run);
-        let gone = of_host && (any_failed || ended.timed_out) && ended.settings.is_empty();
+        let last = undecided
+            && line
+                .owner_mut(&run.owner)
+                .is_some_and(|x| *x.not_run_runs >= NOT_RUN_BOUND);
+        let read_failed = any_failed || ended.timed_out || last;
+        let gone = of_host && read_failed && ended.settings.is_empty();
         if log.is_some() || gone {
             let passed = |check: &String| {
                 let end = ended.outcomes.get(check);

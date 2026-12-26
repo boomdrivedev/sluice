@@ -692,9 +692,7 @@ impl Sluice<'_> {
     /// another combination waits on nothing of the remote's, and `None`
     /// (`a-host-fetches-only-for-an-act-even-under-load@19964faff924`).
     pub fn waits_on(&self, branch: &str) -> Result<Option<Wait>> {
-        let own = self.seams.state.own(branch)?;
-        let mut line = Line::load(branch, self.seams.state.read_held(branch)?)?;
-        line.own = own;
+        let line = self.held_line(branch)?;
         if self.seams.branch.remote(branch)?.is_none() {
             return Ok(None);
         }
@@ -3928,13 +3926,14 @@ impl Sluice<'_> {
                 kept,
             },
         };
-        let failed = match self.would_end(line, now, end(None))? {
-            Some((failed, _)) => failed,
-            None => return Ok(()),
+        let Some((failed, _)) = self.would_end(line, now, end(None))? else {
+            return Ok(());
         };
-        let kept = match failed.is_empty() {
-            true => None,
-            false => Some(self.keep_output(line, c, run, &failed, None)?),
+        // The last of the runs in a row reads its checks failed.
+        let last = line.owner_mut(&c.id).map(|x| *x.not_run_runs + 1);
+        let kept = match last.is_some_and(|n| n >= NOT_RUN_BOUND) || !failed.is_empty() {
+            true => Some(self.keep_output(line, c, run, &failed, None)?),
+            false => None,
         };
         self.end_in(line, now, end(kept))?;
         Ok(())

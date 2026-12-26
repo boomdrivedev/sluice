@@ -89,7 +89,7 @@ fn checks_that_could_not_run_three_runs_in_a_row_are_blamed_with_why() {
     h.settle();
     assert_eq!(h.sub(one).state, State::Failed);
     assert_eq!(h.w().started().len(), 3);
-    assert_eq!(not_run_events(&h).len(), 2);
+    assert_eq!(not_run_events(&h).len(), 3);
     let failed = &h.sub(one).failed;
     assert_eq!(failed.len(), 1, "{failed:?}");
     assert_eq!(failed[0].task, "a:test");

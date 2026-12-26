@@ -233,7 +233,7 @@ fn three_runs_whose_passes_nothing_proves_blame_with_why() {
     settle(&h);
     assert_eq!(h.sub(one).state, State::Failed);
     assert_eq!(h.w().started().len(), 3, "no fourth run");
-    assert_eq!(lost(&h).len(), 2);
+    assert_eq!(lost(&h).len(), 3);
     // A run and two follow-ups, three in a row.
     let opened: Vec<usize> = h
         .events()

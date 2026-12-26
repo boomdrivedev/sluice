@@ -1303,9 +1303,29 @@ impl Reads<'_> {
         }));
         let waits = matches!(e.reason, v8::CombinationFailedReason::NoHost);
         let (submissions, systems) = (c.submissions.clone(), open_systems(c));
+        let open = c.runs.iter().enumerate();
+        let open = open.filter(|(_, r)| r.state == RunState::Open);
+        let open: Vec<(RunRef, Vec<String>)> = open
+            .map(|(run, r)| {
+                let owner = c.id.clone();
+                (RunRef { owner, run }, r.checks.clone())
+            })
+            .collect();
         if waits {
-            line.no_outcome_on(&submissions, &e.at);
             line.doc.named.untaken(submissions, systems, &e.at);
+        }
+        for run in open.into_iter().filter(|_| waits) {
+            let none = super::super::checks::lost(&run.1, super::super::checks::NO_LIVE_HOST);
+            let outcomes = none.iter().map(|n| {
+                let why = n.reason.clone();
+                (n.task.clone(), CheckOutcome::None { why })
+            });
+            let ended = Ended {
+                why: Some(super::super::checks::NO_LIVE_HOST.into()),
+                untaken: true,
+                ..self.end(outcomes.collect())
+            };
+            self.make(line, &end_of(run.0, ended, Vec::new()));
         }
         self.make(line, &change);
         // Nobody is blamed for it, so it has its end here.

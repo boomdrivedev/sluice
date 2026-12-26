@@ -484,15 +484,15 @@ impl<'a> Sluice<'a> {
         // What waits is read first: one that gets its place between the two
         // reads is one that waits here, and never the other way round.
         let own = self.seams.state.own(branch)?;
-        let mut line = Line::load(branch, self.state_read(branch)?)?;
-        line.own = own;
+        let mut line = Line::load(branch, self.state_read(branch)?)?.with_own(own);
         held::forget_moot(&mut line);
         Ok(line)
     }
 
     /// The branch as the host holds it since its last ask, asking no remote.
     pub(crate) fn held_line(&self, branch: &str) -> Result<Line> {
-        Line::load(branch, self.seams.state.read_held(branch)?)
+        let own = self.seams.state.own(branch)?;
+        Ok(Line::load(branch, self.seams.state.read_held(branch)?)?.with_own(own))
     }
 
     /// The branch's live records: as the host holds them since the last

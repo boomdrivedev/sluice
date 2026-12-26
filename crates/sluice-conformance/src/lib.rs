@@ -419,8 +419,10 @@ pub trait Rig {
     /// The branch's own document.
     fn doc(&self) -> BranchDoc {
         let s = self.sluice();
+        let own = s.seams().state.own(BRANCH).expect("what the process knows");
         let snap = s.seams().state.read(BRANCH).expect("records read");
-        Line::load(BRANCH, snap).expect("the records parse").doc
+        let line = Line::load(BRANCH, snap).expect("the records parse");
+        line.with_own(own).doc
     }
 
     /// The outcomes of the branch whose delivery stands in no store.

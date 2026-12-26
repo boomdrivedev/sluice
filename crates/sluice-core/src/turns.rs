@@ -11,6 +11,7 @@ use weir_decide::{Act, Decide, Message};
 
 use crate::line::Line;
 use crate::machine::log::read_own;
+use crate::machine::runs::Look;
 use crate::machine::{kept_here, Branch, BranchKey, Change, Job, Machine, Refusal, Request, Turn};
 use crate::Sluice;
 
@@ -152,8 +153,27 @@ impl Sluice<'_> {
         now: &str,
         request: Request,
     ) -> Result<Vec<Change>> {
+        if let Request::Look(look) = &request {
+            self.note_unplaceable(line, look)?;
+        }
         let asked = self.asked(&line.branch, request);
         Ok(self.decided(line, now, &asked)?.changes)
+    }
+
+    /// Notes which open runs no live executor may take. No event says it: it
+    /// is so for the lead's look, and changes with who is connected.
+    fn note_unplaceable(&self, line: &mut Line, look: &Look) -> Result<()> {
+        let mut none = line.own.unplaceable.clone();
+        none.retain(|(owner, _)| *owner != look.owner && line.owner(owner).is_some());
+        let found = look.takeable.iter().filter(|(_, takeable)| !**takeable);
+        none.extend(found.map(|(run, _)| (look.owner.clone(), *run)));
+        if none != line.own.unplaceable {
+            line.own.unplaceable = none.clone();
+            line.mark_unplaceable();
+            let state = self.seams.state;
+            state.change_own(&line.branch, &mut |own| own.unplaceable.clone_from(&none))?;
+        }
+        Ok(())
     }
 
     /// Decide `message`, which this sluice gives itself, over `line` at the

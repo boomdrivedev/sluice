@@ -261,7 +261,7 @@ fn a_replay_whose_manifest_stays_missing_ends_after_four_runs() {
     h.settle();
     assert_eq!(gate_runs(&h, before), [true, false, false, false]);
     assert_eq!(unproven(&h).len(), 1);
-    assert_eq!(not_run(&h), vec![vec![pair("a:test", UNKEPT)]; 2]);
+    assert_eq!(not_run(&h), vec![vec![pair("a:test", UNKEPT)]; 3]);
     ends_not_run(&h, one, "a:test", UNKEPT);
 }
 
@@ -299,7 +299,7 @@ fn a_pass_never_read_back_is_noticed_at_the_runs_end_and_ends_at_the_bound() {
     h.settle();
     assert!(unproven(&h).is_empty(), "no replay of it");
     assert_eq!(gate_runs(&h, before).len(), 3);
-    assert_eq!(not_run(&h), vec![vec![pair("a:test", NOT_BORNE_OUT)]; 2]);
+    assert_eq!(not_run(&h), vec![vec![pair("a:test", NOT_BORNE_OUT)]; 3]);
     ends_not_run(&h, one, "a:test", NOT_BORNE_OUT);
 }
 
