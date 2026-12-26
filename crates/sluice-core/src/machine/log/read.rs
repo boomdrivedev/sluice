@@ -366,8 +366,12 @@ impl Reads<'_> {
             Event::RunStarted(e) => {
                 let (run, _) = self.ends(line, &e.run_id, &e.claim_event_id)?;
                 let claimed = |r: &SystemRun| r.state == RunState::Claimed;
-                run_in(line, &run).filter(|r| claimed(r))?;
-                self.starts(line, &run);
+                let r = run_in(line, &run).filter(|r| claimed(r))?;
+                // The lead says it of a pool's job, whose run can still fail
+                // to start on its machine.
+                if wire::pool_job(r.holder().unwrap_or_default()).is_none() {
+                    self.starts(line, &run);
+                }
                 let change = Change::RunStarted {
                     run,
                     handle: None,
@@ -1241,6 +1245,11 @@ impl Reads<'_> {
                 }
             }
             v8::RunLostReason::ExecutorStopped | v8::RunLostReason::ResultRefused => {
+                // A run of a pool that was lost had started. A job that says
+                // nothing of its run is a claim that lapsed.
+                if wire::pool_job(&holder).is_some() {
+                    self.starts(line, &run);
+                }
                 self.make(line, &lost(true));
             }
             v8::RunLostReason::HostWentSilent => {

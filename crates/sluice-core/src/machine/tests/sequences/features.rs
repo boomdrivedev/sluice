@@ -1386,7 +1386,7 @@ fn a_pools_job_that_did_not_start_ends_no_retries() {
     assert_eq!(w.line().doc.start_failures[0].host, "pool/forge");
     assert!(!w.state(1).is_out());
     for n in 5..8 {
-        pools_run(&mut w, (1, n), false, |_| {});
+        pools_run(&mut w, (1, n), false, |job| job.started = true);
         w.judge(A, &[1]).unwrap();
         w.order(A);
     }

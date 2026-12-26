@@ -594,7 +594,14 @@ pub(super) fn job_ended(
     }
     let mut failed = Vec::new();
     let began = !draft.named() || job.unstarted.is_none();
-    if (job.unsigned == Unsigned::Lost || reported) && began && !none.is_empty() {
+    let lapsed = job.unsigned == Unsigned::Lost && !job.started && job.report.is_none();
+    if draft.named() && lapsed && began && !none.is_empty() {
+        // The job handed over nothing, so nobody knows that its run started.
+        draft.change(Change::ClaimLapsed {
+            run: run.clone(),
+            host: job.claim.clone(),
+        });
+    } else if (job.unsigned == Unsigned::Lost || reported) && began && !none.is_empty() {
         match draft.count(run, &none, judged, r.system.as_deref(), &job.claim) {
             Counted::Lost(lost) => {
                 draft.change(Change::RunLost {
