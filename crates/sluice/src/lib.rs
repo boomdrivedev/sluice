@@ -6201,7 +6201,10 @@ fn report(
         }
         State::Conflict => {
             let c = sub.conflict.clone().expect("a conflicting submission");
-            writeln!(out, "conflict: {}", c.paths.join(", "))?;
+            match c.paths.is_empty() && c.with.is_empty() {
+                true => writeln!(out, "conflict: it shares no commit with {branch}")?,
+                false => writeln!(out, "conflict: {}", c.paths.join(", "))?,
+            }
             for w in &c.with {
                 writeln!(
                     out,

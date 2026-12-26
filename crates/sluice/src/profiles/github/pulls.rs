@@ -3020,6 +3020,11 @@ fn outcome_shown(branch: &str, o: &Outcome, names: &BTreeMap<u64, String>, queue
             "held: the forge refused its landing".to_string(),
             format!("Passed; the forge refused its landing on {branch}, and it is held: {words}"),
         ),
+        Outcome::Conflict { paths, with } if paths.is_empty() && with.is_empty() => (
+            Status::Failure,
+            format!("{CONFLICTED}shares no commit with {branch}"),
+            format!("It shares no commit with {branch}, so git can not merge it."),
+        ),
         Outcome::Conflict { paths, with } => (
             Status::Failure,
             format!("{CONFLICTED}{}", paths.join(", ")),
@@ -3107,6 +3112,12 @@ fn comment(
                      and then ready for review to submit the same commits again."
                 ),
             };
+            if paths.is_empty() && with.is_empty() {
+                return Some(format!(
+                    "sluice sent this pull request back: it shares no commit with {branch}, so \
+                     git can not merge it.\n\n{way}"
+                ));
+            }
             Some(format!(
                 "sluice sent this pull request back: it no longer merges with what is ahead of \
                  it. `{}` conflicts with {}.\n\n{way}",

@@ -379,6 +379,8 @@ enum Decided {
     /// Its write was made; what the round looked at of the host, and the
     /// parts it holds for the runs it marked starting, go on to its starts.
     Written(Unmet, Parts),
+    /// The branch is gone, and nothing waits on it.
+    Gone,
     /// It wrote the hold and nothing else.
     Held,
     /// Its write was refused.
@@ -667,7 +669,7 @@ impl Sluice<'_> {
                 round.record("sluice.step", "unapproved");
                 return Ok(Step::Stepped);
             }
-            Decided::Refused => {
+            Decided::Refused | Decided::Gone => {
                 // The held landing pushes nothing; outcomes are still pushed
                 // and places released.
                 info_span!("sluice.perform").in_scope(|| {
@@ -1694,7 +1696,7 @@ impl Sluice<'_> {
         match moved {
             Landed::Moved => {
                 let from = self.rules_left(branch, &intent.from)?;
-                let gate = self.rules_in_force(branch, &intent.to)?;
+                let gate = self.rules_left(branch, &intent.to)?;
                 let confirmed = write(Came::Holds {
                     same_gate: from == gate,
                     gate: gate.map(Box::new),
@@ -1922,7 +1924,7 @@ impl Sluice<'_> {
         let mut left = Vec::new();
         // An outcome is told once it stands, so none is while an end waits for
         // its place in the store's order.
-        if line.own.waiting.iter().any(ends_work) {
+        if line.own.waiting.iter().any(is_told) {
             return Vec::new();
         }
         for item in line.doc.outbox.iter().filter(here) {
@@ -1935,7 +1937,7 @@ impl Sluice<'_> {
                 .or_insert_with(|| self.handed_in(drive).ok());
             let key = StoreKey::of(&self.peer.repository, branch, &item.id);
             // A store that cannot be read says so as its outcome is recorded.
-            let done = match (store, key.map(|k| k.to_string())) {
+            let done = match (store, key.map(|k| k.folded())) {
                 (Some(store), Some(key)) => match store.get(&key) {
                     Some(handed) => *handed || line.own.unhanded.contains(&item.id),
                     None => false,
@@ -1950,14 +1952,30 @@ impl Sluice<'_> {
         left
     }
 
-    /// Each delivery that `drive`'s store holds, by its key, and whether its
+    /// Whether the delivery of `item` failed so lately that it is not tried
+    /// again yet.
+    pub(crate) fn delivery_waits(&self, line: &Line, item: &OutboxItem) -> bool {
+        let drive = item.drive.as_deref().unwrap_or(crate::deliveries::LOCAL);
+        let key = StoreKey::of(&self.peer.repository, &line.branch, &item.id);
+        key.is_some_and(|key| self.failed_lately(drive, &key.to_string()))
+    }
+
+    /// Whether the delivery `key` to `drive` failed less than a minute ago.
+    fn failed_lately(&self, drive: &str, key: &str) -> bool {
+        let at = self.seams.deliveries.failed_at(drive, key);
+        let since = at.and_then(|at| seconds_between(&at, &self.now()));
+        since.is_some_and(|s| (0.0..RETRY_DELIVERY).contains(&s))
+    }
+
+    /// Each delivery that `drive`'s store holds, by its folded key, and whether its
     /// reader was handed it or confirmed it.
     fn handed_in(&self, drive: &str) -> Result<BTreeMap<String, bool>> {
         let events = DriveStore::new(self.seams.deliveries, drive).events()?;
+        let folded = |key: String| StoreKey::read(&key).map_or(key, |k| k.folded());
         let mut handed: BTreeMap<String, bool> = events
             .iter()
             .filter_map(|n| match &n.event {
-                weir_delivery::Event::Delivery(d) => Some((d.key().to_string(), true)),
+                weir_delivery::Event::Delivery(d) => Some((folded(d.key().to_string()), true)),
                 _ => None,
             })
             .collect();
@@ -1965,7 +1983,7 @@ impl Sluice<'_> {
             .map_err(|refused| anyhow!("reading {}: {refused}", store_name(drive)))?;
         for d in owed.readers.into_iter().flat_map(|r| r.deliveries) {
             if d.handovers.is_empty() {
-                handed.insert(d.delivery.key().to_string(), false);
+                handed.insert(folded(d.delivery.key().to_string()), false);
             }
         }
         Ok(handed)
@@ -2033,15 +2051,22 @@ impl Sluice<'_> {
             )
         })?;
         let printed = key.printed();
+        // Another clone of the repository may have recorded it, with the name
+        // as that clone spells it.
+        let mut there = store.events().unwrap_or_default().into_iter();
+        let there = there.find_map(|n| match &n.event {
+            weir_delivery::Event::Delivery(d) => {
+                StoreKey::read(d.key().as_str()).filter(|k| k.folded() == key.folded())
+            }
+            _ => None,
+        });
+        let key = there.unwrap_or(key);
+        let readers = askers(&key.repository, sub);
         let key = key.to_string();
-        let readers = askers(repository, sub);
         let reader = readers[0].clone();
         let owed_to: Vec<&str> = readers.iter().map(String::as_str).collect();
         let now = self.now();
-        let waits = deliveries.failed_at(&drive, &key).is_some_and(|at| {
-            seconds_between(&at, &now).is_some_and(|s| (0.0..RETRY_DELIVERY).contains(&s))
-        });
-        if waits {
+        if self.failed_lately(&drive, &key) {
             return Ok(());
         }
         let recorded = (|| -> Result<Vec<weir_delivery::Numbered>> {
@@ -2091,14 +2116,29 @@ impl Sluice<'_> {
                 // The report as it stands, for a driver that shows one; a
                 // read that fails pushes the outcome without it.
                 let report = self.verdict_of(branch, item.submission).ok().flatten();
-                Some(self.seams.driver.notify(&Notification {
+                let pushed = self.seams.driver.notify(&Notification {
                     id: item.id.clone(),
                     submission: item.submission,
                     branch: branch.into(),
                     to: sub.from.clone(),
                     decided: item.outcome.to_decided(),
                     report,
-                })?)
+                });
+                match pushed {
+                    Ok(delivery) => Some(delivery),
+                    Err(e) if sluice_seams::stopped(&e) => return Err(e),
+                    // Its carrier holds up neither the branch nor another
+                    // outcome.
+                    Err(e) => {
+                        deliveries.note_failed(&drive, &key, Some(&now));
+                        deliveries.say(&format!(
+                            "{repository}: {branch} #{}'s outcome {printed} is not yet handed \
+                             over, and is tried again in a minute: {e:#}",
+                            item.submission
+                        ));
+                        return Ok(());
+                    }
+                }
             }
         };
         let now = self.now();
@@ -3244,6 +3284,10 @@ impl Sluice<'_> {
             });
         }
         let Some(tip) = read else {
+            // What is owed of its work is told all the same.
+            if !self.has_open(&line) && line.doc.base.is_some() {
+                return Ok(Decided::Gone);
+            }
             bail!("{branch} does not exist");
         };
         // A read lacking the landing the branch must contain is a branch
@@ -4768,7 +4812,7 @@ impl Sluice<'_> {
     }
 
     /// `head` merged onto `onto`; `None` where git can not merge the two at
-    /// all, as where they share no commit, which is said on the log and holds
+    /// all, which is said on the log and holds
     /// nobody else.
     pub(crate) fn merged(&self, onto: &Rev, head: &Rev) -> Result<Option<Formed>> {
         match self.seams.branch.form(onto, head) {
@@ -4779,6 +4823,11 @@ impl Sluice<'_> {
                 Ok(None)
             }
         }
+    }
+
+    /// Whether `head` surely shares no commit with `tip`.
+    pub(crate) fn apart(&self, tip: &Rev, head: &Rev) -> bool {
+        matches!(self.seams.branch.merge_base(tip, head), Ok(None))
     }
 
     /// Try each submission again that git could not merge, on `tip`, a while
@@ -4826,6 +4875,11 @@ impl Sluice<'_> {
         let formed = self
             .merged(merge.onto(), &merge.head)
             .with_context(|| format!("merging #{}", merge.submission))?;
+        if formed.is_none() && self.apart(&merge.on, &merge.head) {
+            // No later round merges them, so its submitter is told.
+            let (paths, with) = (Vec::new(), Vec::new());
+            return Ok(Some(machine::Outcome::Conflict { paths, with }));
+        }
         let Some(formed) = formed else {
             warn!(
                 sluice.branch = %line.branch,
@@ -6612,9 +6666,7 @@ impl Sluice<'_> {
         // claims and starts nothing
         // (`a-host-claims-no-run-while-a-place-it-left-stands`).
         self.release_round(branch, releases)?;
-        // A run of a branch that counts no signed results proves nothing where
-        // another host leads.
-        if releases.left || !rules.signed {
+        if releases.left {
             return Ok(());
         }
 
@@ -7134,13 +7186,16 @@ fn claim_counts(line: &Line, owner: &str, run: usize) -> bool {
     })
 }
 
-/// Whether `event` ends a submission with an outcome that somebody is told.
-fn ends_work(event: &NamedEvent) -> bool {
+/// Whether `event` gives a submission an outcome that somebody is told.
+fn is_told(event: &NamedEvent) -> bool {
     matches!(
         event,
         NamedEvent::LandingCompleted(_)
+            | NamedEvent::LandingPushRejected(_)
             | NamedEvent::SubmissionRejected(_)
             | NamedEvent::SubmissionAlreadyLanded(_)
+            | NamedEvent::MergeConflictFound(_)
+            | NamedEvent::BranchProblemFound(_)
     )
 }
 
@@ -8575,6 +8630,15 @@ mod tests {
     /// The time once a delivery that failed at [`Noon`] is tried again.
     struct AMinuteOn;
 
+    /// The time once one that failed again at [`AMinuteOn`] is tried again.
+    struct TwoMinutesOn;
+
+    impl Clock for TwoMinutesOn {
+        fn now(&self) -> chrono::DateTime<Utc> {
+            AMinuteOn.now() + chrono::Duration::seconds(61)
+        }
+    }
+
     impl Clock for AMinuteOn {
         fn now(&self) -> chrono::DateTime<Utc> {
             Noon.now() + chrono::Duration::seconds(61)
@@ -9037,6 +9101,137 @@ mod tests {
         assert!(outbox(&s).is_empty());
         assert!(f.world.delivered().iter().any(|n| n.id == landing));
         assert_eq!(handed_by(&f, &landing, "unit/a"), ["notice"]);
+    }
+
+    /// A push of an outcome that fails fails no round and holds up no other
+    /// outcome; it is tried again a minute on.
+    #[test]
+    fn a_push_of_an_outcome_that_fails_is_tried_again() {
+        let f = Fakes::new();
+        let tip = f
+            .world
+            .init("main", &[(POLICY_PATH, POLICY), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        let head = f.world.work(&tip, &[("a/lib", Some("2"))]);
+        f.world.session("unit/a", "agent-a", &head);
+        let s = sluice(&f);
+        f.world.carrier_fails(Some("the forge is away"));
+        let one = submit(&s, "unit/a");
+        assert_eq!(settle(&s, one), State::Landed);
+        s.step("main").unwrap();
+        assert!(f.world.delivered().is_empty());
+        assert!(!s.in_play("main").unwrap(), "it waits");
+        let said = f.world.said();
+        let told = said.iter().filter(|l| l.contains("the forge is away"));
+        assert_eq!(told.count(), 1, "{said:?}");
+
+        f.world.carrier_fails(None);
+        let s = Sluice::new(sluice(&f).seams, &AMinuteOn);
+        assert!(s.in_play("main").unwrap());
+        s.step("main").unwrap();
+        assert_eq!(f.world.delivered().len(), 1);
+        assert!(!s.in_play("main").unwrap());
+    }
+
+    /// `main` with one landing that nobody was handed, since its store does
+    /// not take it.
+    fn untold(f: &Fakes) -> String {
+        let tip = f
+            .world
+            .init("main", &[(POLICY_PATH, POLICY), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        let head = f.world.work(&tip, &[("a/lib", Some("2"))]);
+        f.world.session("unit/a", "agent-a", &head);
+        f.world.fail_store_adds("local", Some("the disk is full"));
+        let s = sluice(f);
+        let one = submit(&s, "unit/a");
+        assert_eq!(settle(&s, one), State::Landed);
+        format!("{one}:landed")
+    }
+
+    /// Nobody is told an outcome while the event that gives it waits for its
+    /// place in the store's order.
+    #[test]
+    fn an_outcome_whose_event_waits_is_told_to_nobody_yet() {
+        let f = Fakes::new();
+        let landing = untold(&f);
+        let s = sluice(&f);
+        let owed = |waiting: Option<(&str, &str)>| -> Vec<String> {
+            let mut line = s.read_line("main").unwrap();
+            line.own.waiting = waiting
+                .map(|(kind, name)| {
+                    let folder = env!("CARGO_MANIFEST_DIR");
+                    let path = format!("{folder}/../sluice-events/schemas/v8/{name}.schema.json");
+                    let schema = std::fs::read(path).unwrap();
+                    let schema: serde_json::Value = serde_json::from_slice(&schema).unwrap();
+                    let event = schema["examples"][0].clone();
+                    NamedEvent::read(kind, event).unwrap()
+                })
+                .into_iter()
+                .collect();
+            s.undelivered(&line).into_iter().map(|o| o.id).collect()
+        };
+        assert_eq!(owed(None), std::slice::from_ref(&landing));
+        assert_eq!(owed(Some(("v8.RunClaimed", "RunClaimed"))), [landing]);
+        for name in [
+            "BranchProblemFound",
+            "LandingCompleted",
+            "LandingPushRejected",
+            "MergeConflictFound",
+            "SubmissionAlreadyLanded",
+            "SubmissionRejected",
+        ] {
+            let kind = format!("v8.{name}");
+            assert!(owed(Some((&kind, name))).is_empty(), "{name}");
+        }
+    }
+
+    /// Two clones that spell the name of one repository otherwise have one
+    /// delivery of an outcome between them.
+    #[test]
+    fn an_outcome_is_told_once_however_a_clone_spells_its_repository() {
+        let f = Fakes::new();
+        untold(&f);
+        f.world.fail_store_adds("local", None);
+        let of = |repository: &str| {
+            let peer = crate::Peer {
+                repository: repository.into(),
+                ..crate::Peer::default()
+            };
+            Sluice::new(sluice(&f).seams, &AMinuteOn).as_peer(peer)
+        };
+        let (this, other) = (REPO.to_string(), REPO.to_uppercase());
+        f.world.carrier_fails(Some("the forge is away"));
+        of(&this).perform_outbox("main").unwrap();
+        assert_eq!(deliveries_in(&f, "local").len(), 1);
+        assert!(f.world.delivered().is_empty());
+
+        // The other clone hands over what the first recorded.
+        f.world.carrier_fails(None);
+        let s = Sluice::new(sluice(&f).seams, &TwoMinutesOn).as_peer(crate::Peer {
+            repository: other,
+            ..crate::Peer::default()
+        });
+        s.perform_outbox("main").unwrap();
+        assert_eq!(deliveries_in(&f, "local").len(), 1);
+        assert_eq!(f.world.delivered().len(), 1);
+        assert!(!s.in_play("main").unwrap());
+        assert!(!of(&this).in_play("main").unwrap());
+    }
+
+    /// What a branch still owes once it is gone is told, and the branch is
+    /// left alone after.
+    #[test]
+    fn a_branch_that_is_gone_tells_what_it_owes_and_is_quiet() {
+        let f = Fakes::new();
+        untold(&f);
+        f.world.fail_store_adds("local", None);
+        f.world.delete_branch("main");
+        let s = Sluice::new(sluice(&f).seams, &AMinuteOn);
+        assert!(s.in_play("main").unwrap());
+        s.step("main").unwrap();
+        assert_eq!(f.world.delivered().len(), 1);
+        assert!(!s.in_play("main").unwrap());
     }
 
     /// `the-round-pushes-an-outcome-at-most-once`: a round that stopped

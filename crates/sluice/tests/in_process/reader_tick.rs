@@ -262,3 +262,74 @@ fn a_branch_whose_records_cannot_be_read_is_refused_alone() {
         "no pass wrote to {REFUSED}"
     );
 }
+
+/// An outcome whose hand-over failed is handed over by a later pass, though
+/// nothing else is open on its branch, and the passes between ask nothing.
+#[test]
+fn a_quiet_branch_hands_over_what_it_owes() {
+    support::in_kit(|kit| {
+        use sluice_core::ops::{SubmitHead, SubmitRequest};
+        const BRANCH: &str = "bolt/x";
+        let f = sluice_fakes::Fakes::new();
+        f.world.init(
+            BRANCH,
+            &[
+                (
+                    ".config/sluice.toml",
+                    "[branches.\"bolt/*\"]\nrequire = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n",
+                ),
+                ("lib/a.py", "a"),
+            ],
+        );
+        f.world.task("lib:test", "lib/");
+        let head = f
+            .world
+            .work(&f.world.tip(BRANCH), &[("lib/a.py", Some("b"))]);
+        f.world.session("unit/a", "agent-a", &head);
+        let host = support::FakeHost::new(f.world.clone(), 0);
+        struct Paused(weir_resident::tasks::Clock);
+        impl sluice_core::Clock for Paused {
+            fn now(&self) -> chrono::DateTime<chrono::Utc> {
+                let now = self.0.now();
+                chrono::DateTime::from_timestamp(now.unix_timestamp(), now.nanosecond())
+                    .expect("a time")
+            }
+        }
+        let clock = Paused(kit.clock());
+        let s =
+            sluice_core::Sluice::new(f.seams(), &clock).as_peer(sluice::exec::Host::peer(&host));
+        f.world.carrier_fails(Some("the forge is away"));
+        s.submit(&SubmitRequest {
+            head: SubmitHead::Worktree("unit/a".into()),
+            branch: BRANCH.into(),
+            after: vec![],
+            priority: 0,
+            subject: None,
+            trace: None,
+            drive: None,
+        })
+        .unwrap()
+        .unwrap();
+        let mut kept =
+            sluice::host_process::pass::Kept::handed(Default::default(), Default::default());
+        let mut pass = || {
+            tokio::runtime::Handle::current()
+                .block_on(tokio::time::advance(std::time::Duration::from_secs(3)));
+            let released = sluice::host_process::pass::release(&s, None, None);
+            sluice::host_process::pass::pass(&s, &host, &(), &clock, &mut kept, &released).unwrap()
+        };
+        for _ in 0..10 {
+            pass();
+        }
+        assert!(f.world.live_places().is_empty());
+        assert!(f.world.delivered().is_empty());
+        assert!(!pass().in_play, "it waits for its next try");
+
+        f.world.carrier_fails(None);
+        for _ in 0..25 {
+            pass();
+        }
+        assert_eq!(f.world.delivered().len(), 1);
+        assert!(!pass().in_play);
+    });
+}

@@ -151,7 +151,8 @@ fn work_that_is_to_leave_begins_no_landing_beside_the_queue() {
     assert_eq!(landings(&h).len(), before, "nothing began");
 }
 
-/// Work that Git can not merge waits by itself, and the work beside it lands.
+/// Work that shares no commit with its branch is sent back, work whose merge
+/// fails for another reason waits by itself, and the work beside them lands.
 #[test]
 fn work_that_git_can_not_merge_holds_nobody_else() {
     let h = Harness::bolt();
@@ -163,12 +164,19 @@ fn work_that_git_can_not_merge_holds_nobody_else() {
     let two = h.submit("unit/b");
     h.work("unit/c", "agent-c", &[("c/lib", Some("c2"))]);
     let three = h.submit("unit/c");
+    let head = h.work("unit/d", "agent-d", &[("docs/guide.md", Some("guide"))]);
+    h.w().form_fails(&head, Some("the disk is full"));
+    let four = h.submit("unit/d");
     for _ in 0..20 {
         h.step();
     }
     assert_eq!(h.sub(one).state, State::Landed);
     assert_eq!(h.sub(three).state, State::Landed);
-    assert!(!h.sub(two).state.is_out(), "{:?}", h.sub(two).state);
+    assert!(!h.sub(four).state.is_out(), "{:?}", h.sub(four).state);
+    let sent = h.sub(two);
+    assert_eq!(sent.state, State::Conflict);
+    let conflict = sent.conflict.unwrap();
+    assert!(conflict.paths.is_empty() && conflict.with.is_empty());
 
     // A submit of such work is refused.
     h.w().session(&h.place("unit/b"), "agent-b", &anew);
@@ -224,4 +232,17 @@ fn a_refused_policy_that_the_branch_left_behind_stops_nothing() {
     h.w().reads_as(&from, POLICY_PATH, "no = \"policy\"");
     updated(&h);
     assert_eq!(h.sub(three).state, State::Landed);
+
+    // So does one whose own policy is refused, once a person mended it.
+    h.work("unit/d", "agent-d", &[("docs/guide.md", Some("guide"))]);
+    let four = h.submit("unit/d");
+    h.w().crash(Crash::AfterMove);
+    while h.sluice().step(BRANCH).is_ok() {}
+    assert_eq!(h.sub(four).state, State::Landing);
+    let pushed = h.tip();
+    let mended = policy(false, "fail", 2);
+    h.w().hand_commit(BRANCH, &[(POLICY_PATH, Some(&mended))]);
+    h.w().reads_as(&pushed, POLICY_PATH, "no = \"policy\"");
+    updated(&h);
+    assert_eq!(h.sub(four).state, State::Landed);
 }

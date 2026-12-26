@@ -403,6 +403,10 @@ struct Inner {
     reads_fail: Option<String>,
     /// Why the branch seam cannot say where two revisions part.
     merge_base_fails: Option<String>,
+    /// The head that no merge can be made of, and why.
+    form_fails: Option<(Rev, String)>,
+    /// Why no push of an outcome to a session goes through.
+    carrier_fails: Option<String>,
     /// Every change the runner's affected reading was asked of.
     read_pairs: Vec<(Rev, Rev)>,
     /// Every working copy the check seam was asked to equip, in order.
@@ -1727,6 +1731,18 @@ impl World {
     /// `why`; `None` lets it answer again.
     pub fn merge_base_fails(&self, why: Option<&str>) {
         self.0.locked().merge_base_fails = why.map(String::from);
+    }
+
+    /// Each merge of `head` fails from now, for `why`; `None` lets it be
+    /// made again.
+    pub fn form_fails(&self, head: &Rev, why: Option<&str>) {
+        self.0.locked().form_fails = why.map(|why| (head.clone(), why.into()));
+    }
+
+    /// Each push of an outcome to a session fails from now, for `why`;
+    /// `None` lets them through again.
+    pub fn carrier_fails(&self, why: Option<&str>) {
+        self.0.locked().carrier_fails = why.map(String::from);
     }
 
     /// Every change the runner's affected reading was asked of, in order.
@@ -4534,6 +4550,9 @@ impl Branch for FakeBranch {
             }
         }
         inner.forms += 1;
+        if let Some((_, why)) = inner.form_fails.as_ref().filter(|(rev, _)| rev == head) {
+            bail!("merging {head} onto {onto}: {why}");
+        }
         if World::merge_base(&inner, onto, head).is_none() {
             bail!("merging {head} onto {onto}: refusing to merge unrelated histories");
         }
@@ -6514,6 +6533,9 @@ impl Driver for FakeDriver {
     fn notify(&self, notification: &Notification) -> Result<Delivery> {
         let mut inner = self.0 .0.locked();
         World::probe(&mut inner);
+        if let Some(why) = &inner.carrier_fails {
+            bail!("{why}");
+        }
         let to = &notification.to;
         if inner.undelivering.contains(&to.agent) {
             inner.undelivered.push(notification.clone());
@@ -6524,7 +6546,7 @@ impl Driver for FakeDriver {
         inner.delivered.push(notification.clone());
         if std::mem::take(&mut inner.crash_notify) {
             World::stops(&mut inner);
-            bail!("crashed after delivering {}", notification.id);
+            return Err(Stopped(format!("crashed after delivering {}", notification.id)).into());
         }
         Ok(Delivery::Handed {
             way: "notice".into(),

@@ -79,6 +79,17 @@ impl StoreKey {
         })
     }
 
+    /// The key by which two spellings of one repository's name, as its
+    /// clones have them, are one.
+    pub fn folded(&self) -> String {
+        let repository = self.repository.to_lowercase();
+        StoreKey {
+            repository,
+            ..self.clone()
+        }
+        .to_string()
+    }
+
     /// The key as sluice prints it: `<id>:<outcome>`.
     pub fn printed(&self) -> String {
         format!("{}:{}", self.id, self.outcome)
