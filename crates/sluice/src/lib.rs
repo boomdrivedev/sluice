@@ -1925,6 +1925,17 @@ pub trait Pause {
     fn handing_over(&self) -> bool {
         false
     }
+
+    /// The command told what it found, and waits from now on for what may
+    /// never come. Where its caller stops it meanwhile, `answer` is its
+    /// answer at once, and the work goes on with nobody to hear it. Never,
+    /// for a command run in its own process, which ends with its caller.
+    fn may_part(&self, _answer: host_process::protocol::Output) {}
+
+    /// The wait is over. True where its caller was given that answer.
+    fn parted(&self) -> bool {
+        false
+    }
 }
 
 /// Set by Ctrl-C once [`stop_on_interrupt`] is in force.

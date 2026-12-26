@@ -635,6 +635,90 @@ fn a_stopped_run_again_leaves_what_the_run_before_it_ran() {
     assert_eq!(last.outcome, sluice_seams::RunOutcome::Stopped);
 }
 
+/// A pause whose caller stops as soon as it may be answered.
+struct Parts {
+    answer: std::sync::mpsc::Sender<sluice::host_process::protocol::Output>,
+    did: Cell<bool>,
+}
+
+impl Pause for Parts {
+    fn pause(&self) -> bool {
+        true
+    }
+
+    fn may_part(&self, answer: sluice::host_process::protocol::Output) {
+        self.answer.send(answer).unwrap();
+        self.did.set(true);
+    }
+
+    fn parted(&self) -> bool {
+        self.did.get()
+    }
+}
+
+/// The store does not answer when the checks have ended, and the caller stops:
+/// its answer is there while the store still holds the command, with the exit
+/// of the checks and, under `--json`, their document. The results are recorded
+/// once the store takes them, and the worktree is left as it is by then.
+#[test]
+fn a_caller_that_stops_while_the_store_is_away_has_the_checks_exit() {
+    let wait = std::time::Duration::from_secs(20);
+    for (outcome, exit) in [(Outcome::Pass, LANDED), (Outcome::Fail, FAILED)] {
+        let f = Arc::new(setup(POLICY));
+        work(&f, &[("a/lib", Some("2"))]);
+        if outcome == Outcome::Fail {
+            f.world.fails_with("a:test", "a/lib", "2");
+        }
+        let (cloud, away) = std::sync::mpsc::channel::<()>();
+        let away = Mutex::new(away);
+        f.world.before_facts(move || {
+            let _ = away.lock().unwrap().recv();
+        });
+        let (answer, answered) = std::sync::mpsc::channel();
+        let on = f.clone();
+        let command = std::thread::spawn(move || {
+            let host = support::FakeHost::new(on.world.clone(), 0);
+            let args = ["sluice", "exec", BRANCH, "--worktree", "unit/a"];
+            let args = args.into_iter().chain(["--json", "--release"]);
+            let cli = Cli::try_parse_from(args).unwrap();
+            let pause = Parts {
+                answer,
+                did: Cell::new(false),
+            };
+            let mut out = Vec::new();
+            let ended = run(
+                cli,
+                on.seams(),
+                &host,
+                &host,
+                &(),
+                &on.clock,
+                &pause,
+                &mut out,
+            );
+            assert!(ended.unwrap_err().is::<sluice::exec::Parted>());
+            assert!(out.is_empty(), "nothing more is said");
+        });
+        let given = answered.recv_timeout(wait).expect("answered");
+        assert!(!command.is_finished(), "the store holds it still");
+        assert_eq!(recorded(&f), []);
+        assert_eq!(given.code, exit);
+        let doc = json(&given.stdout);
+        assert_eq!(doc["exit"], exit, "{doc}");
+        assert_eq!(doc["tasks"][0]["recorded"], false, "{doc}");
+        let words = doc["not_recorded_yet"].as_str().unwrap();
+        assert!(words.starts_with("not recorded yet: "), "{words}");
+        assert!(words.contains("the worktree is not released"), "{words}");
+
+        cloud.send(()).unwrap();
+        command.join().unwrap();
+        assert_eq!(recorded(&f), [("a:test".to_string(), outcome)]);
+        assert!(f.world.session_releases().is_empty());
+        let places = sluice_seams::Checkout::session_places(&f.checkout).unwrap();
+        assert!(!places[0].last_result.as_ref().unwrap().recorded);
+    }
+}
+
 /// Ctrl-C on a session's checks, or a client killed while its checks run,
 /// exec's part: a run stopped while it goes, as `sluice host` stops it when
 /// its client's side closes or its client is gone, is ended, its slot given

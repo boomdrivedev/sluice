@@ -518,8 +518,10 @@ async fn called(
     // Only a `sluice exec` stops where it had got as the host process
     // hands over.
     let handing = running.is_some().then(|| hosting.execs.handing.subscribe());
+    let parting = Parting::default();
     let call_running = {
         let (held, stopped, stage) = (hosting.clone(), stopped.clone(), stage.clone());
+        let parting = parting.clone();
         let runtime = tokio::runtime::Handle::current();
         let tasks = hosting.connected.clone();
         hosting.connected.spawn(move |_| async move {
@@ -534,6 +536,7 @@ async fn called(
                         stopped,
                         handing,
                         stage,
+                        parting,
                         runtime,
                     )
                 })
@@ -551,14 +554,23 @@ async fn called(
         hosting.connected.token(),
         &stopped,
         &stage,
+        &parting,
         json,
     )
     .await;
     // Its client is answered, or gone.
     stage.to(At::Apart);
     let relayed = relayed?;
-    let Relayed::HandedOver(carried) = relayed else {
-        return Ok(());
+    let carried = match relayed {
+        Relayed::HandedOver(carried) => carried,
+        Relayed::Done => return Ok(()),
+        Relayed::Parted(call) => {
+            // Its client is let go. The call is counted running until it
+            // ends, as while its client waited.
+            drop((lines, writer));
+            let _ = call.await;
+            return Ok(());
+        }
     };
     // Its client's connection, whole: a write half dropped would shut the
     // connection's writing down, which its client reads as its end.
@@ -578,8 +590,56 @@ async fn called(
     Ok(())
 }
 
+/// The answer of a command that told what it found and waits for what may
+/// never come: whether its call takes it back or its relay gives it is one
+/// step, so its caller hears one answer.
+#[derive(Clone, Default)]
+struct Parting(Arc<(Mutex<Parts>, tokio::sync::Notify)>);
+
+#[derive(Default)]
+enum Parts {
+    /// The command does not wait so.
+    #[default]
+    No,
+    May(Output),
+    Did,
+}
+
+impl Parting {
+    fn set(&self, to: Parts) -> Parts {
+        let mut parts = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut *parts, to)
+    }
+
+    fn may(&self, answer: Output) {
+        self.set(Parts::May(answer));
+        self.0 .1.notify_one();
+    }
+
+    /// The wait is over: whether the caller was answered meanwhile.
+    fn did(&self) -> bool {
+        matches!(self.set(Parts::No), Parts::Did)
+    }
+
+    /// The answer, once there is one, for the caller that stopped.
+    async fn given(&self) -> Output {
+        loop {
+            {
+                let mut parts = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+                if let Parts::May(answer) = &mut *parts {
+                    let answer = std::mem::take(answer);
+                    *parts = Parts::Did;
+                    return answer;
+                }
+            }
+            self.0 .1.notified().await;
+        }
+    }
+}
+
 /// How a command's call ended: with its `output`, or, a `sluice exec`
 /// whose host process hands over, where it had got.
+#[derive(Debug)]
 enum Ran {
     Output(Output),
     HandedOver(Box<crate::exec::Carried>),
@@ -591,6 +651,8 @@ enum Ran {
 #[derive(Debug)]
 enum Relayed {
     Done,
+    /// Its client stopped and was answered, and the call goes on.
+    Parted(tokio::task::JoinHandle<Ran>),
     HandedOver(Box<crate::exec::Carried>),
 }
 
@@ -603,7 +665,8 @@ enum Relayed {
 /// the host process stops, at `stage`, is answered [`Answer::NotStarted`]
 /// alone, so its client may ask the next host process. Where the command
 /// stopped where it had got as the host process hands over, what it wrote
-/// is sent, and no `output`.
+/// is sent, and no `output`. A command that waits as [`crate::Pause::may_part`]
+/// says is not waited for once its client stopped: `parting` is its answer.
 #[allow(clippy::too_many_arguments)]
 async fn relay(
     writer: &mut (impl tokio::io::AsyncWrite + Unpin),
@@ -613,6 +676,7 @@ async fn relay(
     stop: &CancellationToken,
     stopped: &CancellationToken,
     stage: &Stage,
+    parting: &Parting,
     json: bool,
 ) -> Result<Relayed> {
     tokio::pin!(closed);
@@ -634,6 +698,14 @@ async fn relay(
                 None => drained = true,
             },
             ran = &mut running => break ran,
+            answer = parting.given(), if (shut || gone) && !stopping => {
+                // A client that is gone hears nothing, and the call goes on.
+                while let Ok(before) = sent.try_recv() {
+                    let _ = super::send(writer, &before).await;
+                }
+                let _ = super::send(writer, &Answer::Output(answer)).await;
+                return Ok(Relayed::Parted(running));
+            }
             () = &mut closed, if !shut => {
                 shut = true;
                 stopped.cancel();
@@ -678,6 +750,7 @@ fn run(
     stopped: CancellationToken,
     handing: Option<watch::Receiver<bool>>,
     stage: Stage,
+    parting: Parting,
     runtime: tokio::runtime::Handle,
 ) -> Ran {
     let Call {
@@ -714,10 +787,10 @@ fn run(
         Some(settings) => crate::telemetry::scoped(settings, f),
         None => f(),
     };
-    let mut call = Some((caller, run_env, cli, runtime, stopped, handing));
+    let mut call = Some((caller, run_env, cli, runtime, stopped, handing, parting));
     let ran = crate::telemetry::streaming(say, || {
         traced(&mut || {
-            let (caller, run_env, cli, runtime, stopped, handing) =
+            let (caller, run_env, cli, runtime, stopped, handing, parting) =
                 call.take().expect("the command runs once");
             crate::caller::in_folder(caller, Some(folder.clone()), || {
                 crate::profiles::checks::with_run_env(run_env, || -> Result<i32> {
@@ -738,6 +811,7 @@ fn run(
                         every,
                         runtime,
                         handing,
+                        parting,
                     };
                     crate::run(
                         cli,
@@ -1042,6 +1116,7 @@ struct Stopping {
     every: Duration,
     runtime: tokio::runtime::Handle,
     handing: Option<watch::Receiver<bool>>,
+    parting: Parting,
 }
 
 impl crate::Pause for Stopping {
@@ -1071,6 +1146,14 @@ impl crate::Pause for Stopping {
 
     fn handing_over(&self) -> bool {
         self.handing.as_ref().is_some_and(|h| *h.borrow())
+    }
+
+    fn may_part(&self, answer: Output) {
+        self.parting.may(answer);
+    }
+
+    fn parted(&self) -> bool {
+        self.parting.did()
     }
 }
 
@@ -1326,6 +1409,7 @@ pub(crate) mod tests {
             &stop,
             &stopped,
             &Stage::default(),
+            &Parting::default(),
             false,
         )
         .await
@@ -1343,6 +1427,54 @@ pub(crate) mod tests {
             matches!(&got[2], Answer::Output(o) if o.code == crate::STOPPED),
             "{got:?}"
         );
+    }
+
+    /// A command that told what it found waits for a store that never answers.
+    /// Its client's Ctrl-C, before that wait or in it, is answered at once,
+    /// with what the command left for it, and the command goes on.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_client_that_stops_a_wait_for_the_store_is_answered_at_once() {
+        for (stops, waits) in [(1, 0), (0, 1)] {
+            let (client, mut host) = tokio::io::duplex(1 << 16);
+            let (sender, sent) = mpsc::unbounded_channel();
+            let stop = CancellationToken::new();
+            let stopped = stop.child_token();
+            let parting = Parting::default();
+            let answer = Output {
+                stdout: "not recorded yet\n".into(),
+                code: crate::FAILED,
+                ..Output::default()
+            };
+            let (left, given) = (parting.clone(), answer.clone());
+            let running = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(waits)).await;
+                let _ = sender.send(Answer::Stdout("failed: a:test\n".into()));
+                left.may(given);
+                std::future::pending().await
+            });
+            let relayed = relay(
+                &mut host,
+                sent,
+                running,
+                tokio::time::sleep(Duration::from_secs(stops)),
+                &stop,
+                &stopped,
+                &Stage::default(),
+                &parting,
+                false,
+            );
+            let relayed = tokio::time::timeout(Duration::from_secs(5), relayed).await;
+            let relayed = relayed.expect("its client hangs").expect("relayed");
+            let Relayed::Parted(call) = relayed else {
+                panic!("{relayed:?}");
+            };
+            assert!(!call.is_finished(), "the command goes on");
+            call.abort();
+            assert!(parting.did(), "the command knows that nobody hears it");
+            drop(host);
+            let told = Answer::Stdout("failed: a:test\n".into());
+            assert_eq!(read_all(client).await, [told, Answer::Output(answer)]);
+        }
     }
 
     /// A client that is gone, its connection read by none, stops its
@@ -1364,6 +1496,7 @@ pub(crate) mod tests {
             &stop,
             &stopped,
             &Stage::default(),
+            &Parting::default(),
             false,
         )
         .await
@@ -1391,6 +1524,7 @@ pub(crate) mod tests {
             &stop,
             &stopped,
             &Stage::default(),
+            &Parting::default(),
             false,
         )
         .await
@@ -1440,6 +1574,7 @@ pub(crate) mod tests {
                 &stop,
                 &stopped,
                 &stage,
+                &Parting::default(),
                 false,
             )
             .await
@@ -1570,6 +1705,7 @@ pub(crate) mod tests {
             &stop,
             &stopped,
             &Stage::default(),
+            &Parting::default(),
             false,
         )
         .await

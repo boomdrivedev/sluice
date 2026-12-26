@@ -484,6 +484,20 @@ impl Following {
 #[derive(Debug)]
 pub struct HandedOver(pub Box<Carried>);
 
+/// The error a `sluice exec` ends with where its caller stopped it while it
+/// only waited for the store, and was answered then: nobody hears it, and it
+/// does nothing more on the worktree, which may have a newer run.
+#[derive(Debug)]
+pub struct Parted;
+
+impl std::fmt::Display for Parted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("its caller was answered before its results were recorded")
+    }
+}
+
+impl std::error::Error for Parted {}
+
 impl std::fmt::Display for HandedOver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -698,7 +712,21 @@ impl Exec<'_> {
         let ended = self.to_its_end(s, out, plan, &mut c);
         let goes_on = matches!(&ended, Err(e) if e.is::<HandedOver>());
         if let Some(mut first) = c.first.filter(|_| !goes_on) {
-            if s.record_rest(plan, &c.session.head, &mut first.finished) {
+            if !first.finished.unrecorded.is_empty() {
+                let mut answer = match &ended {
+                    Ok(code) => self.parting(&c.session.head, None, *code),
+                    Err(e) => crate::host_process::reads::failed(&format!("{e:#}"), self.json),
+                };
+                if ended.is_err() {
+                    answer.stderr.push(self.not_yet(&c.session.head));
+                }
+                self.pause.may_part(answer);
+            }
+            let recorded = s.record_rest(plan, &c.session.head, &mut first.finished);
+            if self.pause.parted() {
+                return Err(unheard(&first.finished.recorded));
+            }
+            if recorded {
                 // The run ended already, whoever still hears this.
                 let _ = self.recorded(out, &c.session.head, first.finished.recorded);
             }
@@ -864,11 +892,6 @@ impl Exec<'_> {
             None => Ok(()),
         });
         let told = told.and_then(|()| Ok(out.flush()?));
-        // Recorded though nobody hears it any more.
-        finished = s.record_ended(plan, &c.session, &place.name, finished);
-        told?;
-        unkept(finished.unkept.map_or(Ok(()), |e| Err(anyhow::anyhow!(e))));
-        let recorded = self.recorded(out, &c.session.head, finished.recorded)?;
         let code = match command {
             true => self
                 .host
@@ -880,18 +903,81 @@ impl Exec<'_> {
             false => FAILED,
         };
         let missing = report.missing.clone();
-        self.finish(
-            out,
-            Some(&report),
-            &missing,
-            recorded,
-            Some(report.timed_out),
-            &place.env,
-            c,
-            code,
-            (&finished.quarantined, finished.quarantine_unread.as_deref()),
-        )?;
+        let (quarantined, unread) = (
+            finished.quarantined.clone(),
+            finished.quarantine_unread.clone(),
+        );
+        let document = |recorded: bool| {
+            self.document(
+                Some(&report),
+                &missing,
+                recorded,
+                Some(report.timed_out),
+                &place.env,
+                c,
+                code,
+                (&quarantined, unread.as_deref()),
+            )
+        };
+        let head = &c.session.head;
+        if !finished.unrecorded.is_empty() {
+            let answer = self.parting(head, Some(document(false)), code);
+            self.pause.may_part(answer);
+        }
+        // Recorded though nobody hears it any more.
+        let recorded = s.record_rest(plan, head, &mut finished);
+        if self.pause.parted() {
+            return Err(unheard(&finished.recorded));
+        }
+        if recorded {
+            s.leave_recorded(plan, &c.session, &place.name, &mut finished);
+        }
+        told?;
+        unkept(finished.unkept.map_or(Ok(()), |e| Err(anyhow::anyhow!(e))));
+        let recorded = self.recorded(out, head, finished.recorded)?;
+        if json {
+            writeln!(out, "{}", crate::json::line(&document(recorded)))?;
+        }
         Ok(code)
+    }
+
+    /// What a caller is told that stops the command while the store has not
+    /// taken the results of its run at `head` yet.
+    fn not_yet(&self, head: &Rev) -> String {
+        let mut words = format!(
+            "not recorded yet: the store has not taken the results for {}; sluice host goes on \
+             recording them",
+            head.short()
+        );
+        if self.release {
+            words += "; the worktree is not released: run sluice release in it";
+        }
+        words
+    }
+
+    /// The answer for that caller: those words, `document` where the command
+    /// has one, and the exit `code` of the checks.
+    fn parting(
+        &self,
+        head: &Rev,
+        document: Option<serde_json::Value>,
+        code: i32,
+    ) -> crate::host_process::protocol::Output {
+        let words = self.not_yet(head);
+        let (stdout, stderr) = match (self.json, document) {
+            (false, _) => (format!("{words}\n"), Vec::new()),
+            (true, None) => (String::new(), vec![words]),
+            (true, Some(mut document)) => {
+                document["not_recorded_yet"] = serde_json::json!(words);
+                (format!("{}\n", crate::json::line(&document)), vec![words])
+            }
+        };
+        crate::host_process::protocol::Output {
+            stdout,
+            stderr,
+            code,
+            pass: None,
+        }
     }
 
     /// Says what was recorded of a run at `head`, and whether all of it was.
@@ -1198,9 +1284,34 @@ impl Exec<'_> {
         code: i32,
         (quarantined, quarantine_unread): (&[sluice_core::verdict::QuarantinedCheck], Option<&str>),
     ) -> Result<()> {
-        if !self.json {
-            return Ok(());
+        if self.json {
+            let document = self.document(
+                report,
+                missing,
+                recorded,
+                timed_out,
+                env,
+                c,
+                code,
+                (quarantined, quarantine_unread),
+            );
+            writeln!(out, "{}", crate::json::line(&document))?;
         }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn document(
+        &self,
+        report: Option<&RunReport>,
+        missing: &[String],
+        recorded: bool,
+        timed_out: Option<bool>,
+        env: &std::collections::BTreeMap<String, String>,
+        c: &Carried,
+        code: i32,
+        (quarantined, quarantine_unread): (&[sluice_core::verdict::QuarantinedCheck], Option<&str>),
+    ) -> serde_json::Value {
         let results = |of: &[sluice_seams::TaskResult]| -> Vec<serde_json::Value> {
             of.iter()
                 .map(|t| {
@@ -1250,9 +1361,17 @@ impl Exec<'_> {
         if let Some(why) = quarantine_unread {
             doc["quarantine_unread"] = serde_json::json!(why);
         }
-        writeln!(out, "{}", crate::json::line(&doc))?;
-        Ok(())
+        doc
     }
+}
+
+/// The end of a run whose caller was answered before `recorded` came: only
+/// the host's log still says where its results were refused.
+fn unheard(recorded: &Recorded) -> anyhow::Error {
+    if let Recorded::Refused { kept, why } = recorded {
+        tracing::warn!(kept, "a run's results were not all recorded: {why}");
+    }
+    Parted.into()
 }
 
 /// `sluice release`: release the session's place of the worktree `dir`, at

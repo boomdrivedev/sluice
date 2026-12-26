@@ -608,12 +608,24 @@ impl Sluice<'_> {
         place: &str,
         mut finished: Finished,
     ) -> Finished {
-        if self.record_rest(plan, &session.head, &mut finished)
-            && matches!(finished.recorded, Recorded::Written(_))
-        {
-            finished.unkept = self.leave_finished(plan, session, place, false, &finished);
+        if self.record_rest(plan, &session.head, &mut finished) {
+            self.leave_recorded(plan, session, place, &mut finished);
         }
         finished
+    }
+
+    /// Says on `place` that the results of `finished` are recorded, where
+    /// all are.
+    pub fn leave_recorded(
+        &self,
+        plan: &SessionPlan,
+        session: &Session,
+        place: &str,
+        finished: &mut Finished,
+    ) {
+        if matches!(finished.recorded, Recorded::Written(_)) {
+            finished.unkept = self.leave_finished(plan, session, place, false, finished);
+        }
     }
 
     /// Records the results that `finished` still has to, and leaves its place
