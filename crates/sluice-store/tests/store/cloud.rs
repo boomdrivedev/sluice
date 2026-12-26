@@ -49,6 +49,14 @@ const POLICY: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
     [branches.main]\nrequire = [\"#gate\"]\nparallel = 1\nbatch = false\n\
     flaky = \"fail\"\ntimeout = \"20m\"\ntrust = [\"open\", \"sandbox\", \"container\"]\n";
 
+/// The name of the first host. The cloud keeps it from the attach, and takes
+/// what a host says of itself only under it.
+const FIRST: &str = "studio";
+
+/// How long the first host has to land: the cloud orders each decision
+/// before the next is made on it.
+const LANDED_WITHIN: Duration = Duration::from_secs(60);
+
 /// How long the second host waits for the landing to reach it.
 const REACHED_WITHIN: Duration = Duration::from_secs(30);
 
@@ -139,19 +147,33 @@ fn as_member(path: &str, body: Value) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
-/// A drive the member makes, by its id.
+/// The drive that `cloud.sh` had made on the stage, by its id: a make takes
+/// the member's signed start, which the cloud's own signer gives.
 fn drive() -> String {
-    let made = as_member(
-        "/api/account/drives",
-        json!({"messageId": message_id(), "name": "atlas"}),
-    );
-    made["drive"].as_str().unwrap().to_string()
+    std::env::var("SLUICE_STORE_DRIVE")
+        .unwrap_or_else(|_| panic!("SLUICE_STORE_DRIVE is not set: cloud.sh sets it"))
 }
 
-/// An attach code the member takes.
+/// An attach code that the stand-in member takes for their first account.
 fn code() -> String {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .proxy(None)
+        .build()
+        .into();
+    let origin = origin();
+    let mut response = agent
+        .get(&format!("{origin}/session/accounts"))
+        .header("origin", &origin)
+        .call()
+        .unwrap();
+    let status = response.status().as_u16();
+    let text = response.body_mut().read_to_string().unwrap();
+    assert_eq!(status, 200, "/session/accounts answered {status}: {text}");
+    let listed: Value = serde_json::from_str(&text).unwrap();
+    let account = listed["accounts"][0]["id"].as_str().unwrap();
     let issued = as_member(
-        "/api/account/attach-codes",
+        &format!("/api/accounts/{account}/attach-codes"),
         json!({"messageId": message_id()}),
     );
     issued["code"].as_str().unwrap().to_string()
@@ -208,29 +230,36 @@ fn register(host: &Host, drive: &str) {
 
 /// A life through sluice's core over the fakes, on a branch with a remote
 /// whose state is in the first host's stores: work submitted, tested in a
-/// combination that passes, and landed.
+/// combination that passes, and landed. The host leads the branch once it is
+/// connected, so a round that changes nothing may be one that waits.
 fn land(stores: &Arc<Stores>, clone: &Path) -> u64 {
     let fakes = world(POLICY);
     let git = Arc::new(FakeGit::on_a_remote());
-    let state = StoreState::new(stores.clone(), git, REPOSITORY, clone, "this-host");
+    let state = StoreState::new(stores.clone(), git, REPOSITORY, clone, FIRST);
     let peer = Peer {
+        name: FIRST.into(),
         repository: REPOSITORY.into(),
         ..Peer::default()
     };
     let sluice = || sluice(&fakes, &state, peer.clone());
     work(&fakes, "unit/a", &[("a/lib", Some("a2"))]);
     let id = submit(&sluice(), "unit/a", None);
-    let version = || state.read(BRANCH).unwrap().version;
-    for _ in 0..64 {
-        let before = version();
+    let deadline = Instant::now() + LANDED_WITHIN;
+    loop {
         sluice().step(BRANCH).expect("a round runs");
-        if before == version() {
-            break;
+        let record = sluice().state_on(BRANCH, id).unwrap().expect("its record");
+        if record.state == State::Landed {
+            return id;
         }
+        assert!(
+            Instant::now() < deadline,
+            "#{id} is {:?} after {} seconds, with who is connected {:?}",
+            record.state,
+            LANDED_WITHIN.as_secs(),
+            state.connected(BRANCH)
+        );
+        std::thread::sleep(Duration::from_millis(100));
     }
-    let landed = sluice().state_on(BRANCH, id).unwrap().expect("its record");
-    assert_eq!(landed.state, State::Landed, "#{id}");
-    id
 }
 
 /// The events of `store`'s event log, each by its name and its arguments.
@@ -272,7 +301,7 @@ fn build() -> Build {
 #[ignore = "needs the cloud in its local stage: cloud.sh runs it"]
 fn a_landing_reaches_a_second_host() {
     let drive = drive();
-    let first = attached_host(&code(), "studio");
+    let first = attached_host(&code(), FIRST);
     let second = attached_host(&code(), "annex");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -324,6 +353,8 @@ fn a_landing_reaches_a_second_host() {
                 build(),
             )
         }
+        .named(FIRST.into())
+        .saying(|line| eprintln!("the first host: {line}"))
         .attached(Accounts {
             folder: first.accounts.path().to_path_buf(),
             keys: first.keys.clone(),
@@ -375,6 +406,8 @@ fn a_landing_reaches_a_second_host() {
     let landed = read::document(&rows, &branches[0], &format!(".finished/{id}.json")).unwrap();
     let landed: Value = serde_json::from_slice(&landed.expect("its document")).unwrap();
     assert_eq!(landed["state"], json!("landed"));
+    // A read that is kept holds the store open past its shut.
+    drop(rows);
 
     let folders = [stores.folder(&named), reader.folder().to_path_buf()];
     runtime.block_on(async {
