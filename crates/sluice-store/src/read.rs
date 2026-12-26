@@ -439,6 +439,20 @@ pub fn last_number(rows: &impl Rows, branch: &BranchKey) -> Result<Option<i64>, 
     found.first().map(|row| integer(row, "last")).transpose()
 }
 
+/// The highest number of a submission that an older sluice recorded of any
+/// branch of the repository of one of `names`, in any case; 0 where it
+/// recorded none.
+pub fn highest_recorded(rows: &impl Rows, names: [&str; 2]) -> Result<i64, String> {
+    let found = rows.rows(
+        r#"select max("submission") as "last" from "submissions" where lower("repository") in (?, ?)"#,
+        &names.map(|name| text(&name.to_ascii_lowercase())),
+    )?;
+    match found.first().and_then(|row| row.get("last")) {
+        None | Some(serde_json::Value::Null) => Ok(0),
+        Some(_) => integer(&found[0], "last"),
+    }
+}
+
 /// Each act of `branch` that began and has no recorded end, the oldest
 /// first, which is looked at before it is tried again
 /// (`an-act-with-no-recorded-end-is-looked-at-before-it-is-repeated@a7a4a351f5bc`).

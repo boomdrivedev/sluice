@@ -18,9 +18,12 @@ use sluice_core::records::{
 use sluice_core::{Peer, Seams, Sluice, SubmitHead, SubmitRequest};
 use sluice_events::Event;
 use sluice_fakes::Fakes;
-use sluice_seams::{Brought, ResultAsk, Rev, State, StoreCommit, TaskProgress, TaskState, Written};
+use sluice_seams::{
+    Brought, Deliveries as _, ResultAsk, Rev, State, StoreCommit, StoreEvent, TaskProgress,
+    TaskState, Written,
+};
 use sluice_store::drive::{Drive, Stores};
-use sluice_store::{Git as _, StoreState};
+use sluice_store::{Git as _, StoreDeliveries, StoreState};
 use weir_resident::kit::Kit;
 
 use crate::decided::printed;
@@ -667,6 +670,36 @@ fn a_first_number_follows_the_highest_landing() {
             life.submit_from("unit/b", &[("a/other", Some("b"))], None),
             332
         );
+    });
+}
+
+/// Nor does it name a submission that an outcome told of before the count
+/// started: the new one's outcome would have its key, and read as told.
+#[test]
+fn a_first_number_is_above_each_one_that_an_outcome_was_told_of() {
+    in_life(POLICY, |life| {
+        life.git.landed(340);
+        let kept = StoreDeliveries::new(life.stores.clone());
+        let next = || life.state.next_number(BRANCH).unwrap().number;
+        for (repository, number, first) in [
+            ("another/one", 900, 341),
+            ("O/R", 341, 342),
+            (REPOSITORY, 345, 346),
+        ] {
+            let told = StoreEvent {
+                name: "Delivery".into(),
+                args: json!({
+                    "key": format!("{repository}:main:{number}:failed"),
+                    "readers": [format!("{repository}:unit/a")],
+                    "message": "it failed",
+                    "format": "weir-delivery/3",
+                    "recorded_at": "2026-12-26T09:00:00Z",
+                    "expires_at": "2027-01-02T09:00:00Z",
+                }),
+            };
+            kept.add("local", &[told]).unwrap();
+            assert_eq!(next(), first);
+        }
     });
 }
 

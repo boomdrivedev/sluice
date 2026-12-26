@@ -21,6 +21,7 @@ use livestore_schema::Event as _;
 use sluice_seams::{Deliveries, Guard, NumberedEvent, StoreEvent};
 
 use crate::drive::{Drive, Stores, HOST, STORE};
+use sluice_core::deliveries::StoreKey;
 use sluice_events::{v4, Event};
 
 /// The four events of a delivery, by their name in the seam and in the
@@ -109,6 +110,22 @@ pub(crate) fn kept(stores: &Stores) -> Result<Vec<String>> {
     }
     kept.sort();
     Ok(kept)
+}
+
+/// The highest number of a submission that a delivery of the repository
+/// `name` in the store of `drive` is of, on any branch and with the name in
+/// any case; 0 where it holds none.
+pub(crate) fn highest_number(stores: &Stores, drive: &Drive, name: &str) -> Result<u64> {
+    if !stores.folder(drive).is_dir() {
+        return Ok(0);
+    }
+    let log = stores
+        .log(drive, Some(&[v4::Delivery::NAME]))
+        .with_context(|| format!("{} could not be read", drive.store()))?;
+    let keys = log.iter().filter_map(|logged| logged.args["key"].as_str());
+    let of = keys.filter_map(StoreKey::read);
+    let of = of.filter(|key| key.repository.eq_ignore_ascii_case(name));
+    Ok(of.map(|key| key.id).max().unwrap_or(0))
 }
 
 impl Deliveries for StoreDeliveries {

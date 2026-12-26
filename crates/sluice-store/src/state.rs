@@ -342,6 +342,26 @@ impl StoreState {
         Ok(())
     }
 
+    /// The highest number that this repository gave a submission before its
+    /// count in the store started, so none names two: an outcome that has the
+    /// key of an older one would be told to nobody.
+    fn numbered_before(&self, held: &Held) -> Result<i64> {
+        let names = [held.repository.as_str(), self.repository.as_str()];
+        let recorded = read::highest_recorded(&held.tables, names).map_err(unread)?;
+        let (drive, _) = self.stores.drive_of(&self.repository)?;
+        let mut told = 0;
+        for drive in [drive, Drive::local()] {
+            for name in names {
+                told = told.max(crate::deliveries::highest_number(
+                    &self.stores,
+                    &drive,
+                    name,
+                )?);
+            }
+        }
+        Ok(recorded.max(i64::try_from(told)?))
+    }
+
     /// The open submissions of every branch of `repository` in the store of
     /// `drive`, which may have it by that name or by the one that the clone
     /// gives it, in any case.
@@ -1102,7 +1122,8 @@ impl State for StoreState {
             // does not answer, nothing is written.
             None => {
                 self.fetch_work(branch)?;
-                self.git.highest_landing(branch)?.unwrap_or(0)
+                let landed = self.git.highest_landing(branch)?.unwrap_or(0);
+                landed.max(self.numbered_before(&held)?)
             }
         };
         Ok(NextNumber {
