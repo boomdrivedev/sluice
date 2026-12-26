@@ -3,9 +3,8 @@
 //! (`sluices-store-records-a-preview-by-its-start-its-up-and-its-end`).
 //!
 //! A preview decides nothing, and no branch's log holds it: its record is
-//! the checkout seam's. So, as [`crate::Recorded`] does for a branch's
-//! records, this binding asks the seam it wraps, and once the seam's record
-//! took a preview's act, commits that act's event to the store of the drive
+//! the checkout seam's. So this binding asks the seam it wraps, and once the
+//! seam's record took a preview's act, commits that act's event to the store of the drive
 //! the preview's caller named, or to `local` where it named none
 //! (`a-previews-drive-is-the-one-its-caller-names`):
 //!

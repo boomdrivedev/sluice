@@ -80,38 +80,40 @@ fn written(event: &StoreEvent) -> Result<Event> {
     })
 }
 
-impl Deliveries for StoreDeliveries {
-    /// Each drive whose folder `host/stores/sluice_<drive>/` is there, by
-    /// its id, whether or not its store is open. The folder `sluice_host`
-    /// is the store of the host, which is no drive's
-    /// (`a-hosts-own-bookkeeping-stays-apart-from-every-drive@b134ed8b4a89`),
-    /// so it is left out.
-    fn kept(&self) -> Result<Vec<String>> {
-        let folder = self.stores.folder(&Drive::local());
-        let stores = folder.parent().expect("a store's folder is in the stores'");
-        let entries = match std::fs::read_dir(stores) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("listing the stores in {}", stores.display()))
-            }
-        };
-        let prefix = format!("{STORE}_");
-        let mut kept = Vec::new();
-        for entry in entries {
-            let entry =
-                entry.with_context(|| format!("listing the stores in {}", stores.display()))?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            match name.strip_prefix(&prefix) {
-                Some(drive) if entry.path().is_dir() && !drive.is_empty() && drive != HOST => {
-                    kept.push(drive.to_owned());
-                }
-                _ => {}
-            }
+/// Each drive whose folder `host/stores/sluice_<drive>/` is there, by
+/// its id, whether or not its store is open. The folder `sluice_host`
+/// is the store of the host, which is no drive's
+/// (`a-hosts-own-bookkeeping-stays-apart-from-every-drive@b134ed8b4a89`),
+/// so it is left out.
+pub(crate) fn kept(stores: &Stores) -> Result<Vec<String>> {
+    let folder = stores.folder(&Drive::local());
+    let all = folder.parent().expect("a store's folder is in the stores'");
+    let entries = match std::fs::read_dir(all) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(e).with_context(|| format!("listing the stores in {}", all.display()))
         }
-        kept.sort();
-        Ok(kept)
+    };
+    let prefix = format!("{STORE}_");
+    let mut kept = Vec::new();
+    for entry in entries {
+        let entry = entry.with_context(|| format!("listing the stores in {}", all.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        match name.strip_prefix(&prefix) {
+            Some(drive) if entry.path().is_dir() && !drive.is_empty() && drive != HOST => {
+                kept.push(drive.to_owned());
+            }
+            _ => {}
+        }
+    }
+    kept.sort();
+    Ok(kept)
+}
+
+impl Deliveries for StoreDeliveries {
+    fn kept(&self) -> Result<Vec<String>> {
+        kept(&self.stores)
     }
 
     /// The store's log narrowed to the four events of version 4, in its
@@ -181,6 +183,14 @@ impl Deliveries for StoreDeliveries {
     fn say(&self, line: &str) {
         self.stores.say(line);
     }
+
+    fn failed_at(&self, drive: &str, key: &str) -> Option<String> {
+        self.stores.memory.delivery_failed(drive, key)
+    }
+
+    fn note_failed(&self, drive: &str, key: &str, at: Option<&str>) {
+        self.stores.memory.note_delivery(drive, key, at);
+    }
 }
 
 #[cfg(test)]
@@ -188,7 +198,7 @@ mod tests {
     use std::path::PathBuf;
 
     use serde_json::json;
-    use weir_resident::kit::{self, Kit, Setup};
+    use weir_resident::kit::Kit;
 
     use super::*;
     use sluice_events::v1;
@@ -248,7 +258,7 @@ mod tests {
     /// the number its leader gives it, among the store's other events.
     #[test]
     fn a_drives_deliveries_read_back_with_the_stores_numbers() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let stores = Arc::new(Stores::new(
                 &host(&kit),
                 kit.tasks(),
@@ -281,7 +291,7 @@ mod tests {
     /// again.
     #[test]
     fn the_numbers_stand_after_the_store_opens_again() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let host = host(&kit);
             let stores = Arc::new(Stores::new(
                 &host,
@@ -323,7 +333,7 @@ mod tests {
     /// open again, before any commit opens it.
     #[test]
     fn each_kept_store_is_read_after_the_stores_open_again() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let host = host(&kit);
             let stores = Arc::new(Stores::new(
                 &host,
@@ -365,7 +375,7 @@ mod tests {
     /// and `sluice_d1`, the folder `sluice_host` is no drive's.
     #[test]
     fn the_store_of_the_host_is_kept_for_no_drive() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let host = host(&kit);
             for store in ["sluice_host", "sluice_local", "sluice_d1"] {
                 std::fs::create_dir_all(host.join("stores").join(store)).unwrap();
@@ -387,7 +397,7 @@ mod tests {
     /// adds none of its events.
     #[test]
     fn an_add_to_a_store_that_cannot_be_written_adds_nothing() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let host = host(&kit);
             let stores = Arc::new(Stores::new(
                 &host,
@@ -420,7 +430,7 @@ mod tests {
     /// adapter, as `sluice host` opens the store.
     #[test]
     fn a_drives_store_passes_weirs_pack() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let tasks = kit.tasks().clone();
             let state = kit.state().to_path_buf();
             let verdicts = kit

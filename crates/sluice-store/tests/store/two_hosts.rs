@@ -1,0 +1,722 @@
+//! Computers that share a drive, each with a host folder and stores of its
+//! own, on weir's fake cloud on 127.0.0.1. The cloud holds the pushes and the
+//! pulls of one computer, so a test forces the order of what they write.
+//!
+//! The fake cloud knows a computer by its sync token and gives none, so each
+//! computer reaches it through a door of its own ([`door`]), which answers
+//! the ask for a token and passes on all else.
+//!
+//! These run on a real clock, since the stores sync over sockets.
+
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use sluice_core::deliveries::DriveStore;
+use sluice_core::owed::{Collect, ConfirmAs, Confirmation, DeliveryView};
+use sluice_core::records::{parse_lines, ResultLine, State as Stage};
+use sluice_core::{Peer, Seams, Sluice, Step};
+use sluice_fakes::Fakes;
+use sluice_seams::{Brought, Deliveries, ResultAsk, State, StoreEvent, Submitter, Written};
+use sluice_store::decided::Thing;
+use sluice_store::drive::{host_calls, Accounts, Drive, Stores, HOST_TOML, SPOKEN, STORE};
+use sluice_store::{StoreDeliveries, StoreState};
+use weir_attach::{write_attachment, Attachment, HostKey, KeyName, KeyStore, Origin};
+use weir_resident::kit::Cloud;
+use weir_resident::store::Build;
+use weir_resident::tasks::Tasks;
+
+use crate::cloud::MemoryKeys;
+use crate::decided::{combined, decision, main_branch, opened, passed, run_ended, submitted};
+use crate::git::FakeGit;
+use crate::lives::{put, sluice, submit, work, world, POLICY, SIGNED};
+
+const BRANCH: &str = "main";
+const DRIVE: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+const REPOSITORY: &str = "o/r";
+const ACCOUNT: &str = "acct-1";
+
+/// How long a test waits for a step of its order: past the second or so
+/// that a store waits before it pulls again.
+const STEP: Duration = Duration::from_secs(30);
+
+/// How long a test looks that nothing comes.
+const HELD: Duration = Duration::from_millis(200);
+
+/// A door of a computer to the cloud at `cloud`, which gives it the sync
+/// token `token`; the door's origin. Its threads end with the test program.
+fn door(cloud: &str, token: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let cloud = cloud.strip_prefix("http://").unwrap().to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().map_while(Result::ok) {
+            let cloud = cloud.clone();
+            // A connection that breaks is the client's to make again.
+            std::thread::spawn(move || drop(pass(stream, &cloud, token)));
+        }
+    });
+    origin
+}
+
+/// Answers the ask for a sync token on `client`, or passes the whole
+/// connection on to `cloud`.
+fn pass(mut client: TcpStream, cloud: &str, token: &str) -> io::Result<()> {
+    let mut read = Vec::new();
+    let head = loop {
+        if let Some(at) = read.windows(4).position(|four| four == b"\r\n\r\n") {
+            break at + 4;
+        }
+        if !more(&mut client, &mut read)? {
+            return Ok(());
+        }
+    };
+    if !read.starts_with(b"POST /host/v7/sync-token") {
+        let mut far = TcpStream::connect(cloud)?;
+        far.write_all(&read)?;
+        let (mut from, mut to) = (client.try_clone()?, far.try_clone()?);
+        std::thread::spawn(move || {
+            let _ = io::copy(&mut from, &mut to);
+            let _ = to.shutdown(Shutdown::Write);
+        });
+        let _ = io::copy(&mut far, &mut client);
+        return client.shutdown(Shutdown::Both);
+    }
+    let named = String::from_utf8_lossy(&read[..head]).to_lowercase();
+    let length = named
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok())
+        .unwrap_or(0);
+    while read.len() < head + length {
+        if !more(&mut client, &mut read)? {
+            return Ok(());
+        }
+    }
+    let ask: Value = serde_json::from_slice(&read[head..head + length])?;
+    let ends = chrono::Utc::now() + chrono::Duration::minutes(15);
+    let answer = json!({
+        "token": token, "store": ask["store"],
+        "expires_at": ends.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    })
+    .to_string();
+    write!(
+        client,
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+         connection: close\r\n\r\n{answer}",
+        answer.len()
+    )?;
+    client.shutdown(Shutdown::Write)
+}
+
+/// Reads what comes next of `stream` into `read`; false at its end.
+fn more(stream: &mut TcpStream, read: &mut Vec<u8>) -> io::Result<bool> {
+    let mut some = [0; 4096];
+    let count = stream.read(&mut some)?;
+    read.extend(&some[..count]);
+    Ok(count > 0)
+}
+
+/// Waits until `done`.
+fn until(what: &str, done: impl Fn() -> bool) {
+    let ends = Instant::now() + STEP;
+    while !done() {
+        assert!(Instant::now() < ends, "{what} did not come within {STEP:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A computer of the drive.
+struct Computer {
+    name: &'static str,
+    /// The sync token by which the cloud knows it.
+    token: &'static str,
+    stores: Arc<Stores>,
+    state: StoreState,
+    _folder: tempfile::TempDir,
+}
+
+impl Computer {
+    /// The computer `name`, attached to `cloud` for the one drive, which
+    /// registers the repository, with a clone whose Git side is `git`.
+    /// It is called in the runtime that its stores are to run on.
+    fn new(name: &'static str, token: &'static str, cloud: &Cloud, git: FakeGit) -> Computer {
+        Computer::saying(name, token, cloud, git, |_| ())
+    }
+
+    /// [`Computer::new`], whose stores say each line of the host's log to
+    /// `say`.
+    fn saying(
+        name: &'static str,
+        token: &'static str,
+        cloud: &Cloud,
+        git: FakeGit,
+        say: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Computer {
+        let folder = tempfile::tempdir().unwrap();
+        let accounts = folder.path().join("accounts");
+        let host_toml = accounts.join(ACCOUNT).join(HOST_TOML);
+        std::fs::create_dir_all(host_toml.parent().unwrap()).unwrap();
+        let key = HostKey::make().unwrap();
+        let attachment = Attachment {
+            host_id: key.id(),
+            account_id: ACCOUNT.into(),
+            cloud_origin: Origin::of_address(&door(&cloud.origin, token)).unwrap(),
+            drives: vec![weir_attach::Drive {
+                id: DRIVE.into(),
+                name: None,
+                stores: vec![STORE.into()],
+            }],
+            tools: Default::default(),
+        };
+        write_attachment(&host_toml, &attachment).unwrap();
+        let mut written = std::fs::read_to_string(&host_toml).unwrap();
+        written.push_str(&format!(
+            "\n[registered_repositories]\n\"{DRIVE}\" = [\"{REPOSITORY}\"]\n"
+        ));
+        std::fs::write(&host_toml, written).unwrap();
+        let keys = Arc::new(MemoryKeys::default());
+        keys.keep(&KeyName::of(&host_toml).unwrap(), &key).unwrap();
+
+        let (host, clone) = (folder.path().join("host"), folder.path().join("clone"));
+        std::fs::create_dir_all(&host).unwrap();
+        std::fs::create_dir_all(&clone).unwrap();
+        let build = Build::new("a test", "a test");
+        let stores = Stores::new(&host, &Tasks::new(), SPOKEN, build)
+            .saying(say)
+            .attached(Accounts {
+                folder: accounts,
+                keys,
+                words: host_calls(),
+            });
+        let stores = Arc::new(stores);
+        Computer {
+            name,
+            token,
+            state: StoreState::new(stores.clone(), Arc::new(git), REPOSITORY, &clone, name),
+            stores,
+            _folder: folder,
+        }
+    }
+
+    fn peer(&self) -> Peer {
+        Peer {
+            name: self.name.into(),
+            repository: REPOSITORY.into(),
+            lease: Duration::from_secs(300),
+            alive: Duration::from_secs(120),
+            signer: Some("box".into()),
+            ..Peer::default()
+        }
+    }
+
+    fn version(&self) -> u64 {
+        self.state.read(BRANCH).unwrap().version
+    }
+
+    /// The ids of the decisions of `main` that its store holds, ordered or
+    /// not.
+    fn decisions(&self) -> Vec<String> {
+        let events = self.stores.events(&Drive::named(DRIVE)).unwrap();
+        let of_main = events
+            .into_iter()
+            .filter(|(_, e)| e["branch"] == json!(BRANCH));
+        of_main
+            .map(|(_, e)| e["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+}
+
+/// Runs `test` with a cloud and the runtime on which the stores run. The test
+/// itself is off that runtime, as sluice's core is.
+fn with_cloud(test: impl FnOnce(&Arc<Cloud>, &tokio::runtime::Runtime)) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    let cloud = Arc::new(runtime.block_on(Cloud::serve()));
+    test(&cloud, &runtime);
+}
+
+/// Runs `test` with the two computers `a` and `b`, whose clones have the Git
+/// side that `git` gives for each.
+fn with_two(
+    git: impl Fn(&'static str) -> FakeGit,
+    test: impl FnOnce(&Cloud, &Arc<Computer>, &Arc<Computer>),
+) {
+    with_cloud(|cloud, runtime| {
+        let [a, b] = [("a", "token-a"), ("b", "token-b")].map(|(name, token)| {
+            let _entered = runtime.enter();
+            Arc::new(Computer::new(name, token, cloud, git(name)))
+        });
+        test(cloud, &a, &b);
+        for computer in [&a, &b] {
+            cloud.let_pushes_go(computer.token);
+            runtime.block_on(computer.stores.shut());
+        }
+    });
+}
+
+/// One round of `computer` in the world, as its own process makes it.
+fn round(fakes: &Fakes, computer: &Computer) -> Step {
+    fakes.world.be_host(computer.name);
+    sluice(fakes, &computer.state, computer.peer())
+        .step(BRANCH)
+        .expect("a round runs")
+}
+
+/// `a` leads the branch and falls asleep between a decision and its push.
+/// `b` takes the lead meanwhile. The store orders `b`'s decisions first, so
+/// `a`'s is passed over, and `a` acts on nothing of it when it wakes.
+#[test]
+fn a_lead_that_slept_before_its_push_acts_on_nothing() {
+    let fakes = world(SIGNED);
+    fakes.world.signs_as("box");
+    fakes.world.on_remote(BRANCH);
+    // Each computer has the commits that it made or fetched, and no other.
+    fakes.world.hosts_apart(true);
+    let git = FakeGit::on_a_remote().signing_as("box");
+    git.trust(&["box"]);
+    let of = |_: &str| git.moving(Fakes::of(fakes.world.clone()).state);
+    with_two(of, |cloud, a, b| {
+        fakes.world.be_host("a");
+        assert!(sluice(&fakes, &a.state, a.peer()).keeps(BRANCH).unwrap());
+        until("a's lead at b", || b.version() == a.version());
+        fakes.world.be_host("b");
+        work(&fakes, "unit/a", &[("a/lib", Some("a2"))]);
+        let id = submit(&sluice(&fakes, &b.state, b.peer()), "unit/a", None);
+        until("the submission at a", || a.version() == b.version());
+
+        // a decides, and its decision reaches no other computer.
+        cloud.hold_pushes_of(a.token);
+        fakes.world.be_host("a");
+        let before = a.decisions();
+        let asleep = {
+            let (fakes, a) = (Fakes::of(fakes.world.clone()), a.clone());
+            std::thread::spawn(move || {
+                let round = sluice(&fakes, &a.state, a.peer()).step(BRANCH);
+                round.expect("the round ends")
+            })
+        };
+        until("a's decision", || a.decisions().len() > before.len());
+        let decided: Vec<String> = a.decisions();
+        let decided: Vec<&String> = decided.iter().filter(|id| !before.contains(id)).collect();
+        let ordered = |id: &String| cloud.log().iter().any(|(_, _, of)| of == id);
+        assert!(!decided.iter().any(|id| ordered(id)));
+        std::thread::sleep(HELD);
+        assert!(!asleep.is_finished(), "a waits for the store's order");
+        assert!(fakes.world.requests().is_empty(), "a started no run");
+
+        // b sees the branch stand still for longer than the lease.
+        assert_eq!(round(&fakes, b), Step::Led);
+        fakes.world.advance(chrono::Duration::minutes(6));
+        assert_eq!(round(&fakes, b), Step::Stepped);
+        let lead = |computer: &Computer| {
+            let read = computer.state.read(BRANCH).unwrap();
+            let line = sluice_core::line::Line::load(BRANCH, read).unwrap();
+            line.doc.lead
+        };
+        assert_eq!(lead(b).as_deref(), Some("b"));
+
+        // a wakes, and its push finds that others were ordered before it.
+        let world = &fakes.world;
+        let acts = || (world.requests().len(), world.moves().len(), world.pushes());
+        let done = acts();
+        world.be_host("a");
+        cloud.let_pushes_go(a.token);
+        until("the end of a's round", || asleep.is_finished());
+        assert_eq!(asleep.join().unwrap(), Step::Contended);
+        assert_eq!(acts(), done, "a acts on nothing");
+        let passed = "select id, computer from decisions where applied = 0";
+        let passed = a.stores.rows(&Drive::named(DRIVE), passed).unwrap();
+        assert!(!passed.is_empty());
+        for row in &passed {
+            assert_eq!(row["computer"], json!("a"));
+            assert!(decided.iter().any(|id| row["id"] == json!(id)));
+        }
+        until("b's decisions at a", || a.version() == b.version());
+        assert_eq!(lead(a).as_deref(), Some("b"));
+        assert_eq!(round(&fakes, a), Step::Led);
+
+        // The work lands once, by b.
+        let stage = || {
+            let read = sluice(&fakes, &b.state, b.peer()).state_on(BRANCH, id);
+            read.unwrap().expect("its record").state
+        };
+        for _ in 0..16 {
+            if stage() == Stage::Landed {
+                break;
+            }
+            round(&fakes, b);
+        }
+        assert_eq!(stage(), Stage::Landed);
+        assert_eq!(world.moves().len(), 1);
+        let pushes = world.pushes();
+        assert!(!pushes.is_empty());
+        assert!(pushes.iter().all(|push| push.by.host == "b"), "{pushes:?}");
+        assert_eq!(world.lead_ref(BRANCH).expect("a lead").host, "b");
+    });
+}
+
+/// A branch on a remote whose policy names no signer: a computer counts the
+/// results that it recorded itself, and never what another says passed.
+#[test]
+fn an_unsigned_pass_of_another_computer_counts_for_nothing() {
+    let git = FakeGit::on_a_remote();
+    let of = |name: &'static str| git.signing_as(name);
+    with_two(of, |_, a, b| {
+        let formed = json!([
+            submitted(1, "w"),
+            combined("c1", &[1]),
+            opened("c1/0", "c1", &["a:test"]),
+            opened("c1/1", "c1", &["a:test"]),
+        ]);
+        let read = vec![Thing::Numbers.read(None), Thing::Queue.read(None)];
+        let formed = decision(1, &main_branch(), read, formed);
+        let written = put(&a.state, 0, vec![formed], Brought::default());
+        assert_eq!(written, Written::Written(1));
+
+        // One pass of one key, by the run `run`, which took `took` ms.
+        let pass = |n: u32, run: &str, took: u64| {
+            let mut result = passed("a:test", "k1", "c1");
+            result["took_ms"] = json!(took);
+            let changes = json!([result, run_ended(run, &["a:test"], Value::Null)]);
+            let read = vec![Thing::Claim(run.into()).read(None)];
+            vec![decision(n, &main_branch(), read, changes)]
+        };
+        let counted = |computer: &Computer| -> Vec<Option<u64>> {
+            let ask = ResultAsk::default().key("a:test", "k1");
+            let found = computer.state.results_for(BRANCH, &ask).unwrap();
+            let lines: Vec<ResultLine> = parse_lines(&found).unwrap();
+            assert!(lines.iter().all(|line| line.signer.is_none()));
+            lines.into_iter().map(|line| line.took_ms).collect()
+        };
+        let first = put(&a.state, 1, pass(2, "c1/0", 100), Brought::default());
+        assert_eq!(first, Written::Written(2));
+        until("a's pass at b", || b.version() == 2);
+        assert_eq!(counted(a), [Some(100)]);
+        assert_eq!(counted(b), []);
+
+        let second = put(&b.state, 2, pass(3, "c1/1", 200), Brought::default());
+        assert_eq!(second, Written::Written(3));
+        until("b's pass at a", || a.version() == 3);
+        assert_eq!(counted(a), [Some(100)]);
+        assert_eq!(counted(b), [Some(200)]);
+
+        // Nothing is signed for such a branch, and its lines count as given.
+        let lines = b.state.results_for(BRANCH, &ResultAsk::every()).unwrap();
+        let signed = b.state.signed(BRANCH, &lines).unwrap();
+        assert!(signed.runs.is_empty());
+        assert_eq!(signed.counted, lines);
+
+        // Once the policy names signers, an unsigned pass counts on neither.
+        git.trust(&["a", "b"]);
+        assert_eq!((counted(a), counted(b)), (vec![], vec![]));
+    });
+}
+
+/// A computer whose drive's store syncs, and two submissions of `unit/a`
+/// that landed. The branch is in the fakes, so the store holds the outcomes
+/// alone and their numbers are the test's.
+struct Outcomes {
+    fakes: Fakes,
+    here: Arc<Computer>,
+    kept: StoreDeliveries,
+}
+
+/// The key of the outcome of the submission `id`, as sluice prints it.
+fn key(id: u64) -> String {
+    format!("{id}:landed")
+}
+
+impl Outcomes {
+    fn sluice(&self) -> Sluice<'_> {
+        let seams = Seams {
+            checkout: &self.fakes.checkout,
+            tests: &self.fakes.tests,
+            branch: &self.fakes.branch,
+            driver: &self.fakes.driver,
+            state: &self.fakes.state,
+            deliveries: &self.kept,
+            approvals: &self.fakes.approvals,
+            quarantine: &sluice_seams::NoQuarantine,
+        };
+        Sluice::new(seams, &self.fakes.clock).as_peer(Peer {
+            repository: REPOSITORY.into(),
+            ..Peer::default()
+        })
+    }
+
+    /// The agent that reads what `unit/a` is owed.
+    fn reader(&self) -> Submitter {
+        Submitter {
+            agent: "agent-a".into(),
+            worktree: "unit/a".into(),
+            path: None,
+            head: None,
+            host: None,
+            session: None,
+        }
+    }
+
+    /// The outcome of the submission `id`, as the event of the store.
+    fn outcome(&self, id: u64) -> StoreEvent {
+        let now = self.fakes.world.now();
+        let time = |at: chrono::DateTime<chrono::Utc>| {
+            at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        };
+        StoreEvent {
+            name: "Delivery".into(),
+            args: json!({
+                "format": "weir-delivery/3",
+                "key": format!("{REPOSITORY}:{BRANCH}:{}", key(id)),
+                "readers": [format!("{REPOSITORY}:unit/a")],
+                "message": format!("[sluice] #{id} landed on {BRANCH}."),
+                "recorded_at": time(now),
+                "expires_at": time(now + chrono::Duration::days(7)),
+            }),
+        }
+    }
+
+    /// The number and the writer of each outcome in the store, by its key.
+    fn numbered(&self) -> Vec<(u64, String, bool)> {
+        let events = self.kept.read(DRIVE).unwrap().into_iter();
+        let outcomes = events.filter(|e| e.event.name == "Delivery");
+        outcomes
+            .map(|e| {
+                let key = e.event.args["key"].as_str().unwrap();
+                let key = key.rsplitn(3, ':').take(2).collect::<Vec<_>>();
+                let ours = e.client != weir_resident::kit::cloud::CLIENT;
+                (e.number, format!("{}:{}", key[1], key[0]), ours)
+            })
+            .collect()
+    }
+
+    fn settled(&self) -> Option<u64> {
+        DriveStore::new(&self.kept, DRIVE).settled().unwrap()
+    }
+
+    /// The keys that the next inbox of `unit/a` shows.
+    fn inbox(&self) -> Vec<String> {
+        let sluice = self.sluice();
+        let owed = sluice.owed(&self.reader(), Collect::All).unwrap();
+        assert!(owed.unread.is_empty() && owed.unread_stores.is_empty());
+        owed.outcomes.iter().map(|o| o.key.clone()).collect()
+    }
+
+    /// Where the outcome of the submission `id` stands, and whether it has
+    /// a time at which its reader confirmed it.
+    fn stands(&self, id: u64) -> (&'static str, bool) {
+        let sluice = self.sluice();
+        let sub = sluice.state_on(BRANCH, id).unwrap().expect("its record");
+        let view = sluice.delivery_of(&sub).unwrap();
+        let DeliveryView::Kept {
+            state, confirmed, ..
+        } = view.expect("its outcome is in the store");
+        (state, confirmed.is_some())
+    }
+}
+
+/// Runs `test` with the outcomes of one computer, and the cloud that writes
+/// those of another.
+fn with_outcomes(test: impl FnOnce(&Cloud, &Outcomes)) {
+    const OPEN: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
+        [branches.main]\nrequire = [\"#gate\"]\nparallel = 1\nbatch = false\n\
+        flaky = \"fail\"\ntimeout = \"20m\"\ntrust = [\"open\", \"sandbox\", \"container\"]\n";
+    with_cloud(|cloud, runtime| {
+        let here = {
+            let _entered = runtime.enter();
+            Arc::new(Computer::new("a", "token-a", cloud, FakeGit::on_a_remote()))
+        };
+        let fakes = world(OPEN);
+        // Their rounds tell the fakes' own deliveries of them.
+        for (id, change) in [(1, "a2"), (2, "a3")] {
+            let seams = Seams {
+                checkout: &fakes.checkout,
+                tests: &fakes.tests,
+                branch: &fakes.branch,
+                driver: &fakes.driver,
+                state: &fakes.state,
+                deliveries: &fakes.deliveries,
+                approvals: &fakes.approvals,
+                quarantine: &sluice_seams::NoQuarantine,
+            };
+            let sluice = Sluice::new(seams, &fakes.clock);
+            work(&fakes, "unit/a", &[("a/lib", Some(change))]);
+            assert_eq!(submit(&sluice, "unit/a", Some(DRIVE)), id);
+            for _ in 0..8 {
+                sluice.step(BRANCH).expect("a round runs");
+            }
+            let landed = sluice.state_on(BRANCH, id).unwrap().unwrap();
+            assert_eq!(landed.state, Stage::Landed);
+        }
+        let outcomes = Outcomes {
+            kept: StoreDeliveries::new(here.stores.clone()),
+            fakes,
+            here,
+        };
+        // The store opens, and pulls what the cloud holds.
+        outcomes.here.stores.backend(&Drive::named(DRIVE)).unwrap();
+        test(cloud, &outcomes);
+        cloud.let_pushes_go(outcomes.here.token);
+        runtime.block_on(outcomes.here.stores.shut());
+    });
+}
+
+/// An outcome of another computer and one of this computer, handed over
+/// together with a confirmation: each is confirmed by itself, since the
+/// confirmation of one says nothing of another computer's.
+#[test]
+fn outcomes_of_two_computers_handed_over_are_both_done() {
+    with_outcomes(|cloud, outcomes| {
+        assert_eq!(cloud.write("v4.Delivery", outcomes.outcome(1).args), 1);
+        until("the other's outcome", || outcomes.numbered().len() == 1);
+        outcomes.kept.add(DRIVE, &[outcomes.outcome(2)]).unwrap();
+        until("the order of both", || outcomes.settled() == Some(2));
+        assert_eq!(outcomes.numbered(), [(1, key(1), false), (2, key(2), true)]);
+        assert_eq!(outcomes.inbox(), [key(1), key(2)]);
+        for id in [1, 2] {
+            assert_eq!(outcomes.stands(id), ("owed", false), "#{id}");
+        }
+
+        let sluice = outcomes.sluice();
+        let owed = sluice.owed(&outcomes.reader(), Collect::All).unwrap();
+        owed.hand("inbox", "unit/a", true).unwrap();
+        for id in [1, 2] {
+            assert_eq!(outcomes.stands(id), ("done", true), "#{id}");
+        }
+        assert!(outcomes.inbox().is_empty());
+    });
+}
+
+/// This computer's outcome is confirmed before the store's order has it, and
+/// one of another computer is ordered before it. The confirmation says
+/// nothing of the other's, which stays owed until a reader has it.
+#[test]
+fn an_outcome_that_comes_in_before_a_confirmed_one_stays_owed() {
+    with_outcomes(|cloud, outcomes| {
+        cloud.hold_pushes_of(outcomes.here.token);
+        outcomes.kept.add(DRIVE, &[outcomes.outcome(2)]).unwrap();
+        assert_eq!(outcomes.numbered(), [(1, key(2), true)]);
+        let sluice = outcomes.sluice();
+        let confirm = |id: u64| {
+            let who = ConfirmAs::Folder(outcomes.reader());
+            let answers = sluice.confirm(&[key(id)], &who).unwrap().answers;
+            assert!(
+                matches!(&answers[..], [Confirmation::Confirmed { id: of, .. }] if *of == id),
+                "{answers:?}"
+            );
+        };
+        confirm(2);
+        assert_eq!(outcomes.stands(2), ("done", true));
+        // Its number may still be another's, so a reader that keeps its own
+        // position is given none yet.
+        let read = |after: u64| {
+            let read = sluice.outcomes_after(DRIVE, after).unwrap();
+            assert!(read.unread.is_empty() && read.unread_stores.is_empty());
+            let ids: Vec<u64> = read.outcomes.iter().map(|o| o.submission.id).collect();
+            (ids, read.position)
+        };
+        assert_eq!(read(0), (vec![], 0));
+
+        cloud.write("v4.Delivery", outcomes.outcome(1).args);
+        until("the other's outcome", || outcomes.numbered().len() == 2);
+        assert_eq!(outcomes.numbered(), [(1, key(1), false), (2, key(2), true)]);
+        until("the first's place", || outcomes.settled() == Some(1));
+        assert_eq!(read(0), (vec![1], 1), "the first alone is settled");
+        let both = || {
+            assert_eq!(outcomes.stands(1), ("owed", false));
+            assert_eq!(outcomes.stands(2), ("done", true));
+            assert_eq!(outcomes.inbox(), [key(1)]);
+        };
+        both();
+
+        // The order changes nothing of it.
+        cloud.let_pushes_go(outcomes.here.token);
+        // The two outcomes, the confirmation, and the name that it made known.
+        until("the order of all", || outcomes.settled() == Some(4));
+        both();
+        assert_eq!(read(1), (vec![2], 4));
+        confirm(1);
+        assert_eq!(outcomes.stands(1), ("done", true));
+        assert!(outcomes.inbox().is_empty());
+    });
+}
+
+/// A landing of a branch with a remote stands once the store has ordered it,
+/// which the cloud does. Until then it is shown as waiting, and never as made.
+#[test]
+fn a_branch_with_a_remote_waits_for_the_cloud_and_says_so_once() {
+    with_cloud(|cloud, runtime| {
+        let said = Arc::new(Mutex::new(Vec::<String>::new()));
+        let here = {
+            let _entered = runtime.enter();
+            let lines = said.clone();
+            let say = move |line: &str| lines.lock().unwrap().push(line.into());
+            Computer::saying("a", "token-a", cloud, FakeGit::on_a_remote(), say)
+        };
+        let fakes = world(POLICY);
+        fakes.world.on_remote(BRANCH);
+        work(&fakes, "unit/a", &[("a/lib", Some("a2"))]);
+        let id = submit(&sluice(&fakes, &here.state, here.peer()), "unit/a", None);
+        let before = here.state.read_held(BRANCH).unwrap();
+        assert_eq!(here.state.waits(BRANCH).unwrap(), None);
+
+        cloud.hold_pushes_of(here.token);
+        std::thread::scope(|threads| {
+            let round = threads.spawn(|| round(&fakes, &here));
+            until("a decision that waits", || {
+                here.state.waits(BRANCH).unwrap().is_some()
+            });
+            // Its own tables hold it already, and no reader is shown it.
+            assert!(here.version() > before.version);
+            assert_eq!(here.state.read_held(BRANCH).unwrap(), before);
+            until("the line of the wait", || !said.lock().unwrap().is_empty());
+            std::thread::sleep(Duration::from_secs(1));
+            let lines = said.lock().unwrap().clone();
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(lines[0].contains("waits for the cloud"), "{lines:?}");
+            assert!(!round.is_finished(), "it waits");
+            // It goes on by itself.
+            cloud.let_pushes_go(here.token);
+            round.join().unwrap();
+        });
+        assert_eq!(here.state.waits(BRANCH).unwrap(), None);
+        assert!(here.state.read_held(BRANCH).unwrap().version > before.version);
+        for _ in 0..8 {
+            round(&fakes, &here);
+        }
+        let sluice = sluice(&fakes, &here.state, here.peer());
+        let landed = sluice.state_on(BRANCH, id).unwrap().expect("its record");
+        assert_eq!(landed.state, Stage::Landed);
+        runtime.block_on(here.stores.shut());
+    });
+}
+
+/// A branch with no remote is its own store's, so it lands however long the
+/// cloud is away.
+#[test]
+fn a_branch_with_no_remote_lands_with_the_cloud_away() {
+    with_cloud(|cloud, runtime| {
+        let here = {
+            let _entered = runtime.enter();
+            Computer::new("a", "token-a", cloud, FakeGit::alone())
+        };
+        here.stores.backend(&Drive::named(DRIVE)).unwrap();
+        cloud.hold_pushes_of(here.token);
+        let fakes = world(POLICY);
+        work(&fakes, "unit/a", &[("a/lib", Some("a2"))]);
+        let id = submit(&sluice(&fakes, &here.state, here.peer()), "unit/a", None);
+        for _ in 0..8 {
+            round(&fakes, &here);
+        }
+        let sluice = sluice(&fakes, &here.state, here.peer());
+        let landed = sluice.state_on(BRANCH, id).unwrap().expect("its record");
+        assert_eq!(landed.state, Stage::Landed);
+        assert_eq!(here.state.waits(BRANCH).unwrap(), None);
+        cloud.let_pushes_go(here.token);
+        runtime.block_on(here.stores.shut());
+    });
+}

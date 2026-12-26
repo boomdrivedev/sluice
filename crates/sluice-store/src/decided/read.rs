@@ -110,7 +110,7 @@ pub fn version(rows: &impl Rows, branch: &BranchKey) -> Result<u64, String> {
 
 /// The live documents of `branch`, with neither the log nor the index of
 /// the finished submissions.
-pub(super) fn live_files(
+pub(crate) fn live_files(
     rows: &impl Rows,
     branch: &BranchKey,
 ) -> Result<BTreeMap<String, Vec<u8>>, String> {
@@ -179,8 +179,7 @@ pub fn snapshot(rows: &impl Rows, branch: &BranchKey) -> Result<Snapshot, String
 }
 
 /// What a status shows of `branch`: its live documents and the last `most`
-/// lines of its log. It holds no index of the finished submissions, so
-/// nothing decides on it.
+/// lines of its log.
 pub fn recent(rows: &impl Rows, branch: &BranchKey, most: usize) -> Result<Snapshot, String> {
     let mut snapshot = Snapshot {
         version: version(rows, branch)?,
@@ -188,6 +187,16 @@ pub fn recent(rows: &impl Rows, branch: &BranchKey, most: usize) -> Result<Snaps
     };
     if let Some(bytes) = lines(rows, branch, LOG_FILE, Some(most))? {
         snapshot.files.insert(LOG_FILE.into(), bytes);
+    }
+    Ok(snapshot)
+}
+
+/// [`recent`], with the index of the finished submissions: one short line
+/// for each.
+pub(crate) fn held(rows: &impl Rows, branch: &BranchKey, most: usize) -> Result<Snapshot, String> {
+    let mut snapshot = recent(rows, branch, most)?;
+    if let Some(bytes) = lines(rows, branch, FINISHED_INDEX, None)? {
+        snapshot.files.insert(FINISHED_INDEX.into(), bytes);
     }
     Ok(snapshot)
 }
@@ -277,6 +286,21 @@ pub fn passed_over(rows: &impl Rows, branch: &BranchKey) -> Result<Vec<Became>, 
         &key(branch),
     )?;
     found.iter().map(Became::of).collect()
+}
+
+/// The last decisions of `branch` that were passed over, by their ids: as
+/// many as one turn can still have to decide again.
+pub(crate) fn last_passed_over(
+    rows: &impl Rows,
+    branch: &BranchKey,
+) -> Result<Vec<String>, String> {
+    let found = rows.rows(
+        r#"select "id" from "decisions"
+           where "repository" = ? and "owner" = ? and "branch" = ? and "applied" = 0
+           order by "n" desc limit 200"#,
+        &key(branch),
+    )?;
+    found.iter().map(|row| string(row, "id")).collect()
 }
 
 /// The `read` of a decision of `branch` that rests on `things`: each with

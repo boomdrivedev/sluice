@@ -203,7 +203,7 @@ impl Quarantine for StoreQuarantine {
 mod tests {
     use std::path::PathBuf;
 
-    use weir_resident::kit::{self, Kit, Setup};
+    use weir_resident::kit::Kit;
 
     use sluice_seams::Approval;
 
@@ -263,7 +263,7 @@ mod tests {
     /// store of the drive `local`, whose events and rows hold it.
     #[test]
     fn a_repository_no_drive_registers_keeps_its_list_in_the_local_store() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let (host, accounts) = folders(&kit);
             // A drive that registers another repository.
             let file = attach(&accounts, "acct-1", "http://127.0.0.1:9", &["d1"]);
@@ -299,7 +299,7 @@ mod tests {
     /// drive's store, and the store of `local` holds none of it.
     #[test]
     fn a_registered_repository_keeps_its_list_in_its_drives_store() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let (host, accounts) = folders(&kit);
             let file = attach(&accounts, "acct-1", "http://127.0.0.1:9", &["d1"]);
             let mut toml = std::fs::read_to_string(&file).unwrap();
@@ -330,7 +330,7 @@ mod tests {
     /// quarantine's event keeps each approval it was made on whole.
     #[test]
     fn the_list_is_the_repositorys_rows_alone() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let (host, _) = folders(&kit);
             let stores = Arc::new(Stores::new(
                 &host,
@@ -394,7 +394,7 @@ mod tests {
     /// store, and each add too.
     #[test]
     fn a_list_in_a_store_that_is_not_open_says_why() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let (host, _) = folders(&kit);
             let stores = Arc::new(Stores::new(
                 &host,

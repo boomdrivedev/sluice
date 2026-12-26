@@ -13,7 +13,6 @@ use sluice_fakes::{FakeCheckout, Fakes};
 use sluice_seams::{Checkout, RunKind, Tests};
 use sluice_store::drive::{Drive, Stores};
 use sluice_store::Previewed;
-use weir_resident::kit::{self, Setup};
 
 const BRANCH: &str = "main";
 
@@ -42,7 +41,7 @@ fn in_life_with(
     host: impl FnOnce(&std::path::Path) + Send + 'static,
     test: impl FnOnce(&Life) + Send + 'static,
 ) {
-    kit::run(Setup::default(), |kit| async move {
+    crate::run(|kit| async move {
         let folder = kit.state().join("host");
         std::fs::create_dir_all(&folder).unwrap();
         host(&folder);

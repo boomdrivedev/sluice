@@ -21,12 +21,13 @@ use std::time::{Duration, Instant};
 use rand_core::{OsRng, RngCore};
 use serde_json::{json, Value};
 use sluice_core::records::State;
-use sluice_core::{Seams, Sluice, SubmitHead, SubmitRequest};
-use sluice_fakes::{FakeState, Fakes};
+use sluice_core::Peer;
+use sluice_seams::State as _;
+use sluice_store::decided::{decided, read, HostFiles};
 use sluice_store::drive::{
     host_calls, store_folders, Accounts, Drive, KeyRead, Stores, HOST_TOML, SPOKEN, STORE,
 };
-use sluice_store::{tables, Recorded};
+use sluice_store::{tables, StoreState};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use weir_attach::{
@@ -36,7 +37,11 @@ use weir_bounded::Halt;
 use weir_resident::store::{open, Build, OpenStore, Opening};
 use weir_resident::sync::{Attached, AttachedTokens, Backend, Tokens};
 
+use crate::git::FakeGit;
+use crate::lives::{sluice, submit, work, world};
+
 const BRANCH: &str = "main";
+const REPOSITORY: &str = "o/r";
 
 /// main's gate: the `gate` checks, each combination of one submission.
 const POLICY: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
@@ -48,7 +53,7 @@ const REACHED_WITHIN: Duration = Duration::from_secs(30);
 
 /// A store of hosts' keys in memory: each key by its name's account.
 #[derive(Default)]
-struct MemoryKeys(Mutex<BTreeMap<String, HostKey>>);
+pub(super) struct MemoryKeys(Mutex<BTreeMap<String, HostKey>>);
 
 impl KeyStore for MemoryKeys {
     fn keep(&self, name: &KeyName, key: &HostKey) -> Result<(), KeyError> {
@@ -190,53 +195,35 @@ fn attached_host(code: &str, machine: &str) -> Host {
     }
 }
 
-/// A life through sluice's core over the fakes, its records `Recorded`
-/// over the first host's stores: work submitted naming `drive`, tested in
-/// a combination that passes, and landed.
-fn land(stores: &Arc<Stores>, drive: &str) -> u64 {
-    let fakes = Fakes::new();
-    fakes
-        .world
-        .init(BRANCH, &[(".config/sluice.toml", POLICY), ("a/lib", "a1")]);
-    fakes.world.task("a:test", "a/");
-    let records: FakeState = Fakes::of(fakes.world.clone()).state;
-    let recorded = Recorded::new(records, "o/r", stores.clone());
-    let sluice = || {
-        Sluice::new(
-            Seams {
-                checkout: &fakes.checkout,
-                tests: &fakes.tests,
-                branch: &fakes.branch,
-                driver: &fakes.driver,
-                state: &recorded,
-                deliveries: &fakes.deliveries,
-                approvals: &fakes.approvals,
-                quarantine: &sluice_seams::NoQuarantine,
-            },
-            &fakes.clock,
-        )
+/// Registers the repository to `drive` in the `host.toml` of `host`, as
+/// flume's host writes what the cloud says of the drive.
+fn register(host: &Host, drive: &str) {
+    let mut attached = std::fs::read_to_string(&host.host_toml).unwrap();
+    attached.push_str(&format!(
+        "\n[registered_repositories]\n\"{drive}\" = [\"{REPOSITORY}\"]\n"
+    ));
+    std::fs::write(&host.host_toml, attached).unwrap();
+}
+
+/// A life through sluice's core over the fakes, on a branch with a remote
+/// whose state is in the first host's stores: work submitted, tested in a
+/// combination that passes, and landed.
+fn land(stores: &Arc<Stores>, clone: &Path) -> u64 {
+    let fakes = world(POLICY);
+    let git = Arc::new(FakeGit::on_a_remote());
+    let state = StoreState::new(stores.clone(), git, REPOSITORY, clone, "this-host");
+    let peer = Peer {
+        repository: REPOSITORY.into(),
+        ..Peer::default()
     };
-    let head = fakes
-        .world
-        .work(&fakes.world.tip(BRANCH), &[("a/lib", Some("a2"))]);
-    fakes.world.session("unit/a", "agent-a", &head);
-    let id = sluice()
-        .submit(&SubmitRequest {
-            head: SubmitHead::Worktree("unit/a".into()),
-            branch: BRANCH.into(),
-            after: Vec::new(),
-            priority: 0,
-            subject: Some("a's work".into()),
-            trace: None,
-            drive: Some(drive.into()),
-        })
-        .expect("submit runs")
-        .expect("accepted")
-        .id;
+    let sluice = || sluice(&fakes, &state, peer.clone());
+    work(&fakes, "unit/a", &[("a/lib", Some("a2"))]);
+    let id = submit(&sluice(), "unit/a", None);
+    let version = || state.read(BRANCH).unwrap().version;
     for _ in 0..64 {
-        let version = fakes.world.version(BRANCH);
+        let before = version();
         sluice().step(BRANCH).expect("a round runs");
-        if version == fakes.world.version(BRANCH) {
+        if before == version() {
             break;
         }
     }
@@ -247,13 +234,18 @@ fn land(stores: &Arc<Stores>, drive: &str) -> u64 {
 
 /// The events of `store`'s event log, each by its name and its arguments.
 fn events(store: &OpenStore) -> Vec<(String, Value)> {
-    let leader = store.leader().expect("the store is open");
-    let db = leader.db().lock().unwrap();
-    db.query_events(&Default::default())
-        .unwrap()
-        .into_iter()
-        .map(|event| (event.name, event.args))
-        .collect()
+    let events = store.events(sluice_events::NAMES).unwrap();
+    let events = events.into_iter().map(|event| (event.name, event.args));
+    events.collect()
+}
+
+/// The changes of `events` that say a submission's life, in their order.
+fn said(events: &[(String, Value)]) -> Vec<Value> {
+    let decided = events.iter().filter(|(name, _)| name == "v8.Decided");
+    let changes = decided.flat_map(|(_, args)| args["changes"].as_array().unwrap());
+    let life = ["Submitted", "Combined", "Judged", "Landed"];
+    let of_a_life = |change: &&Value| life.contains(&change["change"].as_str().unwrap());
+    changes.filter(of_a_life).cloned().collect()
 }
 
 /// Every file under `folder`, read whole.
@@ -300,7 +292,10 @@ fn a_landing_reaches_a_second_host() {
         &store_folders(second.state.path()),
         STORE,
         &drive,
-        tables::schema(),
+        decided(
+            tables::schema(),
+            HostFiles::new(second.state.path().join("files")),
+        ),
         SPOKEN,
         build(),
     );
@@ -318,7 +313,9 @@ fn a_landing_reaches_a_second_host() {
     );
 
     // The first host's stores, attached through its accounts folder, back
-    // the records of a life that lands a submission naming the drive.
+    // the branch of a life that lands a submission to a repository that the
+    // drive registers.
+    register(&first, &drive);
     let stores = Arc::new(
         {
             let _entered = runtime.enter();
@@ -335,7 +332,7 @@ fn a_landing_reaches_a_second_host() {
             words: host_calls(),
         }),
     );
-    let id = land(&stores, &drive);
+    let id = land(&stores, first.state.path());
     let named = Drive::named(&drive);
     assert!(
         matches!(stores.backend(&named).unwrap(), Backend::Cloud { .. }),
@@ -343,9 +340,10 @@ fn a_landing_reaches_a_second_host() {
     );
 
     let deadline = Instant::now() + REACHED_WITHIN;
-    let wanted = ["v1.Submitted", "v1.Combined", "v1.Judged", "v1.Landed"];
+    let wanted = ["Submitted", "Combined", "Judged", "Landed"];
     let reached = loop {
-        let names: Vec<String> = events(&reader).into_iter().map(|(name, _)| name).collect();
+        let said = said(&events(&reader));
+        let names: Vec<&str> = said.iter().map(|c| c["change"].as_str().unwrap()).collect();
         if names == wanted {
             break true;
         }
@@ -360,17 +358,17 @@ fn a_landing_reaches_a_second_host() {
         "the landing did not reach the second host within {} seconds: {held:?}",
         REACHED_WITHIN.as_secs()
     );
-    assert_eq!(held[0].1["submission"], json!(id));
-    assert_eq!(held[3].1["submissions"], json!([id]));
-    let landings = reader
-        .leader()
-        .unwrap()
-        .query("select repository, branch, submissions from landings")
-        .unwrap();
-    assert_eq!(
-        landings.into_iter().map(Value::Object).collect::<Vec<_>>(),
-        [json!({"repository": "o/r", "branch": "main", "submissions": format!("[{id}]")})]
-    );
+    let said = said(&held);
+    assert_eq!(said[0]["submission"], json!(id));
+    assert_eq!(said[3]["commits"][0]["submission"], json!(id));
+    // Its tables give the branch, with the submission among those finished.
+    let rows = reader.tables().expect("the store is open");
+    let branches = read::branches(&rows, REPOSITORY).unwrap();
+    assert_eq!(branches.len(), 1);
+    assert_eq!((&*branches[0].branch, &branches[0].owner), (BRANCH, &None));
+    let landed = read::document(&rows, &branches[0], &format!(".finished/{id}.json")).unwrap();
+    let landed: Value = serde_json::from_slice(&landed.expect("its document")).unwrap();
+    assert_eq!(landed["state"], json!("landed"));
 
     let folders = [stores.folder(&named), reader.folder().to_path_buf()];
     runtime.block_on(async {

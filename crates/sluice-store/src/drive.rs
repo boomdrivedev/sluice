@@ -72,7 +72,8 @@ use crate::tables;
 use weir_resident::queues::Tables;
 
 use crate::decided::HostFiles;
-use crate::state::Memory;
+use crate::queues::{BranchQueues, Clock};
+use crate::state::{locked, Memory};
 use sluice_events::Event;
 use sluice_events::{v2, v3};
 
@@ -97,9 +98,7 @@ pub const HOST: &str = "host";
 /// Rust weir writes from it lists them
 /// (`a-tool-builds-each-schema-only-from-its-pinned-set`): each is one the
 /// cloud speaks (`each-tool-offers-only-schema-versions-the-cloud-speaks`),
-/// since the set's `marks.json` marks it stable. Version 6, a shared
-/// branch's records, a host's sign of life and its signed runs, is among
-/// them, and sluice does not write it yet.
+/// since the set's `marks.json` marks it stable.
 pub const SPOKEN: Spoken = Spoken {
     names: sluice_events::NAMES,
     check: sluice_events::check,
@@ -226,7 +225,7 @@ const IDENTIFIERS: &[(&str, &str)] = &[
 
 /// What sluice says of the fields of a drive's events: none holds a path of
 /// this computer, since every copy of the store gets them.
-fn fields() -> Fields {
+pub(crate) fn fields() -> Fields {
     Fields {
         identifiers: IDENTIFIERS,
         ..Fields::default()
@@ -236,7 +235,7 @@ fn fields() -> Fields {
 /// What it says of those of the store of the host, which never leaves this
 /// computer: a submitter's clone and worktree, and a claimed worktree, are
 /// paths.
-fn host_fields() -> Fields {
+pub(crate) fn host_fields() -> Fields {
     Fields {
         paths: &[
             ("v5.WorktreeClaimed", "/socket"),
@@ -690,6 +689,23 @@ impl AsksWatch {
     }
 }
 
+/// A store that is open, with the queues of a drive's branches.
+#[derive(Clone)]
+struct Opened {
+    store: Arc<OpenStore>,
+    queues: Option<Arc<BranchQueues>>,
+}
+
+impl Opened {
+    /// Shuts the store, once its queues have ended.
+    async fn shut(&self) -> Result<()> {
+        if let Some(queues) = &self.queues {
+            queues.shut().await;
+        }
+        Ok(self.store.shut().await?)
+    }
+}
+
 /// Each drive's store on the host, and the store of the host
 /// ([`HostStore`]), kept under `<host folder>/stores/` and
 /// opened by the host process alone, through `weir-resident`: each opened
@@ -709,7 +725,7 @@ pub struct Stores {
     tasks: Tasks,
     /// The scope the stores open under now.
     scope: Mutex<Tasks>,
-    open: Mutex<BTreeMap<Of, Arc<OpenStore>>>,
+    open: Mutex<BTreeMap<Of, Opened>>,
     /// The versions every store opens speaking, one list for every store,
     /// against which weir checks each event before it commits it: the
     /// host process gives [`SPOKEN`].
@@ -721,7 +737,7 @@ pub struct Stores {
     build: Build,
     say: Box<dyn Fn(&str) + Send + Sync>,
     /// The time a decline or an ask's end names when it is committed.
-    clock: Box<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
+    clock: Clock,
     /// The drives whose deliveries are held for one act, and the wait for a
     /// hold to be let go: one for the host process, whichever binding holds
     /// it ([`crate::deliveries::StoreDeliveries`]).
@@ -752,7 +768,7 @@ impl Stores {
             spoken,
             build,
             say: Box::new(|line| tracing::warn!("{line}")),
-            clock: Box::new(chrono::Utc::now),
+            clock: Arc::new(chrono::Utc::now),
             holds: Arc::default(),
             memory: Memory::default(),
         }
@@ -764,7 +780,7 @@ impl Stores {
         mut self,
         clock: impl Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync + 'static,
     ) -> Stores {
-        self.clock = Box::new(clock);
+        self.clock = Arc::new(clock);
         self
     }
 
@@ -1004,6 +1020,13 @@ impl Stores {
         self.store(&Of::Drive(drive.clone()))
     }
 
+    /// The queues of the branches of `drive`'s store, opened where it is not.
+    pub(crate) fn queues(&self, drive: &Drive) -> Result<Arc<BranchQueues>> {
+        let opened = self.opened(&Of::Drive(drive.clone()))?;
+        let queues = opened.queues;
+        queues.ok_or_else(|| anyhow!("the store {} has no branches", drive.store()))
+    }
+
     /// The files that the stores' events name by their digest.
     pub fn files(&self) -> HostFiles {
         HostFiles::new(self.host.join("files"))
@@ -1025,7 +1048,13 @@ impl Stores {
     /// The stores' clock now, as a store's time: what each event committed
     /// to them names as its time.
     pub fn now(&self) -> String {
-        (self.clock)().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        crate::queues::now(&self.clock)
+    }
+
+    /// Whether this process asks of `what` for the first time, for what it
+    /// says once.
+    pub fn first(&self, what: &str) -> bool {
+        locked(&self.memory.asked).insert(what.into())
     }
 
     /// Says `line`, a failure of a store, once.
@@ -1101,6 +1130,11 @@ impl Stores {
     /// meets the same need, and where it does, the check moves into
     /// `weir-resident`, one owner that both call.
     fn store(&self, of: &Of) -> Result<Arc<OpenStore>> {
+        Ok(self.opened(of)?.store)
+    }
+
+    /// [`Stores::store`], with its queues.
+    fn opened(&self, of: &Of) -> Result<Opened> {
         if matches!(of, Of::Drive(drive) if drive.id() == HOST) {
             bail!(
                 "the drive {HOST} is not a drive's id: {} is sluice's store of the host, \
@@ -1116,8 +1150,8 @@ impl Stores {
         let attaching = match attaching {
             Ok(attaching) => attaching,
             Err(error) => {
-                if let Some(store) = open.remove(of) {
-                    if let Err(held) = self.runtime.block_on(store.shut()) {
+                if let Some(opened) = open.remove(of) {
+                    if let Err(held) = self.runtime.block_on(opened.shut()) {
                         (self.say)(&held.to_string());
                     }
                 }
@@ -1127,12 +1161,12 @@ impl Stores {
         let backend = attaching
             .as_ref()
             .map_or(Backend::None, |(_, backend)| backend.clone());
-        if let Some(store) = open.get(of) {
-            if *store.backend() == backend {
-                return Ok(store.clone());
+        if let Some(opened) = open.get(of) {
+            if *opened.store.backend() == backend {
+                return Ok(opened.clone());
             }
-            let store = open.remove(of).expect("just found");
-            self.runtime.block_on(store.shut())?;
+            let opened = open.remove(of).expect("just found");
+            self.runtime.block_on(opened.shut())?;
         }
         let mut opening = Opening::new(
             &store_folders(&self.host),
@@ -1157,8 +1191,23 @@ impl Stores {
             scope.tracker(),
             scope.token().child_token(),
         ))?);
-        open.insert(of.clone(), store.clone());
-        Ok(store)
+        let queues = match of {
+            Of::Host => None,
+            Of::Drive(_) => {
+                let queues = BranchQueues::open(store.clone(), self.clock.clone(), &scope);
+                match self.runtime.block_on(queues) {
+                    Ok(queues) => Some(Arc::new(queues)),
+                    Err(why) => {
+                        // No store stays open that nothing here holds.
+                        self.runtime.block_on(store.shut())?;
+                        return Err(why);
+                    }
+                }
+            }
+        };
+        let opened = Opened { store, queues };
+        open.insert(of.clone(), opened.clone());
+        Ok(opened)
     }
 
     /// The rows `sql` reads from `drive`'s store, opened where it is not:
@@ -1263,8 +1312,8 @@ impl Stores {
     /// scope.
     pub async fn shut(&self) {
         let stores = std::mem::take(&mut *self.open.lock().expect("no thread panics holding it"));
-        for store in stores.values() {
-            if let Err(held) = store.shut().await {
+        for opened in stores.values() {
+            if let Err(held) = opened.shut().await {
                 (self.say)(&held.to_string());
             }
         }
@@ -1314,6 +1363,16 @@ pub(crate) mod tests {
             let key = self.0.lock().unwrap().get(name.account()).cloned();
             Box::pin(async move { Ok(key) })
         }
+    }
+
+    /// Runs `test` with a kit whose clock runs. A store's commit looks at its
+    /// session by tokio's clock, and a paused clock stands still while the call
+    /// from the core that commits runs.
+    pub(crate) fn run<F: std::future::Future<Output = ()>>(test: impl FnOnce(Kit) -> F) {
+        kit::run(Setup::default(), |kit| {
+            tokio::time::resume();
+            test(kit)
+        });
     }
 
     /// The build that opens a test's stores.
@@ -1404,7 +1463,7 @@ pub(crate) mod tests {
     /// a commit after a shut.
     #[test]
     fn the_store_of_a_drive_is_sluice_and_the_drive_in_the_host_folder() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
             let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             assert_eq!(Drive::local().store(), "sluice_local");
@@ -1435,7 +1494,7 @@ pub(crate) mod tests {
     /// the stores open it, holds every event committed before.
     #[test]
     fn a_store_reopened_holds_what_was_committed() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
             let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let s = stores.clone();
@@ -1472,7 +1531,7 @@ pub(crate) mod tests {
     /// takes; and while it is open its lock refuses a second leader.
     #[test]
     fn a_stores_folder_keeps_its_client_id() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
             let stores = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
             let second = Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()));
@@ -1523,7 +1582,7 @@ pub(crate) mod tests {
     /// at its origin as its store's backend.
     #[test]
     fn a_drive_that_host_toml_names_has_the_clouds_backend() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             let path = attach(&accounts, "acct-1", REFUSING, &["d0", "d1"]);
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
@@ -1549,7 +1608,7 @@ pub(crate) mod tests {
     /// and refuses nothing.
     #[test]
     fn a_host_toml_is_read_with_its_drives_stores_and_without() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             let write = |account: &str, drives: &str| {
                 std::fs::create_dir_all(accounts.join(account)).unwrap();
@@ -1603,7 +1662,7 @@ pub(crate) mod tests {
     /// accounts folder, or stores given none, has no backend.
     #[test]
     fn a_drive_that_no_host_toml_names_has_no_backend() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             attach(&accounts, "acct-1", REFUSING, &["d0"]);
             for stores in [
@@ -1630,7 +1689,7 @@ pub(crate) mod tests {
     /// that names it, and not one that does not read.
     #[test]
     fn local_reads_no_host_toml() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             attach(&accounts, "acct-1", REFUSING, &["local"]);
             std::fs::create_dir_all(accounts.join("acct-2")).unwrap();
@@ -1654,7 +1713,7 @@ pub(crate) mod tests {
     /// beside it, holds no claim.
     #[test]
     fn the_store_of_the_host_reads_no_host_toml() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             attach(&accounts, "acct-1", REFUSING, &["d1", HOST]);
             std::fs::create_dir_all(accounts.join("acct-2")).unwrap();
@@ -1694,7 +1753,7 @@ pub(crate) mod tests {
     /// names it serves it.
     #[test]
     fn the_drive_host_is_no_drive() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             attach(&accounts, "acct-1", REFUSING, &["d1", HOST]);
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
@@ -1724,7 +1783,7 @@ pub(crate) mod tests {
     /// the order of the accounts' ids gives it.
     #[test]
     fn the_first_account_that_names_the_drive_gives_it() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             attach(&accounts, "acct-c", "http://127.0.0.1:7", &["d1"]);
             attach(&accounts, "acct-a", "http://127.0.0.1:5", &["d0"]);
@@ -1749,7 +1808,7 @@ pub(crate) mod tests {
     /// and names the drive opens it all the same.
     #[test]
     fn a_host_toml_that_does_not_read_opens_no_store() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             attach(&accounts, "acct-1", REFUSING, &["d0"]);
             let later = accounts.join("acct-2/host.toml");
@@ -1789,7 +1848,7 @@ pub(crate) mod tests {
     /// committed before and after.
     #[test]
     fn a_store_takes_its_new_backend_at_its_next_commit() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let s = stores.clone();
@@ -1821,7 +1880,7 @@ pub(crate) mod tests {
     /// again from its event log, and every row stays.
     #[test]
     fn a_store_of_version_1_opens_with_the_previews_table() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
             let submitted = Event::Submitted(v1::Submitted {
                 repository: v1::Repository("o/r".into()),
@@ -1891,7 +1950,7 @@ pub(crate) mod tests {
     /// row stays, and no ask is made up.
     #[test]
     fn a_store_of_versions_1_and_2_opens_with_the_asks_table() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
             let started = Event::PreviewStarted(v2::PreviewStarted {
                 repository: v2::Repository("o/r".into()),
@@ -1955,7 +2014,7 @@ pub(crate) mod tests {
     /// reads the delivery after it in its log's order.
     #[test]
     fn a_store_of_versions_1_to_3_takes_a_delivery() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
             let scope = kit.tasks().scope();
             let earlier = weir_resident::store::open(
@@ -2014,7 +2073,7 @@ pub(crate) mod tests {
     /// is empty.
     #[test]
     fn a_store_of_versions_1_to_4_opens_with_the_claims_table() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
             let scope = kit.tasks().scope();
             let earlier = weir_resident::store::open(
@@ -2094,23 +2153,23 @@ pub(crate) mod tests {
     /// `quarantine` is empty.
     #[test]
     fn a_store_of_versions_1_to_5_opens_with_the_quarantine_table() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
             let scope = kit.tasks().scope();
-            let earlier = weir_resident::store::open(
-                Opening::new(
-                    &store_folders(&host),
-                    STORE,
-                    "d1",
-                    tables::schema_of_version_5(),
-                    SPOKEN,
-                    build(),
-                ),
-                scope.tracker(),
-                scope.token().child_token(),
-            )
-            .await
-            .unwrap();
+            let mut opening = Opening::new(
+                &store_folders(&host),
+                STORE,
+                "d1",
+                tables::schema_of_version_5(),
+                SPOKEN,
+                build(),
+            );
+            // That sluice kept its claims, with their paths, in this store.
+            opening.fields = host_fields();
+            let earlier =
+                weir_resident::store::open(opening, scope.tracker(), scope.token().child_token())
+                    .await
+                    .unwrap();
             let example =
                 |version, event| crate::published::file(version, event)["examples"][0].clone();
             let started: v2::PreviewStarted =
@@ -2185,7 +2244,7 @@ pub(crate) mod tests {
     /// ids that reads and names it; a file that does not read serves none.
     #[test]
     fn served_names_each_drive_a_host_toml_names_with_its_host() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             const A: &str = "hst-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
             const B: &str = "hst-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -2277,7 +2336,7 @@ pub(crate) mod tests {
     /// commit, and holds no event.
     #[test]
     fn a_served_drive_opens_with_no_commit() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             attach(&accounts, "acct-1", REFUSING, &["d1"]);
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
@@ -2308,7 +2367,7 @@ pub(crate) mod tests {
     /// its backend with no commit after the file.
     #[test]
     fn a_host_toml_written_later_serves_its_drive_with_its_backend() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, accounts) = folders(&kit);
             let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
             let s = stores.clone();
@@ -2322,7 +2381,10 @@ pub(crate) mod tests {
                     attach(&accounts, "acct-1", REFUSING, &["d1"]);
                     assert_eq!(s.serve().len(), 1);
                     let open = s.open.lock().unwrap();
-                    assert_eq!(*open[&Of::Drive(d1.clone())].backend(), cloud(REFUSING));
+                    assert_eq!(
+                        *open[&Of::Drive(d1.clone())].store.backend(),
+                        cloud(REFUSING)
+                    );
                     drop(open);
                     assert_eq!(s.events(&d1).unwrap().len(), 1, "no commit after the file");
                 })
@@ -2374,17 +2436,18 @@ pub(crate) mod tests {
     /// Whether `watch` wakes before half the minute passes.
     async fn wakes(watch: &mut AsksWatch) -> bool {
         let stop = CancellationToken::new();
-        tokio::time::timeout(std::time::Duration::from_secs(30), watch.changed(&stop))
-            .await
-            .map(|ended| ended.unwrap())
-            .is_ok()
+        tokio::time::pause();
+        let half = std::time::Duration::from_secs(30);
+        let woke = tokio::time::timeout(half, watch.changed(&stop)).await;
+        tokio::time::resume();
+        woke.map(|ended| ended.unwrap()).is_ok()
     }
 
     /// An ask committed that names the watch's host wakes the watch, which
     /// then holds it.
     #[test]
     fn the_watch_of_open_asks_wakes_on_an_ask_for_its_host() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (stores, mut watch) = watching(&kit).await;
             assert_eq!(watch.seen(), []);
             commit_d1(&kit, &stores, vec![asked(ASKED, HOST_ID)]).await;
@@ -2398,9 +2461,13 @@ pub(crate) mod tests {
             assert_eq!(seen[0].started_at, None);
             // With no commit, it wakes at the minute.
             let stop = CancellationToken::new();
+            tokio::time::pause();
             let at = tokio::time::Instant::now();
             watch.changed(&stop).await.unwrap();
-            assert_eq!(at.elapsed(), weir_resident::wait::BACKSTOP);
+            // The clock's timers go by whole milliseconds.
+            let past = at.elapsed().checked_sub(weir_resident::wait::BACKSTOP);
+            assert!(past.is_some_and(|past| past.as_millis() <= 1), "{past:?}");
+            tokio::time::resume();
             drop(watch);
             stores.shut().await;
         });
@@ -2410,7 +2477,7 @@ pub(crate) mod tests {
     /// it.
     #[test]
     fn an_ask_for_another_host_is_not_watched() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (stores, mut watch) = watching(&kit).await;
             commit_d1(
                 &kit,
@@ -2428,7 +2495,7 @@ pub(crate) mod tests {
     /// An ask declined, or ended, leaves the watch's open asks.
     #[test]
     fn an_ask_declined_or_ended_leaves_the_watch() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             const OTHER: &str = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
             let (stores, mut watch) = watching(&kit).await;
             commit_d1(
@@ -2467,7 +2534,7 @@ pub(crate) mod tests {
     /// and its time is the stores' clock.
     #[test]
     fn a_decline_is_cut_at_500_characters() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
             let at: chrono::DateTime<chrono::Utc> = "2026-12-08T10:00:02Z".parse().unwrap();
             let stores =
@@ -2497,7 +2564,7 @@ pub(crate) mod tests {
     /// naming `released`, which closes its row and writes no preview.
     #[test]
     fn an_unstarted_asks_end_closes_its_row() {
-        kit::run(Setup::default(), |kit| async move {
+        run(|kit| async move {
             let (host, _) = folders(&kit);
             let at: chrono::DateTime<chrono::Utc> = "2026-12-08T10:30:01Z".parse().unwrap();
             let stores =

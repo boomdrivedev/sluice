@@ -12,6 +12,7 @@ pub mod previewed;
 #[path = "../../sluice-events/tests/published/mod.rs"]
 mod published;
 pub mod quarantine;
+mod queues;
 pub mod state;
 pub mod tables;
 

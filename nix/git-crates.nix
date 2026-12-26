@@ -104,6 +104,10 @@
     rev = "7212749a59b80cb8688063e2a2bfe153f1a5c1d3";
     hash = "sha256-9oVY2s7AJsByaO4WnkL6Co8PAJsChWhBXY1zfaiPW04=";
   };
+  "weir-testing-0.0.0" = {
+    rev = "7212749a59b80cb8688063e2a2bfe153f1a5c1d3";
+    hash = "sha256-9oVY2s7AJsByaO4WnkL6Co8PAJsChWhBXY1zfaiPW04=";
+  };
   "weir-tree-0.0.0" = {
     rev = "7212749a59b80cb8688063e2a2bfe153f1a5c1d3";
     hash = "sha256-9oVY2s7AJsByaO4WnkL6Co8PAJsChWhBXY1zfaiPW04=";

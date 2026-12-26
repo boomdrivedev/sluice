@@ -25,6 +25,7 @@ weir-attach.workspace = true
 weir-bounded.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 sluice-fakes = { path = "../sluice-fakes" }
 # The proof against the cloud's local stage (tests/store/cloud.rs): the stand-in
 # member's routes and the ids of its messages.
@@ -40,6 +41,8 @@ weir-delivery.workspace = true
 # The resident's test kit: the store harnesses open their store in it, on
 # tokio's paused clock (`weir-residents-kit-makes-a-unit-test-the-easy-test`).
 weir-resident = { workspace = true, features = ["kit"] }
+# The restart cases on sluice's own function, records and acts.
+weir-testing.workspace = true
 
 [lib]
 doctest = false

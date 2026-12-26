@@ -18,23 +18,28 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use sluice_core::machine::things::{advanced, Thing};
-use sluice_core::machine::{alive, with_kept};
+use sluice_core::machine::{alive, with_kept, Commit};
 use sluice_core::records::{parse_lines, submission_file, to_line, ResultLine};
 use sluice_events::{v8, Event};
 use sluice_seams::{
-    log_kind, Alive, BesideWhy, Brought, Guard, KeptHere, KeptSubmitter, ReadRefused, ResultAsk,
-    Rev, Signed, SignedRun, Snapshot, State, StoreCommit, TaskProgress, Written, FINISHED,
-    KEPT_LOGS,
+    log_kind, Alive, BesideWhy, Brought, Guard, Hand, KeptHere, KeptSubmitter, OpenAct,
+    ReadRefused, ResultAsk, Rev, Signed, SignedRun, Snapshot, State, StoreCommit, TaskProgress,
+    Waits, Written, FINISHED, KEPT_LOGS,
 };
-use weir_resident::queues::{Confirm, Tables};
+use weir_resident::queues::Tables;
 use weir_resident::store::OpenStore;
+use weir_resident::sync::Backend;
 
-use crate::decided::{read, stands, write, BranchKey};
-use crate::drive::Stores;
+use crate::decided::{read, write, BranchKey};
+use crate::drive::{Drive, Stores};
+use crate::queues::BranchQueues;
 
 /// How long a commit waits for the store's order before it says that it
 /// waits. It goes on waiting, and goes on by itself.
 const SAID_AFTER: Duration = Duration::from_secs(5);
+
+/// How many lines of a branch's log a status reads.
+const HELD_LINES: usize = 1000;
 
 /// What the state of a branch needs of Git and of the policy in it, beside
 /// the store: its remote, the refs by which another computer gets its work,
@@ -64,6 +69,12 @@ pub trait Git: Send + Sync {
 
     /// [`State::stale`].
     fn stale(&self, branch: &str) -> Option<ReadRefused>;
+
+    /// The revision of `branch` as this computer holds it, asking no remote.
+    fn tip(&self, branch: &str) -> Result<Option<Rev>>;
+
+    /// Whether the history of `tip` holds `rev`.
+    fn contains(&self, tip: &Rev, rev: &Rev) -> Result<bool>;
 
     /// The highest number of a submission that a landing commit of `branch`
     /// names, which the first number of a new store follows.
@@ -98,6 +109,28 @@ pub(crate) struct Memory {
     beats: Mutex<BTreeMap<(String, String), (String, String)>>,
     /// The branches whose locks are held, and the wait for one to be let go.
     locks: Arc<(Mutex<BTreeSet<Of>>, Condvar)>,
+    /// When a delivery last could not be recorded, by the drive and its key.
+    deliveries: Mutex<BTreeMap<(String, String), String>>,
+    /// The drive that each repository was last found to be in whole, by the
+    /// repository's name here in lower case ([`StoreState::is_whole_in`]).
+    whole_in: Mutex<BTreeMap<String, Drive>>,
+    /// What this process asked of already ([`Stores::first`]).
+    pub(crate) asked: Mutex<BTreeSet<String>>,
+}
+
+impl Memory {
+    pub(crate) fn delivery_failed(&self, drive: &str, key: &str) -> Option<String> {
+        let of = (drive.into(), key.into());
+        locked(&self.deliveries).get(&of).cloned()
+    }
+
+    pub(crate) fn note_delivery(&self, drive: &str, key: &str, at: Option<&str>) {
+        let of = (drive.into(), key.into());
+        match at {
+            Some(at) => locked(&self.deliveries).insert(of, at.into()),
+            None => locked(&self.deliveries).remove(&of),
+        };
+    }
 }
 
 /// A branch of a repository.
@@ -120,7 +153,7 @@ struct OfBranch {
     progress: BTreeMap<String, Vec<TaskProgress>>,
 }
 
-fn locked<T>(kept: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn locked<T>(kept: &Mutex<T>) -> MutexGuard<'_, T> {
     kept.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -155,6 +188,7 @@ pub struct StoreState {
 /// holds them under.
 struct Held {
     store: Arc<OpenStore>,
+    queues: Arc<BranchQueues>,
     tables: Tables,
     repository: String,
 }
@@ -184,15 +218,77 @@ impl StoreState {
     /// branch two queues.
     fn held(&self) -> Result<Held> {
         let (drive, repository) = self.stores.drive_of(&self.repository)?;
+        self.is_whole_in(&drive, &repository)?;
         let store = self.stores.open(&drive)?;
+        let queues = self.stores.queues(&drive)?;
         let tables = store
             .tables()
             .ok_or_else(|| anyhow!("the store {} is shut", drive.store()))?;
+        queues.serve(&self.host, &repository, &self.git, || {
+            read::branches(&tables, &repository).map_err(unread)
+        })?;
         Ok(Held {
             store,
+            queues,
             tables,
             repository,
         })
+    }
+
+    /// Refuses the repository, `repository` in `drive`, while the store of
+    /// another drive on this computer holds an open submission of it, on any
+    /// branch: it moves to a drive only with empty queues
+    /// (`a-repository-moves-to-another-drive-only-with-empty-queues@4d604cbacd3e`).
+    /// The other stores are read once for each drive that it comes to, and
+    /// at each read while the move is refused. One that does not open refuses
+    /// it too, since what that store holds is not known.
+    fn is_whole_in(&self, drive: &Drive, repository: &str) -> Result<()> {
+        let whole = &self.stores.memory.whole_in;
+        let name = self.repository.to_lowercase();
+        if locked(whole).get(&name) == Some(drive) {
+            return Ok(());
+        }
+        for other in crate::deliveries::kept(&self.stores)? {
+            let other = Drive::named(&other);
+            if other == *drive {
+                continue;
+            }
+            let open = self.open_of(&other, repository).with_context(|| {
+                format!("whether {repository} has open work in the drive {other} is not known")
+            })?;
+            if !open.is_empty() {
+                let numbers: Vec<String> = open.iter().map(|n| format!("#{n}")).collect();
+                bail!(
+                    "{repository} does not move to the drive {drive}: its queue in the drive \
+                     {other} still holds {}. Have the drive {other} hold the repository again, \
+                     and move it once each is done or withdrawn there",
+                    numbers.join(", ")
+                );
+            }
+        }
+        locked(whole).insert(name, drive.clone());
+        Ok(())
+    }
+
+    /// The open submissions of every branch of `repository` in the store of
+    /// `drive`, which may have it by that name or by the one that the clone
+    /// gives it, in any case.
+    fn open_of(&self, drive: &Drive, repository: &str) -> Result<BTreeSet<u64>> {
+        let store = self.stores.open(drive)?;
+        let tables = store
+            .tables()
+            .ok_or_else(|| anyhow!("the store {} is shut", drive.store()))?;
+        let mut open = BTreeSet::new();
+        for name in read::repositories(&tables).map_err(unread)? {
+            let names = [repository, &self.repository];
+            if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            for key in read::branches(&tables, &name).map_err(unread)? {
+                open.extend(numbers(&read::live_files(&tables, &key).map_err(unread)?));
+            }
+        }
+        Ok(open)
     }
 
     /// `branch` in `held`: a branch with no remote is its store's own.
@@ -278,9 +374,8 @@ impl StoreState {
         Ok(())
     }
 
-    /// Commits `decided` to `held`'s store as one batch, once each file that
-    /// it names is kept.
-    fn commit_all(&self, held: &Held, decided: Vec<v8::Decided>, files: &Brought) -> Result<()> {
+    /// Keeps the files that events name, before the events.
+    fn keep(&self, files: &Brought) -> Result<()> {
         let host = self.stores.files();
         for (digest, bytes) in &files.small {
             host.keep(digest, bytes)
@@ -290,30 +385,30 @@ impl StoreState {
             host.keep_output(digest, printed)
                 .with_context(|| format!("keeping what a run printed, {digest}"))?;
         }
-        let client = held.store.client_id();
-        let inputs = decided.into_iter().map(|d| write::input(d, client));
-        let inputs = inputs.collect::<Result<Vec<_>, _>>()?;
-        self.stores.block_on(held.store.commit(inputs))?;
         Ok(())
     }
 
-    /// Waits until the store's order has every event of `held`, however long
-    /// the cloud is away, and says once that it waits.
-    fn ordered(&self, held: &Held, branch: &str) -> Result<()> {
+    /// Has the queue of `key` take `commit`, however long the cloud is away,
+    /// and says once that it waits. False where the branch moved since what
+    /// `commit` was decided on.
+    fn queue(&self, held: &Held, key: &BranchKey, commit: Commit) -> Result<bool> {
+        let syncs = !matches!(held.store.backend(), Backend::None);
+        let before = (syncs && key.owner.is_none())
+            .then(|| read::held(&held.tables, key, HELD_LINES).map_err(unread))
+            .transpose()?;
+        let _waits = before.map(|before| held.queues.waits_on(key, before));
         self.stores.block_on(async {
-            let settled = held.store.settled();
-            tokio::pin!(settled);
+            let written = held.queues.commit(key, commit);
+            tokio::pin!(written);
             tokio::select! {
-                ended = &mut settled => return ended,
+                written = &mut written => return written,
                 () = tokio::time::sleep(SAID_AFTER) => {}
             }
             self.stores.say(&format!(
-                "{} {branch}: a decision waits for the cloud to order it, and goes on by itself",
-                held.repository
+                "{key}: a decision waits for the cloud to order it, and goes on by itself"
             ));
-            settled.await
-        })?;
-        Ok(())
+            written.await
+        })
     }
 
     /// Drops what this computer keeps of the runs of `branch` past the last
@@ -365,8 +460,41 @@ impl StoreState {
     }
 }
 
+/// The number of each submission among `files`, the live documents of a
+/// branch.
+fn numbers(files: &BTreeMap<String, Vec<u8>>) -> BTreeSet<u64> {
+    let number = |path: &String| {
+        let number = path.strip_prefix("submissions/")?;
+        number.strip_suffix(".json")?.parse().ok()
+    };
+    files.keys().filter_map(number).collect()
+}
+
 fn unread(why: String) -> anyhow::Error {
     anyhow!("the store's tables could not be read: {why}")
+}
+
+/// What `decided`, which wait for the store's order, decide, for a person: a
+/// landing before all else, and otherwise the submissions.
+fn what_waits(decided: &[v8::Decided]) -> String {
+    let changes = || decided.iter().flat_map(|one| &one.changes);
+    let landed = changes().filter_map(|change| match change {
+        v8::Change::Landed { commits, .. } | v8::Change::LandingStarted { commits, .. } => {
+            Some(commits.iter().map(|commit| commit.submission.0))
+        }
+        _ => None,
+    });
+    let submitted = changes().filter_map(|change| match change {
+        v8::Change::Submitted { submission, .. } => Some(submission.0),
+        _ => None,
+    });
+    let of = |numbers: BTreeSet<i64>, what: &str| {
+        let numbers: Vec<String> = numbers.iter().map(|n| format!("#{n}")).collect();
+        (!numbers.is_empty()).then(|| format!("{}'s {what}", numbers.join(", ")))
+    };
+    of(landed.flatten().collect(), "landing")
+        .or_else(|| of(submitted.collect(), "submission"))
+        .unwrap_or_else(|| "a decision".into())
 }
 
 /// Those of `found` that `client` recorded, as lines; nothing here reads a
@@ -420,8 +548,37 @@ impl State for StoreState {
         self.documents(branch, |held, key| read::snapshot(&held.tables, key))
     }
 
+    /// With no decision in it that still waits for the store's order.
     fn read_held(&self, branch: &str) -> Result<Snapshot> {
-        self.read(branch)
+        self.documents(branch, |held, key| {
+            let now = || read::held(&held.tables, key, HELD_LINES);
+            held.queues.settled(key, now)
+        })
+    }
+
+    fn waits(&self, branch: &str) -> Result<Option<Waits>> {
+        let held = self.held()?;
+        let key = self.key(&held, branch)?;
+        if matches!(held.store.backend(), Backend::None) || key.owner.is_some() {
+            return Ok(None);
+        }
+        let Some(log) = held.store.log() else {
+            return Ok(None);
+        };
+        let states = log.sync_state();
+        let pending = states.borrow().pending.clone();
+        let of_branch = pending.into_iter().filter_map(|event| {
+            let Ok(Event::Decided(decided)) = Event::read(&event.name, event.args) else {
+                return None;
+            };
+            (BranchKey::of(&decided)? == key).then_some(decided)
+        });
+        let of_branch: Vec<v8::Decided> = of_branch.collect();
+        let first = of_branch.first();
+        Ok(first.map(|first| Waits {
+            since: first.at.0.clone(),
+            what: what_waits(&of_branch),
+        }))
     }
 
     fn read_finished(&self, branch: &str, name: &str) -> Result<Option<Vec<u8>>> {
@@ -468,10 +625,29 @@ impl State for StoreState {
         held.map_or_else(|_| String::new(), |held| held.store.client_id().into())
     }
 
-    fn commit(&self, branch: &str, commit: StoreCommit) -> Result<Written> {
-        if !locked(&self.stores.memory.locks.0).contains(&self.lock_of(branch)) {
-            bail!("writing {branch}'s events without holding its lock");
+    fn open_in(&self, branch: &str, client: &str) -> Result<Option<Vec<u64>>> {
+        let (_, repository) = self.stores.drive_of(&self.repository)?;
+        for drive in crate::deliveries::kept(&self.stores)? {
+            let store = self.stores.open(&Drive::named(&drive))?;
+            if store.client_id() != client {
+                continue;
+            }
+            let tables = store
+                .tables()
+                .ok_or_else(|| anyhow!("the store of the drive {drive} is shut"))?;
+            // A store may hold the repository by its drive's name for it, or
+            // by the one that the clone gives it.
+            let mut open = BTreeSet::new();
+            for name in [&repository, &self.repository] {
+                let key = BranchKey::with_remote(name, branch);
+                open.extend(numbers(&read::live_files(&tables, &key).map_err(unread)?));
+            }
+            return Ok(Some(open.into_iter().collect()));
         }
+        Ok(None)
+    }
+
+    fn commit(&self, branch: &str, commit: StoreCommit) -> Result<Written> {
         let held = self.held()?;
         let key = self.key(&held, branch)?;
         if read::version(&held.tables, &key).map_err(unread)? != commit.read_at {
@@ -517,16 +693,17 @@ impl State for StoreState {
             .map(|kept| submitter_kept(&clone, branch, kept))
             .collect();
         self.stores.host_store().commit(submitters)?;
-        let ids: Vec<String> = decided.iter().map(|one| one.id.0.clone()).collect();
-        self.commit_all(&held, decided, &commit.files)?;
-        if stands(&key) == Confirm::OnSync {
-            self.ordered(&held, branch)?;
-        }
-        let ids = ids.iter().map(String::as_str);
-        if !read::applied(&held.tables, ids).map_err(unread)? {
+        self.keep(&commit.files)?;
+        let outputs = !commit.files.outputs.is_empty();
+        let request = Commit {
+            read_at: Some(commit.read_at),
+            decided,
+            brought: commit.files,
+        };
+        if !self.queue(&held, &key, request)? {
             return Ok(Written::Refused);
         }
-        if !commit.files.outputs.is_empty() {
+        if outputs {
             if let Err(e) = self.drop_old_outputs(&held, &key) {
                 self.stores.say(&format!(
                     "{} {branch}: old output is not dropped: {e:#}",
@@ -538,17 +715,36 @@ impl State for StoreState {
         Ok(Written::Written(version))
     }
 
+    fn work(&self, branch: &str, act: &OpenAct, hand: &dyn Hand) -> Result<()> {
+        let held = self.held()?;
+        let key = self.key(&held, branch)?;
+        held.queues.work(&key, act, hand)
+    }
+
+    /// A fact of a branch goes through its queue, and rests on nothing. One
+    /// of the computer alone is of no queue.
     fn note(&self, facts: Vec<v8::Decided>, files: Brought) -> Result<()> {
         let held = self.held()?;
-        let mut noted = Vec::new();
+        self.keep(&files)?;
         for mut fact in facts {
             fact.repository = v8::Repository(held.repository.clone());
-            if let Some(branch) = &fact.branch.0 {
-                fact.owner = v8::IdOrNone(self.key(&held, branch)?.owner);
+            let Some(branch) = fact.branch.0.clone() else {
+                let input = write::input(fact, held.store.client_id())?;
+                self.stores.block_on(held.store.commit(vec![input]))?;
+                continue;
+            };
+            let key = self.key(&held, &branch)?;
+            fact.owner = v8::IdOrNone(key.owner.clone());
+            let commit = Commit {
+                read_at: None,
+                decided: vec![fact],
+                brought: Brought::default(),
+            };
+            if !self.queue(&held, &key, commit)? {
+                bail!("{key}: a fact that rests on nothing was passed over");
             }
-            noted.push(fact);
         }
-        self.commit_all(&held, noted, &files)
+        Ok(())
     }
 
     fn next_number(&self, branch: &str) -> Result<u64> {

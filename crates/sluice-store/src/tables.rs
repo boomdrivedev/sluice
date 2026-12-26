@@ -630,7 +630,6 @@ fn sql(query: Result<SqlQuery, QueryBuilderError>) -> Result<SqlStatement, Mater
 mod tests {
     use livestore_schema::EventInput;
     use serde_json::{json, Value};
-    use weir_resident::kit::{self, Setup};
     use weir_resident::store::OpenStore;
 
     use sluice_events::Event;
@@ -676,7 +675,7 @@ mod tests {
     /// row.
     #[test]
     fn each_event_writes_its_row() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             commit(&store, each_event()).await;
             assert_eq!(
@@ -742,7 +741,7 @@ mod tests {
 
     #[test]
     fn an_event_read_twice_leaves_one_row() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             let landed: v1::Landed = example("Landed", 0);
             commit(&store, vec![Event::Landed(landed.clone())]).await;
@@ -766,7 +765,7 @@ mod tests {
     /// end fill in.
     #[test]
     fn a_previews_events_make_one_row() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             let started: v2::PreviewStarted = example_of(2, "PreviewStarted", 0);
             commit(&store, vec![Event::PreviewStarted(started.clone())]).await;
@@ -806,7 +805,7 @@ mod tests {
     /// An up or an end of a preview with no start writes no row.
     #[test]
     fn an_up_or_an_end_with_no_start_writes_no_row() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             commit(
                 &store,
@@ -844,7 +843,7 @@ mod tests {
     /// one row of the asks, which each fills in.
     #[test]
     fn an_asks_events_make_one_row() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             let asked: v3::PreviewAsked = example_of(3, "PreviewAsked", 0);
             commit(&store, vec![Event::PreviewAsked(asked)]).await;
@@ -871,7 +870,7 @@ mod tests {
     /// decline, start or end of one preview changes nothing of its row.
     #[test]
     fn each_fact_of_an_ask_keeps_its_first_write() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             let asked: v3::PreviewAsked = example_of(3, "PreviewAsked", 0);
             let mut again = asked.clone();
@@ -919,7 +918,7 @@ mod tests {
     /// of the asks; a stop or a decline of no ask writes none either.
     #[test]
     fn a_preview_no_ask_named_writes_no_ask() {
-        kit::run(Setup::default(), |kit| async move {
+        crate::drive::tests::run(|kit| async move {
             let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             commit(
                 &store,
@@ -947,13 +946,20 @@ mod tests {
         example_of(5, "WorktreeReleased", 0)
     }
 
+    /// A store of the host, whose events hold paths of this computer.
+    async fn host_store(kit: &weir_resident::kit::Kit) -> OpenStore {
+        let fields = crate::drive::host_fields();
+        kit.store_with(super::schema(), crate::drive::SPOKEN, fields)
+            .await
+    }
+
     /// A claim and its release make one row of `claims`, which names the
     /// claim's socket, branch and time, and holds the release's time and
     /// why.
     #[test]
     fn a_claim_and_its_release_make_one_row() {
-        kit::run(Setup::default(), |kit| async move {
-            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
+        crate::drive::tests::run(|kit| async move {
+            let store = host_store(&kit).await;
             commit(&store, vec![Event::WorktreeClaimed(claimed())]).await;
             let row = json!({
                 "worktree": "/w/change--x",
@@ -975,8 +981,8 @@ mod tests {
     /// A release that names another socket than the claim's ends no claim.
     #[test]
     fn a_release_for_another_socket_ends_no_claim() {
-        kit::run(Setup::default(), |kit| async move {
-            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
+        crate::drive::tests::run(|kit| async move {
+            let store = host_store(&kit).await;
             let mut other = released();
             other.socket = v5::Path("/tmp/flume-501/host-ffffffffff.sock".into());
             commit(
@@ -999,8 +1005,8 @@ mod tests {
     /// replaces the row: it names the later branch and holds no end.
     #[test]
     fn a_new_claim_clears_its_end() {
-        kit::run(Setup::default(), |kit| async move {
-            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
+        crate::drive::tests::run(|kit| async move {
+            let store = host_store(&kit).await;
             let mut again = claimed();
             again.branch = v5::Branch("change/y".into());
             again.claimed_at = "2026-12-08T12:00:00Z".into();
@@ -1095,8 +1101,8 @@ mod tests {
     /// list, which holds the time of each; an event read twice leaves it.
     #[test]
     fn found_quarantined_and_released_make_one_row() {
-        kit::run(Setup::default(), |kit| async move {
-            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
+        crate::drive::tests::run(|kit| async move {
+            let store = host_store(&kit).await;
             commit(&store, vec![found("bolt/x", "2026-12-14T10:00:00Z")]).await;
             let mut row = json!({
                 "repository": "acme/shop",
@@ -1136,8 +1142,8 @@ mod tests {
     /// quarantine or release.
     #[test]
     fn a_released_test_found_again_is_flaky_with_no_passes() {
-        kit::run(Setup::default(), |kit| async move {
-            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
+        crate::drive::tests::run(|kit| async move {
+            let store = host_store(&kit).await;
             commit(
                 &store,
                 vec![
@@ -1164,8 +1170,8 @@ mod tests {
     /// 0 with the test still quarantined.
     #[test]
     fn a_failure_toward_release_starts_the_passes_again() {
-        kit::run(Setup::default(), |kit| async move {
-            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
+        crate::drive::tests::run(|kit| async move {
+            let store = host_store(&kit).await;
             commit(
                 &store,
                 vec![
@@ -1193,8 +1199,8 @@ mod tests {
     /// quarantined.
     #[test]
     fn a_run_of_another_branch_counts_nothing() {
-        kit::run(Setup::default(), |kit| async move {
-            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
+        crate::drive::tests::run(|kit| async move {
+            let store = host_store(&kit).await;
             commit(
                 &store,
                 vec![
@@ -1218,8 +1224,8 @@ mod tests {
     /// passes as they were.
     #[test]
     fn an_absent_result_leaves_the_passes() {
-        kit::run(Setup::default(), |kit| async move {
-            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
+        crate::drive::tests::run(|kit| async move {
+            let store = host_store(&kit).await;
             commit(
                 &store,
                 vec![

@@ -8,5 +8,21 @@
 //! (`logic-is-tested-as-units-and-few-tests-run-the-binary@9ba7a748b86b`).
 
 mod cloud;
+mod decided;
+mod git;
 mod lives;
+mod moves;
 mod previews;
+mod two_hosts;
+
+use weir_resident::kit::{self, Kit, Setup};
+
+/// Runs `test` with a kit whose clock runs. A store's commit looks at its
+/// session by tokio's clock, and a paused clock stands still while the call
+/// from the core that commits runs.
+fn run<F: std::future::Future<Output = ()>>(test: impl FnOnce(Kit) -> F) {
+    kit::run(Setup::default(), |kit| {
+        tokio::time::resume();
+        test(kit)
+    });
+}

@@ -101,9 +101,9 @@ pub fn input(decided: v8::Decided, client: &str) -> Result<EventInput, NotWritte
         return Err(NotWritten::NoBranch);
     }
     decided.changes.iter().try_for_each(within)?;
-    Event::Decided(decided)
-        .input()
-        .map_err(|refused| NotWritten::Schema(refused.to_string()))
+    let event = Event::Decided(decided);
+    let input = event.input();
+    input.map_err(|refused| NotWritten::Schema(refused.to_string()))
 }
 
 /// Whether `change` can be a fact of a computer and of no branch.
