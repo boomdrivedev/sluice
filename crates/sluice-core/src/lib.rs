@@ -797,12 +797,16 @@ impl<'a> Sluice<'a> {
 
     /// End each open problem that nothing tries any more, since the branch,
     /// its remote or the pool that was asked is gone: at a start, and once
-    /// that is seen (rule 44c).
+    /// that is seen (rule 44c). A policy that is refused says nothing of what
+    /// is gone, and keeps no other branch's from ending.
     pub fn end_untried(&self) -> Result<()> {
         for branch in self.seams.state.with_problems()? {
             let tip = self.seams.branch.held(&branch)?;
             let policy = match &tip {
-                Some(tip) => self.policy_at(tip)?,
+                Some(tip) => self.policy_at(tip).unwrap_or_else(|e| {
+                    tracing::warn!(sluice.branch = %branch, "its policy was not read: {e:#}");
+                    None
+                }),
                 None => None,
             };
             let remote = policy.as_ref().map(|p| p.remote_of(&branch)).transpose()?;

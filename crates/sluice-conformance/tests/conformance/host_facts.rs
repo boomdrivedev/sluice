@@ -3,7 +3,10 @@
 //! store that takes nothing, over the fakes.
 
 use sluice_conformance::{Harness, Rig, BRANCH};
+use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{Event, State};
+use sluice_events::host::v1::HostProblemFound;
+use sluice_events::host::Event as HostEvent;
 
 /// The name of the harness's own host.
 const HOST: &str = "this-host";
@@ -102,4 +105,32 @@ fn a_problem_that_nothing_tries_any_more_is_ended() {
     h.sluice().end_untried().unwrap();
     assert!(open().is_empty());
     assert_eq!(reads(&h), [Some(NOT_FOUND.to_string()), None]);
+}
+
+/// A branch whose policy is refused keeps no later branch's problems from
+/// ending.
+#[test]
+fn a_refused_policy_keeps_no_other_branch_from_ending_its_problems() {
+    let (h, _) = queued();
+    h.w().refuse_reads(BRANCH, Some(NOT_FOUND));
+    h.sluice().step(BRANCH).unwrap_err();
+    let first = "bolt/a";
+    let refused = h.w().work(&h.tip(), &[("a/lib", Some("a3"))]);
+    h.w().reads_as(&refused, POLICY_PATH, "no = \"policy\"");
+    h.w().set_branch(first, &refused);
+    let Some((_, HostEvent::HostProblemFound(found))) = h.w().host_events().pop() else {
+        panic!("no problem was found");
+    };
+    let event = HostEvent::HostProblemFound(HostProblemFound {
+        branch: first.into(),
+        ..found
+    });
+    let fakes = h.sluice();
+    let state = fakes.seams().state;
+    state
+        .keep_facts(first, vec![event], Default::default())
+        .unwrap();
+    h.w().restarts(HOST);
+    h.sluice().end_untried().unwrap();
+    assert_eq!(state.with_problems().unwrap(), [first]);
 }
