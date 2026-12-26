@@ -10,6 +10,7 @@ use crate::policy::{Flaky, Rules};
 use crate::records::{
     FailedTask, FlakyKey, Recorded, RecordedTests, ResultKind, ResultLine, UnprovenKey,
 };
+use crate::told;
 
 /// The repository's list of quarantined tests, as a branch's gate reads it
 /// (`a-quarantined-test-runs-and-reports-and-fails-no-required-check@658bf90823a0`).
@@ -35,17 +36,21 @@ impl List {
             .filter(|r| r.state == QuarantineState::Quarantined)
         {
             by_task
-                .entry(row.task.clone())
+                .entry(told::name(&row.task))
                 .or_default()
-                .insert(row.test.clone());
+                .insert(told::name(&row.test));
         }
         List::Read(by_task)
     }
 
-    /// Whether `test` is quarantined for `task`.
+    /// Whether `test` is quarantined for `task`. A report can name both
+    /// as its tool does, and the list has the names that the events keep.
     pub fn holds(&self, task: &str, test: &str) -> bool {
         match self {
-            List::Read(by_task) => by_task.get(task).is_some_and(|tests| tests.contains(test)),
+            List::Read(by_task) => {
+                let tests = by_task.get(&told::name(task));
+                tests.is_some_and(|tests| tests.contains(&told::name(test)))
+            }
             List::Off | List::Unread(_) => false,
         }
     }
@@ -56,13 +61,8 @@ impl List {
     /// with no report or an unread one among them, and under `Off` and
     /// `Unread`.
     pub fn excuses(&self, task: &str, tests: Option<&RecordedTests>) -> Option<Vec<String>> {
-        let List::Read(by_task) = self else {
-            return None;
-        };
         let failed = tests?.failed();
-        let quarantined = by_task.get(task)?;
-        (!failed.is_empty() && failed.iter().all(|t| quarantined.contains(t)))
-            .then(|| failed.to_vec())
+        (!failed.is_empty() && failed.iter().all(|t| self.holds(task, t))).then(|| failed.to_vec())
     }
 }
 
@@ -875,6 +875,18 @@ mod tests {
         assert!(!v.passed && v.quarantined.is_empty());
     }
 
+    /// A test whose name has a path of a computer in it is quarantined by the
+    /// name that the events keep, and its failure is excused as any other's.
+    /// Another test of the same function, on another path, is not.
+    #[test]
+    fn a_quarantined_test_with_a_path_in_its_name_fails_no_check() {
+        let raw = "reads[/Users/ann/x.csv]";
+        let list = quarantined("a:test", &[&told::name(raw)]);
+        assert!(fail_read(failing(&[raw]), &list).passed);
+        assert!(fail_read(failing(&[&told::name(raw)]), &list).passed);
+        assert!(!fail_read(failing(&["reads[/Users/bob/x.csv]"]), &list).passed);
+    }
+
     /// A test quarantined for another task excuses nothing of this one.
     #[test]
     fn a_test_quarantined_for_another_task_excuses_nothing() {
@@ -890,13 +902,15 @@ mod tests {
             task: "a:test".into(),
             test: test.into(),
             state,
-            branch: "main".into(),
-            combination: "c".into(),
+            branch: Some("main".into()),
+            combination: Some("c".into()),
             found_at: "t".into(),
             quarantined_at: None,
             approvers: Vec::new(),
             passes: 0,
             released_at: None,
+            moved: false,
+            cause: None,
         };
         let list = List::of(&[
             row(REFUND, QuarantineState::Flaky),

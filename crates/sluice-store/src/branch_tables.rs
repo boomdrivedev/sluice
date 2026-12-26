@@ -202,16 +202,3 @@ pub static OUTPUTS: LazyLock<Table> = LazyLock::new(|| {
         .column(Column::text("digest"))
         .column(Column::text("host"))
 });
-
-/// Where this computer tells the outcome of each submission that was made on
-/// it, by the clone and the submission: a table of the store of the host
-/// alone. `body` is the event.
-pub static SUBMITTERS: LazyLock<Table> = LazyLock::new(|| {
-    Table::new("submitters")
-        .column(Column::text("clone").primary_key())
-        .column(Column::text("branch").primary_key())
-        .column(Column::integer("submission").primary_key())
-        .column(Column::text("head"))
-        .column(Column::text("body"))
-        .index("submitters_of_a_branch", &["branch", "submission"])
-});

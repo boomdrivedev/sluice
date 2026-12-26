@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "TestQuarantined",
   "description": "A flaky test no longer fails its check. It still runs.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
@@ -15,7 +14,7 @@
     "at",
     "check",
     "test",
-    "approved_by",
+    "approvals",
     "lead_term"
   ],
   "properties": {
@@ -54,18 +53,41 @@
     "test": {
       "type": "string"
     },
-    "approved_by": {
+    "approvals": {
       "type": "array",
       "items": {
-        "type": "string"
+        "type": "object",
+        "properties": {
+          "approved_by": {
+            "type": "string"
+          },
+          "approved_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "approved_entry_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The entry of the list that was approved: the SHA-256 of the repository, the check and the test."
+          },
+          "signature": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "approved_by",
+          "approved_at",
+          "approved_entry_sha256",
+          "signature"
+        ],
+        "additionalProperties": false
       },
-      "description": "Empty when it was automatic."
+      "description": "One plain record per approval; empty when it was automatic."
     },
     "lead_term": {
       "type": "integer",
       "description": "The number of the lead's term when this was decided. Ignored where an event of this branch with a higher term stands before it in the log.",
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "maximum": 9007199254740991
     }
   },
   "examples": [
@@ -79,7 +101,14 @@
       "at": "2026-12-25T09:20:00Z",
       "check": "app:test",
       "test": "cli::a_refund_is_refused",
-      "approved_by": [],
+      "approvals": [
+        {
+          "approved_by": "ada",
+          "approved_at": "2026-12-25T09:20:04Z",
+          "approved_entry_sha256": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+          "signature": "c2lnbmF0dXJl"
+        }
+      ],
       "lead_term": 7
     }
   ]

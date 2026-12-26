@@ -216,7 +216,6 @@ const OWN: &[(&str, &[&str])] = &[
         &[
             "/check",
             "/test",
-            "/approved_by/*",
             "/approvals/*/approved_by",
             "/approvals/*/signature",
         ],
@@ -241,11 +240,10 @@ const OWN: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// The fields of every event of version 8 but for `Decided`, and those of
-/// `others`.
+/// The fields of every event of version 8, and those of `others`.
 pub(crate) fn with(others: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
     let names = sluice_events::NAMES.iter();
-    let names = names.filter(|name| name.starts_with("v8.") && **name != "v8.SubmitterKept");
+    let names = names.filter(|name| name.starts_with("v8."));
     let each = names.flat_map(|name| EACH.map(|field| (*name, field)));
     let own = OWN.iter();
     let own = own.flat_map(|(name, fields)| fields.iter().map(|field| (*name, *field)));
@@ -314,8 +312,7 @@ mod tests {
                 let file = file.unwrap().path();
                 let name = file.file_name().unwrap().to_str().unwrap();
                 let name = name.strip_suffix(".schema.json").unwrap();
-                // The old form goes with the rebuild's switch.
-                if ["shared", "Decided", "SubmitterKept"].contains(&name) {
+                if name == "shared" {
                     continue;
                 }
                 read += 1;

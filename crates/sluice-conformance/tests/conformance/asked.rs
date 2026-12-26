@@ -714,13 +714,15 @@ fn only_a_pass_reads_as_passed() {
         task: "a:tools".into(),
         test: refund.into(),
         state: QuarantineState::Quarantined,
-        branch: BRANCH.into(),
-        combination: "c0".into(),
+        branch: Some(BRANCH.into()),
+        combination: Some("c0".into()),
         found_at: "2026-12-14T10:00:00Z".into(),
         quarantined_at: Some("2026-12-14T10:00:00Z".into()),
         approvers: Vec::new(),
         passes: 0,
         released_at: None,
+        moved: false,
+        cause: None,
     }]);
     h.w().flaky("a:tools", &[Outcome::Fail]);
     h.w().tests_next(

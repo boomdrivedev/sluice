@@ -131,6 +131,10 @@ counts. The numbers of submissions go on after the last one that landed on
 the remote. `refs/sluice/runs` stays on the remote as history, and nothing
 reads it.
 
+The list of quarantined tests starts empty. A test that was quarantined
+fails its check again until a run finds it flaky once more, or passes for
+good.
+
 ## If you installed it over a queue that wasn't empty
 
 Nothing is lost yet: the new sluice leaves the old records as they were

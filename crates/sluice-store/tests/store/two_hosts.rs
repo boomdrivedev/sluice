@@ -19,12 +19,16 @@ use sluice_core::deliveries::DriveStore;
 use sluice_core::owed::{Collect, ConfirmAs, Confirmation, DeliveryView};
 use sluice_core::records::{parse_lines, ResultLine, State as Stage};
 use sluice_core::{Peer, Seams, Sluice, Step};
+use sluice_events::Event;
 use sluice_fakes::Fakes;
 use sluice_seams::connected::Presence;
-use sluice_seams::{Brought, Deliveries, ResultAsk, State, StoreEvent, Submitter, Written};
+use sluice_seams::{
+    Brought, Deliveries, Quarantine, QuarantineEvent, QuarantineState, ResultAsk, State,
+    StoreEvent, Submitter, Written,
+};
 use sluice_store::drive::{host_calls, Accounts, Drive, Stores, HOST_TOML, SPOKEN, STORE};
 use sluice_store::live::{ConnectedHost, Heard, HostFacts, Line, Link, Links, Reading};
-use sluice_store::{StoreDeliveries, StoreState};
+use sluice_store::{StoreDeliveries, StoreQuarantine, StoreState};
 use tokio::sync::watch;
 use weir_attach::{write_attachment, Attachment, HostKey, KeyName, KeyStore, Origin};
 use weir_resident::kit::Cloud;
@@ -1016,4 +1020,127 @@ fn a_decision_not_yet_ordered_reads_as_waiting() {
         assert_eq!(sluice.status(BRANCH).unwrap().waits, None);
         runtime.block_on(here.stores.shut());
     });
+}
+
+/// The list of quarantined tests is decided by the host that leads the default
+/// branch: another one asks it, and what a host decided in a lead that another
+/// has taken since counts on no computer.
+#[test]
+fn only_the_default_branchs_lead_decides_on_quarantined_tests() {
+    with_two(
+        |_| FakeGit::on_a_remote(),
+        |cloud, a, b, _| {
+            let [of_a, of_b] = [a, b].map(|computer| {
+                let (stores, main) = (computer.stores.clone(), Some(BRANCH.into()));
+                StoreQuarantine::new(stores, |_| Ok(true), REPOSITORY, computer.name, main)
+            });
+            let lead = |computer: &Computer, term: i64| {
+                let led = json!({
+                    "event_id": format!("0190b1c2-0054-7c3e-9e21-4f0d6b7c8a{term:02}"),
+                    "repository": REPOSITORY, "branch": BRANCH, "branch_has_remote": true,
+                    "host": computer.name, "cause": null, "at": "2026-12-25T09:20:00Z",
+                    "lead_term": term,
+                });
+                let led = Event::LeadAcquired(serde_json::from_value(led).unwrap());
+                let drive = Drive::named(DRIVE);
+                computer.stores.commit(&drive, vec![led]).unwrap();
+            };
+            let (task, test) = ("app:test".to_string(), "cli::it_starts".to_string());
+            let at = "2026-12-25T09:21:00Z".to_string();
+            let state = |list: &StoreQuarantine| list.list().unwrap().first().map(|r| r.state);
+
+            lead(a, 1);
+            until("a's lead at b", || {
+                let drive = Drive::named(DRIVE);
+                !b.stores.events(&drive).unwrap().is_empty()
+            });
+            assert!(of_a.leads().unwrap() && !of_b.leads().unwrap());
+            let asked = QuarantineEvent::Requested {
+                task: task.clone(),
+                test: test.clone(),
+                branch: "bolt/x".into(),
+                revision: "4b825dc642cb6eb9a060e54bf8d69288fbee4904".into(),
+                combination: "c1".into(),
+                requested_at: at.clone(),
+                cause: None,
+            };
+            of_b.add(&[asked]).unwrap();
+            until("b's ask at a", || state(&of_a).is_some());
+
+            // a's decision reaches the store after b's take of the lead.
+            cloud.hold_pushes_of(a.token);
+            let quarantined = QuarantineEvent::Quarantined {
+                task,
+                test,
+                approvals: Vec::new(),
+                quarantined_at: at,
+                cause: None,
+            };
+            of_a.add(std::slice::from_ref(&quarantined)).unwrap();
+            assert_eq!(state(&of_a), Some(QuarantineState::Quarantined));
+            lead(b, 2);
+            until("b's lead at a", || !of_a.leads().unwrap());
+            cloud.let_pushes_go(a.token);
+            until("a's decision, passed over", || {
+                state(&of_a) == Some(QuarantineState::Flaky)
+            });
+            of_b.add(&[quarantined]).unwrap();
+            until("b's decision at a", || {
+                state(&of_a) == Some(QuarantineState::Quarantined)
+            });
+        },
+    );
+}
+
+/// A computer whose own `main` has no remote leads that branch alone, so what
+/// it decides on quarantined tests is its own: the list of another computer of
+/// the drive does not change, and a failure there counts.
+#[test]
+fn a_computer_with_no_remote_decides_on_its_own_list_alone() {
+    with_two(
+        |_| FakeGit::alone(),
+        |_, a, b, _| {
+            let drive = Drive::named(DRIVE);
+            let list = |computer: &Computer, remote: bool| {
+                let (stores, main) = (computer.stores.clone(), Some(BRANCH.into()));
+                let name = computer.name;
+                StoreQuarantine::new(stores, move |_| Ok(remote), REPOSITORY, name, main)
+            };
+            let led = json!({
+                "event_id": "0190b1c2-0054-7c3e-9e21-4f0d6b7c8a01",
+                "repository": REPOSITORY, "branch": BRANCH, "branch_has_remote": false,
+                "host": a.name, "cause": null, "at": "2026-12-25T09:20:00Z", "lead_term": 1,
+            });
+            let led = Event::LeadAcquired(serde_json::from_value(led).unwrap());
+            a.stores.commit(&drive, vec![led]).unwrap();
+            let (task, test) = ("app:test".to_string(), "cli::it_starts".to_string());
+            let at = "2026-12-25T09:21:00Z".to_string();
+            let own = [
+                QuarantineEvent::Flaky {
+                    task: task.clone(),
+                    test: test.clone(),
+                    branch: BRANCH.into(),
+                    revision: "4b825dc642cb6eb9a060e54bf8d69288fbee4904".into(),
+                    combination: "c1".into(),
+                    found_at: at.clone(),
+                    cause: None,
+                },
+                QuarantineEvent::Quarantined {
+                    task,
+                    test,
+                    approvals: Vec::new(),
+                    quarantined_at: at,
+                    cause: None,
+                },
+            ];
+            list(a, false).add(&own).unwrap();
+            let rows = list(a, false).list().unwrap();
+            assert_eq!(rows[0].state, QuarantineState::Quarantined);
+            until("a's events at b", || {
+                b.stores.events(&drive).unwrap().len() == 3
+            });
+            assert!(list(b, false).list().unwrap().is_empty());
+            assert!(list(b, true).list().unwrap().is_empty());
+        },
+    );
 }

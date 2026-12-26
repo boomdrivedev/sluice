@@ -669,6 +669,9 @@ impl Sluice<'_> {
             return Ok(Step::Led);
         }
         self.answer_asked(branch)?;
+        if self.seams.quarantine.default_branch().as_deref() == Some(branch) {
+            self.decide_list(&self.now());
+        }
         // A landing of the base that this branch follows is taken in before
         // anything is decided
         // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
@@ -4254,16 +4257,16 @@ impl Sluice<'_> {
         })
     }
 
-    /// The combination's one commit to the list after its verdict, on a
-    /// branch whose policy has a `[quarantine]` table, built through
-    /// [`crate::quarantine::events`] from the run's counted ran results and
-    /// the list's `rows` read before the verdict. A commit that fails is
-    /// said on the host's log, naming the store, and the round goes on: the
+    /// The tests that a run of `combination` found flaky go on the list, on a
+    /// branch whose policy has a `[quarantine]` table, from the run's counted
+    /// ran results and the list's `rows` read before the verdict. The host that
+    /// leads the default branch then decides on it. A commit that fails is said
+    /// on the host's log, naming the store, and the round goes on: the
     /// branch's records decide it, never the list.
     fn commit_to_list(
         &self,
-        branch: &str,
-        combination: &Rev,
+        line: &Line,
+        (combination, run): (&RunOwner, usize),
         rules: &Rules,
         rows: &[sluice_seams::QuarantineRow],
         ran: &[sluice_seams::TaskResult],
@@ -4272,34 +4275,63 @@ impl Sluice<'_> {
         if !rules.quarantine {
             return;
         }
-        let (gate, default) = self.list_gate();
-        let repository = self.seams.quarantine.repository();
-        let drive = self.seams.quarantine.drive();
-        let approvals = |entry: &str| -> Result<Vec<sluice_seams::Approval>> {
-            let drive = drive.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
-            self.seams.approvals.approvals(drive, entry)
-        };
-        let commit = crate::quarantine::Commit {
-            repository: &repository,
+        let list = self.seams.quarantine;
+        let branch = line.branch.as_str();
+        // The run's end is not written yet, so its claim is what it follows.
+        let named = &line.doc.named;
+        let claim = named.run_id(&run_ref(&combination.id, run));
+        let claim = claim.and_then(|id| named.runs.get(id)?.claim.as_ref());
+        let commit = |leads| crate::quarantine::Commit {
             branch,
-            combination: combination.as_str(),
-            default: default.as_deref() == Some(branch),
+            revision: combination.revision.as_str(),
+            combination: &combination.id,
+            leads,
             reads_list: true,
-            gate: gate.as_ref(),
             rows,
             ran,
             now,
+            cause: claim.map(|claim| claim.event.clone()),
         };
-        let events = crate::quarantine::events(&commit, &approvals);
-        if events.is_empty() {
-            return;
-        }
-        if let Err(e) = self.seams.quarantine.add(&events) {
-            self.seams.deliveries.say(&format!(
-                "the list of quarantined tests of {repository} took nothing of {branch}'s \
+        let added = list.leads().and_then(|leads| {
+            let events = crate::quarantine::found(&commit(leads));
+            match events.is_empty() {
+                true => Ok(()),
+                false => list.add(&events),
+            }
+        });
+        if let Err(e) = added {
+            return self.seams.deliveries.say(&format!(
+                "the list of quarantined tests of {} took nothing of {branch}'s \
                  combination {}: {e:#}",
-                combination.short()
+                list.repository(),
+                combination.id
             ));
+        }
+        self.decide_list(now);
+    }
+
+    /// What this host decides on the list, where it leads the default branch:
+    /// from the list as the store has it, so from each request and each end of
+    /// a run that stands. A list that is not read is decided at a later round.
+    fn decide_list(&self, now: &str) {
+        let list = self.seams.quarantine;
+        let Some(gate) = self.list_gate().0 else {
+            return;
+        };
+        let (Ok(true), Ok(rows)) = (list.leads(), list.list()) else {
+            return;
+        };
+        let approvals = |entry: &str| -> Result<Vec<sluice_seams::Approval>> {
+            self.seams.approvals.approvals(&list.drive()?, entry)
+        };
+        let repository = list.repository();
+        // One by one, so that one that the store refuses holds up no other.
+        for event in crate::quarantine::decided(&repository, &gate, &rows, &approvals, now) {
+            if let Err(e) = list.add(&[event]) {
+                self.seams.deliveries.say(&format!(
+                    "the list of quarantined tests of {repository} took no decision: {e:#}"
+                ));
+            }
         }
     }
 
@@ -4589,7 +4621,7 @@ impl Sluice<'_> {
             .cloned()
             .collect();
         if !c.asked() {
-            self.commit_to_list(&line.branch, &c.revision, rules, &rows, &counted, now);
+            self.commit_to_list(line, (c, i), rules, &rows, &counted, now);
         }
         let end = |kept| End {
             run: run_ref(&c.id, i),

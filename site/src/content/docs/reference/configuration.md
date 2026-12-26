@@ -1036,9 +1036,12 @@ tasks:
 
 ### The list's records
 
-The list's records are events of the drive's store. A quarantine's record keeps each approval
-that its gate counted as the approval's own record holds it: the test
-it approves, its approver, when it was approved, and its signature.
+The list's records are events of the drive's store. The host that leads
+the default branch decides on the list, and a host that finds a flaky
+test and doesn't lead it asks for the test's quarantine. A quarantine's
+record keeps each approval that its gate counted as the approval's own
+record holds it: the test it approves, its approver, when it was
+approved, and its signature.
 
 ## `[costs]`: what a check costs a host
 

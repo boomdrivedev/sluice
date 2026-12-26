@@ -7712,6 +7712,10 @@ impl sluice_seams::Quarantine for InDriveTwo {
         None
     }
 
+    fn leads(&self) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+
     fn list(&self) -> anyhow::Result<Vec<sluice_seams::QuarantineRow>> {
         Ok(Vec::new())
     }

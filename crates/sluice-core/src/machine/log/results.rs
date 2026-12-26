@@ -168,7 +168,7 @@ pub(super) fn reach(network: Network) -> String {
 
 /// Every result of the run that `end` ends, in order, those that came before
 /// the end among them. `line` is the branch as it stood before that end.
-pub(super) fn all_of(line: &Line, end: &v8::RunFinished) -> Vec<Item> {
+pub fn all_of(line: &Line, end: &v8::RunFinished) -> Vec<Item> {
     let before = line.doc.named.parts.get(&end.run_id);
     let before = before.into_iter().flatten().cloned();
     let before = before.filter_map(form);

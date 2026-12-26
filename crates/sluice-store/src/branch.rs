@@ -25,11 +25,12 @@ use weir_resident::queues::Confirm;
 
 use crate::branch_tables::{
     BRANCH_EVENTS, BRANCH_VERSIONS, CHECK_RESULTS, LAUNCHES, LEASES, NUMBERS, OUTCOMES, OUTPUTS,
-    QUEUE_DOCUMENTS, QUEUE_LOG, SIGNED_RESULTS, SUBMISSION_NUMBERS, SUBMITTERS,
+    QUEUE_DOCUMENTS, QUEUE_LOG, SIGNED_RESULTS, SUBMISSION_NUMBERS,
 };
 use crate::read::{
     finished_line, last_number, launches, leases, live_files, number_of, text, Row, Rows,
 };
+use crate::tables::passes_counted;
 
 /// Whose an event is.
 struct Of<'a> {
@@ -190,8 +191,6 @@ pub fn branches(
         .table(CHECK_RESULTS.clone())
         .table(SIGNED_RESULTS.clone())
         .table(OUTPUTS.clone())
-        .table(SUBMITTERS.clone())
-        .materialize::<v8::SubmitterKept, _>(|kept, _| Ok(vec![submitter(&kept)]))
         .materialize::<v4::Handover, _>(|e, context| Ok(handed(&e.key, context)))
         .materialize::<v4::Confirmation, _>(|e, context| Ok(handed(&e.key, context)))
         .materialize::<v6::HostAlive, _>(|_, _| Ok(()))
@@ -337,6 +336,21 @@ impl Out<'_> {
             Event::RunFinished(e) => results::of_run(&line, e, files),
             _ => None,
         };
+        // What the whole end says of the quarantined tests, its earlier parts
+        // too, which the reader forgets. No gate reads the list for a check
+        // that was asked for.
+        let of_a_combination = |id: &str| {
+            let planned = line.doc.named.runs.get(id);
+            planned.is_some_and(|run| line.candidate(&run.combination).is_some())
+        };
+        let on_the_list = match event {
+            Event::RunFinished(e) if of_a_combination(&e.run_id) => {
+                let results = results::all_of(&line, e);
+                let whole = usize::try_from(e.check_result_count) == Ok(results.len());
+                passes_counted(&self.of.branch, (&e.run_id, &e.event_id), &results, whole)
+            }
+            _ => Vec::new(),
+        };
         let place = read::Place {
             client: self.client,
             number: &known,
@@ -359,6 +373,7 @@ impl Out<'_> {
         if !counts {
             return Ok(false);
         }
+        self.statements.extend(on_the_list);
         self.apart(event, &mut line);
         let key = self.of.key();
         log_and_documents(line.changes(), &key, self.n, &mut self.statements)?;
@@ -569,21 +584,6 @@ fn handed(key: &str, context: &MaterializeContext<'_>) -> Vec<SqlStatement> {
         )
     };
     StoreKey::read(key).map(update).into_iter().collect()
-}
-
-/// The row of what one computer keeps of a submission that was made on it.
-fn submitter(kept: &v8::SubmitterKept) -> SqlStatement {
-    SqlStatement::new(
-        r#"insert or replace into "submitters"
-           ("clone", "branch", "submission", "head", "body") values (?, ?, ?, ?, ?)"#,
-        vec![
-            text(&kept.repository.0),
-            text(&kept.branch.0),
-            SqlValue::Integer(kept.submission.0),
-            text(&kept.head.0),
-            text(&json!(kept).to_string()),
-        ],
-    )
 }
 
 /// The tables as a materializer reads them.

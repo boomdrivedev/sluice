@@ -3217,9 +3217,11 @@ pub struct QuarantineRow {
     pub task: String,
     pub test: String,
     pub state: QuarantineState,
-    /// The branch and the combination whose run found it, and when.
-    pub branch: String,
-    pub combination: String,
+    /// The branch and the combination, by its id, whose run found it; `None`
+    /// where a person asked for its quarantine.
+    pub branch: Option<String>,
+    pub combination: Option<String>,
+    /// When it was found, or its quarantine asked for.
     pub found_at: String,
     /// When it was quarantined, and by which approvers, none under an auto
     /// gate; `None` until then, and again once it is found again.
@@ -3229,43 +3231,42 @@ pub struct QuarantineRow {
     /// branch.
     pub passes: u64,
     pub released_at: Option<String>,
+    /// It was quarantined under another default branch than today's, whose
+    /// runs give it no pass, so the lead of today's quarantines it anew.
+    #[serde(skip)]
+    pub moved: bool,
+    /// The event that the next decision on it follows: the one that put it on
+    /// the list, or the last end of a run that counted.
+    #[serde(skip)]
+    pub cause: Option<String>,
 }
 
-/// A quarantined test's result in a run, as its task's report gave it, or
-/// `Absent` where the report did not hold it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TestResult {
-    Passed,
-    Failed,
-    Flaky,
-    Absent,
-}
-
-impl TestResult {
-    /// Its name in the store's event, `passed`, `failed`, `flaky` or
-    /// `absent`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            TestResult::Passed => "passed",
-            TestResult::Failed => "failed",
-            TestResult::Flaky => "flaky",
-            TestResult::Absent => "absent",
-        }
-    }
-}
-
-/// One event of a repository's list, of version 7 of the store's schema,
-/// the repository the binding's; each names the task and the test.
+/// One event of a repository's list, the repository the binding's; each
+/// names the task and the test, and `cause`, the event that it follows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QuarantineEvent {
-    /// A counted run of `branch`'s `combination` gave the test as flaky.
+    /// A counted run of `branch`'s `combination`, by its id, gave the test
+    /// as flaky at `revision`.
     Flaky {
         task: String,
         test: String,
         branch: String,
+        revision: String,
         combination: String,
         found_at: String,
+        cause: Option<String>,
+    },
+    /// This host found the test flaky in a counted run of `branch`'s
+    /// `combination` at `revision` and does not lead the default branch, so it asks the
+    /// host that does for the test's quarantine.
+    Requested {
+        task: String,
+        test: String,
+        branch: String,
+        revision: String,
+        combination: String,
+        requested_at: String,
+        cause: Option<String>,
     },
     /// The test is quarantined on `approvals`, those of its entry that the
     /// list's gate counted, none under an auto gate.
@@ -3274,17 +3275,7 @@ pub enum QuarantineEvent {
         test: String,
         approvals: Vec<Approval>,
         quarantined_at: String,
-    },
-    /// The quarantined test's result in a counted run of `branch`'s
-    /// `combination`, `toward_release` where the branch is the default.
-    Ran {
-        task: String,
-        test: String,
-        branch: String,
-        combination: String,
-        result: TestResult,
-        toward_release: bool,
-        ran_at: String,
+        cause: Option<String>,
     },
     /// The test passed `passes` runs of the default branch in a row, and
     /// its entry closes.
@@ -3293,6 +3284,7 @@ pub enum QuarantineEvent {
         test: String,
         passes: u64,
         released_at: String,
+        cause: Option<String>,
     },
 }
 
@@ -3317,6 +3309,10 @@ pub trait Quarantine {
     /// list's gate; `None` where it has none.
     fn default_branch(&self) -> Option<String>;
 
+    /// Whether this host leads the default branch, whose lead alone decides
+    /// on the list. Fails, saying why, where the store cannot be read.
+    fn leads(&self) -> Result<bool>;
+
     /// Each row of the repository's list. Fails, saying why, where its store
     /// cannot be read: a gate that cannot read the list lets each failure
     /// count.
@@ -3340,6 +3336,10 @@ impl<T: Quarantine + ?Sized> Quarantine for &T {
 
     fn default_branch(&self) -> Option<String> {
         (**self).default_branch()
+    }
+
+    fn leads(&self) -> Result<bool> {
+        (**self).leads()
     }
 
     fn list(&self) -> Result<Vec<QuarantineRow>> {
@@ -3373,6 +3373,10 @@ impl Quarantine for NoQuarantine {
 
     fn default_branch(&self) -> Option<String> {
         None
+    }
+
+    fn leads(&self) -> Result<bool> {
+        anyhow::bail!(NO_QUARANTINE)
     }
 
     fn list(&self) -> Result<Vec<QuarantineRow>> {
@@ -3558,7 +3562,7 @@ pub struct Signed {
 
 /// Where one computer tells the outcome of a submission that was made on it,
 /// and what telemetry follows the submission by. No other computer reads it
-/// (`v8.SubmitterKept`), and it counts only for the submission's own head.
+/// (`v1.SubmitterRecorded`), and it counts only for the submission's own head.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeptSubmitter {
     pub submission: u64,
@@ -4237,13 +4241,16 @@ mod tests {
             task: "app:test".into(),
             test: "app::cli::a_refund_is_refused".into(),
             branch: "main".into(),
+            revision: "r1".into(),
             combination: "c1".into(),
             found_at: "2026-12-14T10:00:00Z".into(),
+            cause: None,
         };
         assert_eq!(
             NoQuarantine.add(&[flaky]).unwrap_err().to_string(),
             NO_QUARANTINE
         );
+        assert_eq!(NoQuarantine.leads().unwrap_err().to_string(), NO_QUARANTINE);
         assert_eq!(NoQuarantine.default_branch(), None);
     }
 

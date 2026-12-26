@@ -19,11 +19,11 @@ use sluice_core::{Peer, Seams, Sluice, SubmitHead, SubmitRequest};
 use sluice_events::Event;
 use sluice_fakes::Fakes;
 use sluice_seams::{
-    Brought, Deliveries as _, ResultAsk, Rev, State, StoreCommit, StoreEvent, TaskProgress,
-    TaskState, Written,
+    Brought, Deliveries as _, Outcome, Quarantine as _, QuarantineState, ResultAsk, Rev, State,
+    StoreCommit, StoreEvent, TaskProgress, TaskState, TaskTests, Written,
 };
 use sluice_store::drive::{Drive, Stores};
-use sluice_store::{Git as _, StoreDeliveries, StoreState};
+use sluice_store::{Git as _, StoreDeliveries, StoreQuarantine, StoreState};
 use weir_resident::kit::Kit;
 
 use crate::decided::printed;
@@ -1073,6 +1073,95 @@ fn a_failed_release_is_held_while_this_computers_own_store_does_not_open() {
         life.settle();
         assert_eq!(life.submission(next).state, Stage::Landed);
         assert_eq!(kept_here(life, "v1.CheckoutReleaseFailed"), 4);
+    });
+}
+
+/// A quarantined test's life in the events of one store, its name with a path
+/// of a computer in it: a round finds it flaky and quarantines it, its failure
+/// then fails no check, the ends of two runs in a row release it, and its next
+/// failure sends the work back. No event has the path.
+#[test]
+fn a_quarantined_test_passes_over_its_failure_until_its_runs_release_it() {
+    const GATE: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
+        [branches.main]\nrequire = [\"#gate\"]\nparallel = 1\nbatch = false\n\
+        flaky = \"fail\"\ntimeout = \"20m\"\ntrust = [\"open\", \"sandbox\", \"container\"]\n\n\
+        [quarantine]\npasses_to_release = 2\n";
+    const TEST: &str = "reads[/Users/ann/x.csv]";
+    in_life(GATE, |life| {
+        let main = Some(BRANCH.into());
+        let list = StoreQuarantine::new(life.stores.clone(), |_| Ok(false), REPOSITORY, HOST, main);
+        let sluice = || {
+            let f = &life.fakes;
+            let seams = Seams {
+                checkout: &f.checkout,
+                tests: &f.tests,
+                branch: &f.branch,
+                driver: &f.driver,
+                state: &life.state,
+                deliveries: &f.deliveries,
+                approvals: &f.approvals,
+                quarantine: &list,
+            };
+            let peer = Peer {
+                repository: REPOSITORY.into(),
+                ..Peer::default()
+            };
+            Sluice::new(seams, &f.clock).as_peer(peer)
+        };
+        // Work whose run gives the test in the first, second or third list of
+        // its report: failed, flaky or passed.
+        let ends = |n: usize, of: usize| {
+            let named = |at: usize| match at == of {
+                true => vec![TEST.to_string()],
+                false => Vec::new(),
+            };
+            let report = TaskTests::Read {
+                failed: named(0),
+                flaky: named(1),
+                passed: named(2),
+            };
+            if of == 0 {
+                life.fakes.world.flaky("a:test", &[Outcome::Fail]);
+            }
+            life.fakes.world.tests_next("a:test", &[report]);
+            let worktree = format!("unit/{n}");
+            work(&life.fakes, &worktree, &[("a/lib", Some(&worktree))]);
+            let id = submit(&sluice(), &worktree, None);
+            for _ in 0..64 {
+                let version = life.version();
+                sluice().step(BRANCH).expect("a round runs");
+                if version == life.version() {
+                    break;
+                }
+            }
+            let row = list.list().unwrap().remove(0);
+            (life.submission(id).state, row.state, row.passes)
+        };
+        assert_eq!(ends(1, 1), (Stage::Landed, QuarantineState::Quarantined, 0));
+        assert_eq!(ends(2, 2), (Stage::Landed, QuarantineState::Quarantined, 1));
+        assert_eq!(ends(3, 0), (Stage::Landed, QuarantineState::Quarantined, 0));
+        assert_eq!(ends(4, 2), (Stage::Landed, QuarantineState::Quarantined, 1));
+        // A flake starts the count again too.
+        assert_eq!(ends(5, 1), (Stage::Landed, QuarantineState::Quarantined, 0));
+        assert_eq!(ends(6, 2), (Stage::Landed, QuarantineState::Quarantined, 1));
+        assert_eq!(ends(7, 2), (Stage::Landed, QuarantineState::Released, 2));
+        assert_eq!(ends(8, 0).0, Stage::Failed);
+        let events = life.events();
+        for (name, follows) in [
+            ("FlakyTestFound", "RunClaimed"),
+            ("TestQuarantined", "FlakyTestFound"),
+            ("TestReleased", "RunFinished"),
+        ] {
+            let mut told = events.iter().filter(|(of, _)| *of == format!("v8.{name}"));
+            let (_, body) = told.next().expect(name);
+            assert!(told.next().is_none(), "{name}");
+            let cause = events.iter().find(|(_, e)| e["event_id"] == body["cause"]);
+            let (cause, _) = cause.expect("the cause is an event of the log");
+            assert_eq!(*cause, format!("v8.{follows}"), "{name}");
+        }
+        for (name, body) in &events {
+            assert!(!body.to_string().contains("/Users/ann"), "{name}: {body}");
+        }
     });
 }
 

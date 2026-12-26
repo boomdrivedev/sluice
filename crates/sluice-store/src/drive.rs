@@ -142,12 +142,6 @@ const OLDER: &[(&str, &str)] = &[
     ("v7.TestQuarantined", "/test"),
     ("v7.TestReleased", "/task"),
     ("v7.TestReleased", "/test"),
-    ("v8.SubmitterKept", "/branch"),
-    ("v8.SubmitterKept", "/repository"),
-    ("v8.SubmitterKept", "/session"),
-    ("v8.SubmitterKept", "/span"),
-    ("v8.SubmitterKept", "/trace"),
-    ("v8.SubmitterKept", "/worktree"),
 ];
 
 /// What sluice says of the fields of a drive's events: none holds a path of
@@ -169,8 +163,6 @@ pub(crate) fn host_fields() -> Fields {
             ("v5.WorktreeClaimed", "/worktree"),
             ("v5.WorktreeReleased", "/socket"),
             ("v5.WorktreeReleased", "/worktree"),
-            ("v8.SubmitterKept", "/repository"),
-            ("v8.SubmitterKept", "/worktree"),
         ],
         ..fields()
     }
@@ -2016,7 +2008,7 @@ pub(crate) mod tests {
 
     /// A submitter in a folder whose name is long and mixes capitals, small
     /// letters and digits is no secret: neither its clone nor its worktree has
-    /// its submit refused, in the event of today or in the old one.
+    /// its submit refused.
     #[test]
     fn a_submitter_in_a_folder_with_a_long_mixed_name_is_taken() {
         run(|kit| async move {
@@ -2032,11 +2024,6 @@ pub(crate) mod tests {
                         let file: serde_json::Value = serde_json::from_slice(&file).unwrap();
                         file["examples"][0].clone()
                     };
-                    let mut old = example("schemas/v8/SubmitterKept");
-                    old["repository"] = folder.into();
-                    old["worktree"] = folder.into();
-                    let old = Event::write("v8.SubmitterKept", old).unwrap();
-                    s.host_store().commit(vec![old]).unwrap();
                     let mut new = example("schemas-host/v1/SubmitterRecorded");
                     new["repository_path"] = folder.into();
                     new["worktree_path"] = folder.into();

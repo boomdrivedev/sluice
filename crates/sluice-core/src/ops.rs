@@ -4242,13 +4242,15 @@ mod tests {
             task: "app:test".into(),
             test: test.into(),
             state,
-            branch: "main".into(),
-            combination: "c1".into(),
+            branch: Some("main".into()),
+            combination: Some("c1".into()),
             found_at: "2026-12-14T10:00:00Z".into(),
             quarantined_at: None,
             approvers: Vec::new(),
             passes: 0,
             released_at: None,
+            moved: false,
+            cause: None,
         };
         f.quarantine.set(vec![
             row(REFUND, sluice_seams::QuarantineState::Flaky),

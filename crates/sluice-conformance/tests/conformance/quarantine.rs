@@ -12,7 +12,6 @@ use sluice_core::{SubmitHead, SubmitRequest};
 use sluice_fakes::{FakeApprovals, FakeQuarantine, Fakes};
 use sluice_seams::{
     Approval, Outcome, Quarantine as _, QuarantineEvent, QuarantineRow, QuarantineState, TaskTests,
-    TestResult,
 };
 
 const REFUND: &str = "app::cli::a_refund_is_refused";
@@ -29,14 +28,16 @@ fn row(test: &str, state: QuarantineState) -> QuarantineRow {
         task: "a:test".into(),
         test: test.into(),
         state,
-        branch: "bolt/x".into(),
-        combination: "c0".into(),
+        branch: Some("bolt/x".into()),
+        combination: Some("c0".into()),
         found_at: "2026-12-14T10:00:00Z".into(),
         quarantined_at: (state == QuarantineState::Quarantined)
             .then(|| "2026-12-14T10:00:00Z".to_string()),
         approvers: Vec::new(),
         passes: 0,
         released_at: None,
+        moved: false,
+        cause: None,
     }
 }
 
@@ -102,6 +103,21 @@ fn a_submission_whose_only_failure_is_quarantined_lands() {
         passed_over(&h),
         [("a:test".to_string(), vec![REFUND.to_string()])]
     );
+}
+
+/// satisfies:
+/// `a-quarantined-test-runs-and-reports-and-fails-no-required-check@658bf90823a0`:
+/// a quarantined test with a path of a computer in its name, which the list
+/// has as the events keep it, fails and does not fail its check.
+#[test]
+fn a_quarantined_test_with_a_path_in_its_name_does_not_fail_its_check() {
+    let raw = "reads[/Users/ann/x.csv]";
+    let (h, a) = failed_with("", &[raw]);
+    let kept = sluice_core::told::name(raw);
+    h.f.quarantine
+        .set(vec![row(&kept, QuarantineState::Quarantined)]);
+    h.settle();
+    assert_eq!(h.sub(a).state, State::Landed);
 }
 
 /// satisfies:
@@ -178,7 +194,7 @@ fn a_round_puts_a_flaky_test_on_the_list_and_quarantines_it_under_auto() {
         (rows[0].task.as_str(), rows[0].test.as_str(), rows[0].state),
         ("a:test", REFUND, QuarantineState::Quarantined)
     );
-    assert_eq!(rows[0].branch, "bolt/x");
+    assert_eq!(rows[0].branch.as_deref(), Some("bolt/x"));
     assert!(rows[0].approvers.is_empty());
     let added = h.f.quarantine.added();
     assert!(
@@ -188,6 +204,35 @@ fn a_round_puts_a_flaky_test_on_the_list_and_quarantines_it_under_auto() {
     assert!(
         matches!(&added[1], QuarantineEvent::Quarantined { approvals, .. } if approvals.is_empty())
     );
+}
+
+/// satisfies:
+/// `a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`:
+/// a round of a host that does not lead the default branch asks for the
+/// quarantine of a test that it finds flaky, once, and the next round of the
+/// host that does quarantines it.
+#[test]
+fn a_flaky_test_found_by_another_host_waits_for_the_default_branchs_lead() {
+    let h = Harness::new(&quarantined_policy(""));
+    h.f.quarantine.led_elsewhere(true);
+    let land = |work: &str, body: &str| {
+        h.w().tests_next("a:test", &[flaking(&[REFUND])]);
+        h.work(work, "agent-a", &[("a/lib", Some(body))]);
+        let id = h.submit(work);
+        h.settle();
+        assert_eq!(h.sub(id).state, State::Landed);
+    };
+    land("unit/a", "a2");
+    land("unit/b", "a3");
+    let added = h.f.quarantine.added();
+    assert!(
+        matches!(&added[..], [QuarantineEvent::Requested { test, .. }] if test == REFUND),
+        "{added:?}"
+    );
+    assert_eq!(h.f.quarantine.rows()[0].state, QuarantineState::Flaky);
+    h.f.quarantine.led_elsewhere(false);
+    land("unit/c", "a4");
+    assert_eq!(h.f.quarantine.rows()[0].state, QuarantineState::Quarantined);
 }
 
 /// satisfies:
@@ -340,8 +385,7 @@ fn a_quarantined_test_released_after_three_passing_runs_of_main_fails_its_check_
 /// `a-quarantined-test-runs-and-reports-and-fails-no-required-check@658bf90823a0`:
 /// a run of main with a quarantined test asks the tests seam for the same
 /// targets, with no filter, as a run with an empty list does, and the list
-/// then holds the test's result in that run as passed, naming main and the
-/// combination.
+/// then counts the test's pass in that run toward its release.
 #[test]
 fn a_quarantined_test_keeps_running_and_its_result_is_kept() {
     let asked = |f: &Fakes| -> Vec<(Vec<String>, sluice_seams::Settings)> {
@@ -361,25 +405,6 @@ fn a_quarantined_test_keeps_running_and_its_result_is_kept() {
     assert_eq!(land_on_main(&f, 1), State::Landed);
     assert_eq!(asked(&f), asked(&empty));
     assert!(!asked(&f).is_empty());
-    let ran: Vec<(String, String, TestResult, bool)> = f
-        .quarantine
-        .added()
-        .into_iter()
-        .filter_map(|e| match e {
-            QuarantineEvent::Ran {
-                test,
-                branch,
-                combination,
-                result,
-                toward_release,
-                ..
-            } if test == REFUND => Some((branch, combination, result, toward_release)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(ran.len(), 1, "{ran:?}");
-    let tested = f.world.started();
-    assert_eq!(ran[0].0, "main");
-    assert!(tested.iter().any(|r| r.as_str() == ran[0].1), "{tested:?}");
-    assert_eq!((ran[0].2, ran[0].3), (TestResult::Passed, true));
+    let row = &f.quarantine.rows()[0];
+    assert_eq!((row.state, row.passes), (QuarantineState::Quarantined, 1));
 }

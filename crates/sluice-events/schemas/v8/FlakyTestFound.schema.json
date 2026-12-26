@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "FlakyTestFound",
   "description": "A test failed and then passed on a retry.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
@@ -15,6 +14,8 @@
     "at",
     "check",
     "test",
+    "found_on_branch",
+    "revision",
     "combination_id",
     "lead_term"
   ],
@@ -54,14 +55,26 @@
     "test": {
       "type": "string"
     },
+    "found_on_branch": {
+      "type": "string",
+      "description": "The branch whose run showed it; the event's own branch is the default branch, which keeps the list, or this one where no default branch is known."
+    },
+    "revision": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+      "description": "The commit that the test ran on."
+    },
     "combination_id": {
-      "type": "string"
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Null where a requested check showed it."
     },
     "lead_term": {
       "type": "integer",
-      "description": "The number of the lead's term when this was decided. Ignored where an event of a higher term stands before it in the log.",
-      "maximum": 9007199254740991,
-      "minimum": 0
+      "description": "The number of the lead's term when this was decided. Ignored where an event of this branch with a higher term stands before it in the log.",
+      "maximum": 9007199254740991
     }
   },
   "examples": [
@@ -75,6 +88,8 @@
       "at": "2026-12-25T09:20:00Z",
       "check": "app:test",
       "test": "cli::a_refund_is_refused",
+      "found_on_branch": "bolt/wrap-lines",
+      "revision": "9b2d7c1e0f3a4b5c6d7e8f901a2b3c4d5e6f7a8b",
       "combination_id": "c17",
       "lead_term": 7
     }

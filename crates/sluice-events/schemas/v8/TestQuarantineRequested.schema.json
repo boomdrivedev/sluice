@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "TestQuarantineRequested",
   "description": "Someone asked that a flaky test no longer fails its check.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
@@ -15,7 +14,10 @@
     "at",
     "check",
     "test",
-    "requested_by"
+    "requested_by",
+    "found_on_branch",
+    "revision",
+    "combination_id"
   ],
   "properties": {
     "event_id": {
@@ -55,7 +57,29 @@
     },
     "requested_by": {
       "type": "string",
-      "description": "The person who asked."
+      "description": "The program or person that asked: sluice, where a computer found the test flaky and asked by itself."
+    },
+    "found_on_branch": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The branch whose run showed it, or null where a person asked."
+    },
+    "revision": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+      "description": "The commit that the test ran on, or null where a person asked."
+    },
+    "combination_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The combination whose run showed it, or null where there is none."
     }
   },
   "examples": [
@@ -69,7 +93,10 @@
       "at": "2026-12-25T09:20:00Z",
       "check": "app:test",
       "test": "cli::a_refund_is_refused",
-      "requested_by": "ada"
+      "requested_by": "ada",
+      "found_on_branch": null,
+      "revision": null,
+      "combination_id": null
     }
   ]
 }

@@ -1974,13 +1974,15 @@ mod tests {
             task: "a:test".into(),
             test: REFUND.into(),
             state: sluice_seams::QuarantineState::Quarantined,
-            branch: "bolt/x".into(),
-            combination: "c0".into(),
+            branch: Some("bolt/x".into()),
+            combination: Some("c0".into()),
             found_at: "2026-10-27T09:00:00Z".into(),
             quarantined_at: Some("2026-10-27T09:00:00Z".into()),
             approvers: Vec::new(),
             passes: 0,
             released_at: None,
+            moved: false,
+            cause: None,
         }]);
         let report = sluice_seams::TaskTests::Read {
             failed: vec![REFUND.into()],

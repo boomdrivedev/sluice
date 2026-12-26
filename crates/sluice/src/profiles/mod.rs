@@ -319,12 +319,20 @@ impl Bound {
             None => Box::new(sluice_seams::NoStores),
         };
         // The list's gate is the policy of the repository's default branch,
-        // its HEAD, read with no process.
+        // the one that origin names, else its HEAD, read with no process. The
+        // main checkout can stand on any branch, and the name decides whose
+        // lead decides on the list for every computer.
+        let remotes = git.clone();
         let quarantine: Box<dyn sluice_seams::Quarantine + Send + Sync> = match stores {
             Some(stores) => Box::new(sluice_store::StoreQuarantine::new(
                 stores.clone(),
+                move |branch| Ok(sluice_store::Git::remote(&*remotes, branch)?.is_some()),
                 &repository,
-                branch.default_branch()?,
+                &host,
+                match branch.local().default_branch_of("origin")? {
+                    Some(default) => Some(default),
+                    None => branch.default_branch()?,
+                },
             )),
             None => Box::new(sluice_seams::NoQuarantine),
         };
@@ -1103,6 +1111,43 @@ mod tests {
             assert!(list.list().unwrap().is_empty());
             assert_eq!(list.drive().unwrap(), "local");
             assert_eq!(list.repository(), bound.repository);
+        })
+    }
+
+    /// The branch whose lead decides on quarantined tests is the one that
+    /// origin names, whichever branch the main checkout stands on, and the
+    /// checkout's own only where origin names none.
+    #[test]
+    fn the_list_is_of_the_branch_that_origin_names() {
+        crate::in_kit(|kit, programs| {
+            let policy = "[tests]\nrunner = \"command\"\ncommand = \"true\"\n";
+            let repo = on_github(&kit, "list-of-origin", policy);
+            let head = repo.git_dir().join("HEAD");
+            std::fs::write(head, "ref: refs/heads/bolt/x\n").unwrap();
+            let process = kit.state().join("list-of-origin-process");
+            std::fs::create_dir_all(&process).unwrap();
+            let stores = Arc::new(Stores::new(
+                &process,
+                kit.tasks(),
+                sluice_store::drive::SPOKEN,
+                crate::store_build(),
+            ));
+            let default = || {
+                let bound = Bound::open_holding(
+                    repo.path(),
+                    PathBuf::from("/opt/sluice/bin/sluice"),
+                    host(false),
+                    skipping(),
+                    &Tokens::default(),
+                    Some(&stores),
+                    &programs,
+                );
+                bound.unwrap().seams().quarantine.default_branch()
+            };
+            assert_eq!(default().as_deref(), Some("bolt/x"));
+            let named = repo.git_dir().join("refs/remotes/origin/HEAD");
+            std::fs::write(named, "ref: refs/remotes/origin/main\n").unwrap();
+            assert_eq!(default().as_deref(), Some("main"));
         })
     }
 

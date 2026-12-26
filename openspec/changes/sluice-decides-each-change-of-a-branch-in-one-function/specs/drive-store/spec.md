@@ -236,6 +236,29 @@ store of the host.
 - **THEN** it serves the store of `d1`, serves no drive `host`, and the
   store of the host has no backend
 
+### Requirement: A quarantine's event keeps each approval whole
+
+A `v8.TestQuarantined` SHALL hold, for each approval that the gate
+counted, its approver, when it was approved, the SHA-256 of the entry
+that it approves and its signature, and none where the quarantine was automatic.
+
+#### Scenario: A quarantine on a member's approval
+
+- **WHEN** sluice host commits the quarantine of `app:test` `app::cli::a_refund_is_refused` on an approval by `member-7f3a`
+- **THEN** the store holds a `v8.TestQuarantined` whose `approvals` hold that approval's entry, approver, time and signature, and the test's row names `member-7f3a`
+
+### Requirement: A decision on the list counts only from the default branch's lead
+
+A `v8.FlakyTestFound`, a `v8.TestQuarantined` or a `v8.TestReleased`
+SHALL change nothing unless the copy of the store that wrote it leads
+the event's branch, the default branch, in its `lead_term`. A
+`v8.TestQuarantineRequested` SHALL count from any host.
+
+#### Scenario: A decision of an earlier lead
+
+- **WHEN** the lead of `main` was taken in term 8, and the store takes a `v8.TestQuarantined` with `lead_term` 7 of a test whose row is `flaky`
+- **THEN** its row is still `flaky`
+
 ## MODIFIED Requirements
 
 ### Requirement: A submission with no drive goes to the drive local
@@ -447,6 +470,64 @@ and SHALL write none of them.
   `repository`, `host`, `held`, `bound` and `at`; and `v6.RunsSigned`
   requires `repository`, `signer`, `signed_at` and `records`
 
+### Requirement: The quarantine's events go to the drive that registers the repository
+
+`sluice host` SHALL commit each quarantine event of a repository to the
+store of the drive whose `host.toml` registers the repository, else to
+the store of the drive `local`, and SHALL read the repository's list
+from that store alone. A commit that fails SHALL be said on the host's
+log, naming the store, and the round SHALL go on.
+
+#### Scenario: A repository no drive registers
+
+- **WHEN** no `host.toml` registers `acme/shop`, and a round of `acme/shop` finds a flaky test
+- **THEN** the store `sluice_local` holds its `v8.FlakyTestFound`
+
+### Requirement: The store keeps a row of each test on a list
+
+The store SHALL keep one row for each repository, task and test that a
+`v8.FlakyTestFound` or a `v8.TestQuarantineRequested` named, and apart
+for each computer whose default branch has no remote: its state, where
+and when it was found, when it was quarantined and by which approvers,
+its passes in a row, and when it was released. Either event of a
+released test SHALL make its row `flaky` again, with no passes.
+
+#### Scenario: Found, quarantined and released
+
+- **WHEN** the store holds a `v8.FlakyTestFound`, a `v8.TestQuarantined` and a `v8.TestReleased` of `app:test` `app::cli::a_refund_is_refused`, each of the default branch's lead
+- **THEN** its row is `released`, and holds the time of each
+
+#### Scenario: Found again after its release
+
+- **WHEN** the row of a released test has 20 passes, and the store takes a `v8.FlakyTestFound` of it
+- **THEN** its row is `flaky` with 0 passes
+
+### Requirement: The store counts a quarantined test's passes toward its release
+
+A `v8.RunFinished` of the default branch SHALL add one to the passes of
+each quarantined test that a check's result names in
+`quarantined_tests_passed`, and set to 0 those of each that it names in
+`quarantined_tests_failed`. A test in neither list SHALL keep its
+passes, but start at 0 again where the failed list holds 50 names, since
+it can have been cut. A result with a `not_counted_reason`, and a run of
+another branch, SHALL change nothing. The end of one run SHALL count
+once.
+
+#### Scenario: A failure toward its release starts the passes again
+
+- **WHEN** a quarantined test's row has 2 passes, and the store takes a `v8.RunFinished` of `main`, the default branch, that names it in `quarantined_tests_failed`
+- **THEN** its row has 0 passes and is still `quarantined`
+
+#### Scenario: A failure that a cut list may hold
+
+- **WHEN** a quarantined test's row has 2 passes, and the store takes a `v8.RunFinished` of `main` whose result of its check names 50 other tests in `quarantined_tests_failed` and the test in neither list
+- **THEN** its row has 0 passes
+
+#### Scenario: A run of another branch counts nothing
+
+- **WHEN** a quarantined test's row has 2 passes, and the store takes a `v8.RunFinished` of `bolt/x` that names it in `quarantined_tests_failed`
+- **THEN** its row still has 2 passes
+
 ### Requirement: sluice's store of the host belongs to no drive and never syncs
 
 `sluice host` SHALL keep sluice's store of the host, `sluice_host`, in
@@ -548,3 +629,12 @@ they made untrue.
 
 **Migration**: Read "No read or write takes the store of the host for a
 drive's" in this spec.
+
+### Requirement: Version 7 holds the quarantine's events
+
+**Reason**: The list is written in the events of version 8, by the names
+of the full list of events, and nothing reads or writes those of version
+7. A run's end says what a quarantined test did, so no event of its own
+does.
+
+**Migration**: None. Every copy of a store is emptied.

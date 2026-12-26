@@ -53,7 +53,6 @@ pub const NAMES: &[&str] = &[
     "v8.CombinationDiscarded",
     "v8.CombinationFailed",
     "v8.CombinationFormed",
-    "v8.Decided",
     "v8.ExternalCallFinished",
     "v8.ExternalCallStarted",
     "v8.FlakyTestFound",
@@ -89,7 +88,6 @@ pub const NAMES: &[&str] = &[
     "v8.SubmissionRejected",
     "v8.SubmissionReordered",
     "v8.SubmissionWithdrawn",
-    "v8.SubmitterKept",
     "v8.TestQuarantineRequested",
     "v8.TestQuarantined",
     "v8.TestReleased",
@@ -165,7 +163,6 @@ pub enum Event {
     CombinationDiscarded(v8::CombinationDiscarded),
     CombinationFailed(v8::CombinationFailed),
     CombinationFormed(v8::CombinationFormed),
-    Decided(v8::Decided),
     ExternalCallFinished(v8::ExternalCallFinished),
     ExternalCallStarted(v8::ExternalCallStarted),
     FlakyTestFound(v8::FlakyTestFound),
@@ -201,7 +198,6 @@ pub enum Event {
     SubmissionRejected(v8::SubmissionRejected),
     SubmissionReordered(v8::SubmissionReordered),
     SubmissionWithdrawn(v8::SubmissionWithdrawn),
-    SubmitterKept(v8::SubmitterKept),
     TestQuarantineRequested(v8::TestQuarantineRequested),
     V8TestQuarantined(v8::TestQuarantined),
     V8TestReleased(v8::TestReleased),
@@ -408,11 +404,6 @@ impl ::std::convert::From<v8::CombinationFormed> for Event {
         Event::CombinationFormed(event)
     }
 }
-impl ::std::convert::From<v8::Decided> for Event {
-    fn from(event: v8::Decided) -> Self {
-        Event::Decided(event)
-    }
-}
 impl ::std::convert::From<v8::ExternalCallFinished> for Event {
     fn from(event: v8::ExternalCallFinished) -> Self {
         Event::ExternalCallFinished(event)
@@ -588,11 +579,6 @@ impl ::std::convert::From<v8::SubmissionWithdrawn> for Event {
         Event::SubmissionWithdrawn(event)
     }
 }
-impl ::std::convert::From<v8::SubmitterKept> for Event {
-    fn from(event: v8::SubmitterKept) -> Self {
-        Event::SubmitterKept(event)
-    }
-}
 impl ::std::convert::From<v8::TestQuarantineRequested> for Event {
     fn from(event: v8::TestQuarantineRequested) -> Self {
         Event::TestQuarantineRequested(event)
@@ -665,7 +651,6 @@ impl Event {
             Event::CombinationDiscarded(_) => "v8.CombinationDiscarded",
             Event::CombinationFailed(_) => "v8.CombinationFailed",
             Event::CombinationFormed(_) => "v8.CombinationFormed",
-            Event::Decided(_) => "v8.Decided",
             Event::ExternalCallFinished(_) => "v8.ExternalCallFinished",
             Event::ExternalCallStarted(_) => "v8.ExternalCallStarted",
             Event::FlakyTestFound(_) => "v8.FlakyTestFound",
@@ -701,7 +686,6 @@ impl Event {
             Event::SubmissionRejected(_) => "v8.SubmissionRejected",
             Event::SubmissionReordered(_) => "v8.SubmissionReordered",
             Event::SubmissionWithdrawn(_) => "v8.SubmissionWithdrawn",
-            Event::SubmitterKept(_) => "v8.SubmitterKept",
             Event::TestQuarantineRequested(_) => "v8.TestQuarantineRequested",
             Event::V8TestQuarantined(_) => "v8.TestQuarantined",
             Event::V8TestReleased(_) => "v8.TestReleased",
@@ -752,7 +736,6 @@ impl Event {
             Event::CombinationDiscarded(_) => 8,
             Event::CombinationFailed(_) => 8,
             Event::CombinationFormed(_) => 8,
-            Event::Decided(_) => 8,
             Event::ExternalCallFinished(_) => 8,
             Event::ExternalCallStarted(_) => 8,
             Event::FlakyTestFound(_) => 8,
@@ -788,7 +771,6 @@ impl Event {
             Event::SubmissionRejected(_) => 8,
             Event::SubmissionReordered(_) => 8,
             Event::SubmissionWithdrawn(_) => 8,
-            Event::SubmitterKept(_) => 8,
             Event::TestQuarantineRequested(_) => 8,
             Event::V8TestQuarantined(_) => 8,
             Event::V8TestReleased(_) => 8,
@@ -840,7 +822,6 @@ impl Event {
             Event::CombinationDiscarded(event) => ::serde_json::to_value(event),
             Event::CombinationFailed(event) => ::serde_json::to_value(event),
             Event::CombinationFormed(event) => ::serde_json::to_value(event),
-            Event::Decided(event) => ::serde_json::to_value(event),
             Event::ExternalCallFinished(event) => ::serde_json::to_value(event),
             Event::ExternalCallStarted(event) => ::serde_json::to_value(event),
             Event::FlakyTestFound(event) => ::serde_json::to_value(event),
@@ -876,7 +857,6 @@ impl Event {
             Event::SubmissionRejected(event) => ::serde_json::to_value(event),
             Event::SubmissionReordered(event) => ::serde_json::to_value(event),
             Event::SubmissionWithdrawn(event) => ::serde_json::to_value(event),
-            Event::SubmitterKept(event) => ::serde_json::to_value(event),
             Event::TestQuarantineRequested(event) => ::serde_json::to_value(event),
             Event::V8TestQuarantined(event) => ::serde_json::to_value(event),
             Event::V8TestReleased(event) => ::serde_json::to_value(event),
@@ -1111,9 +1091,6 @@ impl Event {
                     .map(Event::CombinationFormed)
                     .map_err(|_| unread())
             }
-            "v8.Decided" => {
-                ::serde_json::from_value(args).map(Event::Decided).map_err(|_| unread())
-            }
             "v8.ExternalCallFinished" => {
                 ::serde_json::from_value(args)
                     .map(Event::ExternalCallFinished)
@@ -1287,11 +1264,6 @@ impl Event {
                     .map(Event::SubmissionWithdrawn)
                     .map_err(|_| unread())
             }
-            "v8.SubmitterKept" => {
-                ::serde_json::from_value(args)
-                    .map(Event::SubmitterKept)
-                    .map_err(|_| unread())
-            }
             "v8.TestQuarantineRequested" => {
                 ::serde_json::from_value(args)
                     .map(Event::TestQuarantineRequested)
@@ -1454,9 +1426,6 @@ impl Event {
                 Event::CombinationFormed(event) => {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
-                Event::Decided(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
                 Event::ExternalCallFinished(event) => {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
@@ -1560,9 +1529,6 @@ impl Event {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
                 Event::SubmissionWithdrawn(event) => {
-                    ::livestore_schema::EventInput::from(event.clone())
-                }
-                Event::SubmitterKept(event) => {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
                 Event::TestQuarantineRequested(event) => {
