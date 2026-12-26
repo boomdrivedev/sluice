@@ -6,13 +6,22 @@
 //! lives and the last lines of the log ([`recent`]), so what it reads does
 //! not grow with what is finished. Only an ask for history reads the
 //! documents of the finished submissions ([`finished`]).
+//!
+//! What the branch's document leaves to tables of their own, its outcomes, its
+//! leases and its launches, is put back into it for whoever reads a branch
+//! whole.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use livestore_schema::SqlValue;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use sluice_core::line::Line;
-use sluice_core::records::{BranchDoc, FINISHED_INDEX, LOG_FILE};
+use sluice_core::machine::log::{Highest, Newest};
+use sluice_core::records::{
+    finished_file, to_document, BranchDoc, FinishedLine, OutboxItem, Submission, BRANCH_FILE,
+    FINISHED_INDEX, LOG_FILE,
+};
 use sluice_events::{v8, Event};
 use sluice_seams::{OpenAct, ResultAsk, SignedRun, Snapshot};
 use weir_resident::queues::Tables;
@@ -87,19 +96,31 @@ pub fn repositories(rows: &impl Rows) -> Result<Vec<String>, String> {
     found.iter().map(|row| string(row, "repository")).collect()
 }
 
+/// The version of a branch's state.
+pub(crate) const VERSION: &str = r#"select "applied" from "branch_versions"
+    where "repository" = ? and "owner" = ? and "branch" = ?"#;
+
+/// The event of a branch that counts and has an id.
+pub(crate) const BY_ID: &str = r#"select "id", "n", "name", "body" from "branch_events"
+    where "id" = ?
+    and "repository" = ? and "owner" = ? and "branch" = ? and "applied" = 1"#;
+
+/// The events of a branch that count and name a cause. The `+` keeps SQLite
+/// from the index of the branch's events, which it would walk whole.
+pub(crate) const BY_CAUSE: &str = r#"select "id", "n", "name", "body" from "branch_events"
+    where "cause" = ?
+    and +"repository" = ? and +"owner" = ? and +"branch" = ? and +"applied" = 1"#;
+
 /// How many events of `branch` count, the version of its state.
 pub fn version(rows: &impl Rows, branch: &BranchKey) -> Result<u64, String> {
-    let found = rows.rows(
-        r#"select count(*) as "applied" from "branch_events"
-           where "repository" = ? and "owner" = ? and "branch" = ? and "applied" = 1"#,
-        &key(branch),
-    )?;
+    let found = rows.rows(VERSION, &key(branch))?;
     let applied = found.first().map_or(Ok(0), |row| integer(row, "applied"))?;
     Ok(applied.unsigned_abs())
 }
 
-/// The live documents of `branch`, with neither the log nor the index of
-/// the finished submissions.
+/// The live documents of `branch` as each event reads and writes them: with
+/// neither the log nor the index of the finished submissions, and with none
+/// of its outcomes, leases and launches.
 pub(crate) fn live_files(
     rows: &impl Rows,
     branch: &BranchKey,
@@ -124,6 +145,127 @@ fn documents(
         files.insert(string(row, "name")?, string(row, "body")?.into_bytes());
     }
     Ok(files)
+}
+
+/// Puts the outcomes of `branch` that are still owed back into its document
+/// among `files`, and where `launches` is set each lease and each launch.
+fn put_back(
+    rows: &impl Rows,
+    branch: &BranchKey,
+    files: &mut BTreeMap<String, Vec<u8>>,
+    launches: bool,
+) -> Result<(), String> {
+    let Some(bytes) = files.get_mut(BRANCH_FILE) else {
+        return Ok(());
+    };
+    let doc = serde_json::from_slice(bytes);
+    let mut doc: BranchDoc = doc.map_err(|e| format!("{branch}'s document: {e}"))?;
+    doc.outbox = owed(rows, branch)?;
+    if launches {
+        doc.named.leases = leases(rows, branch, None)?;
+        doc.named.launches = self::launches(rows, branch, None)?;
+    }
+    *bytes = to_document(&doc);
+    Ok(())
+}
+
+/// The outcomes of `branch` that nobody was handed, the oldest first.
+fn owed(rows: &impl Rows, branch: &BranchKey) -> Result<Vec<OutboxItem>, String> {
+    let found = rows.rows(
+        r#"select "body" from "outcomes"
+           where "repository" = ? and "owner" = ? and "branch" = ? and "handed" = 0
+           order by "n", "place""#,
+        &key(branch),
+    )?;
+    found.iter().map(body).collect()
+}
+
+/// The column `body` of `row`, one JSON document.
+fn body<T: DeserializeOwned>(row: &Row) -> Result<T, String> {
+    serde_json::from_str(&string(row, "body")?).map_err(|e| format!("a row's `body`: {e}"))
+}
+
+/// The columns `with` of the rows of `table` of `branch`, and where `of` names
+/// a column and its value, of that value alone.
+fn of_branch(
+    rows: &impl Rows,
+    branch: &BranchKey,
+    (table, with): (&str, &str),
+    of: Option<(&str, &str)>,
+) -> Result<Vec<Row>, String> {
+    let mut binds = key(branch);
+    binds.extend(of.map(|(_, value)| text(value)));
+    let of = of.map_or(String::new(), |(column, _)| {
+        format!(r#" and "{column}" = ?"#)
+    });
+    rows.rows(
+        &format!(
+            r#"select {with} from "{table}"
+               where "repository" = ? and "owner" = ? and "branch" = ?{of}"#
+        ),
+        &binds,
+    )
+}
+
+/// The highest lease of `launch`, or of every launch of `branch`.
+pub(crate) fn leases(
+    rows: &impl Rows,
+    branch: &BranchKey,
+    launch: Option<&str>,
+) -> Result<BTreeMap<String, Highest>, String> {
+    let from = ("leases", r#""launch", "lease", "submission""#);
+    let found = of_branch(rows, branch, from, launch.map(|id| ("launch", id)))?;
+    let highest = |row: &Row| -> Result<_, String> {
+        let highest = Highest {
+            lease: integer(row, "lease")?.unsigned_abs(),
+            submission: integer(row, "submission")?.unsigned_abs(),
+        };
+        Ok((string(row, "launch")?, highest))
+    };
+    found.iter().map(highest).collect()
+}
+
+/// The newest launch of each drive that work of the source branch `work`, or
+/// of every one, came to `branch` from.
+pub(crate) fn launches(
+    rows: &impl Rows,
+    branch: &BranchKey,
+    work: Option<&str>,
+) -> Result<BTreeMap<String, Vec<Newest>>, String> {
+    let with = r#""work", "drive", "launch", "number", "submission""#;
+    let of = work.map(|work| ("work", work));
+    let mut all: BTreeMap<String, Vec<Newest>> = BTreeMap::new();
+    for row in of_branch(rows, branch, ("launches", with), of)? {
+        all.entry(string(&row, "work")?).or_default().push(Newest {
+            launch: string(&row, "launch")?,
+            drive: string(&row, "drive")?,
+            number: integer(&row, "number")?.unsigned_abs(),
+            submission: integer(&row, "submission")?.unsigned_abs(),
+        });
+    }
+    Ok(all)
+}
+
+/// What the index of the finished submissions says of the submission `id` of
+/// `branch`, read by its key; none for one that did not finish there. It
+/// names no worktree, so that it counts as no attempt of one.
+pub(crate) fn finished_line(
+    rows: &impl Rows,
+    branch: &BranchKey,
+    id: u64,
+) -> Result<Option<FinishedLine>, String> {
+    let Some(bytes) = document(rows, branch, &finished_file(id))? else {
+        return Ok(None);
+    };
+    let s: Submission =
+        serde_json::from_slice(&bytes).map_err(|e| format!("the submission {id}: {e}"))?;
+    Ok(Some(FinishedLine {
+        id,
+        state: s.state,
+        worktree: String::new(),
+        subject: None,
+        uid: s.uid,
+    }))
 }
 
 /// The last `most` lines of `name` of `branch`, or all of them, the oldest
@@ -160,6 +302,7 @@ pub fn snapshot(rows: &impl Rows, branch: &BranchKey) -> Result<Snapshot, String
         version: version(rows, branch)?,
         files: live_files(rows, branch)?,
     };
+    put_back(rows, branch, &mut snapshot.files, true)?;
     for name in [LOG_FILE, FINISHED_INDEX] {
         if let Some(bytes) = lines(rows, branch, name, None)? {
             snapshot.files.insert(name.into(), bytes);
@@ -175,6 +318,7 @@ pub fn recent(rows: &impl Rows, branch: &BranchKey, most: usize) -> Result<Snaps
         version: version(rows, branch)?,
         files: live_files(rows, branch)?,
     };
+    put_back(rows, branch, &mut snapshot.files, false)?;
     if let Some(bytes) = lines(rows, branch, LOG_FILE, Some(most))? {
         snapshot.files.insert(LOG_FILE.into(), bytes);
     }
@@ -236,26 +380,27 @@ pub fn applied<'a>(
 
 /// The events of `branch` that count and that are of the request `id`, in the
 /// store's order: each that names it, or for a write of what was decided
-/// beside the queue the last one, whose id the request has.
+/// beside the queue the last one, whose id the request has. Two reads by a
+/// key, so that a request walks no other event of its branch.
 pub(crate) fn answered(
     rows: &impl Rows,
     branch: &BranchKey,
     id: &str,
 ) -> Result<Vec<Event>, String> {
-    let mut binds = key(branch);
-    binds.extend([text(id), text(id)]);
-    let found = rows.rows(
-        r#"select "name", "body" from "branch_events"
-           where "repository" = ? and "owner" = ? and "branch" = ? and "applied" = 1
-           and ("cause" = ? or "id" = ?) order by "n""#,
-        &binds,
-    )?;
+    let binds: Vec<SqlValue> = [text(id)].into_iter().chain(key(branch)).collect();
+    // One can have the id and name it too.
+    let mut found = BTreeMap::new();
+    for sql in [BY_ID, BY_CAUSE] {
+        for row in rows.rows(sql, &binds)? {
+            found.insert((integer(&row, "n")?, string(&row, "id")?), row);
+        }
+    }
     let event = |row: &Row| {
         let body = serde_json::from_str(&string(row, "body")?);
         let body = body.map_err(|e| format!("a row's `body`: {e}"))?;
         Event::read(&string(row, "name")?, body).map_err(|e| format!("an event: {e}"))
     };
-    found.iter().map(event).collect()
+    found.values().map(event).collect()
 }
 
 /// The last events of `branch` that count for nothing, by their ids: as many

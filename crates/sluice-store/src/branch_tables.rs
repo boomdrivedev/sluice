@@ -32,9 +32,69 @@ pub static BRANCH_EVENTS: LazyLock<Table> = LazyLock::new(|| {
         .index("events_by_cause", &["cause"])
 });
 
+/// How many events of each branch count: the version of its state, kept as a
+/// row so that no reader counts them.
+pub static BRANCH_VERSIONS: LazyLock<Table> = LazyLock::new(|| {
+    Table::new("branch_versions")
+        .column(Column::text("repository").primary_key())
+        .column(Column::text("owner").primary_key())
+        .column(Column::text("branch").primary_key())
+        .column(Column::integer("applied"))
+});
+
+/// Each outcome of a branch that is owed to whoever asked for it, by the key
+/// that it is told under, `<submission>:<outcome>`: the event that decided it
+/// and its place among that event's, and whether it was handed over, after
+/// which only its key is read, so that no outcome is owed twice.
+pub static OUTCOMES: LazyLock<Table> = LazyLock::new(|| {
+    Table::new("outcomes")
+        .column(Column::text("repository").primary_key())
+        .column(Column::text("owner").primary_key())
+        .column(Column::text("branch").primary_key())
+        .column(Column::text("key").primary_key())
+        .column(Column::integer("n"))
+        .column(Column::integer("place"))
+        .column(Column::integer("handed"))
+        .column(Column::text("body"))
+        .index(
+            "outcomes_by_life",
+            &["repository", "owner", "branch", "handed", "n", "place"],
+        )
+        .index("outcomes_by_key", &["branch", "key"])
+});
+
+/// The highest lease of each launch that work was submitted under, with the
+/// last submission under it. It holds for ever, also for a new branch of the
+/// same name.
+pub static LEASES: LazyLock<Table> = LazyLock::new(|| {
+    Table::new("leases")
+        .column(Column::text("repository").primary_key())
+        .column(Column::text("owner").primary_key())
+        .column(Column::text("branch").primary_key())
+        .column(Column::text("launch").primary_key())
+        .column(Column::integer("lease"))
+        .column(Column::integer("submission"))
+});
+
+/// The newest launch of each drive that work of a source branch came from,
+/// with its last submission. It holds for ever, as a lease does.
+pub static LAUNCHES: LazyLock<Table> = LazyLock::new(|| {
+    Table::new("launches")
+        .column(Column::text("repository").primary_key())
+        .column(Column::text("owner").primary_key())
+        .column(Column::text("branch").primary_key())
+        .column(Column::text("work").primary_key())
+        .column(Column::text("drive").primary_key())
+        .column(Column::text("launch"))
+        .column(Column::integer("number"))
+        .column(Column::integer("submission"))
+});
+
 /// The documents of each branch's state, by the names that the core gives
 /// them. `finished` is 1 for the document of a finished submission, which
-/// only an ask for it reads.
+/// is read by its name, or by an ask for all of them. The document of the
+/// branch itself holds no outcome, no lease and no launch: these have tables
+/// of their own, since each event reads and writes that document whole.
 pub static QUEUE_DOCUMENTS: LazyLock<Table> = LazyLock::new(|| {
     Table::new("queue_documents")
         .column(Column::text("repository").primary_key())

@@ -94,6 +94,16 @@ impl Records<Machine> for BranchRecords {
             files: read::live_files(tables, thing)?,
         };
         let mut line = Line::load(&thing.branch, snapshot).map_err(|e| format!("{e:#}"))?;
+        // The lead names the newer launch to work that came late. Whatever
+        // else reads the leases or the launches is decided beside the queue,
+        // on the branch whole.
+        let mut newer = BTreeMap::new();
+        for (number, _) in line.doc.named.waiting.iter().filter(|(_, w)| w.late) {
+            if let Some(s) = line.subs.get(number) {
+                newer.extend(read::launches(tables, thing, Some(&s.from.worktree))?);
+            }
+        }
+        line.doc.named.launches = newer;
         line.own = own_of(&self.owns, thing);
         let host = self.host.get().cloned().unwrap_or_default();
         Ok(Branch {
@@ -377,7 +387,9 @@ impl BranchQueues {
     }
 
     /// Writes `commit` to `branch` in a turn of its own, all or none. False
-    /// where the branch moved since the version that it was decided on.
+    /// where the branch moved since the version that it was decided on, and
+    /// where another's event came first, so that not each of its events
+    /// counts: what is left of it is decided anew.
     pub(crate) async fn commit(&self, branch: &BranchKey, commit: Commit) -> Result<bool> {
         let last = commit.events.last().and_then(log::id_of);
         let Some(id) = last.map(str::to_string) else {
@@ -386,7 +398,13 @@ impl BranchQueues {
         let events = commit.events.clone();
         let request = Request::Commit(commit);
         match self.queues.request(branch.clone(), id, request).await {
-            Ok(_) => Ok(true),
+            // The answer is of the last event alone.
+            Ok(_) => {
+                let tables = self.store.tables();
+                let tables = tables.ok_or_else(|| anyhow!("the store is shut"))?;
+                let ids = events.iter().filter_map(log::id_of);
+                read::applied(&tables, ids).map_err(|why| anyhow!("{branch}: {why}"))
+            }
             Err(Unanswered::Refused(Refusal::ReadAgain)) => Ok(false),
             // An event that its store never takes is told apart from a turn
             // that can succeed the next time.

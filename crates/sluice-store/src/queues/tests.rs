@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use livestore_schema::SqlValue;
 use sluice_core::machine::act::Begin;
 use sluice_core::records::BranchDoc;
 use sluice_events::v8;
@@ -335,6 +336,48 @@ fn nothing_cancels_a_landing_whose_push_went_out() {
         let cancel = commit(Some(read_at), cancelled);
         assert!(!queues.commit(&main(), cancel).await.unwrap());
         assert_eq!(read::version(&tables(&queues), &main()).unwrap(), read_at);
+        queues.shut().await;
+    });
+}
+
+/// A commit of which the store passed over the first event, and took the last,
+/// is not told as written.
+#[test]
+fn half_a_commit_is_not_told_as_written() {
+    kit::run(Setup::default(), |kit| async move {
+        let queues = opened(&kit).await;
+        let read_at = read::version(&tables(&queues), &main()).unwrap();
+        // The first is of a term that never began.
+        let Event::BranchMoved(mut stale) = moves(11, "b1") else {
+            panic!("a move");
+        };
+        stale.lead_term = 9;
+        let mut both = commit(Some(read_at), stale.into());
+        both.events.push(moves(12, "b2"));
+        assert!(!queues.commit(&main(), both).await.unwrap());
+        let doc = read::doc(&tables(&queues), &main()).unwrap();
+        assert_eq!(doc.base, Some(whole("b2")), "the half that counts stands");
+        queues.shut().await;
+    });
+}
+
+/// A request's events are found by their ids and by their cause, and its
+/// branch's version by its key, whatever else the branch holds.
+#[test]
+fn a_request_walks_no_other_event_of_its_branch() {
+    kit::run(Setup::default(), |kit| async move {
+        let queues = opened(&kit).await;
+        let tables = tables(&queues);
+        for sql in [read::BY_ID, read::BY_CAUSE, read::VERSION] {
+            let binds = vec![SqlValue::Text("x".into()); sql.matches('?').count()];
+            let plan = tables
+                .rows(&format!("explain query plan {sql}"), &binds)
+                .unwrap();
+            let plan: Vec<&str> = plan.iter().filter_map(|r| r["detail"].as_str()).collect();
+            println!("{sql}\n  {plan:?}");
+            let whole = |step: &&str| step.contains("SCAN") || step.contains("events_of_a_branch");
+            assert!(!plan.iter().any(whole), "{plan:?}");
+        }
         queues.shut().await;
     });
 }

@@ -6,6 +6,7 @@
 //! LiveStore keeps one materializer for each event, the last that is given,
 //! so what another table keeps of one of these events is written from here.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use livestore_schema::{
@@ -13,19 +14,22 @@ use livestore_schema::{
     UnknownEventHandling,
 };
 use serde_json::json;
+use sluice_core::deliveries::StoreKey;
 use sluice_core::line::Line;
 use sluice_core::machine::log::{read, results};
 pub use sluice_core::machine::BranchKey;
 use sluice_core::machine::Files;
-use sluice_events::{v6, v7, v8, Event};
+use sluice_events::{v4, v6, v7, v8, Event};
 use sluice_seams::{Changes, Snapshot, FINISHED};
 use weir_resident::queues::Confirm;
 
 use crate::branch_tables::{
-    BRANCH_EVENTS, CHECK_RESULTS, NUMBERS, OUTPUTS, QUEUE_DOCUMENTS, QUEUE_LOG, SIGNED_RESULTS,
-    SUBMISSION_NUMBERS, SUBMITTERS,
+    BRANCH_EVENTS, BRANCH_VERSIONS, CHECK_RESULTS, LAUNCHES, LEASES, NUMBERS, OUTCOMES, OUTPUTS,
+    QUEUE_DOCUMENTS, QUEUE_LOG, SIGNED_RESULTS, SUBMISSION_NUMBERS, SUBMITTERS,
 };
-use crate::read::{last_number, live_files, number_of, text, Row, Rows};
+use crate::read::{
+    finished_line, last_number, launches, leases, live_files, number_of, text, Row, Rows,
+};
 
 /// Whose an event is.
 struct Of<'a> {
@@ -175,7 +179,11 @@ pub fn branches(
     let files = Arc::new(files);
     let mut builder = builder
         .table(BRANCH_EVENTS.clone())
+        .table(BRANCH_VERSIONS.clone())
         .table(QUEUE_DOCUMENTS.clone())
+        .table(OUTCOMES.clone())
+        .table(LEASES.clone())
+        .table(LAUNCHES.clone())
         .table(QUEUE_LOG.clone())
         .table(NUMBERS.clone())
         .table(SUBMISSION_NUMBERS.clone())
@@ -184,6 +192,8 @@ pub fn branches(
         .table(OUTPUTS.clone())
         .table(SUBMITTERS.clone())
         .materialize::<v8::SubmitterKept, _>(|kept, _| Ok(vec![submitter(&kept)]))
+        .materialize::<v4::Handover, _>(|e, context| Ok(handed(&e.key, context)))
+        .materialize::<v4::Confirmation, _>(|e, context| Ok(handed(&e.key, context)))
         .materialize::<v6::HostAlive, _>(|_, _| Ok(()))
         .materialize::<v6::RecordsWritten, _>(|_, _| Ok(()))
         .materialize::<v6::RunsSigned, _>(|_, _| Ok(()))
@@ -244,6 +254,15 @@ fn materialize(
            values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
         entry,
     );
+    if stands {
+        out.push(
+            r#"insert into "branch_versions" ("repository", "owner", "branch", "applied")
+               values (?, ?, ?, 1)
+               on conflict ("repository", "owner", "branch")
+               do update set "applied" = "applied" + 1"#,
+            [],
+        );
+    }
     Ok(out.statements)
 }
 
@@ -289,14 +308,15 @@ impl Out<'_> {
             }
             _ => {}
         }
-        // The reader uses neither the log nor the index of the finished
-        // submissions, so what one event reads does not grow with them.
+        // What one event reads does not grow with what is finished: of that
+        // it reads by their keys the rows that it needs.
         let snapshot = Snapshot {
             version: 0,
             files: live_files(before, &self.of.branch)?,
         };
         let branch = &self.of.branch.branch;
         let mut line = Line::load(branch, snapshot).map_err(|e| format!("{e:#}"))?;
+        self.needs(event, before, &mut line)?;
         let next = self.last_number(before)?.unwrap_or(0) + 1;
         let new = match event {
             Event::WorkSubmitted(e) => {
@@ -339,6 +359,7 @@ impl Out<'_> {
         if !counts {
             return Ok(false);
         }
+        self.apart(event, &mut line);
         let key = self.of.key();
         log_and_documents(line.changes(), &key, self.n, &mut self.statements)?;
         match event {
@@ -356,6 +377,95 @@ impl Out<'_> {
             _ => {}
         }
         Ok(true)
+    }
+
+    /// Puts into `line` what the reader reads `event` against and what no live
+    /// document holds: how each submission ended that waiting work lands
+    /// after, and for work that comes the leases and the launches before it.
+    fn needs(&self, event: &Event, before: &Before, line: &mut Line) -> Result<(), String> {
+        let branch = &self.of.branch;
+        let after = match event {
+            Event::WorkSubmitted(e) => e.land_after_submission_ids.as_slice(),
+            Event::SubmissionReordered(e) => e.land_after_submission_ids.as_slice(),
+            _ => &[],
+        };
+        let live = line.subs.values().flat_map(|s| &s.after);
+        let mut numbers: BTreeSet<u64> = live.copied().collect();
+        for id in after {
+            numbers.extend(number_of(before, branch, id)?.map(i64::unsigned_abs));
+        }
+        for number in numbers {
+            if !line.subs.contains_key(&number) {
+                let ended = finished_line(before, branch, number)?;
+                line.finished.extend(ended.map(|ended| (number, ended)));
+            }
+        }
+        if let Event::WorkSubmitted(e) = event {
+            let named = &mut line.doc.named;
+            if let Some(launch) = &e.launch_id {
+                named.leases = leases(before, branch, Some(launch))?;
+            }
+            named.launches = launches(before, branch, Some(&work_of(e)))?;
+        }
+        Ok(())
+    }
+
+    /// Takes out of the document of `line`, as `event` left it, what has a
+    /// table of its own, and writes it there.
+    fn apart(&mut self, event: &Event, line: &mut Line) {
+        let owed = std::mem::take(&mut line.doc.outbox);
+        for (place, item) in (0_i64..).zip(owed) {
+            let binds = [
+                text(&item.id),
+                SqlValue::Integer(self.n),
+                SqlValue::Integer(place),
+                text(&json!(item).to_string()),
+            ];
+            self.push(
+                r#"insert into "outcomes"
+                   ("repository", "owner", "branch", "key", "n", "place", "handed", "body")
+                   values (?, ?, ?, ?, ?, ?, 0, ?)
+                   on conflict ("repository", "owner", "branch", "key") do nothing"#,
+                binds,
+            );
+        }
+        let named = &mut line.doc.named;
+        let leases = std::mem::take(&mut named.leases);
+        let launches = std::mem::take(&mut named.launches);
+        if !matches!(event, Event::WorkSubmitted(_)) {
+            return;
+        }
+        for (launch, highest) in leases {
+            let binds = [
+                text(&launch),
+                number(highest.lease),
+                number(highest.submission),
+            ];
+            self.push(
+                r#"insert or replace into "leases"
+                   ("repository", "owner", "branch", "launch", "lease", "submission")
+                   values (?, ?, ?, ?, ?, ?)"#,
+                binds,
+            );
+        }
+        for (work, newest) in launches {
+            for newest in newest {
+                let binds = [
+                    text(&work),
+                    text(&newest.drive),
+                    text(&newest.launch),
+                    number(newest.number),
+                    number(newest.submission),
+                ];
+                self.push(
+                    r#"insert or replace into "launches"
+                       ("repository", "owner", "branch", "work", "drive", "launch", "number",
+                        "submission")
+                       values (?, ?, ?, ?, ?, ?, ?, ?)"#,
+                    binds,
+                );
+            }
+        }
     }
 
     /// The last number that a submission has here.
@@ -427,6 +537,38 @@ impl Out<'_> {
             binds,
         );
     }
+}
+
+/// The source of the work of `e`, by which the reader names its launches: its
+/// branch, or the pull request that it comes from.
+fn work_of(e: &v8::WorkSubmitted) -> String {
+    let pull = e.pull_request.map(|n| u64::try_from(n).unwrap_or_default());
+    pull.map_or_else(|| e.source_branch.clone(), |n| format!("pull/{n}"))
+}
+
+fn number(n: u64) -> SqlValue {
+    SqlValue::Integer(i64::try_from(n).unwrap_or(i64::MAX))
+}
+
+/// The outcome under the delivery's `key` was handed over by the copy of the
+/// store that `context` names, so its branch owes it no more. The key spells
+/// the repository as that copy's clone does, in any case, and says nothing of
+/// whose the branch is: a branch with no remote is that copy's.
+fn handed(key: &str, context: &MaterializeContext<'_>) -> Vec<SqlStatement> {
+    let update = |key: StoreKey| {
+        SqlStatement::new(
+            r#"update "outcomes" set "handed" = 1
+               where "branch" = ? and "key" = ? and lower("repository") = lower(?)
+               and "owner" in ('', ?)"#,
+            vec![
+                text(&key.branch),
+                text(&key.printed()),
+                text(&key.repository),
+                text(&context.event.client_id),
+            ],
+        )
+    };
+    StoreKey::read(key).map(update).into_iter().collect()
 }
 
 /// The row of what one computer keeps of a submission that was made on it.
@@ -518,3 +660,6 @@ fn log_and_documents(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
