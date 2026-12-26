@@ -870,15 +870,11 @@ fn setup_policy(setup: &str) -> String {
 /// The head of `unit` with `policy` as its policy, queued as a sluice that
 /// makes no settings check at a submit queues it.
 fn queued_with(h: &Harness, unit: &str, agent: &str, policy: &str) -> u64 {
-    h.work(unit, agent, &[("note", Some(unit))]);
-    let id = h.submit(unit);
     let head = h.work(unit, agent, &[(POLICY_PATH, Some(policy))]);
-    let s = h.sluice();
-    let state = s.seams().state;
-    let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
-    line.sub_mut(id).head = head;
-    let _lock = state.lock(BRANCH).unwrap().expect("the branch's lock");
-    h.w().rewrite(BRANCH, line.version, line.changes());
+    h.work(unit, agent, &[("note", Some(unit))]);
+    h.w().submits_unread(&head);
+    let id = h.submit(unit);
+    h.work(unit, agent, &[(POLICY_PATH, Some(policy))]);
     id
 }
 

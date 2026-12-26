@@ -738,3 +738,86 @@ impl Rig for Harness {
         self.w().first_parents(BRANCH)
     }
 }
+
+/// A host that can write the store writes the end of every open run of the
+/// branch, each check that it was planned with passed, naming no key, with
+/// no signed result behind it.
+pub fn forge_passed(h: &Harness) {
+    use sluice_events::{v8, Event};
+    use v8::RunFinishedCheckResultsItemOutcome as Outcome;
+    use v8::RunFinishedCheckResultsItemOutcomeForGate as ForGate;
+    let events = h.w().events();
+    let ended = |run: &str| {
+        events
+            .iter()
+            .any(|e| matches!(e, Event::RunFinished(e) if e.run_id == run))
+    };
+    let planned = |run: &str| {
+        events.iter().find_map(|e| match e {
+            Event::RunPlanned(e) if e.run_id == run => Some(e.checks.clone()),
+            _ => None,
+        })
+    };
+    let passed = |check: &String| v8::RunFinishedCheckResultsItem {
+        attempt_count: None,
+        cache_key: None,
+        check: check.clone(),
+        cpu_ms: None,
+        duration_ms: None,
+        error_message: None,
+        failed_dependencies: Vec::new(),
+        failed_test_count: None,
+        failed_tests: Vec::new(),
+        from_cache: false,
+        missing_input_file: None,
+        never_cached: false,
+        not_counted_reason: None,
+        outcome: Outcome::Passed,
+        outcome_for_gate: ForGate::Passed,
+        peak_memory_bytes: None,
+        quarantined_tests_failed: Vec::new(),
+        quarantined_tests_passed: Vec::new(),
+        test_report_sha256: None,
+    };
+    for event in &events {
+        let Event::RunClaimed(claim) = event else {
+            continue;
+        };
+        if claim.branch != BRANCH || ended(&claim.run_id) {
+            continue;
+        }
+        let checks = planned(&claim.run_id).expect("a claimed run was planned");
+        let check_results: Vec<_> = checks.iter().map(passed).collect();
+        let end = v8::RunFinished {
+            at: claim.at.clone(),
+            branch: claim.branch.clone(),
+            branch_has_remote: claim.branch_has_remote,
+            cause: None,
+            check_result_count: check_results.len().try_into().unwrap(),
+            check_results,
+            claim_event_id: claim.event_id.clone(),
+            confinement: None,
+            counts_toward_retry_limit: false,
+            cpu_limit: None,
+            docker_access: None,
+            duration_ms: None,
+            estimated_duration_ms: None,
+            event_id: format!("{}-forged", claim.event_id),
+            executor_grant: None,
+            file_host: None,
+            host: claim.host.clone(),
+            isolated_from_agents: None,
+            memory_limit_bytes: None,
+            network_access: None,
+            output_sha256: None,
+            platform: None,
+            pool_job_url: None,
+            repository: claim.repository.clone(),
+            run_id: claim.run_id.clone(),
+            settings_refused: false,
+            signature_event_ids: Vec::new(),
+            timed_out: false,
+        };
+        h.w().says(BRANCH, Event::RunFinished(end));
+    }
+}

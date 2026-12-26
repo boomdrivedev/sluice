@@ -801,6 +801,15 @@ impl Line {
         }
     }
 
+    /// What failed in run `run` under `id`, to say more of it.
+    pub fn failed_mut(&mut self, id: &str, run: usize) -> Option<&mut Vec<FailedTask>> {
+        if let Some(at) = self.doc.candidates.iter().position(|c| c.id == id) {
+            return Some(&mut self.doc.candidates[at].failed);
+        }
+        let asked = self.doc.asked.iter_mut().find(|a| a.id == id)?;
+        asked.failed.get_mut(&run)
+    }
+
     /// Where what run `run` under `id` printed is kept.
     pub fn add_run_log(&mut self, id: &str, run: usize, log: RunLog) {
         if let Some(c) = self.candidate_mut(id) {

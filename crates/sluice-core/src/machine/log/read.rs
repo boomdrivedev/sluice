@@ -21,8 +21,8 @@ use super::{Accepts, Came, Claimed, Lead, Planned, Problem, Reorder};
 use crate::line::Line;
 use crate::records::{
     AskedCheck, CandidateState, CheckOutcome, Ended, FailedTask, HeldEntry, LandingCommitRecord,
-    LandingIntent, LostRun, RecordedTests, RunState, State, SystemRun, GROUP_BROKEN, NOT_NEEDED,
-    NO_SUCH_ORDER, SETTINGS_CHECK,
+    LandingIntent, LostRun, RecordedTests, RunState, State, SystemRun, UnprovenKey, GROUP_BROKEN,
+    NOT_NEEDED, NO_SUCH_ORDER, SETTINGS_CHECK,
 };
 
 /// The step that a run which did not start is said to have failed at.
@@ -984,8 +984,19 @@ impl Reads<'_> {
             every || r.checks.contains(&c.check) || c.cache_key.is_none()
         };
         let mut outcomes = BTreeMap::new();
-        let mut failed = Vec::new();
-        for c in results.iter().filter(|c| given(c)) {
+        // A task that a check was failed by comes before it, and is no check
+        // of the run itself.
+        let depended = |c: &v8::RunFinishedCheckResultsItem| {
+            let mut on = results.iter().flat_map(|r| &r.failed_dependencies);
+            !r.checks.contains(&c.check)
+                && matches!(gate_outcome(c), CheckOutcome::Failed)
+                && on.any(|name| *name == c.check)
+        };
+        let dependencies = results.iter().filter(|c| depended(c));
+        let mut failed: Vec<FailedTask> = dependencies
+            .map(|c| failed_check(c, r.system.as_deref()))
+            .collect();
+        for c in results.iter().filter(|c| given(c) && !depended(c)) {
             let outcome = match gate_outcome(c) {
                 CheckOutcome::Passed if !whole => CheckOutcome::None {
                     why: "a part of its run's results is missing".into(),
@@ -1014,6 +1025,21 @@ impl Reads<'_> {
                 self.make(line, &change);
             }
         }
+        let unkept = results
+            .iter()
+            .filter(|c| c.not_counted_reason.as_deref() == Some("record_not_saved"));
+        let unkept: Vec<NotRun> = unkept
+            .map(|c| NotRun {
+                task: c.check.clone(),
+                reason: c.error_message.clone().unwrap_or_default(),
+                key: c.cache_key.clone(),
+                file: None,
+            })
+            .collect();
+        if !unkept.is_empty() {
+            let host = e.host.clone();
+            self.make(line, &Change::ProofMissing { host, unkept });
+        }
         let not_run = not_run(&outcomes);
         let named_run = run.clone();
         // Where nothing failed and a planned check is missing, the end counts
@@ -1039,7 +1065,21 @@ impl Reads<'_> {
             self.make(line, &change);
         }
         let never_cached = results.iter().filter(|c| c.never_cached);
+        let unproven = |c: &&v8::RunFinishedCheckResultsItem| {
+            matches!(outcomes.get(&c.check), Some(CheckOutcome::Unproven))
+        };
+        let unproven = results.iter().filter(unproven).map(|c| UnprovenKey {
+            task: c.check.clone(),
+            key: c.cache_key.clone().unwrap_or_default(),
+            why: c.error_message.clone().unwrap_or_default(),
+        });
+        let unproven: Vec<UnprovenKey> = unproven.collect();
+        let none = outcomes.values().find_map(|o| match o {
+            CheckOutcome::None { why } => Some(why.clone()),
+            _ => None,
+        });
         let ended = Ended {
+            why: none.or_else(|| unproven.first().map(|u| u.why.clone())),
             timed_out: e.timed_out,
             never_cached: never_cached.map(|c| c.check.clone()).collect(),
             ..self.end(outcomes)
@@ -1059,12 +1099,13 @@ impl Reads<'_> {
         let change = Change::RunEnded {
             run,
             ended: Box::new(ended),
-            failed,
+            failed: failed.clone(),
             output: None,
             // Its checkout is the business of the computer that has it.
             left: false,
             read: Some(Box::new(RunRead {
                 detail: detail.map(Box::new),
+                unproven,
                 ..RunRead::default()
             })),
             page: e.pool_job_url.clone(),
@@ -1074,6 +1115,17 @@ impl Reads<'_> {
             host: v8::NameOrNone(e.file_host.clone()),
         });
         self.make_printing(line, &change, printed);
+        let said = failed;
+        // What its end says of each check that failed.
+        let of_run = line.failed_mut(&named_run.owner, named_run.run);
+        for f in of_run.into_iter().flatten().rev().take(said.len()) {
+            if let Some(said) = said.iter().find(|s| s.task == f.task) {
+                f.hash.clone_from(&said.hash);
+                f.unsigned.clone_from(&said.unsigned);
+                f.not_run.clone_from(&said.not_run);
+                f.failed_by.clone_from(&said.failed_by);
+            }
+        }
         // Which file each check lacks, for the lead to hold the branch on.
         let r = super::super::record::run_of(line, &named_run).map(|(_, r)| r);
         for n in r
@@ -1098,7 +1150,12 @@ impl Reads<'_> {
         let r = run_in(line, &run)?.clone();
         let why = e.error_message.clone();
         let why = why.unwrap_or_else(|| super::super::checks::LOST.into());
-        let not_run = super::super::checks::lost(&r.checks, &why);
+        // A step of its start that failed is no fault of its checks.
+        let said = match &e.failed_step {
+            Some(_) => format!("could not start: {why}"),
+            None => why.clone(),
+        };
+        let not_run = super::super::checks::lost(&r.checks, &said);
         let holder = r.holder().unwrap_or(&e.host).to_string();
         let lost = |counts| Change::RunLost {
             run: run.clone(),
@@ -1141,7 +1198,10 @@ impl Reads<'_> {
             let why = n.reason.clone();
             (n.task.clone(), CheckOutcome::None { why })
         });
-        let mut ended = self.end(outcomes.collect());
+        let mut ended = Ended {
+            why: Some(said),
+            ..self.end(outcomes.collect())
+        };
         if e.settings_refused {
             ended.settings.push(SettingsRefusal {
                 file: String::new(),
@@ -1584,6 +1644,7 @@ fn gate_outcome(c: &v8::RunFinishedCheckResultsItem) -> CheckOutcome {
     match (&c.outcome_for_gate, c.not_counted_reason.as_deref()) {
         (Gate::Failed, _) => CheckOutcome::Failed,
         (_, Some("unverified_cache_entry")) => CheckOutcome::Unproven,
+        (_, Some("record_not_saved")) if c.from_cache => CheckOutcome::Unproven,
         (Gate::Passed, None) => CheckOutcome::Passed,
         (_, reason) => CheckOutcome::None {
             why: match (&c.error_message, reason) {
@@ -1618,6 +1679,10 @@ fn failed_check(c: &v8::RunFinishedCheckResultsItem, system: Option<&str>) -> Fa
         hash: c.cache_key.clone().unwrap_or_default(),
         system: system.map(str::to_string),
         failed_by: c.failed_dependencies.clone(),
+        // Words beside a key say why the key does not count, and without one
+        // why the check has no result.
+        unsigned: c.error_message.clone().filter(|_| c.cache_key.is_some()),
+        not_run: c.error_message.clone().filter(|_| c.cache_key.is_none()),
         ..bare(&c.check)
     }
 }
@@ -1647,6 +1712,11 @@ fn result_of(
         Said::Failed => Outcome::Fail,
         Said::NoResult => return None,
     };
+    // Its key is not borne out, which its words say, so nothing is recorded
+    // under it.
+    if matches!(gate_outcome(c), CheckOutcome::Failed) && c.error_message.is_some() {
+        return None;
+    }
     let number = |n: Option<i64>| n.map(count);
     let result = TaskResult {
         task: c.check.clone(),

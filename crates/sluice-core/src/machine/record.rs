@@ -1223,6 +1223,9 @@ fn failed_of(
             settings: Vec::new(),
         });
     }
+    // A task that a check was failed by comes before it.
+    let by: BTreeSet<String> = all.iter().flat_map(|f| f.failed_by.clone()).collect();
+    all.sort_by_key(|f| !by.contains(&f.task));
     all
 }
 

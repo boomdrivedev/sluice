@@ -1401,11 +1401,19 @@ fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem>
         let (gate, reason, why) = match read {
             Some(CheckOutcome::Passed) => (Gate::Passed, None, None),
             Some(CheckOutcome::Failed) => (Gate::Failed, None, None),
-            Some(CheckOutcome::Unproven) => (Gate::NoResult, Some("unverified_cache_entry"), None),
+            Some(CheckOutcome::Unproven) => {
+                let unproven = end.read.iter().flat_map(|read| &read.unproven);
+                let mut why = unproven.filter(|u| u.task == check).map(|u| u.why.clone());
+                let reason = match beside.unkept {
+                    Some(_) => "record_not_saved",
+                    None => "unverified_cache_entry",
+                };
+                (Gate::NoResult, Some(reason), why.next())
+            }
             Some(CheckOutcome::None { why }) => {
                 let reason = match () {
                     () if why == UNCOUNTED => Some("untrusted_signer"),
-                    () if beside.unkept => Some("record_not_saved"),
+                    () if beside.unkept.is_some() => Some("record_not_saved"),
                     () => None,
                 };
                 (Gate::NoResult, reason, Some(why.clone()))
@@ -1414,7 +1422,9 @@ fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem>
                 Some(Outcome::Pass) => (Gate::Passed, None, None),
                 // Each failure that the gate counts is an outcome of the run.
                 // One that is not was read as passed, such as that of a task
-                // that failed with quarantined tests alone.
+                // that failed with quarantined tests alone. A task that
+                // failed a check by failing before it is said to have.
+                Some(Outcome::Fail) if failed.is_some() => (Gate::Failed, None, None),
                 Some(Outcome::Fail) => (Gate::Passed, None, None),
                 None => (Gate::NoResult, None, None),
             },
@@ -1424,14 +1434,19 @@ fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem>
             (Some(Outcome::Fail), _) | (None, Gate::Failed) => Said::Failed,
             (None, Gate::NoResult) => Said::NoResult,
         };
+        // The key of a result that nothing was recorded under: it is not borne
+        // out, or its record is missing.
+        let key = failed.map(|f| f.hash.clone()).or(beside.unkept.clone());
+        let key = key.filter(|key| !key.is_empty());
         let words = failed.and_then(|f| f.unsigned.clone().or(f.not_run.clone()));
         v8::RunFinishedCheckResultsItem {
             check: check.into(),
-            cache_key: result.map(|r| r.hash.clone()),
+            cache_key: result.map(|r| r.hash.clone()).or(key),
             outcome,
             outcome_for_gate: gate,
             not_counted_reason: reason.map(str::to_string),
-            from_cache: result.is_some_and(|r| matches!(r.source, Source::Replayed { .. })),
+            from_cache: matches!(read, Some(CheckOutcome::Unproven))
+                || result.is_some_and(|r| matches!(r.source, Source::Replayed { .. })),
             never_cached: ended.never_cached.iter().any(|c| c == check),
             failed_dependencies: named(failed.iter().flat_map(|f| &f.failed_by)),
             missing_input_file: beside.lacks.as_deref().map(crate::told::name),

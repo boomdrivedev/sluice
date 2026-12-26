@@ -647,6 +647,8 @@ struct Inner {
     interfere: usize,
     /// What another process does before the next commit.
     before_commit: Option<BeforeCommit>,
+    /// The head that the next submission is written with.
+    submits: Option<Rev>,
     // the deliveries of each drive's store
     /// Each drive's store, by the host that keeps it and the drive's id: its
     /// delivery events in the order added. A drive whose store syncs is
@@ -2337,6 +2339,26 @@ impl World {
         let at = inner.lines.get(&(home, branch.into())).map(|l| l.version);
         assert_eq!(at.unwrap_or_default(), read_at, "{branch} moved");
         World::put(&mut inner, branch, changes);
+    }
+
+    /// Writes `event` into `branch` with no decision, as a computer that can
+    /// write the store may.
+    pub fn says(&self, branch: &str, event: Event) {
+        let state = FakeState(self.clone());
+        let _lock = state.lock(branch).unwrap().expect("the branch's lock");
+        let commit = StoreCommit {
+            read_at: state.read_held(branch).unwrap().version,
+            events: vec![event],
+            ..StoreCommit::default()
+        };
+        let written = state.commit(branch, commit).unwrap();
+        assert!(matches!(written, Written::Written(_)), "{branch} moved");
+    }
+
+    /// The next submission is written with `head`, which no computer read
+    /// the settings of, as a sluice that makes no settings check writes it.
+    pub fn submits_unread(&self, head: &Rev) {
+        self.0.locked().submits = Some(head.clone());
     }
 
     /// Each event written so far, of every branch, in order.
@@ -6273,7 +6295,7 @@ impl State for FakeState {
     /// Every copy of the store that the fakes hold is one, so a commit is
     /// passed over exactly where the branch, or the count of numbers, moved
     /// from what it was made on.
-    fn commit(&self, branch: &str, commit: StoreCommit) -> Result<Written> {
+    fn commit(&self, branch: &str, mut commit: StoreCommit) -> Result<Written> {
         let then = self.0 .0.locked().before_commit.take();
         if let Some(then) = then {
             then(&self.0);
@@ -6298,6 +6320,11 @@ impl State for FakeState {
             return Ok(Written::Refused);
         }
         let client = inner.host.clone();
+        for event in &mut commit.events {
+            if let (Event::WorkSubmitted(e), Some(head)) = (event, inner.submits.take()) {
+                e.head_revision = head.0;
+            }
+        }
         let mut line = BranchLine::load(branch, read)?;
         for event in &commit.events {
             World::stands(&mut inner, &mut line, event, &commit.files);

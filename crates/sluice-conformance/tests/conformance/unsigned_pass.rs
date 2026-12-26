@@ -11,8 +11,8 @@
 
 use std::time::Duration;
 
-use sluice_conformance::{policy, Harness, Rig, BRANCH};
-use sluice_core::records::{Beside, CandidateState, CheckOutcome, Ended, Event, RunState, State};
+use sluice_conformance::{forge_passed, policy, Harness, Rig, BRANCH};
+use sluice_core::records::{Beside, Event, State};
 use sluice_core::Peer;
 use sluice_seams::{Outcome, Rev};
 
@@ -101,39 +101,6 @@ fn covered(h: &Harness) {
     h.settle();
     assert_eq!(h.sub(first).state, State::Landed, "{:?}", h.sub(first));
     assert!(h.doc().verified, "a verdict covers the branch");
-}
-
-/// A host that can write the state writes every run of the branch ended
-/// passed for each check it was given, naming no task, with no signed
-/// result behind it.
-fn forge_passed(h: &Harness) {
-    let state = h.sluice().seams().state;
-    let mut line = sluice_core::line::Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
-    for c in &mut line.doc.candidates {
-        c.state = CandidateState::Passed;
-        for r in &mut c.runs {
-            r.state = RunState::Ended;
-            r.ended = Some(Ended {
-                at: "2026-11-16T09:00:00Z".into(),
-                outcomes: r
-                    .checks
-                    .iter()
-                    .map(|c| (c.clone(), CheckOutcome::Passed))
-                    .collect(),
-                timed_out: false,
-                why: None,
-                untaken: false,
-                never_cached: Vec::new(),
-                settings: Vec::new(),
-                unproven: Vec::new(),
-                quarantine_unread: None,
-            });
-            r.place = None;
-            r.run = None;
-        }
-    }
-    let _g = state.lock(BRANCH).unwrap().unwrap();
-    h.w().rewrite(BRANCH, line.version, line.changes());
 }
 
 /// On a branch a verdict covers, two entries: `unit/a`, whose work

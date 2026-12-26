@@ -105,8 +105,9 @@ pub struct CheckRead {
     pub quarantined_failed: Vec<String>,
     /// The file that its key names and that the tree does not hold.
     pub lacks: Option<String>,
-    /// Its host kept no proof of its pass.
-    pub unkept: bool,
+    /// Its host kept no proof of its pass: the key of the record that is
+    /// missing, or nothing where none is named.
+    pub unkept: Option<String>,
 }
 
 /// What a runner said of a run, and what its executor refused it.

@@ -788,37 +788,7 @@ fn a_verdict_the_state_alone_holds_lands_nothing() {
     let lead = on(&h, "a");
     lead.step(BRANCH).unwrap();
     // A host that can write the state forges a pass.
-    let state = lead.seams().state;
-    let snap = state.read(BRANCH).unwrap();
-    let mut line = sluice_core::line::Line::load(BRANCH, snap).unwrap();
-    for c in &mut line.doc.candidates {
-        c.state = sluice_core::records::CandidateState::Passed;
-        for r in &mut c.runs {
-            r.state = sluice_core::records::RunState::Ended;
-            r.ended = Some(sluice_core::records::Ended {
-                at: "2026-11-16T09:00:00Z".into(),
-                outcomes: r
-                    .checks
-                    .iter()
-                    .map(|c| (c.clone(), sluice_core::records::CheckOutcome::Passed))
-                    .collect(),
-                timed_out: false,
-                why: None,
-                untaken: false,
-                never_cached: Vec::new(),
-                settings: Vec::new(),
-                unproven: Vec::new(),
-                quarantine_unread: None,
-            });
-            r.place = None;
-            r.run = None;
-        }
-    }
-    let at = line.version;
-    {
-        let _g = state.lock(BRANCH).unwrap().unwrap();
-        h.w().rewrite(BRANCH, at, line.changes());
-    }
+    sluice_conformance::forge_passed(&h);
     on(&h, "a").step(BRANCH).unwrap();
     assert!(h
         .events()

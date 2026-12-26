@@ -253,17 +253,12 @@ fn work_that_no_job_starts_for_is_refused_for_its_settings() {
         .drops_when("site:archive", |tree| tree.contains_key("site/gone"));
     let before = (h.w().launches().len(), h.tip());
     // Queued as a sluice that makes no settings check at a submit does.
+    let gone = [("site/gone", Some("1"))];
+    let head = h.work("unit/bad", "unit/bad", &gone);
     h.work("unit/bad", "unit/bad", &[("note", Some("1"))]);
+    h.w().submits_unread(&head);
     let id = h.submit("unit/bad");
-    let head = h.work("unit/bad", "unit/bad", &[("site/gone", Some("1"))]);
-    {
-        let s = h.sluice();
-        let state = s.seams().state;
-        let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
-        line.sub_mut(id).head = head;
-        let _lock = state.lock(BRANCH).unwrap().expect("the branch's lock");
-        h.w().rewrite(BRANCH, line.version, line.changes());
-    }
+    h.work("unit/bad", "unit/bad", &gone);
 
     h.w().list_fails(Some("no moon on the PATH"));
     for _ in 0..3 {

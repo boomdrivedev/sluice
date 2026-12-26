@@ -279,7 +279,7 @@ fn checks_read(read: &Report) -> BTreeMap<String, CheckRead> {
             .clone_from(&r.file);
     }
     for n in read.unkept.iter().chain(&read.unkept_replays) {
-        checks.entry(n.task.clone()).or_default().unkept = true;
+        checks.entry(n.task.clone()).or_default().unkept = Some(n.key.clone().unwrap_or_default());
     }
     checks
 }
