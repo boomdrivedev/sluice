@@ -5,44 +5,21 @@ sidebar:
   order: 3
 ---
 
-Everything sluice decides is written to plain files before it is acted
-on, in the repository's git directory, never committed and never pushed,
-readable with plain tools whether or not sluice is running.
+Everything sluice decides is written down before it is acted on. The
+record of a branch's queue is events in one store on the host,
+[the drive's store](#the-drives-store), and it stands nowhere else.
+Nothing of it is ever committed to a branch. Read it with
+[`sluice status`](/reference/commands/) and
+[`sluice overview`](/reference/commands/#sluice-overview), as text or
+with `--json`.
+
+The repository's git directory holds only what a run or a preview of
+this host needs:
 
 ```
 .git/sluice/
-  results.jsonl        every test result of the repository, with its executor
-  .next-id             the next submission's id
-  .lock                held while an id is given or a branch's records are written
-  feature/concurrent-units/
-    version            57: bumped on every write, so two rounds never both write
-    branch.json        the queue's own state, one document
-    home.json          where the queue lives: open here, moving, or closed
-                       with where it went
-    submissions/14.json
-                       a submission still in the queue, or blamed or conflicting
-    .finished/12.json  a submission landed or withdrawn, moved here unchanged
-                       once nothing still waits on it
-    finished.jsonl     one line for each submission in .finished/: its id,
-                       state and worktree
-    log.jsonl          every submission, test run, result, blame and landing, in order
-    lock               held by a round of this branch
-  .logs/feature/concurrent-units/<candidate>/run.out
-                       what each failed run printed, for the last 20 failed combinations
-  .logs/feature/concurrent-units/<candidate>/<task>.log
-                       beside it, what each failed test printed of its own; a
-                       failed test that printed nothing of its own is named by run.out
-  .logs/feature/concurrent-units/<asked>-<n>/
-                       the same of a run that `sluice check` asked for, by its
-                       ask's id and the run's number, for the last 20 such runs
-  .refused/feature/concurrent-units.json
-                       while this host's rounds can't read the branch's remote:
-                       what they couldn't read, since when, for how many rounds,
-                       and which of it the log holds yet
-  .intake/main.json    while this host can't take in a branch's pull requests:
-                       what its intake asked of GitHub and the words it was
-                       refused with, since when, for how many intakes, and
-                       which of it the log holds yet
+  .places.lock         held while a checkout's record is written
+  .intake/             the locks of taking a branch's pull requests in
   .places/<checkout>.json
                        a checkout's record: its kind, path, branch, the ports
                        it holds on the host, each name and its port, and, for
@@ -176,20 +153,27 @@ every repository on the host and never pushed:
   host/log             what the host process says: its passes, the branches
                        it passed by, its warnings; the process before's kept
                        as host/log.1
+  host/files/<digest>.d/
+                       what a failed run printed: run.out, the whole of it, and
+                       beside it <task>.log, what each failed test printed of
+                       its own; a failed test that printed nothing of its own is
+                       named by run.out. Kept for a branch's last 20 failed
+                       combinations, and for its last 20 runs that sluice check
+                       asked for
+  host/files/<digest>  a file that an event names, by the SHA-256 of its bytes
   host/repositories    the repositories the host process finds again when it
                        starts: each repository's git directory, listed by the
                        first command of sluice's that found it has sluice,
                        and never because a drive registers it
   host/stores/sluice_<drive>/
-                       each drive's store: what the host process wrote to
-                       each branch's log for the submissions of that drive,
-                       and each of their outcomes owed, every repository's,
-                       kept by the host process alone; sluice_local for the
-                       submissions that name no drive
+                       each drive's store: the queue of each branch of the
+                       drive's repositories, and each outcome owed, kept by
+                       the host process alone; sluice_local for the
+                       repositories that no drive registers
   host/stores/sluice_host/
                        sluice's store of the host: each worktree's claim,
-                       kept by the host process alone; it belongs to no
-                       drive and never syncs
+                       and where each submission was made, kept by the host
+                       process alone; it belongs to no drive and never syncs
   ports/.lock          held while a port is held or let go
   ports/held/<port>    a port a checkout holds, naming the checkout's record
   running/.lock        held while a run is counted against the bound
@@ -302,23 +286,41 @@ in its own process and answers with what the command prints
 
 ## The drive's store
 
-Each submission belongs to the drive that its submit names with
-`--drive <id>`, and its events go to that drive's store,
-`sluice_<drive>`, in `host/stores/sluice_<drive>/`. sluice never guesses
-a drive. A submission whose submit names none goes to the host's own
-drive, `local`, and its store `sluice_local`, as does one taken in from
-a pull request. No drive is named `host`, since `sluice_host` is sluice's
-store of the host, below: `sluice submit`, `sluice preview` and `sluice
-outcomes` refuse `--drive host`, and a submission that names it puts no
-event in any store.
+A repository's queues are kept in the store of the drive that registers
+the repository, or in the store of the host's own drive, `local`, where
+none does. The store of a drive `<drive>` is `sluice_<drive>`, in
+`host/stores/sluice_<drive>/`. Every branch of the repository has its
+queue there, whether the branch lives on a remote or on the host alone.
 
-Once a write of a branch's state stands, the host process adds to the
-store what the write added to the branch's log. That is a submission, a
-combination under test, a combination's result, a blame or a landing.
-Each names its repository and its branch, in the log's order. A
-submission and its blame go to its own drive's store. A combination, its
-result and its landing go once to the store of each drive among its
-submissions.
+Each thing that sluice decides of a branch is one event, `v8.Decided`: a
+submission, a combination, a run's claim and its end, a check's result, a
+blame, a landing, a change of the lead. Each names its repository, its
+branch and the host. The store holds a branch's events in one order, and
+a decision stands only where nothing it read has changed since. So two
+hosts, or two commands, never both decide the same thing.
+
+Each act outside the store, such as a push, a pool's start or a post on a
+pull request, has an event as it begins and one as it ends. After a stop,
+sluice reads whether such an act happened before it does it again, so a
+landing is never made twice.
+
+On a drive that syncs, a decision about a branch on a remote stands once
+the cloud has ordered it. Where the cloud is out of reach, a run under way
+goes on, and a submission, a claim and a landing wait. `sluice status` and
+`sluice overview` say what waits and since when, and it goes on by itself
+once the cloud answers. A branch on no remote, and a store that doesn't
+sync, wait for nothing.
+
+A repository moves to another drive only while its queues are empty.
+Until then sluice refuses it, and names the submissions that the first
+drive still holds.
+
+An outcome of a submission goes to the store of the drive that its submit
+names with `--drive <id>`, and to `sluice_local` where it names none, as
+for one taken in from a pull request. sluice never guesses a drive. No
+drive is named `host`, since `sluice_host` is sluice's store of the host,
+below: `sluice submit`, `sluice preview` and `sluice outcomes` refuse
+`--drive host`.
 
 Each preview that sluice starts belongs to the drive that its
 `sluice preview --drive <id>` names, and its events go to that drive's
@@ -361,8 +363,8 @@ worktree by its top: its branch, its socket and its claim's time, and
 once the claim ends, when and why. A claim stands while its row holds no
 end, and a later claim of the worktree replaces the row.
 
-The stores hold nothing else: no path on the host but a claim's, no
-session, no task's output and no file of the repository.
+`sluice_host` also holds where each submission was made: its worktree's
+path, its session and its trace. No drive's store holds those.
 
 The host process alone opens each store, and keeps it open for as long
 as it runs. It shuts each store before it ends and before it hands over
@@ -378,8 +380,8 @@ drive's store has no backend, and nothing of it leaves the host. The
 host process reads the files again at each write to the drive, so a host
 attached while it runs syncs from that write on. Where an account's
 `host.toml` doesn't read and none that reads names the drive, the store
-stays closed: the write stands, `host/log` names the file and the store,
-and the next write tries again. `sluice_local` never syncs, and reads no
+stays closed and nothing is written to it. `host/log` names the file and
+the store, and the next write tries again. `sluice_local` never syncs, and reads no
 `host.toml`.
 
 `sluice host` opens the store of each drive that a `host.toml` names as
@@ -418,81 +420,64 @@ made for an ask has the ask's id, so its start, its up and its end are
 the version 2 events above. An ask stopped before its preview started
 has an end and no start.
 
-Every reader still reads a branch's queue from the branch's state, and
-each round still decides from it. A write to the store that fails leaves
-the branch's write standing, and the host process says so in `host/log`,
-naming the store and the branch; for a preview's event, it leaves the
-preview as it is, and names the store and the preview. An outcome is the
-one event tried again: it waits in `branch.json`'s `outbox` until it
-stands in the store. Removing `host/stores/` loses each outcome still
-owed, and where each worktree's confirmations stand.
+Every command that shows or changes a queue asks the host process, which
+reads the store. A write to the store that fails changes nothing: the
+command or the round says so, and `host/log` names the store and the
+branch. Removing `host/stores/` loses each queue that no synced drive
+holds, each outcome still owed and each worktree's claim.
 
-## A branch whose state is on its remote
+## A branch on a remote
 
-A branch with a `remote`, in a policy with
-[`[signers]`](/reference/configuration/#signersname-who-may-sign-results),
-keeps its state on that remote as refs. Every host that submits to the
-branch reads the same queue, and none of them has to be running for the
-rest to go on:
+The queue of a branch on a remote is in the drive's store, as every
+branch's is. Several hosts share one queue only through a drive that
+syncs: each reads and writes the same events, and none of them has to be
+running for the rest to go on. The remote holds only the commits that the
+hosts exchange, and who leads each branch:
 
 ```
-refs/sluice/state/<branch>       one commit: the branch's files above, branch.json,
-                                 home.json, submissions/, .finished/, log.jsonl
-                                 and version, replaced on every write
-refs/sluice/runs/<signer>        each signer's signed results, only ever added to:
-                                 <combination>/<system>/<n>.json, one run's results
-                                 in a signed envelope
-refs/sluice/ids                  the next submission's id, for every host
 refs/sluice/heads/<commit>       a submitted head, only where another host leads its
                                  branch or its host may not lead it, until the
                                  submission leaves the queue
 refs/sluice/combinations/<branch>/<id>
                                  a combination, only while a run of it is open to
                                  another live host or a pool's job
-refs/sluice/logs/<branch>/<id>   what a failed combination's run printed, run.out,
-                                 beside what each of its tests printed, <task>.log,
-                                 for the last 20; an asked run's, by its id
-                                 and its number, a4-0, for the last 20 more
-refs/sluice/hosts/<host>         a host's sign of life and the room it has, rewritten
-                                 by that host alone
-refs/sluice/set-aside            results an older sluice set aside, which nothing
-                                 reads: every result counts under its key
+refs/sluice/lead/<branch>        who leads the branch: one commit with lead.json,
+                                 which names the host, its copy of the store and
+                                 how many times the lead was taken
 ```
 
-A write to a branch's state is a push that the remote takes only if the
-ref is still the commit the round read, so the version rule below holds
-across hosts. A signer's results are added on top of whatever its ref
-holds, so two hosts that sign as one signer never lose each other's.
-What only this host keeps, its locks, its runs' tasks and copies of the
-logs it kept, is in `.git/sluice-remote/<remote>/`. A result moon
-replayed is signed as a replay, with `replayed` set, and counts only
-through a pass that a signer the branch trusts ran for the same key.
-Beside them, `refused/<branch>.json` holds what this host's
-rounds couldn't read of the remote while that lasts, as `.refused/` does
-for a branch whose state is on the host, and `intake/<branch>.json` what
-this host couldn't take in of the branch's pull requests on GitHub, as
-`.intake/` does.
+A host fetches them under `refs/sluice-fetched/<remote>/`.
 
-Read any of it with git, on any host:
+One host at a time leads a branch on a remote: it forms the combinations,
+judges them and lands. The lead keeps the branch by an event of its own at
+least once in [`[peers] lease`](/reference/configuration/#peers) while a
+run is live. Where another host of the same drive reads no new event for
+one lease by its own clock, and there is work, it takes the lead. Its
+event stands first, then the lead ref names it, then it reads the branch,
+and only then does it act. Where the branch's policy names
+[`[signers]`](/reference/configuration/#signersname-who-may-sign-results),
+only a host whose key it lists takes the lead.
 
-```sh
-git fetch origin '+refs/sluice/*:refs/sluice-fetched/origin/*'
-git show refs/sluice-fetched/origin/state/main:branch.json
-git ls-tree -r refs/sluice-fetched/origin/runs/box
-```
+Each landing moves the branch and its lead ref in one push, all or
+nothing. A host that lost the lead while it slept has its late push
+refused whole: the branch hasn't moved, and nobody is blamed.
 
-sluice's host process reads `results.jsonl` once for its life, each
-time from where it last read it, and the whole file again only where
-it shrank or was replaced. It reads each signer's ref as its last fetch
-brought it, checking each signed record's signature once. A command
-asks it for the results it needs, by a check's key, a combination or a
-task, and reads none of these itself.
+A host whose store doesn't sync with the lead's takes nothing over by
+itself, and a submit there is refused and names the host that leads.
+[`sluice branch lead`](/reference/commands/#sluice-branch) shows who
+leads a branch, and moves the lead by hand.
+
+What each host says of itself, its sign of life and the room it has, is an
+event of the store too.
+
+Each result of a check is an event as well: whether it ran or was
+replayed, on which host, and what its executor held it to. Where the
+branch has signers, the signed result stands beside it.
 
 No landing, removal of a branch or release of a checkout takes a result
-out of `results.jsonl` or a signed record off a signer's ref. A result
-belongs to its check's key and its system, not to a branch, so a pass a
-removed branch recorded still counts for any branch whose tree gives
-that check the same key.
+out of the store. A result belongs to its check's key and its system, not
+to a branch, so a pass a removed branch recorded still counts for any
+branch whose tree gives that check the same key.
 
 A signed result is an [in-toto](https://in-toto.io) statement in a
 [DSSE](https://github.com/secure-systems-lab/dsse) envelope. Each test
@@ -501,16 +486,15 @@ test's key. The predicate holds each outcome, the branch, the
 combination, and what the signer claims of the run: its executor,
 whether it was confined, and its system. It also holds what the
 executor held the run to, its memory, network and container engine,
-and its grant, each left out where it held none. A statement signed
-before these has neither, and its results are weighed with no new
-run's.
+and its grant, each left out where it held none.
 
 A test's result may also name the files the test made, in `files`: each
 file's name, which starts with the test's key, and the SHA-256 of its
 bytes. Each file is one more subject, right after its test's, with that
 SHA-256 as its digest. `pushed` then says whether the run pushed those
 files to the cache. sluice counts the result the same with files or
-without, pushed or not. This version reads both and signs neither yet.
+without, pushed or not. A pool on GitHub signs both, where the policy's
+`[cache]` names a push. A host signs neither.
 Where a file, its subject or `pushed` disagrees with the rest of the
 statement, sluice counts none of the run's results.
 
@@ -525,76 +509,18 @@ its [`[signing]`](/reference/configuration/#signing) names. sluice counts a resu
 only once the signature checks against a signer the branch's policy
 names.
 
-## Where a branch's queue lives
-
-A branch's queue has one home: this host's own files, or its remote's
-refs. `home.json`, beside `branch.json` in each, says which, and every
-sluice process reads the branch where it says, whatever a later policy
-names:
-
-```json
-{
-  "schema": "sluice/home@1",
-  "at": "origin",
-  "chosen_at": "4f6fe55f9e",
-  "state": "open"
-}
-```
-
-`at` is `here` for this host's own files, or the remote's name.
-`chosen_at` is the revision whose policy chose it. A branch with no home
-anywhere gets one with its first write: on its remote where its policy
-names `[signers]` and a `remote` for it, in this host's own files
-otherwise. A host with no state of a branch finds its home on the
-remote, as the host process last fetched it.
-
-When a landing brings a policy naming another home, the next round
-writes the move: `state` becomes `moving`, with `moving` saying where
-to, the revision whose policy named it and since when. From then on no
-combination is formed or started; those under test go on and land. Once
-none is under test, the round carries every live submission to the new
-home, with its number and its state. It carries no outcome: each stays
-in the store of its submission's drive, owed or confirmed as it was,
-under the same key and number. A worktree's inbox and a tool's own saved
-position read it as before. The
-new home's `home.json` names where it came from in `came_from`, with
-each number as it was and as it is. The old one is `closed`, its
-`closed` naming the home that took the queue and each submission it
-carried; its finished submissions, its index and its log stay where
-they are. A move stopped between its writes is finished by the next
-round, carrying nothing twice. A landing that names the open home again
-before anything is carried ends the move.
-
-A carried submission keeps its number where the new home's branch holds
-none of that number, and the new home's count goes past it. One whose
-number the new home's branch already holds takes the next number there,
-and its record names the number it had in `was` and the home it came
-from in `carried_from`. `sluice status <n>` and `sluice wait <n>` on the
-host that held it follow it under the number it has now.
-
-When a branch on its remote stops naming `[signers]`, its queue comes
-home to each host's own files. The host that keeps it closes the remote
-home, `closed.to` being `here`, and carries what it submitted; every
-other host carries what it submitted the first time it runs a round of
-the branch, and the remote home's `closed.carried` names each submission
-with the host that took it. A submission whose host has not run sluice
-since stays readable in the closed home, and `sluice status <n>` says it
-waits for that host to take it home.
-
 ## A branch's own record
 
-`branch.json` holds the queue's own state: the revision its
-combinations are formed on, the combinations, a landing under way and
-the outcomes still to deliver. Two fields say what a round reads the
-branch against:
+From a branch's events sluice works out the branch's own record: the
+revision its combinations are formed on, the combinations, a landing
+under way and what it still owes. The parts below are what a round
+decides from, and `sluice status` and `sluice overview` show most of
+them. Three fields say what a round reads the branch against:
 
 - `landed`: the revision every later read of the branch must contain.
   A landing sets it to the revision it landed, `sluice branch accept`
   to the revision accepted, and `sluice branch create` to the revision
-  it made the branch at. A record an older sluice wrote has none. The
-  next round takes the log's last `landed` line, or the revision the
-  queue was last formed on when that one lacks the landing, as for a
-  branch deleted and made again.
+  it made the branch at.
 - `held`: while the revision the branch was last read at lacks
   `landed`, `{"read": "10e4791a2b", "lacks": "c43609b8e1", "since":
   "2026-10-23T09:16:40Z"}`. Nothing is formed or landed on the branch
@@ -608,24 +534,13 @@ branch against:
   holds, `null` when it has none. Each host writes only its own entry,
   and takes it out on the round that sets its branch to `landed`.
 
-All three are left out when there is nothing to say, so
-`sluice/branch@1` is unchanged, and an older sluice reading them passes
-over them.
+All three are left out when there is nothing to say.
 
 `made_from` names the branch `sluice branch create` made this one from,
 such as `"main"`, which the branch follows unless its rules give
 [`follow_base = false`](/reference/configuration/#follow_base).
 Making the branch again from another sets it to that one. It's left out
-for a branch sluice didn't make, and in a record an older sluice wrote,
-so such a branch follows nothing.
-
-`owed_takes` lists each take a landing on this branch still owes a
-branch that follows it, by that branch and the revision the landing
-made: `[{"branch": "bolt/x", "head": "8079db3c55"}]`. The write that
-records the landing writes it, and a take leaves it once it's in its
-branch's state. A round that stops between the two leaves the take
-here, and the branch's next round writes it before anything else. It's
-left out when it's empty.
+for a branch sluice didn't make, which follows nothing.
 
 `covered_by` names the result that covers the revision the combinations
 are formed on, which each landing beside the queue names in its commit:
@@ -635,9 +550,8 @@ result landed as, in full, and the rest are its own words. A landing
 through the queue sets it to its own result, and a landing beside keeps
 it, so landings beside in a row all name the same result. It is left
 out when something other than sluice moved the branch, or a landing
-changed the gate. A record an older sluice wrote has none;
-the branch then lands nothing beside the queue until its next landing
-through the queue names a result.
+changed the gate. The branch then lands nothing beside the queue until its
+next landing through the queue names a result.
 
 `refused_writes` holds the writes sluice's protection refused on the
 branch, one for each host, ref and command, each host writing its own:
@@ -652,21 +566,18 @@ written as `<revision>`. `from` and `to` are the last refused write's,
 show those refused in the last day; read them there, since this form
 is sluice's own. The field is left out when it is empty.
 
-`kept`, on a branch whose state is on its remote, is when the host that
-keeps it last wrote its state, by that host's own clock. Every write it
-makes sets it, and while a run of the branch is claimed or under test it
-writes `kept` alone every half lease, so no other host takes the branch
-while it is alive. It is left out where no host keeps the branch.
+`lead` names the host that leads a branch on a remote, `take` how many
+times the lead was taken, and `kept` when the lead last kept the branch,
+by its own clock. All three are left out on a branch on no remote.
 
-`proof_missing` holds, on a branch whose state is on its remote, each
-reason a host's runs kept no proof of a test that passed, while it
+`proof_missing` holds, on a branch with signers, each reason a host's runs kept no proof of a test that passed, while it
 stands, one for each host and reason: `[{"host": "build-1", "why": "it
 passed, but nothing the run kept proves it ran: moon's manifest of it
 is not in /home/me/app/.moon/cache, where moon kept none of the run's
 manifests", "since": "2026-11-09T09:16:40Z", "runs": 3}]`. `since` is when the first such run was read, and `runs`
 counts that host's runs it touched. A reason leaves the list with its
 `proof-kept` event. No round, gate or landing reads it. The field is
-left out when it is empty, and an older sluice passes over it.
+left out when it is empty.
 
 `key_held` holds the branch's hold on a test whose key names a file the
 combination doesn't have as the test read it, while it stands
@@ -685,17 +596,17 @@ hold.
 `gate_held` holds the required checks that nothing gives, while
 submissions wait on them: a gate of the branch's own policy requires
 each, and no task of the branch's own tree gives it.
-`{"entries": [{"gate": "main", "entry": "#gone", "line": 12}], "at":
-"10e4791a2b", "ids": [7, 8], "since": "2026-12-22T09:16:40Z"}`. `gate`
-is the pattern of the `[branches]` table, `line` is the check's line in
-`.config/sluice.toml`, and `at` is the branch's revision a round last
-read them at. `ids` lists the submissions that wait. Nobody is blamed,
+`{"entries": [{"check": "#gone", "why": "no task of main has the tag
+gone, which the gate of main requires (.config/sluice.toml line 12)"}],
+"at": "10e4791a2b", "ids": [7, 8], "since": "2026-12-22T09:16:40Z"}`.
+`check` is the check, and `why` says what the branch lacks: the gate that
+requires the check and its line. `at` is the branch's revision a round
+last read them at. `ids` lists the submissions that wait. Nobody is blamed,
 and sluice tests none of them again until a revision of the branch adds
 the task or stops requiring the check. A round that reads a new revision
 keeps only the checks that nothing gives yet. A `setup` of the branch's own
-policy that sluice does not know has an entry too, its `entry` the key,
-its `gate` empty, and `why`. The field is left out when no
-submission waits so, and an older sluice passes over it.
+policy that sluice does not know has an entry too, its `check` the key.
+The field is left out when no submission waits so.
 
 `start_failures` holds each host and pool whose runs of the branch could
 not start, the queue's own fault, while it stands, one for each host or
@@ -719,20 +630,18 @@ A round reads `next_at` and `first`: it gives the host or pool no run of the
 branch on that system before `next_at`, while the first combination is
 still `first`. A wait with `asked` holds only checks asked for. One
 without it holds them too, unless its `step` is `setup`, since each tree
-names its own setup. A fault
-an older sluice wrote has no `next_at`, and holds nothing.
-No gate or landing reads the list, and nobody is blamed for it.
+names its own setup. No gate or landing reads the list, and nobody is blamed for it.
 
 A host leaves the list, on every system, when it starts a run of the
 branch. A pool leaves it on one system, at the end of a job there that
 started its run, whatever the run came to. The job's own start isn't
 enough, since the machine's setup follows it. Each logs `started-again`.
 `sluice status <branch>` shows each. The field is left out when it
-is empty, and an older sluice passes over it.
+is empty.
 
 ## A combination and its runs
 
-`candidates` in `branch.json` holds each combination under test, with
+The branch's record holds each combination under test, with
 its `state`: `formed`, `testing`, `passed`, `failed`, `timed-out`, or
 `not-passed`, a combination one of whose runs no host or pool that
 could take it was there to take before its time limit. A `not-passed`
@@ -771,7 +680,7 @@ stops at any point leaves the next one what to do:
   lists the tests the run reported that their runner never caches, such
   as `["root:commits"]`. A landing takes a result of one only from this
   combination, and `sluice check` only from its revision. It is left out
-  when there are none, and an end written by an older sluice has none. An
+  when there are none. An
   end with no `outcomes` is a pass only under a runner with tasks, on a branch
   that requires none; anywhere else its checks are run again. A run whose
   tree requires a check no task gives has `settings`, each refusal the
@@ -786,7 +695,7 @@ combination's runs.
 
 ## The checks asked for
 
-`asked` in `branch.json` holds what
+`asked` in the branch's record holds what
 [`sluice check`](/reference/commands/#sluice-check) asked for, one ask
 for each revision of the branch. It is left out where nothing was asked.
 Each ask has:
@@ -805,18 +714,12 @@ Each ask has:
   address of a pool's job.
 - `not_run_runs`, how many runs in a row gave a check no result. At
   three, the check reads failed, with no result.
-- `published`, `true` once every host can fetch the revision, on a branch
-  whose state is on its remote.
 - `error`, what stopped the last round from going on with the ask.
 
 A run of an ask never holds up a combination or a landing. A host
 starts one only with the room that the queue leaves. The branch keeps
 each ask with a run still to end, and the last 20 whose runs all
 ended. The results stay as every result does, under each check's key.
-
-A queue that moves to another home takes its asks with it, and waits
-for none of their runs. A run that the old home alone could read ends
-with no result, and runs again in the new one.
 
 ## A landing the forge refused
 
@@ -850,8 +753,8 @@ refused](/reference/commands/#a-landing-the-forge-refused)).
   "tested": { "combination": "e20a6f9b48", "on": "c41e8f2d90", "submissions": [12, 13] },
   "result": "failed",
   "failed": [ { "task": "tests:t-batch-cards", "hash": "5c0e97aa21",
-               "log": ".git/sluice/.logs/feature/concurrent-units/c7/tests:t-batch-cards.log" } ],
-  "run_logs": [ { "log": ".git/sluice/.logs/feature/concurrent-units/c7/run.out" } ]
+               "log": "~/.local/state/sluice/host/files/5c0e97aa…d1.d/tests:t-batch-cards.log" } ],
+  "run_logs": [ { "log": "~/.local/state/sluice/host/files/5c0e97aa…d1.d/run.out" } ]
 }
 ```
 
@@ -871,12 +774,13 @@ A task a required test depends on is listed among them where it ran and
 failed, and the task runner skipped the required test for it: that task
 is the one to fix. The required test is listed too, with `failed_by`
 naming the tasks it depends on that failed, and no `hash` or `log`,
-since it never ran:
+since it never ran. Where more tasks failed than it names,
+`failed_by_left_out` counts the rest:
 
 ```json
 "failed": [
   { "task": "api:integration", "hash": "8c41a0e7d2",
-    "log": ".git/sluice/.logs/main/c4/api:integration.log" },
+    "log": "~/.local/state/sluice/host/files/8c41a0e7…d2.d/api:integration.log" },
   { "task": "root:integration", "failed_by": ["api:integration"] }
 ]
 ```
@@ -886,25 +790,17 @@ where what the run printed is kept, its `run.out`, with its `system`
 where the branch's policy names systems. A failed test that printed
 nothing of its own, as a `[tests] command`'s test, has that `run.out` as
 its `log`. A run whose output was gone before sluice read it has no
-`log`. A submission never blamed has no `run_logs`, nor does a record an
-older sluice wrote.
-
-A submission a move carried under another number has `was`, the number
-it had, and `carried_from`, the home it came from, `here` or a remote's
-name ([where a branch's queue lives](#where-a-branchs-queue-lives)).
-Both are left out otherwise.
+`log`. A submission never blamed has no `run_logs`.
 
 A test with neither `hash` nor `failed_by` was left without a result:
 skipped for another reason, never reached or cut off by the time limit.
 Or it could not run, and then its `not_run` says why. A test read as
 failed because its key both passed and failed has `flaky`, as
 [`sluice overview --json`](/reference/commands/#sluice-overview)
-gives it. A record written by an older sluice has no `failed_by`.
+gives it.
 
-On a branch whose state is on its remote, a test is failed under a key
-the combination's tree doesn't bear out. Its `unsigned` gives why, in
-the words of the profile that read the task runner's record of it. A
-record written by an older sluice has no `unsigned`:
+On a branch with signers, a test is failed under a key the combination's tree doesn't bear out. Its `unsigned` gives why, in
+the words of the profile that read the task runner's record of it:
 
 ```json
 "failed": [
@@ -913,7 +809,7 @@ record written by an older sluice has no `unsigned`:
 ]
 ```
 
-On a branch whose state is on its remote, a landing reads each passed
+On a branch with signers, a landing reads each passed
 test again from the signed results. A test whose pass no signed result
 the gate counts bears out is failed with no `hash`, and its
 `unsigned_pass` gives why, naming the branch's policy and the signers it
@@ -924,8 +820,7 @@ combination lands with nothing run where the landing asks again what it
 changes, and no test reads it. So does one test, named by itself or by a
 tag, that no signed result is there for: it passes only where the landing
 reads that the combination can't change it. What the state says of the
-test's run counts for nothing. A record written by an older sluice has
-no `unsigned_pass`:
+test's run counts for nothing. For example:
 
 ```json
 "failed": [
@@ -942,8 +837,7 @@ check`, with no `hash` or `log`: no test of its combination ran. Its
 `settings` lists each refusal with its `file`, and with its `line`, its
 `gate` and its `entry` where it has them, `why`, and `sluice`, the version
 of the sluice that judged it. One that breaks a rule of sluice's for a
-release has `rule`, the rule's name. A record written by an older sluice
-has no `settings`:
+release has `rule`, the rule's name:
 
 ```json
 "failed": [
@@ -958,7 +852,6 @@ has no `settings`:
 many times this worktree has submitted to this branch. `from.worktree`
 is the branch the work was submitted from; `from.path` is the worktree
 itself, for a reader to match a submission to the session that made it.
-A submission written by an older sluice has no `path`.
 
 `from.host` is the host the submit ran on, by the name its peers know
 it by, and `from.session` is the session it ran in. Under herdr that's
@@ -991,25 +884,18 @@ it stands:
 its reader's position reaches it, by its own confirmation or a later
 one's, at `confirmed`. `handed` lists each time it was handed over and
 how; `known` says whether anything has been confirmed under the
-reader's name. A submission by name, a withdrawn one, one not decided,
-and one whose outcome an earlier sluice kept in the branch's state have
-none.
+reader's name. A submission by name, a withdrawn one and one not
+decided have none.
 
-A submission written by an older sluice may hold `delivered` and
-`delivered_to`, or `told` and `told_to`: sluice reads none of them, and
-drops them the next time it writes a live submission. An outcome the
-round has yet to push waits in `branch.json`'s `outbox`, each item
-holding it under the key `told`, which an older sluice on another host
-still reads. The notice of a [hold on a
+An outcome that isn't in its store yet waits in the branch's record until
+it is. The notice of a [hold on a
 check](/reference/commands/#a-check-that-holds-the-branch) waits there
-too, though it's no outcome: `{"id": "12:held-20261222T101500Z",
-"submission": 12, "told": {"outcome": "held", "check": "root:format",
-"file": "src/lib.rs"}}`.
+too, though it's no outcome.
 
 A submission that landed beside the queue, because no required check
 reads its changes, has `"beside": true`, and `covered_by`, the result
-that covered the revision it landed on, in the form `branch.json` gives
-it. Its notice reads `[sluice] #15
+that covered the revision it landed on, in the form the branch's
+record gives it. Its notice reads `[sluice] #15
 landed on feature/concurrent-units as 4e1a07c beside the queue: no
 required check reads its changes.` A submission can wait all the same,
 though no check reads its changes on the branch as it is. Then it has
@@ -1025,15 +911,11 @@ the longer combination it waits for, by its submissions, and when the
 hold runs out. Nothing reads it to decide; the round decides from the
 branch's record, where each combination that passed has `passed_at`.
 
-A submission that has landed or been withdrawn moves, unchanged, from
-`submissions/` to `.finished/` in the same write that records its outcome,
-once no combination or landing still names it. A round, `sluice
-overview`, `sluice` alone and `sluice status <branch>` read only the
-branch's own record, `submissions/` and `finished.jsonl`, so they cost
-the size of the queue, not of the branch's history. `sluice status <id>`
-reads a finished submission's one file, and `sluice status <branch>
---all` reads them all. Records written by an older sluice move on the
-branch's next write.
+The record keeps each submission that has landed or been withdrawn.
+`sluice status <id>` shows one, and `sluice status <branch> --all` lists
+them all. A round, `sluice overview`, `sluice` alone and `sluice status
+<branch>` read the live ones only, so they cost the size of the queue, not
+of the branch's history.
 
 A pull request's submission comes from `pull/<n>`, its number on
 GitHub, in place of a worktree: `"from": { "agent": "agent-2",
@@ -1065,20 +947,14 @@ To a branch with pull requests, the submission is the pull request's,
 from `pull/<n>` with `head` the branch.
 
 A withdrawn submission has `"withdrawn": { "by": "operator", "at":
-"2026-10-11T09:30:02Z" }`: who withdrew it, and when. An older sluice
-withdrew a host's own submissions of its branch's pull requests when it
-found another host taking them in, a hand-over, and gave such a
-submission's `withdrawn`, and its log line, `"handed_over_to": "build-2"`,
-that host; one older still gave none, and its `by` reads `build-2 takes
-main's pull requests in`. sluice reads `handed_over_to` and no longer
-writes it. Such a submission holds no pull request: the host that keeps
-the branch submits it again at its latest commit.
+"2026-10-11T09:30:02Z" }`: who withdrew it, and when.
 
 ## The log
 
-One event per line. A test is logged when it runs, a failure exactly
-like a pass, and a replayed result is logged as a replay, never as a
-run:
+The branch's record keeps a log, which sluice works out from the branch's
+events: one line for each thing that happened. A test is logged when it
+runs, a failure exactly like a pass, and a replayed result is logged as a
+replay, never as a run:
 
 ```json
 {"schema":"sluice/log@1","event":"ran","combination":"9ab3d07c11","task":"tests:t-after","hash":"4d1e22b0c9","outcome":"pass","host":"build-1"}
@@ -1090,7 +966,7 @@ run:
 ```
 
 `landing` is written before the branch moves and `landed` after, so a
-round that crashes between the two is finished correctly by the next
+round that stops between the two is finished correctly by the next
 one. A landing the forge refused is logged once for each of the
 forge's distinct words, `forge_refused`, however many rounds push it:
 
@@ -1111,17 +987,6 @@ number among the combination's runs:
 {"schema":"sluice/log@1","event":"closed","combination":"9ab3d07c11","system":"macos-arm64","run":1}
 ```
 
-A move of the queue between its homes is logged as it is written:
-`moving` in the home it leaves, naming where to and the revision whose
-policy chose it; `stayed` there when a later policy names that home
-again; and `carried` in the home that took the queue, each submission's
-number as it was and as it is now:
-
-```json
-{"schema":"sluice/log@1","event":"moving","to":"origin","chosen_at":"4f6fe55f9e"}
-{"schema":"sluice/log@1","event":"carried","to":"origin","numbers":{"52":52,"53":61}}
-```
-
 `pending` is logged once when the round's push isn't taken, with `why`
 in the words of whatever didn't take it, and no round tries again. A
 hand-over and a confirmation are events of the outcome's store, and
@@ -1131,13 +996,9 @@ submission and key, its way and where it reached. The way is `notice`
 `inbox` or `wait`. Where it reached is the pane, the request, the
 worktree's path or the agent. A confirmation names the reader and who
 confirmed it: `confirm`, `operator`, `resubmission` (the worktree
-submitted again), or the way that confirmed it on receipt. A log written
-by an older sluice may hold `handed`, `confirmed` and `delivered` lines;
-they read as they were written:
+submitted again), or the way that confirmed it on receipt.
 
 ```json
-{"schema":"sluice/log@1","event":"handed","id":12,"key":"12:landed","by":"notice","to":"herdr:w1:p2@/tmp/herdr/herdr.sock"}
-{"schema":"sluice/log@1","event":"confirmed","id":12,"key":"12:landed","reader":"batch-review","by":"confirm"}
 {"schema":"sluice/log@1","event":"pending","id":13,"notification":"13:failed","why":"agent is blocked"}
 ```
 
@@ -1161,7 +1022,7 @@ expires after the host's
 a week where unset. Each hand-over is an event of its own beside it, and
 so is a name the first time anything is confirmed under it.
 
-The round's outbox item for an outcome stays in `branch.json` until the
+The branch's record holds an outcome as owed until the
 outcome stands in the store. Where the store can't be written, `host/log`
 names the store and the submission, the round goes on, and the branch's
 next round tries again. A round that finds the outcome recorded already
@@ -1189,19 +1050,14 @@ shows it under its reader until someone confirms it, the operator with
 `sluice confirm <key> --as operator` for a worktree that is gone.
 
 An outcome stays in its store whatever becomes of its submission: while
-it's in the queue, once it moves to `.finished/`, and after its reader's
-position passes it. `sluice inbox`, `sluice outcomes` and `sluice status`
-read it there. Nothing of an outcome is kept in the branch's state: no
-outcome, no hand-over, no position and no number. A `deliveries.jsonl`
-that an earlier sluice left in a branch's state is neither read nor
-refused, and the outcomes it held aren't handed over; `sluice status
-<id>` and `sluice wait <id>` still give each decided submission.
+it's in the queue, once it has left it, and after its reader's position
+passes it. `sluice inbox`, `sluice outcomes` and `sluice status`
+read it there.
 
 An outcome of a submission that names no drive, decided by another
-host's round on a branch whose state is on its remote, is in that host's
-`sluice_local`, which nothing reads from here. Hosts that share a branch
-read each other's outcomes through a drive that an account's `host.toml`
-names, whose store syncs.
+host's round, is in that host's `sluice_local`, which nothing reads from
+here. Hosts that share a branch read each other's outcomes where the
+submit names a drive that syncs.
 
 `held` is logged once for each revision a held branch is read at, with
 the landing it lacks, and `accepted` when the operator accepts that
@@ -1231,8 +1087,8 @@ requiring them,
 or with no revision when no submission is left to wait:
 
 ```json
-{"schema":"sluice/log@1","event":"gate_held","entries":[{"gate":"main","entry":"#gone","line":12}],"combination":"9ab3d07c11","ids":[7]}
-{"schema":"sluice/log@1","event":"gate_hold_ended","entries":[{"gate":"main","entry":"#gone","line":12}],"revision":"8079db3c55"}
+{"schema":"sluice/log@1","event":"gate_held","entries":[{"check":"#gone","why":"no task of main has the tag gone, which the gate of main requires (.config/sluice.toml line 12)"}],"combination":"9ab3d07c11","ids":[7]}
+{"schema":"sluice/log@1","event":"gate_hold_ended","entries":[{"check":"#gone","why":"no task of main has the tag gone, which the gate of main requires (.config/sluice.toml line 12)"}],"revision":"8079db3c55"}
 ```
 
 `not_asked` names the required checks that a combination's own policy
@@ -1254,19 +1110,13 @@ this host's branch holds:
 {"schema":"sluice/log@1","event":"copy-levelled","host":"build-2","copy":"c43609b8e1"}
 ```
 
-An earlier sluice kept `forge/intake/` in the host's state, for a mark
-it pushed to the remote, `refs/sluice/intake/<branch>`. Nothing reads
-either now: the folder may be removed, and the mark deleted as the
-[pull requests guide](/guides/pull-requests/) says.
-
-`read-refused` is logged when a round can't read the branch, or its
-state, from the branch's remote, or when the host's intake can't ask
+`read-refused` is logged when a round can't read the branch from the
+branch's remote, or when the host's intake can't ask
 GitHub for the branch's pull requests. It names the host, the remote, the
 ref the round asked for and what git said, whole; an intake's line adds
 `"intake": true`, names what it asked, `<branch>'s pull requests` or
 `pull/<n>`, and says what GitHub said, and its `read-again` is so marked
-too. An intake's lines are kept apart from the rounds', in `.intake/`,
-so a round that reads the remote again ends none of them. It's logged once for each
+too. An intake's lines are kept apart from the rounds', so a round that reads the remote again ends none of them. It's logged once for each
 ref and words while that host's rounds are refused, never once a round,
 and each host logs its own. The first round on that host that reads the
 remote again logs `read-again`. `since` is when the first round was
@@ -1284,7 +1134,7 @@ result. Its combination is tested again. `not_run` lists each test the
 run left not run, with its `reason`. A test that passed in a run that
 kept no proof of it also has `key`, the key of the manifest that's
 missing. That's the test's own key, or, as its reason names, the key of
-a task it depends on. A line written by an older sluice has no `key`:
+a task it depends on:
 
 ```json
 {"schema":"sluice/log@1","event":"lost","combination":"e20a6f9b48","not_run":[{"task":"tests:t-after","reason":"it passed, but nothing the run kept proves it ran: moon's manifest of it is not in /home/me/app/.moon/cache, where moon kept none of the run's manifests","key":"4d1e22b0c9"}]}
@@ -1315,30 +1165,29 @@ of these that holds:
   reasons after this one read its results on this commit alone;
 - `its key ran only on another system`;
 - `no result of its key is signed by a signer the branch counts`, on a
-  branch whose state is on its remote, or `no result of its key is by a
-  run the branch trusts`, on a branch in a host's own files;
+  branch with signers, or `no result of its key is by a run the branch
+  trusts`, on any other branch;
 - `no result of its key is signed by a signer its [runs_on] admits`, on a
-  branch whose state is on its remote, where the policy's
+  branch with signers, where the policy's
   [`[runs_on]`](/reference/configuration/#runs_on-where-a-check-may-run)
   keeps the test elsewhere than where its key ran;
 - `no result of its key was held to this run's limits`;
 - `no result of its key was run under this run's grant`;
 - `no result the branch counts for its key is a pass`.
 
-On a branch whose state is on its remote, a replay whose key is proven
+On a branch with signers, a replay whose key is proven
 still needs a result of its own on the combination, as its landing asks
 for one. A replay with none is named here too, and `why` says what the run
 lacked: moon's manifest of the test, or of a task it depends on, or a key
 that the combination's tree doesn't bear out.
 
-A line written by an older sluice has no `keys`:
+For example:
 
 ```json
 {"schema":"sluice/log@1","event":"unproven","combination":"9ab3d07c11","tasks":["tests:t-amend"],"keys":[{"task":"tests:t-amend","key":"77aa01f3de","why":"no result of its key is signed by a signer the branch counts"}]}
 ```
 
-`proof-missing` is logged when a run on a branch whose state is on its
-remote passed a test, or replayed one, and kept no proof of it, so the pass has
+`proof-missing` is logged when a run on a branch with signers passed a test, or replayed one, and kept no proof of it, so the pass has
 no result.
 It names the host that read the run and why. The reason names whose
 manifest is missing, the test's own or one of a task it depends on, and
@@ -1383,7 +1232,7 @@ runs could not start:
 `protected` is logged once for each command a host's protection
 refused, with the `host`, the `ref`, its `from` and `to`, and `by`, the
 command as git ran it. `to` is `null` for a deletion. Each later write
-of that command refused on that host is counted in `branch.json`'s
+of that command refused on that host is counted in the record's
 `refused_writes`, with no event. A day after the last of them,
 `protected-ended` is logged with `times`, how many were refused, and
 the `first` and the `last`. The next write to the state logs it, at
@@ -1396,12 +1245,8 @@ counted on the branch, the one refused longest ago ends at once:
 {"schema":"sluice/log@1","event":"protected-ended","host":"build-1","ref":"refs/heads/main","command":"git -C /home/me/app update-ref refs/heads/main <revision> <revision>","times":2024,"first":"2026-10-30T05:50:23Z","last":"2026-11-02T16:01:20Z"}
 ```
 
-A round that can't read the branch or its state forms, starts and lands
-nothing, and says why to whoever ran it, as before. When the state is on
-the remote that refused it, the round can't write these events either.
-The host keeps them, and its first write to the state after writes them,
-each with the time it happened. So an event written late can read
-earlier than the one before it.
+A round that can't read the branch forms, starts and lands nothing, and
+says why to whoever ran it.
 
 `released` is logged when a combination's checkout is released. One
 freed at the operator's `--accept-failure` carries `accepted`, what had
@@ -1426,32 +1271,20 @@ For a worktree it also names the worktree:
 {"schema":"sluice/log@1","event":"gone","place":"session//home/me/wt/unit-c","worktree":"/home/me/wt/unit-c","ran":true}
 ```
 
-While a checkout's release is failing, `branch.json` keeps it in
+While a checkout's release is failing, the branch's record keeps it in
 `failed_releases`: its `place`, what `failed`, its `tries`, when it was
-last tried (`at`), `stopped` once it is held, and on a branch whose
-state is on its remote the `host` that made it. It leaves the list once
+last tried (`at`), `stopped` once it is held, and, on a branch on
+a remote, the `host` that made it. It leaves the list once
 it is released, freed or found gone. A worktree's or a preview's own
 release that failed is kept on its record in `.places/` or `.previews/`
 as `release_failed`, since those are the host's alone.
-
-Full example files are in the repository under
-[docs/examples/state](https://github.com/boomdrivedev/sluice/tree/main/docs/examples/state).
-
-## The version
-
-`version` is bumped on every write, and a round writes only if the
-version is still the one it read. Two rounds never both write; the one
-that loses reads again. On a branch whose state is on its remote, the
-same rule is a push with an expected old value, and it holds between
-hosts as it does between rounds on one
-([above](#a-branch-whose-state-is-on-its-remote)).
 
 ## What a landing looks like in history
 
 One merge commit per submission: first parent the branch, second parent
 the agent's head, so the agent's commits stay in history and `wt list`
 shows its worktree as merged. What was tested rides along as trailers,
-which outlive the state files:
+which outlive the store:
 
 ```console
 $ git log -1 feature/concurrent-units

@@ -228,10 +228,10 @@ waits for. Either way, `wait` is the command to start in the background,
 `sluice wait main --pull-request 41`, again for as long as it exits `5`.
 It follows the pull request by its number from any folder of the
 repository, and, once sluice queues it, its submission, whose record it
-prints under `--json` from then on. Where another host keeps the
-branch on its remote, and so takes its pull requests in, that document,
+prints under `--json` from then on. Where another host leads the
+branch, and so takes its pull requests in, that document,
 and the wait's until it ends, also gives `taken_in_by`, `{"host"}`, the
-host that keeps the branch, and `queue`, where that host holds the pull
+host that leads the branch, and `queue`, where that host holds the pull
 request: `submission` and `state` once it is taken in,
 what is `ahead` of it in that host's order, and `waits_for`, what it lacks
 before it is taken in, or taken in again. `queue.submission` is the
@@ -474,6 +474,13 @@ Name a new branch as the project names its branches: read `git branch -r`,
 the policy's `[branches."<pattern>"]` tables and any CONTRIBUTING file
 first, and pick a name the policy's patterns match. The names in this
 skill, such as `feature/x`, are placeholders, not a scheme to adopt.
+
+Where `create` is refused because an ended piece of work still holds the
+name, the refusal gives the command that frees it, `sluice branch set-aside
+<branch>`: it moves the old branch to `ended/<branch>`, with every commit
+kept. A submit refused because another host leads the branch is no fault of
+your work: submit on that host, or tell the operator, whose
+`sluice branch lead <branch> --from <host>` moves the lead.
 
 Each refusal says why; `--into <branch>` names another branch it
 landed into, and `--json` gives the revision made or deleted.

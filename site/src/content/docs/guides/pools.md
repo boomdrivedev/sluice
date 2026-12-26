@@ -1,6 +1,6 @@
 ---
 title: Running checks on a pool
-description: "Let a pool take the runs no host of yours has room for, or a system none of them runs: GitHub Actions, or a CodeBuild fleet of your own, one job per run, its checks in one step and its signature in another."
+description: "Let a pool take the runs no host of yours has room for, or a system none of them runs: GitHub Actions, one job per run, its checks in one job and its signature in another."
 sidebar:
   order: 8
 ---
@@ -11,18 +11,13 @@ no host takes: a burst your hosts can't keep up with, or a system none
 of them runs. sluice starts one job on the pool for each such run, and
 the pool's own signer signs its results, so they count as a host's do.
 
-sluice has two pools:
+The pool that starts jobs is **GitHub Actions**: each run is one workflow
+run, signed by the workflow's own identity. It suits a few runs a day, or
+a system such as macOS that none of your hosts runs. A pool can also be
+[some of your own hosts](#a-pool-of-your-own-hosts), which starts nothing.
 
-- **GitHub Actions**, which runs each run as one workflow run, signed by
-  the workflow's own identity. It suits a few runs a day, or a system
-  such as macOS that none of your hosts runs.
-- **A CodeBuild fleet** in your own AWS account, which runs each run as
-  a build on a reserved-capacity fleet of warm instances, signed by a
-  key in AWS KMS. It suits a queue whose every run goes to the pool.
-
-Either needs sluice's [GitHub App](/guides/github-app/) set up
-for the branch, and a policy with `[signers]`, so the queue lives on the
-remote where a pool's job can read it.
+GitHub Actions needs sluice's [GitHub App](/guides/github-app/) set up
+for the branch, and a policy with `[signers]`.
 
 ## When a pool takes a run
 
@@ -38,9 +33,7 @@ The run's cost on that host is what the policy's
 [`[costs]`](/reference/configuration/#costs-what-a-check-costs-a-host)
 declares for its checks, or the host's even share where a check declares
 none. So a host with four cores free has room for a run of format
-checks and none for a release build of eight. A host running a sluice
-too old to say its allocation counts as having no room, and still claims
-runs by its own count.
+checks and none for a release build of eight.
 
 While a host that could take the run is full, the run waits before it
 goes to a pool, for the pool's usual start: the time its jobs took to
@@ -49,8 +42,8 @@ starts. A
 host that stays full leaves the run to the pool at the first round past
 it. The wait counts from the last round that found room for the run, or
 else from the first round that saw it open, on the clock of the host
-that runs the queue. That host keeps the count in its own files, so a
-host that takes the queue over counts afresh from its own first round.
+that leads the branch. That host keeps the count in memory, so a host
+that takes the lead counts afresh from its own first round.
 A run that no host of its system could take, or bound for a pool with
 no usual start yet, goes to the pool at once.
 
@@ -101,28 +94,48 @@ release it. Say where that check runs in the policy, though no
 ```
 
 A pool's usual start is the median time from dispatch to start of its
-last twenty runs on the branch. The branch's state keeps those twenty
-times, each written as the host that runs the queue sees the pool's job
+last twenty runs on the branch. The branch's record keeps those twenty
+times, each written as the host that leads the branch sees the pool's job
 start. Where there are an even number of them, the lower of the two
 middle times counts.
 
-A gate that trusts the pool's signer, and a signer of your hosts that
-may claim no system, sends the pool every run. Your hosts may run the
-branch's queue, since the gate trusts their signer, and take none of its
-runs.
-That is how a branch runs every check on a CodeBuild fleet.
+A gate that trusts the pool's signer, and a signer of your hosts with
+`systems = []`, sends the pool every run. Your hosts may lead the branch,
+since the gate trusts their signer, and take none of its runs. A host
+where agents run their checks signs as a signer that names its system, or
+`sluice exec` refuses its checks. The pool then takes only the runs that
+no such host has room for:
+
+```toml
+[signers.box]
+ssh = ".config/sluice.boxes"       # hosts that only run the queue
+systems = []                       # it may claim no run
+
+[signers.sessions]
+ssh = ".config/sluice.sessions"    # hosts where agents run their checks
+systems = ["linux-x64"]            # the system those hosts are
+
+[branches.main]
+remote = "origin"
+trust = ["box", "sessions", "github"]
+systems = ["linux-x64"]
+```
+
+`sluice pool check main` says whether a host may run the branch's queue,
+and lists its pools ([`sluice pool
+check`](/reference/commands/#sluice-pool-check)).
 
 A run the pool can't take either, with no runner named for its system,
 waits for a host. When the branch's `timeout` passes with nothing able
 to take it, the combination is not passed: no one is blamed, and the
 combination is formed again.
 
-sluice claims the run, writes the claim in the branch's state, and then
-starts the pool's job, under the claim, `pool/github/12-4f2c9e1b7a30`. The next round
+sluice claims the run, writes the claim in the store, and then starts the
+pool's job, under the claim, `pool/github/12-4f2c9e1b7a30`. The next round
 starts a claim written and not started, and never starts one twice.
 The host that runs the queue reads the run as running from the job's
 own start, and its time limit counts from there.
-A job that ends with nothing recorded is a claim that lapsed: its checks
+A job that ends with no signed result is a claim that lapsed: its checks
 run again in a run of their own.
 
 ### A run the pool couldn't start
@@ -152,21 +165,14 @@ first submission withdrawn, or a landing. The fault itself stands until
 a job of the pool on that system starts its run, whatever the run comes
 to. A host that couldn't start a run waits in the same way.
 
-The run job hands over two files that say this, in the directory
-`sluice job run --out` names:
-
-- `why` says why the run has no report, as `could not start: proto
-  install: could not be run`.
-- `step` names the step that failed, on one line: `equip`, `runner`,
-  `executor`, `checkout`, `room`, `setup` or `start`. With no `step`, or
-  another word in it, sluice reads `start`.
-
-`setup` is a setup of the machine that couldn't be installed, or one the
-tree under test names that sluice can't read. That can be an older sluice
-in the job, which refuses a setup that the host running the queue knows:
-the fault then gives the version that refused it. The step that installs a
-setup writes both files itself, since `sluice job run` never ran. A job that leaves no report and no `why` is a claim that lapsed,
-and counts toward the runs in a row.
+The step is `equip`, `runner`, `executor`, `checkout`, `room`, `setup` or
+`start`. `setup` is a setup of the machine that couldn't be installed, or
+one the tree under test names that sluice can't read. That can be an older
+sluice in the job, which refuses a setup that the host leading the branch
+knows: the fault then gives the version that refused it. The sign job
+signs such a run too, so the host reads why it could not start. A job that
+leaves nothing is a claim that lapsed, and counts toward the runs in a
+row.
 
 ## A pool of your own hosts
 
@@ -236,9 +242,14 @@ github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }
 [pools.github]
 github = { workflow = ".github/workflows/sluice.yml" }
 signer = "github"
+registry = "ghcr.io"
 runners = { linux-x64 = "ubuntu-24.04", macos-arm64 = "macos-15" }
 setup = "proto"
 ```
+
+The pool leaves each signed result in its `registry`, in the package
+`<owner>/<name>/runs` of your repository, and the host that leads the
+branch reads it back. A pool without one can take no run.
 
 The signer is the workflow itself, at the branch it runs from: a result
 counts only when that workflow on that branch signed it. The pool names
@@ -286,7 +297,6 @@ names. `sluice.yml` holds two jobs:
 ```yaml
 jobs:
   checks:
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ inputs.runner }}
     permissions:
       contents: read
@@ -297,13 +307,13 @@ jobs:
       # sluice: end of your own steps
   sign:
     needs: checks
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
-      contents: read
       actions: read
+      contents: read
       id-token: write
       attestations: write
+      packages: write
     steps:
       - uses: boomdrivedev/sluice-action/sign@v1
 ```
@@ -311,7 +321,8 @@ jobs:
 - **checks**, on the system's runner. The action installs sluice, then
   the setup that the tree under test names for the pool, which
   [`sluice job setup`](/reference/commands/#sluice-job) reads
-  from the combination. Before any check starts, the job asks the
+  from the combination. The job is given its whole run as it is started,
+  and reads and writes no record of the branch. Before any check starts, the job asks the
   task runner for the combination's own list of tasks, and starts none
   where a gate of its policy requires a check no task gives. It hands
   over what it read, and the host that runs the queue reads that
@@ -325,11 +336,15 @@ jobs:
   report over. The job reads the repository and nothing else: it holds
   no key, no identity and no secret of sluice's, so nothing the
   combination's checks do can sign anything.
-- **sign**, after it, whatever it came to. It runs none of the
+- **sign**, after it, once every step of the checks job succeeded. A check
+  that failed is a result, and fails no step. It runs none of the
   combination's code. It keeps only the results whose keys the
-  combination's tree bears out, signs them with the workflow's own
-  identity through GitHub's attestations, and leaves them on the
-  workflow run. It holds no key of the app's and names no environment.
+  combination's tree bears out, pushes the files of the passed checks
+  where the policy's
+  [`[cache]`](/reference/configuration/#cache-the-push-of-a-runs-files)
+  names a push, signs the results with the workflow's own identity through
+  GitHub's attestations, and leaves them in the pool's registry. It holds
+  no key of the app's and names no environment.
 
 The host that runs the branch's queue reads the tree's setup before it
 starts the workflow. Where the tree names a
@@ -341,12 +356,11 @@ asked for at a landed revision it's a
 the step `setup`, and the host reads the tree again only once the pool's
 wait is over.
 
-That host records the run. Once the workflow run
-has completed and its sign job is done, the host downloads what the two
-jobs left on it, checks the signed result against the pool's signer,
-and writes the run's end, before the branch's next round reads it. A
+That host records the run. Once the workflow run has ended, it takes the
+signed result from the registry, checks it against the pool's signer and
+against the run it started, and writes the run's end in the store. A
 signed result that doesn't verify ends the run with no outcome, saying
-why.
+why. A landing checks the same result again.
 
 A signed result is checked on every host that reads it against the
 roots sluice carries, with nothing fetched, by the workflow and the
@@ -369,9 +383,7 @@ the network open and aren't told they're offline, and a check that
 needs the network passes there where a host would keep it off. A policy
 that names a memory limit is refused before anything runs, since the
 open executor can't hold it. A self-hosted runner can run job
-after job, and a [CodeBuild fleet](#a-codebuild-fleet)'s instance runs
-build after build, so a run on either keeps the executor the policy
-names. The action saves no cache, so no run restores what an earlier
+after job, so a run on one keeps the executor the policy names. The action saves no cache, so no run restores what an earlier
 one saved.
 
 ### What sluice needs of the workflow
@@ -389,8 +401,9 @@ must:
 
 Where a pool names `sluice.yml`, both `sluice.yml` and `sluice-pr.yml`
 must also be what `sluice init actions` writes from the policy in the
-same tree. Two things in them stay yours: your own steps between the two
-`# sluice:` lines, and `packages: write` in the `checks` job.
+same tree. One thing in them stays yours: your own steps between the two
+`# sluice:` lines. The `checks` job runs the combination's code, so sluice
+refuses `packages: write` and `id-token: write` there.
 
 sluice refuses a submission for either file only when the submission
 changes that file, or changes the settings it's written from, and the
@@ -450,33 +463,23 @@ as a step's `working-directory`, or `cd "$SLUICE_CHECKOUT"` in its
 releases it after your steps, whatever they came to. A step with no
 `if:` runs after any run that kept its report, whether its checks
 passed or failed; `if: ${{ !cancelled() }}` runs it even where the run
-kept none.
+kept none. A step of yours that fails fails the job: nothing of the run
+is signed, and its checks run again.
 
-Your steps hold the credential you give them, never one of sluice's:
-
-- **A secret of the repository's**, `${{ secrets.NAME }}`, allowed to
-  write your store's cache and nothing else.
-- **For a store on GitHub's registry**, the job's own token, given
-  `packages: write` directly below `contents: read` in the
-  `checks` job's `permissions`:
-
-  ```yaml
-      permissions:
-        contents: read
-        packages: write
-  ```
-
-  The token reaches the checks too, so keep the repository's other
-  packages out of its Actions access in each package's settings. No
-  other permission, environment or identity token belongs in the
-  `checks` job.
+Your steps hold the credential you give them, never one of sluice's: a
+secret of the repository's, `${{ secrets.NAME }}`, allowed to write your
+store's cache and nothing else. No other permission, environment or
+identity token belongs in the `checks` job. To push what passed checks
+built with the sign job's `packages: write`, name the push in
+[`[cache]`](/reference/configuration/#cache-the-push-of-a-runs-files)
+instead: no code of the combination runs beside that credential.
 
 A pull request from a fork gets no secrets and a token that only reads,
 so its `checks` job's steps push nothing. `sluice-pr.yml`'s `checks`
 job leaves the same room as `sluice.yml`'s.
 
 `sluice init actions` reads a workflow that differs only between those
-lines, and in that `packages: write`, as it writes it, and
+lines as it writes it, and
 `sluice init actions --force` keeps them when it writes a newer
 release's workflow. A line between them that would reach past the
 `checks` job's steps, such as `environment:` at the job's own
@@ -486,8 +489,7 @@ and by `sluice forge check`, which names that line of the workflow.
 An earlier sluice wrote each workflow's run job as `run`, with steps
 that install Nix and sluice and run sluice's commands. Over such a
 workflow, `sluice init actions --force` writes the jobs above, and
-carries the steps between the run job's `# sluice:` lines, and its
-`packages: write`, into `checks`. A step you added outside those lines
+carries the steps between the run job's `# sluice:` lines into `checks`. A step you added outside those lines
 is written over: move it between them first. A carried step that needs
 a tool the job no longer installs, such as Nix, is yours to change.
 
@@ -509,282 +511,17 @@ Each run holds only the required checks that may run in the pool and
 that the gate asks of its system: one that `systems_for` keeps to
 `linux-arm64` is not in the run on `linux-x64`.
 
-When the `sluice-pr` run ends, `sluice.yml`'s sign job signs what each
-system's run bears out, as it signs a claimed run. A combination that
-holds the same work reads them by key: a check whose key passed on the
-head runs nothing again. A pull request that edits `sluice.yml` runs
-its own copy of the workflow, from its own branch, so nothing it signs
-counts.
+Nothing of a pull request's own run is signed or recorded: the job shows
+the result of each check. A combination that holds the head runs each
+required check itself.
 
 A `pull_requests.checks` entry names checks other systems post. One
 that names `sluice`, or one of sluice's own checks of a task, is
-refused: a head's runs already count by key.
-
-## A CodeBuild fleet
-
-A CodeBuild pool runs on reserved-capacity fleets in your own AWS
-account: instances kept warm, one fleet for each Linux system, `linux-x64`
-and `linux-arm64`. A warm instance keeps the image layers and the
-toolchain's store between builds, so a run starts without pulling them
-again.
-
-### Write the stack
-
-The stack's builds download the release of the sluice that wrote its
-template, and write its version to `sluice.version` beside the binaries
-they unpack, so the pool's sluice has the version they pin.
-`sluice init codebuild` and `sluice pool check` need a sluice installed
-from a release, whose package names its version. A sluice built from
-source, or installed from the flake alone, has no version: each writes
-and reads nothing, and exits `2`:
-
-```console
-$ sluice init codebuild
-sluice init codebuild needs a sluice installed from a release: this sluice's package names no version (revision 8d41b7c0e5a2f3d9b6c1e4a7f0d3b8c2e5f1a9d4)
-```
-
-In a working copy of the branch, write the stack's template:
-
-```console
-$ sluice init codebuild
-.config/sluice-codebuild.yml: written, a fleet and a run project for linux-x64
-
-Then, in AWS:
-  - deploy it, as `sluice` or a name of your own:
-    aws cloudformation deploy --template-file .config/sluice-codebuild.yml --stack-name sluice --capabilities CAPABILITY_IAM --parameter-overrides StartPrincipal=<the ARN the hosts that may run the branch's queue reach AWS as> AppId=<sluice's app id> MaxCapacity=<the branch's parallel> RunPolicies=<the ARNs of the managed policies your own commands after the checks need, comma-separated, or nothing>
-  - fill the secret sluice-app-key with the app's private key:
-    aws secretsmanager put-secret-value --secret-id sluice-app-key --secret-string file://<the app's key>
-  - name the profile that assumes the stack's start role as [aws] profile on each host that may run the branch's queue
-  - then `sluice init codebuild --stack sluice`, which names the pool in .config/sluice.toml
-```
-
-It writes a fleet and a run project for each system the policy's
-`[systems]` names that CodeBuild runs on Linux, or for those
-`--systems` names, and says which systems it leaves out. A template
-that differs from what sluice writes is left as it is, with how it
-differs, unless `--force`.
-
-The template holds:
-
-- each system's **fleet**, its base and maximum instances parameters,
-  queuing a run past the maximum;
-- each system's **run project** on its fleet, with no source and its
-  buildspec inline;
-- the **sign project**, on demand, in a small container;
-- the **bucket** a run build hands its report to the sign build in;
-- the **key** in AWS KMS, `ECC_NIST_P256` for signing, aliased
-  `alias/<stack>-sign`, which only the sign build's role may sign with;
-- the **secret** for the app's private key, empty until you fill it;
-- the **rule** that starts the sign build when a run build ends;
-- the **start role**, which the hosts that may run the branch's queue
-  assume to start run builds.
-
-### Deploy it
-
-Deploy the template with the command it printed. `StartPrincipal` is
-the ARN the hosts that may run the branch's queue reach AWS as, which
-may assume the start role. `AppId` is sluice's app's id. `MaxCapacity` is the most
-instances a fleet grows to, and `BaseCapacity` the instances it keeps
-warm. `RunPolicies` names the managed policies your [own
-commands](#your-own-commands-after-the-checks) need, none by default.
-Fill the secret with the app's private key.
-
-On each host that may run the branch's queue, name the AWS profile that
-assumes the start role in the host's settings:
-
-```toml
-[aws]
-profile = "sluice-start"
-```
-
-Every call sluice makes to the fleet uses that profile, whatever profile
-the command that started sluice names. With no `[aws]`, sluice finds
-credentials as the AWS tools do.
-
-### Name the pool
-
-Then name the pool in the policy, from the stack you deployed:
-
-```console
-$ sluice init codebuild --stack sluice --region us-east-1
-.config/sluice.toml: [signers.codebuild], naming the key arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab, and [pools.codebuild] appended; a branch's `trust` names codebuild and the signer the hosts that may run its queue sign as, its `systems` naming theirs where agents run their checks on them, or `systems = []` where they only run its queue, and the branch's `systems` the systems its runs need
-```
-
-It reads the stack's key with your own AWS credentials, `--profile`
-where you name one, and appends two tables, leaving your own lines as
-they were:
-
-```toml
-[signers.codebuild]
-kms = { key = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab", public = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE..." }
-systems = ["linux-x64"]
-
-[pools.codebuild]
-codebuild = { region = "us-east-1", sign = "sluice-sign" }
-signer = "codebuild"
-runners = { linux-x64 = "sluice-run-linux-x64" }
-```
-
-The signer is the key, by its ARN, and its public half, which every host
-verifies a result with, asking AWS nothing. The pool names the stack's
-region, its sign project and the run project for each system.
-
-### Test side by side
-
-A host of yours runs the branch's queue: its rounds, and the start of
-each run on the fleet. A host runs the queue of a branch held on its
-remote only when it signs as a signer the branch's gate trusts. A
-branch whose `trust` names only the pool's signer has no host to run
-its queue, and nothing happens. Name the signers your hosts sign as,
-and trust them beside `codebuild`:
-
-```toml
-[signers.box]
-ssh = ".config/sluice.boxes"       # hosts that only run the queue
-systems = []                       # it may claim no run
-
-[signers.sessions]
-ssh = ".config/sluice.sessions"    # hosts where agents run their checks
-systems = ["linux-x64"]            # the system those hosts are
-
-[branches.main]
-remote = "origin"
-trust = ["box", "sessions", "codebuild"]
-systems = ["linux-x64"]
-batch = false
-parallel = 8
-```
-
-A signer whose `systems` is empty claims no run and counts for no
-result, whatever the run's system. So a host signing as `box` takes
-none of the branch's runs, whatever executors it has.
-
-A host where agents run their checks signs as a signer that names its
-system, here `sessions`, so the gate counts each pass it signs. The
-host that runs the queue gives such a host runs first, and the fleet
-takes only the runs no such host has room for. `sluice exec` refuses an
-agent's checks on a host signing as a signer with `systems = []`, since
-the gate would count none of their passes.
-
-A host can't sign as `codebuild`: its one key is the key in AWS KMS.
-
-A fleet runs as many runs at once as it has instances, so test each
-combination side by side at the fleet's size. `batch = false` tests each
-combination as it forms, rather than waiting to test the deepest, and
-`parallel` at the fleet's maximum keeps every instance busy. See
-[Parallel and batch](/guides/parallel-and-batch/).
-
-`sluice pool check main` reads the pool back from AWS:
-
-```console
-$ sluice pool check main
-ok      main's queue is run by a host signing as box or sessions
-ok      [pools.codebuild] is reached in us-east-1 as arn:aws:sts::111122223333:assumed-role/sluice-start/host-a
-ok      sluice-run-linux-x64 runs linux-x64 on the reserved-capacity fleet sluice-linux-x64, LINUX_EC2
-ok      sluice-run-linux-x64's buildspec is as sluice 1.2.3 writes it, cloning acme/widgets
-ok      sluice-run-linux-x64 may take 90 minutes, longer than the branch's timeout of 45
-ok      sluice-sign's buildspec is as sluice 1.2.3 writes it
-ok      the key arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab is ECC_NIST_P256, SIGN_VERIFY, and its public half is the one [signers.codebuild] lists
-```
-
-It fails naming each that does not hold, a branch whose trust names no
-signer a host signs as among them. Where the branch doesn't test side by
-side at the fleet's size, it says so, failing nothing. Land the
-policy, and the next round starts the first run on the fleet.
-
-### What a run does
-
-A run is two builds:
-
-- **The run build**, on the system's fleet. The host that runs the
-  queue starts it with the claim, the branch, the combination, the
-  system and a token of sluice's app that reads the repository for an
-  hour, and nothing else. The start role it assumes may change nothing
-  the build runs. It clones the
-  repository, starts the claimed run as a host would, and keeps its
-  report. It keeps the checkout the checks ran in for [your own
-  commands](#your-own-commands-after-the-checks), releases it after
-  them, whatever they came to, and hands its report over as a zip. It
-  holds no key and no secret.
-- **The sign build**, which the rule starts when the run build ends,
-  whatever it came to, unless someone stopped it. It runs none of the
-  combination's code. It keeps the run build's report only where its
-  SHA-256 is the one CodeBuild recorded as the run build uploaded it.
-  It keeps only the results whose keys the combination's tree bears
-  out, signs them with the key, and writes the run ended in the
-  branch's state.
-
-A run build someone stopped starts no sign build: the host that runs
-the queue ends its run with no outcome, saying the build was stopped. So does a run build no
-sign build took within the host's `[peers] alive`, naming the rule.
-
-An instance runs one build at a time. A build releases its checkout,
-and everything the run started in it, before it ends. A build CodeBuild
-stopped may end before that, so each run build starts by ending every
-container the instance runs and removing sluice's scratch and state, and
-the file naming a checkout it kept, an earlier build left. Images stay, as the instance's caches do.
-So does the sluice an earlier build installed: a run build downloads the
-release again only where the `sluice.version` beside it is missing, or
-names a version other than the one the stack pins. The runs
-an instance takes in turn share it, so a run's result claims no
-confinement.
-
-### Your own commands after the checks
-
-Each run project's buildspec, in `.config/sluice-codebuild.yml`, leaves
-room among its `post_build` commands for commands of your own after the
-checks, such as pushing what the checks built to a shared cache. Write
-them between its two `# sluice:` lines, at their indentation:
-
-```yaml
-                # sluice: your own commands, after the checks, in $SLUICE_CHECKOUT
-                - |
-                  if [ -n "${SLUICE_CHECKOUT:-}" ]; then
-                    cd "$SLUICE_CHECKOUT"
-                    ./scripts/push-cache
-                  fi
-                # sluice: end of your own commands
-```
-
-They run in the checkout the checks ran in, `cd "$SLUICE_CHECKOUT"`,
-which still holds what the checks wrote. CodeBuild runs `post_build`
-whatever the checks came to, so your commands run whether they passed
-or failed; `$CODEBUILD_BUILD_SUCCEEDING` is `0` where a command before
-them failed, a run that kept no report among them. The build releases the checkout in its `post_build` phase's
-`finally` block, after your commands, whatever they came to. Then
-deploy the stack again.
-
-Your commands hold the run build's role, never sluice's keys. Give it a
-managed policy of your own as `RunPolicies` when you deploy, allowing
-writes to your store's cache and nothing else. The role's own policy
-denies itself the signing key, the app's key, every CodeBuild action
-and every IAM action, which no policy you give it can lift. GitHub
-gives no token that writes one repository's packages alone outside
-Actions, so a store on GitHub's registry is for the GitHub Actions
-pool.
-
-`sluice init codebuild` reads a template that differs only between
-those lines as it writes it, and `sluice init codebuild --force` keeps
-each run project's commands for the same system when it writes a newer
-release's template, saying which it drops for a system it no longer
-writes. A command you added after `sluice job run` before this room
-existed would be written over: move it between the lines first. A line
-between them that would reach past the `post_build` commands, such as
-`artifacts:` at the buildspec's top level, is refused, by
-`sluice init codebuild` with `--force` or not and by
-`sluice pool check`, which names the run project and that line of the
-buildspec.
-
-### What it costs
-
-Instances bill while they run, each for an hour at least, whether or not
-a run is on them. Size the fleet's base capacity from the first runs' times
-and how long they waited, and its maximum from the branch's `parallel`.
-The sign builds run on demand, for a minute or two each.
+refused: sluice runs the required checks on the combination itself.
 
 ## With every host off
 
 A pool takes runs; it doesn't run the queue. A round runs on the host
-of yours that runs the branch's queue, so with every host off a
+of yours that leads the branch, so with every host off a
 submission waits.
 Rounds run as a job of their own are [designed, not built](/roadmap/).

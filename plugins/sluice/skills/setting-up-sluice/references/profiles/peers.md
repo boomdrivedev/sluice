@@ -3,15 +3,23 @@
 **Choose it when** sessions on more than one host submit to the same branch,
 when an agent should be able to submit and switch its host off, or when a
 check must pass on more than one system (Linux and macOS, x86 and ARM).
-Every host runs the same sluice; the queue lives on the git remote, and
-there is no server.
+Every host runs the same sluice, and they share the queue through a drive
+that syncs.
 
 ## What turns it on
 
-A branch with a `remote`, in a policy that has a `[signers]` table, keeps its
-queue on that remote under `refs/sluice/`. Without `[signers]`, every branch
-keeps its queue on the host as before, and `trust` keeps listing executor
-kinds. Add signers in one reviewed landing that also rewrites `trust`.
+Two things, and both are needed:
+
+- **One drive.** Each host is attached to the same drive, which registers
+  the repository. The queue of each branch is in the drive's store, which
+  syncs between them. A host with a store of its own shares no queue: its
+  submit to a branch that another host leads is refused and names that
+  host.
+- **Signers.** A branch with a `remote`, in a policy that has a `[signers]`
+  table, counts only results that a signer it trusts signed. Without
+  `[signers]`, `trust` lists executor kinds, and a host counts only the
+  results in its own store. Add signers in one reviewed landing that also
+  rewrites `trust`.
 
 ## Keys
 
@@ -62,7 +70,8 @@ systems = ["linux-x64"]
   recorded a pass for that key on that system. `cache` in `trust` is
   ignored, with a warning.
 - A run waits for a host of its system whose signer the branch trusts, up to
-  the branch's `timeout`. GitHub Actions as a pool is designed, not built.
+  the branch's `timeout`. A pool on GitHub Actions takes a run no host has room
+  for.
 
 ## The host's own settings
 
@@ -81,14 +90,14 @@ cores = 12                         # the gate's allocation: the cores sluice may
 memory = "48G"                     # and the memory; each defaults to what the host gives sluice
 
 [peers]
-lease = "5m"   # how long a quiet host that runs the queue keeps it before another takes it
+lease = "5m"   # how long a quiet host leads a branch before another takes the lead
 alive = "2m"   # how often this host shows it is alive; a claim lapses after it
 name = "build-1" # default: the host name; set it when two hosts share one
 ```
 
 sluice's host process on a host with `[signing]` claims the runs its
-signer counts for, while it runs. A host with no `[signing]` records nothing on a branch kept on the
-remote, and says so.
+signer counts for, while it runs. A host with no `[signing]` records nothing
+on a branch with signers, and says so.
 
 Each host's sign of life gives its allocation, the cores and memory its
 runs hold, and its even share: `cores` divided by `[runs] max`, the cost
@@ -98,7 +107,9 @@ room against a run's cost on that host, in cores and in memory.
 ## Set it up, in order
 
 Each step needs the one before it. Do the host steps on every host that
-will submit or run checks.
+will submit or run checks. First, attach each host to the drive, and have
+the drive register the repository. A repository moves to a drive only while
+its queues are empty: land or withdraw what is open first.
 
 1. **On each host, make its signing key.** sluice signs with no
    passphrase to type and refuses a key whose mode is not `0600`:
@@ -133,9 +144,8 @@ will submit or run checks.
    executor kinds to signer names in `trust`, with `confined = true` where
    it said `trust = ["confined"]`. Drop `cache` from `trust`. Land it
    through sluice as any change; the gate that tests it is the branch's
-   current one. The first round after it lands moves each such branch's
-   queue to the remote, and work queued on other hosts is submitted again
-   under new ids (`sluice status <old id>` names the new one).
+   current one. The queue stays where it is. Results that nobody signed
+   count no more, so each check runs once more under a signer.
 
 5. **Start the standing executors.** On each host that should take runs
    without a session waiting, keep a clone of the repository, and have a
@@ -146,7 +156,7 @@ will submit or run checks.
    counts for, earliest first, up to `[runs] max`, and ends once none is
    left for it.
 
-6. **Check it.** `sluice overview` lists each host serving the remote, with
+6. **Check it.** `sluice overview` lists each host of the drive, with
    its signer, system, runs held and room. `sluice status <branch>` warns
    of anything in the policy it ignored. A session host with no
    `[signing]` says on every run that it records nothing. Then submit a
@@ -161,5 +171,8 @@ What can go wrong:
 - **A host's results never count.** Its signer is not in the branch's
   `trust`, or its key's line is not in the policy on the branch's current
   revision, or the branch has `confined = true` and its signer does not.
-- **Two hosts both think they run the queue.** They share a host name: set
-  `[peers] name` on one.
+- **A submit is refused and names another host.** That host leads the
+  branch from a store that doesn't sync with this one's. Attach both to one
+  drive, or have the operator run `sluice branch lead <branch> --from
+  <host>` here, which names the submissions that stay behind.
+- **Two hosts go by one name.** Set `[peers] name` on one.

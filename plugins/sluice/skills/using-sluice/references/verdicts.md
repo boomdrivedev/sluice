@@ -12,7 +12,7 @@
 | `landed` | on the branch; `landed_as` is the landing commit |
 | `failed` | blamed for a failure |
 | `conflict` | does not merge with what is ahead of it |
-| `withdrawn` | taken out, by its agent, a planner, the operator or a resubmission; an older sluice's hand-over to the host that took its pull requests in names that host in `withdrawn.handed_over_to` |
+| `withdrawn` | taken out, by its agent, a planner, the operator or a resubmission |
 | `refused` | the forge refused its landing, for a rule of its own: held with the forge's words, and pushed again at each round until the forge takes it |
 
 `failed` and `conflict` are out of the queue until you submit again.
@@ -59,8 +59,8 @@ status <branch>` shows the hold while it stands.
 failed: tests:t-batch-cards
   on feature/x + #12 + #13 (e20a6f9)
   #12 passed on its own, so the failure is from this submission
-  log of tests:t-batch-cards: .git/sluice/.logs/feature/x/c7/tests:t-batch-cards.log
-  log of the run: .git/sluice/.logs/feature/x/c7/run.out
+  log of tests:t-batch-cards: ~/.local/state/sluice/host/files/5c0e97aa…d1.d/tests:t-batch-cards.log
+  log of the run: ~/.local/state/sluice/host/files/5c0e97aa…d1.d/run.out
 the agent working in batch-review fixes it there and submits again
 ```
 
@@ -69,9 +69,9 @@ the agent working in batch-review fixes it there and submits again
 - `on <combination>`: the exact revision tested, the branch plus every
   submission ahead plus yours. A failure may come from an interaction with
   work ahead of you that passes alone.
-- The log path is under `$(git rev-parse --git-common-dir)/sluice/.logs/`
-  (`.git/sluice/` in a normal clone, `project.git/sluice/` in a bare one). The last 20 failed combinations keep
-  their logs.
+- The log is on the host, under
+  `~/.local/state/sluice/host/files/`, in one folder for each failed run.
+  The last 20 failed combinations of a branch keep their logs.
 - `log of the run`: `run.out`, what the whole run printed, the task
   runner's own lines around each test included, kept beside each test's
   own log. Open it when a test's own log doesn't say why. A test that
@@ -89,8 +89,8 @@ the agent working in batch-review fixes it there and submits again
   ```
   timed out: scripts/ci:test was running when the time limit ended the run
     on feature/x + #33 (990de53)
-    log of scripts/ci:test: .git/sluice/.logs/feature/x/c7/scripts%2Fci:test.log
-    log of the run: .git/sluice/.logs/feature/x/c7/run.out
+    log of scripts/ci:test: ~/.local/state/sluice/host/files/5c0e97aa…d1.d/scripts_ci:test.0.log
+    log of the run: ~/.local/state/sluice/host/files/5c0e97aa…d1.d/run.out
   nothing was recorded for scripts/ci:test: if the host was slow, the agent working in ci submits the same head again; if scripts/ci:test never ends, it fixes it there and submits again
   ```
 
@@ -106,7 +106,7 @@ the agent working in batch-review fixes it there and submits again
   failed: api:integration
     root:integration failed by api:integration, a task it depends on
     on feature/x + #14 (e20a6f9)
-    log of api:integration: .git/sluice/.logs/feature/x/c7/api:integration.log
+    log of api:integration: ~/.local/state/sluice/host/files/5c0e97aa…d1.d/api:integration.log
   the agent working in cards fixes it there and submits again
   ```
 
@@ -131,7 +131,7 @@ and `log`; the test it failed has `failed_by`, naming the task, and no
 
 ```json
 [ { "task": "api:integration", "hash": "8c41a0e7d2",
-    "log": ".git/sluice/.logs/feature/x/c7/api:integration.log" },
+    "log": "~/.local/state/sluice/host/files/5c0e97aa…d1.d/api:integration.log" },
   { "task": "root:integration", "failed_by": ["api:integration"] } ]
 ```
 
@@ -299,8 +299,8 @@ fails each time it is submitted:
 failed: checks:macbook-pro (flaky)
   on main + #63 (a557c99)
   checks:macbook-pro passed in this run and failed on the same inputs at 2026-10-17T15:28:04Z on 88de9be
-  log of this run: .git/sluice/.logs/main/c64/checks:macbook-pro.log
-  log of the run that failed: .git/sluice/.logs/main/c51/checks:macbook-pro.log
+  log of this run: ~/.local/state/sluice/host/files/77aa01f3…b4.d/checks:macbook-pro.log
+  log of the run that failed: ~/.local/state/sluice/host/files/4d1e22b0…c9.d/checks:macbook-pro.log
   main reads a test that passed and failed on the same inputs as failed (flaky = "fail")
 the same head lands once a real fix changes what checks:macbook-pro reads; a fail the host caused, not the test, is a fault of sluice
 ```
@@ -324,9 +324,7 @@ and `other`, the result that contradicts it: its `outcome`, `at`,
 
 A pull request your submit opened, sent back (blamed, timed out, in
 conflict or withdrawn), is marked a draft and waits for your next
-submit: nothing else takes it again in your name. A hand-over, which
-only an older sluice made, is none of these: the host that keeps the
-branch takes it again, and a wait on it follows it there. Submit again from its
+submit: nothing else takes it again in your name. Submit again from its
 worktree, with a fix or with the same commits after a time-out, and
 sluice marks it ready for review and tests it again like any other
 submission. A pull request a person opened is tested again only on new
