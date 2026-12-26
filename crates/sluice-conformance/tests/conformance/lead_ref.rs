@@ -10,7 +10,7 @@ use sluice_core::branches::RemoveRefusal;
 use sluice_core::line::Line;
 use sluice_core::records::{Event, LandingIntent, State};
 use sluice_core::{
-    Collect, LeadMoved, Peer, Sluice, Step, SubmitHead, SubmitRefusal, SubmitRequest,
+    Clock, Collect, LeadMoved, Peer, Sluice, Step, SubmitHead, SubmitRefusal, SubmitRequest,
 };
 use sluice_fakes::Unread;
 use sluice_seams::{Holder, Landed, Rev};
@@ -454,4 +454,59 @@ fn a_moved_branch_leaves_what_is_owed_in_its_old_store() {
     assert!(!on(&h, "b").keeps(BRANCH).unwrap());
     assert_eq!(before, [one]);
     assert_eq!(owed(), before);
+}
+
+/// The fakes' clock as a computer reads it whose own clock is `off` the time.
+struct Off<'a> {
+    time: &'a dyn Clock,
+    off: chrono::Duration,
+}
+
+impl Clock for Off<'_> {
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        self.time.now() + self.off
+    }
+}
+
+/// satisfies: `a-taker-measures-the-lease-by-its-own-observation`,
+/// `one-lead-advances-a-branch-at-a-time`: the clock of the lead `a` is an
+/// hour ahead, or an hour behind. `b` takes the branch one lease after it
+/// first read `a`'s newest event, by its own clock, and not before.
+#[test]
+fn the_lease_is_measured_on_the_takers_clock() {
+    for hours in [1, -1] {
+        let h = apart();
+        let clock = Off {
+            time: &h.f.clock,
+            off: chrono::Duration::hours(hours),
+        };
+        let a = || {
+            h.w().be_host("a");
+            let seams = h.sluice().seams();
+            Sluice::new(seams, &clock).as_peer(Peer {
+                name: "a".into(),
+                repository: "this-repository".into(),
+                lease: Duration::from_secs(300),
+                alive: Duration::from_secs(120),
+                signer: Some("box".into()),
+                ..Peer::default()
+            })
+        };
+        assert!(a().keeps(BRANCH).unwrap());
+        let one = led_by_a(&h);
+        assert_eq!(a().step(BRANCH).unwrap(), Step::Stepped);
+
+        // b first reads it long after a wrote it.
+        h.w().advance(chrono::Duration::minutes(30));
+        assert_eq!(on(&h, "b").step(BRANCH).unwrap(), Step::Led);
+        h.w().advance(chrono::Duration::minutes(4));
+        assert_eq!(on(&h, "b").step(BRANCH).unwrap(), Step::Led, "{hours} h");
+        assert_eq!(h.doc().lead.as_deref(), Some("a"));
+        h.w().advance(chrono::Duration::minutes(2));
+        assert_eq!(on(&h, "b").step(BRANCH).unwrap(), Step::Stepped);
+        assert_eq!(h.doc().lead.as_deref(), Some("b"), "{hours} h");
+        assert_eq!(h.w().lead_ref(BRANCH), Some(lead("b", 2)));
+        lands(&h, "b", one);
+        assert_eq!(h.w().moves().len(), 1);
+    }
 }
