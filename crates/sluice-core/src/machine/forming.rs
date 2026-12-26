@@ -31,7 +31,7 @@ impl Gate {
     /// Whether a verdict covers the branch: it stands on what sluice landed,
     /// whose tree asks for no check that the tree before it did not
     /// (`an-uncovered-revision-runs-every-required-check`).
-    pub(super) fn covered(&self, line: &Line) -> bool {
+    pub(crate) fn covered(&self, line: &Line) -> bool {
         let Some(before) = &self.before else {
             return line.doc.verified;
         };

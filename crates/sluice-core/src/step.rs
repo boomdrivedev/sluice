@@ -5666,7 +5666,8 @@ impl Sluice<'_> {
     /// it runs every check it holds. None, asking nothing, for an asked
     /// run, a run given no check by name, one that a replay nothing proved
     /// left to run again, and one of a candidate whose runs run every check.
-    /// Where the reading fails there is no answer, and the candidate becomes such a one, so that its
+    /// Where the reading fails, or the gate in force asks for more than the
+    /// one before it, there is no answer, and the candidate becomes such a one, so that its
     /// jobs narrow nothing by a reading of their own
     /// (`a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`).
     #[allow(clippy::too_many_arguments)]
@@ -5688,6 +5689,12 @@ impl Sluice<'_> {
         if c.every_check || run.checks.is_empty() || run.no_replay {
             return Ok(Some(Vec::new()));
         }
+        // No verdict covers what a reading would be of, so its job runs every
+        // check.
+        if !self.gate_at(line, rules, None)?.covered(line) {
+            return Ok(None);
+        }
+        let c = line.candidate(id).expect("read above");
         if !read.contains_key(id) {
             match self.unaffected(line, c, base, rules, Some(tests)) {
                 Ok(unaffected) => {
@@ -9084,6 +9091,67 @@ mod tests {
             deliveries: &f.deliveries,
             approvals: &f.approvals,
             quarantine: &sluice_seams::NoQuarantine,
+        }
+    }
+
+    /// A landing drops the systems of a check while a run of it waits for a
+    /// pool behind it: no verdict covers the branch then, so nothing of the run
+    /// is spared, and its job runs every check.
+    #[test]
+    fn a_run_that_waits_for_a_pool_is_spared_nothing_once_the_gate_asks_for_more() {
+        for changes in [false, true] {
+            let f = Fakes::new();
+            let on = "[tests]\nrunner = \"moon\"\n\n[branches.main]\nrequire = [\"a:test\"]\n\
+                      parallel = 2\n";
+            let of_systems = "\n[branches.main.systems_for]\n\"a:test\" = [\"macos-arm64\"]\n";
+            let systems = "\n[systems]\nmacos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
+            let (narrow, wide) = (
+                format!("{on}{of_systems}{systems}"),
+                format!("{on}{systems}"),
+            );
+            let tip = f
+                .world
+                .init("main", &[(POLICY_PATH, &narrow), ("b/lib", "1")]);
+            f.world.task("a:test", "a/");
+            let to = match changes {
+                true => wide.clone(),
+                false => format!("{narrow}\n"),
+            };
+            let base = f.world.work(&tip, &[(POLICY_PATH, Some(&to))]);
+            let revision = f.world.work(&base, &[("b/lib", Some("2"))]);
+            let clock = Moving::at_noon();
+            let s = Sluice::new(seams_of(&f), &clock);
+            let mut line = Line::load("main", sluice_seams::Snapshot::default()).unwrap();
+            line.doc.base = Some(base.clone());
+            line.doc.verified = true;
+            line.doc.named.before = Some(tip.0.clone());
+            let run = SystemRun {
+                state: RunState::Open,
+                ended: None,
+                system: Some("macos-arm64".into()),
+                ..run_ended(&["a:test"], with_none(&[], "t"), None)
+            };
+            let mut c = formed(&base, revision);
+            c.id = "2".into();
+            c.runs = vec![run];
+            line.doc.candidates.push(c);
+            let policy = s.policy_at(&base).unwrap().unwrap();
+            let rules = policy.rules_for("main").unwrap().unwrap().clone();
+            let mut read = BTreeMap::new();
+            let spared = s
+                .spared(
+                    &mut line,
+                    &base,
+                    &rules,
+                    &policy.tests,
+                    "2",
+                    0,
+                    &mut read,
+                    "t",
+                )
+                .unwrap();
+            let whole = (!changes).then(|| vec!["a:test".to_string()]);
+            assert_eq!(spared, whole);
         }
     }
 
