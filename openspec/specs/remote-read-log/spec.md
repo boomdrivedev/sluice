@@ -1,8 +1,7 @@
 # remote-read-log Specification
 
 ## Purpose
-How a read of a branch's remote that a round could not make, of the
-branch or of its state, is written to the branch's log once per cause
+How a read of a branch's remote that a round could not make is written to the branch's log once per cause
 and host with its end, so whoever reads the queue after can read its
 stalls there (133).
 

@@ -113,14 +113,15 @@ in one host's own store.
 ### Requirement: Where commits and long texts are
 
 Git SHALL hold the commits that the decisions made with their trailers,
-the lead ref, and the refs of submitted heads and combinations. A failed
-check's output and a long list of test names SHALL be in the drive's
-registry, named by digest. With no registry they SHALL be on the disk of
-the host that made them, which the event names.
+the lead ref, and the refs of submitted heads and combinations. A run's
+output and a list too long for its event SHALL be on the disk of the
+host that made them, under their digest, and the event SHALL name the
+digest and the host. The signed bundle of a pool's run SHALL be in the
+drive's registry too.
 
-#### Scenario: No registry
+#### Scenario: A failed check
 
-- **WHEN** a check fails on `studio`, and the drive has no registry
+- **WHEN** a check fails on `studio`
 - **THEN** the event names the output's digest and `studio`
 
 ### Requirement: Every list of an event has a bound
@@ -142,25 +143,12 @@ before it, and say so.
   not know
 - **THEN** sluice stops before it, and names the version that reads it
 
-### Requirement: A person's ask is an event of its own
+### Requirement: A quiet store gains signs of life alone
 
-A decision's event SHALL have the permission of a host's report. What a
-member asks on the page SHALL be an event of its own, with its own
-permission, and the branch's queue SHALL decide on it.
-
-#### Scenario: A withdrawal on the page
-
-- **WHEN** a member asks on the page to withdraw `#1`
-- **THEN** the ask is one event, and the queue's decision on it is
-  another
-
-### Requirement: The decisions of a day are counted
-
-sluice SHALL write no event while nothing happens but the signs of life
-of the hosts that can take runs. A test SHALL count the events of a
-quiet day and of a day of work.
+While nothing happens, sluice SHALL write no event but the signs of life
+of the hosts that can take runs.
 
 #### Scenario: A quiet day
 
 - **WHEN** two hosts serve a drive for a day, and nothing is submitted
-- **THEN** the store gains their signs of life alone
+- **THEN** the store gains no event but their signs of life

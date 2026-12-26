@@ -8,9 +8,11 @@ through sluice, for as long as someone may still mend the failure.
 ### Requirement: The last twenty failed combinations keep their output
 
 sluice SHALL keep the output of the failed checks of a branch's last
-twenty failed combinations, private to the drive, saved before the
-checkout is released. No status SHALL name a failed check without the
-place of its output. A passed check SHALL keep no output.
+twenty failed combinations on the host that ran them, saved before the
+checkout is released
+(`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations@6bd9c49fb96a`).
+No status SHALL name a failed check without the place of its output. A
+passed check SHALL keep no output.
 
 #### Scenario: The twenty-first
 
@@ -24,11 +26,13 @@ place of its output. A passed check SHALL keep no output.
 
 ### Requirement: A failure is read through sluice
 
-A person SHALL read a failure's output through sluice, and not by a
-fetch.
+A person SHALL find a failure's output through sluice, and not by a
+fetch. Where another host ran the check, the status SHALL name that
+host.
 
 #### Scenario: Another host
 
 - **WHEN** a check failed on `studio`, and the submitter works on
   another host of the drive
-- **THEN** sluice's command prints the output there
+- **THEN** the status there names the check, and `studio` as where its
+  output is

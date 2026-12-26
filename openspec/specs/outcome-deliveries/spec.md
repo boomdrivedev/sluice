@@ -2,8 +2,8 @@
 
 ## Purpose
 Records each decided outcome of a submission from a worktree or a pull
-request as one weir delivery among its branch's live records, keyed
-`<id>:<outcome>` and owed to the submission's work until that reader
+request as one weir delivery in the store, keyed `<id>:<outcome>` and
+owed to the submission's work until that reader
 confirms it, in a store that passes weir's pack and lets go of nothing
 but a done delivery (51; weir 100 to 113; rule core.52).
 

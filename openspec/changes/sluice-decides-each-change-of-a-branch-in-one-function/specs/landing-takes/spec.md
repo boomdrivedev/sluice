@@ -33,10 +33,10 @@ for a host that it accepts
 
 ### Requirement: A take goes through its own branch's queue
 
-A take SHALL go through the following branch's own queue and gate. It
-SHALL use the commits that the landing left in the clone, and fetch only
-where the clone lacks them. It SHALL ask no remote beyond its own push,
-and one fetch where that push's lease is refused.
+A take SHALL go through the following branch's own queue and gate, with
+the policy `auto`. It SHALL use the commits that the landing left in the
+clone, and fetch only where the clone lacks them. It SHALL ask no remote
+beyond its own push, and one fetch where that push's lease is refused.
 
 #### Scenario: On the host that landed
 
@@ -66,7 +66,7 @@ there. Beyond the landing's own calls, a landing with takes SHALL make
 at most one push for each take that lands and for each run of it that
 another machine takes, one push of the lead ref and one read for each
 change of lead, and one fetch for each refused lease or commit that a
-clone lacks. The test suite SHALL count them.
+clone lacks.
 
 #### Scenario: Three following branches
 

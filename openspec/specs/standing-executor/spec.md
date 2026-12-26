@@ -3,7 +3,7 @@
 ## Purpose
 Makes a host the operator runs, a box kept warm with its caches, take
 runs for the branches that trust its signer: `sluice run` watches the
-state on the remote and claims runs of its systems before any pool is
+drive's store and claims runs of its systems before any pool is
 started (88, 107).
 
 ## Requirements

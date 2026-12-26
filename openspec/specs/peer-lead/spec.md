@@ -1,8 +1,8 @@
 # peer-lead Specification
 
 ## Purpose
-Lets any host running sluice advance a branch whose state is on its
-remote, one at a time, and lets another take over when it stops or goes
+Lets any host running sluice advance a branch with a remote,
+one at a time, and lets another take over when it stops or goes
 quiet, so a submission reaches its outcome with no host of its submitter
 running (72 to 74, 111).
 

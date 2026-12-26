@@ -9,9 +9,9 @@ carried over, and keeps an older sluice from writing beside it.
 
 No copy of the record SHALL be a Git ref, a file of a tree or a database
 that only a server reads. So no record SHALL be pushed with a branch,
-and no signed run SHALL be in a ref. `refs/sluice` SHALL hold submitted
-heads, combinations, leads, flume's saved commits and the mark for older
-versions, and nothing else.
+and no signed run SHALL be in a ref. sluice SHALL write submitted heads,
+combinations, leads and the mark for older versions in `refs/sluice`,
+and nothing else.
 
 #### Scenario: After a day of work
 

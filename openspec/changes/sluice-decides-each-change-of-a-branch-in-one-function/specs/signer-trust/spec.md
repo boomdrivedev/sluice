@@ -17,28 +17,19 @@ until the policy names one
 
 - **WHEN** `main` has a remote and the policy has signers, and `main`
   names no `trust`
-- **THEN** no result counts for `main`, and the status says that the
-  gate trusts no signer
+- **THEN** no result counts for `main`
 
-### Requirement: A key is held for a signer in two ways
+### Requirement: The policy lists each key of a signer
 
-A signer's key SHALL be one that the policy lists for it. For a signer
-that names a pool, it SHALL be one that the host's copy of the account's
-ledger holds under that pool, in the trust domain that the policy names.
-A signer's name SHALL prove nothing
+A signer's key SHALL be one that the policy lists for it. A signer's
+name SHALL prove nothing
 (`a-run-is-taken-only-by-its-system-and-a-listed-key@5f0f60b45b6c`).
 
 #### Scenario: The name with another key
 
-- **WHEN** a result names the signer `box`, and its key is not held for
-  `box`
+- **WHEN** a result names the signer `box`, and the policy does not list
+  its key for `box`
 - **THEN** the result counts as missing
-
-#### Scenario: A pool's machine
-
-- **WHEN** the ledger's copy holds a machine's key under the pool that
-  the signer names
-- **THEN** the machine's result counts
 
 ### Requirement: Another host's unsigned result counts for nothing
 
@@ -81,14 +72,3 @@ count
 - **WHEN** a policy has `[signers]`, `main` has no remote, and the host
   has no key
 - **THEN** a submission is tested on that host and lands
-
-### Requirement: A host that cannot confine a check signs no pass
-
-A host that cannot confine its checks SHALL sign no pass. It SHALL say
-so in the status of the branch and in its own setup report.
-
-#### Scenario: No confinement
-
-- **WHEN** a host's executor cannot confine a check, and the host has a
-  signing key
-- **THEN** it signs no pass, and the status says why

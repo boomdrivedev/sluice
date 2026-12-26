@@ -9,8 +9,7 @@ is, so that no read waits for a run, a remote or another host.
 
 A read of sluice SHALL show every change that stood in the host's copy
 before the ask. The asker's own last change SHALL be in the answer. The
-read SHALL wait for that state, and for another tool's part within its
-bound, and for nothing else.
+read SHALL wait for that state and for nothing else.
 
 #### Scenario: A status after a submit
 
@@ -37,19 +36,18 @@ end.
 
 ### Requirement: A fact from outside comes with its age
 
-A fact from outside SHALL come with its age: a remote's state, or
-another tool's part where that tool does not answer within its bound.
+A fact from outside, such as a remote's state, SHALL come with its age.
 
-#### Scenario: Another tool is slow
+#### Scenario: A remote read some time ago
 
-- **WHEN** flume does not answer within its bound
-- **THEN** the answer gives the part of flume's that the host last read,
-  with its age
+- **WHEN** the host last read `main` from its remote two minutes ago
+- **THEN** the answer gives `main`'s revision there with that age, and
+  asks the remote nothing
 
 ### Requirement: A host answers from its copy while others are away
 
 A host SHALL answer from its copy of the store while the cloud or
-another host is out of reach, and say so. A status SHALL not fail
+another host is out of reach. A status SHALL not fail
 because another host is off. Each host that syncs the store SHALL read
 every state and result of a branch, as last synced. A change that has
 not synced to this host MAY be missing from its answer.
@@ -58,7 +56,8 @@ not synced to this host MAY be missing from its answer.
 
 - **WHEN** the cloud is out of reach
 - **THEN** `sluice status main` answers with what the host holds, and
-  says since when it has not synced
+  says since when a decision of `main` waits for the cloud, where one
+  does
 
 #### Scenario: The lead is off
 

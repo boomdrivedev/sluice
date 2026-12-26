@@ -1,7 +1,7 @@
 # host-clients Specification
 
 ## Purpose
-What each client of `sluice host` starts and opens. A command, `wt-submit`, the hooks and the plugins reach `sluice host` only through its socket or one subscription, and read git, the forge and AWS only through it.
+What each client of `sluice host` starts and opens. A command, `wt-submit`, the hooks and the plugins reach `sluice host` only through its socket or one subscription, and read git and the forge only through it.
 
 ## Requirements
 

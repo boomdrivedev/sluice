@@ -52,21 +52,16 @@ host SHALL write the run's state, and the job SHALL write none.
 ### Requirement: How the lead counts room
 
 The lead SHALL count its own room, and each live host's from its last
-sign of life. A host that declined the run SHALL count for nothing. A
-pool of hosts SHALL claim for itself, and the lead SHALL start nothing
-for it. Where such a pool can grow, it SHALL count as a host with room
-for its own usual start time.
+sign of life. A host that declined the run SHALL count for nothing, and
+SHALL not keep the run from a pool. A pool of hosts SHALL claim for
+itself, and the lead SHALL start nothing for it.
 
 #### Scenario: A host declined
 
-- **WHEN** `studio` has room and declined the run
-- **THEN** the lead counts `studio` for nothing for that run
-
-#### Scenario: A pool that can grow
-
-- **WHEN** a pool of hosts can grow, and none of its machines has room
-- **THEN** the lead waits that pool's usual start time before it starts
-  a job elsewhere
+- **WHEN** `studio` has room and declined the run, and no other host may
+  take it
+- **THEN** the lead counts `studio` for nothing for that run, and the
+  pool's job starts
 
 ### Requirement: Which pool the lead takes
 

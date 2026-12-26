@@ -1,30 +1,48 @@
 ## Purpose
 
-Runs each merge, test, push and post beside the branch's queue, with a
-time limit and a recorded begin and end, so that no slow call holds a
-queue and no crash repeats an effect or loses one.
+Runs each merge, test, push and post beside the branch's queue, and
+records the begin and the end of each act that others see, so that no
+slow call holds a queue and no crash repeats an effect or loses one.
 
 ## ADDED Requirements
 
 ### Requirement: Each act has a begin, an end and a time limit
 
-Each act outside the queue SHALL have a time limit, a begin in the
-record before it starts, and an end in the record after it: done,
-failed, timed out or unknown. A merge, a test, a push, a call to the
-forge and a comment are such acts. No act SHALL hold its branch's queue
-while it runs (`a-call-that-can-wait-never-holds-a-queue@86cf773b3995`).
+A push, the start of a pool's job, a check run, a comment and a report
+to the forge SHALL each be an act of the record: a begin before it
+starts, and an end after it, done, failed, timed out or unknown. A run's
+begin SHALL be its claim. Each SHALL have a time limit: a push 15
+minutes, a job's start 5 minutes, and a check run, a comment and a
+report 2 minutes each. No act SHALL hold its branch's queue while it
+runs (`a-call-that-can-wait-never-holds-a-queue@86cf773b3995`).
 
-#### Scenario: A merge that hangs
+#### Scenario: A push that hangs
 
-- **WHEN** a merge passes its time limit
-- **THEN** its end is written as timed out, the queue has gone on
-  meanwhile, and what the merge started is ended
+- **WHEN** a push passes its time limit
+- **THEN** its end is written as timed out, and the queue has gone on
+  meanwhile
 
 #### Scenario: A push
 
 - **WHEN** a landing is pushed
 - **THEN** the record holds the push's begin before the remote is
   called, and its end after
+
+#### Scenario: A merge that did not end
+
+- **WHEN** sluice host stops during a merge
+- **THEN** the record says nothing of the merge, and it is made again
+
+### Requirement: A merge has no place in the record
+
+A merge changes nothing outside the clone, so it SHALL have no place in
+the record, and SHALL be made again where it did not end.
+
+#### Scenario: A stop during a merge
+
+- **WHEN** `sluice host` stops while it merges `#4` for a combination
+- **THEN** the record holds nothing of the merge, and the next round
+  makes it again
 
 ### Requirement: Each try of an act has an id of its own
 
@@ -116,7 +134,8 @@ push happened.
 ### Requirement: A landing that the forge refused waits for its submitters
 
 A landing that the forge refused SHALL wait for its submitters, with the
-forge's words. It SHALL not be pushed blind.
+forge's words. It SHALL be pushed again at most once a minute, and each
+time only after a read of the branch.
 
 #### Scenario: A rule of the forge's
 

@@ -160,11 +160,12 @@ Point PRF-25 and three points of the fourth reader are out of scope, as proposal
 | A reading that went stale is made again | the brief | sluice-core: `a_stale_reading_is_asked_for_again`, `five_stale_readings_refuse_the_message` |
 | The queue goes on while a decision waits to stand | DEC-11 | sluice-conformance: `a_fallen_event_has_each_message_after_it_decided_again`, `no_answer_or_act_comes_before_its_event_stands` |
 | A decision that is too large is made smaller | DEC-06, DEC-07 | sluice-core: `a_landing_past_its_bound_lands_what_fits`, `only_words_a_person_reads_are_cut_with_a_count` |
-| The branch it follows decides a rule over both | DEC-13 | sluice-core: `the_followed_branch_decides_a_rule_over_both`, `a_queue_goes_on_while_it_asks_another` |
+| A take and a submission to the base never run at once | DEC-13 | sluice-core: `the_followed_branch_decides_a_rule_over_both`, `a_queue_goes_on_while_it_asks_another` |
 | Submissions keep their order | NUM-10 | sluice-core: `a_submission_under_test_is_not_overtaken`, `a_submission_keeps_its_place_when_its_host_stops` |
-| A stop at any moment loses nothing | the brief | sluice-conformance: `the_restart_cases_hold_on_sluices_function_and_acts` |
+| A stop at any moment loses nothing | the brief | sluice-store: `the_restart_cases_hold_on_sluices_function_and_acts` |
 | **outside-acts** | | |
 | Each act has a begin, an end and a time limit | DEC-14 | sluice-conformance: `an_act_past_its_limit_ends_as_timed_out`, `an_acts_begin_is_recorded_before_it_runs` |
+| A merge has no place in the record | the brief | sluice-store: `the_restart_cases_hold_on_sluices_function_and_acts` |
 | Each try of an act has an id of its own | the brief | sluice-conformance: `a_push_made_again_has_a_new_id_with_its_own_begin_and_end`, `a_restart_keeps_the_id_of_an_act_with_no_end` |
 | An act with no end is looked at before anything is done again | DEC-14, LEAD-13 | sluice-conformance: `a_new_lead_finishes_an_act_with_no_end`, `a_landing_is_never_done_twice` |
 | What is owed is read from the record | DEC-15 | sluice-core: `what_is_owed_is_worked_out_from_the_record`, `a_submission_with_an_owed_act_can_be_withdrawn` |
@@ -196,7 +197,7 @@ Point PRF-25 and three points of the fourth reader are out of scope, as proposal
 | A signal that cannot be sent is said once | a case to answer | sluice: `a_signal_that_cannot_be_sent_is_said_in_one_line` |
 | **signer-trust** | | |
 | A trust list names whose results count | PRF-17, PRF-18 | sluice-core: `a_trust_list_names_whose_results_count`, `signers_with_no_trust_list_trust_nothing` |
-| A key is held for a signer in two ways | PRF-19 | sluice-core: `a_signers_name_proves_nothing`, `a_pools_key_is_read_from_the_ledgers_copy` |
+| The policy lists each key of a signer | PRF-19 | sluice-core: `a_signers_name_proves_nothing`, `a_pools_key_is_read_from_the_ledgers_copy` |
 | Another host's unsigned result counts for nothing | PRF-21 | sluice-core: `another_hosts_unsigned_result_counts_for_nothing` |
 | Pools that start jobs, and pull requests, need signers and a remote | PRF-22, PRF-23 | sluice-conformance: `pull_requests_and_a_pool_need_no_account`, `a_pull_request_table_with_no_signers_is_refused_alone` |
 | A laptop needs no key | PRF-24, the fourth reader | sluice-core: `a_branch_with_no_remote_asks_no_key` |
@@ -208,6 +209,8 @@ Point PRF-25 and three points of the fourth reader are out of scope, as proposal
 | A drive with no account names a registry | the brief | sluice-core: `a_pool_with_no_account_and_no_registry_is_refused` |
 | Only a whole run is signed | POOL-19, POOL-20 | sluice-conformance: `a_failed_step_voids_the_run`, `a_failed_check_is_signed_as_a_fail` |
 | A late signed result is left out by the lead | the brief | sluice-store: `no_result_stands_under_a_lapsed_claim` |
+| The lead keeps only a bundle that it verified | the brief | sluice: `a_github_signers_run_counts_only_with_its_own_bundle`, `a_bundle_from_the_signers_workflow_counts` |
+| A landing reads the bundle by its digest | the brief | sluice: `a_bundle_is_read_by_its_digest_from_the_policys_registries`, `a_bundle_that_cannot_be_read_is_read_again_at_the_next` |
 | A pull request's own run is never signed | POOL-21 | sluice: `init_actions_writes_nothing_that_signs_a_pull_requests_run`, `the_sign_command_takes_a_claimed_run_alone` |
 | The repository's own steps are the run job's | POOL-22, POOL-23 | sluice-core: `a_run_job_that_asks_to_write_is_refused`; sluice: `a_repositorys_own_steps_are_the_run_jobs` |
 | **pool-choice** | | |
@@ -245,8 +248,7 @@ Point PRF-25 and three points of the fourth reader are out of scope, as proposal
 | What one host alone needs stays there | REC-07, REC-10 | sluice-store: `what_one_host_needs_never_reaches_the_drives_store` |
 | Where commits and long texts are | REC-09, REC-11 | sluice-store: `a_long_text_is_named_by_digest_and_place` |
 | Every list of an event has a bound | DEC-08, DEC-09 | sluice-store: `the_largest_decision_fits_the_stores_limit`, `a_version_it_does_not_know_stops_sluice` |
-| A person's ask is an event of its own | DEC-10 | sluice-store: `an_ask_on_the_page_is_decided_by_the_queue` |
-| The decisions of a day are counted | the brief | sluice-store: `a_quiet_day_writes_signs_of_life_alone` |
+| A quiet store gains signs of life alone | the brief | sluice-store: `a_quiet_day_writes_signs_of_life_alone` |
 | **run-records** | | |
 | A run's end is one event | DEC-04, POOL-07 | sluice-store: `a_runs_end_reads_its_claim_alone`, `no_result_stands_under_a_lapsed_claim` |
 | No check starts before its claim stands | POOL-04, POOL-05 | sluice-conformance: `no_check_starts_before_its_claim_stands`, `a_claiming_host_writes_its_runs_state` |

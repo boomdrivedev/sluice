@@ -92,37 +92,51 @@ before that event stands
 
 ### Requirement: A decision that is too large is made smaller
 
-Where the lists of a decision do not fit their bounds, sluice SHALL form
-a smaller combination or a smaller landing, or refuse the request with
-why. It SHALL never cut a list that a later decision reads. It SHALL cut
-only words that a person reads, and say how much it left out.
+One landing SHALL take at most 100 combinations, and a branch's window
+SHALL hold at most 100. Where the lists of a decision do not fit their
+bounds, sluice SHALL form a smaller combination or a smaller landing, or
+refuse the request with why. It SHALL never cut a list that a later
+decision reads. It SHALL cut only words that a person reads, and say how
+much it left out.
 
-#### Scenario: A landing of too many submissions
+#### Scenario: A landing of too many combinations
 
-- **WHEN** more submissions passed than one landing's list holds
-- **THEN** the landing takes as many as fit, in order, and the rest land
-  after it
+- **WHEN** 101 combinations in a row have passed
+- **THEN** the landing takes the first 100, and the last one lands after
+  it
 
 #### Scenario: A long failure
 
 - **WHEN** a failure's words pass their bound
 - **THEN** the words are cut, and the text says how much is left out
 
-### Requirement: The branch it follows decides a rule over both
+### Requirement: A take and a submission to the base never run at once
 
-Where a rule spans a branch and the branch that it follows, the followed
-branch's queue SHALL decide it. The other queue SHALL ask and go on with
-its other work. The allowance SHALL be a change of the followed branch,
-made before the other branch acts, and SHALL hold until that act has
-ended. Where two hosts lead the two branches, the ask and the answer
-SHALL be events of the store.
+A branch that follows a base SHALL read its base's records itself,
+before it takes the base in. A take of the base SHALL wait while a
+submission of the branch is in the base's queue, and also where the
+base's records cannot be read. A submission of the branch to its base
+SHALL be refused while a take of the base into the branch is open, and
+the refusal SHALL name the take
+(`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@ae42972515e6`).
 
-#### Scenario: A take beside a branch's own submission
+#### Scenario: The branch is being submitted
 
-- **WHEN** `bolt/x` asks `main` for leave to test a take while `bolt/x`
-  is being submitted to `main`
-- **THEN** `main`'s queue gives one of the two the turn, and the other
-  waits with nothing of it formed
+- **WHEN** `bolt/x` is in `main`'s queue, and `main` lands something
+  else
+- **THEN** the take of `main` into `bolt/x` waits until `bolt/x`'s
+  submission has left `main`'s queue
+
+#### Scenario: A take is open
+
+- **WHEN** a take of `main` is under test on `bolt/x`, and `bolt/x` is
+  submitted to `main`
+- **THEN** the submit is refused, and the refusal names the take
+
+#### Scenario: The base cannot be read
+
+- **WHEN** `bolt/x`'s host cannot read `main`'s records
+- **THEN** the take waits, and nothing of it is formed
 
 ### Requirement: Submissions keep their order
 

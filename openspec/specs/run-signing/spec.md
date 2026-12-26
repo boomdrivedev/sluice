@@ -1,8 +1,8 @@
 # run-signing Specification
 
 ## Purpose
-Lets a branch's gate know who made a result when every host writes the
-state: a result counts only when a signer the policy names has signed
+Lets a branch's gate know who made a result when several hosts write to
+one store: a result counts only when a signer the policy names has signed
 it, and what it claims about how it ran counts only when that signer may
 claim it (78, 79, 108, 27, 28, 29, 69).
 

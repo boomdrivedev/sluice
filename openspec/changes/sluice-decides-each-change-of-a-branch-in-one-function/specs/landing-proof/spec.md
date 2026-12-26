@@ -96,8 +96,8 @@ signed. It SHALL never clear a replay that no trusted pass proves.
 
 On a branch with signers and a remote, the landing SHALL verify each
 signature again. Each host SHALL verify a signature from the result, the
-policy, its copy of the account's ledger and the roots in its build. It
-SHALL ask no service.
+policy and the roots in its build. It SHALL ask no service that signs or
+that keeps a log of signatures.
 
 #### Scenario: A changed result
 
@@ -106,7 +106,8 @@ SHALL ask no service.
 
 #### Scenario: No network
 
-- **WHEN** every service is out of reach, and the host holds the results
+- **WHEN** the host has no network, and holds the results and their
+  bundles
 - **THEN** it verifies each signature
 
 ### Requirement: A result that the gate does not trust is missing
@@ -131,19 +132,18 @@ limit its combination SHALL be not passed, and nobody SHALL be blamed.
 ### Requirement: Of the results, only a trusted fail blames work
 
 Of the results of checks, only a fail that the gate trusts SHALL blame a
-submission, and only for a check that its change affects.
+submission. A missing result, a result that the gate does not trust and
+a run that never began SHALL blame nobody.
 
-#### Scenario: A trusted fail of an affected check
+#### Scenario: A trusted fail
 
-- **WHEN** `#2` changes `a/lib`, and `a:test` fails with a trusted
-  result
+- **WHEN** `a:test` fails in `#2`'s combination with a trusted result
 - **THEN** `#2` is blamed for `a:test`
 
-#### Scenario: A fail of a check it does not affect
+#### Scenario: A fail that the gate does not trust
 
-- **WHEN** `b:test` fails with a trusted result, and `#2` cannot alter
-  it
-- **THEN** `#2` is not blamed for `b:test`
+- **WHEN** `a:test` fails, and the gate does not trust the result
+- **THEN** nobody is blamed for `a:test`, and the check is missing
 
 ### Requirement: A result outlives its branch
 

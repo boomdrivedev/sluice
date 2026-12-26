@@ -46,26 +46,6 @@ SHALL give the way out of a policy that does not parse.
 - **THEN** the status names the check, the list and the command that
   pushes the mend past the queue
 
-### Requirement: A change is refused only for a fault that it brings
-
-The settings check SHALL blame a submission only for a fault that its
-change brings. Two patterns that match a branch equally closely, and
-tasks that the runner cannot list, SHALL blame nobody where the branch's
-own revision holds the same fault. The status SHALL name that fault. A
-submission that mends it SHALL be tested.
-
-#### Scenario: The branch holds the fault
-
-- **WHEN** `main` has two patterns that match `bolt/x` equally, and `#1`
-  leaves them
-- **THEN** `#1` is not blamed, and the status names both patterns
-
-#### Scenario: The change brings it
-
-- **WHEN** `#2` adds the second pattern
-- **THEN** `#2` is refused at its submit, and the refusal names both
-  patterns
-
 ### Requirement: A policy that does not parse says the way out
 
 Where the policy at a branch's own revision does not parse, sluice SHALL

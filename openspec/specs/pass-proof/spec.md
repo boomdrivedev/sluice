@@ -1,14 +1,13 @@
 # pass-proof Specification
 
 ## Purpose
-What a pass needs before it counts on a branch whose state is on its
-remote: the task runner's own record that the test ran, kept where the
+What a pass needs before it counts on a branch with a remote: the task runner's own record that the test ran, kept where the
 check profile reads it (C.6). A test that passed in a run that kept no
 such record has no result. Nothing is recorded under its key, nobody is
 blamed, and its combination is tested again within 115's bound. Why is
 read from the missing record itself. The branch's log names each such
-cause once per host and reason, with its end, and `branch.json` keeps it
-while it stands (114, 115; record 0105).
+cause once per host and reason, with its end, and the branch's records
+keep it while it stands (114, 115; record 0105).
 
 ## Requirements
 

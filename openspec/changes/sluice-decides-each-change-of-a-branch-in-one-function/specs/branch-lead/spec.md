@@ -89,8 +89,9 @@ forge.
 
 A host whose store does not sync with the lead's SHALL refuse a submit,
 a pool's start and a landing, and name the holder. A person SHALL move
-the lead by a command. That command SHALL name each open submission that
-stays behind in the old store.
+the lead by a command. That command SHALL say that open submissions stay
+behind in the old store, and SHALL name each one where the old store is
+on the same computer.
 
 #### Scenario: A second laptop
 
@@ -100,8 +101,8 @@ stays behind in the old store.
 
 #### Scenario: The move
 
-- **WHEN** a person moves the lead of `main` while `#4` and `#5` are
-  open
+- **WHEN** a person moves the lead of `main` between two stores of one
+  computer while `#4` and `#5` are open
 - **THEN** the command names `#4` and `#5` as staying in the old store,
   and moves the lead
 

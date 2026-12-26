@@ -35,11 +35,13 @@ SHALL write the run's state, whether or not it leads the branch.
 
 ### Requirement: Each host that can take runs shows that it is alive
 
-Each host that can take runs SHALL write a sign of life for the drive,
-idle or not, once in each half of its bound, with its room.
+While a branch with signers and a remote has work, each host that can
+take its runs SHALL write a sign of life for the drive, with its room,
+at least once in each half of its bound. A host with no such work MAY
+write none.
 
-#### Scenario: An idle host
+#### Scenario: A long run
 
-- **WHEN** a host has nothing to do
-- **THEN** its sign of life is there in each half of its bound, with its
-  room
+- **WHEN** a run goes on for several times the bound
+- **THEN** its host's sign of life is there in each half of the bound,
+  with its room

@@ -20,17 +20,17 @@ to amend or withdraw it, and say how it ended.
 ### Requirement: A finished submission leaves the live rows
 
 A finished submission SHALL leave the live rows once no combination and
-no landing names it and its delivery is recorded. One recent row SHALL
-stay for it, with its times.
+no landing names it. One recent row SHALL stay for it, with its times.
 
-#### Scenario: A landing whose delivery is not recorded
+#### Scenario: A combination still names it
 
-- **WHEN** `#1` landed, and its delivery is not recorded yet
+- **WHEN** `#1` was withdrawn, and a combination under test still holds
+  it
 - **THEN** `#1` is still among the live rows
 
-#### Scenario: After the delivery
+#### Scenario: Nothing names it
 
-- **WHEN** the delivery is recorded and nothing names `#1`
+- **WHEN** `#1` landed, and no combination and no landing names it
 - **THEN** `#1` has one recent row, with when it was submitted, tested
   and landed
 

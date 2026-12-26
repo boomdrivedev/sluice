@@ -1,7 +1,7 @@
 # outcome-positions Specification
 
 ## Purpose
-Numbers each branch's deliveries in one feed of weir's form, so a reader
+Numbers the deliveries in one feed of weir's form, so a reader
 of sluice's outcomes asks for those past the position it saved and keeps
 its own place, and sluice holds a position only for a reader with no
 storage of its own (`a-reader-keeps-its-own-position@d51065348f25`).
