@@ -548,15 +548,24 @@ pub(super) fn job_ended(
             leave_unfinished(report, given, job, &mut outcomes);
             false
         }
+        // The ask itself tells what a tag of it stands for.
+        (Some(ask), None) if !job.signed.is_empty() => {
+            for task in ask.tasks_of_all(given.iter().filter(|c| c.starts_with('#'))) {
+                let why = job.why.clone();
+                outcomes.entry(task).or_insert(CheckOutcome::None { why });
+            }
+            false
+        }
         (_, None) => false,
     };
     // A tag that was given is read by the checks it names, which the report
-    // tells of; a check that the job signed nothing of has no outcome, nor has
-    // a tag that no report tells of.
+    // or the ask tells of; a check that the job signed nothing of has no
+    // outcome, nor has a tag that neither tells of.
+    let told_of = job.report.is_some() || ask.is_some();
     let mut none: Vec<NotRun> = Vec::new();
     for check in given {
         outcomes.entry(check.clone()).or_insert_with(|| {
-            if check.starts_with('#') && !job.signed.is_empty() && job.report.is_some() {
+            if check.starts_with('#') && !job.signed.is_empty() && told_of {
                 return CheckOutcome::Passed;
             }
             none.push(NotRun {
