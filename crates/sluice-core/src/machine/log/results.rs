@@ -2,13 +2,16 @@
 //! record them: the end of a run, with the parts that came before it, and the
 //! end of an agent's own run.
 
+use std::collections::BTreeMap;
+
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use sluice_events::v8::{self, RunFinishedCheckResultsItem as Item};
-use sluice_seams::{Brought, CheckFigures, Enforced, Network, Outcome, Rev, SignedRun};
+use sluice_seams::{Brought, CheckFigures, Enforced, Network, Outcome, Rev, SignedRun, Source};
 
 use super::super::record::Files;
 use super::super::wire::{self, event_id};
+use super::super::Change;
 use super::write::{in_parts, named, number, same_form};
 use crate::line::Line;
 use crate::records::{RecordedTests, ResultKind, ResultLine, RESULT_SCHEMA};
@@ -16,6 +19,101 @@ use crate::records::{RecordedTests, ResultKind, ResultLine, RESULT_SCHEMA};
 /// `of` in the form `T`, whose fields are the same.
 fn form<T: DeserializeOwned>(of: impl Serialize) -> Option<T> {
     same_form(of)
+}
+
+/// What the computer that ran a run keeps of each check that it has no figures
+/// of: why, and the whole run's own. No event says them.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Unmeasured(Option<BTreeMap<String, CheckFigures>>);
+
+impl Unmeasured {
+    /// What this computer keeps of the run `run_id`.
+    pub(super) fn of(run_id: &str, files: &dyn Files) -> Unmeasured {
+        let kept = files.read(&Unmeasured::name(run_id));
+        Unmeasured(kept.and_then(|bytes| serde_json::from_slice(&bytes).ok()))
+    }
+
+    /// The name of the file, which no event says: that of the run gives it.
+    fn name(run_id: &str) -> String {
+        wire::digest(format!("figures of {run_id}").as_bytes())
+    }
+
+    /// Has `brought` keep each of `figures`, the checks that `host` ran in the
+    /// run `run_id`, that has none. The job of a pool hands over none, which
+    /// says why itself.
+    pub(super) fn keep<'a>(
+        brought: &mut Brought,
+        run_id: &str,
+        host: &str,
+        figures: impl Iterator<Item = (&'a String, &'a CheckFigures)>,
+    ) {
+        let said = |f: &CheckFigures| *f != CheckFigures::default() || !is_pool(host);
+        let none = figures.filter(|(_, f)| f.cpu_ms.is_none() && f.peak_memory.is_none());
+        let none: BTreeMap<_, _> = none.filter(|(_, f)| said(f)).collect();
+        if !none.is_empty() {
+            let document = crate::records::to_document(&none);
+            brought.small.insert(Unmeasured::name(run_id), document);
+        }
+    }
+
+    /// The figures of the check `c`, which `host` ran: where it has none, why,
+    /// as the computer that ran it keeps it, or that no other computer has it
+    /// (`a-figure-a-tool-cannot-measure-is-absent-with-its-reason`).
+    pub(super) fn figures(&self, c: &Item, host: &str) -> CheckFigures {
+        let number = |n: Option<i64>| n.and_then(|n| u64::try_from(n).ok());
+        let measured = CheckFigures {
+            cpu_ms: number(c.cpu_ms),
+            peak_memory: number(c.peak_memory_bytes),
+            ..CheckFigures::default()
+        };
+        if c.from_cache || measured != CheckFigures::default() {
+            return measured;
+        }
+        let kept = self.0.as_ref().and_then(|kept| kept.get(&c.check));
+        kept.cloned().unwrap_or_else(|| CheckFigures {
+            unmeasured: Some(match is_pool(host) {
+                true => "not measured in the pool's job".into(),
+                false => format!("not measured where it ran, on {host}"),
+            }),
+            ..CheckFigures::default()
+        })
+    }
+}
+
+/// Whether `host`, as a run's claim names it, is a job of a pool.
+fn is_pool(host: &str) -> bool {
+    host.starts_with("pool/")
+}
+
+/// Has `brought` keep what no event of `events` says of the figures of the
+/// results in `changes`, of the runs of `line` that they end.
+pub(in crate::machine) fn keep_unmeasured(
+    brought: &mut Brought,
+    line: &Line,
+    events: &[sluice_events::Event],
+    changes: &[Change],
+) {
+    let ends = events.iter().filter_map(|event| match event {
+        sluice_events::Event::RunFinished(end) => Some(end),
+        _ => None,
+    });
+    for end in ends {
+        let Some(planned) = line.doc.named.runs.get(&end.run_id) else {
+            continue;
+        };
+        let ran = changes.iter().filter_map(|change| match change {
+            Change::ResultRecorded { owner, result, .. } if *owner == planned.combination => {
+                let ran = matches!(result.source, Source::Ran { .. });
+                ran.then_some((&result.task, &result.figures))
+            }
+            _ => None,
+        });
+        let owner = line.owner(&planned.combination);
+        let holder = owner
+            .as_ref()
+            .and_then(|c| c.runs.get(planned.run)?.holder());
+        Unmeasured::keep(brought, &end.run_id, holder.unwrap_or(&end.host), ran);
+    }
 }
 
 /// The kind of an executor that no event names. No policy trusts it.
@@ -94,6 +192,7 @@ struct Run<'a> {
     revision: Rev,
     system: Option<&'a str>,
     executor: Enforced,
+    unmeasured: Unmeasured,
     /// It is an agent's own.
     own: bool,
 }
@@ -117,6 +216,7 @@ pub fn of_run(line: &Line, end: &v8::RunFinished, files: &dyn Files) -> Option<O
             end.docker_access,
             end.executor_grant.as_deref(),
         ),
+        unmeasured: Unmeasured::of(&end.run_id, files),
         own: false,
     };
     let results = all_of(line, end);
@@ -143,6 +243,7 @@ pub fn of_agent(end: &v8::AgentRunFinished, files: &dyn Files) -> OfRun {
             Some(end.docker_access),
             end.executor_grant.as_deref(),
         ),
+        unmeasured: Unmeasured::of(&end.run_id, files),
         own: true,
     };
     let results = end.check_results.iter().filter_map(form::<Item>);
@@ -188,11 +289,7 @@ impl Run<'_> {
             took_ms: number(c.duration_ms),
             attempts: c.attempt_count.and_then(|n| n.try_into().ok()),
             tests: tests_of(c, files).filter(|_| ran),
-            figures: CheckFigures {
-                cpu_ms: number(c.cpu_ms),
-                peak_memory: number(c.peak_memory_bytes),
-                ..CheckFigures::default()
-            },
+            figures: self.unmeasured.figures(c, self.host),
         })
     }
 }
@@ -227,7 +324,6 @@ pub fn signed_of(e: &v8::RunResultSigned) -> SignedRun {
         payload_type: e.payload_type.clone(),
         payload: e.payload.clone(),
         signatures: vec![(e.key_id.clone(), e.signature.clone())],
-
         bundle: e.bundle_sha256.clone(),
     }
 }
@@ -279,6 +375,9 @@ pub fn agent_run(
     let id =
         |part: &str, n: usize| event_id(&[of.id.as_bytes(), part.as_bytes(), &n.to_be_bytes()]);
     let run_id = id("run", 0);
+    let ran = lines.iter().filter(|l| l.kind == ResultKind::Ran);
+    let figures = ran.map(|l| (&l.task, &l.figures));
+    Unmeasured::keep(&mut files, &run_id, of.host, figures);
     let mut signature_event_ids = Vec::new();
     for run in signed {
         for (key_id, signature) in &run.signatures {

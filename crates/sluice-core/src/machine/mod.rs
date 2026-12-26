@@ -535,7 +535,8 @@ struct Of<'a> {
 
 /// The decision that writes `events` of the branch `line`, each with the act
 /// that it begins.
-fn decision_of(line: &Line, of: Of<'_>, events: Vec<Event>) -> Decision<Machine> {
+fn decision_of(line: &Line, mut of: Of<'_>, events: Vec<Event>) -> Decision<Machine> {
+    log::results::keep_unmeasured(&mut of.brought, line, &events, &of.changes);
     let begins = |event: &Event| matches!(event, Event::ExternalCallStarted(_));
     let after = events.iter().any(begins).then(|| {
         let mut after = line.clone();

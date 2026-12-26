@@ -995,7 +995,10 @@ impl Reads<'_> {
         // A tag names checks that only the results tell.
         let every = r.checks.is_empty() || r.checks.iter().any(|c| c.starts_with('#'));
         let given = |c: &v8::RunFinishedCheckResultsItem| {
-            every || r.checks.contains(&c.check) || c.cache_key.is_none()
+            every
+                || r.checks.contains(&c.check)
+                || c.cache_key.is_none()
+                || gate_outcome(c) == CheckOutcome::Failed
         };
         let mut outcomes = BTreeMap::new();
         // A task that a check was failed by comes before it, and is no check
@@ -1041,8 +1044,10 @@ impl Reads<'_> {
         // The job of a pool ran it where a job claimed it, and not the lead,
         // which says its end.
         let holder = r.holder().unwrap_or(&e.host);
+        let unmeasured = super::results::Unmeasured::of(&e.run_id, self.place.files);
         for c in results.iter() {
-            if let Some(change) = result_of(e, holder, c, &run.owner, self.place.files) {
+            let figures = unmeasured.figures(c, holder);
+            if let Some(change) = result_of(e, holder, c, figures, &run.owner, self.place.files) {
                 self.make(line, &change);
             }
         }
@@ -1803,6 +1808,7 @@ fn result_of(
     e: &v8::RunFinished,
     holder: &str,
     c: &v8::RunFinishedCheckResultsItem,
+    figures: CheckFigures,
     owner: &str,
     files: &dyn Files,
 ) -> Option<Change> {
@@ -1832,11 +1838,7 @@ fn result_of(
         took_ms: number(c.duration_ms),
         attempts: c.attempt_count.and_then(|n| u32::try_from(n).ok()),
         tests: tests_of(c, files),
-        figures: CheckFigures {
-            cpu_ms: number(c.cpu_ms),
-            peak_memory: number(c.peak_memory_bytes),
-            ..CheckFigures::default()
-        },
+        figures,
     };
     let executor = super::results::executor_of(
         e.confinement.as_deref(),

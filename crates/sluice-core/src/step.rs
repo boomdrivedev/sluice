@@ -43,7 +43,7 @@ use crate::line::{HoldsRuns, Line, RunOwner};
 use crate::machine::act::Begin;
 use crate::machine::checks::{
     empty, gate_of, given_checks, is_over, lost, open_runs, placed_checks, seconds_between,
-    still_waits, takes_alone, to_open, waits_there, Unaffected, UNNAMED_TESTS,
+    still_waits, takes_alone, to_open, waits_there, Unaffected, EVERY_CHECK, UNNAMED_TESTS,
 };
 use crate::machine::facts::Copied;
 use crate::machine::forming::{self, Gate};
@@ -2503,6 +2503,10 @@ impl Sluice<'_> {
             r.failed_by.retain(|f| named.holds(&f.task));
             r
         });
+        let unsigned = match unsigned {
+            Unsigned::PlannedNone if !self.may_plan_none(&base)? => Unsigned::Uncounted,
+            other => other,
+        };
         let pool = start_failures::pool_of(claim);
         let unstarted = match read.start {
             JobStart::Failed(failed) => Some(StartFailed {
@@ -4205,6 +4209,20 @@ impl Sluice<'_> {
             };
             return self.end_in(line, now, end).map(|_| ());
         }
+        // Its end says so where a report that names nothing is no pass, since
+        // no event after it does.
+        let nothing = report.tasks.is_empty()
+            && report.dependencies.is_empty()
+            && report.missing.is_empty()
+            && report.not_run.is_empty()
+            && report.failed_by.is_empty()
+            && !report.timed_out;
+        if nothing && given_checks(c, r, rules).is_empty() {
+            let at = c.on.as_ref().unwrap_or(&c.revision);
+            if !self.may_plan_none(at)? {
+                report.missing.push(EVERY_CHECK.into());
+            }
+        }
         let system = r.system.as_deref().or(home);
         let span = info_span!(
             "sluice.verdict",
@@ -4441,6 +4459,16 @@ impl Sluice<'_> {
         );
     }
 
+    /// Whether the runner of the policy at `at` can plan no task for a tree:
+    /// a suite of commands always has one, so a run of it that names none did
+    /// not run it.
+    fn may_plan_none(&self, at: &Rev) -> Result<bool> {
+        Ok(match self.policy_at(at)? {
+            Some(policy) => !self.seams.tests.one_command(&policy.tests)?,
+            None => false,
+        })
+    }
+
     /// A candidate's verdict, once every run of it has its own: passed
     /// only when every run passed
     /// (`a-pass-on-one-system-never-stands-for-another`).
@@ -4457,10 +4485,7 @@ impl Sluice<'_> {
         // each with its task.
         let may_plan_none = gate_of(&c, &gate.rules).require.is_empty()
             && c.runs.iter().any(|r| r.ended.as_ref().is_some_and(empty))
-            && match self.policy_at(&gate.at)? {
-                Some(policy) => !self.seams.tests.one_command(&policy.tests)?,
-                None => false,
-            };
+            && self.may_plan_none(&gate.at)?;
         // A run the settings check refused is read by what its tree and the
         // branch's own name, beside no check that failed on its own.
         let refused = settings_check::refused_of(&c);
