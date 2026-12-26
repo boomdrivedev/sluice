@@ -3593,7 +3593,7 @@ fn what_a_dead_lead_owes_a_drive_is_told_though_its_branch_is_gone() {
     h.w().fail_store_adds("d1", None);
     h.w().delete_branch(BRANCH);
     for _ in 0..3 {
-        on(&h, "b").round(BRANCH).unwrap();
+        on(&h, "b").step(BRANCH).unwrap();
         h.w().advance(chrono::TimeDelta::minutes(6));
     }
     assert_eq!(h.doc().lead.as_deref(), Some("b"));
