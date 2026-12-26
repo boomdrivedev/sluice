@@ -704,10 +704,10 @@ fn a_workflows_signature_is_verified_again_from_the_events_alone() {
             let held = std::cell::RefCell::new(None);
             run(a, &|_, stores| {
                 let events = stores.events(&Drive::local()).unwrap();
-                let signed = events
+                let mut signed = events
                     .into_iter()
                     .filter(|(n, _)| n == "v8.RunResultSigned");
-                let (_, newest) = signed.last().expect("the signature is in the store");
+                let (_, newest) = signed.next_back().expect("the signature is in the store");
                 let event = serde_json::from_value(newest).unwrap();
                 *held.borrow_mut() = Some(signed_of(&event));
             });
