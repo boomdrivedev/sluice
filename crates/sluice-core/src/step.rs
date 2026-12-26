@@ -1837,7 +1837,7 @@ impl Sluice<'_> {
     }
 
     /// [`Sluice::undelivered`], as the branch's lead or not.
-    fn undelivered_as(&self, line: &Line, leads: bool) -> Vec<OutboxItem> {
+    pub(crate) fn undelivered_as(&self, line: &Line, leads: bool) -> Vec<OutboxItem> {
         let me = self.peer.name.as_str();
         let here = |o: &&OutboxItem| match (&o.drive, &o.host) {
             (None, Some(host)) => host == me,
@@ -1848,6 +1848,11 @@ impl Sluice<'_> {
         delivered.keep_only(branch, |key| line.doc.outbox.iter().any(|o| o.id == key));
         let mut read = BTreeMap::new();
         let mut left = Vec::new();
+        // An outcome is told once it stands, so none is while an end waits for
+        // its place in the store's order.
+        if line.own.waiting.iter().any(ends_work) {
+            return Vec::new();
+        }
         for item in line.doc.outbox.iter().filter(here) {
             if delivered.holds(branch, &item.id) {
                 continue;
@@ -6920,6 +6925,16 @@ fn claim_counts(line: &Line, owner: &str, run: usize) -> bool {
         }
         _ => false,
     })
+}
+
+/// Whether `event` ends a submission with an outcome that somebody is told.
+fn ends_work(event: &NamedEvent) -> bool {
+    matches!(
+        event,
+        NamedEvent::LandingCompleted(_)
+            | NamedEvent::SubmissionRejected(_)
+            | NamedEvent::SubmissionAlreadyLanded(_)
+    )
 }
 
 /// Tell the operator of a run that could not start on `host`.

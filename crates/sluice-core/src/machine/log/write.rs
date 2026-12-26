@@ -1046,7 +1046,7 @@ impl Says<'_> {
                             check_request_id: ask.clone(),
                             revision: revision.0.clone(),
                             check: Some(c.check.clone()),
-                            matching_checks: c.tasks.clone(),
+                            matching_checks: named(&c.tasks),
                             source_branch: None,
                             launch_id: None,
                             requested_by: c.by.clone(),
@@ -1224,7 +1224,7 @@ impl Says<'_> {
         let mut checks: Vec<String> = Vec::new();
         for f in failed() {
             if !checks.contains(&f.task) {
-                checks.push(f.task.clone());
+                checks.push(crate::told::name(&f.task));
             }
         }
         let most = judged.window;
@@ -1563,7 +1563,7 @@ fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem>
         let key = key.filter(|key| !key.is_empty());
         let words = failed.and_then(|f| f.unsigned.clone().or(f.not_run.clone()));
         v8::RunFinishedCheckResultsItem {
-            check: check.into(),
+            check: crate::told::name(check),
             cache_key: result.map(|r| r.hash.clone()).or(key),
             outcome,
             outcome_for_gate: gate,

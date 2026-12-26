@@ -919,6 +919,10 @@ impl Sluice<'_> {
             if !session.from.agent.is_empty() {
                 session.from.agent = told::name(&session.from.agent);
             }
+            // A pull request's branch is shown alone.
+            if let Some(opened) = &mut session.from.head {
+                *opened = told::name(opened);
+            }
             named.push(submitted.is_some());
             submit.heads.push(queue::Head {
                 name: name.to_string(),
@@ -2044,8 +2048,9 @@ impl Sluice<'_> {
 
     /// Whether `branch`'s records hold a submission not out, a combination
     /// under test, a check asked for that a machine may take, a checkout to
-    /// release, one a round left untried among them, or a landing of the
-    /// base it follows to take in, the question `sluice run` asks
+    /// release, one a round left untried among them, an outcome that nobody
+    /// was handed, an act with no recorded end, or a landing of the base it
+    /// follows to take in, the question `sluice run` asks
     /// of each branch on every pass, read from the records alone: no
     /// revision of the branch and no policy, so a branch with nothing in
     /// play costs its pass the records' read. A run goes on after its queue
@@ -2056,6 +2061,18 @@ impl Sluice<'_> {
         // A landing of its base that it lacks is taken in by its next round
         // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
         if matches!(self.owed_take(&line), Ok(Some(_))) {
+            return Ok(true);
+        }
+        // Nor does what is owed wait for other work.
+        let leads = line.doc.lead.as_deref() == Some(self.peer.name.as_str());
+        let for_a_drive = || {
+            let owed = self.undelivered_as(&line, true);
+            owed.iter().any(|o| o.drive.is_some())
+        };
+        if !self.undelivered(&line).is_empty()
+            || (leads && !line.doc.open_acts.is_empty())
+            || (!leads && for_a_drive())
+        {
             return Ok(true);
         }
         // A landing the forge refused holds the branch: nothing of it
