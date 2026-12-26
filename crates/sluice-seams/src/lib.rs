@@ -642,6 +642,9 @@ pub struct PreviewPlace {
     /// The end of its lease, for a preview made for the cloud's ask; none
     /// for one a caller asked for, and for a record an earlier sluice made.
     pub lease: Option<String>,
+    /// Why it ends, once its release began; none before, and none after a
+    /// release that failed.
+    pub end: Option<PreviewEnd>,
 }
 
 /// The cloud's ask of a preview, read from its drive's store: the id the
@@ -655,9 +658,10 @@ pub struct Asked {
     pub lease: String,
 }
 
-/// Why a preview is released.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PreviewEnd<'a> {
+/// Why a preview ends, as its record keeps it until the store holds its end.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewEnd {
     /// A person lets it go by name, whoever asked for it.
     Released,
     /// The member who asked for it, or another, asked for its stop.
@@ -666,20 +670,30 @@ pub enum PreviewEnd<'a> {
     Expired,
     /// Its command was lost with the host process that ran it: what is said
     /// of it.
-    HostRestarted(&'a str),
+    HostRestarted(String),
     /// Its command failed, was lost while its host process went on, or did
     /// not answer in time: what it printed.
-    CommandFailed(&'a str),
+    CommandFailed(String),
+    /// Its checkout was gone.
+    CheckoutMissing,
+    /// A person accepted that its release failed.
+    CleanupWaived,
 }
 
-impl<'a> PreviewEnd<'a> {
+impl PreviewEnd {
     /// What the record of a preview that nobody can use keeps; none for one
     /// that is let go whole.
-    pub fn failed(self) -> Option<&'a str> {
+    pub fn failed(&self) -> Option<&str> {
         match self {
-            PreviewEnd::Released | PreviewEnd::StopRequested | PreviewEnd::Expired => None,
             PreviewEnd::HostRestarted(output) | PreviewEnd::CommandFailed(output) => Some(output),
+            _ => None,
         }
+    }
+
+    /// Whether the host found it so, and nobody asked for it. A release that
+    /// the host stopped in leaves what looks like one of these.
+    pub fn found(&self) -> bool {
+        self.failed().is_some() || *self == PreviewEnd::CheckoutMissing
     }
 }
 
@@ -849,6 +863,31 @@ pub trait Checkout {
     /// Every preview the repository holds.
     fn previews(&self) -> Result<Vec<PreviewPlace>>;
 
+    /// Note on the record of the preview `name` why it ends, before anything
+    /// of it is let go; or with none, that it does not. A preview that is let
+    /// go with an end noted leaves its record among
+    /// [`Checkout::ended_previews`]. Nothing where there is no such preview.
+    fn note_end(&self, name: &str, end: Option<PreviewEnd>) -> Result<()>;
+
+    /// The record of each preview that ended, as it was with its end noted,
+    /// until [`Checkout::forget_ended`]. It holds nothing, and is no preview
+    /// of [`Checkout::previews`].
+    fn ended_previews(&self) -> Result<Vec<PreviewPlace>>;
+
+    /// Remove the record of the ended preview of the id `id`.
+    fn forget_ended(&self, id: &str) -> Result<()>;
+
+    /// Whether a record of a preview, standing or ended, says what no event
+    /// says yet. A seam that writes no events owes none.
+    fn owes_events(&self) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Write each event that [`Checkout::owes_events`] finds missing.
+    fn write_events(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// Release the preview `name`: its command's run ended, the release
     /// command run, its checkout removed, its ports and names let go. Where
     /// `end` says that its command failed, a record of it is kept, holding
@@ -856,7 +895,7 @@ pub trait Checkout {
     /// that fails keeps the preview with what failed, and holds it once it
     /// has been tried more than `retries` times, the bound the core read
     /// for its branch.
-    fn release_preview(&self, name: &str, end: PreviewEnd<'_>, retries: u32) -> Result<bool>;
+    fn release_preview(&self, name: &str, end: PreviewEnd, retries: u32) -> Result<bool>;
 }
 
 // ---------------------------------------------------------------------------

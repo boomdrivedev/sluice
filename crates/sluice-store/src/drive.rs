@@ -72,11 +72,11 @@ use crate::{host_events, identifiers, tables};
 use weir_resident::queues::Tables;
 
 use crate::decided::HostFiles;
-use crate::previewed::{say, Act, End, OfPreview, Says};
+use crate::previewed::{lacking, reason, say, Act, OfPreview, Says};
 use crate::queues::{BranchQueues, Clock};
 use crate::state::{locked, Memory};
 use sluice_events::{v8, Event};
-use sluice_seams::PreviewPlace;
+use sluice_seams::{PreviewEnd, PreviewPlace};
 
 /// The name of sluice's store, which each drive's store is named by.
 pub const STORE: &str = "sluice";
@@ -703,13 +703,15 @@ pub(crate) struct Known {
     /// branch can be deleted before the preview ends.
     pub has_remote: Option<i64>,
     pub started_at: Option<String>,
+    pub ready_at: Option<String>,
     pub ended_at: Option<String>,
 }
 
 /// The query of [`Known`], one row for any preview.
 const KNOWN: &str = "select a.event_id as request, a.stop_event_id as stop, \
      coalesce(a.branch_has_remote, p.branch_has_remote) as has_remote, \
-     p.started_at as started_at, coalesce(a.ended_at, p.ended_at) as ended_at \
+     p.started_at as started_at, \
+     p.ready_at as ready_at, coalesce(a.ended_at, p.ended_at) as ended_at \
      from (select ? as preview) as one left join \"preview_asks\" as a using (preview) \
      left join \"previews\" as p on p.preview = one.preview";
 
@@ -797,11 +799,8 @@ pub struct Stores {
     say: Box<dyn Fn(&str) + Send + Sync>,
     /// This computer, by the name that its peers know it by.
     name: String,
-    /// The end of each ask's preview that its store refused, by the preview's
-    /// id, with the record that the preview had.
-    refused_ends: Mutex<BTreeMap<String, (End, PreviewPlace)>>,
-    /// Held while one event of a preview is decided and committed, so that no
-    /// two threads write one end.
+    /// Held while the events that the store lacks of a preview are read and
+    /// committed, so that no two threads write one.
     writing_preview: Mutex<()>,
     /// The time a decline or an ask's end names when it is committed.
     clock: Clock,
@@ -836,7 +835,6 @@ impl Stores {
             build,
             say: Box::new(|line| tracing::warn!("{line}")),
             name: String::new(),
-            refused_ends: Mutex::default(),
             writing_preview: Mutex::default(),
             clock: Arc::new(chrono::Utc::now),
             holds: Arc::default(),
@@ -1053,72 +1051,54 @@ impl Stores {
         committed.is_ok()
     }
 
-    /// Commits the end that `ask` still lacks to `drive`'s store: of an ask
-    /// stopped before its preview started, and of one whose preview let go of
-    /// what it held with no end in the store, since the commit was refused or
-    /// the host stopped before it. `record` is what is left of the preview's
-    /// record. It ends for the reason that was refused where this process
-    /// still knows it; else for what the record, the ask's stop or its lease
-    /// says; else its host process ended before it wrote why. One that the
-    /// store holds ended already is left. A commit that fails is said once,
-    /// naming the store and the ask's id; it gives whether the store holds an
-    /// end.
-    pub fn end_ask(&self, drive: &Drive, ask: &PreviewAsk, record: Option<&PreviewPlace>) -> bool {
-        let refused = locked(&self.refused_ends).get(&ask.preview).cloned();
+    /// Commits the end that `ask` still lacks to `drive`'s store, where no
+    /// record of its preview is left that says why: of an ask stopped before
+    /// its preview started, and of one whose preview is not on this host any
+    /// more. `kept` is the record of a preview whose command failed. It ends
+    /// for what that record, the ask's stop or its lease says; else it went
+    /// with a host process. One that the store holds ended already is left. A
+    /// commit that fails is said once, naming the store and the ask's id; it
+    /// gives whether the store holds an end.
+    pub fn end_ask(&self, drive: &Drive, ask: &PreviewAsk, kept: Option<&PreviewPlace>) -> bool {
         let leased = chrono::DateTime::parse_from_rfc3339(&ask.expires_at);
-        let (end, record) = match refused {
-            Some((end, record)) => (end, Some(record)),
-            None if record.is_some() => (End::CommandFailed, record.cloned()),
-            None if ask.stop_asked_at.is_some() => (End::StopRequested, None),
-            None if leased.map_or(true, |ends| (self.clock)() >= ends) => (End::Expired, None),
-            None => (End::HostRestarted, None),
+        let failed = kept.and_then(|p| p.failed.clone());
+        let end = match failed {
+            Some(output) => PreviewEnd::CommandFailed(output),
+            None if ask.stop_asked_at.is_some() => PreviewEnd::StopRequested,
+            None if leased.map_or(true, |ends| (self.clock)() >= ends) => PreviewEnd::Expired,
+            None => PreviewEnd::HostRestarted(String::new()),
         };
         let of = OfPreview {
             drive,
             id: &ask.preview,
             branch: &ask.branch,
             repository: &ask.repository,
-            started: record.as_ref(),
+            started: kept,
+            end: Some(&end),
         };
-        match self.write_preview(&of, Act::Ended(end), || Ok(ask.branch_has_remote)) {
-            Ok(()) => {
-                locked(&self.refused_ends).remove(&ask.preview);
-                true
-            }
-            Err(error) => {
-                self.say_refused(drive, &ask.preview, "end", &error);
-                false
-            }
+        let written = self.write_preview(&of, || Ok(ask.branch_has_remote));
+        if let Err(error) = &written {
+            self.say_refused(drive, &ask.preview, "end", error);
         }
+        written.is_ok()
     }
 
-    /// Whether the end of the preview `preview` was refused, and is written
-    /// by [`Stores::end_ask`].
-    pub fn end_was_refused(&self, preview: &str) -> bool {
-        locked(&self.refused_ends).contains_key(preview)
+    /// Whether `drive`'s store lacks an event of the preview `of`.
+    pub(crate) fn owes(&self, of: &OfPreview<'_>) -> Result<bool> {
+        Ok(!lacking(of, &self.known(of.drive, of.id)?).is_empty())
     }
 
-    /// Keeps `end`, that of an ask's preview whose record was `record`, which
-    /// the store refused.
-    pub(crate) fn refused_end(&self, end: End, record: &PreviewPlace) {
-        if let (Some(id), Some(_)) = (&record.id, &record.lease) {
-            locked(&self.refused_ends).insert(id.clone(), (end, record.clone()));
-        }
-    }
-
-    /// Commits what `act` says of the preview `of`, once: nothing after its
-    /// end, and no second start. A preview that started and whose start the
-    /// store lacks gets it first. `on_a_remote` says where its branch is
-    /// where no event of it did.
+    /// Commits each event that the store lacks of the preview `of`, once.
+    /// `on_a_remote` says where its branch is where no event of it did.
     pub(crate) fn write_preview(
         &self,
         of: &OfPreview<'_>,
-        act: Act,
         on_a_remote: impl FnOnce() -> Result<bool>,
     ) -> Result<()> {
         let _one = locked(&self.writing_preview);
         let known = self.known(of.drive, of.id)?;
-        if known.ended_at.is_some() {
+        let lacking = lacking(of, &known);
+        if lacking.is_empty() {
             return Ok(());
         }
         let branch_has_remote = match known.has_remote {
@@ -1135,39 +1115,34 @@ impl Stores {
             repository: of.repository.into(),
         };
         let request = known.request.as_ref();
-        let mut events = Vec::new();
-        if let (None, Some(p)) = (&known.started_at, of.started) {
-            let addresses = p.addresses.iter();
-            let addresses = addresses.map(|(label, url)| v8::PreviewStartedAddressesItem {
-                label: label.clone(),
-                url: url.clone(),
-            });
-            events.push(Event::V8PreviewStarted(say!(
-                says(request),
-                PreviewStarted {
-                    revision: p.revision.0.clone(),
-                    addresses: addresses.collect(),
-                }
-            )));
-        }
-        match act {
-            Act::Started => {}
-            Act::Ready => events.push(Event::PreviewReady(say!(says(request), PreviewReady {}))),
+        let events = lacking.into_iter().map(|act| match act {
+            Act::Started(p) => {
+                let addresses = p.addresses.iter();
+                let addresses = addresses.map(|(label, url)| v8::PreviewStartedAddressesItem {
+                    label: label.clone(),
+                    url: url.clone(),
+                });
+                Event::V8PreviewStarted(say!(
+                    says(request),
+                    PreviewStarted {
+                        revision: p.revision.0.clone(),
+                        addresses: addresses.collect(),
+                    }
+                ))
+            }
+            Act::Ready => Event::PreviewReady(say!(says(request), PreviewReady {})),
             Act::Ended(end) => {
                 // What a host finds, or a person does by name, no event made.
                 let cause = match end {
-                    End::StopRequested => known.stop.as_ref(),
-                    End::Expired => request,
+                    PreviewEnd::StopRequested => known.stop.as_ref(),
+                    PreviewEnd::Expired => request,
                     _ => None,
                 };
-                let reason = end.reason();
-                events.push(Event::V8PreviewEnded(say!(
-                    says(cause),
-                    PreviewEnded { reason }
-                )));
+                let reason = reason(end);
+                Event::V8PreviewEnded(say!(says(cause), PreviewEnded { reason }))
             }
-        }
-        self.commit(of.drive, events)
+        });
+        self.commit(of.drive, events.collect())
     }
 
     /// What `drive`'s store holds already of the preview `preview`.

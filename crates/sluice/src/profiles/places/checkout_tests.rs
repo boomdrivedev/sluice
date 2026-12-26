@@ -1503,7 +1503,7 @@ fn a_failed_preview_is_kept_holding_nothing() {
             .unwrap();
 
         assert!(p
-            .release_preview(&name, PreviewEnd::CommandFailed("broken\n"), 3)
+            .release_preview(&name, PreviewEnd::CommandFailed("broken\n".into()), 3)
             .unwrap());
         assert_eq!(repo.runs.of(&name), ["release_keeping", "remove"]);
         left_behind(&repo, &place);
@@ -1515,6 +1515,68 @@ fn a_failed_preview_is_kept_holding_nothing() {
         assert!(p.release_preview(&name, PreviewEnd::Released, 3).unwrap());
         assert!(p.previews().unwrap().is_empty());
     })
+}
+
+/// The end of a preview is noted on its record before it is let go, where a
+/// host process that starts afterwards reads it. Its record then waits among
+/// the ended, whatever let it go, until it is forgotten, and is no preview
+/// meanwhile; one whose command failed is kept beside that.
+#[test]
+fn a_noted_end_waits_until_it_is_forgotten() {
+    type Lets = fn(&Places);
+    let ways: [(PreviewEnd, Lets, usize); 4] = [
+        (
+            PreviewEnd::Released,
+            |p| {
+                let name = preview_name(&rev());
+                p.release_preview(&name, PreviewEnd::Released, 0).unwrap();
+            },
+            0,
+        ),
+        (
+            PreviewEnd::CommandFailed("broken".into()),
+            |p| {
+                let end = PreviewEnd::CommandFailed("broken".into());
+                p.release_preview(&preview_name(&rev()), end, 0).unwrap();
+            },
+            1,
+        ),
+        (
+            PreviewEnd::CleanupWaived,
+            |p| p.free(&preview_name(&rev())).unwrap(),
+            0,
+        ),
+        (
+            PreviewEnd::CheckoutMissing,
+            |p| drop(p.release_gone(&preview_name(&rev())).unwrap()),
+            0,
+        ),
+    ];
+    for (end, lets_go, kept) in ways {
+        crate::in_kit(move |kit, _| {
+            let repo = Repo::new(kit.state(), "checkouts-preview-ended");
+            let p = repo.places();
+            let (name, _) = ported_preview(&p, &rev());
+            let run = sluice_seams::RunHandle(name.clone());
+            p.preview_run(&name, &run).unwrap();
+            p.note_end(&name, Some(end.clone())).unwrap();
+            assert!(p.ended_previews().unwrap().is_empty());
+            let p = repo.places();
+            assert_eq!(p.previews().unwrap()[0].end, Some(end.clone()));
+
+            lets_go(&p);
+            let p = repo.places();
+            assert_eq!(p.previews().unwrap().len(), kept);
+            assert!(p.previews().unwrap().iter().all(|p| p.end.is_none()));
+            let ended = p.ended_previews().unwrap();
+            assert_eq!(ended.len(), 1);
+            assert_eq!((&ended[0].end, &ended[0].run), (&Some(end), &Some(run)));
+            assert!(!ended[0].names.is_empty());
+            p.forget_ended(ended[0].id.as_ref().unwrap()).unwrap();
+            assert!(p.ended_previews().unwrap().is_empty());
+            assert_eq!(p.previews().unwrap().len(), kept);
+        })
+    }
 }
 
 /// A preview whose short revision would give a name another preview holds

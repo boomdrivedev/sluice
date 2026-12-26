@@ -2946,7 +2946,19 @@ mod tests {
             unreachable!("a submit previews nothing")
         }
 
-        fn release_preview(&self, _: &str, _: PreviewEnd<'_>, _: u32) -> Result<bool> {
+        fn release_preview(&self, _: &str, _: PreviewEnd, _: u32) -> Result<bool> {
+            unreachable!("a submit previews nothing")
+        }
+
+        fn note_end(&self, _: &str, _: Option<PreviewEnd>) -> Result<()> {
+            unreachable!("a submit previews nothing")
+        }
+
+        fn ended_previews(&self) -> Result<Vec<PreviewPlace>> {
+            unreachable!("a submit previews nothing")
+        }
+
+        fn forget_ended(&self, _: &str) -> Result<()> {
             unreachable!("a submit previews nothing")
         }
     }

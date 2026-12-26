@@ -230,7 +230,7 @@ impl Sluice<'_> {
     /// branch's lock, never waiting for it, and leaves a preview whose
     /// branch a round holds to a later pass. A release that fails is an
     /// error, and the profile keeps the preview held with its failure.
-    pub fn release_asked(&self, name: &str, end: PreviewEnd<'_>) -> Result<AskRelease> {
+    pub fn release_asked(&self, name: &str, end: PreviewEnd) -> Result<AskRelease> {
         let Some(p) = self
             .seams
             .checkout
@@ -396,9 +396,13 @@ impl Sluice<'_> {
     /// [`Sluice::release_unusable_previews`] and
     /// [`Sluice::record_previews_up`] would take, read from the previews'
     /// places and their runs alone, with no process started, so an idle tick
-    /// reads them. A preview recorded up, waiting for room, kept as failed,
+    /// reads them. So is one of which an event is still to be written. A
+    /// preview recorded up, waiting for room, kept as failed,
     /// or held with its checkout in place is none.
     pub fn previews_in_play(&self) -> Result<bool> {
+        if self.seams.checkout.owes_events()? {
+            return Ok(true);
+        }
         for p in self.seams.checkout.previews()? {
             let held = p.release_failed.as_ref().is_some_and(|f| f.stopped);
             if p.failed.is_some() || (held && !p.gone) {
@@ -426,7 +430,8 @@ impl Sluice<'_> {
     /// records it, and once (`sluices-store-records-a-preview-by-its-start-its-up-and-its-end`).
     /// Each takes its branch's lock, never waiting for it: a preview whose
     /// branch a round holds, or whose branch cannot be read, is left to a
-    /// later read. The names of the previews it recorded up.
+    /// later read. Then each event of a preview that its store lacks is
+    /// written. The names of the previews it recorded up.
     pub fn record_previews_up(&self) -> Result<Vec<String>> {
         let mut recorded = Vec::new();
         for p in self.seams.checkout.previews()? {
@@ -447,6 +452,7 @@ impl Sluice<'_> {
                 recorded.push(p.name);
             }
         }
+        self.seams.checkout.write_events()?;
         Ok(recorded)
     }
 
@@ -492,6 +498,16 @@ impl Sluice<'_> {
                 Some(l) => l,
                 None => continue,
             };
+            // The rest of a release that somebody asked for and the host
+            // stopped in.
+            let asked = p.end.clone().filter(|end| !end.found() && !p.gone);
+            if let Some(end) = asked {
+                let retries = self.release_retries(&p.branch);
+                if let Err(e) = checkout.release_preview(&p.name, end, retries) {
+                    tracing::warn!(sluice.preview = %p.name, "releasing a preview failed: {e:#}");
+                }
+                continue;
+            }
             let mut gone = None;
             let done = match &failed {
                 None => checkout.release_gone(&p.name).map(|g| {
@@ -501,8 +517,8 @@ impl Sluice<'_> {
                 Some(output) => {
                     let retries = self.release_retries(&p.branch);
                     let end = match host_restarted {
-                        true => PreviewEnd::HostRestarted(output),
-                        false => PreviewEnd::CommandFailed(output),
+                        true => PreviewEnd::HostRestarted(output.clone()),
+                        false => PreviewEnd::CommandFailed(output.clone()),
                     };
                     checkout.release_preview(&p.name, end, retries)
                 }

@@ -163,6 +163,17 @@ struct TaskDef {
     never_cached: bool,
 }
 
+/// Where the host stops in the release of a preview, by what is gone then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopInRelease {
+    /// Its run's folder, and its checkout stands.
+    Run,
+    /// Its checkout too, and its record stands.
+    Checkout,
+    /// Its record too, before anything else is done.
+    Record,
+}
+
 #[derive(Clone, Debug)]
 struct RunState {
     request: RunRequest,
@@ -182,6 +193,15 @@ struct RunState {
     started: String,
     /// The cores and memory its part held, which it holds while it goes.
     cost: Cost,
+}
+
+impl Inner {
+    /// Keeps the record `p` of a preview that is let go, where it says why.
+    fn keep_ended(&mut self, p: PreviewPlace) {
+        if let (Some(id), Some(_)) = (p.id.clone(), &p.end) {
+            self.ended_previews.insert(id, p);
+        }
+    }
 }
 
 impl RunState {
@@ -598,6 +618,10 @@ struct Inner {
     fail_release: bool,
     /// Previews made and not yet released, by name.
     previews: BTreeMap<String, PreviewPlace>,
+    /// The record of each preview that ended with its end noted, by its id.
+    ended_previews: BTreeMap<String, PreviewPlace>,
+    /// Where the host stops in the next release of a preview.
+    stop_in_release: Option<StopInRelease>,
     /// How many previews' ids were made: each id is the next number, so a
     /// test can name it.
     preview_ids: u64,
@@ -3325,6 +3349,12 @@ impl World {
         }
     }
 
+    /// The host stops once in the next release of a preview, a panic, once
+    /// what `at` names is gone.
+    pub fn stop_in_release(&self, at: StopInRelease) {
+        self.0.locked().stop_in_release = Some(at);
+    }
+
     /// Every release from now fails, saying `message`; `None` lets them
     /// succeed again.
     pub fn release_fails(&self, message: Option<&str>) {
@@ -5971,7 +6001,9 @@ impl Checkout for FakeCheckout {
         // The worktree of a session's place is left as it is.
         self.drop_place_as(name, true);
         let mut inner = self.0 .0.locked();
-        inner.previews.remove(name);
+        if let Some(p) = inner.previews.remove(name) {
+            inner.keep_ended(p);
+        }
         inner.stored_none.remove(name);
         Ok(())
     }
@@ -6076,6 +6108,7 @@ impl Checkout for FakeCheckout {
             id: None,
             up: None,
             lease: asked.map(|asked| asked.lease.clone()),
+            end: None,
         };
         let id = match asked {
             Some(asked) => asked.preview.clone(),
@@ -6121,7 +6154,24 @@ impl Checkout for FakeCheckout {
         Ok(self.0 .0.locked().previews.values().cloned().collect())
     }
 
-    fn release_preview(&self, name: &str, end: PreviewEnd<'_>, retries: u32) -> Result<bool> {
+    fn note_end(&self, name: &str, end: Option<PreviewEnd>) -> Result<()> {
+        if let Some(p) = self.0 .0.locked().previews.get_mut(name) {
+            p.end = end;
+        }
+        Ok(())
+    }
+
+    fn ended_previews(&self) -> Result<Vec<PreviewPlace>> {
+        let inner = self.0 .0.locked();
+        Ok(inner.ended_previews.values().cloned().collect())
+    }
+
+    fn forget_ended(&self, id: &str) -> Result<()> {
+        self.0 .0.locked().ended_previews.remove(id);
+        Ok(())
+    }
+
+    fn release_preview(&self, name: &str, end: PreviewEnd, retries: u32) -> Result<bool> {
         let failed = end.failed();
         let Some(p) = self.0 .0.locked().previews.get(name).cloned() else {
             return Ok(false);
@@ -6134,9 +6184,22 @@ impl Checkout for FakeCheckout {
             }
             return Err(e);
         }
+        let stops = self.0 .0.locked().stop_in_release.take();
+        if let Some(at @ (StopInRelease::Run | StopInRelease::Checkout)) = stops {
+            let mut inner = self.0 .0.locked();
+            for r in inner.runs.iter_mut() {
+                r.lost |= r.request.place.name == name;
+            }
+            if let Some(q) = inner.previews.get_mut(name) {
+                q.gone = at == StopInRelease::Checkout;
+            }
+            drop(inner);
+            panic!("the host stops in the release of {name}");
+        }
         self.drop_place(name);
         let mut inner = self.0 .0.locked();
         inner.preview_releases.push((name.into(), failed.is_some()));
+        inner.keep_ended(p.clone());
         match failed {
             Some(output) if p.failed.is_none() => {
                 inner.previews.insert(
@@ -6147,6 +6210,7 @@ impl Checkout for FakeCheckout {
                         gone: false,
                         failed: Some(output.into()),
                         release_failed: None,
+                        end: None,
                         ..p
                     },
                 );
@@ -6155,6 +6219,8 @@ impl Checkout for FakeCheckout {
                 inner.previews.remove(name);
             }
         }
+        drop(inner);
+        assert!(stops.is_none(), "the host stops in the release of {name}");
         Ok(true)
     }
 }

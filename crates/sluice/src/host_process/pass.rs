@@ -635,7 +635,7 @@ mod tests {
         use sluice_core::preview::PreviewRefusal;
         use sluice_core::{Seams, Sluice};
         use sluice_events::v8;
-        use sluice_fakes::{FakeCheckout, Fakes};
+        use sluice_fakes::{FakeCheckout, Fakes, StopInRelease};
         use sluice_seams::{Asked, Checkout, RunKind, Tests};
         use sluice_store::drive::{Drive, PreviewAsk};
         use sluice_store::{Event, Previewed};
@@ -671,6 +671,8 @@ mod tests {
             f: Fakes,
             /// The checkout of `f`, its previews' events in `stores`.
             previewed: Previewed<FakeCheckout>,
+            host: PathBuf,
+            tasks: weir_resident::tasks::Tasks,
             stores: Arc<Stores>,
             asks: Arc<Asks>,
             now: Arc<Mutex<DateTime<Utc>>>,
@@ -687,11 +689,23 @@ mod tests {
                 let now = Arc::new(Mutex::new(
                     "2026-12-08T10:00:00Z".parse::<DateTime<Utc>>().unwrap(),
                 ));
+                let taken = Arc::default();
+                Asking::over(f, host, kit.tasks().clone(), now, taken)
+            }
+
+            /// What a host process that starts now has.
+            fn over(
+                f: Fakes,
+                host: PathBuf,
+                tasks: weir_resident::tasks::Tasks,
+                now: Arc<Mutex<DateTime<Utc>>>,
+                taken: Arc<Mutex<Vec<Open>>>,
+            ) -> Asking {
                 let at = now.clone();
                 let stores = Arc::new(
                     Stores::new(
                         &host,
-                        kit.tasks(),
+                        &tasks,
                         sluice_store::drive::SPOKEN,
                         crate::store_build(),
                     )
@@ -699,7 +713,6 @@ mod tests {
                 );
                 let at = now.clone();
                 let asks = Asks::new(stores.clone(), move || *at.lock().unwrap());
-                let taken: Arc<Mutex<Vec<Open>>> = Arc::default();
                 let took = taken.clone();
                 asks.taking_with(
                     Arc::new(move |_, open| took.lock().unwrap().push(open)),
@@ -710,11 +723,28 @@ mod tests {
                 Asking {
                     previewed: Previewed::new(checkout, "o/r", stores.clone(), on_a_remote),
                     f,
+                    host,
+                    tasks,
                     stores,
                     asks,
                     now,
                     taken,
                 }
+            }
+
+            /// The host process stops, and another starts on what it left.
+            fn restarted(self) -> Asking {
+                tokio::runtime::Handle::current().block_on(self.stores.shut());
+                Asking::over(self.f, self.host, self.tasks, self.now, self.taken)
+            }
+
+            /// The host process stops where `at` says in the release that `act`
+            /// makes, and another starts.
+            fn stopped_in(self, at: StopInRelease, act: impl FnOnce(&Asking)) -> Asking {
+                self.f.world.stop_in_release(at);
+                let act = std::panic::AssertUnwindSafe(|| act(&self));
+                assert!(std::panic::catch_unwind(act).is_err(), "it stops");
+                self.restarted()
             }
 
             fn s(&self) -> Sluice<'_> {
@@ -815,6 +845,7 @@ mod tests {
             /// folder goes.
             fn refusing(&self, act: impl FnOnce()) {
                 let shut = || tokio::runtime::Handle::current().block_on(self.stores.shut());
+                self.stores.events(&Drive::named("d1")).unwrap();
                 let folder = self.stores.folder(&Drive::named("d1"));
                 let aside = folder.with_extension("aside");
                 shut();
@@ -844,17 +875,22 @@ mod tests {
             /// The preview of `main`'s tip made for the ask, its command
             /// started where `starts`: its name.
             fn made(&self, starts: bool) -> String {
+                let asked = Asked {
+                    preview: ASKED.into(),
+                    lease: "2026-12-08T12:00:00Z".into(),
+                };
+                self.made_for(Some(asked), starts)
+            }
+
+            /// [`Asking::made`] for `asked`, or for a caller.
+            fn made_for(&self, asked: Option<Asked>, starts: bool) -> String {
                 let s = self.s();
                 let plan = s
                     .preview_plan("main", &self.f.world.tip("main"))
                     .unwrap()
                     .unwrap();
-                let asked = Asked {
-                    preview: ASKED.into(),
-                    lease: "2026-12-08T12:00:00Z".into(),
-                };
                 let (place, made) = s
-                    .make_preview(&plan, Some("d1"), Some(&asked))
+                    .make_preview(&plan, Some("d1"), asked.as_ref())
                     .unwrap()
                     .unwrap();
                 if starts {
@@ -1093,6 +1129,98 @@ mod tests {
             }
         }
 
+        /// A start and a ready that the store refused, or that the host
+        /// stopped before, are written at the next pass, once each, while the
+        /// preview stands; and nothing is in play after.
+        #[test]
+        fn each_pass_writes_what_the_store_lacks_of_a_standing_preview() {
+            in_kit(|a| {
+                a.asked(None, true);
+                a.refusing(|| drop(a.made(true)));
+                assert!(a.names().is_empty());
+                a.release(true);
+                assert_eq!(a.names(), ["v8.PreviewStarted"]);
+
+                a.f.world.complete_all();
+                a.refusing(|| assert_eq!(a.s().record_previews_up().unwrap().len(), 1));
+                assert_eq!(a.names(), ["v8.PreviewStarted"]);
+                assert!(a.in_play());
+                a.release(true);
+                a.release(true);
+                assert_eq!(a.names(), ["v8.PreviewStarted", "v8.PreviewReady"]);
+                assert!(!a.in_play());
+            });
+            in_kit(|a| {
+                a.asked(None, true);
+                let name = a.made(true);
+                a.f.world.complete_all();
+                // The record says up, and the host stops there.
+                let up = a.f.checkout.preview_up(&name, "2026-12-08T10:01:00Z");
+                assert!(up.unwrap());
+                let a = a.restarted();
+                assert!(a.in_play());
+                a.release(true);
+                assert_eq!(a.names(), ["v8.PreviewStarted", "v8.PreviewReady"]);
+                assert_eq!(a.previews(), 1);
+            })
+        }
+
+        /// The end of a caller's preview, which no ask follows, is written at
+        /// the next pass where the store refused it, though another host
+        /// process makes that pass; and so are its start and its ready that
+        /// the store lacks too.
+        #[test]
+        fn a_callers_refused_end_is_written_after_a_restart() {
+            in_kit(|a| {
+                let mut name = String::new();
+                a.refusing(|| {
+                    name = a.made_for(None, true);
+                    a.f.world.complete_all();
+                    a.s().record_previews_up().unwrap();
+                    assert!(a.s().release_preview(&name).unwrap());
+                });
+                assert_eq!(a.previews(), 0);
+                let a = a.restarted();
+                assert!(a.in_play());
+                a.release(true);
+                a.release(true);
+                let whole = ["v8.PreviewStarted", "v8.PreviewReady", "v8.PreviewEnded"];
+                assert_eq!(a.names(), whole);
+                assert_eq!(a.ends(), [("stopped".into(), None)]);
+                assert!(!a.in_play());
+            })
+        }
+
+        /// A preview whose release the host stopped in ends for the reason
+        /// that the release had, wherever it stopped, and once.
+        #[test]
+        fn a_release_that_the_host_stopped_in_keeps_its_reason() {
+            use StopInRelease::{Checkout, Record, Run};
+            for at in [Run, Checkout, Record] {
+                for (stop, hours, reason, cause) in [
+                    (None, 0, "stopped", None),
+                    (None, 2, "expired", Some(REQUEST)),
+                    (Some("2026-12-08T10:30:00Z"), 0, "stopped", Some(STOP)),
+                ] {
+                    in_kit(move |a| {
+                        let name = a.made(true);
+                        a.at(hours);
+                        a.asked(stop, true);
+                        let a = a.stopped_in(at, |a| match cause {
+                            None => drop(a.s().release_preview(&name)),
+                            Some(_) => a.release(true),
+                        });
+                        a.asked(stop, true);
+                        a.release(true);
+                        a.release(true);
+                        let ends = [(reason.into(), cause.map(str::to_owned))];
+                        assert_eq!(a.ends(), ends, "stopped at {at:?}");
+                        assert_eq!((a.previews(), a.taken()), (0, 0), "{at:?}");
+                    })
+                }
+            }
+        }
+
         /// An ask whose lease ended before it was taken makes nothing and
         /// has no event.
         #[test]
@@ -1199,7 +1327,7 @@ mod tests {
                 a.refusing(|| assert!(a.s().release_preview(&name).unwrap()));
                 assert_eq!(a.previews(), 0);
                 assert_eq!(a.ends(), []);
-                assert!(a.ask_in_play());
+                assert!(a.in_play());
                 a.release(true);
                 a.asked(None, true);
                 a.release(true);

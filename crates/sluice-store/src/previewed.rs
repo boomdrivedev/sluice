@@ -17,17 +17,18 @@
 //! | `release_gone` of a preview, which frees it | `v8.PreviewEnded`, `checkout_missing` |
 //! | `free` of a preview | `v8.PreviewEnded`, `cleanup_waived` |
 //!
-//! It reads the preview's record before the call, since a release removes
-//! it, and commits only for a record that holds an id: one an earlier
-//! sluice made has none. A start is committed only for a record that held
-//! no run, and an end only for one that held a run and no failed command's
-//! output, so a preview starts once and ends once. An event whose store
-//! lacks the preview's start has the start committed before it. The end of an
-//! ask's preview that the store refused is kept, and the ask's next pass
-//! commits it ([`Stores::end_ask`]). A call that fails commits nothing. Each time is the stores' clock when it commits. A
-//! commit that fails is said once on the host's log, naming the store and
-//! the preview, and the call's answer stands. No event of a preview needs
-//! the lead of its branch.
+//! The preview's record says why it ends before anything of it is let go,
+//! and stays, holding nothing, until the store holds the end. So an event
+//! that the store refused, or that the host stopped before, is not lost:
+//! each pass writes what the store lacks of each record, a standing
+//! preview's and an ended one's, whoever asked for the preview
+//! ([`Checkout::write_events`]). Each event is written once, and nothing
+//! after the end. A record with no id, which an earlier sluice made, has no
+//! event. An end is written only for a preview whose command started. A call
+//! that fails ends nothing. Each time is the stores' clock when it commits. A
+//! commit that fails is said on the host's log, naming the store and the
+//! preview, and the call's answer stands. No event of a preview needs the
+//! lead of its branch.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -40,7 +41,7 @@ use sluice_seams::{
     ReleasePolicy, Released, Rev, RunHandle, SessionPlace, Settings,
 };
 
-use crate::drive::{Drive, Stores};
+use crate::drive::{Drive, Known, Stores};
 use sluice_events::v8::PreviewEndedReason as Reason;
 
 /// What every event of a preview says beside its own fields and its id.
@@ -55,42 +56,13 @@ pub(crate) struct Says {
 }
 
 /// What an event says of a preview.
-#[derive(Clone, Copy)]
-pub(crate) enum Act {
-    Started,
+pub(crate) enum Act<'a> {
+    Started(&'a PreviewPlace),
     Ready,
-    Ended(End),
+    Ended(&'a PreviewEnd),
 }
 
-/// How a preview ended.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum End {
-    /// A person let it go by name.
-    Released,
-    /// A member asked for its stop.
-    StopRequested,
-    Expired,
-    HostRestarted,
-    CommandFailed,
-    CheckoutMissing,
-    CleanupWaived,
-}
-
-impl End {
-    /// The reason that its event gives.
-    pub fn reason(self) -> Reason {
-        match self {
-            End::Released | End::StopRequested => Reason::Stopped,
-            End::Expired => Reason::Expired,
-            End::HostRestarted => Reason::HostRestarted,
-            End::CommandFailed => Reason::CommandFailed,
-            End::CheckoutMissing => Reason::CheckoutMissing,
-            End::CleanupWaived => Reason::CleanupWaived,
-        }
-    }
-}
-
-/// The preview that an event is of.
+/// The preview that events are of.
 pub(crate) struct OfPreview<'a> {
     pub drive: &'a Drive,
     pub id: &'a str,
@@ -98,6 +70,38 @@ pub(crate) struct OfPreview<'a> {
     pub repository: &'a str,
     /// Its record, where its command started.
     pub started: Option<&'a PreviewPlace>,
+    /// Why it ended, once nothing of it is held.
+    pub end: Option<&'a PreviewEnd>,
+}
+
+/// What `known` lacks of the preview `of`, in its order: each thing that its
+/// record says and no event does, and nothing after its end.
+pub(crate) fn lacking<'a>(of: &OfPreview<'a>, known: &Known) -> Vec<Act<'a>> {
+    if known.ended_at.is_some() {
+        return Vec::new();
+    }
+    let started = of.started.filter(|_| known.started_at.is_none());
+    let ready = of
+        .started
+        .filter(|p| p.up.is_some() && known.ready_at.is_none());
+    let acts = [
+        started.map(Act::Started),
+        ready.map(|_| Act::Ready),
+        of.end.map(Act::Ended),
+    ];
+    acts.into_iter().flatten().collect()
+}
+
+/// The reason that the event of `end` gives.
+pub(crate) fn reason(end: &PreviewEnd) -> Reason {
+    match end {
+        PreviewEnd::Released | PreviewEnd::StopRequested => Reason::Stopped,
+        PreviewEnd::Expired => Reason::Expired,
+        PreviewEnd::HostRestarted(_) => Reason::HostRestarted,
+        PreviewEnd::CommandFailed(_) => Reason::CommandFailed,
+        PreviewEnd::CheckoutMissing => Reason::CheckoutMissing,
+        PreviewEnd::CleanupWaived => Reason::CleanupWaived,
+    }
 }
 
 /// `$name` of version 8, with what `$says` says and these fields.
@@ -195,48 +199,121 @@ impl<C: Checkout> Previewed<C> {
         }
     }
 
-    /// The end of the preview `before` held, `end`, once a call that let it
-    /// go has, where its record held a run and no failed command's output.
-    fn ended(&self, before: Option<(&Store, PreviewPlace)>, end: End) {
-        let Some((store, p)) = before else {
-            return;
+    /// Lets go of the preview `name` by `act`, given why: `end`, noted on its
+    /// record before anything goes, so that a host that stops in between
+    /// leaves the reason. What the host then finds of such a preview ends it
+    /// for the reason noted. A release that fails ends nothing. A preview
+    /// whose command never started has no end, and one that failed has had
+    /// it.
+    fn let_go<T>(
+        &self,
+        name: &str,
+        end: PreviewEnd,
+        act: impl FnOnce(PreviewEnd) -> Result<T>,
+    ) -> Result<T> {
+        let Some((store, p)) = self
+            .before(name)
+            .filter(|(_, p)| p.id.is_some() && p.run.is_some() && p.failed.is_none())
+        else {
+            return act(end);
         };
-        if p.run.is_some() && p.failed.is_none() && !store.write(&p, Act::Ended(end)) {
-            store.stores.refused_end(end, &p);
+        let end = match p.end {
+            Some(noted) if end.found() => noted,
+            _ => end,
+        };
+        self.checkout.note_end(name, Some(end.clone()))?;
+        let done = act(end);
+        if done.is_err() {
+            self.checkout.note_end(name, None)?;
         }
+        if let Err(error) = self.write_ended(store, true) {
+            store.unread(&error);
+        }
+        done
+    }
+
+    /// Writes the end of each preview that ended, with what else the store
+    /// lacks of it, and lets its record go once the store holds it.
+    fn write_ended(&self, store: &Store, always: bool) -> Result<()> {
+        for p in self.checkout.ended_previews()? {
+            if let (true, Some(id)) = (store.write(&p, p.end.as_ref(), always), &p.id) {
+                self.checkout.forget_ended(id)?;
+            }
+        }
+        Ok(())
     }
 }
 
 impl Store {
-    /// Commits what `act` says of the preview `p`, which has started, to the
-    /// store of its drive, where its record holds an id; or says once why it
-    /// could not, naming the store and the preview. It gives whether nothing
-    /// was refused.
-    fn write(&self, p: &PreviewPlace, act: Act) -> bool {
-        let Some(id) = &p.id else {
-            return true;
-        };
-        let drive = p.drive.as_deref().map_or_else(Drive::local, Drive::named);
-        let of = OfPreview {
-            drive: &drive,
+    /// The preview `p`, of the id `id` and the drive `drive`, which ended for
+    /// `end`, or stands.
+    fn of<'a>(
+        &'a self,
+        p: &'a PreviewPlace,
+        id: &'a str,
+        drive: &'a Drive,
+        end: Option<&'a PreviewEnd>,
+    ) -> OfPreview<'a> {
+        OfPreview {
+            drive,
             id,
             branch: &p.branch,
             repository: &self.repository,
-            started: Some(p),
+            started: Some(p).filter(|p| p.run.is_some()),
+            end,
+        }
+    }
+
+    /// Commits what the store of its drive lacks of the preview `p`, which
+    /// ended for `end`, or stands; or says why it could not, naming the store
+    /// and the preview: `always`, or where the same was not said before. It
+    /// gives whether nothing was refused. A record with no id has no event.
+    fn write(&self, p: &PreviewPlace, end: Option<&PreviewEnd>, always: bool) -> bool {
+        let Some(id) = &p.id else {
+            return true;
         };
+        let drive = drive_of(p);
+        let of = self.of(p, id, &drive, end);
         let written = self
             .stores
-            .write_preview(&of, act, || (self.on_a_remote)(&p.branch));
+            .write_preview(&of, || (self.on_a_remote)(&p.branch));
         if let Err(error) = &written {
-            self.stores.say(&format!(
+            let line = format!(
                 "the store {} holds no event of {}'s preview {}, which stands: {error:#}",
                 drive.store(),
                 self.repository,
                 p.name,
-            ));
+            );
+            if self.stores.first(&line) || always {
+                self.stores.say(&line);
+            }
         }
         written.is_ok()
     }
+
+    /// Whether the store of its drive lacks an event of the preview `p`, or
+    /// does not read.
+    fn owes(&self, p: &PreviewPlace) -> bool {
+        let Some(id) = &p.id else {
+            return false;
+        };
+        let drive = drive_of(p);
+        let owes = self.stores.owes(&self.of(p, id, &drive, None));
+        owes.unwrap_or(true)
+    }
+
+    /// Says that the records of the previews did not read.
+    fn unread(&self, error: &anyhow::Error) {
+        self.stores.say(&format!(
+            "the records of {}'s previews could not be read: {error:#}",
+            self.repository,
+        ));
+    }
+}
+
+/// The drive of the preview `p`.
+fn drive_of(p: &PreviewPlace) -> Drive {
+    p.drive.as_deref().map_or_else(Drive::local, Drive::named)
 }
 
 impl<C> std::ops::Deref for Previewed<C> {
@@ -255,10 +332,7 @@ impl<C: Checkout> Checkout for Previewed<C> {
     /// A preview released through it, as the places profile releases one,
     /// ends `stopped`.
     fn release(&self, name: &str) -> Result<()> {
-        let before = self.before(name);
-        self.checkout.release(name)?;
-        self.ended(before, End::Released);
-        Ok(())
+        self.let_go(name, PreviewEnd::Released, |_| self.checkout.release(name))
     }
 
     fn gone(&self, name: &str) -> Result<bool> {
@@ -270,17 +344,15 @@ impl<C: Checkout> Checkout for Previewed<C> {
     }
 
     fn free(&self, name: &str) -> Result<()> {
-        let before = self.before(name);
-        self.checkout.free(name)?;
-        self.ended(before, End::CleanupWaived);
-        Ok(())
+        self.let_go(name, PreviewEnd::CleanupWaived, |_| {
+            self.checkout.free(name)
+        })
     }
 
     fn release_gone(&self, name: &str) -> Result<GoneRelease> {
-        let before = self.before(name);
-        let gone = self.checkout.release_gone(name)?;
-        self.ended(before, End::CheckoutMissing);
-        Ok(gone)
+        self.let_go(name, PreviewEnd::CheckoutMissing, |_| {
+            self.checkout.release_gone(name)
+        })
     }
 
     fn remove_unnamed_scratch(&self) -> Result<Vec<PathBuf>> {
@@ -334,23 +406,21 @@ impl<C: Checkout> Checkout for Previewed<C> {
             .preview(name, rev, branch, drive, asked, checkout, addresses, at)
     }
 
-    /// The preview's command started: `v8.PreviewStarted`, where its record
-    /// held no run before.
+    /// The preview's command started: `v8.PreviewStarted`, where the store
+    /// holds none of it.
     fn preview_run(&self, name: &str, run: &RunHandle) -> Result<()> {
-        let before = self.before(name);
         self.checkout.preview_run(name, run)?;
-        if let Some((store, p)) = before.filter(|(_, p)| p.run.is_none()) {
-            store.write(&p, Act::Started);
+        if let Some((store, p)) = self.before(name) {
+            store.write(&p, None, true);
         }
         Ok(())
     }
 
     /// The preview read up and recorded so: `v8.PreviewReady`.
     fn preview_up(&self, name: &str, at: &str) -> Result<bool> {
-        let before = self.before(name);
         let recorded = self.checkout.preview_up(name, at)?;
-        if let Some((store, p)) = before.filter(|_| recorded) {
-            store.write(&p, Act::Ready);
+        if let Some((store, p)) = self.before(name).filter(|_| recorded) {
+            store.write(&p, None, true);
         }
         Ok(recorded)
     }
@@ -359,23 +429,42 @@ impl<C: Checkout> Checkout for Previewed<C> {
         self.checkout.previews()
     }
 
+    fn note_end(&self, name: &str, end: Option<PreviewEnd>) -> Result<()> {
+        self.checkout.note_end(name, end)
+    }
+
+    fn ended_previews(&self) -> Result<Vec<PreviewPlace>> {
+        self.checkout.ended_previews()
+    }
+
+    fn forget_ended(&self, id: &str) -> Result<()> {
+        self.checkout.forget_ended(id)
+    }
+
+    fn owes_events(&self) -> Result<bool> {
+        let Some(store) = &self.store else {
+            return Ok(false);
+        };
+        Ok(!self.checkout.ended_previews()?.is_empty()
+            || self.checkout.previews()?.iter().any(|p| store.owes(p)))
+    }
+
+    fn write_events(&self) -> Result<()> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        self.write_ended(store, false)?;
+        for p in self.checkout.previews()? {
+            store.write(&p, None, false);
+        }
+        Ok(())
+    }
+
     /// The preview released: `v8.PreviewEnded`, for the reason that `end`
     /// gives.
-    fn release_preview(&self, name: &str, end: PreviewEnd<'_>, retries: u32) -> Result<bool> {
-        let before = self.before(name);
-        let released = self.checkout.release_preview(name, end, retries)?;
-        if released {
-            self.ended(
-                before,
-                match end {
-                    PreviewEnd::Released => End::Released,
-                    PreviewEnd::StopRequested => End::StopRequested,
-                    PreviewEnd::Expired => End::Expired,
-                    PreviewEnd::HostRestarted(_) => End::HostRestarted,
-                    PreviewEnd::CommandFailed(_) => End::CommandFailed,
-                },
-            );
-        }
-        Ok(released)
+    fn release_preview(&self, name: &str, end: PreviewEnd, retries: u32) -> Result<bool> {
+        self.let_go(name, end, |end| {
+            self.checkout.release_preview(name, end, retries)
+        })
     }
 }

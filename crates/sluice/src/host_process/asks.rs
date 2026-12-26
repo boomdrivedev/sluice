@@ -125,8 +125,8 @@ pub enum Todo {
     /// Its stop is asked and its preview never started: let go any record
     /// made for it, and end the ask.
     End,
-    /// Its preview started and holds nothing any more, while the store has no
-    /// end of it: write the end.
+    /// Its preview started and is not on this host any more, with nothing left
+    /// that says why: write the end.
     WriteEnd,
     /// Its lease ended and its preview never started: let go the record
     /// made for it, with no event.
@@ -138,19 +138,22 @@ pub enum Todo {
 
 /// What an open ask asks now, `record` the preview's record that holds
 /// its id, where one does, at `now`, `taking` where its call runs, and
-/// `refused` where the store refused its preview's end.
+/// `ended` where its preview ended and the pass writes that end.
 pub fn todo(
     open: &Open,
     record: Option<&PreviewPlace>,
     now: DateTime<Utc>,
     taking: bool,
-    refused: bool,
+    ended: bool,
 ) -> Todo {
+    if ended {
+        return Todo::Nothing;
+    }
     let ended = now >= open.lease();
     match record {
         None if taking => Todo::Nothing,
         // A preview starts once, so one that started is never taken again.
-        None if refused || open.ask.started_at.is_some() => Todo::WriteEnd,
+        None if open.ask.started_at.is_some() => Todo::WriteEnd,
         None if open.stopped() => Todo::End,
         None if ended => Todo::Nothing,
         None => Todo::Take,
@@ -446,21 +449,20 @@ impl Asks {
             return Ok(Vec::new());
         }
         let records = s.seams().checkout.previews()?;
+        let ended = s.seams().checkout.ended_previews()?;
+        let of = |p: &PreviewPlace, open: &Open| p.id.as_ref() == Some(&open.ask.preview);
         let now = self.now();
         let taking = locked(&self.taking).clone();
         Ok(opens
             .into_iter()
             .map(|open| {
-                let record = records
-                    .iter()
-                    .find(|p| p.id.as_deref() == Some(open.ask.preview.as_str()))
-                    .cloned();
+                let record = records.iter().find(|p| of(p, &open)).cloned();
                 let todo = todo(
                     &open,
                     record.as_ref(),
                     now,
                     taking.contains(&open.ask.preview),
-                    self.stores.end_was_refused(&open.ask.preview),
+                    ended.iter().any(|p| of(p, &open)),
                 );
                 (open, record, todo)
             })

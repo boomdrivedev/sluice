@@ -284,6 +284,9 @@ struct Made {
     /// for a caller's, and on a record an earlier sluice wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lease: Option<String>,
+    /// Why a preview ends, once its release began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end: Option<PreviewEnd>,
     /// Its scratch directory, named before it is made, under the user's own
     /// directory at a path that grows with neither the place's name nor
     /// where its checkout or the repository is.
@@ -313,6 +316,7 @@ impl Made {
             id: None,
             up: None,
             lease: None,
+            end: None,
             scratch,
         }
     }
@@ -883,6 +887,7 @@ impl Places {
             id: made.id.clone(),
             up: made.up.clone(),
             lease: made.lease.clone(),
+            end: made.end.clone(),
         })
     }
 
@@ -968,6 +973,9 @@ impl Places {
             true => Some(self.lock_records()?),
             false => None,
         };
+        if let Some(made) = made {
+            self.keep_ended(made)?;
+        }
         match std::fs::remove_file(self.record(name)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
@@ -1362,12 +1370,22 @@ impl Places {
     }
 
     fn write_record(&self, name: &str, made: &Made) -> Result<()> {
-        let path = self.record(name);
-        std::fs::create_dir_all(path.parent().expect("a record has a directory"))?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(made)?)?;
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
+        write_made(&self.record(name), made)
+    }
+
+    /// Keeps the record `made` of a preview that is let go, where its end is
+    /// noted, until the store holds that end.
+    fn keep_ended(&self, made: &Made) -> Result<()> {
+        match (&made.id, &made.end) {
+            (Some(id), Some(_)) => write_made(&self.ended_record(id), made),
+            _ => Ok(()),
+        }
+    }
+
+    /// The record of the ended preview of the id `id`.
+    fn ended_record(&self, id: &str) -> PathBuf {
+        let folder = ended_dir(&self.root());
+        folder.join(format!("{}.json", flat_name(id)))
     }
 
     /// The place `name`, where its record names a checkout this host made
@@ -1567,11 +1585,30 @@ fn places_dir(name: &str) -> &'static str {
     }
 }
 
+/// Writes `made` to `path`, whole or not at all.
+fn write_made(path: &Path, made: &Made) -> Result<()> {
+    std::fs::create_dir_all(path.parent().expect("a record has a directory"))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(made)?)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Where the records of the previews that ended wait for the store to hold
+/// their ends, under `root`, a repository's `sluice` folder.
+fn ended_dir(root: &Path) -> PathBuf {
+    root.join(".previews/ended")
+}
+
 /// Every record in `.previews/` under `root`, a repository's `sluice`
 /// folder, by name.
 fn previews_under(root: &Path) -> Result<Vec<(String, Made)>> {
-    let dir = root.join(".previews");
-    let entries = match std::fs::read_dir(&dir) {
+    previews_in(&root.join(".previews"))
+}
+
+/// Every preview's record in the folder `dir`, by name.
+fn previews_in(dir: &Path) -> Result<Vec<(String, Made)>> {
+    let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e).with_context(|| format!("listing {}", dir.display())),
@@ -1602,14 +1639,18 @@ fn previews_under(root: &Path) -> Result<Vec<(String, Made)>> {
 }
 
 /// Whether a preview that this host made for the cloud's ask `asked` stands
-/// in the repository whose common directory is `common`: one of its records
+/// in the repository whose common directory is `common`, or ended there with
+/// its end still to be written: one of its records
 /// holds the ask's id and a lease, which a caller's preview has none of and
 /// one whose command failed keeps none of. Read from the records alone, with
 /// the repository bound to nothing and no process started.
 pub(crate) fn stands_for_ask(common: &Path, asked: &str) -> Result<bool> {
-    let made = previews_under(&common.join("sluice"))?;
+    let root = common.join("sluice");
+    let made = previews_under(&root)?;
+    let ended = previews_in(&ended_dir(&root))?;
     Ok(made
         .iter()
+        .chain(&ended)
         .any(|(_, m)| m.id.as_deref() == Some(asked) && m.lease.is_some()))
 }
 
@@ -2070,7 +2111,32 @@ impl Checkout for Places {
             .collect()
     }
 
-    fn release_preview(&self, name: &str, end: PreviewEnd<'_>, retries: u32) -> Result<bool> {
+    fn note_end(&self, name: &str, end: Option<PreviewEnd>) -> Result<()> {
+        let _lock = self.lock_records()?;
+        match self.read_record(name)? {
+            Some(mut made) if made.kind == Kind::Preview => {
+                made.end = end;
+                self.write_record(name, &made)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn ended_previews(&self) -> Result<Vec<PreviewPlace>> {
+        previews_in(&ended_dir(&self.root()))?
+            .iter()
+            .map(|(name, made)| self.preview_place(name, made))
+            .collect()
+    }
+
+    fn forget_ended(&self, id: &str) -> Result<()> {
+        match std::fs::remove_file(self.ended_record(id)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn release_preview(&self, name: &str, end: PreviewEnd, retries: u32) -> Result<bool> {
         let Some(made) = self.read_record(name)? else {
             // A stop part way may have left its run: end it all the same.
             self.runs.remove(name)?;
@@ -2097,6 +2163,7 @@ impl Checkout for Places {
         let tmp = made.scratch.clone();
         remove_scratch(name, &tmp)?;
         free_ports(&self.ports()?, &made.ports, &self.record(name))?;
+        self.keep_ended(&made)?;
         match end.failed() {
             // Kept, holding nothing, with what its command printed.
             Some(output) if made.failed.is_none() => self.write_record(
