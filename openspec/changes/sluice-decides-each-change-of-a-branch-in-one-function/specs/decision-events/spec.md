@@ -1,7 +1,7 @@
 ## Purpose
 
-Keeps each decision of a branch as one event in the store of the drive,
-with what it was decided on, so that two decisions from one state never
+Keeps what happens on a branch as events in the store of the drive, one
+for each thing that happened, so that two decisions from one state never
 both stand.
 
 ## ADDED Requirements
@@ -20,20 +20,27 @@ SHALL convert no earlier record
 - **THEN** both stores hold the same events, but for ids, times and
   hosts
 
-### Requirement: One event holds a whole decision
+### Requirement: Each thing that happens is one event
 
-A decision's event SHALL hold the branch, what the decision read and a
-list of named changes in closed forms. It SHALL name each thing read by
-the last event of it that the decision saw, pending or standing. Such
-things are a branch's queue and lead, a repository's number count, a
-piece of work, a submission, a combination, a run, a run's claim and an
-act (`each-decision-of-a-branch-is-one-event@034eacc11e84`).
+A decision SHALL be one event for each thing that it makes happen, each
+named for that thing and none with a list of changes
+(`each-thing-that-happens-on-a-branch-is-one-event@3c31686ac9bd`). Each
+decision of the lead SHALL name its lead's term. Where sluice stops
+between two events of a decision, the next lead SHALL write those that
+lack, from the branch's state alone.
 
 #### Scenario: A submission replaced
 
-- **WHEN** a submitter replaces a blamed submission
-- **THEN** one event holds the withdrawal and the new submission, or
-  neither stands
+- **WHEN** newer work of a branch is submitted while its older submission
+  waits
+- **THEN** the store holds the newer `v8.WorkSubmitted`, and then the
+  lead's `v8.SubmissionWithdrawn` of the older one, its reason `replaced`
+
+#### Scenario: A stop after the first event
+
+- **WHEN** a combination fails for the work of `#6`, and the lead stops
+  once its `v8.CombinationFailed` stands
+- **THEN** the next lead writes the `v8.SubmissionRejected` of `#6` once
 
 ### Requirement: A decision stands only on what still holds
 
@@ -143,12 +150,12 @@ before it, and say so.
   not know
 - **THEN** sluice stops before it, and names the version that reads it
 
-### Requirement: A quiet store gains signs of life alone
+### Requirement: A quiet store gains no event
 
-While nothing happens, sluice SHALL write no event but the signs of life
-of the hosts that can take runs.
+While nothing happens, sluice SHALL write no event. That a host is there
+is said by its live connection to the store, and by no event.
 
 #### Scenario: A quiet day
 
 - **WHEN** two hosts serve a drive for a day, and nothing is submitted
-- **THEN** the store gains no event but their signs of life
+- **THEN** the store gains no event

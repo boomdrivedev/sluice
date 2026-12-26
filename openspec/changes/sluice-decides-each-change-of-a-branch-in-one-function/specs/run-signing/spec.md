@@ -128,6 +128,28 @@ verify SHALL count for nothing.
   identity (`a_keyless_bundle_holds_the_runs_statement` in
   `crates/sluice/src/profiles/github/keyless.rs`)
 
+### Requirement: A run past one statement is signed in several
+
+A host's statement SHALL hold at most 600,000 bytes, checked before
+anything is signed. A run whose results need more SHALL be signed in
+several statements that count as one run. One result that is past them by
+itself SHALL end its run with no result, in words that name the check and
+the size. A statement SHALL name the first 50 flaky tests of a result,
+with their count, and each failed one.
+
+#### Scenario: Two statements of one run
+
+- **WHEN** a run's results take 900,000 bytes, and the branch's gate reads
+  them
+- **THEN** its record holds at least two signed statements, and each of
+  its checks counts once
+
+#### Scenario: One of them is lost or forged
+
+- **WHEN** one of a run's two statements is not there, or does not verify
+- **THEN** the checks of the other count, and those of this one stay
+  unsigned
+
 ### Requirement: A landing reads its result again from signed results
 
 Before a landing is pushed, the lead SHALL read the combination's result

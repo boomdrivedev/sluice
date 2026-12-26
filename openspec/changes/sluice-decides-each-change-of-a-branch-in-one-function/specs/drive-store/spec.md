@@ -52,26 +52,169 @@ meanwhile.
   submitted again
 - **THEN** it lands, and `sluice_d1` holds its decisions
 
-### Requirement: Version 8 holds a branch's decisions
+### Requirement: Version 8 holds one event for each thing that happens on a branch
 
-Version 8 of the pinned set's `stores/sluice/` SHALL hold `v8.Decided`,
-a decision of a branch or a fact that a host states, with its changes in
-closed forms, and `v8.SubmitterKept`, which the store of the host alone
-holds: where a submission was made on that host. Each SHALL be closed,
-and sluice host SHALL write each decision of a branch in version 8
-alone.
+Version 8 of the pinned set's `stores/sluice/` SHALL hold 55 events, each
+closed and named for the one thing that happened
+(`each-thing-that-happens-on-a-branch-is-one-event@3c31686ac9bd`). No
+event SHALL hold a list of changes. A decision that changes several
+things SHALL be several events, in one order. sluice host SHALL write
+what happens on a branch in version 8 alone.
 
 #### Scenario: A submission that lands
 
 - **WHEN** a submission is made, tested and landed on `main`
-- **THEN** each of its decisions in the drive's store is a `v8.Decided`,
-  and the store holds no new event of versions 1 and 6
+- **THEN** the drive's store holds its `v8.WorkSubmitted`,
+  `v8.CombinationFormed`, `v8.RunPlanned`, `v8.RunClaimed`,
+  `v8.RunStarted`, `v8.RunFinished`, `v8.LandingStarted` and
+  `v8.LandingCompleted`, in that order, and no event of versions 1 and 6
+
+#### Scenario: A combination that fails
+
+- **WHEN** a combination fails, and submission 6 is blamed for it
+- **THEN** the store holds its `v8.CombinationFailed` and then the
+  `v8.SubmissionRejected` of submission 6
+
+#### Scenario: A stop between two events of a decision
+
+- **WHEN** the store holds the `v8.CombinationFailed`, and the lead stops
+  before the `v8.SubmissionRejected`
+- **THEN** the next lead writes the `v8.SubmissionRejected`, once
+
+### Requirement: The store alone holds a branch's state
+
+The events of a drive's store SHALL be the one place of a branch's
+state, and its tables SHALL be worked out from them. sluice SHALL keep no
+file and no ref beside the store that says what was decided of a branch.
+An event SHALL name what a run printed by its SHA-256 and the host that
+has the file, or none where the registry has it, and a forge's signed
+bundle by its SHA-256.
+
+#### Scenario: The tables are gone
+
+- **WHEN** the tables of `sluice_d1` are lost and its events are not
+- **THEN** `sluice status` gives each branch as before
+
+### Requirement: The events of submissions and combinations
+
+Version 8 SHALL hold ten events of a submission and five of a
+combination. A submission SHALL leave the queue by one event alone, or by
+the `v8.LandingCompleted` of a landing that holds it.
+
+#### Scenario: Their names
+
+- **WHEN** the files of version 8 are read
+- **THEN** they hold `SubmissionNumberingStarted`, `WorkSubmitted`,
+  `WithdrawalRequested`, `SubmissionWithdrawn`, `ReorderRequested`,
+  `ReorderRefused`, `SubmissionReordered`, `SubmissionRejected`,
+  `MergeConflictFound` and `SubmissionAlreadyLanded`
+- **AND** `CombinationFormed`, `CombinationDiscarded`,
+  `RequiredChecksRemoved`, `CombinationFailed` and `SettingsErrorFound`
+
+### Requirement: The events of runs
+
+Version 8 SHALL hold ten events of runs. A run of the queue SHALL end
+once, in a `v8.RunFinished` or a `v8.RunLost`. An agent's own run SHALL
+be one `v8.AgentRunFinished`, written at its end.
+
+#### Scenario: Their names
+
+- **WHEN** the files of version 8 are read
+- **THEN** they hold `RunPlanned`, `ChecksSkipped`, `RunClaimed`,
+  `RunDeclined`, `RunStarted`, `CheckResultsRecorded`, `RunFinished`,
+  `RunLost`, `RunResultSigned` and `AgentRunFinished`
+
+#### Scenario: A host that stops under a run
+
+- **WHEN** a host claims a run, stops, and starts again with the run's
+  process gone
+- **THEN** the store holds one `v8.RunLost` of that run and no
+  `v8.RunFinished`
+
+### Requirement: The events of landings, of the branch and of its lead
+
+Version 8 SHALL hold four events of a landing, ten of the branch itself
+and one of its lead. Each `v8.LandingStarted` SHALL be ended by one
+`v8.LandingCompleted` or one `v8.LandingCancelled`.
+
+#### Scenario: Their names
+
+- **WHEN** the files of version 8 are read
+- **THEN** they hold `LandingStarted`, `LandingPushRejected`,
+  `LandingCancelled` and `LandingCompleted`
+- **AND** `BranchProblemFound`, `BranchProblemFixed`, `BranchMoved`,
+  `LandingMissing`, `MissingLandingRestored`,
+  `MissingLandingAcceptRequested`, `MissingLandingAccepted`,
+  `BranchCreated`, `BranchArchived` and `BranchDeleted`
+- **AND** `LeadAcquired`
+
+#### Scenario: A push that the remote refuses
+
+- **WHEN** the remote refuses a landing's push for a rule of its own, and
+  takes it a minute later
+- **THEN** the store holds the landing's `v8.LandingStarted`, one
+  `v8.LandingPushRejected` and its `v8.LandingCompleted`
+
+### Requirement: The events of asked checks, outside calls, previews, gates and tests
+
+Version 8 SHALL hold four events of asked checks and calls outside, six
+of a preview, one of the gates and four of a flaky test.
+
+#### Scenario: Their names
+
+- **WHEN** the files of version 8 are read
+- **THEN** they hold `CheckRequested`, `CheckRequestDelayed`,
+  `ExternalCallStarted` and `ExternalCallFinished`
+- **AND** `PreviewRequested`, `PreviewDeclined`, `PreviewStarted`,
+  `PreviewReady`, `PreviewStopRequested` and `PreviewEnded`
+- **AND** `BranchGatesChanged`, `FlakyTestFound`,
+  `TestQuarantineRequested`, `TestQuarantined` and `TestReleased`
+
+### Requirement: No event is a sign of life
+
+The store SHALL hold no event of a host that is alive or connected, and
+none that keeps a lead. The live connection to the store SHALL say who is
+connected.
+
+#### Scenario: A quiet day
+
+- **WHEN** two hosts serve a drive for a day, and nothing is submitted
+- **THEN** the drive's store gains no event after each branch's lead
+
+### Requirement: What one computer alone can use is in its own store
+
+What one computer alone can use SHALL be in no event of a drive's store.
+Version 1 of `sluice-host-store` SHALL hold six events of it, each
+closed: `v1.SubmitterRecorded`, `v1.CheckoutReleaseFailed`,
+`v1.CheckoutReleased`, `v1.HostProblemFound`, `v1.HostProblemFixed` and
+`v1.RefWriteRefused`. They SHALL stand in `sluice_host`, beside the
+claims of worktrees.
 
 #### Scenario: Where a submission was made
 
 - **WHEN** an agent submits from a worktree in a session
-- **THEN** `sluice_host` holds a `v8.SubmitterKept` with the worktree
+- **THEN** `sluice_host` holds a `v1.SubmitterRecorded` with the worktree
   and the session, and the drive's store holds neither
+
+#### Scenario: A read of the remote that fails
+
+- **WHEN** five reads of `origin` in a row fail on one computer in the
+  same words, and the sixth succeeds
+- **THEN** its `sluice_host` holds one `v1.HostProblemFound` and then one
+  `v1.HostProblemFixed`, and the drive's store holds no event of it
+
+### Requirement: The store of the host decides nothing of a branch
+
+Only `sluice host` SHALL write and read `sluice_host`. Nothing in it
+SHALL decide what is tested or landed. A write to it that fails SHALL be
+said once in `sluice status`, and the branch's work SHALL go on.
+
+#### Scenario: A store of the host that cannot be written
+
+- **WHEN** the folder of `sluice_host` cannot be written, and a
+  submission is queued on `main`
+- **THEN** the submission lands, and `sluice status` says once that the
+  store cannot be written
 
 ### Requirement: No read or write takes the store of the host for a drive's
 
@@ -145,7 +288,8 @@ that the process after it finds every event that it committed.
 
 An event of sluice's store SHALL hold only the fields that its schema
 names. It SHALL hold no path on the host, no session, no trace context,
-no task's output and no file of the repository.
+no task's whole output and no file of the repository. Words from outside
+SHALL be cleaned of secrets and paths, then cut to 2,000 characters.
 
 #### Scenario: A submission from a worktree
 
@@ -158,8 +302,9 @@ no task's output and no file of the repository.
 
 - **WHEN** a preview's command prints `boom` and exits 1, in its
   checkout on the host
-- **THEN** no event of the preview holds its checkout's path, its ports'
-  variables or `boom`
+- **THEN** its `v8.PreviewEnded` holds `boom` as its `error_message`, and
+  no event of the preview holds its checkout's path or its ports'
+  variables
 
 ### Requirement: A submission's drive is the one its submit names
 
@@ -303,52 +448,230 @@ and SHALL write none of them.
   `repository`, `host`, `held`, `bound` and `at`; and `v6.RunsSigned`
   requires `repository`, `signer`, `signed_at` and `records`
 
+### Requirement: Each preview started is a started event
+
+Once sluice starts a preview's command, the store of the preview's drive
+SHALL hold one `v8.PreviewStarted` event for it. The event SHALL name the
+repository, the branch the preview was asked through, its revision, its
+id, each of its addresses by its label, and when its command started.
+
+#### Scenario: A preview's command starts
+
+- **WHEN** a caller runs `sluice preview main <R2>` in the repository
+  `o/r`, whose policy at `R2` names the address `web`, and its command
+  starts
+- **THEN** the store holds one `v8.PreviewStarted` event naming `o/r`,
+  `main`, `R2`, the preview's id and the address `web` filled in as
+  `sluice preview` prints it
+
+#### Scenario: Asked again
+
+- **WHEN** a caller asks for the preview of `R2` a second time, after its
+  command started
+- **THEN** the store still holds one `v8.PreviewStarted` event for it
+
+### Requirement: A preview read up is an up event
+
+Once sluice first reads that a preview's command exited 0, the store of
+its drive SHALL hold one `v8.PreviewReady` event naming the repository,
+the preview's id and when sluice read it so. `sluice preview`, `sluice
+previews` and the host's own pass SHALL each record it, whichever reads
+it first. A preview whose command exited 0 and whose up is not recorded
+SHALL be in play for the host's tick.
+
+#### Scenario: Up with no command run after it
+
+- **WHEN** a caller runs `sluice preview main <R2>` without `--wait`, it
+  returns while the command runs, the command then exits 0, and no
+  command of sluice runs after it
+- **THEN** the store holds one `v8.PreviewReady` event for the preview
+  after the host's next pass, after its `v8.PreviewStarted`
+
+#### Scenario: Read up twice
+
+- **WHEN** a preview's command exits 0, and `sluice previews` then runs
+  twice
+- **THEN** the store holds one `v8.PreviewReady` event for the preview
+
+#### Scenario: A failed command is never up
+
+- **WHEN** a preview's command exits 1
+- **THEN** the store holds no `v8.PreviewReady` event for the preview
+
+### Requirement: A preview let go is an ended event
+
+Once sluice lets a preview go, the store of its drive SHALL hold one
+`v8.PreviewEnded` event naming the repository, the preview's id, when,
+and its `reason`: `stopped` at its caller's asking or at a stop,
+`expired` at its lease's end, `command_failed`, `host_restarted` where
+its command stopped with the host, `checkout_missing`, or
+`cleanup_waived` for a free with `--accept-failure`. A release that fails
+SHALL end nothing.
+
+#### Scenario: Released at its caller's asking
+
+- **WHEN** a preview of `R2` is up and its caller runs `sluice release`
+  of it
+- **THEN** the store holds `v8.PreviewStarted`, `v8.PreviewReady` and
+  `v8.PreviewEnded` naming `stopped`, in that order
+
+#### Scenario: A command that fails
+
+- **WHEN** a preview's command exits 1, and sluice releases the preview
+  for it
+- **THEN** the store holds `v8.PreviewStarted` and then
+  `v8.PreviewEnded` naming `command_failed`
+
+#### Scenario: A checkout removed by hand
+
+- **WHEN** a preview's checkout is removed with `git worktree remove`,
+  and the next `sluice previews` frees it
+- **THEN** the store holds a `v8.PreviewEnded` event for it naming
+  `checkout_missing`
+
+#### Scenario: A release that fails, then accepted
+
+- **WHEN** a preview's release command fails, and the operator then runs
+  `sluice release <preview> --accept-failure`
+- **THEN** the store holds no `v8.PreviewEnded` event for the failed
+  release, and one naming `cleanup_waived` once it is freed
+
+#### Scenario: An ask's preview at its lease's end
+
+- **WHEN** an ask's preview is up and its lease's end passes
+- **THEN** the store holds its `v8.PreviewStarted`, `v8.PreviewReady` and
+  `v8.PreviewEnded` naming `expired`, in that order
+
+### Requirement: A preview's events go to the store of its drive
+
+`sluice host` SHALL commit each event of a preview to the store of the
+preview's drive alone, in the order of its acts, and those of a preview
+with no drive to `sluice_local`. An ask's preview SHALL belong to the
+drive whose store holds the ask. A preview whose command never started
+SHALL have no event, but for the end of an ask's preview stopped before
+it started.
+
+#### Scenario: A preview that names a drive
+
+- **WHEN** a caller runs `sluice preview main <R2> --drive d1`, the
+  preview comes up and its caller releases it
+- **THEN** `host/stores/sluice_d1/` holds its `v8.PreviewStarted`,
+  `v8.PreviewReady` and `v8.PreviewEnded`, and
+  `host/stores/sluice_local/` holds none of them
+
+#### Scenario: A preview that names no drive
+
+- **WHEN** a caller runs `sluice preview main <R2>` and its command
+  starts
+- **THEN** `host/stores/sluice_local/` holds its `v8.PreviewStarted`
+
+#### Scenario: A preview that never started
+
+- **WHEN** a caller is stopped while its preview waits for room in the
+  host's bound, and the preview is then released
+- **THEN** no store holds an event of that preview
+
+#### Scenario: An ask's preview
+
+- **WHEN** the store of `d1` holds an ask naming this host, and its
+  preview comes up
+- **THEN** `host/stores/sluice_d1/` holds its `v8.PreviewStarted` and
+  `v8.PreviewReady`, and `host/stores/sluice_local/` holds none of them
+
+### Requirement: The store keeps each ask with what became of it
+
+The store of a drive SHALL keep one row of each `v8.PreviewRequested`, by
+its preview's id: its repository, branch, revision, host, member, ask's
+time and lease's end, and, once its events come, its stop's time, its
+decline's time and words, its start's time and its end's time. Each SHALL
+keep its first write. An event of a preview that no ask named SHALL write
+no row of the asks.
+
+#### Scenario: An ask taken and stopped
+
+- **WHEN** the store of `d1` holds an ask of a preview, its
+  `v8.PreviewStarted`, a stop of it and its `v8.PreviewEnded`
+- **THEN** the store's row of the ask names its repository, branch,
+  revision, host, member, ask's time and lease's end, and holds the
+  stop's, the start's and the end's times, with no decline
+
+#### Scenario: A preview no ask named
+
+- **WHEN** a caller's `sluice preview main <R2> --drive d1` starts and is
+  released
+- **THEN** the store of `d1` holds no row of the asks
+
+#### Scenario: A second stop
+
+- **WHEN** the store holds two stops of one ask, at 10:30 and at 10:40
+- **THEN** the ask's row holds the stop's time 10:30
+
+### Requirement: sluice's store of the host belongs to no drive and never syncs
+
+`sluice host` SHALL keep sluice's store of the host, `sluice_host`, in
+`host/stores/sluice_host/`, opened by it alone and speaking the versions
+every store speaks with version 1 of `sluice-host-store`. The store of
+the host SHALL have no backend and SHALL read no `host.toml`, whatever
+drives the host's `host.toml` files name, so nothing of it leaves the
+host. It SHALL hold the host's own facts alone, and no event of a drive.
+
+#### Scenario: An attached host
+
+- **WHEN** an account's `host.toml` names the drive `d1`, `sluice_d1`
+  syncs, and a worktree is claimed
+- **THEN** `host/stores/sluice_host/` holds the claim's
+  `v5.WorktreeClaimed`, and the store of the host has no backend
+
+#### Scenario: A host.toml that does not read
+
+- **WHEN** an account's `host.toml` names the format
+  `weir-attachment/2`, and a worktree is claimed
+- **THEN** the claim is taken, and `host/stores/sluice_host/` holds its
+  `v5.WorktreeClaimed`
+
+#### Scenario: The store of the host after a restart
+
+- **WHEN** a worktree is claimed, and `sluice host` stops and starts
+  again
+- **THEN** `host/stores/sluice_host/` holds the claim's
+  `v5.WorktreeClaimed` once, and the claim stands
+
 ## REMOVED Requirements
 
 ### Requirement: Each submission written is a submitted event
 
-**Reason**: What a queue decides is one event, `v8.Decided`, with its
-changes in closed forms, so sluice writes no event of this name.
+**Reason**: Version 8 has an event for each thing that happens on a
+branch, by its own name, so sluice writes no event of version 1.
 
-**Migration**: `decision-events` says what each decision's event holds.
-An event that an earlier version wrote stays in its store, and the page
-reads it.
+**Migration**: None. Every copy of a store is emptied.
 
 ### Requirement: Each combination put under test is a combined event
 
-**Reason**: What a queue decides is one event, `v8.Decided`, with its
-changes in closed forms, so sluice writes no event of this name.
+**Reason**: Version 8 has an event for each thing that happens on a
+branch, by its own name, so sluice writes no event of version 1.
 
-**Migration**: `decision-events` says what each decision's event holds.
-An event that an earlier version wrote stays in its store, and the page
-reads it.
+**Migration**: None. Every copy of a store is emptied.
 
 ### Requirement: Each result of a combination is a judged event
 
-**Reason**: What a queue decides is one event, `v8.Decided`, with its
-changes in closed forms, so sluice writes no event of this name.
+**Reason**: Version 8 has an event for each thing that happens on a
+branch, by its own name, so sluice writes no event of version 1.
 
-**Migration**: `decision-events` says what each decision's event holds.
-An event that an earlier version wrote stays in its store, and the page
-reads it.
+**Migration**: None. Every copy of a store is emptied.
 
 ### Requirement: Each blame is a blamed event
 
-**Reason**: What a queue decides is one event, `v8.Decided`, with its
-changes in closed forms, so sluice writes no event of this name.
+**Reason**: Version 8 has an event for each thing that happens on a
+branch, by its own name, so sluice writes no event of version 1.
 
-**Migration**: `decision-events` says what each decision's event holds.
-An event that an earlier version wrote stays in its store, and the page
-reads it.
+**Migration**: None. Every copy of a store is emptied.
 
 ### Requirement: Each landing is a landed event
 
-**Reason**: What a queue decides is one event, `v8.Decided`, with its
-changes in closed forms, so sluice writes no event of this name.
+**Reason**: Version 8 has an event for each thing that happens on a
+branch, by its own name, so sluice writes no event of version 1.
 
-**Migration**: `decision-events` says what each decision's event holds.
-An event that an earlier version wrote stays in its store, and the page
-reads it.
+**Migration**: None. Every copy of a store is emptied.
 
 ### Requirement: An event is committed only once its write stands
 

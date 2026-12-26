@@ -35,7 +35,7 @@ sluice host opens one `Queues` for each store of a drive. A branch with a remote
 
 - A round or a command decides on the branch as it read it, through the function, and its events go to the queue as one message, `Commit`. The queue refuses the message where the branch moved since the read, and the round decides again on what it then finds. So what the round read stands when its events do.
 - The id of a request is the id of its last event. A request that is made again finds that event and gets the same answer.
-- A fact, such as a sign of life or what an act came to, names no read, so it is never refused for a branch that moved.
+- A fact, such as what an act came to, names no read, so it is never refused for a branch that moved.
 
 ### D3. The state is read from the store's events, and from nothing else
 
@@ -90,11 +90,25 @@ sluice-action reads it at a named commit. The file holds the start's inputs, the
 
 ### D13. Each event of the store is named for what happened
 
-An event is one whole decision, and it names what the decision was based on: RunEnded, Landed and HostAlive are examples (`each-decision-of-a-branch-is-one-event@034eacc11e84`, `a-decision-stands-only-if-nothing-that-it-read-has-changed@9321e3199972`). The function's own `Change` type stays as it is, apart from the form of the store.
+Version 8 of the store has 55 events, and each says one thing that happened on a branch (`each-thing-that-happens-on-a-branch-is-one-event@3c31686ac9bd`). None holds a list of changes. A decision that changes several things is several events, committed together in a fixed order. A stop can still leave the first of them alone, so each step is decided from the state, and the next lead writes what the log lacks. The function's own `Change` type stays as it is: `machine/log/` writes a decision as events and reads events back as changes, and it is the only place that knows both.
 
-**Open:** the list of these events comes from boomdrive-design, once the person has agreed it. Until then nothing more is written on `v8.Decided`, which the code still writes: `machine/wire.rs`, `machine/record.rs`, and sluice-store's `decided/`, `queues` and `state`. The spec `drive-store`, the requirement "One event holds a whole decision", the page `reference/state` and tasks 9.1, 9.2, 9.5, 9.8 and 16.1 wait for the list too.
+| Of | Events |
+|---|---|
+| submissions (10) | SubmissionNumberingStarted, WorkSubmitted, WithdrawalRequested, SubmissionWithdrawn, ReorderRequested, ReorderRefused, SubmissionReordered, SubmissionRejected, MergeConflictFound, SubmissionAlreadyLanded |
+| combinations (5) | CombinationFormed, CombinationDiscarded, RequiredChecksRemoved, CombinationFailed, SettingsErrorFound |
+| runs and results (10) | RunPlanned, ChecksSkipped, RunClaimed, RunDeclined, RunStarted, CheckResultsRecorded, RunFinished, RunLost, RunResultSigned, AgentRunFinished |
+| landings (4) | LandingStarted, LandingPushRejected, LandingCancelled, LandingCompleted |
+| the branch (10) | BranchProblemFound, BranchProblemFixed, BranchMoved, LandingMissing, MissingLandingRestored, MissingLandingAcceptRequested, MissingLandingAccepted, BranchCreated, BranchArchived, BranchDeleted |
+| the lead (1) | LeadAcquired |
+| asked checks and calls outside (4) | CheckRequested, CheckRequestDelayed, ExternalCallStarted, ExternalCallFinished |
+| previews (6) | PreviewRequested, PreviewDeclined, PreviewStarted, PreviewReady, PreviewStopRequested, PreviewEnded |
+| gates and flaky tests (5) | BranchGatesChanged, FlakyTestFound, TestQuarantineRequested, TestQuarantined, TestReleased |
 
-The build names a set of schemas that is not yet published by the environment variable `SLUICE_PUBLISHED_SCHEMAS`. No copy of a schema is committed.
+The store is the only record: no file and no ref beside it holds what was decided of a branch. The commits, the lead ref and what a run printed stay where D15 and D17 say, and an event names them.
+
+No event is a sign of life. The live connection says who is connected, through the trait `Connections` of sluice-seams. A store that is not reached gives "not known", and never "nobody". A connect that the cloud refuses gives the cloud's words, and is of the computer, not of a branch.
+
+The published set does not hold these forms yet, so `crates/sluice-events/schemas/` holds version 8 and `schemas-host/` the events of D17 until it does. The two folders go with the pin that has them.
 
 ### D14. An old branch moves to `ended/<name>`, with a number where that is taken
 
@@ -113,8 +127,11 @@ A host acts on a decision once the store has ordered it. While one waits, every 
 
 ### D17. What one computer alone needs stays there
 
-- The session, the worktree and the trace of a submission are in the store of the host. That store alone holds paths.
-- When a lease or a sign of life was first seen, when a run began to wait for a pool, when a delivery last failed and how far a run's tasks are is held in memory.
+- The store of the host, `sluice_host`, never syncs, and it alone holds paths. Version 1 of `sluice-host-store` gives it six events: SubmitterRecorded, CheckoutReleaseFailed, CheckoutReleased, HostProblemFound, HostProblemFixed and RefWriteRefused. The claims of worktrees stay in it as they are.
+- Only `sluice host` writes and reads it. It decides nothing of what is tested or landed, so a write there that fails is said once in `sluice status`, and the branch's work goes on.
+- Its tables hold what stands: a problem that is fixed and a checkout that was let go have no row, and a refused write has one for a day. Who made a submission stays, since no event of this store says that its outcome was told. An event that is told again changes nothing.
+- A problem's `landed_revision` is that of when it was found. Status reads from git where the branch stands now.
+- Since when another host is connected or missed, how many tries met a problem, when a run began to wait for a pool, when a delivery last failed and how far a run's tasks are is held in memory.
 - A check's output is kept once, by its digest, on the computer that ran it.
 - The words of an event hold no path of a computer: they say `<path>`, and words are compared as they are kept.
 
@@ -254,7 +271,7 @@ Points PRF-25, DEC-10 and DEC-13 and three points of the fourth reader are out o
 | History is read only when asked for | READ-08, READ-09 | sluice-store: `a_status_reads_live_and_recent_rows_alone`, `only_an_ask_for_history_reads_history` |
 | **decision-events** | | |
 | The store's events are the one record | REC-01, REC-13 | sluice-store: `one_host_and_several_write_one_form_of_record` |
-| One event holds a whole decision | DEC-01, DEC-02 | sluice-core: `a_decision_is_one_event_with_what_it_read` |
+| Each thing that happens is one event | DEC-01, DEC-02 | sluice-store: `work_lands_event_by_event`; sluice-core: the sequences of `machine/tests/sequences/stops.rs`, which stop the lead after each event |
 | A decision stands only on what still holds | REC-02, DEC-03, DEC-05 | sluice-store: `of_two_decisions_from_one_state_one_stands`, `claims_of_two_runs_both_stand` |
 | Which events stand at their commit | REC-03 | sluice-store: `an_event_of_a_branch_with_no_remote_stands_at_its_commit` |
 | An event never changes and is never lost apart from its disk | REC-04, REC-05, the fourth reader | sluice-store: `an_event_passed_over_stays_with_why` |
@@ -262,7 +279,7 @@ Points PRF-25, DEC-10 and DEC-13 and three points of the fourth reader are out o
 | What one host alone needs stays there | REC-07, REC-10 | sluice-store: `what_one_host_needs_never_reaches_the_drives_store` |
 | Where commits and long texts are | REC-09, REC-11 | sluice-store: `a_long_text_is_named_by_digest_and_place` |
 | Every list of an event has a bound | DEC-08, DEC-09 | sluice-store: `the_largest_decision_fits_the_stores_limit`, `a_version_it_does_not_know_stops_sluice` |
-| A quiet store gains signs of life alone | the brief | sluice-store: `a_quiet_day_writes_signs_of_life_alone` |
+| A quiet store gains no event | the brief | sluice-store: `a_quiet_day_writes_signs_of_life_alone`, which the switch turns into a day with no event |
 | **run-records** | | |
 | A run's end is one event | DEC-04, POOL-07 | sluice-conformance: `a_change_of_lead_keeps_a_live_claim`, `s20_a_lapsed_claim_runs_again_elsewhere_and_its_late_report_is_not_written` |
 | No check starts before its claim stands | POOL-04, POOL-05 | sluice-store: `a_lead_that_slept_before_its_push_acts_on_nothing`; sluice-conformance: `a_claim_holder_writes_its_own_runs_states` |
@@ -316,7 +333,7 @@ Points PRF-25, DEC-10 and DEC-13 and three points of the fourth reader are out o
 | `a-crash-a-restart-or-a-new-lead-drops-nothing-that-the-store-recorded@0526831bc14f` | `branch-decisions`, `outside-acts` |
 | `sluice-needs-no-key-account-or-network-to-land-on-a-branch-with-no-remote@b0952948c130` | `signer-trust`, `branch-lead` |
 | `a-repository-moves-to-another-drive-only-with-empty-queues@4d604cbacd3e` | `record-start` |
-| `each-decision-of-a-branch-is-one-event@034eacc11e84` | `decision-events` |
+| `each-thing-that-happens-on-a-branch-is-one-event@3c31686ac9bd` | `drive-store` |
 | `a-ref-on-the-remote-names-a-branchs-lead@0b2ac5d04332` | `branch-lead` |
 | `a-branchs-records-are-in-the-store-of-the-drive-that-registers-its-repository@242be8dbd01a` | `decision-events`, `submission-numbers` |
 | `sluice-takes-each-landing-into-each-branch-that-follows-its-base@8412dd3852ce` | `landing-takes` |
