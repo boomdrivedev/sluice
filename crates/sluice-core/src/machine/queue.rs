@@ -4,11 +4,12 @@
 use sluice_seams::{Session, Submitter};
 
 use super::reading::ReadAt;
-use super::{wire, Change, Draft, NewSubmission, Refusal, WhyDropped};
+use super::{Change, Draft, NewSubmission, Refusal, WhyDropped};
 use crate::line::Line;
 use crate::ops::{AmendRefusal, Requester, SubmitRefusal, SubmittedHead, WithdrawRefusal};
 use crate::records::{State, Submission};
 use crate::takes::OpenTake;
+use crate::told::Words;
 
 /// Several heads submitted as one act, with what was read of them before
 /// the turn. One head is an act of one
@@ -184,7 +185,7 @@ pub fn given_back(line: &Line, submit: &Submit) -> Option<Vec<u64>> {
                     && s.after == submit.after
                     && s.priority == submit.priority
                     && s.drive == submit.drive
-                    && s.subject == head.subject.as_deref().map(wire::title)
+                    && s.subject == head.subject.as_deref().map(crate::told::title)
                     && same_ask(line, s.id, head)
             })
         })
@@ -382,7 +383,10 @@ impl Draft {
                 None
             };
             let change = match why {
-                Some(why) => Change::ReorderRefused { submission, why },
+                Some(why) => Change::ReorderRefused {
+                    submission,
+                    why: Words::of(&why),
+                },
                 None => Change::Amended {
                     submission,
                     after: asked.after.clone().unwrap_or_else(|| s.after.clone()),

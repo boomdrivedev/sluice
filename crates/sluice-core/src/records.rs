@@ -264,8 +264,18 @@ pub const GROUP_BROKEN: &str = "group";
 
 impl FailedTask {
     /// The settings check, failed for `refusals`: under no key, so nothing
-    /// replays it and no run again of unchanged work is offered.
-    pub fn settings_check(refusals: Vec<SettingsRefusal>) -> FailedTask {
+    /// replays it and no run again of unchanged work is offered. What a tree
+    /// names in them is told in names that the store takes.
+    pub fn settings_check(mut refusals: Vec<SettingsRefusal>) -> FailedTask {
+        for r in &mut refusals {
+            let names = [r.gate.as_mut(), r.entry.as_mut()];
+            for name in names.into_iter().flatten() {
+                *name = crate::told::name(name);
+            }
+            if !r.file.is_empty() {
+                r.file = crate::told::name(&r.file);
+            }
+        }
         FailedTask {
             task: SETTINGS_CHECK.into(),
             hash: String::new(),
@@ -1697,8 +1707,8 @@ impl HeldEntry {
     /// `entry`, which `branch` itself lacks.
     pub fn of(branch: &str, entry: &GateEntry) -> HeldEntry {
         HeldEntry {
-            check: entry.entry.clone(),
-            why: branch_lacks(branch, entry),
+            check: crate::told::name(&entry.entry),
+            why: crate::told::Words::of(&branch_lacks(branch, entry)).into(),
         }
     }
 

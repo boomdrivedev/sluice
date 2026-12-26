@@ -24,6 +24,7 @@ use crate::records::{
     LandingIntent, LostRun, RecordedTests, RunState, State, SystemRun, UnprovenKey, GROUP_BROKEN,
     NOT_NEEDED, NO_SUCH_ORDER, SETTINGS_CHECK,
 };
+use crate::told::Words;
 
 /// The step that a run which did not start is said to have failed at.
 const START: &str = "start";
@@ -251,7 +252,7 @@ impl Reads<'_> {
             Event::LandingPushRejected(e) => {
                 self.leads(line, e.lead_term)?;
                 open_landing(line, &e.landing_id)?;
-                let words = e.error_message.clone();
+                let words = Words::read(&e.error_message);
                 self.make(line, &Change::LandingRefused { words });
                 Some(())
             }
@@ -279,7 +280,7 @@ impl Reads<'_> {
             Event::ReorderRefused(e) => {
                 self.leads(line, e.lead_term)?;
                 let submission = line.doc.named.number(&e.submission_id)?;
-                let why = e.error_message.clone();
+                let why = Words::read(&e.error_message);
                 self.make(line, &Change::ReorderRefused { submission, why });
                 answered(line, submission);
             }
@@ -350,7 +351,7 @@ impl Reads<'_> {
                 let change = Change::RunDeclined {
                     run,
                     host: e.host.clone(),
-                    why: e.error_message.clone(),
+                    why: Words::read(&e.error_message),
                 };
                 self.make(line, &change);
             }
@@ -359,7 +360,7 @@ impl Reads<'_> {
                 self.leads(line, e.lead_term)?;
                 let change = Change::AskFailed {
                     ask: e.check_request_id.clone(),
-                    error: Some(e.error_message.clone()),
+                    error: Some(Words::read(&e.error_message)),
                 };
                 self.make(line, &change);
             }
@@ -586,7 +587,7 @@ impl Reads<'_> {
             (false, _) => Change::KeyHeld {
                 check,
                 file: e.file.clone().unwrap_or_default(),
-                why: e.error_message.clone(),
+                why: Words::read(&e.error_message),
                 combination: at.clone(),
                 on: at,
                 submissions,

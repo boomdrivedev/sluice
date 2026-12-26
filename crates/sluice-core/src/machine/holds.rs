@@ -13,13 +13,14 @@ use super::checks::{
 };
 use super::forming::Gate;
 use super::runs::refused_end;
-use super::{wire, Change, Draft, Judged, Refusal, RunRef};
+use super::{Change, Draft, Judged, Refusal, RunRef};
 use crate::line::RunOwner;
 use crate::policy::Rules;
 use crate::records::{
     CandidateState, CheckOutcome, Ended, FailedTask, HeldEntry, RunState, SETTINGS_CHECK,
 };
 use crate::settings::GateEntry;
+use crate::told::Words;
 
 /// What the settings check of a combination's tree came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -274,7 +275,7 @@ pub(super) fn lacks(draft: &mut Draft, lacks: &Lacks) {
             if let Some(CheckOutcome::None { why }) = ended.outcomes.get_mut(&r.task) {
                 *why = key_held_why(&r.why);
             }
-            if ended.why.as_deref() == Some(wire::kept(&r.why).as_str()) {
+            if ended.why.as_deref() == Some(Words::of(&r.why).as_str()) {
                 ended.why = Some(key_held_why(&r.why));
             }
         }
@@ -301,7 +302,7 @@ pub(super) fn lacks(draft: &mut Draft, lacks: &Lacks) {
         None => draft.change(Change::KeyHeld {
             check: on.task.clone(),
             file,
-            why: on.why.clone(),
+            why: Words::of(&on.why),
             combination: c.revision,
             on: c.on,
             submissions: c.submissions,

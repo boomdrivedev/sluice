@@ -4,7 +4,7 @@
 
 use sluice_seams::{ReleaseFailure, Rev};
 
-use super::{wire, Change, Draft, Refusal};
+use super::{Change, Draft, Refusal};
 use crate::records::RefusedWrite;
 use crate::refused_writes::command_of;
 use crate::release::Releasing;
@@ -155,7 +155,7 @@ pub(super) fn protected(draft: &mut Draft, write: &Protected) {
     let cause = RefusedWrite {
         host: draft.turn.host.clone(),
         reference: write.reference.clone(),
-        command: command_of(&wire::kept(&write.by)),
+        command: command_of(&crate::told::Words::of(&write.by)),
         times: 1,
         first: now.clone(),
         last: now,

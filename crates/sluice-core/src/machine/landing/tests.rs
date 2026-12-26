@@ -143,6 +143,7 @@ fn holds_it() -> Came {
     Came::Holds {
         gate: None,
         same_gate: true,
+        changed: None,
     }
 }
 
@@ -193,6 +194,7 @@ fn a_landing_keeps_the_gate_before_it_to_compare_with_its_own() {
     let came = Came::Holds {
         gate: None,
         same_gate: false,
+        changed: None,
     };
     pushed(&mut kept, "l1", came);
     assert_eq!(kept.line.doc.named.before.as_deref(), Some("b0"));
@@ -202,8 +204,8 @@ fn a_landing_keeps_the_gate_before_it_to_compare_with_its_own() {
 fn a_landing_the_forge_refused_is_held_once_for_each_of_its_words() {
     let (mut kept, chain) = passed(&["a"], 1);
     land(&mut kept, &chain, &[(1, "l1")]).unwrap();
-    pushed(&mut kept, "l1", Came::Refused("no".into()));
-    pushed(&mut kept, "l1", Came::Refused("no".into()));
+    pushed(&mut kept, "l1", Came::Refused(crate::told::Words::of("no")));
+    pushed(&mut kept, "l1", Came::Refused(crate::told::Words::of("no")));
     assert_eq!(state(&kept, 1), State::Refused);
     let told = |o: &&crate::records::OutboxItem| matches!(o.outcome, DecidedRecord::Refused { .. });
     assert_eq!(kept.line.doc.outbox.iter().filter(told).count(), 1);
@@ -212,6 +214,57 @@ fn a_landing_the_forge_refused_is_held_once_for_each_of_its_words() {
     let changes = kept.make(Request::Clear(Clear::default())).unwrap();
     assert_eq!(changes, [Change::LandingDropped(WhyDropped::Left)]);
     assert!(kept.line.doc.landing.is_none());
+}
+
+/// Words that the store keeps in another form, since they hold a path or are
+/// very long, are no news when they come again.
+#[test]
+fn words_that_the_store_keeps_cleaned_and_cut_are_told_once() {
+    let words = format!("no: /Users/ann/x {}", "x".repeat(3000));
+    let (mut kept, chain) = passed(&["a"], 1);
+    land(&mut kept, &chain, &[(1, "l1")]).unwrap();
+    let refused = || Came::Refused(crate::told::Words::of(&words));
+    assert_eq!(pushed(&mut kept, "l1", refused()).len(), 1);
+    assert_eq!(pushed(&mut kept, "l1", refused()), []);
+
+    let (mut kept, chain) = passed(&["a"], 0);
+    let key = crate::settings::GateEntry {
+        gate: "main".into(),
+        entry: "[pools.x] setup /Users/ann/x".into(),
+        line: None,
+        why: Some(words.clone()),
+    };
+    let tree = Tree::Held {
+        entries: vec![HeldEntry::of("main", &key)],
+        ahead: Vec::new(),
+    };
+    let held = read(&mut kept, &chain[0], Found::Fails(tree.clone()));
+    assert!(held.iter().any(|c| matches!(c, Change::GateHeld { .. })));
+    let hold = kept.line.doc.gate_held.clone().unwrap();
+    let Tree::Held { entries, .. } = tree else {
+        unreachable!();
+    };
+    assert_eq!(hold.entries, entries);
+
+    let mut kept = queue(&["a"]);
+    let ask = crate::machine::asks::Ask {
+        gate: gate(&kept),
+        revision: Rev::new("b0"),
+        checks: vec![crate::asked::AskedFor {
+            check: "a:test".into(),
+            tasks: vec!["a:test".into()],
+        }],
+        by: "ann".into(),
+        results: Vec::new(),
+    };
+    kept.make(Request::Ask(ask)).unwrap();
+    let stepped = || {
+        Request::AsksStepped(crate::machine::asks::AsksStepped {
+            failed: Some(crate::told::Words::of(&words)),
+        })
+    };
+    assert_eq!(kept.make(stepped()).unwrap().len(), 1);
+    assert_eq!(kept.make(stepped()), Ok(Vec::new()));
 }
 
 #[test]

@@ -379,10 +379,9 @@ pub struct LaunchAsk {
 impl LaunchAsk {
     /// What it names, or the words that refuse it.
     pub fn read(self) -> Result<sluice_core::ops::Launched, String> {
-        let empty = |id: &Option<String>| id.as_deref().is_some_and(|id| id.trim().is_empty());
         for (field, id) in [("launch_id", &self.launch_id), ("place_id", &self.place_id)] {
-            if empty(id) {
-                return Err(format!("the submit's launch has an empty {field}"));
+            if let Some(id) = id {
+                sluice_core::told::asked(&format!("the launch's {field}"), id)?;
             }
         }
         for (field, number) in [
@@ -390,8 +389,8 @@ impl LaunchAsk {
             ("launch_event_number", self.launch_event_number),
             ("submission_number", self.submission_number),
         ] {
-            if number.is_some_and(|n| n > crate::MOST_WHOLE.unsigned_abs()) {
-                let most = crate::MOST_WHOLE;
+            if number.is_some_and(|n| n > sluice_core::told::MOST.unsigned_abs()) {
+                let most = sluice_core::told::MOST;
                 return Err(format!("the submit's {field} is more than {most}"));
             }
         }
@@ -1109,7 +1108,16 @@ mod tests {
         assert_eq!(read(none).unwrap().launch, None);
         for (field, value, words) in [
             ("place_id", serde_json::json!(null), "no place_id"),
-            ("place_id", serde_json::json!(" "), "empty place_id"),
+            (
+                "place_id",
+                serde_json::json!(" "),
+                "place_id is refused: it is empty",
+            ),
+            (
+                "launch_id",
+                serde_json::json!("/a"),
+                "launch_id is refused: it holds a path",
+            ),
             (
                 "submission_number",
                 serde_json::json!(null),

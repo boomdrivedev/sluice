@@ -52,8 +52,8 @@ use weir_decide::{Act, Decide, Decision, End, Message};
 pub use crate::turns::new_id;
 pub use act::{Job, Merge, Outcome};
 pub use change::{
-    Change, CheckRead, Detail, Discard, Judged, Landed, NewSubmission, RunRead, RunRef, Taken,
-    WhyDropped,
+    Change, CheckRead, Detail, Discard, GateOf, Gates, GatesChanged, Judged, Landed, NewSubmission,
+    RunRead, RunRef, Taken, WhyDropped,
 };
 pub(crate) use record::kept_here;
 pub use record::{with_kept, Files};
@@ -62,7 +62,7 @@ pub use sluice_seams::{Brought, Printed};
 pub use sluice_seams::{Own, Pushing, StoreRefused, Tries};
 pub use things::BranchKey;
 pub use wire::output_digest;
-pub(crate) use wire::{event_id, kept as kept_words, pool_claim, run_ref as run_of_id, PREVIEW};
+pub(crate) use wire::{event_id, pool_claim, run_ref as run_of_id, PREVIEW};
 
 use crate::line::Line;
 use crate::ops::{AmendRefusal, SubmitRefusal, WithdrawRefusal};

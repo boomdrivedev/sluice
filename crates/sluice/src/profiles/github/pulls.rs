@@ -2246,6 +2246,7 @@ fn refusal_word(r: &SubmitRefusal) -> String {
             "the name of its branch has more than {} characters",
             sluice_core::ops::BRANCH_NAME
         ),
+        SubmitRefusal::Unfit(why) => why.clone(),
         SubmitRefusal::NotManaged => "no [branches] table names its branch".into(),
         SubmitRefusal::KeptMoving => "its branch moved each time that it was read".into(),
         SubmitRefusal::UnknownAfter(_) => "it names an unknown submission".into(),

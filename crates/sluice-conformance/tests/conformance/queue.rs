@@ -83,8 +83,16 @@ fn the_same_numbered_submit_is_one_submission_after_its_landing_too() {
     // The same head is submitted once while it waits, whatever its number.
     let same = launched(&h, Some(2), Some(7), 2);
     assert_eq!((same.id, same.already_submitted), (first.id, true));
+    // Its caller follows the id that the answer names, not one of its own.
+    assert!(first.submission_id.is_some());
+    assert_eq!(same.submission_id, first.submission_id);
     h.work("unit/a", "agent-a", &[("a/lib", Some("a3"))]);
+    // A new head under a number that was used is submitted by no one, and the
+    // answer says which commit that number holds.
+    let used = launched(&h, Some(2), Some(7), 1);
+    assert_eq!((used.id, &used.head), (first.id, &first.head));
     let next = launched(&h, Some(2), Some(7), 3);
+    assert_ne!(next.head, first.head);
     assert_ne!(next.id, first.id, "newer work is another submission");
     assert_eq!(next.withdrew, vec![first.id]);
 
@@ -95,6 +103,8 @@ fn the_same_numbered_submit_is_one_submission_after_its_landing_too() {
     for (id, number) in [(first.id, 1), (next.id, 3)] {
         let again = launched(&h, Some(2), Some(7), number);
         assert_eq!((again.id, again.already_submitted), (id, true));
+        assert_ne!(again.submission_id, None);
+        assert_eq!(again.head, h.sub(id).head);
     }
     assert_eq!(h.w().events().len(), written, "it wrote nothing");
 }

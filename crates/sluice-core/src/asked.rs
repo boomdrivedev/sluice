@@ -917,7 +917,7 @@ impl Sluice<'_> {
                 branch: branch.into(),
                 revision: rev,
                 checks: asked,
-                by: self.seams.driver.named("operator")?.agent,
+                by: crate::told::name(&self.seams.driver.named("operator")?.agent),
             }),
         })
     }

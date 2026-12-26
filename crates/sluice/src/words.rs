@@ -4,7 +4,7 @@
 //! as its delivery's message.
 
 use sluice_core::notice::NO_CHECK_READS;
-use sluice_core::records::{BesideWhy, FlakyKey, Recorded};
+use sluice_core::records::{BesideWhy, FlakyKey, Recorded, State};
 use sluice_core::takes::OpenTake;
 use sluice_core::KeptOut;
 use sluice_seams::{Outcome, Rev, SettingsRefusal, Submitter};

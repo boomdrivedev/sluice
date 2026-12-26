@@ -1393,6 +1393,7 @@ impl Policy {
             no_check_left_no_place(table, pattern, rules, &absent)?;
         }
         faults.extend(absent);
+        held_by_the_store(&branches, &pools, &systems)?;
         Ok(Policy {
             tests,
             checkout,
@@ -2136,6 +2137,35 @@ fn no_check_left_no_place(
 /// check.
 pub fn names(key: &str, check: &str) -> bool {
     key == check || (key.contains('*') && glob(key, check)) || command_check(key) == check
+}
+
+/// Refuses a name of the policy that no event of sluice's can hold: it is
+/// never changed, so nothing of the branch could be written.
+fn held_by_the_store(
+    branches: &[(String, Rules)],
+    pools: &[Pool],
+    systems: &BTreeMap<String, System>,
+) -> Result<()> {
+    let asked =
+        |field: String, name: &str| crate::told::asked(&field, name).map_err(|e| anyhow!(e));
+    for (pattern, rules) in branches {
+        asked("a pattern of [branches]".into(), pattern)?;
+        let at = format!("[branches.\"{pattern}\"]");
+        for check in &rules.require {
+            asked(format!("{at} require: a check"), check)?;
+        }
+        for approver in &rules.approvers {
+            asked(format!("{at} approvers: a member id"), approver)?;
+        }
+    }
+    for pool in pools {
+        asked("the name of a pool of [pools]".into(), &pool.name)?;
+        asked("the name of a signer of [signers]".into(), &pool.signer)?;
+    }
+    for system in systems.keys() {
+        asked("the name of a system of [systems]".into(), system)?;
+    }
+    Ok(())
 }
 
 /// The most characters of a check's name in the store.
@@ -3857,6 +3887,34 @@ hold = "5m"
 
     /// A `[checkout]` that still declares a cache, in any shape, is refused,
     /// saying what replaced it; one that declares none reads as before.
+    /// A name that can stand in no event is refused with its field and why,
+    /// and a secret in it is not repeated.
+    #[test]
+    fn refuses_a_name_that_the_store_can_not_hold() {
+        let refusal = |pattern: &str, check: &str| {
+            let text = format!(
+                "[tests]\nrunner = \"moon\"\n[branches.{pattern:?}]\nrequire = [{check:?}]\n"
+            );
+            Policy::parse(&text).err().map(|e| format!("{e:#}"))
+        };
+        assert_eq!(refusal("main", "a:test"), None);
+        let secret = format!("ghp_{}", "aB3".repeat(12));
+        let long = "x".repeat(crate::told::NAME + 1);
+        for (check, why) in [
+            ("a:/Users/ann/x", "holds a path"),
+            (long.as_str(), "more than 500 characters"),
+            (secret.as_str(), "holds a secret"),
+        ] {
+            let said = refusal("main", check).unwrap();
+            assert!(
+                said.contains("[branches.\"main\"] require") && said.contains(why),
+                "{said}"
+            );
+            assert!(!said.contains(&secret), "{said}");
+        }
+        assert!(refusal("/x", "a:test").unwrap().contains("a pattern of"));
+    }
+
     #[test]
     fn refuses_a_checkout_cache() {
         let refused = |text: &str| format!("{:#}", Policy::parse(text).unwrap_err());

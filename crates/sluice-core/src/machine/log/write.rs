@@ -5,14 +5,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::checks::{RESULT_REFUSED, UNCOUNTED};
-use super::super::{wire, Change, Discard, Judged, Refusal, RunRead, RunRef, Turn, WhyDropped};
+use super::super::{
+    wire, Change, Discard, GateOf, GatesChanged, Judged, Refusal, RunRead, RunRef, Turn, WhyDropped,
+};
 use super::calls::Call;
 use super::Problem;
 use crate::line::{Line, RunOwner};
+use crate::policy::Promotion;
 use crate::records::{
     Candidate, CandidateState, CheckOutcome, Ended, FailedTask, LandingIntent, RecordedTests,
     SystemRun, GROUP_BROKEN, NOT_NEEDED, NO_SUCH_ORDER, RESUBMISSION, SETTINGS_CHECK,
 };
+use crate::told::{Words, MOST};
 use sluice_events::{v8, Event};
 use sluice_seams::{
     ActKind, ActResult, Enforced, NotRun, Outcome, Rev, SignedRun, Source, StartFailed, TaskResult,
@@ -113,6 +117,7 @@ fn names_cause(event: &mut Event, because: Option<String>) {
         SubmissionRejected,
         LeadAcquired,
         SubmissionNumberingStarted,
+        BranchGatesChanged,
         LandingStarted,
         LandingPushRejected,
         LandingCompleted,
@@ -143,10 +148,6 @@ fn names_cause(event: &mut Event, because: Option<String>) {
         ExternalCallFinished
     )
 }
-
-/// The highest whole number that every reader of JSON holds exactly, which is
-/// the most that the store takes.
-const MOST: i64 = (1 << 53) - 1;
 
 pub(super) fn number(n: impl TryInto<i64>) -> i64 {
     n.try_into().unwrap_or(MOST).min(MOST)
@@ -234,6 +235,34 @@ impl Says<'_> {
         id
     }
 
+    fn gates(&mut self, changed: &GatesChanged) {
+        let gate = |g: &GateOf| v8::BranchGatesChangedGatesItem {
+            approval_count: number(g.approvals as u64),
+            approvers: g.approvers.clone(),
+            branch_pattern: g.pattern.clone(),
+            promotion_policy: match g.policy {
+                Promotion::Auto => v8::BranchGatesChangedGatesItemPromotionPolicy::Auto,
+                Promotion::Manual => v8::BranchGatesChangedGatesItemPromotionPolicy::Manual,
+            },
+            required_checks: g.checks.clone(),
+        };
+        let platform = |(pattern, check, platform): &(String, String, String)| {
+            v8::BranchGatesChangedCheckPlatformsItem {
+                branch_pattern: pattern.clone(),
+                check: check.clone(),
+                platform: platform.clone(),
+            }
+        };
+        say!(
+            self,
+            BranchGatesChanged {
+                check_platforms: changed.gates.platforms.iter().map(platform).collect(),
+                gates: changed.gates.patterns.iter().map(gate).collect(),
+                revision: changed.revision.0.clone(),
+            }
+        );
+    }
+
     fn run(&self, run: &RunRef) -> Option<String> {
         let planned = self.runs.get(run).cloned();
         planned.or_else(|| self.line.doc.named.run_id(run).map(str::to_string))
@@ -252,6 +281,7 @@ impl Says<'_> {
                     first_submission_number: number(*first),
                 }
             ),
+            Change::GatesChanged(changed) => self.gates(changed),
             Change::Submitted(new) => {
                 let id = new.id.clone();
                 self.ids.insert(new.submission, id.clone());
@@ -277,7 +307,7 @@ impl Says<'_> {
                         source_branch: branch.unwrap_or(&from.worktree).clone(),
                         pull_request: pull,
                         head_revision: new.head.0.clone(),
-                        title: new.subject.as_deref().map(wire::title),
+                        title: new.subject.as_deref().map(crate::told::title),
                         submitted_by: new.from.agent.clone(),
                         launch_id: new.launch.clone(),
                         lease_number: new.lease.map(number),
@@ -458,7 +488,7 @@ impl Says<'_> {
                     self,
                     LandingPushRejected {
                         landing_id,
-                        error_message: wire::kept(words),
+                        error_message: words.to_string(),
                         lead_term: self.term(),
                     }
                 );
@@ -504,7 +534,7 @@ impl Says<'_> {
                     self,
                     ReorderRefused {
                         submission_id,
-                        error_message: wire::kept(why),
+                        error_message: why.to_string(),
                         lead_term: self.term(),
                     }
                 );
@@ -580,7 +610,7 @@ impl Says<'_> {
                     self,
                     RunDeclined {
                         run_id,
-                        error_message: wire::kept(why),
+                        error_message: why.to_string(),
                     }
                 );
             }
@@ -795,7 +825,7 @@ impl Says<'_> {
                     ExternalCallFinished {
                         call_id: act.clone(),
                         outcome,
-                        error_message: came.why.as_deref().map(wire::kept),
+                        error_message: came.why.as_deref().map(told),
                         created_id: came.forge_id.clone(),
                         lead_term: self.term(),
                     }
@@ -897,7 +927,7 @@ impl Says<'_> {
                 },
                 check: Some(check.into()),
                 file: Some(file.unwrap_or(crate::policy::POLICY_PATH).into()),
-                error_message: wire::kept(why),
+                error_message: why.to_string(),
                 branch_revision: at.0.clone(),
                 waiting_submission_ids,
                 lead_term: self.term(),
@@ -1031,7 +1061,7 @@ impl Says<'_> {
                 self,
                 CheckRequestDelayed {
                     check_request_id: ask.clone(),
-                    error_message: wire::kept(why),
+                    error_message: why.to_string(),
                     lead_term: self.term(),
                 }
             ),
@@ -1073,7 +1103,7 @@ impl Says<'_> {
                     run_id,
                     claim_event_id: claim.event,
                     reason: end.lost,
-                    error_message: end.words.or(settings).or(why).as_deref().map(wire::kept),
+                    error_message: end.words.or(settings).or(why).as_deref().map(told),
                     output_sha256: end.printed.map(wire::output_digest),
                     file_host: end.printed.map(|_| self.decision.turn.host.clone()),
                     pool_job_url: end.page.map(str::to_string),
@@ -1127,7 +1157,7 @@ impl Says<'_> {
         let printed = end.printed;
         let detail = end.read.and_then(|read| read.detail.as_ref());
         let said = detail.map(|d| &d.said);
-        let words = |text: Option<&str>| text.filter(|t| !t.is_empty()).map(wire::kept);
+        let words = |text: Option<&str>| text.filter(|t| !t.is_empty()).map(told);
         let system = self.line.owner(&run.owner);
         let system = system.and_then(|c| c.runs.get(run.run)?.system.clone());
         say!(
@@ -1217,7 +1247,7 @@ impl Says<'_> {
                     branch_pattern: fault.gate.clone(),
                     broken_rule: fault.rule.clone(),
                     sluice_version: fault.sluice.clone(),
-                    error_message: wire::kept(&fault.why),
+                    error_message: told(&fault.why),
                     lead_term: self.term(),
                 }
             );
@@ -1431,6 +1461,11 @@ pub(super) fn named<'a>(names: impl IntoIterator<Item = &'a String>) -> Vec<Stri
     first.map(|n| crate::told::name(n)).collect()
 }
 
+/// Words for a reader, which one check or one run is told with alone.
+fn told(raw: &str) -> String {
+    Words::of(raw).into()
+}
+
 /// A record in the same form of another event.
 pub(super) fn same_form<A: serde::Serialize, B: serde::de::DeserializeOwned>(of: A) -> Option<B> {
     serde_json::from_value(serde_json::to_value(of).ok()?).ok()
@@ -1533,7 +1568,7 @@ fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem>
             never_cached: ended.never_cached.iter().any(|c| c == check),
             failed_dependencies: named(failed.iter().flat_map(|f| &f.failed_by)),
             missing_input_file: beside.lacks.as_deref().map(crate::told::name),
-            error_message: why.or(words).as_deref().map(wire::kept),
+            error_message: why.or(words).as_deref().map(told),
             duration_ms: result.and_then(|r| r.took_ms).map(number),
             attempt_count: result.and_then(|r| r.attempts).map(number),
             cpu_ms: result.and_then(|r| r.figures.cpu_ms).map(number),

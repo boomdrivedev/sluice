@@ -192,6 +192,7 @@ impl Causes {
             }
             Event::LandingPushRejected(e) => last(Thing::Landing(&e.landing_id)),
             Event::LandingCompleted(e) => last(Thing::Landing(&e.landing_id)),
+            Event::BranchGatesChanged(_) => last(Thing::Landing(named.landing.as_ref()?)),
             Event::LandingCancelled(e) => last(Thing::Landing(&e.landing_id)),
             Event::CheckRequestDelayed(e) => last(Thing::Ask(&e.check_request_id)),
             Event::ExternalCallFinished(e) => last(Thing::Call(&e.call_id)),

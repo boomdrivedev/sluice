@@ -270,7 +270,7 @@ impl Rounds {
             return;
         }
         if self.refuses {
-            let why = "the branch is protected".into();
+            let why = crate::told::Words::of("the branch is protected");
             self.w.pushed(lead, &landing, Came::Refused(why));
             return;
         }

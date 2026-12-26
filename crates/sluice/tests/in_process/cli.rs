@@ -169,9 +169,10 @@ fn outcome(out: &str) -> Vec<&str> {
         .collect()
 }
 
-fn work(f: &Fakes, worktree: &str, agent: &str, changes: &[(&str, Option<&str>)]) {
+fn work(f: &Fakes, worktree: &str, agent: &str, changes: &[(&str, Option<&str>)]) -> Rev {
     let head = f.world.work(&f.world.tip(BRANCH), changes);
     f.world.session(worktree, agent, &head);
+    head
 }
 
 #[test]
@@ -9296,6 +9297,21 @@ fn setup_batched() -> Fakes {
     f
 }
 
+/// What a submit that does not wait answers under `--json`, but the id by
+/// which the events name each submission, which no test knows before.
+pub(crate) fn submitted_json(out: &str) -> serde_json::Value {
+    let mut said = json(out);
+    let of = |doc: &mut serde_json::Value| {
+        let id = doc.as_object_mut().unwrap().remove("submission_id");
+        assert!(id.is_some_and(|id| id.is_string()), "{doc}");
+    };
+    match said.get_mut("submissions").and_then(|s| s.as_array_mut()) {
+        Some(each) => each.iter_mut().for_each(of),
+        None => of(&mut said),
+    }
+    said
+}
+
 /// `sluice submit <BRANCH> --worktree <w>...` for `worktrees`, then `rest`.
 fn submit_group(f: &Fakes, worktrees: &[&str], rest: &[&str]) -> (i32, String) {
     let mut args = vec!["submit", BRANCH];
@@ -9546,21 +9562,23 @@ fn a_group_is_numbered_in_the_order_given() {
         )
     );
 
-    work(&f, "unit/b5", "agent-5", &[("plugin/five", Some("5"))]);
-    work(&f, "unit/b6", "agent-6", &[("plugin/six", Some("6"))]);
+    let five = work(&f, "unit/b5", "agent-5", &[("plugin/five", Some("5"))]);
+    let six = work(&f, "unit/b6", "agent-6", &[("plugin/six", Some("6"))]);
     let (code, out) = submit_group(&f, &["unit/b5", "unit/b6"], &["--no-wait", "--json"]);
     assert_eq!(code, LANDED, "{out}");
     assert_eq!(
-        json(&out),
+        submitted_json(&out),
         serde_json::json!({
             "branch": BRANCH,
             "submissions": [
                 {
-                    "id": 5, "worktree": "unit/b5", "ahead": [1, 2, 3, 4],
+                    "id": 5, "head_revision": five, "worktree": "unit/b5",
+                    "ahead": [1, 2, 3, 4],
                     "wait": format!("sluice wait 5 --branch {BRANCH}"),
                 },
                 {
-                    "id": 6, "worktree": "unit/b6", "ahead": [1, 2, 3, 4, 5],
+                    "id": 6, "head_revision": six, "worktree": "unit/b6",
+                    "ahead": [1, 2, 3, 4, 5],
                     "wait": format!("sluice wait 6 --branch {BRANCH}"),
                 },
             ],
@@ -9747,9 +9765,9 @@ fn head_takes_a_branch_by_name_and_says_it() {
     );
     assert_eq!(code, 0, "{out}");
     assert_eq!(
-        json(&out),
+        submitted_json(&out),
         serde_json::json!({
-            "id": 2, "branch": BRANCH, "ahead": [1],
+            "id": 2, "head_revision": v, "branch": BRANCH, "ahead": [1],
             "wait": format!("sluice wait 2 --branch {BRANCH}"),
         })
     );
@@ -11884,11 +11902,22 @@ mod number_on_two_branches {
             &["submit", B, "--worktree", "unit/b", "--no-wait", "--json"],
         );
         assert_eq!(code, 0, "{out}");
-        let v = json(&out);
+        let mut v = json(&out);
+        // The id by which the drive's events name it, which a caller follows.
+        let named = v.as_object_mut().unwrap().remove("submission_id");
+        let named = named.expect("its id");
+        let kept = f.world.events().into_iter().find_map(|e| match e {
+            sluice_events::Event::WorkSubmitted(e) if e.head_revision == head.as_str() => {
+                Some(e.submission_id)
+            }
+            _ => None,
+        });
+        assert_eq!(named.as_str(), kept.as_deref());
         assert_eq!(
             v,
             serde_json::json!({
-                "id": 26, "branch": B, "ahead": [], "wait": "sluice wait 26 --branch bolt/b",
+                "id": 26, "head_revision": head, "branch": B, "ahead": [],
+                "wait": "sluice wait 26 --branch bolt/b",
             })
         );
 
@@ -14999,9 +15028,9 @@ fn a_branch_by_name_is_submitted_at_its_remotes_revision() {
     );
     assert_eq!(code, 0, "{out}");
     assert_eq!(
-        json(&out),
+        submitted_json(&out),
         serde_json::json!({
-            "id": id, "branch": "main", "ahead": [],
+            "id": id, "head_revision": remote, "branch": "main", "ahead": [],
             "wait": format!("sluice wait {id} --branch main"),
             "already_submitted": true,
         })

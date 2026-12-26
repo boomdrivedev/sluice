@@ -16,7 +16,7 @@ use sluice_events::host::{v1, Event as HostEvent};
 use sluice_seams::Rev;
 
 use crate::machine::facts::ReadFact;
-use crate::machine::{event_id, kept_words, Change, Turn, PREVIEW};
+use crate::machine::{event_id, Change, Turn, PREVIEW};
 use crate::proof::stood;
 use crate::records::{
     BranchDoc, CopyBehind, Event, FailedRelease, LogLine, ProofMissing, RefusedWrite, StartFailure,
@@ -25,6 +25,7 @@ use crate::records::{
 use crate::refused::Of;
 use crate::refused_writes::{command_of, ends, stands, STANDING};
 use crate::release::NEVER_FAILED;
+use crate::told::Words;
 use v1::HostProblemFoundReason as Reason;
 
 /// The file of a branch's records, as a read gives them, that holds this
@@ -127,7 +128,7 @@ impl Found {
             asked_of: None,
             asked_for: None,
             step: None,
-            words: kept_words(words),
+            words: String::from(Words::of(words)),
             local: None,
             landed: None,
         }
@@ -366,7 +367,7 @@ impl HostFacts {
                 let event = v1::RefWriteRefused {
                     at: says.turn.at.clone(),
                     branch: says.branch.into(),
-                    command: command_of(&kept_words(by)),
+                    command: command_of(&Words::of(by)),
                     event_id: says.id("host"),
                     from_revision: cause.from.0.clone(),
                     ref_: cause.reference.clone(),
@@ -387,7 +388,7 @@ impl HostFacts {
                     at: says.turn.at.clone(),
                     branch: says.branch.into(),
                     checkout_name: place.clone(),
-                    error_message: kept_words(failed),
+                    error_message: String::from(Words::of(failed)),
                     event_id: says.id("host"),
                     failed_count: i64::from(*tries),
                     repository_path: String::new(),
@@ -409,7 +410,7 @@ impl HostFacts {
                     at: says.turn.at.clone(),
                     branch: says.branch.into(),
                     checkout_name: place.clone(),
-                    error_message: failed.as_deref().or(forced).map(kept_words),
+                    error_message: failed.as_deref().or(forced).map(|w| Words::of(w).into()),
                     event_id: says.id("host"),
                     folder_was_missing: *gone,
                     let_go_by: by.clone(),

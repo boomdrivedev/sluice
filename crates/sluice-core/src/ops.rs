@@ -29,6 +29,7 @@ use crate::records::{CandidateState, Event, RunState, State, Submission};
 use crate::settings::{branch_lacks, mended_by, unread_keys, GateEntry, SettingsRead};
 use crate::step::passes_through;
 use crate::takes::OpenTake;
+use crate::told;
 use crate::turns::{not_its_own, Turned};
 use crate::{Found, Sluice};
 
@@ -134,6 +135,11 @@ impl GroupRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Accepted {
     pub id: u64,
+    /// The id by which its events name it; none where its records have none.
+    pub submission_id: Option<String>,
+    /// The commit that it holds. Of a submit that its caller numbers, it is
+    /// another than the one asked with where the number was used before.
+    pub head: Rev,
     /// Submissions queued ahead of it on the branch, in the order a round
     /// takes them.
     pub ahead: Vec<u64>,
@@ -216,6 +222,9 @@ pub enum SubmitRefusal {
     /// The branch's name has more than [`BRANCH_NAME`] characters, so the
     /// store holds no event of it.
     LongName,
+    /// A name that the submit gives can stand in no event, and these words say
+    /// which and why. It is never changed, so the submit is refused.
+    Unfit(String),
     /// No `[branches]` table at the branch's revision names it.
     NotManaged,
     /// The branch moved during each of the readings that the submit was made
@@ -293,7 +302,9 @@ pub enum Requester {
 impl Requester {
     pub(crate) fn word(&self) -> String {
         match self {
-            Requester::Session(a) => a.clone(),
+            // Who asked refuses nothing, so a name that the store can not
+            // hold is told in the form that it can.
+            Requester::Session(a) => told::name(a),
             Requester::Planner => "planner".into(),
             Requester::Operator => "operator".into(),
         }
@@ -301,7 +312,7 @@ impl Requester {
 
     pub(crate) fn may_change(&self, sub: &Submission) -> bool {
         match self {
-            Requester::Session(a) => *a == sub.from.agent,
+            Requester::Session(a) => told::name(a) == sub.from.agent,
             Requester::Planner | Requester::Operator => true,
         }
     }
@@ -802,14 +813,28 @@ impl Sluice<'_> {
             let refused = heads.map(|h| (h.name().to_string(), SubmitRefusal::LongName));
             return Ok(Err(refused.collect()));
         }
+        let mut names = vec![
+            ("the branch", Some(&req.branch)),
+            ("the drive", req.drive.as_ref()),
+        ];
+        if let Some(launch) = &req.launch {
+            names.push(("the launch", launch.launch.as_ref()));
+        }
+        for (field, name) in names {
+            if let Err(why) = name.map_or(Ok(()), |name| told::asked(field, name)) {
+                let refused = req.heads.iter();
+                let refused =
+                    refused.map(|h| (h.name().to_string(), SubmitRefusal::Unfit(why.clone())));
+                return Ok(Err(refused.collect()));
+            }
+        }
         if req.launch.is_some() && req.heads.len() != 1 {
             bail!("a submit for a launch to {} names one head", req.branch);
         }
         // Asked before the head is read: its place can be gone since.
         if let Some(launch) = &req.launch {
             if let Some(id) = self.seams.state.number_of(&req.branch, &launch.id())? {
-                let line = self.read_line(&req.branch)?;
-                return Ok(Ok(vec![accepted_before(&line, id)]));
+                return Ok(Ok(vec![self.accepted_before(&req.branch, id)?]));
             }
         }
         // Where the branch moves while the act is read, it is read again.
@@ -819,6 +844,32 @@ impl Sluice<'_> {
             }
         }
         Ok(Err(kept_moving(req)))
+    }
+
+    /// The submission `id` of `branch`, live or finished, which an earlier
+    /// delivery of the same submit made.
+    fn accepted_before(&self, branch: &str, id: u64) -> Result<Accepted> {
+        let line = self.read_line(branch)?;
+        let head = match line.subs.get(&id) {
+            Some(live) => Some(live.head.clone()),
+            None => self.finished_sub(branch, id)?.map(|s| s.head),
+        };
+        let head = head.with_context(|| {
+            format!("this launch's submission is #{id} already, and {branch} does not hold it")
+        })?;
+        let chain = line
+            .order(line.doc.base.as_ref(), true, &BTreeSet::new())
+            .chain;
+        Ok(Accepted {
+            id,
+            submission_id: line.id_of(id),
+            head,
+            ahead: order::ahead_of(id, &chain, |i| line.subs.get(&i)),
+            withdrew: Vec::new(),
+            warnings: Vec::new(),
+            copy: None,
+            already_submitted: true,
+        })
     }
 
     /// [`Sluice::submit_group`] of one reading of its heads and of the
@@ -850,7 +901,7 @@ impl Sluice<'_> {
         let mut named = Vec::new();
         for (k, head) in req.heads.iter().enumerate() {
             let name = head.name();
-            let (session, submitted) = match head {
+            let (mut session, submitted) = match head {
                 SubmitHead::Worktree(worktree) => (self.seams.driver.session(worktree)?, None),
                 SubmitHead::Branch(branch) => match self.named_session(branch, &req.branch)? {
                     Ok((session, submitted)) => (session, Some(submitted)),
@@ -860,6 +911,14 @@ impl Sluice<'_> {
                     }
                 },
             };
+            if let Err(why) = told::asked("the branch submitted", &session.from.worktree) {
+                let refused = SubmitRefusal::Unfit(why);
+                submit.unread.push((name.to_string(), refused));
+                continue;
+            }
+            if !session.from.agent.is_empty() {
+                session.from.agent = told::name(&session.from.agent);
+            }
             named.push(submitted.is_some());
             submit.heads.push(queue::Head {
                 name: name.to_string(),
@@ -2414,6 +2473,8 @@ fn answers(line: &Line, submit: &queue::Submit, ids: &[u64]) -> Vec<Accepted> {
         .zip(ids)
         .map(|(head, id)| Accepted {
             id: *id,
+            submission_id: line.id_of(*id),
+            head: head.submitted.head.clone(),
             ahead: order::ahead_of(*id, &chain, |i| line.subs.get(&i)),
             withdrew: Vec::new(),
             warnings: Vec::new(),
@@ -2421,21 +2482,6 @@ fn answers(line: &Line, submit: &queue::Submit, ids: &[u64]) -> Vec<Accepted> {
             already_submitted: false,
         })
         .collect()
-}
-
-/// The submission `id`, which an earlier delivery of the same submit made.
-fn accepted_before(line: &Line, id: u64) -> Accepted {
-    let chain = line
-        .order(line.doc.base.as_ref(), true, &BTreeSet::new())
-        .chain;
-    Accepted {
-        id,
-        ahead: order::ahead_of(id, &chain, |i| line.subs.get(&i)),
-        withdrew: Vec::new(),
-        warnings: Vec::new(),
-        copy: None,
-        already_submitted: true,
-    }
 }
 
 /// The entries `ids`, given back to a submit that is delivered again.

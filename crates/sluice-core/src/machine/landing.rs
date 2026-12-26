@@ -12,13 +12,16 @@ use super::act::{within, LandingPush};
 use super::checks::{held, judged_under, landable, Unaffected};
 use super::forming::Gate;
 use super::signed::unsigned_checks;
-use super::{Change, Discard, Draft, Job, Landed, Outcome, Pushing, Refusal, WhyDropped};
+use super::{
+    Change, Discard, Draft, GatesChanged, Job, Landed, Outcome, Pushing, Refusal, WhyDropped,
+};
 use crate::line::Line;
 use crate::policy::Rules;
 use crate::records::{
     BesideWhy, Candidate, CandidateState, Held, LandingCommitRecord, LandingIntent, ResultLine,
     State, Submission, GROUP_BROKEN, NO_SUCH_ORDER, RESUBMISSION,
 };
+use crate::told::Words;
 use crate::verdict;
 
 #[cfg(test)]
@@ -626,9 +629,13 @@ pub enum Came {
         gate: Option<Box<Rules>>,
         /// It is the gate of the revision that it landed on.
         same_gate: bool,
+        /// The gates of the repository's branches, where this is its default
+        /// branch and they are others than at its landing before, or it had
+        /// none.
+        changed: Option<Box<GatesChanged>>,
     },
     /// The forge refused it, with the branch where it was expected.
-    Refused(String),
+    Refused(Words),
     /// The branch was found elsewhere, or gone.
     Elsewhere(Option<Rev>),
     /// The branch is where it was expected, and this host does not hold the
@@ -712,7 +719,15 @@ pub(super) fn pushed(draft: &mut Draft, pushed: &Pushed) {
         return;
     };
     match &pushed.came {
-        Came::Holds { gate, same_gate } => {
+        Came::Holds {
+            gate,
+            same_gate,
+            changed,
+        } => {
+            // One that the store refused holds back no landing.
+            if let Some(changed) = changed.clone() {
+                draft.apart(|draft| draft.change(Change::GatesChanged(changed)));
+            }
             // The branch is covered by the landing's verdict only where that
             // was judged under the gate that the landed revision carries: the
             // revision it landed onto carries the same gate, and the
@@ -736,7 +751,7 @@ pub(super) fn pushed(draft: &mut Draft, pushed: &Pushed) {
         }
         Came::Refused(words) => {
             let held = landing.refused.as_ref();
-            let again = held.is_some_and(|r| r.words == *words);
+            let again = held.is_some_and(|r| r.words == words.as_str());
             if !(draft.named() && again) {
                 draft.change(Change::LandingRefused {
                     words: words.clone(),

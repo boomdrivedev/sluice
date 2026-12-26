@@ -108,19 +108,6 @@ pub(super) fn settings_of(id: &str) -> Option<&str> {
     id.strip_suffix(SETTINGS)?.strip_suffix('/')
 }
 
-/// `text` within `most` characters: longer text ends with the count of the
-/// characters left out.
-fn cut(text: &str, most: usize) -> String {
-    let length = text.chars().count();
-    if length <= most {
-        return text.into();
-    }
-    // The count itself takes room, at most that of the whole length.
-    let room = most.saturating_sub(format!("… ({length} more)").chars().count());
-    let kept: String = text.chars().take(room).collect();
-    format!("{kept}… ({} more)", length - room)
-}
-
 /// `text` with a stand-in for each secret and each path of this computer,
 /// since the store refuses an event that holds one: every copy of it gets
 /// the event.
@@ -133,16 +120,8 @@ fn clean(text: &str) -> String {
 fn said(text: &str, most: usize) -> String {
     match text.is_empty() {
         true => "nothing was said".into(),
-        false => cut(&clean(text), most),
+        false => crate::told::cut(&clean(text), most),
     }
-}
-
-/// The most characters of a submission's title.
-const TITLE: usize = 300;
-
-/// The title of a submission as the store keeps it.
-pub(super) fn title(text: &str) -> String {
-    cut(&clean(text), TITLE)
 }
 
 fn read_of(of: crate::refused::Of) -> v8::ReadOf {
@@ -151,12 +130,6 @@ fn read_of(of: crate::refused::Of) -> v8::ReadOf {
         crate::refused::Of::Intake => v8::ReadOf::Intake,
         crate::refused::Of::Pool => v8::ReadOf::Pool,
     }
-}
-
-/// `text` as the store keeps it, and so as a branch that was read holds it:
-/// what new words are compared as with those that stand.
-pub(crate) fn kept(text: &str) -> String {
-    said(text, WORDS)
 }
 
 fn words(text: &str) -> v8::Words {
@@ -581,7 +554,7 @@ impl Said {
                 host: name_or_none(new.from.host.as_deref()),
                 priority: v8::Priority(new.priority),
                 promotion_policy: v8::PromotionPolicy::Auto,
-                subject: v8::TitleOrNone(new.subject.as_deref().map(title)),
+                subject: v8::TitleOrNone(new.subject.as_deref().map(crate::told::title)),
                 submission: submission(new.submission),
                 submitted_at: time(by.at),
                 takes: v8::BaseCommitOrNone(new.takes.as_ref().map(|base| {
@@ -1416,7 +1389,7 @@ impl Said {
                 let mut standing = line.doc.proof_missing.clone();
                 let mut unkept = unkept.clone();
                 for n in &mut unkept {
-                    n.reason = kept(&n.reason);
+                    n.reason = crate::told::Words::of(&n.reason).into();
                 }
                 crate::proof::note(&mut standing, host, &unkept, false, by.at);
                 let touched = |p: &&crate::records::ProofMissing| {

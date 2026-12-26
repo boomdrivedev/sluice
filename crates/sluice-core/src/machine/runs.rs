@@ -13,13 +13,14 @@ use super::checks::{
 use super::forming::Gate;
 use super::holds::Tree;
 use super::report::{JobEnd, Kept, Report};
-use super::{wire, Change, Draft, Judged, Refusal, RunRead, RunRef};
+use super::{Change, Draft, Judged, Refusal, RunRead, RunRef};
 use crate::asked::chains;
 use crate::line::{HoldsRuns, Line, RunOwner};
 use crate::policy::Rules;
 use crate::records::{
     CandidateState, CheckOutcome, Ended, FailedTask, LostRun, RunState, SystemRun, SETTINGS_CHECK,
 };
+use crate::told::Words;
 
 #[cfg(test)]
 mod tests;
@@ -336,7 +337,7 @@ pub struct Decline {
     /// The host.
     pub host: Claimer,
     /// What it lacks.
-    pub why: String,
+    pub why: Words,
 }
 
 pub(super) fn decline(draft: &mut Draft, decline: &Decline) {
@@ -346,7 +347,7 @@ pub(super) fn decline(draft: &mut Draft, decline: &Decline) {
         listed: true,
         ..decline.host.clone()
     };
-    let why = wire::kept(&decline.why);
+    let why = &decline.why;
     let owners: Vec<RunOwner> = draft
         .line
         .owners_at_work(false)
@@ -354,7 +355,7 @@ pub(super) fn decline(draft: &mut Draft, decline: &Decline) {
         .collect();
     for c in owners {
         for (run, r) in c.runs.iter().enumerate() {
-            let said = r.declined.get(&host.name) == Some(&why);
+            let said = r.declined.get(&host.name).map(String::as_str) == Some(why.as_str());
             if said || !host.may_take(&c, r, &decline.rules) {
                 continue;
             }

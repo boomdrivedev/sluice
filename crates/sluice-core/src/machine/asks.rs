@@ -12,6 +12,7 @@ use super::{Change, Draft, Refusal};
 use crate::asked::{asked_on, AskedFor, ReadFrom, Standing};
 use crate::policy::CheckPlace;
 use crate::records::{AskedCheck, AskedChecks, ResultLine};
+use crate::told::Words;
 
 /// Checks are asked for at a revision that the branch landed.
 #[derive(Clone, Debug)]
@@ -180,7 +181,7 @@ pub(super) fn open_asked(draft: &mut Draft, open: &OpenAsked) -> Result<(), Refu
 #[derive(Clone, Debug)]
 pub struct AsksStepped {
     /// Why it failed; none where it did not.
-    pub failed: Option<String>,
+    pub failed: Option<Words>,
 }
 
 pub(super) fn asks_stepped(draft: &mut Draft, stepped: &AsksStepped) {
@@ -189,7 +190,7 @@ pub(super) fn asks_stepped(draft: &mut Draft, stepped: &AsksStepped) {
         .doc
         .asked
         .iter()
-        .filter(|a| a.error != stepped.failed)
+        .filter(|a| a.error.as_deref() != stepped.failed.as_deref())
         .filter(|a| match stepped.failed {
             // One whose runs are not opened yet still waits for them.
             None => !a.checks.iter().any(|c| c.wanted),

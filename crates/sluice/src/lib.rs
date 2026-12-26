@@ -130,12 +130,23 @@ pub const VERSION_LINE: &str = concat!(
     env!("SLUICE_BUILD")
 );
 
-/// The root's help: examples, and the telemetry flags every command takes,
-/// listed here alone so they do not repeat in each command's help.
 /// The highest whole number that the store takes: every reader of JSON holds
 /// it exactly.
-const MOST_WHOLE: i64 = (1 << 53) - 1;
+const MOST_WHOLE: i64 = sluice_core::told::MOST;
 
+/// Why `command` can not take `priority`, which an ask of `sluice host` gives
+/// past the check of the command's own arguments; none where it can.
+fn priority_refused(command: &str, priority: i64) -> Option<String> {
+    (priority.unsigned_abs() > MOST_WHOLE.unsigned_abs()).then(|| {
+        format!(
+            "sluice {command}: --priority {priority} is not between {} and {MOST_WHOLE}",
+            -MOST_WHOLE
+        )
+    })
+}
+
+/// The root's help: examples, and the telemetry flags every command takes,
+/// listed here alone so they do not repeat in each command's help.
 const ROOT_AFTER_HELP: &str = "\
 Examples:
   $ sluice                  where this worktree stands
@@ -2878,6 +2889,10 @@ fn dispatch(
             json,
             mut branch,
         } => {
+            if let Some(why) = priority.and_then(|p| priority_refused("amend", p)) {
+                writeln!(out, "{why}")?;
+                return Ok(USAGE);
+            }
             let amend = |b: Option<&str>| match b {
                 Some(b) => s.amend_on(b, id, &requester(&by), after.clone(), priority),
                 None => s.amend(id, &requester(&by), after.clone(), priority),
@@ -3370,12 +3385,8 @@ pub fn submit_command(
         launch,
     } = ask;
     let confirms = Confirms::of(confirm, confirm_landing);
-    if priority.unsigned_abs() > MOST_WHOLE.unsigned_abs() {
-        writeln!(
-            out,
-            "sluice submit: --priority {priority} is not between {} and {MOST_WHOLE}",
-            -MOST_WHOLE
-        )?;
+    if let Some(why) = priority_refused("submit", priority) {
+        writeln!(out, "{why}")?;
         return Ok(Submitted::Done(USAGE));
     }
     let launch = match launch.map(host_process::protocol::LaunchAsk::read) {
@@ -3829,6 +3840,7 @@ fn refusal(
             branch.chars().count(),
             sluice_core::ops::BRANCH_NAME
         ),
+        SubmitRefusal::Unfit(why) => format!("refused: {why}"),
         SubmitRefusal::NotManaged => {
             format!("refused: no [branches] table in .config/sluice.toml on {branch} names it")
         }
@@ -3896,7 +3908,7 @@ fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
         SubmitRefusal::Dirty(_) | SubmitRefusal::Settings { .. } => {
             vec![format!("sluice submit {branch}")]
         }
-        SubmitRefusal::Detached | SubmitRefusal::LongName => vec![],
+        SubmitRefusal::Detached | SubmitRefusal::LongName | SubmitRefusal::Unfit(_) => vec![],
         SubmitRefusal::NoBranch => vec![
             format!("sluice branch create {branch} --from main"),
             "sluice overview".into(),
@@ -4108,6 +4120,8 @@ fn submit(
         // branch holds its number (`a-number-two-branches-hold-names-neither-alone`).
         let mut doc = serde_json::json!({
             "id": id,
+            "submission_id": accepted.submission_id,
+            "head_revision": accepted.head,
             "branch": req.branch,
             "ahead": accepted.ahead,
             "wait": wait_command(id, &req.branch),
@@ -4234,6 +4248,8 @@ fn submit_group(
             .map(|(w, a)| {
                 let mut doc = serde_json::json!({
                     "id": a.id,
+                    "submission_id": a.submission_id,
+                    "head_revision": a.head,
                     "worktree": w,
                     "ahead": a.ahead,
                     "wait": wait_command(a.id, branch),

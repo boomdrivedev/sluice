@@ -49,7 +49,10 @@ impl Sluice<'_> {
         let mut failed = None;
         let stepped = self.aside(branch, || {
             let stepped = self.step_asked(branch, lapses, releases);
-            failed = stepped.as_ref().err().map(|e| capped(&format!("{e:#}")));
+            failed = stepped
+                .as_ref()
+                .err()
+                .map(|e| Words::of(&capped(&format!("{e:#}"))));
             stepped
         })?;
         if stepped.is_some() {

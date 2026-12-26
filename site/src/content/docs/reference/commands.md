@@ -1680,7 +1680,9 @@ while that submission is queued, waiting, testing, passed, landing or
 refused, is the same submit asked twice. It changes nothing, answers
 with that submission's number, and says `this head was submitted
 already`. Under `--no-wait --json`, its
-document holds `"already_submitted": true`. Once the submission was
+document holds `"already_submitted": true`. That document names the
+submission too, by `submission_id`, the id that the drive's events use, and
+`head_revision`, the commit that it holds. Once the submission was
 blamed, had a conflict, landed or was withdrawn, the same head is a new
 submission, tested afresh.
 

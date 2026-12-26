@@ -469,6 +469,7 @@ impl World {
             Came::Holds {
                 gate: None,
                 same_gate: true,
+                changed: None,
             }
         } else if self.tip != landing.from {
             Came::Elsewhere(Some(self.tip.clone()))
@@ -1073,7 +1074,11 @@ fn a_refused_push_holds_the_landing_and_blames_nobody() {
         w.land(A).unwrap();
         w.order(A);
         let landing = w.begun(A).unwrap();
-        w.pushed(A, &landing, Came::Refused("the branch is protected".into()));
+        w.pushed(
+            A,
+            &landing,
+            Came::Refused(crate::told::Words::of("the branch is protected")),
+        );
         assert_eq!((w.state(1), w.state(2)), (State::Refused, State::Refused));
         (w, landing)
     };
@@ -1586,7 +1591,7 @@ fn a_refusal_in_the_same_words_is_written_once() {
     w.order(A);
     let landing = w.begun(A).unwrap();
     for words in ["it is protected", "it is protected", "it is locked"] {
-        w.pushed(A, &landing, Came::Refused(words.into()));
+        w.pushed(A, &landing, Came::Refused(crate::told::Words::of(words)));
     }
     let refused = w.log.iter();
     let refused = refused.filter(|(e, _)| matches!(e, Event::LandingPushRejected(_)));

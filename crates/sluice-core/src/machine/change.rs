@@ -10,10 +10,12 @@ use sluice_seams::{
 };
 
 use super::facts::ReadFact;
+use crate::policy::{Policy, Promotion};
 use crate::records::{
     AskedCheck, CandidateState, Ended, FailedTask, HeldEntry, LandingCommitRecord, LandingIntent,
     LostRun, RefusedWrite, SystemRun, UnprovenKey,
 };
+use crate::told::Words;
 
 /// A run of a combination, or of the checks asked for at a landed revision:
 /// what owns it, by its id, and the run's place in the owner's list.
@@ -172,6 +174,58 @@ pub enum Discard {
     Checks,
 }
 
+/// What must pass before work lands on each of a repository's branches, as a
+/// revision of its default branch says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GatesChanged {
+    /// The revision.
+    pub revision: Rev,
+    pub gates: Gates,
+}
+
+/// The gates of a policy, as they are told.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Gates {
+    /// Each pattern of branch names, in the order that they are matched.
+    pub patterns: Vec<GateOf>,
+    /// Each platform that a required check of a pattern must pass on: the
+    /// pattern, the check and the platform.
+    pub platforms: Vec<(String, String, String)>,
+}
+
+/// The gate of the branches of one pattern.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GateOf {
+    pub pattern: String,
+    pub checks: Vec<String>,
+    pub policy: Promotion,
+    /// How many approvals a manual gate counts.
+    pub approvals: usize,
+    pub approvers: Vec<String>,
+}
+
+impl Gates {
+    pub fn of(policy: &Policy) -> Gates {
+        let patterns = policy.branches.iter().map(|(pattern, rules)| GateOf {
+            pattern: pattern.clone(),
+            checks: rules.require.clone(),
+            policy: rules.policy,
+            approvals: rules.approvals,
+            approvers: rules.approvers.clone(),
+        });
+        let platforms = policy.branches.iter().flat_map(|(pattern, rules)| {
+            rules.require.iter().flat_map(move |check| {
+                let on = rules.systems_of(check).iter();
+                on.map(move |system| (pattern.clone(), check.clone(), system.clone()))
+            })
+        });
+        Gates {
+            patterns: patterns.collect(),
+            platforms: platforms.collect(),
+        }
+    }
+}
+
 /// One thing that an event changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -181,6 +235,10 @@ pub enum Change {
         /// The number of the first one.
         first: u64,
     },
+    /// A landing on the default branch changed what must pass before work
+    /// lands on the repository's branches. Every decision reads the file
+    /// itself, so the branch holds nothing of it.
+    GatesChanged(Box<GatesChanged>),
     /// A head came into the queue.
     Submitted(Box<NewSubmission>),
     /// Somebody asked to take a submission out of the queue, which the lead
@@ -226,7 +284,7 @@ pub enum Change {
         /// Its number.
         submission: u64,
         /// Why.
-        why: String,
+        why: Words,
     },
     /// A submission does not merge with what stands before it.
     Conflicted {
@@ -439,7 +497,7 @@ pub enum Change {
         /// The host.
         host: String,
         /// What it lacks.
-        why: String,
+        why: Words,
     },
     /// A combination has its verdict.
     Judged(Box<Judged>),
@@ -491,7 +549,7 @@ pub enum Change {
     /// The forge refused a landing with the branch where it expected it.
     LandingRefused {
         /// The forge's words.
-        words: String,
+        words: Words,
     },
     /// A landing that was decided does not go on.
     LandingDropped(WhyDropped),
@@ -551,7 +609,7 @@ pub enum Change {
         /// The file.
         file: String,
         /// Why.
-        why: String,
+        why: Words,
         /// The combination that found it.
         combination: Rev,
         /// The branch's revision that the combination was formed on, which a
@@ -719,7 +777,7 @@ pub enum Change {
         /// The ask's id.
         ask: String,
         /// Why; none once a step went on.
-        error: Option<String>,
+        error: Option<Words>,
     },
 }
 

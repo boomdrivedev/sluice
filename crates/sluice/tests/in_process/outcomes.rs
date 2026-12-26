@@ -1334,12 +1334,12 @@ fn a_branch_by_name_is_its_revision_and_no_worktrees() {
         &["submit", BRANCH, "--head", "bolt/w", "--no-wait", "--json"],
     );
     assert_eq!(code, 0, "{out}");
-    let v = json(&out);
+    let v = crate::cli::submitted_json(&out);
     let n = v["id"].as_u64().unwrap();
     assert_eq!(
         v,
         serde_json::json!({
-            "id": n, "branch": BRANCH, "ahead": [],
+            "id": n, "head_revision": head, "branch": BRANCH, "ahead": [],
             "wait": format!("sluice wait {n} --branch {BRANCH}"),
         })
     );

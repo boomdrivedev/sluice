@@ -740,3 +740,63 @@ fn a_refused_verdict_or_conflict_holds_no_other_work() {
         assert!(refused.is_empty(), "{name}: {refused:?}");
     }
 }
+
+/// What must pass before work lands is told by the first landing on the
+/// default branch and by each that changes it, and by no landing elsewhere.
+/// Where the store refuses that event, the landing stands all the same.
+#[test]
+fn a_landing_on_the_default_branch_tells_the_gates_that_it_changed() {
+    let told = |h: &Harness| -> Vec<v8::BranchGatesChanged> {
+        let gates = h.w().events().into_iter().filter_map(|e| match e {
+            NamedEvent::BranchGatesChanged(e) => Some(e),
+            _ => None,
+        });
+        gates.collect()
+    };
+    let lands = |h: &Harness, unit: &str, file: &str, words: &str| {
+        h.work(unit, "agent-a", &[(file, Some(words))]);
+        let id = h.submit(unit);
+        h.settle();
+        assert_eq!(h.sub(id).state, State::Landed, "{:?}", h.sub(id));
+    };
+    let h = Harness::bolt();
+    h.w().set_head("main");
+    lands(&h, "unit/a", "a/lib", "a2");
+    assert!(told(&h).is_empty(), "it is not the default branch");
+
+    let h = Harness::bolt();
+    h.w().set_head(BRANCH);
+    lands(&h, "unit/a", "a/lib", "a2");
+    let [first] = &told(&h)[..] else {
+        panic!("the first landing tells them: {:?}", told(&h));
+    };
+    assert_eq!(first.revision, h.tip().0);
+    assert!(first.cause.is_some());
+    let gate = &first.gates[0];
+    assert_eq!(gate.branch_pattern, "bolt/*");
+    assert_eq!(gate.required_checks, ["#gate"]);
+    assert_eq!(first.gates.len(), 1);
+    lands(&h, "unit/b", "b/lib", "b2");
+    assert_eq!(told(&h).len(), 1, "it changed none");
+
+    let two = policy(true, "fail", 4).replace("[\"#gate\"]", "[\"#gate\", \"b:test\"]");
+    lands(&h, "unit/c", POLICY_PATH, &two);
+    let all = told(&h);
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[1].gates[0].required_checks, ["#gate", "b:test"]);
+    assert_eq!(all[1].revision, h.tip().0);
+
+    h.w()
+        .refuses_events(Some(|e| matches!(e, NamedEvent::BranchGatesChanged(_))));
+    h.work(
+        "unit/d",
+        "agent-a",
+        &[(POLICY_PATH, Some(&policy(true, "fail", 4)))],
+    );
+    let id = h.submit("unit/d");
+    for _ in 0..30 {
+        let _ = h.sluice().step(BRANCH);
+    }
+    assert_eq!(h.sub(id).state, State::Landed);
+    assert_eq!(told(&h).len(), 2);
+}

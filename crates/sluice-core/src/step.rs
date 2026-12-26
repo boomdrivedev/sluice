@@ -55,7 +55,7 @@ use crate::machine::report::{JobEnd, Kept, Report};
 use crate::machine::runs::{self, By, Claimer, End, Hold, How};
 use crate::machine::signed;
 use crate::machine::things;
-use crate::machine::{self, Change, Request, RunRead, RunRef};
+use crate::machine::{self, Change, Gates, GatesChanged, Request, RunRead, RunRef};
 use crate::overview::Room;
 use crate::policy::{Policy, Rules, POLICY_PATH};
 use crate::records::{
@@ -70,6 +70,7 @@ use settings_check::GateRead;
 use crate::release::{ReleaseOutcome, Releasing, RELEASING_FOR};
 use crate::settings::SettingsRead;
 use crate::text::{beside_message, landing_message};
+use crate::told::Words;
 use crate::{start_failures, verdict, SignOfLife, Sluice, OUTPUT};
 
 pub use crate::machine::checks::{key_held_why, NOT_RUN_BOUND};
@@ -1625,6 +1626,7 @@ impl Sluice<'_> {
                 let confirmed = write(Came::Holds {
                     same_gate: from == gate,
                     gate: gate.map(Box::new),
+                    changed: self.gates_changed(&line, &intent.to),
                 })?;
                 span.record("sluice.outcome", "landed");
                 if !confirmed {
@@ -1667,7 +1669,7 @@ impl Sluice<'_> {
             // (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
             Landed::Refused(words) => {
                 span.record("sluice.outcome", "forge_refused");
-                write(Came::Refused(words))?;
+                write(Came::Refused(Words::of(&words)))?;
                 Ok(true)
             }
             Landed::Elsewhere(found) => {
@@ -4050,6 +4052,27 @@ impl Sluice<'_> {
         (gate, Some(default))
     }
 
+    /// The gates of the repository's branches at `to`, which landed on the
+    /// branch of `line`, its default branch, where they are others than at
+    /// the landing before, or where sluice made none before. Whoever reads
+    /// them decides nothing, so a policy that does not read holds up no
+    /// landing.
+    fn gates_changed(&self, line: &Line, to: &Rev) -> Option<Box<GatesChanged>> {
+        if self.seams.quarantine.default_branch().as_ref() != Some(&line.branch) {
+            return None;
+        }
+        let at = |rev: &Rev| Some(Gates::of(&self.policy_at(rev).ok()??));
+        let gates = at(to)?;
+        let before = line.doc.landed.as_ref().and_then(at);
+        let changed = before.as_ref() != Some(&gates);
+        changed.then(|| {
+            Box::new(GatesChanged {
+                revision: to.clone(),
+                gates,
+            })
+        })
+    }
+
     /// The combination's one commit to the list after its verdict, on a
     /// branch whose policy has a `[quarantine]` table, built through
     /// [`crate::quarantine::events`] from the run's counted ran results and
@@ -5390,7 +5413,7 @@ impl Sluice<'_> {
         let decline = runs::Decline {
             rules: rules.clone(),
             host: self.claimer(home, listed),
-            why,
+            why: Words::of(&why),
         };
         self.settle(line, now, Request::Decline(decline))
             .or_waits()?;
