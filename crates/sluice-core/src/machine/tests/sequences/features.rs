@@ -905,3 +905,81 @@ fn a_calls_event_tells_the_call_whole() {
         assert_eq!(w.line().doc.open_acts.last().unwrap().target, begin.target);
     }
 }
+
+/// The store refused an event of the lead: it decides nothing and takes no
+/// term until its wait is over, and tells the store's words. A clock that went
+/// back ends the wait.
+#[test]
+fn a_lead_whose_event_was_refused_waits_before_it_tries_again() {
+    let mut w = waiting(&["a"], &["x"]);
+    w.withdraw(A, 1);
+    w.refuses = vec![|e| matches!(e, Event::SubmissionWithdrawn(_)); 2];
+    w.order(A);
+    w.make(A, Request::Answer);
+    let refused = Refusal::Refused("it is too large".into());
+    assert_eq!(w.ask(A, Request::Answer).unwrap_err(), refused);
+    let above = w.hosts[A].term.unwrap();
+    let take = Request::TakeLead { above };
+    assert_eq!(w.ask(A, take).unwrap_err(), refused);
+    w.turns += 5;
+    w.make(A, Request::Answer);
+    // The second time in a row it waits longer.
+    w.turns += 5;
+    assert_eq!(w.ask(A, Request::Answer).unwrap_err(), refused);
+    w.turns = 0;
+    w.make(A, Request::Answer);
+    assert!(w.state(1).is_out());
+}
+
+/// What the landing before it added to the gate is asked of a combination
+/// that had passed: it does not land without it.
+#[test]
+fn nothing_lands_without_a_check_that_a_landing_added() {
+    let mut w = waiting(&["a"], &["x", "y"]);
+    w.form(A);
+    w.test(A, &[1], Outcomes::Pass);
+    w.test(A, &[1, 2], Outcomes::Pass);
+    let chain = w.chain(A).ids;
+    let mut gate = w.gate(A);
+    gate.rules = rules("a:test\", \"b:test");
+    gate.before = Some(rules("a:test"));
+    let line = w.line();
+    let commits = line
+        .doc
+        .candidates
+        .iter()
+        .map(|c| (c.newest(), commit(&c.id)));
+    let commits = commits.collect();
+    let land = Land {
+        gate,
+        chain,
+        commits,
+    };
+    assert_eq!(
+        w.ask(A, Request::Land(land)).unwrap_err(),
+        Refusal::ReadAgain
+    );
+}
+
+/// Work keeps the drive that its caller named, and the same ask for another
+/// drive is a submission of its own.
+#[test]
+fn work_is_of_the_drive_that_its_caller_names() {
+    let mut w = waiting(&["a", "b"], &[]);
+    let mut asks = |drive: Option<&str>, n: u64| {
+        let mut request = submit("x", n);
+        request.read.tip = Some(commit("b0"));
+        request.read.recorded = Some(commit("b0"));
+        request.heads[0].submitted.head = commit("x");
+        request.drive = drive.map(str::to_string);
+        w.make(B, Request::Submit(request));
+        let line = w.line();
+        let last = line.subs.values().last().unwrap();
+        (last.id, last.drive.clone())
+    };
+    let one = Some("7b1e4c02-5d3a-4f86-9a17-2c8e6f0b4d95");
+    assert_eq!(asks(one, 1), (1, one.map(str::to_string)));
+    assert_eq!(asks(one, 2).0, 1, "the same ask again");
+    assert_eq!(asks(Some("local"), 2), (2, Some("local".into())));
+    assert_eq!(asks(None, 3), (3, None));
+}

@@ -90,6 +90,9 @@ struct World {
     /// How often the lead ref changed: each push gives it a new value.
     values: u64,
     turns: u64,
+    /// The last of the next submissions that come together has no place yet.
+    keeps_back: bool,
+    kept_back: Option<Event>,
     /// The next event that each of these picks is refused by the store.
     refuses: Vec<fn(&Event) -> bool>,
     /// The checks that the gate requires.
@@ -141,6 +144,8 @@ impl World {
             lead: None,
             values: 0,
             turns: 0,
+            keeps_back: false,
+            kept_back: None,
             refuses: Vec::new(),
             require: "a:test",
             alone: false,
@@ -314,7 +319,11 @@ impl World {
     /// The events of `host` that wait get their places.
     fn order(&mut self, host: usize) {
         let name = self.hosts[host].name;
-        let waiting = std::mem::take(&mut self.hosts[host].waiting);
+        let mut waiting = std::mem::take(&mut self.hosts[host].waiting);
+        let of_group = |e: &Event| matches!(e, Event::WorkSubmitted(e) if e.group_size > 1);
+        if self.keeps_back && waiting.last().is_some_and(of_group) {
+            (self.keeps_back, self.kept_back) = (false, waiting.pop());
+        }
         for event in waiting {
             if self.hosts[host].stopped {
                 return;
@@ -341,6 +350,13 @@ impl World {
                 self.stops();
             }
         }
+    }
+
+    /// What was kept back gets its place.
+    fn lets_go(&mut self, host: usize) {
+        let kept = self.kept_back.take();
+        self.hosts[host].waiting.extend(kept);
+        self.order(host);
     }
 
     /// The process that leads stops, with all that it did not say yet.

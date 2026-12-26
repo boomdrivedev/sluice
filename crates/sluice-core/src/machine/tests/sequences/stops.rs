@@ -8,6 +8,7 @@ use std::time::Duration;
 use sluice_seams::SignedRun;
 
 use super::super::super::forming::{lacking, OpenLacking};
+use super::super::super::landing::FoundLanded;
 use super::super::super::lead::{reread, Barred, Cloud, Lead, Next, Reread, Sight};
 use super::*;
 
@@ -855,6 +856,35 @@ sequences! {
         r.submit_of(&["y", "x"], 2, "older", 3);
     } => &[LANDED, LEFT, LEFT];
 
+    a_group_whose_older_work_comes_first_leaves_whole: |r| {
+        r.submit_of(&["x"], 1, "newer", 9);
+        r.submit_of(&["x", "y"], 2, "older", 3);
+    } => &[LANDED, LEFT, LEFT];
+
+    a_member_held_back_until_the_older_work_of_its_group_left: |r| {
+        r.submit_of(&["x"], 1, "newer", 9);
+        r.w.keeps_back = true;
+        r.submit_of(&["x", "y"], 2, "older", 3);
+        r.until("gone", |w| w.state(2).is_out());
+        r.w.lets_go(ASKS);
+    } => &[LANDED, LEFT, LEFT];
+
+    a_member_of_a_group_whose_other_landed_already: |r| {
+        r.w.keeps_back = true;
+        r.submit_of(&["x", "y"], 1, "one", 3);
+        for _ in 0..3 {
+            r.round();
+            if let Some(lead) = r.lead() {
+                let found = FoundLanded {
+                    at: commit("b0"),
+                    landed: vec![(1, commit("b0"))],
+                };
+                r.tell(lead, Request::FoundLanded(found));
+            }
+        }
+        r.w.lets_go(ASKS);
+    } => &[LANDED, LANDED];
+
     a_group_that_a_newer_launch_takes_one_of: |r| {
         r.submit_of(&["y", "x"], 1, "older", 3);
         r.submit_of(&["x"], 3, "newer", 9);
@@ -873,12 +903,11 @@ sequences! {
         };
         let request = request(&r.w);
         r.w.ask(ASKS, Request::Submit(request)).unwrap();
-        let second = r.w.hosts[ASKS].waiting.pop().unwrap();
+        r.w.keeps_back = true;
         r.w.order(ASKS);
         withdraw(&mut r.w, 1);
         r.until("gone", |w| w.state(1).is_out());
-        r.w.hosts[ASKS].waiting.push(second);
-        r.w.order(ASKS);
+        r.w.lets_go(ASKS);
     } => &[LEFT, LEFT];
 
     three_pushes_in_a_row_with_no_known_end: |r| {

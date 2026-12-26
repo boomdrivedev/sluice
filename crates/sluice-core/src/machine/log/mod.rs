@@ -155,11 +155,11 @@ impl Again {
 
 /// Whether the wait after the time `times` that something went wrong in a row,
 /// which was at `last`, goes on at `now`: five seconds at first, twice as long
-/// each time, ten minutes at most.
+/// each time, ten minutes at most. A clock that went back ends it.
 pub(super) fn waits(times: u32, last: &str, now: &str) -> bool {
     let wait = (5_u64 << times.saturating_sub(1).min(7)).min(600);
     let since = super::checks::seconds_between(last, now);
-    since.is_some_and(|since| since < wait as f64)
+    since.is_some_and(|since| (0.0..wait as f64).contains(&since))
 }
 
 /// The highest lease of a launch that work was submitted under.

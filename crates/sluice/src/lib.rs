@@ -132,6 +132,10 @@ pub const VERSION_LINE: &str = concat!(
 
 /// The root's help: examples, and the telemetry flags every command takes,
 /// listed here alone so they do not repeat in each command's help.
+/// The highest whole number that the store takes: every reader of JSON holds
+/// it exactly.
+const MOST_WHOLE: i64 = (1 << 53) - 1;
+
 const ROOT_AFTER_HELP: &str = "\
 Examples:
   $ sluice                  where this worktree stands
@@ -465,7 +469,7 @@ pub enum Command {
         #[arg(long, value_delimiter = ',')]
         after: Vec<u64>,
         /// Higher lands sooner; equal ones go in the order submitted.
-        #[arg(long, default_value_t = 0)]
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(i64).range(-MOST_WHOLE..=MOST_WHOLE))]
         priority: i64,
         /// Return once submitted.
         #[arg(long)]
@@ -740,7 +744,7 @@ pub enum Command {
         #[arg(long, value_delimiter = ',')]
         after: Option<Vec<u64>>,
         /// Its new priority: higher lands sooner.
-        #[arg(long)]
+        #[arg(long, value_parser = clap::value_parser!(i64).range(-MOST_WHOLE..=MOST_WHOLE))]
         priority: Option<i64>,
         /// Who asks: `planner`, `operator`, or a session's agent.
         #[arg(long = "as", default_value = "planner")]

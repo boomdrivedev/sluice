@@ -538,6 +538,7 @@ impl Decide for Machine {
                     Request::Commit(_) => {}
                     Request::Begin(begin) => act::begin(&mut draft, begin),
                     Request::TakeLead { above } => {
+                        draft.not_refused()?;
                         facts::take_lead(&mut draft, *above);
                     }
                     Request::KeepLead => facts::keep_lead(&mut draft),
@@ -684,16 +685,23 @@ impl Draft {
         let named = &self.line.doc.named;
         let leads = |term: &u64| named.leads(&self.turn.client, *term);
         self.turn.term.filter(leads).ok_or(Refusal::NotLead)?;
-        let refused = self.stood.refused.as_ref();
-        if let Some(refused) = refused.filter(|r| r.tries.waits(0, &self.turn.at)) {
-            return Err(Refusal::Refused(refused.words.clone()));
-        }
+        self.not_refused()?;
         let waiting = self.stood.waiting.iter().flatten();
         let took = |event: &Event| matches!(event, Event::LeadAcquired(_));
         match waiting.into_iter().any(took) {
             true => Err(Refusal::Unordered),
             false if !self.stood.moved => Err(Refusal::NotMoved),
             false => Ok(()),
+        }
+    }
+
+    /// Refuses a decision of the lead while it waits, since the store refused
+    /// an event of it.
+    fn not_refused(&self) -> Result<(), Refusal> {
+        let refused = self.stood.refused.as_ref();
+        match refused.filter(|r| r.tries.waits(0, &self.turn.at)) {
+            Some(refused) => Err(Refusal::Refused(refused.words.clone())),
+            None => Ok(()),
         }
     }
 

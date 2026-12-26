@@ -202,12 +202,14 @@ pub struct FoundLanded {
 }
 
 /// The submissions that are read for that: those in the queue that no
-/// combination on the branch's revision `at` holds.
+/// combination on the branch's revision `at` holds. One of a group that is not
+/// whole is none yet: it lands or leaves with the others.
 pub fn unformed(line: &Line, at: &Rev) -> Vec<(u64, Rev)> {
+    let incomplete = line.doc.named.incomplete();
     line.subs
         .values()
         .filter(|s| !s.state.is_out() && s.state != State::Landing)
-        .filter(|s| !formed(line, at, s.id))
+        .filter(|s| !formed(line, at, s.id) && !incomplete.contains(&s.id))
         .map(|s| (s.id, s.head.clone()))
         .collect()
 }

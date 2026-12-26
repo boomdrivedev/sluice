@@ -138,6 +138,18 @@ fn said(text: &str, most: usize) -> String {
     }
 }
 
+/// A name from outside, such as that of a test, as the store keeps it: with a
+/// stand-in for each secret and each path of this computer in it. A long mixed
+/// word is a part of the name.
+pub(super) fn kept_name(text: &str) -> String {
+    use weir_words::Held;
+    let held = [Held::Secret, Held::Path];
+    match held.into_iter().any(|held| weir_words::holds(text, held)) {
+        true => clean(text),
+        false => text.into(),
+    }
+}
+
 /// The most characters of a submission's title.
 const TITLE: usize = 300;
 

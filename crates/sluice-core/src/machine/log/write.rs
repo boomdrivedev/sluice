@@ -133,8 +133,12 @@ fn names_cause(event: &mut Event, because: Option<String>) {
     )
 }
 
+/// The highest whole number that every reader of JSON holds exactly, which is
+/// the most that the store takes.
+const MOST: i64 = (1 << 53) - 1;
+
 fn number(n: impl TryInto<i64>) -> i64 {
-    n.try_into().unwrap_or(i64::MAX)
+    n.try_into().unwrap_or(MOST).min(MOST)
 }
 
 /// The events of one decision while they are said.
@@ -1302,7 +1306,7 @@ const BYTES: usize = 400_000;
 /// The first of `names`, as a check's record holds them.
 pub(super) fn named<'a>(names: impl IntoIterator<Item = &'a String>) -> Vec<String> {
     let short = names.into_iter().filter(|n| n.chars().count() <= NAME);
-    short.take(NAMES).cloned().collect()
+    short.take(NAMES).map(|n| wire::kept_name(n)).collect()
 }
 
 /// A record in the same form of another event.
@@ -1380,7 +1384,7 @@ fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem>
             from_cache: result.is_some_and(|r| matches!(r.source, Source::Replayed { .. })),
             never_cached: ended.never_cached.iter().any(|c| c == check),
             failed_dependencies: named(failed.iter().flat_map(|f| &f.failed_by)),
-            missing_input_file: beside.lacks.clone(),
+            missing_input_file: beside.lacks.as_deref().map(wire::kept_name),
             error_message: why.or(words).as_deref().map(wire::kept),
             duration_ms: result.and_then(|r| r.took_ms).map(number),
             attempt_count: result.and_then(|r| r.attempts).map(number),
@@ -1402,4 +1406,24 @@ fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem>
     let beside = beside.filter(|r| !ended.outcomes.contains_key(&r.task));
     all.extend(beside.map(|r| item(&r.task, None)));
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A limit that says "no bound" is over what the store takes, and so is a
+    /// path of a computer in the name of a test.
+    #[test]
+    fn a_number_and_a_name_are_what_the_store_takes() {
+        assert_eq!(number(u64::MAX), MOST);
+        assert_eq!(number(9_000_000_000_000_000_000_u64), MOST);
+        assert_eq!(number(7_u64), 7);
+        let test = String::from("reads[/Users/ann/x.csv]");
+        let digest = String::from("of_aB3aB3aB3aB3aB3aB3aB3aB3aB3aB3aB3aB3");
+        let names = named([&test, &digest]);
+        assert!(!names[0].contains("/Users/ann"), "{names:?}");
+        assert!(names[0].starts_with("reads["), "{names:?}");
+        assert_eq!(names[1], digest);
+    }
 }
