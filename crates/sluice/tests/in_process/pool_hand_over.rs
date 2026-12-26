@@ -8,7 +8,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use clap::Parser;
 use sluice::pool_hand_over::{
-    HandOver, RunEnd, RunInputs, SignedRun, Start, Unstarted, FILES, PROOF,
+    HandOver, Of, RunEnd, RunInputs, SignedRun, Start, Unstarted, FILES, PROOF,
 };
 use sluice::profiles::checks::{Asked, Checks, Handed, Launcher, Signed};
 use sluice::{run, Cli, Pause, FAILED, INTERNAL, STOPPED};
@@ -361,6 +361,8 @@ impl Pooled {
         ];
         let at = world.work(&world.tip("main"), &changes);
         world.set_branch("x", &at);
+        let read = sluice_core::policy::Policy::parse(&policy).unwrap();
+        p.start.runner = read.pools[0].runners["macos-arm64"].clone();
         p.start.run = RunInputs {
             branch: "x".into(),
             base: at.clone(),
@@ -488,14 +490,16 @@ impl Launcher for LeftBy {
 
     fn handed(&self, asked: &Asked<'_>) -> anyhow::Result<Option<Handed>> {
         assert_eq!(asked.registry, "ghcr.io", "the pool's own registry");
-        if self
-            .0
-            .as_ref()
-            .is_ok_and(|run| run.is_of(&asked.of).is_err())
-        {
+        // Of a run under another claim it has nothing.
+        let own = |run: &SignedRun| run.run.claim.as_deref() == Some(asked.of.claim);
+        if self.0.as_ref().is_ok_and(|run| !own(run)) {
             return Ok(None);
         }
-        let signed = self.0.clone().map(|run| {
+        let signed = self.0.clone().and_then(|run| {
+            run.is_of(&asked.of).map_err(|e| format!("{e:#}"))?;
+            Ok(run)
+        });
+        let signed = signed.map(|run| {
             Box::new(Signed {
                 digest: format!("sha256:{}", digest(&bundle(&run))),
                 bundle: bundle(&run),
@@ -631,6 +635,52 @@ fn cut_off(
     (p, tip, signed)
 }
 
+/// satisfies: `the-leading-host-records-a-pools-signed-result@493f8781b50e`: a
+/// signed result counts only where its run was given each check that the lead
+/// gives the run, taken against the revision that the lead takes them against.
+/// Of a run that was started again with fewer checks, or with another since,
+/// nothing passes.
+#[test]
+fn a_result_of_a_run_given_less_counts_for_nothing() {
+    support::in_kit(|kit| {
+        let fewer = |s: &mut RunInputs| s.checks.retain(|c| c != "#slow");
+        let since = |s: &mut RunInputs| s.since = Some(s.revision.clone());
+        let cases: [(&str, &dyn Fn(&mut RunInputs)); 2] =
+            [("given-fewer", &fewer), ("given-another-since", &since)];
+        for (name, other) in cases {
+            let policy = POLICY.replace("[\"#gate\"]", "[\"#gate\", \"#slow\"]");
+            let mut p = Pooled::under(&kit, name, &policy);
+            let tip = p.f.world.tip("main");
+            p.f.world.tagged_task("a:slow", "a/", "slow");
+            other(&mut p.start.run);
+            assert_eq!(p.job_run(true).0, 0, "{name}");
+            assert_eq!(p.job_sign().unwrap().0, 0, "{name}");
+            let signed = p.signed();
+            let checks = p.f.world.launches()[0].checks.clone();
+            let given = p.f.world.launches()[0].since.clone();
+            let of = Of {
+                claim: &p.start.claim,
+                branch: "main",
+                revision: &p.start.run.revision,
+                system: p.start.run.system.as_deref(),
+                checks: &checks,
+                since: given.as_ref(),
+            };
+            let why = format!("{:#}", signed.is_of(&of).unwrap_err());
+            let said = p.lead_records(Ok(signed));
+            assert!(said[0].contains(&why), "{said:?}");
+            for _ in 0..2 {
+                lead(&p.f).step("main").unwrap();
+            }
+            assert!(p.stored().is_empty(), "{name}: nothing is recorded");
+            let ended = p.first_run().ended.expect("ended");
+            let none = |o: &CheckOutcome| matches!(o, CheckOutcome::None { .. });
+            assert!(ended.outcomes.values().all(none), "{name}: {ended:?}");
+            assert_eq!(p.f.world.tip("main"), tip, "{name}: nothing lands");
+        }
+    });
+}
+
 /// Records `signed` as the lead does, and goes on some rounds; the pool's
 /// runs of `main` that wait then or are claimed, with their checks.
 fn after(p: &Pooled, signed: SignedRun) -> Vec<Vec<String>> {
@@ -684,6 +734,7 @@ fn a_pools_job_that_signs_nothing_each_time_ends_after_three() {
             let mut again = first.clone();
             again.run.results.clear();
             again.run.claim = Some(launches[n - 1].claim.clone());
+            again.checks = launches[n - 1].checks.clone();
             held = after(&p, again);
         }
         assert_eq!(held, Vec::<Vec<String>>::new());
@@ -854,6 +905,26 @@ fn a_sign_job_of_a_pool_that_its_own_commit_does_not_name_signs() {
             let signed = p.signed();
             assert_eq!(signed.run.results.len(), 2, "{name}");
             assert_eq!(signed.run.pushed, None, "{name}");
+        }
+    });
+}
+
+/// A sign job signs nothing for a start whose runner is not the one that the
+/// policy names for the run's system, at the commit that the workflow runs
+/// from and at the run's base.
+#[test]
+fn a_sign_job_signs_no_run_of_another_runner() {
+    support::in_kit(|kit| {
+        let on = |runner: &str| POLICY.replace("macos-15", runner);
+        for (name, of_x, started) in [
+            ("runner-of-x", on("macos-26"), "macos-26"),
+            ("runner-of-none", POLICY.to_string(), "macos-26"),
+        ] {
+            let mut p = Pooled::for_a_branch(&kit, name, POLICY, &of_x);
+            p.start.runner = started.into();
+            let why = format!("{:#}", p.job_sign().unwrap_err());
+            assert!(why.contains("macos-26"), "{name}: {why}");
+            assert!(!p.dir.join("sign/predicate.json").exists(), "{name}");
         }
     });
 }

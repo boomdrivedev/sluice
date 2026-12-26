@@ -29,7 +29,9 @@ bound.
 
 - `claim`: the run's claim. The title of the workflow run is
   `sluice <claim>`, by which the leading host finds it.
-- `runner`: the runner that the policy names for the run's system.
+- `runner`: the runner that the policy at `base` names for the run's system.
+  Each job refuses another. The sign job signs nothing either where the
+  policy at `GITHUB_SHA` names another runner for that system in that pool.
 - `run`: the run, as JSON in one text.
 
 ```json start
@@ -285,6 +287,11 @@ and the job fails.
     "combination": "4f2c9e1b7a30d5c86e0f1a2b3c4d5e6f70819203",
     "claim": "pool/github/12-4f2c9e1b7a30",
     "at": "2026-12-25T12:00:00Z",
+    "checks": [
+      "cli:build",
+      "cli:test"
+    ],
+    "since": "0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901",
     "pushed": true,
     "left": [
       {
@@ -300,6 +307,7 @@ and the job fails.
 Beside the results, the predicate holds what the leading host needs of the
 run, so that it reads no report:
 
+- `checks` and `since`: what the run was given, as its start states it.
 - `left`: each check without a result, with why. Its words are cut at 200
   characters. A check whose key names a file that the combination does not
   hold has that file as `file`: the branch then waits, and no submission is
@@ -342,6 +350,11 @@ claim's text:
     "combination": "4f2c9e1b7a30d5c86e0f1a2b3c4d5e6f70819203",
     "claim": "pool/github/12-4f2c9e1b7a30",
     "at": "2026-12-25T12:00:00Z",
+    "checks": [
+      "cli:build",
+      "cli:test"
+    ],
+    "since": "0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901",
     "unstarted": {
       "failed": {
         "step": "setup",
@@ -398,12 +411,15 @@ its attempt. It pulls that name and takes the bundle only where:
 1. its bytes are those that the manifest names;
 2. its signature is that of the pool's signer in the policy;
 3. its claim, branch, revision and system are those of the run that its own
-   store holds under that claim.
+   store holds under that claim;
+4. its `checks` hold each check that the leading host gives that run, and its
+   `since` is null or the revision that the leading host takes the affected
+   checks against.
 
 Nothing else says who signed it: neither where it lay nor a name in it.
 Where the sign job did not end with success, there is nothing to pull, and
 the claim lapses. Where it did, and the registry holds no result that counts
-by these three, the run ends with no outcome, and its record says why.
+by these four, the run ends with no outcome, and its record says why.
 
 The leading host keeps the digest of the layer with the run's record. So a
 landing pulls the same bundle again by that digest, and checks its signature

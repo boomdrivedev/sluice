@@ -557,6 +557,11 @@ fn sha256_of(path: &Path) -> Result<String> {
 pub struct SignedRun {
     #[serde(flatten)]
     pub run: Run,
+    /// The checks that the run was given, as its start names them.
+    pub checks: Vec<String>,
+    /// The revision that its affected checks were taken against, `None` where
+    /// it ran every one.
+    pub since: Option<Rev>,
     /// Each check that the sign job left out, or that the run did not
     /// judge, with why.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -588,6 +593,10 @@ pub struct Of<'a> {
     pub branch: &'a str,
     pub revision: &'a Rev,
     pub system: Option<&'a str>,
+    /// The checks that the leading host gives the run.
+    pub checks: &'a [String],
+    /// The revision that it takes the affected checks against.
+    pub since: Option<&'a Rev>,
 }
 
 /// What `actions/attest` reads to sign a [`SignedRun`].
@@ -612,9 +621,17 @@ struct Form {
 
 impl SignedRun {
     /// `run`, whose results [`results_of`] and [`keep_files`] kept of
-    /// `report`, with `left` and what `report` says of the rest.
-    pub fn reported(run: Run, left: Vec<NotRun>, report: &RunReport) -> SignedRun {
+    /// `report`, with what it was `given`, `left` and what `report` says of
+    /// the rest.
+    pub fn reported(
+        run: Run,
+        given: &RunInputs,
+        left: Vec<NotRun>,
+        report: &RunReport,
+    ) -> SignedRun {
         SignedRun {
+            checks: given.checks.clone(),
+            since: given.since.clone(),
             left: left
                 .into_iter()
                 .map(|n| NotRun {
@@ -632,8 +649,9 @@ impl SignedRun {
         }
     }
 
-    /// `run`, which holds no result, since it started none of its checks.
-    pub fn unstarted(run: Run, why: Unstarted) -> SignedRun {
+    /// `run`, which holds no result, since it started none of the checks it was
+    /// `given`.
+    pub fn unstarted(run: Run, given: &RunInputs, why: Unstarted) -> SignedRun {
         let why = match why {
             Unstarted::Failed(f) => Unstarted::Failed(FailedStart {
                 step: f.step,
@@ -651,6 +669,8 @@ impl SignedRun {
         };
         SignedRun {
             run,
+            checks: given.checks.clone(),
+            since: given.since.clone(),
             left: Vec::new(),
             missing: Vec::new(),
             failed_by: Vec::new(),
@@ -743,7 +763,9 @@ impl SignedRun {
     }
 
     /// Refuses a result of another run than `of`: another claim, branch,
-    /// revision or system.
+    /// revision or system, one that was given less than each check of `of`,
+    /// and one that took its affected checks against another revision. A run
+    /// that ran every check fits either way.
     pub fn is_of(&self, of: &Of<'_>) -> Result<()> {
         let run = &self.run;
         if run.claim.as_deref() != Some(of.claim)
@@ -759,6 +781,24 @@ impl SignedRun {
                 run.claim.as_deref().unwrap_or("no claim"),
                 of.claim,
                 of.revision.as_str()
+            );
+        }
+        let whole = match of.checks {
+            [] => self.checks.is_empty(),
+            checks => checks.iter().all(|c| self.checks.contains(c)),
+        };
+        if !whole {
+            bail!(
+                "the signed result is of a run given {:?}, and the run holds {:?}",
+                self.checks,
+                of.checks
+            );
+        }
+        if self.since.is_some() && self.since.as_ref() != of.since {
+            bail!(
+                "the signed result takes the affected checks against {}, and the run against {}",
+                self.since.as_ref().map_or("none", Rev::as_str),
+                of.since.map_or("none", Rev::as_str)
             );
         }
         Ok(())
@@ -1226,7 +1266,7 @@ mod tests {
             key: None,
             file: None,
         }];
-        let signed = SignedRun::reported(run(results), left, &report);
+        let signed = SignedRun::reported(run(results), &start().run, left, &report);
         let to_sign = signed.to_sign().unwrap();
         assert_eq!(
             to_sign.subjects,
@@ -1248,14 +1288,24 @@ mod tests {
         assert_eq!(told.missing, ["c:test"]);
 
         let revision = rev('b');
+        let (since, other) = (rev('a'), rev('c'));
+        let checks = ["#gate".to_string()];
         let of = Of {
             claim: CLAIM,
             branch: "main",
             revision: &revision,
             system: Some("linux-x64"),
+            checks: &checks,
+            since: Some(&since),
         };
         read.is_of(&of).unwrap();
-        let other = rev('c');
+        let more = ["#gate".to_string(), "#slow".to_string()];
+        let whole = SignedRun {
+            checks: more.to_vec(),
+            since: None,
+            ..read.clone()
+        };
+        whole.is_of(&of).unwrap();
         for not in [
             Of {
                 claim: "pool/github/13-x",
@@ -1270,6 +1320,16 @@ mod tests {
                 ..of
             },
             Of { system: None, ..of },
+            Of {
+                checks: &more,
+                ..of
+            },
+            Of { checks: &[], ..of },
+            Of { since: None, ..of },
+            Of {
+                since: Some(&other),
+                ..of
+            },
         ] {
             assert!(read.is_of(&not).is_err(), "{not:?}");
         }
@@ -1281,6 +1341,7 @@ mod tests {
     fn a_run_with_no_result_is_signed_by_its_claim() {
         let failed = SignedRun::unstarted(
             run(Vec::new()),
+            &start().run,
             Unstarted::Failed(FailedStart {
                 step: "setup".into(),
                 words: "no such release".into(),
@@ -1288,12 +1349,18 @@ mod tests {
         );
         let refused = SignedRun::unstarted(
             run(Vec::new()),
+            &start().run,
             Unstarted::Settings(vec![SettingsRefusal {
                 why: "no task has the tag gate".into(),
                 ..SettingsRefusal::default()
             }]),
         );
-        let planned = SignedRun::reported(run(Vec::new()), Vec::new(), &report(Vec::new()));
+        let planned = SignedRun::reported(
+            run(Vec::new()),
+            &start().run,
+            Vec::new(),
+            &report(Vec::new()),
+        );
         for signed in [&failed, &refused, &planned] {
             let to_sign = signed.to_sign().unwrap();
             assert!(to_sign.subjects.ends_with(&format!("  {CLAIM}\n")));
@@ -1314,7 +1381,7 @@ mod tests {
     fn a_statement_out_of_its_form_is_no_result() {
         let all = report(vec![task("a:test", PASSED, Outcome::Pass)]);
         let (results, _) = results_of(&all, &proven(&["a:test"]), &|_| true);
-        let signed = SignedRun::reported(run(results), Vec::new(), &all);
+        let signed = SignedRun::reported(run(results), &start().run, Vec::new(), &all);
 
         let mut other = signed.statement().unwrap();
         other["subject"][0]["digest"]["sha256"] = "00".into();

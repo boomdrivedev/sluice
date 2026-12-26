@@ -437,6 +437,24 @@ pub fn given_place(claim: &str) -> String {
     format!("sluice/{claim}")
 }
 
+/// What `run`, one of those `c` holds, is given in a pool: its checks, and the
+/// revision that the affected ones are taken against, as `start_run` reads it
+/// for a host's own run.
+fn given_in_pool(
+    line: &Line,
+    c: &RunOwner,
+    run: &SystemRun,
+    base: &Rev,
+    rules: &Rules,
+) -> (Vec<String>, Option<Rev>) {
+    let gate = run.follows.is_none() || run.checks.is_empty();
+    let since = (gate && line.doc.verified && !c.every_check)
+        .then(|| c.on.clone())
+        .flatten()
+        .filter(|on| on == base);
+    (given_checks(c, run, rules), since)
+}
+
 /// A claimed run as the inputs of its pool's job state it.
 #[derive(Clone, Copy, Debug)]
 pub struct GivenRun<'a> {
@@ -457,6 +475,20 @@ pub struct GivenRun<'a> {
 }
 
 impl Sluice<'_> {
+    /// What the pool's run `run`, one of those `c` holds in `line`, is given:
+    /// its checks, and the revision that the affected ones are taken against.
+    /// A signed result of anything less is none of it.
+    pub fn gives(
+        &self,
+        line: &Line,
+        c: &RunOwner,
+        run: &SystemRun,
+    ) -> Result<(Vec<String>, Option<Rev>)> {
+        let base = line.doc.base.as_ref().context("the branch has no base")?;
+        let rules = self.gate(&line.branch, base)?;
+        Ok(given_in_pool(line, c, run, base, &rules))
+    }
+
     /// One round of `branch`'s work that a person or an agent asked for,
     /// as `sluice step` asks it ([`Sluice::asked_round`]).
     pub fn step(&self, branch: &str) -> Result<Step> {
@@ -6168,12 +6200,7 @@ impl Sluice<'_> {
                         .get(&pool.signer)
                         .map(|s| s.identity.clone())
                         .expect("a pool's signer is one the policy names");
-                    // As `start_run` reads it for a host's own run.
-                    let gate = run.follows.is_none() || run.checks.is_empty();
-                    let since = (gate && line.doc.verified && !c.every_check)
-                        .then(|| c.on.clone())
-                        .flatten()
-                        .filter(|on| *on == base);
+                    let (checks, since) = given_in_pool(&line, &c, run, &base, &rules);
                     let launch = sluice_seams::Launch {
                         pool: pool.name.clone(),
                         kind: pool.kind.clone(),
@@ -6184,7 +6211,7 @@ impl Sluice<'_> {
                         base: base.clone(),
                         candidate: (!c.asked()).then(|| c.id.clone()),
                         combination: c.revision.clone(),
-                        checks: given_checks(&c, run, &rules),
+                        checks,
                         since,
                         no_replay: run.no_replay,
                         system: run.system.clone(),

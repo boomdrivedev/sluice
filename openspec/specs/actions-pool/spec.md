@@ -288,7 +288,17 @@ of a pool on GitHub whose workflow run completed with its sign job done,
 from the artifacts `sluice-run` and `sluice-signed`, its bundle verified
 against the pool's signer, as `sluice job record` writes it. A bundle
 that does not verify SHALL end the run with no outcome, saying why
-(`the-leading-host-records-a-pools-signed-result`).
+(`the-leading-host-records-a-pools-signed-result`). The statement SHALL name
+the checks that the run was given and the revision that the affected ones
+were taken against. A result SHALL count only where those checks hold each
+one that the host gives the run, and that revision is none or the host's own
+(`a_result_of_a_run_given_less_counts_for_nothing` in
+`crates/sluice/tests/in_process/pool_hand_over.rs`). Each job SHALL refuse a
+runner that the policy at the run's base does not name for the run's system.
+The sign job SHALL sign nothing where the policy at `GITHUB_SHA` names
+another runner for that system in the run's pool
+(`a_sign_job_signs_no_run_of_another_runner` in
+`crates/sluice/tests/in_process/pool_hand_over.rs`).
 
 #### Scenario: A run that ended signed
 

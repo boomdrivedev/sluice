@@ -189,6 +189,14 @@ impl Given {
         let pool = pool_on_github(&policy, branch, Some(name))
             .map_err(anyhow::Error::msg)?
             .clone();
+        let runner = &start.runner;
+        let named = match &start.run.system {
+            Some(system) => pool.runners.get(system) == Some(runner),
+            None => pool.runners.values().any(|r| r == runner),
+        };
+        if !named {
+            bail!("[pools.{name}] names no runner {runner} for the run's system at {base}");
+        }
         Ok(Given {
             start,
             policy,
@@ -247,6 +255,8 @@ impl Given {
             branch: &run.branch,
             revision: &run.revision,
             system: run.system.as_deref(),
+            checks: &run.checks,
+            since: run.since.as_ref(),
         }
     }
 }
@@ -270,6 +280,27 @@ impl Own {
         }
         let policy = s.policy_at(&at)?;
         Ok(Own { at, policy })
+    }
+
+    /// Refuses `start` where its runner is not the one that this commit's
+    /// policy names for the run's system in the run's pool. Where it names
+    /// none, the policy at the run's base alone decides ([`Given::of_event`]).
+    fn takes(&self, start: &Start) -> Result<()> {
+        let name = pool_of_claim(&start.claim)?;
+        let pool = self
+            .policy_of(name)
+            .and_then(|p| p.pools.iter().find(|p| p.name == name));
+        let system = start.run.system.as_deref();
+        let named = system.and_then(|s| pool?.runners.get(s));
+        if let Some(named) = named.filter(|r| **r != start.runner) {
+            bail!(
+                "[pools.{name}] at {} names the runner {named} for the run's system, and the run \
+                 is on {}; nothing is signed",
+                self.at,
+                start.runner
+            );
+        }
+        Ok(())
     }
 
     /// Its policy, where that names `pool` on GitHub.
@@ -614,6 +645,7 @@ fn sign(
     clock: &dyn Clock,
     out: &mut dyn Write,
 ) -> Result<i32> {
+    own.takes(&given.start)?;
     std::fs::create_dir_all(dir)
         .with_context(|| format!("making the job's directory {}", dir.display()))?;
     let unpacked = tempfile::tempdir_in(dir).context("making a folder for the run's artifact")?;
@@ -633,7 +665,8 @@ fn sign(
                 docker: false,
                 grant: None,
             };
-            SignedRun::unstarted(run_of(given.ran(&none), Vec::new(), None, clock), why)
+            let run = run_of(given.ran(&none), Vec::new(), None, clock);
+            SignedRun::unstarted(run, &given.start.run, why)
         }
         RunEnd::Reported(report) => {
             let tests = &given.policy.tests;
@@ -656,7 +689,7 @@ fn sign(
                 out,
             )?;
             let run = run_of(given.ran(&report.executor), results, pushed, clock);
-            SignedRun::reported(run, left, &report)
+            SignedRun::reported(run, &given.start.run, left, &report)
         }
     };
     signed.to_sign()?.write(dir)?;
@@ -1251,6 +1284,7 @@ pub fn record_ended(
         let Some((owner, held)) = held_under(&line, &claim) else {
             continue;
         };
+        let (checks_given, since) = s.gives(&line, &owner, &held)?;
         let read = pool.registry(None).and_then(|registry| {
             checks.handed(&Asked {
                 kind: &pool.kind,
@@ -1262,6 +1296,8 @@ pub fn record_ended(
                     branch,
                     revision: &owner.revision,
                     system: held.system.as_deref(),
+                    checks: &checks_given,
+                    since: since.as_ref(),
                 },
             })
         });
@@ -1583,7 +1619,9 @@ mod tests {
             words: NO_ROOM.into(),
         });
         let run = run_of(other, Vec::new(), None, &sluice_core::SystemClock);
-        let statement = SignedRun::unstarted(run, why).statement().unwrap();
+        let statement = SignedRun::unstarted(run, &given.start.run, why)
+            .statement()
+            .unwrap();
         let payload = base64::engine::general_purpose::STANDARD.encode(statement.to_string());
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().join("bundle.json");

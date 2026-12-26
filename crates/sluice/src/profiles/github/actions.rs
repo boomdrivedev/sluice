@@ -700,6 +700,8 @@ mod tests {
                         branch: "main",
                         revision: &rev('b'),
                         system: Some(system),
+                        checks: &[],
+                        since: None,
                     },
                 })
                 .unwrap()
