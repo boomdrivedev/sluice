@@ -877,7 +877,7 @@ mod tests {
                 let events = a.events();
                 assert_eq!(events.len(), 1);
                 assert_eq!(events[0].0, "v8.PreviewDeclined");
-                assert_eq!(events[0].1["reason"], words);
+                assert_eq!(events[0].1["error_message"], words);
                 assert_eq!(events[0].1["preview_id"], ASKED);
                 assert!(a.asks.of(&repository()).is_empty());
                 a.release(true);

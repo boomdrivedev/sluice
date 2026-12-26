@@ -198,7 +198,10 @@ fn a_previews_life_is_three_events_in_its_drives_store() {
         assert_eq!(started["revision"], web.as_str());
         assert_eq!(
             started["addresses"],
-            json!([format!("https://web-{}--main.localhost", web.short())])
+            json!([{
+                "label": "web",
+                "url": format!("https://web-{}--main.localhost", web.short()),
+            }])
         );
         assert_eq!(life.ends("d1"), ["stopped"]);
         assert_eq!(life.names("local"), Vec::<String>::new());
@@ -276,11 +279,11 @@ fn a_members_preview_names_what_made_each_event() {
                     cause: "the cloud's request".into(),
                     event_id: REQUEST.into(),
                     expires_at: "2026-12-08T12:00:00Z".into(),
-                    host: "the cloud".into(),
+                    host: None,
                     preview_id: ID.into(),
                     repository: "o/r".into(),
                     requested_by_member: "mbr-3f2b".into(),
-                    requested_host: "studio".into(),
+                    requested_host_id: "hst-0123456789abcdef0123456789abcdef".into(),
                     revision: life.fakes.world.tip(BRANCH).to_string(),
                 }),
                 Event::PreviewStopRequested(v8::PreviewStopRequested {
@@ -289,7 +292,7 @@ fn a_members_preview_names_what_made_each_event() {
                     branch_has_remote: true,
                     cause: "the cloud's request".into(),
                     event_id: STOP.into(),
-                    host: "the cloud".into(),
+                    host: None,
                     preview_id: ID.into(),
                     repository: "o/r".into(),
                     requested_by_member: "mbr-3f2b".into(),

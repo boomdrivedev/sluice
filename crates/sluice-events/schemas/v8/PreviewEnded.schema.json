@@ -58,7 +58,8 @@
         "command_failed",
         "checkout_missing",
         "cleanup_waived"
-      ]
+      ],
+      "description": "Command_failed: the command ended, was lost or did not answer in time; checkout_missing: its folder was gone; cleanup_waived: a person accepted that its cleanup failed."
     }
   },
   "examples": [

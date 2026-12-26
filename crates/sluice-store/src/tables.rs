@@ -143,7 +143,7 @@ pub static PREVIEW_ASKS: LazyLock<Table> = LazyLock::new(|| {
         .column(Column::text("stop_asked_at").nullable())
         .column(Column::text("stop_event_id").nullable())
         .column(Column::text("declined_at").nullable())
-        .column(Column::text("reason").nullable())
+        .column(Column::text("error_message").nullable())
         .column(Column::text("started_at").nullable())
         .column(Column::text("ended_at").nullable())
 });
@@ -411,7 +411,7 @@ fn asks(builder: SchemaBuilder) -> SchemaBuilder {
                     ("branch", json!(e.branch)),
                     ("branch_has_remote", json!(i64::from(e.branch_has_remote))),
                     ("revision", json!(e.revision)),
-                    ("host", json!(e.requested_host)),
+                    ("host", json!(e.requested_host_id)),
                     ("member", json!(e.requested_by_member)),
                     ("asked_at", json!(e.at)),
                     ("expires_at", json!(e.expires_at)),
@@ -433,7 +433,10 @@ fn asks(builder: SchemaBuilder) -> SchemaBuilder {
             first(
                 asks,
                 &e.preview_id,
-                [("declined_at", json!(e.at)), ("reason", json!(e.reason))],
+                [
+                    ("declined_at", json!(e.at)),
+                    ("error_message", json!(e.error_message)),
+                ],
             )
         })
 }
@@ -818,7 +821,7 @@ mod tests {
                 "branch": "main",
                 "branch_has_remote": 1,
                 "revision": "9b2d7c1e0f3a4b5c6d7e8f901a2b3c4d5e6f7a8b",
-                "addresses": "[\"http://localhost:20001\"]",
+                "addresses": "[{\"label\":\"web\",\"url\":\"http://localhost:20001\"}]",
                 "started_at": "2026-12-25T10:00:05Z",
                 "ready_at": null,
                 "ended_at": null,
@@ -856,19 +859,19 @@ mod tests {
     fn asked_row() -> Value {
         json!({
             "preview": "pv4",
-            "event_id": "0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91",
+            "event_id": "0190b1c2-005e-7c3e-9e21-4f0d6b7c8a91",
             "repository": "acme/shop",
             "branch": "main",
             "branch_has_remote": 1,
-            "revision": "4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f",
-            "host": "studio",
+            "revision": "9b2d7c1e0f3a4b5c6d7e8f901a2b3c4d5e6f7a8b",
+            "host": "hst-0123456789abcdef0123456789abcdef",
             "member": "mbr-3f2b",
             "asked_at": "2026-12-25T10:00:00Z",
-            "expires_at": "2026-12-25T09:20:04Z",
+            "expires_at": "2026-12-25T11:20:04Z",
             "stop_asked_at": null,
             "stop_event_id": null,
             "declined_at": null,
-            "reason": null,
+            "error_message": null,
             "started_at": null,
             "ended_at": null,
         })
@@ -894,7 +897,7 @@ mod tests {
             let mut row = asked_row();
             row["started_at"] = json!("2026-12-25T10:00:05Z");
             row["stop_asked_at"] = json!("2026-12-25T10:30:00Z");
-            row["stop_event_id"] = json!("0190b1c2-0068-7c3e-9e21-4f0d6b7c8a91");
+            row["stop_event_id"] = json!("0190b1c2-0066-7c3e-9e21-4f0d6b7c8a91");
             row["ended_at"] = json!("2026-12-25T11:40:02Z");
             assert_eq!(rows(&store, "preview_asks"), [row]);
             assert_eq!(rows(&store, "previews").len(), 1);
@@ -913,7 +916,7 @@ mod tests {
             let mut later = stop("2026-12-25T10:40:00Z");
             later.event_id = "0190b1c2-0168-7c3e-9e21-4f0d6b7c8a91".into();
             let mut declined_again = declined("2026-12-25T10:41:00Z");
-            declined_again.reason = "another thing".into();
+            declined_again.error_message = "another thing".into();
             commit(
                 &store,
                 vec![
@@ -932,9 +935,9 @@ mod tests {
             .await;
             let mut row = asked_row();
             row["stop_asked_at"] = json!("2026-12-25T10:30:00Z");
-            row["stop_event_id"] = json!("0190b1c2-0068-7c3e-9e21-4f0d6b7c8a91");
+            row["stop_event_id"] = json!("0190b1c2-0066-7c3e-9e21-4f0d6b7c8a91");
             row["declined_at"] = json!("2026-12-25T10:00:02Z");
-            row["reason"] = json!("The host does not have this repository.");
+            row["error_message"] = json!("The host does not have this repository.");
             row["started_at"] = json!("2026-12-25T10:00:05Z");
             row["ended_at"] = json!("2026-12-25T11:40:02Z");
             assert_eq!(rows(&store, "preview_asks"), [row]);

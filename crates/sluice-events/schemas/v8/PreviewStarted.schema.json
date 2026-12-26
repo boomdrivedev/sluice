@@ -57,9 +57,23 @@
     "addresses": {
       "type": "array",
       "items": {
-        "type": "string"
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "The name that the branch's settings give it."
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "url"
+        ],
+        "additionalProperties": false
       },
-      "description": "What a person opens."
+      "description": "One plain record for each address that a person opens."
     }
   },
   "examples": [
@@ -74,7 +88,10 @@
       "preview_id": "pv4",
       "revision": "9b2d7c1e0f3a4b5c6d7e8f901a2b3c4d5e6f7a8b",
       "addresses": [
-        "http://localhost:20001"
+        {
+          "label": "web",
+          "url": "http://localhost:20001"
+        }
       ]
     }
   ]

@@ -40,7 +40,7 @@ use sluice_seams::{
 
 use crate::drive::{Drive, Stores};
 use crate::state::Git;
-use sluice_events::v8::PreviewEndedReason as Reason;
+use sluice_events::v8::{PreviewEndedReason as Reason, PreviewStartedAddressesItem};
 use sluice_events::Event;
 
 /// What every event of a preview says beside its own fields and its id.
@@ -310,7 +310,14 @@ impl<C: Checkout> Checkout for Previewed<C> {
                 says,
                 PreviewStarted {
                     revision: p.revision.0.clone(),
-                    addresses: p.addresses.values().cloned().collect(),
+                    addresses: p
+                        .addresses
+                        .iter()
+                        .map(|(label, url)| PreviewStartedAddressesItem {
+                            label: label.clone(),
+                            url: url.clone(),
+                        })
+                        .collect(),
                 }
             ))
         });

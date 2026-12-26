@@ -14,7 +14,7 @@
     "cause",
     "at",
     "preview_id",
-    "reason"
+    "error_message"
   ],
   "properties": {
     "event_id": {
@@ -49,8 +49,9 @@
     "preview_id": {
       "type": "string"
     },
-    "reason": {
-      "type": "string"
+    "error_message": {
+      "type": "string",
+      "description": "The host's own words."
     }
   },
   "examples": [
@@ -63,7 +64,7 @@
       "cause": "0190b1c2-0061-7c3e-9e21-4f0d6b7c8a91",
       "at": "2026-12-25T09:20:00Z",
       "preview_id": "pv4",
-      "reason": "The host does not have this repository."
+      "error_message": "The host does not have this repository."
     }
   ]
 }

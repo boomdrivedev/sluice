@@ -661,8 +661,8 @@ pub struct Served {
     pub host: String,
 }
 
-/// The most characters that the reason of a decline holds.
-pub const REASON: usize = 500;
+/// The most characters that the words of a decline hold.
+pub const ERROR_MESSAGE: usize = 500;
 
 /// An open ask of a preview, as the store's row of it holds it: one with
 /// no decline and no end.
@@ -1016,16 +1016,16 @@ impl Stores {
     }
 
     /// Commits the decline of `ask` to `drive`'s store, `v8.PreviewDeclined`:
-    /// its reason is `reason`, cut to [`REASON`] characters at a character's
-    /// end. A commit that fails is said once, naming the store and the ask's
+    /// the host's own words are `words`, cut to [`ERROR_MESSAGE`] characters
+    /// at a character's end. A commit that fails is said once, naming the store and the ask's
     /// id; it gives whether the store holds it.
-    pub fn decline(&self, drive: &Drive, ask: &PreviewAsk, reason: &str) -> bool {
-        let reason: String = match reason.trim() {
+    pub fn decline(&self, drive: &Drive, ask: &PreviewAsk, words: &str) -> bool {
+        let error_message: String = match words.trim() {
             "" => "the host cannot make this preview".to_owned(),
-            words => words.chars().take(REASON).collect(),
+            words => words.chars().take(ERROR_MESSAGE).collect(),
         };
         let says = self.says_of(ask, &ask.event_id);
-        let event = Event::V8PreviewDeclined(say!(says, PreviewDeclined { reason }));
+        let event = Event::V8PreviewDeclined(say!(says, PreviewDeclined { error_message }));
         self.commit_ask(drive, &ask.preview, "decline", event)
     }
 
@@ -2503,11 +2503,11 @@ pub(crate) mod tests {
             cause: "the cloud's request".into(),
             event_id: REQUEST.into(),
             expires_at: "2026-12-08T12:00:00Z".into(),
-            host: "the cloud".into(),
+            host: None,
             preview_id: preview.into(),
             repository: "o/r".into(),
             requested_by_member: "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into(),
-            requested_host: host.into(),
+            requested_host_id: host.into(),
             revision: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into(),
         })
     }
@@ -2663,7 +2663,7 @@ pub(crate) mod tests {
                     let events = s.events(&d1).unwrap();
                     let (name, args) = events.last().unwrap();
                     assert_eq!(name, "v8.PreviewDeclined");
-                    assert_eq!(args["reason"].as_str().unwrap(), "é".repeat(500));
+                    assert_eq!(args["error_message"].as_str().unwrap(), "é".repeat(500));
                     assert_eq!(args["at"], "2026-12-08T10:00:02Z");
                     assert_eq!(args["preview_id"], ASKED);
                     assert_eq!(args["cause"], REQUEST);

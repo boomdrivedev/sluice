@@ -705,11 +705,11 @@ mod tests {
             cause: "the cloud's request".into(),
             event_id: "0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91".into(),
             expires_at: lease.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-            host: "the cloud".into(),
+            host: None,
             preview_id: ASKED.into(),
             repository: repository.into(),
             requested_by_member: "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into(),
-            requested_host: host.into(),
+            requested_host_id: host.into(),
             revision: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into(),
         })
     }
@@ -851,8 +851,8 @@ mod tests {
                 names(&events),
                 ["v8.PreviewRequested", "v8.PreviewDeclined"]
             );
-            let reason = events[1].1["reason"].as_str().unwrap();
-            assert!(reason.contains("o/studio"), "{reason}");
+            let words = events[1].1["error_message"].as_str().unwrap();
+            assert!(words.contains("o/studio"), "{words}");
             f.shut(&kit).await;
         });
     }
