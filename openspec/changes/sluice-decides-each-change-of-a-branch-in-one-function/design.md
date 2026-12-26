@@ -153,6 +153,7 @@ sluice host leaves a mark that an earlier sluice refuses, and names the record t
 | Timing of one test program, on the Mac Studio with another run beside it | An edit in sluice-core: 53.5 to 67.5 s before, 29.6 to 36.2 s after, three times each. A whole build: 334 s before, 314 s after, once each. An edit of one test file: 1.3 to 2.4 s before, 2.2 to 4.0 s after. The target folder: 21 GB before, 16 GB after. |
 | Beside Flume: the differences and their reasons | both take weir's queues, its writer, its feed and its restart cases. A round of sluice reads much of the outside, so its events come to the queue as one message that is refused where the branch moved; Flume's messages are decided in the queue. A branch with a remote waits for the store's order; no thing of Flume's does. |
 | Asks at a settle, counted | on sluice's side alone; Flume's half is Flume's change |
+| Events of a day | Twenty submissions landed one after another on a remote: 283 events, 41 of them signs of life, so 12 for each landing and one or two for the rest. A quiet day with a round each five minutes: 288 events, each a sign of life |
 | Counts of the old form, by `rebuild.py` | The queue in Git refs: 6 lines. Two in `earlier.rs` find the record of an earlier sluice, which is named and never read (D20). Four name the copies that a fetch brings of the refs that stay: heads, combinations and the lead. Signs of life and signed runs in Git refs: 0. The queue in files: 3 lines. Two are in `earlier.rs`, and one is the text of the published schema of version 6. Writes of a whole state file: 12, all in `runs.rs`, the small files by which a run and its supervisor speak on one computer, which hold no state of a branch. The two old homes of the queue: 0. The branch that this change starts from has 10, 6, 11, 23 and 58. |
 
 ## The points and their tests
@@ -255,7 +256,7 @@ Points PRF-25, DEC-10 and DEC-13 and three points of the fourth reader are out o
 | What one host alone needs stays there | REC-07, REC-10 | sluice-store: `what_one_host_needs_never_reaches_the_drives_store` |
 | Where commits and long texts are | REC-09, REC-11 | sluice-store: `a_long_text_is_named_by_digest_and_place` |
 | Every list of an event has a bound | DEC-08, DEC-09 | sluice-store: `the_largest_decision_fits_the_stores_limit`, `a_version_it_does_not_know_stops_sluice` |
-| A quiet store gains signs of life alone | the brief | sluice-conformance: `a_lead_with_no_live_run_writes_nothing_to_keep_it` |
+| A quiet store gains signs of life alone | the brief | sluice-store: `a_quiet_day_writes_signs_of_life_alone` |
 | **run-records** | | |
 | A run's end is one event | DEC-04, POOL-07 | sluice-conformance: `a_change_of_lead_keeps_a_live_claim`, `s20_a_lapsed_claim_runs_again_elsewhere_and_its_late_report_is_not_written` |
 | No check starts before its claim stands | POOL-04, POOL-05 | sluice-store: `a_lead_that_slept_before_its_push_acts_on_nothing`; sluice-conformance: `a_claim_holder_writes_its_own_runs_states` |

@@ -866,3 +866,48 @@ fn a_landing_verifies_each_signature_again() {
         });
     }
 }
+
+/// satisfies: "A quiet store gains signs of life alone". Twenty submissions
+/// land one after another on a remote, then a day of rounds passes with
+/// nothing queued.
+#[test]
+fn a_quiet_day_writes_signs_of_life_alone() {
+    let git = FakeGit::on_a_remote().signing_as("box");
+    git.trust(&["box"]);
+    in_life_on(git, SIGNED, |life| {
+        life.fakes.world.signs_as("box");
+        life.fakes.world.on_remote(BRANCH);
+        let kinds = |from: usize| -> BTreeMap<String, usize> {
+            let mut kinds = BTreeMap::new();
+            for decided in &life.decided()[from..] {
+                let changes = decided["changes"].as_array().unwrap();
+                let named: BTreeSet<&str> = changes
+                    .iter()
+                    .map(|c| c["change"].as_str().unwrap())
+                    .collect();
+                let named: Vec<&str> = named.into_iter().collect();
+                *kinds.entry(named.join("+")).or_default() += 1;
+            }
+            kinds
+        };
+        for n in 0..20 {
+            let id = life.submit(&[("a/lib", Some(&format!("work {n}")))]);
+            for _ in 0..64 {
+                if life.submission(id).state == Stage::Landed {
+                    break;
+                }
+                life.sluice().step(BRANCH).expect("a round runs");
+            }
+            assert_eq!(life.submission(id).state, Stage::Landed);
+        }
+        life.sluice().step(BRANCH).expect("a round runs");
+        let worked = life.decided().len();
+        // About fourteen for each landing, its signs of life among them.
+        assert!(worked <= 20 * 15, "{worked}: {:?}", kinds(0));
+        for _ in 0..288 {
+            life.fakes.world.advance(chrono::Duration::minutes(5));
+            life.sluice().step(BRANCH).expect("a round runs");
+        }
+        assert_eq!(kinds(worked).into_keys().collect::<Vec<_>>(), ["HostAlive"]);
+    });
+}
