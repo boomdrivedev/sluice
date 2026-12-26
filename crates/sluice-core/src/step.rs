@@ -1315,7 +1315,10 @@ impl Sluice<'_> {
     pub(crate) fn left_in_play(&self, line: &Line) -> Result<bool> {
         let none = Releases::of(ReleasedBy::Round);
         let ended = line.runs().any(|(_, _, r)| self.to_close(line, r, &none));
-        Ok(ended || (line.doc.lead.is_some() && self.untried(line, &none)?))
+        // A release that failed is tried again by the next round, until it is
+        // held.
+        let again = line.doc.failed_releases.iter().any(|f| !f.stopped);
+        Ok(ended || again || (line.doc.lead.is_some() && self.untried(line, &none)?))
     }
 
     /// The round's one release step: this host's checkouts to release on
