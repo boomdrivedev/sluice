@@ -809,7 +809,7 @@ fn a_tag_with_a_check_that_its_job_never_finished_lands_nothing() {
 /// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`: a pool's job
 /// that signed a check of one tag and handed over no report says nothing of
 /// the other tag that it was given: nothing lands, nobody is blamed, and a
-/// follow-up holds that tag.
+/// follow-up holds that tag. The third such end in a row tells the submitter.
 #[test]
 fn a_tag_that_no_report_tells_of_has_no_outcome() {
     let h = pooled(&[("#gate", MACOS), ("#e2e", MACOS)]);
@@ -832,6 +832,20 @@ fn a_tag_that_no_report_tells_of_has_no_outcome() {
     let follow = waiting(&h, two);
     assert_eq!(follow.len(), 1, "{follow:?}");
     assert!(follow[0].checks.contains(&"#e2e".to_string()), "{follow:?}");
+    // A job that never hands over its report is tried three times, not for
+    // ever.
+    for _ in 0..2 {
+        end_job(&h, two, "#e2e", &signed);
+        for _ in 0..2 {
+            round(&h);
+        }
+    }
+    assert_eq!(h.tip(), tip, "nothing lands");
+    let sub = h.sub(two);
+    assert_eq!(sub.state, State::Failed, "{sub:?}");
+    let of = |f: &sluice_core::records::FailedTask| f.task == "#e2e" && f.not_run.is_some();
+    assert!(sub.failed.iter().any(of), "{:?}", sub.failed);
+    assert!(waiting(&h, two).is_empty());
 }
 
 /// Ends the job that holds `id`'s one waiting run by a report that says

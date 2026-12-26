@@ -416,6 +416,96 @@ fn a_run_that_did_not_start_is_signed_and_recorded_as_that() {
     });
 }
 
+/// Two tags in one run of the pool, `a:test` the one task of `#gate` and
+/// `a:slow` of `#slow`; and what the run's jobs left, `a:test` signed alone
+/// and `cut` saying what became of the rest.
+fn cut_off(
+    kit: &weir_resident::kit::Kit,
+    name: &str,
+    cut: impl FnOnce(&mut SignedRun),
+) -> (Pooled, sluice_seams::Rev, SignedRun) {
+    let policy = POLICY.replace("[\"#gate\"]", "[\"#gate\", \"#slow\"]");
+    let p = Pooled::under(kit, name, &policy);
+    let tip = p.f.world.tip("main");
+    p.f.world.tagged_task("a:slow", "a/", "slow");
+    let mut given = p.start.run.checks.clone();
+    given.sort();
+    assert_eq!(given, ["#gate", "#slow"]);
+    assert_eq!(p.job_run(true).0, 0);
+    let (code, said) = p.job_sign().unwrap();
+    assert_eq!(code, 0, "{said}");
+    let mut signed = p.signed();
+    signed.run.results.retain(|r| r.check == "a:test");
+    assert_eq!(signed.run.results.len(), 1);
+    cut(&mut signed);
+    (p, tip, signed)
+}
+
+/// Records `signed` as the lead does, and goes on some rounds; the pool's
+/// runs of `main` that wait then or are claimed, with their checks.
+fn after(p: &Pooled, signed: SignedRun) -> Vec<Vec<String>> {
+    let said = p.lead_records(Ok(signed));
+    assert!(said[0].starts_with("ended pool/forge/"), "{said:?}");
+    for _ in 0..4 {
+        lead(&p.f).step("main").unwrap();
+    }
+    let snap = p.f.sluice().seams().state.read("main").unwrap();
+    let doc = sluice_core::line::Line::load("main", snap).unwrap().doc;
+    let open = doc.candidates.iter().flat_map(|c| &c.runs);
+    let open = open.filter(|r| r.ended.is_none());
+    open.map(|r| r.checks.clone()).collect()
+}
+
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`,
+/// `the-leading-host-records-a-pools-signed-result@493f8781b50e`: a pool's
+/// job that was cut off passes no tag by the signed pass of another. Where
+/// its end names the task that is missing, the next run holds that task; a
+/// run that its time limit ended names nothing that it never reached, and the
+/// next run holds each tag that was given.
+#[test]
+fn a_tag_that_a_pools_job_was_cut_off_before_lands_nothing() {
+    support::in_kit(|kit| {
+        let missing = |s: &mut SignedRun| s.missing = vec!["a:slow".into()];
+        let (p, tip, signed) = cut_off(&kit, "cut-missing", missing);
+        assert_eq!(after(&p, signed), [["a:slow"]]);
+        assert_eq!(p.f.world.tip("main"), tip, "nothing lands");
+
+        let late = |s: &mut SignedRun| s.timed_out = true;
+        let (p, tip, signed) = cut_off(&kit, "cut-late", late);
+        assert_eq!(after(&p, signed), [["#gate", "#slow"]]);
+        assert_eq!(p.f.world.tip("main"), tip, "nothing lands");
+    });
+}
+
+/// satisfies:
+/// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`: a pool's
+/// job that signs nothing, since it is cut off each time before its one task
+/// ends, is tried three times in a row; the submitter is then told why.
+#[test]
+fn a_pools_job_that_signs_nothing_each_time_ends_after_three() {
+    support::in_kit(|kit| {
+        let missing = |s: &mut SignedRun| s.missing = vec!["a:slow".into()];
+        let (p, tip, first) = cut_off(&kit, "cut-each-time", missing);
+        let mut held = after(&p, first.clone());
+        for n in 2..=3 {
+            assert_eq!(held, [["a:slow"]], "run {n}");
+            let launches = p.f.world.launches();
+            assert_eq!(launches.len(), n, "{launches:?}");
+            let mut again = first.clone();
+            again.run.results.clear();
+            again.run.claim = Some(launches[n - 1].claim.clone());
+            held = after(&p, again);
+        }
+        assert_eq!(held, Vec::<Vec<String>>::new());
+        assert_eq!(p.f.world.launches().len(), 3, "no job past the bound");
+        assert_eq!(p.f.world.tip("main"), tip, "nothing lands");
+        let sub = p.f.sluice().state(1).unwrap().expect("the submission");
+        assert_eq!(sub.state, sluice_core::records::State::Failed, "{sub:?}");
+        let why = |f: &sluice_core::records::FailedTask| f.task == "a:slow" && f.not_run.is_some();
+        assert!(sub.failed.iter().any(why), "{:?}", sub.failed);
+    });
+}
+
 /// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another@021fb0b865e3`:
 /// the sign job starts no run, makes no checkout of the combination, and
 /// reads no record.
