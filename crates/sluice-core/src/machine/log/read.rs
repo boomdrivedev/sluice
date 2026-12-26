@@ -948,7 +948,8 @@ impl Reads<'_> {
             ended: Box::new(ended),
             failed,
             output: None,
-            left: true,
+            // Its checkout is the business of the computer that has it.
+            left: false,
             read: Some(Box::new(RunRead {
                 detail: detail.map(Box::new),
                 ..RunRead::default()
@@ -1355,7 +1356,8 @@ fn end_of(run: RunRef, ended: Ended, failed: Vec<FailedTask>) -> Change {
         ended: Box::new(ended),
         failed,
         output: None,
-        left: true,
+        // Its checkout is the business of the computer that has it.
+        left: false,
         read: None,
         page: None,
     }

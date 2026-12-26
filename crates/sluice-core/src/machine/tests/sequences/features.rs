@@ -3,17 +3,19 @@
 
 use std::collections::BTreeSet;
 
-use sluice_seams::{ActCame, ActKind, Printed, Refused, RunDetail, TaskTests};
+use sluice_seams::{ActCame, ActKind, ActResult, Printed, Refused, RunDetail, TaskTests};
 
 use super::super::super::act::{Begin, Outcome};
+use super::super::super::asks::{Ask, OpenAsked};
 use super::super::super::facts::{Accept, Made};
 use super::super::super::holds::{Found, GateRead, Lacks, Tree, Weigh};
 use super::super::super::landing::{BesideFound, BesideRead, FoundLanded};
 use super::super::super::queue::Amend;
 use super::super::super::report::Kept;
 use super::super::super::takes::Take;
-use super::super::super::{holds, Job};
+use super::super::super::{holds, pool_claim, things, Job};
 use super::*;
+use crate::asked::AskedFor;
 use crate::records::{HeldEntry, RecordedTests};
 
 /// How many events of the order `is` picks.
@@ -511,4 +513,137 @@ fn a_runs_end_names_the_tests_that_failed() {
             }
         }
     }
+}
+
+/// Two hosts ask for one check at one landed revision: one run answers both,
+/// whichever of them the lead heard first. Its loss is retried, and once it
+/// passed nothing is wanted any more.
+#[test]
+fn a_check_that_two_hosts_ask_for_runs_once() {
+    let mut w = passed(&["a", "b"], &["x"]);
+    lands(&mut w, A);
+    let revision = w.tip.clone();
+    let ask = |w: &World, host| Ask {
+        gate: w.gate(host),
+        revision: revision.clone(),
+        checks: vec![AskedFor {
+            check: "a:test".into(),
+            tasks: vec!["a:test".into()],
+        }],
+        results: Vec::new(),
+    };
+    let (of_a, of_b) = (ask(&w, A), ask(&w, B));
+    w.ask(A, Request::Ask(of_a)).unwrap();
+    w.ask(B, Request::Ask(of_b)).unwrap();
+    w.order(B);
+    w.order(A);
+    let line = w.line();
+    assert_eq!(line.doc.asked.len(), 1);
+    let id = line.doc.asked[0].id.clone();
+    let open = |w: &World| OpenAsked {
+        gate: w.gate(A),
+        ask: id.clone(),
+        results: Vec::new(),
+    };
+    for _ in 0..2 {
+        let open = open(&w);
+        w.make(A, Request::OpenAsked(open));
+    }
+    let runs = |w: &World| w.line().doc.asked[0].runs.len();
+    assert_eq!(runs(&w), 1);
+    assert!(!w.line().doc.asked[0].checks[0].wanted, "a run holds it");
+    let take = |w: &mut World, host: usize, run: usize| {
+        let name = w.hosts[host].name;
+        let claim = Claim {
+            rules: rules("a:test"),
+            run: RunRef {
+                owner: id.clone(),
+                run,
+            },
+            by: By::Host(Claimer {
+                name: name.into(),
+                signer: None,
+                systems: None,
+                home: None,
+                listed: false,
+            }),
+            place: "place".into(),
+        };
+        w.make(host, Request::Claim(claim));
+    };
+    let end = |w: &mut World, host: usize, run: usize, how| {
+        let end = End {
+            run: RunRef {
+                owner: id.clone(),
+                run,
+            },
+            hold: Hold::Held(w.hosts[host].name.into()),
+            rules: rules("a:test"),
+            left: true,
+            how,
+        };
+        w.make(host, Request::End(Box::new(end)));
+    };
+    take(&mut w, B, 0);
+    let stopped = How::Stopped {
+        system: None,
+        kept: None,
+    };
+    end(&mut w, B, 0, stopped);
+    w.make(A, Request::FollowAsked);
+    assert_eq!(runs(&w), 2);
+    take(&mut w, A, 1);
+    let how = stops::reported(&["a:test".into()], &revision, Outcomes::Pass);
+    end(&mut w, A, 1, how);
+    w.make(A, Request::FollowAsked);
+    let entry = w.line().doc.asked[0].clone();
+    assert_eq!(entry.runs.len(), 2);
+    assert!(entry.ended() && !entry.checks[0].wanted);
+}
+
+/// The lead alone takes a run for a pool. The job's number is in the claim, and
+/// whoever leads next reads the same claim, and that its job was started.
+#[test]
+fn a_run_that_a_pool_has_stays_the_pools_under_the_next_lead() {
+    let mut w = waiting(&["a", "b"], &["x"]);
+    w.form(A);
+    let run = w.last_run(A, &[1]);
+    let line = w.line();
+    let revision = &line.candidate(&run.owner).unwrap().revision;
+    let holder = pool_claim("forge", 7, revision);
+    let claim = Claim {
+        rules: rules("a:test"),
+        run: run.clone(),
+        by: By::Pool(holder.clone()),
+        place: "place".into(),
+    };
+    let refused = w.ask(B, Request::Claim(claim.clone())).unwrap_err();
+    assert_eq!(refused, Refusal::NotLead);
+    w.make(A, Request::Claim(claim));
+    let begin = Begin {
+        kind: ActKind::Dispatch,
+        target: format!("forge {}", things::run_name(&run)),
+    };
+    let acts = w.ask(A, Request::Begin(begin)).unwrap();
+    w.order(A);
+    w.take_lead(B);
+    let held = |w: &World| w.line().candidate(&run.owner).unwrap().runs[0].clone();
+    assert_eq!(held(&w).holder(), Some(holder.as_str()));
+    let act = acts.into_iter().next().unwrap();
+    let end = Ends::Done(Outcome::Came(ActCame {
+        result: ActResult::Done,
+        why: None,
+        forge_id: None,
+    }));
+    w.hear(B, &Message::Ended { act, end }).unwrap();
+    w.order(B);
+    let line = w.line();
+    assert!(line.doc.open_acts.is_empty());
+    let claim = held(&w).claim.unwrap();
+    assert!(
+        claim.dispatched.is_some(),
+        "its job is awaited from here on"
+    );
+    let calls = |e: &Event| matches!(e, Event::ExternalCallFinished(_));
+    assert_eq!(count(&w, calls), 1);
 }

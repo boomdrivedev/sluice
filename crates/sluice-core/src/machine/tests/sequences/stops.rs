@@ -564,7 +564,7 @@ fn signed(how: How) -> How {
 }
 
 /// The report of a run whose `checks` each came to `outcome`.
-fn reported(checks: &[String], revision: &Rev, outcome: Outcomes) -> How {
+pub(super) fn reported(checks: &[String], revision: &Rev, outcome: Outcomes) -> How {
     let executor = Enforced {
         kind: "open".into(),
         confined: false,
