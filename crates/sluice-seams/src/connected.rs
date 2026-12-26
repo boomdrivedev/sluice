@@ -14,11 +14,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// How old the cloud's list may grow. Nobody knows who came and went while it
-/// was not read, so past this age the answer is [`Connected::Unknown`], and
-/// the next read starts every count again, as a reconnect does. It is as long
-/// as the cloud itself takes a quiet host for connected.
-pub const OLDEST: Duration = Duration::from_secs(30);
+/// How old the cloud's list may grow, from the moment it was asked for. Nobody
+/// knows who came and went while it was not read, so past this age the answer
+/// is [`Connected::Unknown`], and the next read starts every count again, as a
+/// reconnect does. The list is asked for every 30 seconds, so one read that
+/// fails, or two in a row, end no count.
+pub const OLDEST: Duration = Duration::from_secs(90);
 
 /// Who is connected to the stores of this computer's branches.
 pub trait Connections {
@@ -59,7 +60,7 @@ pub enum Connected {
 /// [`OLDEST`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Here {
-    /// How long ago the list was read, at most [`OLDEST`].
+    /// How long ago the list was asked for, at most [`OLDEST`].
     pub age: Duration,
     /// How long this computer had been connected without a break.
     pub connected_for: Duration,
@@ -91,6 +92,10 @@ pub struct Host {
 pub struct Facts {
     /// The signer of its results, by its name in the branch's policy.
     pub signer: Option<String>,
+    /// The SHA-256 fingerprint of the key that it signs them with, as
+    /// `SHA256:` and its base64; none where it signs nothing. Whether a
+    /// branch's policy lists that key is for each reader to judge.
+    pub signer_key: Option<String>,
     /// The systems whose runs it can take, by their names in the branch's
     /// policy.
     pub systems: BTreeSet<String>,

@@ -28,6 +28,7 @@
 
 pub mod connected;
 pub mod event_refused;
+mod remote;
 pub mod too_large;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,6 +43,7 @@ use sluice_events::{v8, Event};
 mod own;
 
 pub use own::{Own, Pushing, StoreRefused, Tries};
+pub use remote::{RemoteSaid, RemoteWaits};
 
 /// A remote's or a forge's 5xx answer to a call, in the profile's words:
 /// its server could not answer just then, which says nothing of what it
@@ -3778,6 +3780,39 @@ pub trait State {
     /// Who is connected to the store that holds the branch's events. A
     /// store that cannot be reached is an answer, never an error.
     fn connected(&self, branch: &str) -> Result<connected::Connected>;
+
+    /// [`State::connected`], from what the store's cloud answers now: asked
+    /// right before this host takes a branch from another, or says that
+    /// another's run is lost. Where the cloud does not answer, nobody is known
+    /// to be gone, whatever its last answer said.
+    fn connected_anew(&self, branch: &str) -> Result<connected::Connected> {
+        self.connected(branch)
+    }
+
+    /// Whether `host` was not seen for `bound`, so that a run that it holds
+    /// is lost. It says so only where the host is still absent as the cloud
+    /// answers now. A host that is connected and can not lead is there: its
+    /// claims and its runs go on.
+    fn gone(&self, branch: &str, host: &str, bound: Duration) -> Result<bool> {
+        let absent = |now: connected::Connected| match now.of(host) {
+            connected::Presence::NotConnected { unseen } => unseen >= bound,
+            _ => false,
+        };
+        Ok(absent(self.connected(branch)?) && absent(self.connected_anew(branch)?))
+    }
+
+    /// Note what the branch's remote said to a push of this host from this
+    /// clone, a push that changes nothing among them. The other hosts are
+    /// told of a repository to which no clone of it here can push.
+    fn remote_said(&self, _branch: &str, _said: RemoteSaid) -> Result<()> {
+        Ok(())
+    }
+
+    /// Whether this host's waits after what the branch's remote refused it
+    /// have ended. Each refusal in a row waits longer, up to `lease`.
+    fn remote_waits(&self, _branch: &str, _lease: Duration) -> Result<RemoteWaits> {
+        Ok(RemoteWaits::default())
+    }
 
     /// Show `alive`, this host's sign of life, to every host of the
     /// repository. No event says it.
