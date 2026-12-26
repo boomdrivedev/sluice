@@ -345,6 +345,16 @@ pub(super) struct Told {
 /// checkout does.
 pub(super) const PREVIEW: &str = "preview/";
 
+/// What a result's test report said, as it is kept.
+fn document(tests: &RecordedTests) -> Vec<u8> {
+    crate::records::to_document(tests)
+}
+
+/// The digest of that.
+pub(super) fn tests_digest(tests: &RecordedTests) -> String {
+    digest(&document(tests))
+}
+
 const REFUSALS_UNREAD: &str = "what the executor refused could not be read: ";
 const QUARANTINE_UNREAD: &str = "the list of quarantined tests could not be read: ";
 
@@ -898,7 +908,7 @@ impl Said {
                 };
                 let ran = host.is_some();
                 let tests = r.tests.as_ref().filter(|_| ran).map(|tests: &TaskTests| {
-                    let tests = crate::records::to_document(&RecordedTests::of(tests));
+                    let tests = document(&RecordedTests::of(tests));
                     let v8::File { digest, host } = self.file(tests, by.host);
                     v8::FileOrNone(Some(v8::FileOrNoneInner { digest, host }))
                 });

@@ -9,12 +9,13 @@ use sluice_seams::{
     ActKind, ActResult, Enforced, Network, Outcome, Rev, SignedRun, Source, TaskResult,
 };
 
-use super::super::{wire, Change, Judged, RunRef, Turn, WhyDropped};
+use super::super::checks::UNCOUNTED;
+use super::super::{wire, Change, Judged, RunRead, RunRef, Turn, WhyDropped};
 use super::Problem;
 use crate::line::Line;
 use crate::records::{
-    CandidateState, CheckOutcome, Ended, FailedTask, LandingIntent, SystemRun, GROUP_BROKEN,
-    NOT_NEEDED, NO_SUCH_ORDER, RESUBMISSION, SETTINGS_CHECK,
+    CandidateState, CheckOutcome, Ended, FailedTask, LandingIntent, RecordedTests, SystemRun,
+    GROUP_BROKEN, NOT_NEEDED, NO_SUCH_ORDER, RESUBMISSION, SETTINGS_CHECK,
 };
 
 /// The decision that `changes` are of.
@@ -805,6 +806,8 @@ impl Says<'_> {
             kind => kind.to_string(),
         });
         let printed = end.printed;
+        let detail = end.read.and_then(|read| read.detail.as_ref());
+        let said = detail.map(|d| &d.said);
         let system = self.line.candidate(&run.owner);
         let system = system.and_then(|c| c.runs.get(run.run)?.system.clone());
         say!(
@@ -827,9 +830,9 @@ impl Says<'_> {
                     .into()
                 }),
                 docker_access: executor.is_some_and(|e| e.docker),
-                duration_ms: None,
-                estimated_duration_ms: None,
-                pool_job_url: None,
+                duration_ms: said.and_then(|d| d.took_ms).map(number),
+                estimated_duration_ms: said.and_then(|d| d.estimate_ms).map(number),
+                pool_job_url: end.page.map(str::to_string),
                 output_sha256: printed.map(wire::output_digest),
                 signature_event_ids: signatures,
                 counts_toward_retry_limit: end.counts,
@@ -1003,6 +1006,10 @@ struct End<'a> {
     signed: Vec<&'a SignedRun>,
     printed: Option<&'a super::super::Printed>,
     failed: &'a [FailedTask],
+    /// What the reading of its report said beside the outcomes.
+    read: Option<&'a RunRead>,
+    /// Where the job of a pool shows it.
+    page: Option<&'a str>,
 }
 
 impl<'a> End<'a> {
@@ -1018,6 +1025,8 @@ impl<'a> End<'a> {
             signed: Vec::new(),
             printed: None,
             failed: &[],
+            read: None,
+            page: None,
         };
         for change in changes {
             match change {
@@ -1054,6 +1063,8 @@ impl<'a> End<'a> {
                     ..
                 } if run == of => {
                     end.reported = read.is_some() || page.is_some();
+                    end.read = read.as_deref();
+                    end.page = page.as_deref();
                     end.printed = output.as_ref();
                     end.failed = failed;
                 }
@@ -1064,6 +1075,10 @@ impl<'a> End<'a> {
     }
 }
 
+/// How many failed tests of a check a run's end names. The rest are in the
+/// report that is kept.
+const FAILED_TESTS: usize = 50;
+
 /// One record for each check of a run: what the gate reads of it, with what
 /// was recorded under its key; then each other task that has a result.
 fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem> {
@@ -1072,12 +1087,26 @@ fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem>
     let item = |check: &str, read: Option<&CheckOutcome>| {
         let result = end.results.iter().find(|r| r.task == check);
         let failed = end.failed.iter().find(|f| f.task == check);
+        let beside = end.read.and_then(|read| read.checks.get(check));
+        let beside = beside.cloned().unwrap_or_default();
+        let ran = result.filter(|r| matches!(r.source, Source::Ran { .. }));
+        let tests = ran.and_then(|r| r.tests.as_ref()).map(RecordedTests::of);
+        let own_fault = |test: &&String| !beside.quarantined_failed.contains(test);
+        let failed_tests = tests.iter().flat_map(RecordedTests::failed);
+        let failed_tests = failed_tests.filter(own_fault).take(FAILED_TESTS);
         let gave = result.map(|r| r.outcome);
         let (gate, reason, why) = match read {
             Some(CheckOutcome::Passed) => (Gate::Passed, None, None),
             Some(CheckOutcome::Failed) => (Gate::Failed, None, None),
             Some(CheckOutcome::Unproven) => (Gate::NoResult, Some("unverified_cache_entry"), None),
-            Some(CheckOutcome::None { why }) => (Gate::NoResult, None, Some(why.clone())),
+            Some(CheckOutcome::None { why }) => {
+                let reason = match () {
+                    () if why == UNCOUNTED => Some("untrusted_signer"),
+                    () if beside.unkept => Some("record_not_saved"),
+                    () => None,
+                };
+                (Gate::NoResult, reason, Some(why.clone()))
+            }
             None => match gave {
                 Some(Outcome::Pass) => (Gate::Passed, None, None),
                 Some(Outcome::Fail) => (Gate::Failed, None, None),
@@ -1099,16 +1128,16 @@ fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem>
             from_cache: result.is_some_and(|r| matches!(r.source, Source::Replayed { .. })),
             never_cached: ended.never_cached.iter().any(|c| c == check),
             failed_dependencies: failed.map(|f| f.failed_by.clone()).unwrap_or_default(),
-            missing_input_file: None,
+            missing_input_file: beside.lacks.clone(),
             error_message: why.or(words),
             duration_ms: result.and_then(|r| r.took_ms).map(number),
             attempt_count: result.and_then(|r| r.attempts).map(number),
             cpu_ms: result.and_then(|r| r.figures.cpu_ms).map(number),
             peak_memory_bytes: result.and_then(|r| r.figures.peak_memory).map(number),
-            failed_tests: Vec::new(),
-            quarantined_tests_passed: Vec::new(),
-            quarantined_tests_failed: Vec::new(),
-            test_report_sha256: None,
+            failed_tests: failed_tests.cloned().collect(),
+            test_report_sha256: tests.as_ref().map(wire::tests_digest),
+            quarantined_tests_passed: beside.quarantined_passed,
+            quarantined_tests_failed: beside.quarantined_failed,
         }
     };
     let read = ended.outcomes.iter();

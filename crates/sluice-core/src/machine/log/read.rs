@@ -6,17 +6,21 @@ use std::collections::BTreeMap;
 use sluice_events::{v8, Event};
 use sluice_seams::{
     ActCame, ActKind, ActResult, CheckFigures, Contested, CoveringVerdict, Enforced, Network,
-    NotRun, OpenAct, Outcome, Rev, SettingsRefusal, Source, StartFailed, Submitter, TaskResult,
+    NotRun, OpenAct, Outcome, Printed, Rev, RunDetail, SettingsRefusal, Source, StartFailed,
+    Submitter, TaskResult, TaskTests,
 };
 
 use super::super::checks::read_runs;
 use super::super::record::{Files, Reading, Writer};
-use super::super::{wire, Change, Judged, Landed, NewSubmission, RunRef, WhyDropped};
+use super::super::{
+    wire, Change, Detail, Judged, Landed, NewSubmission, RunRead, RunRef, WhyDropped,
+};
 use super::{Accepts, Came, Claimed, Lead, Planned, Problem, Reorder};
 use crate::line::Line;
 use crate::records::{
     CandidateState, CheckOutcome, Ended, FailedTask, HeldEntry, LandingCommitRecord, LandingIntent,
-    LostRun, RunState, State, SystemRun, GROUP_BROKEN, NOT_NEEDED, NO_SUCH_ORDER, SETTINGS_CHECK,
+    LostRun, RecordedTests, RunState, State, SystemRun, GROUP_BROKEN, NOT_NEEDED, NO_SUCH_ORDER,
+    SETTINGS_CHECK,
 };
 
 /// The step that a run which did not start is said to have failed at.
@@ -35,6 +39,20 @@ pub struct Place<'a> {
     pub next: u64,
     /// What the files that it names hold.
     pub files: &'a dyn Files,
+}
+
+/// The files that an event brings, and those that this computer keeps.
+struct Both<'a>(&'a dyn Files, &'a dyn Files);
+
+impl Files for Both<'_> {
+    fn read(&self, digest: &str) -> Option<Vec<u8>> {
+        self.0.read(digest).or_else(|| self.1.read(digest))
+    }
+
+    fn output(&self, digest: &str, host: Option<&str>) -> Option<Printed> {
+        let own = self.0.output(digest, host);
+        own.or_else(|| self.1.output(digest, host))
+    }
 }
 
 /// Reads `event`, which stands at `place`, into `line`, its branch as the
@@ -134,10 +152,25 @@ struct Reads<'a> {
 impl Reads<'_> {
     /// Makes `change` of `line`.
     fn make(&mut self, line: &mut Line, change: &Change) {
+        self.make_printing(line, change, None);
+    }
+
+    /// Makes `change`, the end of a run where it `printed` something: the
+    /// digest that this is kept under, and the computer that keeps it.
+    fn make_printing(
+        &mut self,
+        line: &mut Line,
+        change: &Change,
+        printed: Option<v8::FileOrNoneInner>,
+    ) {
         let from = self.said.changes.len();
         self.said.say(line, self.by, change);
-        for said in &self.said.changes[from..] {
-            self.reading.apply(line, self.by, &self.said.files, said);
+        for said in &mut self.said.changes[from..] {
+            if let (v8::Change::RunEnded { output, .. }, true) = (&mut *said, printed.is_some()) {
+                *output = v8::FileOrNone(printed.clone());
+            }
+            let files = Both(&self.said.files, self.place.files);
+            self.reading.apply(line, self.by, &files, said);
         }
     }
 
@@ -745,11 +778,16 @@ impl Reads<'_> {
             outcomes.insert(every, CheckOutcome::None { why });
         }
         for c in e.check_results.iter() {
-            if let Some(change) = result_of(e, c, &run.owner) {
+            if let Some(change) = result_of(e, c, &run.owner, self.place.files) {
                 self.make(line, &change);
             }
         }
-        let not_run = not_run(&outcomes);
+        let mut not_run = not_run(&outcomes);
+        for n in &mut not_run {
+            let said = e.check_results.iter().find(|c| c.check == n.task);
+            n.key = said.and_then(|c| c.cache_key.clone());
+            n.file = said.and_then(|c| c.missing_input_file.clone());
+        }
         if e.counts_toward_retry_limit || !not_run.is_empty() {
             let change = Change::RunLost {
                 run: run.clone(),
@@ -768,7 +806,35 @@ impl Reads<'_> {
             never_cached: never_cached.map(|c| c.check.clone()).collect(),
             ..self.end(outcomes)
         };
-        self.make(line, &end_of(run, ended, failed));
+        let detail = RunDetail {
+            took_ms: e.duration_ms.map(count),
+            estimate_ms: e.estimated_duration_ms.map(count),
+            ..RunDetail::default()
+        };
+        let detail = (!detail.is_empty()).then(|| Detail {
+            system: e.platform.clone(),
+            said: detail,
+            kept_out: Vec::new(),
+            refusals_unread: None,
+            refused: None,
+        });
+        let change = Change::RunEnded {
+            run,
+            ended: Box::new(ended),
+            failed,
+            output: None,
+            left: true,
+            read: Some(Box::new(RunRead {
+                detail: detail.map(Box::new),
+                ..RunRead::default()
+            })),
+            page: e.pool_job_url.clone(),
+        };
+        let printed = e.output_sha256.as_ref().map(|d| v8::FileOrNoneInner {
+            digest: v8::Digest(d.clone()),
+            host: v8::NameOrNone(e.file_host.clone()),
+        });
+        self.make_printing(line, &change, printed);
         Some(())
     }
 
@@ -1196,11 +1262,34 @@ fn failed_check(c: &v8::RunFinishedCheckResultsItem, system: Option<&str>) -> Fa
     }
 }
 
+/// What the test report of `c` said: the one that is kept, where this
+/// computer has it, and else what the event names of it.
+fn tests_of(c: &v8::RunFinishedCheckResultsItem, files: &dyn Files) -> Option<TaskTests> {
+    let kept = c.test_report_sha256.as_ref()?;
+    let kept = files.read(kept);
+    let kept = kept.and_then(|b| serde_json::from_slice::<RecordedTests>(&b).ok());
+    let named = || c.failed_tests.iter().chain(&c.quarantined_tests_failed);
+    Some(match kept {
+        Some(RecordedTests::Unread { why }) => TaskTests::Unread { why },
+        Some(RecordedTests::Read { failed, flaky }) => TaskTests::Read {
+            failed,
+            flaky,
+            passed: Vec::new(),
+        },
+        None => TaskTests::Read {
+            failed: named().cloned().collect(),
+            flaky: Vec::new(),
+            passed: Vec::new(),
+        },
+    })
+}
+
 /// The result of `c` under its key, for a check that has one.
 fn result_of(
     e: &v8::RunFinished,
     c: &v8::RunFinishedCheckResultsItem,
     owner: &str,
+    files: &dyn Files,
 ) -> Option<Change> {
     use v8::RunFinishedCheckResultsItemOutcome as Said;
     let outcome = match c.outcome {
@@ -1221,7 +1310,7 @@ fn result_of(
         },
         took_ms: number(c.duration_ms),
         attempts: c.attempt_count.and_then(|n| u32::try_from(n).ok()),
-        tests: None,
+        tests: tests_of(c, files),
         figures: CheckFigures {
             cpu_ms: number(c.cpu_ms),
             peak_memory: number(c.peak_memory_bytes),

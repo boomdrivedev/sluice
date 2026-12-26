@@ -3,17 +3,18 @@
 
 use std::collections::BTreeSet;
 
-use sluice_seams::{ActCame, ActKind, Refused};
+use sluice_seams::{ActCame, ActKind, Printed, Refused, RunDetail, TaskTests};
 
 use super::super::super::act::{Begin, Outcome};
 use super::super::super::facts::{Accept, Made};
 use super::super::super::holds::{Found, GateRead, Lacks, Tree, Weigh};
 use super::super::super::landing::{BesideFound, BesideRead, FoundLanded};
 use super::super::super::queue::Amend;
+use super::super::super::report::Kept;
 use super::super::super::takes::Take;
 use super::super::super::{holds, Job};
 use super::*;
-use crate::records::HeldEntry;
+use crate::records::{HeldEntry, RecordedTests};
 
 /// How many events of the order `is` picks.
 fn count(w: &World, is: impl Fn(&Event) -> bool) -> usize {
@@ -437,4 +438,77 @@ fn a_file_that_the_branch_lacks_holds_the_work_that_needs_it() {
     w.make(A, Request::Weigh(weigh));
     assert!(w.line().doc.key_held.is_none());
     assert!(w.line().doc.named.problems.is_empty());
+}
+
+/// What a run's end says of each check reaches every computer: the names of
+/// the tests that failed, those that are in quarantine apart, and where what
+/// it printed is. The computer that keeps the report reads the rest there.
+#[test]
+fn a_runs_end_names_the_tests_that_failed() {
+    let (own, flaky, held) = ("t::own", "t::flaky", "t::held");
+    for (failed, passes) in [(vec![held], true), (vec![held, own], false)] {
+        let mut w = waiting(&["a"], &["x"]);
+        w.form(A);
+        w.claim(A, &[1]).unwrap();
+        w.order(A);
+        let How::Reported(mut read) = w.report(A, &[1], Outcomes::Fail) else {
+            panic!("a report");
+        };
+        let named = |names: &[&str]| names.iter().map(|n| (*n).to_string()).collect::<Vec<_>>();
+        let tests = TaskTests::Read {
+            failed: named(&failed),
+            flaky: named(&[flaky]),
+            passed: named(&["t::good", "t::held too"]),
+        };
+        read.results[0].tests = Some(RecordedTests::of(&tests));
+        read.report.tasks[0].tests = Some(tests);
+        read.list = verdict::List::Read(BTreeMap::from([(
+            "a:test".into(),
+            BTreeSet::from([held.into(), flaky.into(), "t::held too".into()]),
+        )]));
+        read.report.detail = Some(RunDetail {
+            took_ms: Some(7),
+            ..RunDetail::default()
+        });
+        read.kept = Some(Kept {
+            output: Some(Printed {
+                run: Some("the whole of it".into()),
+                ..Printed::default()
+            }),
+            ..Kept::default()
+        });
+        w.end(A, &[1], "a", How::Reported(read));
+        w.order(A);
+        let end = w.log.iter().find_map(|(e, _)| match e {
+            Event::RunFinished(e) => Some(e.clone()),
+            _ => None,
+        });
+        let end = end.unwrap();
+        let check = &end.check_results[0];
+        let own_faults = if passes { vec![] } else { vec![own] };
+        assert_eq!(check.failed_tests, own_faults);
+        assert_eq!(check.quarantined_tests_failed, [held, flaky]);
+        assert_eq!(check.quarantined_tests_passed, ["t::held too"]);
+        assert_eq!(end.duration_ms, Some(7));
+        assert_eq!(w.state(1) == State::Passed, passes);
+        for keeps in [true, false] {
+            if !keeps {
+                w.files = Brought::default();
+            }
+            let c = w.line().doc.candidates[0].clone();
+            match passes {
+                true => {
+                    let (task, tests) = &c.quarantined[0];
+                    assert_eq!(task, "a:test");
+                    assert!(tests.contains(&held.to_string()), "{tests:?}");
+                }
+                false => {
+                    let log = c.failed[0].log.clone();
+                    let digest = end.output_sha256.clone().unwrap();
+                    let there = log.is_some_and(|log| log.contains(&digest));
+                    assert_eq!(there, keeps);
+                }
+            }
+        }
+    }
 }

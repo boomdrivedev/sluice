@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sluice_events::{v8, Event};
 use sluice_seams::{
-    CheckFigures, Enforced, Outcome as Outcomes, Rev, RunReport, Source, TaskResult,
+    Brought, CheckFigures, Enforced, Outcome as Outcomes, Rev, RunReport, Source, TaskResult,
 };
 use weir_decide::{Act, Decide, End as Ends, Message};
 
@@ -72,6 +72,8 @@ struct World {
     /// The branch is on this computer alone, with no remote and no cloud:
     /// each event has its place as it is written.
     alone: bool,
+    /// The files that the events name, on the computers that keep them.
+    files: Brought,
 }
 
 const A: usize = 0;
@@ -93,6 +95,7 @@ impl World {
             turns: 0,
             require: "a:test",
             alone: false,
+            files: Brought::default(),
         }
     }
 
@@ -113,7 +116,7 @@ impl World {
                 client,
                 number: &|id| numbers.known(id),
                 next: numbers.next(),
-                files: &sluice_seams::Brought::default(),
+                files: &self.files,
             };
             counted.push(read::read(&mut line, event, place));
             numbers.read(event);
@@ -172,6 +175,12 @@ impl World {
         };
         let name = BranchKey::with_remote("o/r", "main");
         let decision = Machine.decide(&name, &branch, message)?;
+        for decided in decision.events() {
+            let brought = decided.brought.clone();
+            self.files.folder = brought.folder;
+            self.files.small.extend(brought.small);
+            self.files.outputs.extend(brought.outputs);
+        }
         let changes: Vec<_> = decision.events().flat_map(|e| e.changes.clone()).collect();
         let cause = match message {
             Message::Request { id, .. } => id.clone(),

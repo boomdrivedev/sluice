@@ -42,6 +42,14 @@ impl List {
         List::Read(by_task)
     }
 
+    /// Whether `test` is quarantined for `task`.
+    pub fn holds(&self, task: &str, test: &str) -> bool {
+        match self {
+            List::Read(by_task) => by_task.get(task).is_some_and(|tests| tests.contains(test)),
+            List::Off | List::Unread(_) => false,
+        }
+    }
+
     /// The failed tests that excuse a fail of `task` whose report recorded
     /// `tests`: each of them, where it names one failed test at least and
     /// every one is quarantined for `task`; `None` for any other fail, one

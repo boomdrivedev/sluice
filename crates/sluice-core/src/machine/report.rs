@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use sluice_seams::{
     FailedBy, NotRun, Outcome, Refused, RunReport, SettingsRefusal, SignedRun, Source, StartFailed,
-    TaskResult,
+    TaskResult, TaskTests,
 };
 
 use super::checks::{
@@ -14,7 +14,7 @@ use super::checks::{
 };
 use super::runs::{Counted, Ending};
 use super::signed::SignedResults;
-use super::{Change, Detail, Draft, RunRead, RunRef};
+use super::{Change, CheckRead, Detail, Draft, RunRead, RunRef};
 use crate::line::RunOwner;
 use crate::policy::Rules;
 use crate::records::{
@@ -148,6 +148,7 @@ pub(super) fn reported(
         saved_ms: v.saved_ms,
         ran: v.ran,
         replayed: v.replayed,
+        checks: checks_read(read),
         ..RunRead::default()
     };
     // A replay that no counted pass proves, or with no result on this
@@ -238,6 +239,49 @@ pub(super) fn reported(
         read: Some(said),
         page: None,
     }
+}
+
+/// What `read` says of single checks beside their outcomes.
+fn checks_read(read: &Report) -> BTreeMap<String, CheckRead> {
+    let mut checks: BTreeMap<String, CheckRead> = BTreeMap::new();
+    for t in &read.report.tasks {
+        let (
+            Source::Ran { .. },
+            Some(TaskTests::Read {
+                failed,
+                flaky,
+                passed,
+            }),
+        ) = (&t.source, &t.tests)
+        else {
+            continue;
+        };
+        let held = |tests: &[String]| -> Vec<String> {
+            let held = |test: &&String| read.list.holds(&t.task, test);
+            tests.iter().filter(held).cloned().collect()
+        };
+        let mut quarantined_failed = held(failed);
+        quarantined_failed.extend(held(flaky));
+        let of = CheckRead {
+            quarantined_passed: held(passed),
+            quarantined_failed,
+            ..CheckRead::default()
+        };
+        if of != CheckRead::default() {
+            checks.insert(t.task.clone(), of);
+        }
+    }
+    for r in &read.lacking {
+        checks
+            .entry(r.task.clone())
+            .or_default()
+            .lacks
+            .clone_from(&r.file);
+    }
+    for n in read.unkept.iter().chain(&read.unkept_replays) {
+        checks.entry(n.task.clone()).or_default().unkept = true;
+    }
+    checks
 }
 
 fn not_run_of(r: &Refused) -> NotRun {

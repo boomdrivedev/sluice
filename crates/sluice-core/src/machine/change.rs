@@ -2,6 +2,8 @@
 //! one event with a list of these, each in the words of the branch's facts,
 //! and [`super::record::apply`] is the one place that says what each does.
 
+use std::collections::BTreeMap;
+
 use sluice_seams::{
     ActCame, Contested, CoveringVerdict, Enforced, NotRun, OpenAct, Rev, RunDetail, RunHandle,
     SignedRun, StartFailed, Submitter, TaskResult,
@@ -89,6 +91,21 @@ pub struct RunRead {
     pub unproven: Vec<UnprovenKey>,
     /// Each check whose result the gate does not count.
     pub uncounted: Vec<String>,
+    /// What was read of single checks beside their outcomes.
+    pub checks: BTreeMap<String, CheckRead>,
+}
+
+/// What was read of one check of a run beside its outcome.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CheckRead {
+    /// Its quarantined tests that passed on their first try.
+    pub quarantined_passed: Vec<String>,
+    /// Its quarantined tests that failed, whether or not a retry passed.
+    pub quarantined_failed: Vec<String>,
+    /// The file that its key names and that the tree does not hold.
+    pub lacks: Option<String>,
+    /// Its host kept no proof of its pass.
+    pub unkept: bool,
 }
 
 /// What a runner said of a run, and what its executor refused it.

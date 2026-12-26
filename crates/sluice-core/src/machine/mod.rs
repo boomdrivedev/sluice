@@ -53,7 +53,7 @@ use weir_decide::{Act, Decide, Decision, End, Message};
 pub use crate::turns::new_id;
 pub use act::{Job, Merge, Outcome};
 pub use change::{
-    Change, Detail, Judged, Landed, NewSubmission, RunRead, RunRef, Taken, WhyDropped,
+    Change, CheckRead, Detail, Judged, Landed, NewSubmission, RunRead, RunRef, Taken, WhyDropped,
 };
 pub use record::{with_kept, Files};
 pub use sluice_seams::{ActCame, ActKind, ActResult, OpenAct};
