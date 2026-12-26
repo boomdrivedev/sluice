@@ -320,7 +320,7 @@ impl Computer {
                 keys,
                 words: host_calls(),
             })
-            .named(knows.named.then(|| name.into()).unwrap_or_default())
+            .named(if knows.named { name.into() } else { String::new() })
             .linked(knows.links);
         let stores = Arc::new(stores);
         Computer {
