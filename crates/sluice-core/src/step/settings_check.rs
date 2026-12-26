@@ -19,6 +19,7 @@ use crate::policy::{Policy, Rules};
 use crate::records::HeldEntry;
 use crate::records::{Candidate, CandidateState};
 use crate::settings::{gate_entries, unread_keys, GateEntry, SettingsRead};
+use crate::turns::OrWaits;
 use crate::{start_failures, Sluice};
 
 /// What a candidate's settings say of the runs it is about to open.
@@ -85,7 +86,8 @@ impl Sluice<'_> {
     /// not make before are over ([`Sluice::note_unread`]).
     fn read_again(&self, line: &mut Line, now: &str) -> Result<()> {
         let listing = holds::Listing { failed: None };
-        self.settle(line, now, Request::Listing(listing))?;
+        self.settle(line, now, Request::Listing(listing))
+            .or_waits()?;
         Ok(())
     }
 
@@ -106,7 +108,8 @@ impl Sluice<'_> {
         let listing = holds::Listing {
             failed: Some(failed),
         };
-        self.settle(line, now, Request::Listing(listing))?;
+        self.settle(line, now, Request::Listing(listing))
+            .or_waits()?;
         Ok(())
     }
 
@@ -140,7 +143,10 @@ impl Sluice<'_> {
                         combination: id.clone(),
                         found: holds::Found::Dropped(none),
                     };
-                    self.settle(line, now, Request::TreeRead(read))?;
+                    let read = self.settle(line, now, Request::TreeRead(read));
+                    if read.or_waits()?.is_none() {
+                        waits.insert(id.clone());
+                    }
                 }
                 GateRead::Refused(why) => match self.refuse(line, gate, id, why, now)? {
                     true => refused = true,
@@ -160,7 +166,8 @@ impl Sluice<'_> {
     /// written failed, its newest submission to be blamed as for any failed
     /// candidate; or not passed, blaming nobody, where the branch's own
     /// revision has each fault already. Whether it was written: not where
-    /// the branch's own tasks could not be read here.
+    /// the branch's own tasks could not be read here, nor where the store
+    /// refused it.
     pub(super) fn refuse(
         &self,
         line: &mut Line,
@@ -182,7 +189,13 @@ impl Sluice<'_> {
             combination: id.into(),
             found: holds::Found::Fails(tree),
         };
-        self.settle(line, now, Request::TreeRead(read))?;
+        if self
+            .settle(line, now, Request::TreeRead(read))
+            .or_waits()?
+            .is_none()
+        {
+            return Ok(false);
+        }
         if !c.runs.is_empty() {
             self.seams.state.unpublish_candidate(&line.branch, id)?;
         }
@@ -222,7 +235,7 @@ impl Sluice<'_> {
                     left: false,
                     how: How::Refused(why),
                 };
-                self.end_in(line, now, end)?;
+                self.end_in(line, now, end).or_waits()?;
                 Ok(false)
             }
             Err(e) if passes_through(&e) => Err(e),
@@ -384,9 +397,13 @@ impl Sluice<'_> {
                 outside: outside.clone(),
                 host: host.clone(),
             };
-            let (_, begun) = self.starts_failed(line, |line| {
+            let confirmed = self.starts_failed(line, |line| {
                 self.settle(line, now, Request::Confirm(confirm.clone()))
-            })?;
+            });
+            let Some((_, begun)) = confirmed.or_waits()? else {
+                every = false;
+                continue;
+            };
             if begun {
                 warn_unstarted(&line.branch, &host, &outside);
             }

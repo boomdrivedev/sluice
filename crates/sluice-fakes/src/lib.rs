@@ -44,6 +44,12 @@ use sluice_seams::{
     TreeRead, Unanswered, WorkflowsOf, Written,
 };
 
+thread_local! {
+    /// How often the worlds of this thread's test answer yet
+    /// ([`World::answers_at_most`]).
+    static ANSWERS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
 /// A lock of the fakes' shared state, which a thread's panic does not
 /// poison: the profiles that the fakes stand in for move between threads,
 /// so the world they share is behind a `Mutex`, each lock held within one
@@ -54,6 +60,10 @@ trait Locked<T> {
 
 impl<T> Locked<T> for Mutex<T> {
     fn locked(&self) -> std::sync::MutexGuard<'_, T> {
+        ANSWERS.with(|left| {
+            let next = left.get().map(|left| left.checked_sub(1));
+            left.set(next.map(|next| next.expect("one round asks without end")));
+        });
         self.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -2412,6 +2422,13 @@ impl World {
     /// takes every event again.
     pub fn refuses_events(&self, is: Option<fn(&Event) -> bool>) {
         self.0.locked().refused_events = is;
+    }
+
+    /// From now, this thread's worlds answer `times` times, and fail the test
+    /// at the next: a round that repeats itself without end. With none, they
+    /// answer always.
+    pub fn answers_at_most(&self, times: Option<u32>) {
+        ANSWERS.with(|left| left.set(times));
     }
 
     /// Whether the claims written here wait for their places in the store's

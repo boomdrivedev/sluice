@@ -47,7 +47,6 @@ use std::sync::Mutex;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
 use sluice_seams::event_refused::event_refused;
-use sluice_seams::is_asked;
 use sluice_seams::{
     Approvals, Branch, Checkout, Deliveries, Driver, Listed, Listing, Pushing, Quarantine,
     ReadRefused, Rev, State, StoreCommit, Tests, Written,
@@ -56,9 +55,11 @@ use sluice_seams::{
 use tracing::debug;
 
 use crate::line::Line;
+use crate::machine::log::held;
 use crate::policy::{Policy, Rules, POLICY_PATH};
 use crate::records::{parse_lines, ResultLine, Submission};
 use crate::refused::Refusal;
+use crate::turns::OrWaits;
 
 pub use asked::{Answer, AskRefusal, Asked, Cause, CheckAnswer, NoTasks, RunAnswer, Stands};
 pub use notice::notice;
@@ -484,6 +485,7 @@ impl<'a> Sluice<'a> {
         let own = self.seams.state.own(branch)?;
         let mut line = Line::load(branch, self.state_read(branch)?)?;
         line.own = own;
+        held::forget_moot(&mut line);
         Ok(line)
     }
 
@@ -554,14 +556,25 @@ impl<'a> Sluice<'a> {
         carried.extend(unwritten(&intake, refused::Of::Intake));
         carried.extend(unwritten(&pool, refused::Of::Pool));
         let mut with = std::borrow::Cow::Borrowed(line);
+        let mut said = true;
         for (at, request) in &carried {
-            self.settle(with.to_mut(), at, request.clone())?;
+            let settled = self.settle(with.to_mut(), at, request.clone());
+            said &= settled.or_waits()?.is_some();
+        }
+        // What the store refused of them is said again by a later write.
+        if !said {
+            carried.clear();
         }
         if with.pending.is_empty() {
             return Ok(Written::Written(line.version));
         }
         #[cfg(debug_assertions)]
         with.is_what_its_events_give(&self.client())?;
+        // What an event is of is read from the branch as it was before it.
+        let before = match line.own.refused.is_empty() {
+            true => None,
+            false => Some(self.read_line(branch)?),
+        };
         let written = state.commit(
             branch,
             StoreCommit {
@@ -581,18 +594,35 @@ impl<'a> Sluice<'a> {
                 // Whoever asked for it is told. Any other is held from now on,
                 // and what does not rest on it is decided again.
                 let (event, now) = (&with.pending[refused.at], self.now());
-                if is_asked(event) {
+                if held::is_asked(event) {
                     return Err(e);
                 }
+                let before = match before {
+                    Some(before) => before,
+                    None => self.read_line(branch)?,
+                };
+                let around = held::Around {
+                    before: &before,
+                    after: &with,
+                    said: &with.pending,
+                };
                 state.change_own(branch, &mut |own| {
-                    own.refuses(event, &refused.words, &now);
+                    held::refuse(own, around, event, &refused.words, &now);
                 })?;
                 tracing::warn!(sluice.branch = branch, "{branch}: {e:#}");
                 return Ok(Written::Refused);
             }
         };
         if let Written::Written(_) = written {
-            state.change_own(branch, &mut |own| own.takes(&with.pending))?;
+            let around = held::Around {
+                before: before.as_ref().unwrap_or(&with),
+                after: &with,
+                said: &with.pending,
+            };
+            state.change_own(branch, &mut |own| {
+                held::take(own, around, &with.pending);
+                with.pending.iter().for_each(|event| own.says(event));
+            })?;
             // Each step and each submission this write ended is sent once,
             // by whichever process wrote it (the design of
             // `sluice-traces-each-submission`, decision 4).

@@ -159,7 +159,9 @@ impl Sluice<'_> {
     /// Decide `message`, which this sluice gives itself, over `line` at the
     /// time `now`. A decision that rests on an event with no place in the
     /// store's order yet has every event decided so far committed first, and
-    /// is made again from the branch as the store then has it.
+    /// is made again from the branch as the store then has it. One that says
+    /// again what the store refused is an error, so that nobody takes it for
+    /// done; who can go on without it says so ([`OrWaits`]).
     pub(crate) fn decided(
         &self,
         line: &mut Line,
@@ -171,14 +173,6 @@ impl Sluice<'_> {
                 Ok(answer) => return Ok(answer),
                 Err(Refusal::Unordered) if !line.pending.is_empty() => self.stands(line)?,
                 Err(Refusal::Unordered) => return Err(Unsettled::Waits.into()),
-                // It says again what the store refused, and waits. The rest
-                // goes on.
-                Err(Refusal::Refused(_)) => {
-                    return Ok(Answer {
-                        changes: Vec::new(),
-                        acts: Vec::new(),
-                    })
-                }
                 Err(refusal) => {
                     return not_its_own(&line.branch, &refusal);
                 }
@@ -232,20 +226,44 @@ impl Sluice<'_> {
 
 /// Why a decision that this sluice makes itself is not made now. A round that
 /// meets it is over, and the next goes on from what stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Unsettled {
     /// The branch's records were written since they were read.
     Moved,
     /// An event that it rests on waits for its place in the store's order.
     Waits,
+    /// The store refused an event of it, with these words, and it is not said
+    /// again yet.
+    Refused(String),
+}
+
+/// What goes on where the store refused what was decided.
+pub(crate) trait OrWaits<T> {
+    /// None where it is not done, since it says again what the store refused.
+    fn or_waits(self) -> Result<Option<T>>;
+}
+
+impl<T> OrWaits<T> for Result<T> {
+    fn or_waits(self) -> Result<Option<T>> {
+        match self {
+            Ok(done) => Ok(Some(done)),
+            Err(e) if matches!(e.downcast_ref(), Some(Unsettled::Refused(_))) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
 }
 
 impl std::fmt::Display for Unsettled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Unsettled::Moved => "the branch's records were written since they were read",
-            Unsettled::Waits => "an event that this rests on waits for the store's order",
-        })
+        match self {
+            Unsettled::Moved => {
+                f.write_str("the branch's records were written since they were read")
+            }
+            Unsettled::Waits => {
+                f.write_str("an event that this rests on waits for the store's order")
+            }
+            Unsettled::Refused(words) => write!(f, "the store refused an event of this: {words}"),
+        }
     }
 }
 
@@ -254,5 +272,8 @@ impl std::error::Error for Unsettled {}
 /// A request was refused for what another kind of request is refused for,
 /// which the function never does.
 pub(crate) fn not_its_own<T>(branch: &str, refusal: &Refusal) -> Result<T> {
+    if let Refusal::Refused(words) = refusal {
+        return Err(Unsettled::Refused(words.clone()).into());
+    }
     bail!(anyhow!("{refusal}").context(format!("deciding a request of {branch}")))
 }

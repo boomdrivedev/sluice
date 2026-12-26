@@ -15,6 +15,7 @@ use crate::machine::takes::Take;
 use crate::machine::Request;
 use crate::policy::Rules;
 use crate::records::{finished_name, BranchDoc, Event, State, Submission};
+use crate::turns::OrWaits;
 use crate::Sluice;
 
 /// Whether `s` takes a landing of `base` in, as its own record says: made by
@@ -384,7 +385,8 @@ impl Sluice<'_> {
             return Ok(());
         };
         if self.over(line, tip, base, &at)? {
-            self.settle(line, now, Request::DropTakes(base.into()))?;
+            self.settle(line, now, Request::DropTakes(base.into()))
+                .or_waits()?;
         }
         Ok(())
     }
@@ -423,7 +425,7 @@ impl Sluice<'_> {
                 span: crate::life::span_of(None),
                 starts: next.starts,
             };
-            self.settle(l, &now, Request::Take(take))?;
+            self.settle(l, &now, Request::Take(take)).or_waits()?;
             Ok(())
         })
     }

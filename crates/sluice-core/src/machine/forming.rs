@@ -93,7 +93,7 @@ pub fn chain(line: &Line, read: &Arrange, now: &str) -> Chain {
     let base = &read.gate.at;
     let mut chain = Chain::default();
     let mut ahead: Vec<(u64, Rev)> = Vec::new();
-    let ids = standing(line, read);
+    let ids = standing(line, read, now);
     for (k, &id) in ids.iter().enumerate() {
         let formed = line.doc.candidates.iter().find(|c| {
             c.on == *base && c.submissions[..] == ids[..=k] && stands(c, now, &read.unfit)
@@ -148,13 +148,14 @@ fn stands(c: &Candidate, now: &str, unfit: &BTreeSet<String>) -> bool {
 /// key or on the branch's own policy keeps waits outside it, with each
 /// submission after one of those, so that work which ends the hold can land.
 /// A branch has one take of its base under test and one that waits.
-fn standing(line: &Line, read: &Arrange) -> Vec<u64> {
+fn standing(line: &Line, read: &Arrange, now: &str) -> Vec<u64> {
     // Where the events are named, a landing's push runs beside the queue: what
     // comes behind it is formed on what lands.
     let beside = !line.doc.named.is_empty();
     let order = line.order(Some(&read.gate.at), beside, &read.awaiting);
     let mut left_out = line.kept_by_hold();
     left_out.extend(line.doc.named.kept_out());
+    left_out.extend(super::log::held::withheld(line, now));
     if let Some(h) = &line.doc.gate_held {
         left_out.extend(&h.ids);
     }
@@ -228,9 +229,11 @@ pub(super) fn arrange(draft: &mut Draft, read: &Arrange) -> Result<(), Refusal> 
     // Nothing is formed of work that is to leave.
     super::landing::let_go(draft);
     for combination in never_whole(&draft.line, &read.gate) {
-        draft.change(Change::CombinationDropped {
-            combination,
-            why: Discard::Checks,
+        draft.apart(|draft| {
+            draft.change(Change::CombinationDropped {
+                combination,
+                why: Discard::Checks,
+            });
         });
     }
     let chain = chain(&draft.line, read, &draft.turn.at);
@@ -253,7 +256,7 @@ pub(super) fn arrange(draft: &mut Draft, read: &Arrange) -> Result<(), Refusal> 
         .map(|c| (c.id.clone(), given_up(&draft.line, c, read)))
         .collect();
     for (combination, why) in obsolete {
-        draft.change(Change::CombinationDropped { combination, why });
+        draft.apart(|draft| draft.change(Change::CombinationDropped { combination, why }));
     }
     // Each combination ahead of the failed one has its verdict
     // (`a-failed-candidate-blames-the-newest-entry-of-the-first-failed-candidate`).
@@ -264,9 +267,11 @@ pub(super) fn arrange(draft: &mut Draft, read: &Arrange) -> Result<(), Refusal> 
         .find(|c| c.state != CandidateState::Passed);
     if let Some(c) = first.filter(|c| c.state.failed()) {
         let (submission, combination) = (c.newest(), c.id.clone());
-        draft.change(Change::Blamed {
-            submission,
-            combination,
+        draft.apart(|draft| {
+            draft.change(Change::Blamed {
+                submission,
+                combination,
+            });
         });
     }
     Ok(())
@@ -353,11 +358,13 @@ pub(super) fn open(draft: &mut Draft, open: &Open) -> Result<(), Refusal> {
         let runs = open_runs(&gate_of(c, rules), open.gate.home.as_deref());
         let runs = draft.opened(runs);
         let taken = open.taken.get(&id).filter(|t| t.run < runs.len());
-        draft.change(Change::TestBegan {
-            taken: taken.cloned(),
-            combination: id,
-            every_check,
-            runs,
+        draft.apart(|draft| {
+            draft.change(Change::TestBegan {
+                taken: taken.cloned(),
+                combination: id,
+                every_check,
+                runs,
+            });
         });
     }
     Ok(())

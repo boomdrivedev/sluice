@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::checks::{RESULT_REFUSED, UNCOUNTED};
-use super::super::{wire, Change, Discard, Judged, RunRead, RunRef, Turn, WhyDropped};
+use super::super::{wire, Change, Discard, Judged, Refusal, RunRead, RunRef, Turn, WhyDropped};
 use super::calls::Call;
 use super::Problem;
 use crate::line::{Line, RunOwner};
@@ -33,7 +33,13 @@ pub struct Decision<'a> {
 }
 
 /// Each event of the decision that makes `changes` of `line`, in order.
-pub fn events(line: &Line, decision: Decision<'_>, changes: &[Change]) -> Vec<Event> {
+/// Refused where a change is of a submission that no event names: it would
+/// happen here with nothing that says so.
+pub fn events(
+    line: &Line,
+    decision: Decision<'_>,
+    changes: &[Change],
+) -> Result<Vec<Event>, Refusal> {
     let mut says = Says {
         line,
         decision,
@@ -48,6 +54,7 @@ pub fn events(line: &Line, decision: Decision<'_>, changes: &[Change]) -> Vec<Ev
             .iter()
             .any(|c| matches!(c, Change::ChecksSkipped { .. })),
         term: line.own.term.unwrap_or_default(),
+        unnamed: None,
         events: Vec::new(),
     };
     for change in changes {
@@ -74,7 +81,10 @@ pub fn events(line: &Line, decision: Decision<'_>, changes: &[Change]) -> Vec<Ev
         }
         causes.read(event, of.as_deref());
     }
-    says.events
+    match says.unnamed {
+        Some(number) => Err(Refusal::Unnamed(number)),
+        None => Ok(says.events),
+    }
 }
 
 /// `event` names `because` as what made sluice write it.
@@ -159,6 +169,8 @@ struct Says<'a> {
     landing: Option<String>,
     /// The problems of the branch that stand.
     problems: Vec<Problem>,
+    /// A submission that a change is of and that no event names.
+    unnamed: Option<u64>,
     /// The decision has checks of a run pass with nothing run, so a run that
     /// it opens is that part of the run, and none that is planned.
     skips: bool,
@@ -211,6 +223,15 @@ impl Says<'_> {
         let waits = || self.line.doc.named.waiting.get(&n).map(|w| w.id.clone());
         let left = || (self.decision.id_of)(n);
         made.or_else(waits).or_else(left)
+    }
+
+    /// The id of the submission `n`, of which a change is to be said.
+    fn names(&mut self, n: u64) -> Option<String> {
+        let id = self.submission(n);
+        if id.is_none() {
+            self.unnamed.get_or_insert(n);
+        }
+        id
     }
 
     fn run(&self, run: &RunRef) -> Option<String> {
@@ -272,7 +293,7 @@ impl Says<'_> {
                 );
             }
             Change::WithdrawalAsked { submission, by } => {
-                let Some(submission_id) = self.submission(*submission) else {
+                let Some(submission_id) = self.names(*submission) else {
                     return;
                 };
                 say!(
@@ -286,7 +307,7 @@ impl Says<'_> {
             Change::Withdrawn { submission, .. } if self.was_sent_back(*submission) => {}
             Change::Withdrawn { submission, by, .. } => {
                 self.given_up(Discard::Left, |c| c.submissions.contains(submission));
-                let Some(submission_id) = self.submission(*submission) else {
+                let Some(submission_id) = self.names(*submission) else {
                     return;
                 };
                 use v8::SubmissionWithdrawnReason as Why;
@@ -330,7 +351,7 @@ impl Says<'_> {
                 with,
             } => {
                 let base = self.line.doc.base.clone();
-                let Some(submission_id) = self.submission(*submission) else {
+                let Some(submission_id) = self.names(*submission) else {
                     return;
                 };
                 let with = with.iter().filter_map(|c| self.submission(c.id)).collect();
@@ -407,7 +428,7 @@ impl Says<'_> {
             } => {
                 let other = |c: &Candidate| c.submissions.contains(submission);
                 self.given_up(Discard::Left, |c| c.id != *combination && other(c));
-                let Some(submission_id) = self.submission(*submission) else {
+                let Some(submission_id) = self.names(*submission) else {
                     return;
                 };
                 say!(
@@ -461,7 +482,7 @@ impl Says<'_> {
                 after,
                 priority,
             } => {
-                let Some(submission_id) = self.submission(*submission) else {
+                let Some(submission_id) = self.names(*submission) else {
                     return;
                 };
                 let after = after.as_ref().map(|all| self.submissions(all));
@@ -476,7 +497,7 @@ impl Says<'_> {
                 );
             }
             Change::ReorderRefused { submission, why } => {
-                let Some(submission_id) = self.submission(*submission) else {
+                let Some(submission_id) = self.names(*submission) else {
                     return;
                 };
                 say!(
@@ -493,7 +514,7 @@ impl Says<'_> {
                 after,
                 priority,
             } => {
-                let Some(submission_id) = self.submission(*submission) else {
+                let Some(submission_id) = self.names(*submission) else {
                     return;
                 };
                 let after = self.submissions(after);
@@ -509,7 +530,7 @@ impl Says<'_> {
             }
             Change::FoundLanded { submissions, to } => {
                 for submission in submissions {
-                    let Some(submission_id) = self.submission(*submission) else {
+                    let Some(submission_id) = self.names(*submission) else {
                         continue;
                     };
                     say!(

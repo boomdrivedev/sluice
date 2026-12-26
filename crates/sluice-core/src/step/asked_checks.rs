@@ -6,7 +6,9 @@
 use super::*;
 use crate::asked::chains;
 use crate::machine::asks;
+use crate::machine::log::held::claim_waits;
 use crate::records::AskedChecks;
+use crate::turns::OrWaits;
 
 impl Sluice<'_> {
     /// `act`, an asked run's part of a round, whose failure is its own: it
@@ -59,7 +61,8 @@ impl Sluice<'_> {
                 let stepped = asks::AsksStepped {
                     failed: failed.clone(),
                 };
-                self.settle(l, &self.now(), Request::AsksStepped(stepped))?;
+                self.settle(l, &self.now(), Request::AsksStepped(stepped))
+                    .or_waits()?;
                 Ok(())
             })
         })?;
@@ -89,11 +92,13 @@ impl Sluice<'_> {
             parts.clear();
             let now = self.now();
             let stepped = asks::AsksStepped { failed: None };
-            self.settle(line, &now, Request::AsksStepped(stepped))?;
+            self.settle(line, &now, Request::AsksStepped(stepped))
+                .or_waits()?;
             for c in line.owners_at_work(true).collect::<Vec<_>>() {
-                self.poll_runs(line, &c, &rules, &policy.limits, &pools, home, lapses, &now)?;
+                self.poll_runs(line, &c, &rules, &policy.limits, &pools, home, lapses, &now)
+                    .or_waits()?;
             }
-            self.settle(line, &now, Request::FollowAsked)?;
+            self.settle(line, &now, Request::FollowAsked).or_waits()?;
             self.open_asked(line, &rules, home, &now)?;
             // Open to claims only once every host can fetch it
             // (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
@@ -122,7 +127,7 @@ impl Sluice<'_> {
                     owner: c.id.clone(),
                     takeable: open,
                 };
-                self.settle(line, &now, Request::Look(look))?;
+                self.settle(line, &now, Request::Look(look)).or_waits()?;
             }
             if !releases.left {
                 while let Some((place, part)) =
@@ -175,7 +180,8 @@ impl Sluice<'_> {
                 ask,
                 results: self.asked_results(&line.branch, &revision)?,
             };
-            self.settle(line, now, Request::OpenAsked(open))?;
+            self.settle(line, now, Request::OpenAsked(open))
+                .or_waits()?;
         }
         Ok(())
     }
@@ -217,7 +223,9 @@ impl Sluice<'_> {
         let next = line
             .owners_at_work(true)
             .flat_map(unclaimed)
-            .find(|(c, i)| mine(true, c, &c.placed(*i)));
+            .find(|(c, i)| {
+                !claim_waits(line, &run_ref(&c.id, *i), now) && mine(true, c, &c.placed(*i))
+            });
         let Some((c, i)) = next else {
             return Ok(None);
         };
@@ -232,7 +240,13 @@ impl Sluice<'_> {
             by: By::Host(self.claimer(home, listed)),
             every_check: false,
         };
-        self.settle(line, now, Request::Claim(claim))?;
+        if self
+            .settle(line, now, Request::Claim(claim))
+            .or_waits()?
+            .is_none()
+        {
+            return Ok(None);
+        }
         Ok(place_in(line, &c.id, i).map(|place| (place, part)))
     }
 

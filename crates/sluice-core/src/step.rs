@@ -50,6 +50,7 @@ use crate::machine::forming::{self, Gate};
 use crate::machine::holds::{self, Tree};
 use crate::machine::landing::{self, Came, Ready};
 use crate::machine::lead::{Cloud, Lead, Next, Sight};
+use crate::machine::log::held::claim_waits;
 use crate::machine::report::{JobEnd, Kept, Report};
 use crate::machine::runs::{self, By, Claimer, End, Hold, How};
 use crate::machine::things;
@@ -61,6 +62,7 @@ use crate::records::{
     Recorded, ResultLine, RunState, Submission, SystemRun,
 };
 use crate::refused::Refusal;
+use crate::turns::OrWaits;
 use crate::turns::{new_id, not_its_own, Unsettled};
 use settings_check::GateRead;
 
@@ -886,7 +888,10 @@ impl Sluice<'_> {
                 }
                 _ => 0,
             };
-            let taken = self.settle(&mut line, &self.now(), Request::TakeLead { above })?;
+            let take = Request::TakeLead { above };
+            let Some(taken) = self.settle(&mut line, &self.now(), take).or_waits()? else {
+                return Ok(false);
+            };
             if taken.is_empty() || !matches!(self.write(&line)?, Written::Written(_)) {
                 return Ok(false);
             }
@@ -1090,10 +1095,11 @@ impl Sluice<'_> {
     ) -> Result<()> {
         // An ended run's checkout is released, and the run closed, before
         // its combination's landing takes its record out of the branch's.
-        if !self.closes_before_landing(&self.read_line(branch)?, releases)
-            && !self.perform_landing(branch)?
-        {
-            return Ok(());
+        if !self.closes_before_landing(&self.read_line(branch)?, releases) {
+            // A landing whose end waits stays open, and the rest goes on.
+            if self.perform_landing(branch).or_waits()? == Some(false) {
+                return Ok(());
+            }
         }
         releases.left = self.untried(&self.read_line(branch)?, releases)?;
         self.perform_outbox(branch)?;
@@ -1434,6 +1440,8 @@ impl Sluice<'_> {
                     self.asked(branch, Request::Pushed(landing::Pushed { from, to, came }))
                 }
             };
+            // One that the store refused is an error here, so the push does
+            // not read as free, and nothing cancels work that landed.
             let written = self.update(branch, |l| {
                 Ok(!self.decided(l, &now, &ended)?.changes.is_empty())
             });
@@ -1902,7 +1910,8 @@ impl Sluice<'_> {
                 key: item.id.clone(),
                 why: why.clone(),
             };
-            self.settle(l, &now, Request::NotDelivered(outcome))?;
+            self.settle(l, &now, Request::NotDelivered(outcome))
+                .or_waits()?;
             Ok(())
         })
     }
@@ -2015,7 +2024,8 @@ impl Sluice<'_> {
             // open again, its part given back, no place made for it.
             if full {
                 drop(held);
-                self.reopen_made(branch, &from, &c.id, i, &name, releases)?;
+                self.reopen_made(branch, &from, &c.id, i, &name, releases)
+                    .or_waits()?;
                 continue;
             }
             let part = match held {
@@ -2032,13 +2042,16 @@ impl Sluice<'_> {
                 )? {
                     Some(part) => part,
                     None => {
-                        self.reopen_made(branch, &from, &c.id, i, &name, releases)?;
+                        self.reopen_made(branch, &from, &c.id, i, &name, releases)
+                            .or_waits()?;
                         full = true;
                         continue;
                     }
                 },
             };
-            full = self.start_run(branch, &from, &c, i, unmet, part, releases)? == Started::AtBound;
+            let started = self.start_run(branch, &from, &c, i, unmet, part, releases);
+            // A run whose end waits stays claimed, and the next one starts.
+            full = started.or_waits()? == Some(Started::AtBound);
         }
         Ok(())
     }
@@ -2797,7 +2810,8 @@ impl Sluice<'_> {
             since: since.into(),
         };
         self.update(branch, |l| {
-            self.settle(l, &self.now(), Request::Started(started.clone()))?;
+            self.settle(l, &self.now(), Request::Started(started.clone()))
+                .or_waits()?;
             Ok(())
         })
     }
@@ -2822,7 +2836,7 @@ impl Sluice<'_> {
             run: run_ref(cand, i),
             place: place.map(str::to_string),
         };
-        self.settle(l, now, Request::Close(close))?;
+        self.settle(l, now, Request::Close(close)).or_waits()?;
         Ok(())
     }
 
@@ -2965,8 +2979,10 @@ impl Sluice<'_> {
         let told_before = told(&line);
         self.drop_withdrawn(&mut line, &awaiting, &now)?;
         if let Some(landing) = &line.doc.landing {
-            // The next push waits after pushes that had no answer.
-            if landing.refused.is_none() && line.own.unanswered.is_none() {
+            // The next push waits after pushes that had no answer, and the
+            // landing's end where the store refused it.
+            let waits = line.own.unanswered.is_some() || !line.own.refused.is_empty();
+            if landing.refused.is_none() && !waits {
                 bail!("{branch} has a landing left unfinished");
             }
             // While the forge's refusal of the branch's landing stands,
@@ -2990,7 +3006,8 @@ impl Sluice<'_> {
             tip: tip.clone(),
             holds_last,
         };
-        self.settle(&mut line, &now, Request::BranchRead(read))?;
+        self.settle(&mut line, &now, Request::BranchRead(read))
+            .or_waits()?;
         if !holds_last {
             return Ok(match self.write(&line)? {
                 Written::Written(_) => Decided::Held,
@@ -3245,7 +3262,7 @@ impl Sluice<'_> {
             key_changed,
             gate: self.read_gate_hold(line, tip, now)?,
         };
-        self.settle(line, now, Request::Weigh(weigh))?;
+        self.settle(line, now, Request::Weigh(weigh)).or_waits()?;
         Ok(())
     }
 
@@ -3271,7 +3288,8 @@ impl Sluice<'_> {
             at: base.clone(),
             landed,
         };
-        self.settle(line, now, Request::FoundLanded(found))?;
+        self.settle(line, now, Request::FoundLanded(found))
+            .or_waits()?;
         Ok(())
     }
 
@@ -3288,7 +3306,8 @@ impl Sluice<'_> {
         let clear = landing::Clear {
             awaiting: awaiting.clone(),
         };
-        for change in self.settle(line, now, Request::Clear(clear))? {
+        let dropped = self.settle(line, now, Request::Clear(clear)).or_waits()?;
+        for change in dropped.unwrap_or_default() {
             if let Change::CombinationDropped { combination, .. } = change {
                 self.seams
                     .state
@@ -3373,14 +3392,22 @@ impl Sluice<'_> {
         let waits = self.open_lacking_runs(line, &gate, now)?;
         let testing: Vec<RunOwner> = line.owners_at_work(false).collect();
         for c in testing {
-            self.poll_runs(line, &c, rules, limits, &pools, home, lapses, now)?;
+            let polled = self.poll_runs(line, &c, rules, limits, &pools, home, lapses, now);
+            // The end of a run of it waits, so it has no verdict yet.
+            if polled.or_waits()?.is_none() {
+                continue;
+            }
             let lacking = line.owner(&c.id).map(|x| lacks_a_file(&x));
             if let Some(lacking) = lacking.filter(|l| !l.is_empty()) {
                 let lacks = holds::Lacks {
                     combination: c.id.clone(),
                     lacking,
                 };
-                self.settle(line, now, Request::Lacks(lacks))?;
+                // Nobody is blamed for a file that the hold would name.
+                let held = self.settle(line, now, Request::Lacks(lacks));
+                if held.or_waits()?.is_none() {
+                    continue;
+                }
             }
             // An open run no live executor may take, by its system, by the
             // branch's signers or because each live host of it turned it
@@ -3410,7 +3437,7 @@ impl Sluice<'_> {
                 owner: c.id.clone(),
                 takeable: open,
             };
-            self.settle(line, now, Request::Look(look))?;
+            self.settle(line, now, Request::Look(look)).or_waits()?;
             let read = self.confirm_refusals(line, &c.id, rules, now)?;
             if read && !waits.contains(&c.id) {
                 self.judge(line, &c.id, &gate, now)?;
@@ -3553,7 +3580,12 @@ impl Sluice<'_> {
                 combination: id,
                 dropped,
             };
-            self.settle(line, now, Request::OpenLacking(open))?;
+            // One that waits lands on no gate that it lacks a check of.
+            let combination = open.combination.clone();
+            let opened = self.settle(line, now, Request::OpenLacking(open));
+            if opened.or_waits()?.is_none() {
+                waits.insert(combination);
+            }
         }
         Ok(waits)
     }
@@ -4282,8 +4314,10 @@ impl Sluice<'_> {
             may_plan_none,
             tree,
         };
-        let changes = self.settle(line, now, Request::Judge(judge))?;
-        self.judged(line, &changes, now)
+        match self.settle(line, now, Request::Judge(judge)).or_waits()? {
+            Some(changes) => self.judged(line, &changes, now),
+            None => Ok(()),
+        }
     }
 
     /// What follows the verdict that `changes` give a candidate, where they
@@ -4361,7 +4395,9 @@ impl Sluice<'_> {
                 .map(|c| c.id.clone())
                 .collect();
             let asked = self.asked(&line.branch, Request::Arrange(read.clone()));
-            let answer = self.decided(line, now, &asked)?;
+            let Some(answer) = self.decided(line, now, &asked).or_waits()? else {
+                return Ok(forming::chain(line, &read, now).ids);
+            };
             let mut blamed = false;
             for change in &answer.changes {
                 match change {
@@ -4401,7 +4437,11 @@ impl Sluice<'_> {
                             act,
                             end: weir_decide::End::Done(outcome),
                         };
-                        self.decided(line, now, &ended)?;
+                        // It is asked for no more in this round where the
+                        // store refused what it came to.
+                        if self.decided(line, now, &ended).or_waits()?.is_none() {
+                            read.lacking.insert(merge.submission);
+                        }
                     }
                     None => {
                         read.lacking.insert(merge.submission);
@@ -4629,7 +4669,8 @@ impl Sluice<'_> {
             };
             read.read.push((next.submission, found));
         }
-        let changes = self.settle(line, now, Request::Beside(read))?;
+        let changes = self.settle(line, now, Request::Beside(read)).or_waits()?;
+        let changes = changes.unwrap_or_default();
         let lands = |c: &Change| matches!(c, Change::LandingStarted(_));
         Ok(changes.iter().any(lands))
     }
@@ -4792,8 +4833,11 @@ impl Sluice<'_> {
         // (`a-landing-reads-its-verdict-again-from-the-signed-runs`).
         if rules.signed {
             let prove = self.signed_on(line, gate, chain, &combinations, now)?;
-            if !self.settle(line, now, Request::Prove(prove))?.is_empty() {
-                return Ok(Chose::Unsigned);
+            match self.settle(line, now, Request::Prove(prove)).or_waits()? {
+                // A pass that is not proven lands nothing.
+                None => return Ok(Chose::Nothing),
+                Some(changes) if !changes.is_empty() => return Ok(Chose::Unsigned),
+                Some(_) => {}
             }
         }
         let subject = self
@@ -4831,12 +4875,13 @@ impl Sluice<'_> {
             chain: chain.to_vec(),
             commits,
         };
-        let changes = self.settle(line, now, Request::Land(land))?;
         // The store refused to take it, and it waits.
-        Ok(match changes.is_empty() {
-            true => Chose::Nothing,
-            false => Chose::Landing,
-        })
+        Ok(
+            match self.settle(line, now, Request::Land(land)).or_waits()? {
+                None => Chose::Nothing,
+                Some(_) => Chose::Landing,
+            },
+        )
     }
 
     /// The signed results on `landing`, the combinations of `chain` that may
@@ -4990,7 +5035,13 @@ impl Sluice<'_> {
                 by: By::Host(self.claimer(home, listed)),
                 every_check: false,
             };
-            self.settle(line, now, Request::Claim(claim))?;
+            if self
+                .settle(line, now, Request::Claim(claim))
+                .or_waits()?
+                .is_none()
+            {
+                continue;
+            }
             parts.extend(place_in(line, &id, i).map(|place| (place, part)));
         }
         let opening_now = to_open(line, rules, chain);
@@ -5041,7 +5092,7 @@ impl Sluice<'_> {
             waits: held_back,
             taken,
         };
-        self.settle(line, now, Request::Open(open))?;
+        self.settle(line, now, Request::Open(open)).or_waits()?;
         for (id, run, part) in held {
             parts.extend(place_in(line, &id, run).map(|place| (place, part)));
         }
@@ -5129,7 +5180,8 @@ impl Sluice<'_> {
             host: self.claimer(home, listed),
             why,
         };
-        self.settle(line, now, Request::Decline(decline))?;
+        self.settle(line, now, Request::Decline(decline))
+            .or_waits()?;
         Ok(())
     }
 
@@ -5382,8 +5434,12 @@ impl Sluice<'_> {
                     run: run_ref(id, i),
                     checks: Some(spared),
                 };
-                self.settle(line, now, Request::Spare(spare))?;
-                if whole {
+                if self
+                    .settle(line, now, Request::Spare(spare))
+                    .or_waits()?
+                    .is_none()
+                    || whole
+                {
                     continue;
                 }
             }
@@ -5405,7 +5461,7 @@ impl Sluice<'_> {
                 )),
                 every_check,
             };
-            self.settle(line, now, Request::Claim(claim))?;
+            self.settle(line, now, Request::Claim(claim)).or_waits()?;
         }
         // A run no longer open waits for nothing. Those of the other kind,
         // the queue's or the asked, are not this look's.
@@ -5455,7 +5511,7 @@ impl Sluice<'_> {
                 run: run_ref(&c.id, i),
                 checks: Some(spared),
             };
-            self.settle(line, now, Request::Spare(spare))?;
+            self.settle(line, now, Request::Spare(spare)).or_waits()?;
         }
         Ok(())
     }
@@ -5520,7 +5576,7 @@ impl Sluice<'_> {
                         run: run_ref(id, i),
                         checks: None,
                     };
-                    self.settle(line, now, Request::Spare(spare))?;
+                    self.settle(line, now, Request::Spare(spare)).or_waits()?;
                     return Ok(None);
                 }
             }
@@ -5725,7 +5781,8 @@ impl Sluice<'_> {
                 unanswered,
             };
             self.update(branch, |l| {
-                self.settle(l, &self.now(), Request::Dispatched(sent.clone()))?;
+                self.settle(l, &self.now(), Request::Dispatched(sent.clone()))
+                    .or_waits()?;
                 Ok(())
             })?;
         }
@@ -6148,18 +6205,19 @@ impl Sluice<'_> {
                     c.runs
                         .iter()
                         .enumerate()
-                        .find(|(_, r)| {
-                            self.claimable(
-                                l,
-                                false,
-                                c,
-                                r,
-                                home.as_deref(),
-                                &rules,
-                                listed,
-                                &unmet,
-                                now,
-                            )
+                        .find(|(i, r)| {
+                            !claim_waits(l, &run_ref(&c.id, *i), now)
+                                && self.claimable(
+                                    l,
+                                    false,
+                                    c,
+                                    r,
+                                    home.as_deref(),
+                                    &rules,
+                                    listed,
+                                    &unmet,
+                                    now,
+                                )
                         })
                         .map(|(i, r)| (c.id.clone(), i, rules.cost_of(&given_checks(c, r, &rules))))
                 })
@@ -6186,7 +6244,13 @@ impl Sluice<'_> {
                     by: By::Host(self.claimer(home.as_deref(), listed)),
                     every_check: false,
                 };
-                self.settle(l, &now, Request::Claim(claim))?;
+                if self
+                    .settle(l, &now, Request::Claim(claim))
+                    .or_waits()?
+                    .is_none()
+                {
+                    return Ok(false);
+                }
                 if let Some(place) = place_in(l, &id, i) {
                     parts.extend(part.take().map(|part| (place, part)));
                 }
@@ -6405,7 +6469,8 @@ impl Sluice<'_> {
             landed: landed.clone(),
             behind,
         };
-        Ok(!self.settle(line, now, Request::Copied(copied))?.is_empty())
+        let changes = self.settle(line, now, Request::Copied(copied)).or_waits()?;
+        Ok(changes.is_some_and(|changes| !changes.is_empty()))
     }
 
     /// [`Sluice::note_copy`] in a write of its own, made only when it

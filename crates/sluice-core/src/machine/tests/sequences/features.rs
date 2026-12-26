@@ -1170,6 +1170,29 @@ fn a_lead_whose_event_was_refused_waits_before_it_tries_again() {
     assert!(w.state(1).is_out());
 }
 
+/// The store refused the runs of one combination: those of the next one are
+/// planned all the same, in the decision that leaves the first one out.
+#[test]
+fn a_refused_plan_holds_its_own_combination_alone() {
+    let mut w = waiting(&["a"], &["x", "y"]);
+    w.refuses = vec![|e| matches!(e, Event::RunPlanned(_))];
+    w.form(A);
+    let planned = |w: &World| {
+        let runs = w.line().doc.named.runs;
+        let of = |n: &[u64]| w.combination(A, n);
+        let (one, two) = (of(&[1]), of(&[1, 2]));
+        let has = |id: &str| runs.values().any(|run| run.combination == id);
+        (has(&one), has(&two))
+    };
+    assert_eq!(planned(&w), (false, false));
+    w.open(A);
+    w.order(A);
+    assert_eq!(planned(&w), (false, true));
+    w.turns += 5;
+    w.form(A);
+    assert_eq!(planned(&w), (true, true));
+}
+
 /// What the landing before it added to the gate is asked of a combination
 /// that had passed: it does not land without it.
 #[test]

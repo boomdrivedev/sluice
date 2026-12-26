@@ -3139,3 +3139,30 @@ fn a_pools_combination_is_on_the_remote_before_its_dispatch() {
     );
     assert_eq!(h.w().combination_pushes(), 1);
 }
+
+/// The store refuses a host's claim of one run: the round ends, the host
+/// claims another run, and its status says the refusal until another host
+/// takes the run.
+#[test]
+fn a_refused_claim_ends_the_round_and_is_over_once_another_host_claims() {
+    let h = peers();
+    opened(&h);
+    h.w()
+        .refuses_events(Some(|e| matches!(e, sluice_events::Event::RunClaimed(_))));
+    let b = as_signer(&h, "b", Some("box"));
+    for _ in 0..3 {
+        h.w().answers_at_most(Some(20_000));
+        let _ = b.step(BRANCH);
+        h.w().answers_at_most(None);
+    }
+    let refused = || {
+        let b = as_signer(&h, "b", Some("box"));
+        let refused = b.status(BRANCH).unwrap().store_refused;
+        refused.into_iter().map(|r| r.event).collect::<Vec<_>>()
+    };
+    assert_eq!(refused(), ["RunClaimed"]);
+    h.w().refuses_events(None);
+    as_signer(&h, "c", Some("box")).step(BRANCH).unwrap();
+    assert_eq!(claims(&h), ["c"]);
+    assert!(refused().is_empty(), "{:?}", refused());
+}

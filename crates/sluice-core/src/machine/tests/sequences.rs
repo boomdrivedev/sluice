@@ -13,7 +13,7 @@ use weir_decide::{Act, Decide, End as Ends, Message};
 
 use super::super::forming::{Arrange, Chain, Gate, Open};
 use super::super::landing::{BranchRead, Came, Land, Pushed};
-use super::super::log::{read, Numbers};
+use super::super::log::{held, read, Numbers};
 use super::super::queue::Withdraw;
 use super::super::report::Report;
 use super::super::runs::{By, Claim, Claimer, End, Hold, How, Judge, Spare};
@@ -319,11 +319,13 @@ impl World {
     /// The events of `host` that wait get their places.
     fn order(&mut self, host: usize) {
         let name = self.hosts[host].name;
+        let after = self.seen(host);
         let mut waiting = std::mem::take(&mut self.hosts[host].waiting);
         let of_group = |e: &Event| matches!(e, Event::WorkSubmitted(e) if e.group_size > 1);
         if self.keeps_back && waiting.last().is_some_and(of_group) {
             (self.keeps_back, self.kept_back) = (false, waiting.pop());
         }
+        let all = waiting.clone();
         for event in waiting {
             if self.hosts[host].stopped {
                 return;
@@ -336,19 +338,30 @@ impl World {
                 self.refuses.remove(n);
                 // What rests on it goes with it.
                 let now = self.now();
+                let line = self.line();
+                let around = held::Around {
+                    before: &line,
+                    after: &after,
+                    said: &all,
+                };
                 let own = &mut self.hosts[host];
                 let mut told = Own {
                     refused: std::mem::take(&mut own.refused),
                     ends_refused: std::mem::take(&mut own.ends_refused),
                     ..Own::default()
                 };
-                told.refuses(&event, "it is too large", &now);
+                held::refuse(&mut told, around, &event, "it is too large", &now);
                 (own.refused, own.ends_refused) = (told.refused, told.ends_refused);
                 return;
             }
-            self.hosts[host]
-                .refused
-                .retain(|refused| !refused.is(&event));
+            let line = self.line();
+            let around = held::Around {
+                before: &line,
+                after: &after,
+                said: &all,
+            };
+            let refused = &mut self.hosts[host].refused;
+            refused.retain(|refused| !around.is(refused, &event));
             self.log.push((event, name));
             if self.stop == Some(self.log.len()) {
                 self.stops();
@@ -566,6 +579,12 @@ impl World {
             let end = Ends::Done(Outcome::Merged(made));
             self.hear(host, &Message::Ended { act, end }).unwrap();
         }
+        self.open(host);
+        self.order(host);
+    }
+
+    /// `host` plans the runs of what is formed.
+    fn open(&mut self, host: usize) {
         let open = Open {
             gate: self.gate(host),
             chain: self.chain(host).ids,
@@ -573,7 +592,6 @@ impl World {
             taken: BTreeMap::new(),
         };
         self.ask(host, Request::Open(open)).unwrap();
-        self.order(host);
     }
 
     /// The combination of the submissions `of`, as `host` has it.

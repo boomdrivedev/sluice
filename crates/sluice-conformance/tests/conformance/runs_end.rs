@@ -14,8 +14,9 @@
 use std::time::Duration;
 
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
+use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{Event, ResultKind, State, UnprovenKey};
-use sluice_core::Peer;
+use sluice_core::{Peer, Requester};
 use sluice_events::{v8, Event as NamedEvent};
 
 /// What the store holds of a ran pass whose record is not where the
@@ -558,4 +559,184 @@ fn a_decision_that_the_store_refuses_waits_and_is_told() {
     assert_eq!(h.sub(id).state, State::Landed);
     let view = h.sluice().status(BRANCH).unwrap();
     assert!(view.store_refused.is_empty());
+}
+
+/// One step of `h`, in which this world is asked a bounded number of times: a
+/// round that repeats itself while it holds the branch fails here.
+fn bounded_step(h: &Harness) {
+    h.w().answers_at_most(Some(20_000));
+    let _ = h.sluice().step(BRANCH);
+    h.w().answers_at_most(None);
+}
+
+/// Whichever event of the work of one the store refuses, each round ends, the
+/// work of the other goes on where it does not rest on that, and all of it
+/// goes on once the store takes the event.
+#[test]
+fn a_refused_event_holds_its_own_work_and_ends_every_round() {
+    type Is = fn(&NamedEvent) -> bool;
+    let of_one: [(&str, Is, State); 6] = [
+        (
+            "CombinationFormed",
+            |e| matches!(e, NamedEvent::CombinationFormed(e) if e.submission_ids.len() == 1),
+            State::Landed,
+        ),
+        (
+            "RunPlanned",
+            |e| matches!(e, NamedEvent::RunPlanned(_)),
+            State::Landed,
+        ),
+        (
+            "RunClaimed",
+            |e| matches!(e, NamedEvent::RunClaimed(_)),
+            State::Landed,
+        ),
+        (
+            "RunStarted",
+            |e| matches!(e, NamedEvent::RunStarted(_)),
+            State::Landed,
+        ),
+        (
+            "LandingStarted",
+            |e| matches!(e, NamedEvent::LandingStarted(_)),
+            State::Landed,
+        ),
+        (
+            "LandingCompleted",
+            |e| matches!(e, NamedEvent::LandingCompleted(_)),
+            State::Landed,
+        ),
+    ];
+    for (name, is, end) in of_one {
+        let h = Harness::bolt();
+        h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        let id = h.submit("unit/a");
+        h.w().refuses_events(Some(is));
+        for _ in 0..12 {
+            bounded_step(&h);
+        }
+        let view = h.sluice().status(BRANCH).unwrap();
+        let refused: Vec<&str> = view
+            .store_refused
+            .iter()
+            .map(|r| r.event.as_str())
+            .collect();
+        assert_eq!(refused, [name]);
+        h.w().refuses_events(None);
+        for _ in 0..30 {
+            h.w().advance(chrono::Duration::minutes(11));
+            bounded_step(&h);
+        }
+        assert_eq!(h.sub(id).state, end, "{name}: {:?}", h.w().events());
+        let view = h.sluice().status(BRANCH).unwrap();
+        assert!(view.store_refused.is_empty(), "{name}");
+    }
+}
+
+/// The end of a landing that the branch holds is refused: who then takes the
+/// work out changes nothing, since it landed.
+#[test]
+fn work_that_landed_is_not_cancelled_while_its_end_is_refused() {
+    let h = Harness::bolt();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let id = h.submit("unit/a");
+    h.w()
+        .refuses_events(Some(|e| matches!(e, NamedEvent::LandingCompleted(_))));
+    let before = h.tip();
+    for _ in 0..30 {
+        bounded_step(&h);
+        if h.tip() != before {
+            break;
+        }
+    }
+    assert_ne!(h.tip(), before, "it landed");
+    let asked = h.sluice().withdraw(id, &Requester::Operator);
+    assert!(matches!(asked, Ok(Ok(_))), "{asked:?}");
+    for _ in 0..4 {
+        bounded_step(&h);
+    }
+    h.w().refuses_events(None);
+    for _ in 0..4 {
+        h.w().advance(chrono::Duration::minutes(11));
+        bounded_step(&h);
+    }
+    let said = h.w().events();
+    let cancelled = |e: &NamedEvent| matches!(e, NamedEvent::LandingCancelled(_));
+    assert!(!said.iter().any(cancelled), "{said:?}");
+    assert_eq!(h.sub(id).state, State::Landed);
+}
+
+/// The verdict that the settings of a tree give, or the conflict of a head,
+/// is refused: each round ends, and what else waits lands.
+#[test]
+fn a_refused_verdict_or_conflict_holds_no_other_work() {
+    type Is = fn(&NamedEvent) -> bool;
+    let kinds: [(&str, Is); 4] = [
+        ("MergeConflictFound", |e| {
+            matches!(e, NamedEvent::MergeConflictFound(_))
+        }),
+        ("CombinationFailed", |e| {
+            matches!(e, NamedEvent::CombinationFailed(_))
+        }),
+        ("SubmissionRejected", |e| {
+            matches!(e, NamedEvent::SubmissionRejected(_))
+        }),
+        ("SubmissionWithdrawn", |e| {
+            matches!(e, NamedEvent::SubmissionWithdrawn(_))
+        }),
+    ];
+    for (name, is) in kinds {
+        let h = Harness::bolt();
+        match name {
+            "MergeConflictFound" => {
+                h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+                h.elsewhere(&[("a/lib", Some("other"))]);
+            }
+            _ => {
+                let unparsed = policy(false, "fail", 4).replace("require = ", "requires = ");
+                // Queued with no check of its settings at the submit.
+                let head = h.work("unit/a", "agent-a", &[(POLICY_PATH, Some(&unparsed))]);
+                h.work("unit/a", "agent-a", &[("note", Some("a"))]);
+                h.w().submits_unread(&head);
+            }
+        }
+        let one = h.submit("unit/a");
+        h.w().refuses_events(Some(is));
+        if name == "SubmissionWithdrawn" {
+            h.sluice()
+                .withdraw(one, &Requester::Operator)
+                .unwrap()
+                .unwrap();
+        }
+        h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+        let two = h.submit("unit/b");
+        for _ in 0..30 {
+            bounded_step(&h);
+        }
+        let refused = h.sluice().status(BRANCH).unwrap().store_refused;
+        let said: Vec<_> = h.w().events().iter().map(|e| e.name()).collect();
+        assert!(
+            refused.iter().any(|r| r.event == name),
+            "{name}: {refused:?} {said:?}"
+        );
+        // A combination with no verdict holds what is formed on it.
+        if name != "CombinationFailed" {
+            assert_eq!(
+                h.sub(two).state,
+                State::Landed,
+                "{name}: {:?}",
+                h.w().events()
+            );
+        }
+        h.w().refuses_events(None);
+        for _ in 0..30 {
+            h.w().advance(chrono::Duration::minutes(11));
+            bounded_step(&h);
+        }
+        let out = [State::Failed, State::Conflict, State::Withdrawn];
+        assert!(out.contains(&h.sub(one).state), "{name}");
+        assert_eq!(h.sub(two).state, State::Landed, "{name}");
+        let refused = h.sluice().status(BRANCH).unwrap().store_refused;
+        assert!(refused.is_empty(), "{name}: {refused:?}");
+    }
 }

@@ -37,6 +37,7 @@ use crate::line::Line;
 use crate::machine::facts::Released;
 use crate::machine::{Change, Request};
 use crate::step::RELEASE_RETRIES;
+use crate::turns::OrWaits;
 use crate::Sluice;
 
 /// How long a round's one release step goes on trying places' releases,
@@ -209,7 +210,10 @@ impl Sluice<'_> {
             };
             let changes = match tried.is_empty() {
                 true => Vec::new(),
-                false => self.settle(l, &now, Request::Released(released))?,
+                false => {
+                    let changes = self.settle(l, &now, Request::Released(released));
+                    changes.or_waits()?.unwrap_or_default()
+                }
             };
             let mut failed = changes.iter().filter_map(|change| match change {
                 Change::ReleaseFailed { tries, stopped, .. } => Some((*tries, *stopped)),
@@ -294,7 +298,8 @@ impl Sluice<'_> {
                 worktree: worktree.map(str::to_string),
                 retries: 0,
             };
-            self.settle(l, &now, Request::Released(released))?;
+            self.settle(l, &now, Request::Released(released))
+                .or_waits()?;
             Ok(())
         })
     }
@@ -305,7 +310,7 @@ impl Sluice<'_> {
         let now = self.now();
         self.update(branch, |l| {
             let kept = Request::ReleaseKept(place.into(), kept.clone());
-            self.settle(l, &now, kept)?;
+            self.settle(l, &now, kept).or_waits()?;
             Ok(())
         })
     }

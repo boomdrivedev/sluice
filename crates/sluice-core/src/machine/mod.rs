@@ -46,7 +46,7 @@ mod wire;
 use std::fmt;
 
 use sluice_events::Event;
-use sluice_seams::{is_asked, ReleaseFailure};
+use sluice_seams::ReleaseFailure;
 use weir_decide::{Act, Decide, Decision, End, Message};
 
 pub use crate::turns::new_id;
@@ -288,6 +288,9 @@ pub enum Refusal {
     /// The store refused an event of the lead, with these words. The lead
     /// tries again after a wait.
     Refused(String),
+    /// It changes the submission of this number, of which no event says an
+    /// id, so no event can say it.
+    Unnamed(u64),
 }
 
 impl fmt::Display for Refusal {
@@ -311,6 +314,12 @@ impl fmt::Display for Refusal {
                 write!(f, "the withdrawal of #{id} was refused: {why:?}")
             }
             Refusal::Refused(words) => write!(f, "the store refused an event of it: {words}"),
+            Refusal::Unnamed(number) => {
+                write!(
+                    f,
+                    "no event names #{number}, so none can say what happens to it"
+                )
+            }
             Refusal::NotLead => f.write_str("this process does not lead the branch"),
             Refusal::NotMoved => {
                 f.write_str("the branch's lead ref does not name this process's term yet")
@@ -576,6 +585,9 @@ struct Draft {
     reads: Vec<Act<Job>>,
     /// The id of the request that is decided.
     cause: Option<String>,
+    /// The store's words for what was left out of the decision, since it
+    /// refused an event of it ([`Draft::apart`]).
+    waits: Option<String>,
 }
 
 impl Draft {
@@ -590,6 +602,7 @@ impl Draft {
             reading: record::Reading::default(),
             reads: Vec::new(),
             cause: None,
+            waits: None,
         }
     }
 
@@ -670,28 +683,68 @@ impl Draft {
             .collect()
     }
 
-    /// The decision: an event for each thing that happened, or none where
-    /// nothing changed, and the acts it asks for.
-    /// A decision that says again what the store refused waits.
-    fn decision(self) -> Result<Decision<Machine>, Refusal> {
+    /// The events that say each change.
+    fn events(&self) -> Result<Vec<Event>, Refusal> {
         let of = log::write::Decision {
             turn: &self.turn,
             cause: self.cause.as_deref(),
             has_remote: self.on_remote,
             id_of: &|number| self.before.id_of(number),
         };
-        let mut events = log::write::events(&self.before, of, &self.changes);
-        let mut refused = self.before.own.refused.iter();
-        let waits = refused.find(|refused| {
-            log::still_waits(&refused.tries, 0, &self.turn.at)
-                && events.iter().any(|event| refused.is(event))
-        });
-        if let Some(refused) = waits {
+        log::write::events(&self.before, of, &self.changes)
+    }
+
+    /// The store's words where one of `events` says again what it refused, and
+    /// the wait for that goes on.
+    fn withheld(&self, events: &[Event]) -> Option<&str> {
+        let around = log::held::Around {
+            before: &self.before,
+            after: &self.line,
+            said: events,
+        };
+        let mut refused = log::held::refused_now(&self.before, &self.turn.at);
+        let waits = refused.find(|r| events.iter().any(|event| around.is(r, event)))?;
+        Some(&waits.words)
+    }
+
+    /// Makes the changes of one thing apart from those of the others in this
+    /// decision: where the store refused an event of them and that waits, none
+    /// of them is made, and the decision goes on.
+    fn apart(&mut self, make: impl FnOnce(&mut Draft)) {
+        if self.before.own.refused.is_empty() {
+            return make(self);
+        }
+        let (line, said, reading) = (self.line.clone(), self.said.clone(), self.reading.clone());
+        let (changes, reads) = (self.changes.len(), self.reads.len());
+        make(self);
+        let words = match self.events() {
+            Ok(events) => self.withheld(&events).map(str::to_string),
+            // The whole decision is refused for it.
+            Err(_) => None,
+        };
+        if words.is_some() {
+            (self.line, self.said, self.reading) = (line, said, reading);
+            self.changes.truncate(changes);
+            self.reads.truncate(reads);
+            self.waits = words;
+        }
+    }
+
+    /// The decision: an event for each thing that happened, or none where
+    /// nothing changed, and the acts it asks for.
+    /// A decision that says again what the store refused waits.
+    fn decision(self) -> Result<Decision<Machine>, Refusal> {
+        let mut events = self.events()?;
+        let waits = self.withheld(&events).or(self.waits.as_deref());
+        if let Some(words) = waits {
             // What somebody asked for stands without what the lead decides
             // beside it.
-            events.retain(is_asked);
-            if events.is_empty() {
-                return Err(Refusal::Refused(refused.words.clone()));
+            let whole = self.withheld(&events).is_some();
+            if whole {
+                events.retain(log::held::is_asked);
+            }
+            if events.is_empty() && (whole || self.reads.is_empty()) {
+                return Err(Refusal::Refused(words.into()));
             }
         }
         let of = Of {

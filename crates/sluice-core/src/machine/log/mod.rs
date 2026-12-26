@@ -15,6 +15,7 @@
 
 pub mod calls;
 pub mod causes;
+pub mod held;
 pub mod read;
 pub mod results;
 pub mod write;
@@ -155,10 +156,12 @@ impl Again {
 
 /// Whether the wait after the time `times` that something went wrong in a row,
 /// which was at `last`, goes on at `now`: five seconds at first, twice as long
-/// each time, ten minutes at most. A clock that went back ends it.
+/// each time, ten minutes at most. A round has one time for all that it decides,
+/// which can be a little before `last`: it goes on then too. A clock that went
+/// back further ends it.
 pub(super) fn waits(times: u32, last: &str, now: &str) -> bool {
     let wait = (5_u64 << times.saturating_sub(1).min(7)).min(600);
-    super::checks::still_waits(last, wait as f64, now)
+    !super::checks::is_over(last, wait as f64, now)
 }
 
 /// Whether the wait after the last of `tries` goes on at `now`; the first

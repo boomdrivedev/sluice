@@ -19,6 +19,7 @@ use crate::machine::checks::placed_checks;
 use crate::machine::facts::Protected;
 use crate::machine::landing::{self, Ready};
 use crate::machine::log::earlier;
+use crate::machine::log::held;
 use crate::machine::reading::{ReadAt, READINGS};
 use crate::machine::{queue, Change, Refusal, Request};
 use crate::order::{self, Entry};
@@ -2116,7 +2117,9 @@ impl Sluice<'_> {
         let waits_for_head = self.waits_for_head(&line)?;
         let mut submissions: Vec<Submission> = line.subs.values().cloned().collect();
         self.show_waits(&line, rules.as_ref(), &mut submissions);
-        let own = self.seams.state.own(branch)?;
+        let mut line = line;
+        line.own = self.seams.state.own(branch)?;
+        held::forget_moot(&mut line);
         Ok(Status {
             quarantine,
             follows,
@@ -2166,8 +2169,8 @@ impl Sluice<'_> {
             warnings,
             stale: self.seams.state.stale(branch).map(|r| r.remote),
             waits: self.seams.state.waits(branch)?,
-            store_refused: own.refused,
-            pushes_unanswered: own.unanswered,
+            store_refused: line.own.refused,
+            pushes_unanswered: line.own.unanswered,
             refused,
             intake_refused,
         })

@@ -61,7 +61,7 @@ pub(super) fn clear(draft: &mut Draft, clear: &Clear) {
         .map(|c| (c.id.clone(), why(c)))
         .collect();
     for (combination, why) in obsolete {
-        draft.change(Change::CombinationDropped { combination, why });
+        draft.apart(|draft| draft.change(Change::CombinationDropped { combination, why }));
     }
 }
 
@@ -72,7 +72,7 @@ pub(super) fn let_go(draft: &mut Draft) -> Vec<u64> {
     if let Some(landing) = &draft.line.doc.landing {
         let leaves = landing.ids.iter().any(|id| owed.contains(id));
         if draft.line.own.push == Pushing::Free && leaves {
-            draft.change(Change::LandingDropped(WhyDropped::Left));
+            draft.apart(|draft| draft.change(Change::LandingDropped(WhyDropped::Left)));
         }
     }
     let landing = draft.line.doc.landing.as_ref();
@@ -98,13 +98,15 @@ pub(super) fn let_go(draft: &mut Draft) -> Vec<u64> {
         };
         let leave = leave.into_iter().filter(|id| left.insert(*id));
         let leave: Vec<(u64, String)> = leave.map(|id| (id, by(&id))).collect();
-        for (submission, by) in leave {
-            draft.change(Change::Withdrawn {
-                submission,
-                by,
-                handed_over_to: None,
-            });
-        }
+        draft.apart(|draft| {
+            for (submission, by) in leave {
+                draft.change(Change::Withdrawn {
+                    submission,
+                    by,
+                    handed_over_to: None,
+                });
+            }
+        });
     }
     lands
 }
@@ -119,13 +121,13 @@ pub(super) fn answer(draft: &mut Draft) {
     let lands = let_go(draft);
     let asked: Vec<u64> = draft.line.doc.named.waiting.keys().copied().collect();
     for submission in asked {
-        draft.reorder(submission);
+        draft.apart(|draft| draft.reorder(submission));
     }
     if let Some(accepts) = draft.line.doc.named.accepts.clone() {
         let (revision, lacked) = (Rev(accepts.revision), Rev(accepts.lacked));
         let hold = draft.line.doc.held.as_ref();
         if hold.is_some_and(|h| h.read == revision && h.lacks == lacked) {
-            draft.change(Change::BranchAccepted { revision, lacked });
+            draft.apart(|draft| draft.change(Change::BranchAccepted { revision, lacked }));
         }
     }
     let line = &draft.line;
@@ -146,9 +148,11 @@ pub(super) fn answer(draft: &mut Draft) {
         sent_back.then(|| (*submission, c.id.clone()))
     });
     for (submission, combination) in blamed.collect::<Vec<_>>() {
-        draft.change(Change::Blamed {
-            submission,
-            combination,
+        draft.apart(|draft| {
+            draft.change(Change::Blamed {
+                submission,
+                combination,
+            });
         });
     }
 }
@@ -244,9 +248,11 @@ pub(super) fn found_landed(draft: &mut Draft, found: &FoundLanded) -> Result<(),
         by.entry(to).or_default().push(*id);
     }
     for (to, submissions) in by {
-        draft.change(Change::FoundLanded {
-            submissions,
-            to: to.clone(),
+        draft.apart(|draft| {
+            draft.change(Change::FoundLanded {
+                submissions,
+                to: to.clone(),
+            });
         });
     }
     Ok(())
@@ -552,10 +558,19 @@ pub(super) fn land(draft: &mut Draft, land: &Land) -> Result<(), Refusal> {
         Ready::Nothing | Ready::Waits { .. } => return Err(Refusal::ReadAgain),
     };
     if draft.named() {
-        // What asks a submission out goes before a landing.
-        if !draft.line.doc.named.owed().is_empty() {
+        // What asks a submission out goes before a landing. One whose way out
+        // the store refused stays out of it, and holds no other work.
+        let owed = draft.line.doc.named.owed();
+        if !owed.is_empty() {
+            let changes = draft.changes.len();
             answer(draft);
-            return Ok(());
+            if draft.changes.len() > changes {
+                return Ok(());
+            }
+            let mut lands = landing.iter().flat_map(|c| &c.submissions);
+            if lands.any(|id| owed.contains(id)) {
+                return Err(Refusal::ReadAgain);
+            }
         }
         let ids: Vec<&str> = landing.iter().map(|c| c.id.as_str()).collect();
         draft.ordered(&ids)?;
