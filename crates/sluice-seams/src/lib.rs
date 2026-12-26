@@ -3995,7 +3995,7 @@ pub trait State {
     /// pool is measured from. Kept on this host alone, beside what it
     /// observed of the branch and never in its records, so a host process
     /// that starts again keeps the measure and a new lead measures afresh
-    /// (`a-taker-measures-the-lease-by-its-own-observation@03b43dc96d51`).
+    /// (`a-taker-measures-the-lease-by-its-own-observation@3553d3e332cd`).
     fn pool_waits(&self, branch: &str) -> Result<BTreeMap<String, String>>;
 
     /// Keep `waits` as `branch`'s [`State::pool_waits`], in place of what

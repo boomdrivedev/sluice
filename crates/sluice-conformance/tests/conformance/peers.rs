@@ -1480,7 +1480,7 @@ fn a_host_that_waits_to_try_again_holds_no_run_from_the_pool() {
 }
 
 /// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`,
-/// `a-taker-measures-the-lease-by-its-own-observation@03b43dc96d51`,
+/// `a-taker-measures-the-lease-by-its-own-observation@3553d3e332cd`,
 /// run-claims' "A new lead": host `b` takes the branch from the lead while
 /// a run waits for the pool's usual start of 90 seconds, its box full, and
 /// measures the wait from its own first round that saw the run open: it
