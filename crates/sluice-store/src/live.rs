@@ -5,8 +5,9 @@
 //! Each open store has one [`Live`], whatever number of branches it holds. It
 //! reads the cloud's list through [`Link`], which weir's connection of the
 //! store is to give. Each read wakes the store's object in the cloud, so it
-//! reads only while [`Look`] says that there is something to count, and
-//! otherwise once for each connect while nobody leads a branch here.
+//! reads only while something that this computer decides waits on who is there
+//! ([`Look::counts`]), and otherwise once for each connect, where this computer
+//! is asked for a branch that no other host leads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -114,12 +115,10 @@ pub(crate) type Tells = Arc<Mutex<Vec<Tell>>>;
 /// says of itself.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Look {
-    /// Another host leads a branch where work waits, or a run that this lead
-    /// gave out is with another host.
+    /// Work waits on a branch that this process does not lead, whoever does.
+    /// Or, of a branch that it leads, a run that it gave out is with another
+    /// host, or one is open that it has not claimed.
     pub counts: bool,
-    /// No other host leads some branch, and this process does not either: it
-    /// takes that branch once the cloud has answered, and counts nothing.
-    pub unled: bool,
     /// The name of this computer; none before anything here was served.
     pub host: Option<String>,
     /// The fingerprint of the key that this computer signs with.
@@ -225,6 +224,22 @@ impl Live {
     /// What this computer says of itself may have changed.
     pub(crate) fn wake(&self) {
         self.woken.notify_one();
+    }
+
+    /// Asks the cloud once for each connect, for a branch that no other host
+    /// leads. A cloud that did not answer is asked again after a while.
+    pub(crate) async fn greet(&self) {
+        self.heed();
+        let due = {
+            let state = locked(&self.state);
+            let again = |asked: Instant| asked.elapsed() >= EVERY;
+            matches!(state.line, Line::Up(_))
+                && state.list.is_none()
+                && state.asked.is_none_or(again)
+        };
+        if due {
+            self.ask().await;
+        }
     }
 
     /// Asks the cloud who is connected, and gives whether it answered an ask
@@ -350,8 +365,7 @@ impl Live {
         let list = state.list.as_ref();
         let grows_old = list.filter(|list| !list.grew_old);
         let grows_old = grows_old.map(|list| list.asked + OLDEST + Duration::from_millis(1));
-        let reads = look.counts || (look.unled && list.is_none());
-        if !reads || !matches!(state.line, Line::Up(_)) {
+        if !look.counts || !matches!(state.line, Line::Up(_)) {
             return (None, grows_old);
         }
         let now = Instant::now();
@@ -367,9 +381,15 @@ impl Live {
     /// Says what this computer is, where that changed.
     fn say(&self, link: &dyn Link, look: &Look) {
         let mut state = locked(&self.state);
-        let Some((host, last)) = look.host.as_ref().zip(state.last.as_ref()) else {
+        // The cloud lists no host that gave no facts, so they are given
+        // before the first sign of life, and also where none ever comes.
+        let Some(host) = look.host.as_ref() else {
             return;
         };
+        let last = state.last.clone().unwrap_or_default();
+        // The others judge the signer with its key, as this computer does.
+        let signs = last.signer.clone().zip(look.signer_key.clone());
+        let (signer, signer_key) = signs.unzip();
         let systems = state.shown.values();
         let systems = systems.flat_map(|alive| alive.system.iter().chain(&alive.systems));
         let free = match (last.drained, last.allocation, last.holds) {
@@ -378,8 +398,8 @@ impl Live {
         };
         let facts = fitted(HostFacts {
             host: host.clone(),
-            signer: last.signer.clone(),
-            signer_key_fingerprint: look.signer_key.clone(),
+            signer,
+            signer_key_fingerprint: signer_key,
             platforms: systems
                 .cloned()
                 .collect::<BTreeSet<_>>()

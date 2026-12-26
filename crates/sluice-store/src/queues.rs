@@ -21,6 +21,7 @@ use sluice_core::machine::lead::{Barred, Waited};
 use sluice_core::machine::{
     log, new_id, Branch, BranchKey, Commit, Decided, Job, Machine, Outcome, Refusal, Request, Turn,
 };
+use sluice_core::records::RunState;
 use sluice_events::Event;
 use sluice_seams::event_refused::EventRefused;
 use sluice_seams::{
@@ -320,6 +321,9 @@ pub(crate) struct BranchQueues {
     clones: Clones,
     /// When these queues opened, which the waits after a refusal count from.
     opened: tokio::time::Instant,
+    /// The branches that another host leads and where the core found that
+    /// something waits for a lead.
+    waiting: Mutex<BTreeSet<BranchKey>>,
     /// Moved by each event that stands.
     stood: watch::Receiver<u64>,
     /// What each branch was before the first of its decisions that wait for
@@ -379,6 +383,7 @@ impl BranchQueues {
             desks,
             clones,
             opened: tokio::time::Instant::now(),
+            waiting: Mutex::default(),
             stood,
             settled: Mutex::default(),
         })
@@ -387,16 +392,16 @@ impl BranchQueues {
     /// This process works at the branches of `repository` on `host` from here
     /// on, and reads them through `git`, the clone in `folder`, beside each
     /// other clone of it. The first time, each of `branches` gets the acts
-    /// that a stopped process left, and news.
+    /// that a stopped process left, and news. Whether the clone is a new one.
     pub(crate) fn serve(
         &self,
         host: &str,
         repository: &str,
         (folder, git): (&Path, &Arc<dyn Git>),
         branches: impl FnOnce() -> Result<Vec<BranchKey>>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         self.host.get_or_init(|| host.into());
-        let first = {
+        let (first, new) = {
             let mut clones = locked(&self.clones);
             let first = !clones.contains_key(repository);
             let clones = clones.entry(repository.into()).or_default();
@@ -407,7 +412,7 @@ impl BranchQueues {
                 git: git.clone(),
                 barred: barred.unwrap_or_default(),
             });
-            first
+            (first, known.is_none())
         };
         if first {
             // Whoever reads the state first can be off the runtime.
@@ -417,7 +422,17 @@ impl BranchQueues {
                 self.queues.news(branch);
             }
         }
-        Ok(())
+        Ok(new)
+    }
+
+    /// Something waits for a lead on `branch`, or nothing does. Whether that
+    /// is news.
+    pub(crate) fn waits_for_a_lead(&self, branch: &BranchKey, waits: bool) -> bool {
+        let mut waiting = locked(&self.waiting);
+        match waits {
+            true => waiting.insert(branch.clone()),
+            false => waiting.remove(branch),
+        }
     }
 
     /// The folder of each clone of `repository` that this process served.
@@ -484,7 +499,7 @@ impl BranchQueues {
         let unread = |why: String| anyhow!("{why}");
         let tables = self.store.tables();
         let tables = tables.ok_or_else(|| anyhow!("the store is shut"))?;
-        let (mut counts, mut unled) = (false, false);
+        let mut counts = false;
         // Those that this computer leads by the store's events.
         let mut led = BTreeSet::new();
         for repository in read::repositories(&tables).map_err(unread)? {
@@ -494,19 +509,22 @@ impl BranchQueues {
                 }
                 let files = read::live_files(&tables, &branch).map_err(unread)?;
                 let line = Line::load(&branch.branch, Snapshot { version: 0, files })?;
-                match line.doc.lead.as_deref() {
-                    Some(lead) if lead != host => {
-                        counts |= work_waits(&line);
-                        continue;
-                    }
-                    Some(_) => drop(led.insert(repository.clone())),
-                    None => {}
+                let lead = line.doc.lead.as_deref();
+                if lead == Some(host) {
+                    led.insert(repository.clone());
                 }
                 let term = self.own(&branch).term;
-                match term.is_some_and(|t| line.doc.named.leads(self.store.client_id(), t)) {
-                    true => counts |= given_out(&line, host),
-                    false => unled = true,
-                }
+                let leads = term.is_some_and(|t| {
+                    line.doc.named.leads(self.store.client_id(), t) && lead == Some(host)
+                });
+                counts |= match leads {
+                    true => run_waits(&line, host),
+                    false => {
+                        let another = lead.is_some_and(|lead| lead != host);
+                        work_waits(&line)
+                            || (another && locked(&self.waiting).contains(&branch))
+                    }
+                };
             }
         }
         let clones = locked(&self.clones);
@@ -520,7 +538,6 @@ impl BranchQueues {
         let mut gits = clones.values().flatten().rev();
         Ok(Look {
             counts,
-            unled,
             host: Some(host.clone()),
             signer_key: gits.find_map(|c| c.git.key_fingerprint()),
             unpushable,
@@ -716,15 +733,15 @@ fn work_waits(line: &Line) -> bool {
         || line.doc.asked.iter().any(|a| !a.ended())
 }
 
-/// A host other than `host` holds a run of the branch of `line`. A pool's job
-/// is no host.
-fn given_out(line: &Line, host: &str) -> bool {
+/// A run of the branch of `line` is with a host other than `host`, a pool's
+/// job being no host, or is open with nobody's claim.
+fn run_waits(line: &Line, host: &str) -> bool {
     let doc = &line.doc;
     let runs = doc.candidates.iter().flat_map(|c| &c.runs);
     let mut runs = runs.chain(doc.asked.iter().flat_map(|a| &a.runs));
-    runs.any(|run| {
-        let by = run.holder().filter(|by| !run.state.done() && *by != host);
-        by.is_some_and(|by| !by.starts_with("pool/"))
+    runs.any(|run| match run.holder() {
+        Some(by) => !run.state.done() && by != host && !by.starts_with("pool/"),
+        None => run.state == RunState::Open,
     })
 }
 

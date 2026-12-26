@@ -3895,6 +3895,14 @@ pub trait State {
         Ok(())
     }
 
+    /// Something waits for a lead on the branch, which another host leads, or
+    /// nothing does any more. The outcomes that nobody told and the landing of
+    /// its base that the branch lacks are among it, which its events alone do
+    /// not say. While something waits, who is there is watched.
+    fn waits_for_a_lead(&self, _branch: &str, _waits: bool) -> Result<()> {
+        Ok(())
+    }
+
     /// Note what the branch's remote said to a push of this host from this
     /// clone, a push that changes nothing among them. The other hosts are
     /// told of a repository to which no clone of it here can push.

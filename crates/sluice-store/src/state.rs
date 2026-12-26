@@ -256,9 +256,12 @@ impl StoreState {
         let tables = store
             .tables()
             .ok_or_else(|| anyhow!("the store {} is shut", drive.store()))?;
-        queues.serve(&self.host, &repository, (&self.clone, &self.git), || {
+        let new = queues.serve(&self.host, &repository, (&self.clone, &self.git), || {
             read::branches(&tables, &repository).map_err(unread)
         })?;
+        if let Some(live) = live.as_ref().filter(|_| new) {
+            live.wake();
+        }
         Ok(Held {
             store,
             queues,
@@ -331,7 +334,8 @@ impl StoreState {
     fn key(&self, held: &Held, branch: &str) -> Result<BranchKey> {
         let on_remote = BranchKey::with_remote(&held.repository, branch);
         let here = (self.clone_name(), branch.to_string());
-        let gone = self.git.remote(branch)?.is_none() && self.git.tip(branch)?.is_none();
+        let named = self.git.remote(branch)?.is_some();
+        let gone = !named && self.git.tip(branch)?.is_none();
         let made = {
             let mut made = locked(&self.stores.memory.made);
             if !gone {
@@ -340,7 +344,7 @@ impl StoreState {
             made.get(&here).copied()
         };
         let remote = match (gone, made) {
-            (false, _) => self.git.remote(branch)?.is_some(),
+            (false, _) => named,
             (true, Some(remote)) => remote,
             (true, None) => read::holds(&held.tables, &on_remote).map_err(unread)?,
         };
@@ -1002,7 +1006,11 @@ impl State for StoreState {
             return Ok(Connected::Alone);
         };
         let lead = read::doc(&held.tables, &key).map_err(unread)?.lead;
-        let mut now = live.connected(&self.host, lead.is_some_and(|lead| lead != self.host));
+        let another = lead.is_some_and(|lead| lead != self.host);
+        if !another {
+            self.stores.block_on(live.greet());
+        }
+        let mut now = live.connected(&self.host, another);
         if let Connected::Here(here) = &mut now {
             // Each count is told by the name that this clone has the
             // repository under, that of the one entry for all of them too.
@@ -1030,6 +1038,17 @@ impl State for StoreState {
         let remote = self.git.remote_at(branch, at)?.is_some();
         let here = (self.clone_name(), branch.to_string());
         locked(&self.stores.memory.made).insert(here, remote);
+        Ok(())
+    }
+
+    fn waits_for_a_lead(&self, branch: &str, waits: bool) -> Result<()> {
+        let held = self.held()?;
+        let key = self.key(&held, branch)?;
+        if let Some(live) = &held.live {
+            if held.queues.waits_for_a_lead(&key, waits) {
+                live.wake();
+            }
+        }
         Ok(())
     }
 

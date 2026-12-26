@@ -342,50 +342,110 @@ fn each_store_has_one_connection() {
     });
 }
 
-/// The list is read while another host leads a branch where work waits, and
-/// while it holds a run that this lead gave out, and at no other time but once
-/// for a branch that nobody leads.
+/// The list is read while work waits on a branch that this process does not
+/// lead, whoever does, and at no other time but once for a branch that nobody
+/// leads.
 #[test]
-fn the_list_is_read_only_while_there_is_something_to_count() {
+fn the_list_is_read_while_work_waits_for_a_lead() {
     run(|kit| async move {
         let deneb = Computer::new(&kit);
         let cloud = &deneb.clouds["d1"];
         cloud.has(facts("vega"));
         let state = deneb.clone_of("one", SHOP);
         let mut events = led_by(HOST, SHOP);
-        let _work = events.split_off(2);
+        let work = events.split_off(2);
         deneb.hears("d1", events).await;
         deneb.ask(&state, |s| s.shows(alive_of(HOST))).await;
         pass(10 * MINUTE).await;
+        assert_eq!(cloud.reads(HOST), 0);
         // The process of this computer that led it ended.
-        assert_eq!(cloud.reads(HOST), 1);
         here(deneb.ask(&state, connected).await);
+        here(deneb.ask(&state, connected).await);
+        assert_eq!(cloud.reads(HOST), 1);
 
-        let leads = |own: &mut Own| (own.term, own.moved) = (Some(1), true);
-        let lead = move |s: &StoreState| s.change_own("main", &mut { leads });
-        deneb.ask(&state, lead).await;
-        let work = led_by(HOST, SHOP).split_off(2);
         deneb.hears("d1", work).await;
         deneb.ask(&state, |s| s.shows(alive_of(HOST))).await;
         pass(10 * MINUTE).await;
-        assert_eq!(cloud.reads(HOST), 1, "it leads, and holds each run");
+        assert!((20..=23).contains(&cloud.reads(HOST)));
+        deneb.stores.shut().await;
+    });
+}
 
-        deneb.hears("d1", run_with_vega()).await;
-        deneb.ask(&state, |s| s.shows(alive_of(HOST))).await;
+/// Of a branch that this process leads, the list is read while a run is open
+/// that it has not claimed, which another host may take, and while another
+/// host holds one. Then the lead knows that host.
+#[test]
+fn the_list_is_read_while_a_run_waits_on_another_host() {
+    run(|kit| async move {
+        let deneb = Computer::new(&kit);
+        let cloud = &deneb.clouds["d1"];
+        cloud.has(facts("vega"));
+        let state = deneb.clone_of("one", SHOP);
+        // Before any other thing here asks who is there.
+        let leads = |s: &StoreState| {
+            s.change_own("main", &mut |own| {
+                (own.term, own.moved) = (Some(1), true);
+            })
+        };
+        deneb.ask(&state, leads).await;
+        let show = |s: &StoreState| s.shows(alive_of(HOST));
+        let mut events = led_by(HOST, SHOP);
+        deneb.hears("d1", std::mem::take(&mut events)).await;
+        deneb.ask(&state, show).await;
         pass(10 * MINUTE).await;
-        let reads = cloud.reads(HOST);
-        assert!((20..=23).contains(&reads), "{reads}");
+        assert_eq!(cloud.reads(HOST), 0, "nothing waits on another host");
+
+        let mut runs = run_with_vega();
+        let claimed = runs.split_off(3);
+        deneb.hears("d1", runs).await;
+        deneb.ask(&state, show).await;
+        pass(10 * MINUTE).await;
+        let open = cloud.reads(HOST);
+        assert!((20..=23).contains(&open), "{open}");
         let beats = deneb.ask(&state, |s| s.beats()).await;
         assert!(beats.contains_key("vega"));
+
+        deneb.hears("d1", claimed).await;
+        deneb.ask(&state, show).await;
+        pass(10 * MINUTE).await;
+        let held = cloud.reads(HOST);
+        assert!((open + 19..=open + 22).contains(&held), "{held}");
 
         let lost = json!({
             "run_id": "c1/0", "claim_event_id": "0190b1c2-0007-7c3e-9e21-4f0d6b7c8a91",
             "lead_term": 1, "host": HOST,
         });
-        deneb
-            .hears("d1", vec![event(8, "RunLost", SHOP, lost)])
-            .await;
+        deneb.hears("d1", vec![event(8, "RunLost", SHOP, lost)]).await;
+        deneb.ask(&state, show).await;
+        pass(10 * MINUTE).await;
+        assert!(cloud.reads(HOST) <= held + 1);
+        deneb.stores.shut().await;
+    });
+}
+
+/// What the events do not say waits too, once the core found it: a lead that
+/// went before it told an outcome, or before it took a landing of its base.
+#[test]
+fn what_a_gone_lead_still_owes_is_watched_for() {
+    run(|kit| async move {
+        let deneb = Computer::new(&kit);
+        let cloud = &deneb.clouds["d1"];
+        let state = deneb.clone_of("one", SHOP);
+        let mut events = led_by("vega", SHOP);
+        events.truncate(2);
+        deneb.hears("d1", events).await;
         deneb.ask(&state, |s| s.shows(alive_of(HOST))).await;
+        pass(10 * MINUTE).await;
+        assert_eq!(cloud.reads(HOST), 0);
+        deneb.ask(&state, |s| s.waits_for_a_lead("main", true)).await;
+        pass(6 * MINUTE).await;
+        let now = deneb.ask(&state, connected).await;
+        let Presence::NotConnected { unseen } = now.of("vega") else {
+            panic!("{now:?}")
+        };
+        assert!(unseen >= LEASE, "{unseen:?}");
+        deneb.ask(&state, |s| s.waits_for_a_lead("main", false)).await;
+        let reads = cloud.reads(HOST);
         pass(10 * MINUTE).await;
         assert!(cloud.reads(HOST) <= reads + 1);
         deneb.stores.shut().await;

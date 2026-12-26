@@ -820,7 +820,17 @@ impl Sluice<'_> {
             return self.leads(branch, line);
         }
         let another = line.doc.lead.as_ref().is_some_and(|l| *l != self.peer.name);
-        if self.sight(&line)?.next() != Next::Takes || (another && !self.has_work(&line)?) {
+        // One that can not be read is no word that nothing waits, and fails
+        // the round only where this host is to take the branch.
+        let work = match another {
+            true => self.has_work(&line),
+            false => Ok(true),
+        };
+        if another {
+            let waits = !matches!(work, Ok(false));
+            self.seams.state.waits_for_a_lead(branch, waits)?;
+        }
+        if self.sight(&line)?.next() != Next::Takes || !work? {
             return Ok(false);
         }
         match self.may_take(branch)? {

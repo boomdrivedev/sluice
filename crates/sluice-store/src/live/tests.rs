@@ -314,6 +314,13 @@ fn watching(kit: &Kit, cloud: &Cloud, host: &'static str, counts: bool) -> Watch
 }
 
 fn over(kit: &Kit, door: Arc<Door>, host: &'static str, counts: bool) -> Watching {
+    let watching = quiet(kit, door, host, counts);
+    watching.live.shows("acme/shop", alive_of(host));
+    watching
+}
+
+/// [`over`], with no sign of life.
+fn quiet(kit: &Kit, door: Arc<Door>, host: &'static str, counts: bool) -> Watching {
     let told = Arc::new(AtomicUsize::new(0));
     let more = told.clone();
     let tell: Tell = Arc::new(move || {
@@ -331,7 +338,6 @@ fn over(kit: &Kit, door: Arc<Door>, host: &'static str, counts: bool) -> Watchin
     let tasks = kit.tasks().scope();
     let looks = look.clone();
     live.serve(&tasks, move || Ok(locked(&looks).clone()), moves);
-    live.shows("acme/shop", alive_of(host));
     Watching {
         live,
         door,
@@ -492,8 +498,8 @@ fn an_old_cloud_knows_nobody() {
         let cloud = Cloud::old();
         cloud.has(facts("vega"));
         let deneb = watching(&kit, &cloud, "deneb", true);
-        locked(&deneb.look).unled = true;
         pass(30 * MINUTE).await;
+        deneb.live.greet().await;
         for of_another in [true, false] {
             let now = deneb.live.connected("deneb", of_another);
             assert_eq!(now, Connected::Unknown);
@@ -527,9 +533,10 @@ fn a_reconnect_begins_every_count_again() {
     });
 }
 
-/// With nothing to count nobody reads. A branch that nobody leads needs the
-/// cloud's answer once for each connect; then the connection is enough for it,
-/// and still nobody is known for a branch that another host leads.
+/// With nothing to count nobody reads. A branch that nobody leads and where
+/// nothing waits needs the cloud's answer once for each connect; then the
+/// connection is enough for it, and still nobody is known for a branch that
+/// another host leads.
 #[test]
 fn with_nothing_to_count_the_list_is_not_read() {
     run(|kit| async move {
@@ -540,9 +547,10 @@ fn with_nothing_to_count_the_list_is_not_read() {
         assert_eq!(cloud.reads("deneb"), 0);
         assert_eq!(deneb.live.connected("deneb", false), Connected::Unknown);
 
-        locked(&deneb.look).unled = true;
-        deneb.stood.send_modify(|n| *n += 1);
-        pass(60 * MINUTE).await;
+        for _ in 0..3 {
+            deneb.live.greet().await;
+            pass(20 * MINUTE).await;
+        }
         assert_eq!(cloud.reads("deneb"), 1);
         assert_eq!(deneb.live.connected("deneb", true), Connected::Unknown);
         let now = deneb.live.connected("deneb", false);
@@ -604,6 +612,50 @@ fn names_that_are_too_many_become_one_entry() {
         pass(MINUTE).await;
         assert!(own().is_empty());
         assert!(matches!(*deneb.door.line.borrow(), Line::Up(_)));
+    });
+}
+
+/// A computer that never shows a sign of life, since no branch of it asks for
+/// one, is in the cloud's list as soon as it has a name.
+#[test]
+fn a_computer_that_shows_no_sign_of_life_is_listed() {
+    run(|kit| async move {
+        let cloud = Cloud::default();
+        let vega = quiet(&kit, cloud.door("vega"), "vega", false);
+        let deneb = watching(&kit, &cloud, "deneb", true);
+        pass(SETTLED).await;
+        assert!(deneb.here().hosts.contains_key("vega"));
+        let own = cloud.facts_of("vega").expect("its facts");
+        assert_eq!((own.signer, own.signer_key_fingerprint), (None, None));
+        drop(vega);
+    });
+}
+
+/// A host gives its signer and its key together or neither, so that nobody
+/// takes it for one that may lead while it finds itself that it may not.
+#[test]
+fn a_signer_is_given_with_its_key_or_not_at_all() {
+    run(|kit| async move {
+        let cloud = Cloud::default();
+        let deneb = watching(&kit, &cloud, "deneb", false);
+        let signs = || {
+            let own = cloud.facts_of("deneb").unwrap();
+            (own.signer, own.signer_key_fingerprint)
+        };
+        pass(SETTLED).await;
+        assert_eq!(signs(), (Some("deneb".into()), Some("SHA256:own".into())));
+        locked(&deneb.look).signer_key = None;
+        deneb.live.wake();
+        pass(MINUTE).await;
+        assert_eq!(signs(), (None, None));
+        locked(&deneb.look).signer_key = Some("SHA256:own".into());
+        let nameless = Alive {
+            signer: None,
+            ..alive_of("deneb")
+        };
+        deneb.live.shows("acme/shop", nameless);
+        pass(MINUTE).await;
+        assert_eq!(signs(), (None, None));
     });
 }
 
