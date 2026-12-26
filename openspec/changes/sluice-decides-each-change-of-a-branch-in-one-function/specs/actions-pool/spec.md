@@ -616,16 +616,16 @@ run SHALL keep `[tests] toolchain`
 ### Requirement: Only the commands that run a check or a release take --own-machine
 
 Of the `sluice job` commands, `run` and `release` SHALL take
-`--own-machine`, by one flag with one meaning. `setup`, `sign` and
-`push`, which run no check and no release command, SHALL take none, and
+`--own-machine`, by one flag with one meaning. `setup` and `sign`,
+which run no check and no release command, SHALL take none, and
 SHALL bind the machine as the host's settings read it
 (`a-pools-runner-holds-the-sandbox-as-the-runs-own-machine@0ca915b0a864`,
 `a-launched-run-runs-in-one-job-and-is-signed-in-another@f2ca38c4e15a`).
 
 #### Scenario: A command that runs nothing of the run
 
-- **WHEN** `sluice job setup`, `sluice job sign` or `sluice job push` is
-  given `--own-machine`
+- **WHEN** `sluice job setup` or `sluice job sign` is given
+  `--own-machine`
 - **THEN** it is refused as a flag it does not take, and run without it,
   it binds the machine as the host's settings read it
   (`only_run_and_release_take_the_runs_own_machine` in

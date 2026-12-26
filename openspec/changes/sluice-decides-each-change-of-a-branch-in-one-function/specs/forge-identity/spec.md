@@ -30,7 +30,7 @@ as amended 2026-11-18).
 
 - **WHEN** the repository's config holds
   `http.https://github.com/.extraheader` with the job's own token, and
-  `sluice job push` runs with the app's token
+  sluice pushes a landing with the app's token
 - **THEN** the push carries the app's token alone, and GitHub records it
   by the app
 

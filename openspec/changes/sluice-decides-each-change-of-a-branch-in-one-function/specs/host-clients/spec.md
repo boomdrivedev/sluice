@@ -25,7 +25,7 @@ where none answers and no service manager keeps one; a read SHALL NOT.
 
 ### Requirement: A pool's job keeps its own programs
 
-`sluice job setup`, `job run`, `job sign`, `job push` and `job release`
+`sluice job setup`, `job run`, `job sign` and `job release`
 SHALL run on a pool's machine with no `sluice host`, and SHALL run git
 and their checks themselves. `sluice supervise` SHALL run only as a
 worker of `sluice host`, and `sluice credential` only under git that a
