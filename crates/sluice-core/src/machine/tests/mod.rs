@@ -36,6 +36,7 @@ impl Kept {
                 repository: "o/r".into(),
                 outputs: "outputs".into(),
             },
+            stood: Stood::default(),
         }
     }
 
@@ -45,7 +46,7 @@ impl Kept {
         &self,
         message: &Message<Machine>,
     ) -> Result<(Vec<Decided>, Vec<Act<Job>>), Refusal> {
-        let name = BranchName("main".into());
+        let name = BranchKey::with_remote("o/r", "main");
         let decision = Machine.decide(&name, &self.read(), message)?;
         Ok((
             decision.events().cloned().collect(),

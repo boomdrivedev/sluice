@@ -193,7 +193,7 @@ fn a_round_between_an_acts_reading_and_its_write_sees_none_of_it() {
     // written.
     let seen = Arc::new(Mutex::new(Vec::new()));
     let saw = seen.clone();
-    h.w().before_waiting(move |world| {
+    h.w().before_commit(move |world| {
         let other = Fakes::of(world.clone());
         assert_eq!(other.sluice().step(BRANCH).unwrap(), Step::Stepped);
         saw.lock()
@@ -792,11 +792,11 @@ fn s73_a_timers_refused_writes_are_one_command_counted_and_shown_until_a_day_aft
         let log = h
             .w()
             .files(BRANCH)
-            .remove("log.jsonl")
+            .remove("log")
             .expect("the branch has a log");
         let mut close = Changes::default();
         close.put.insert("log/1.jsonl".into(), log);
-        close.remove.insert("log.jsonl".into());
+        close.remove.insert("log".into());
         h.w().rewrite(BRANCH, h.version(), close);
     }
     assert!(h.events().is_empty());

@@ -153,7 +153,7 @@ fn a_round_runs_past_a_branch_that_cannot_be_read() {
 /// Whether `bolt/b`'s log names `place`.
 fn logged_on_refused(h: &Harness, place: &str) -> bool {
     h.w()
-        .file(REFUSED, "log.jsonl")
+        .file(REFUSED, "log")
         .is_some_and(|log| log.contains(&format!("\"place\":\"{place}\"")))
 }
 

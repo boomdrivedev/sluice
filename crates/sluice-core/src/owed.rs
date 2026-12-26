@@ -127,6 +127,7 @@ impl Owed<'_, '_> {
             let events = store.events()?;
             let mut add = Vec::new();
             let mut said = Vec::new();
+            let mut known = BTreeSet::new();
             for o in &outcomes {
                 let reader = StoreReader::of(repository, &o.reader).to_string();
                 let delivered = weir_delivery::deliver(
@@ -149,7 +150,12 @@ impl Owed<'_, '_> {
                 let weir_delivery::Delivered::Add(events) = delivered else {
                     continue;
                 };
-                add.extend(events);
+                // Each outcome is read against the store as it stood, so the
+                // reader is made known once for all of them.
+                add.extend(events.into_iter().filter(|event| match event {
+                    weir_delivery::Event::Known(_) => known.insert(reader.clone()),
+                    _ => true,
+                }));
                 let id = o.submission.id;
                 said.push(handed_line(repository, &o.branch, id, &o.key, by, to));
                 if confirms {

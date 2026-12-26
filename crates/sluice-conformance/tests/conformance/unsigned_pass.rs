@@ -125,6 +125,8 @@ fn forge_passed(h: &Harness) {
                 untaken: false,
                 never_cached: Vec::new(),
                 settings: Vec::new(),
+                unproven: Vec::new(),
+                quarantine_unread: None,
             });
             r.place = None;
             r.run = None;

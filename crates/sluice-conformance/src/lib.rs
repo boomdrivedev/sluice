@@ -416,7 +416,7 @@ pub trait Rig {
             .collect()
     }
 
-    /// The branch's own document, `branch.json`.
+    /// The branch's own document.
     fn doc(&self) -> BranchDoc {
         let s = self.sluice();
         let snap = s.seams().state.read(BRANCH).expect("records read");

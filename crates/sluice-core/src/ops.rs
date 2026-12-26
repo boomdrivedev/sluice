@@ -9,7 +9,7 @@ use std::path::Path;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sluice_seams::{
-    Contested, Formed, HostCopy, Rev, Session, SettingsRefusal, Snapshot, Submitter,
+    Contested, Formed, Holder, HostCopy, Rev, Session, SettingsRefusal, Snapshot, Submitter,
 };
 use tracing::debug;
 
@@ -170,6 +170,10 @@ impl CopyHow {
     }
 }
 
+/// The most characters of the name of a branch that takes submissions, the
+/// bound of its events. A name is never cut.
+pub const BRANCH_NAME: usize = 255;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubmitRefusal {
     /// The place holds more than its commits
@@ -178,6 +182,9 @@ pub enum SubmitRefusal {
     /// The place is on no branch.
     Detached,
     NoBranch,
+    /// The branch's name has more than [`BRANCH_NAME`] characters, so the
+    /// store holds no event of it.
+    LongName,
     /// No `[branches]` table at the branch's revision names it.
     NotManaged,
     /// The branch moved during each of the readings that the submit was made
@@ -223,6 +230,10 @@ pub enum SubmitRefusal {
         /// Its open takes of `base`, in its order of submission.
         takes: Vec<OpenTake>,
     },
+    /// A host whose store does not sync with this one's leads the branch, so
+    /// two queues would land on it
+    /// (`one-lead-advances-a-branch-at-a-time@49c042012573`).
+    Led(Holder),
 }
 
 /// A check the branch's gate requires that the runner keeps out of CI in
@@ -493,6 +504,9 @@ pub struct Status {
     /// The remote the branch's state could not be read from just now, so
     /// what is shown is what was last fetched from it.
     pub stale: Option<String>,
+    /// A decision of the branch that waits for the store's order, of which
+    /// nothing is shown yet.
+    pub waits: Option<sluice_seams::Waits>,
     /// The branch's checkouts whose release failed, still tried or held.
     pub failed_releases: Vec<crate::records::FailedRelease>,
     /// The branch was last read at a revision lacking its last landing, and
@@ -735,6 +749,11 @@ impl Sluice<'_> {
                 req.heads.len()
             );
         }
+        if req.branch.chars().count() > BRANCH_NAME {
+            let heads = req.heads.iter();
+            let refused = heads.map(|h| (h.name().to_string(), SubmitRefusal::LongName));
+            return Ok(Err(refused.collect()));
+        }
         // Where the branch moves while the act is read, it is read again.
         for reading in 1..=READINGS {
             if let Some(answer) = self.submit_read(req, reading)? {
@@ -871,6 +890,11 @@ impl Sluice<'_> {
         if let Some(ids) = queue::given_back(&line, &submit) {
             return Ok(Some(Ok(given(&line, &submit, &ids))));
         }
+        if let Some(holder) = self.led_elsewhere(&line)? {
+            let heads = submit.heads.iter();
+            let refused = heads.map(|h| (h.name.clone(), SubmitRefusal::Led(holder.clone())));
+            return Ok(Some(Err(refused.collect())));
+        }
         // Each head stays in this host's clone, and is pushed before any is
         // submitted only where another machine forms their combinations
         // (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
@@ -881,12 +905,11 @@ impl Sluice<'_> {
                     .publish_head(&req.branch, &head.submitted.head)?;
             }
         }
-        let _lock = self.seams.state.wait_lock(&req.branch)?;
-        // Read again under the branch's lock, which each round of it that
-        // writes a take holds: a landing during the publish wrote its takes
-        // before this read, and none writes one before the write below.
-        self.read_takes(&req.branch, &mut submit.heads)?;
         let turned = self.turn(&req.branch, |_| {
+            // Read in the turn: a landing during the publish wrote its takes
+            // before this, and one that writes a take now moves the branch,
+            // so that the turn is made again.
+            self.read_takes(&req.branch, &mut submit.heads)?;
             // The commit takes the numbers. Where another submission took
             // one first, the turn is made again with those after it.
             self.number(&req.branch, &mut submit.heads)?;
@@ -1510,7 +1533,6 @@ impl Sluice<'_> {
         if let Err(refusal) = self.weigh(&branch, Request::Amend(amend.clone()))? {
             return refused(refusal);
         }
-        let _lock = self.seams.state.wait_lock(&branch)?;
         match self.turn(&branch, |_| Ok(Request::Amend(amend.clone())))? {
             Ok(_) => Ok(Ok(())),
             Err(refusal) => refused(refusal),
@@ -1566,7 +1588,6 @@ impl Sluice<'_> {
         if weighed != Ok(Withdrew::Now) {
             return Ok(weighed);
         }
-        let _lock = self.seams.state.wait_lock(&branch)?;
         answer(self.turn(&branch, |_| Ok(Request::Withdraw(withdraw.clone())))?)
     }
 
@@ -2092,6 +2113,7 @@ impl Sluice<'_> {
             submissions,
             warnings,
             stale: self.seams.state.stale(branch).map(|r| r.remote),
+            waits: self.seams.state.waits(branch)?,
             refused,
             intake_refused,
         })
@@ -2588,6 +2610,10 @@ mod tests {
         fn remove(&self, _: &str, _: &Holder, _: &Rev) -> Result<Landed> {
             unreachable!("a submit removes no branch")
         }
+
+        fn set_aside(&self, _: &str, _: &str, _: &Holder, _: &Rev) -> Result<Landed> {
+            unreachable!("a submit moves no branch aside")
+        }
     }
 
     impl Records for Host {
@@ -2601,6 +2627,19 @@ mod tests {
 
         fn keep_pool_waits(&self, _: &str, _: &BTreeMap<String, String>) -> Result<()> {
             Ok(())
+        }
+
+        fn work(
+            &self,
+            _: &str,
+            _: &sluice_seams::OpenAct,
+            _: &dyn sluice_seams::Hand,
+        ) -> Result<()> {
+            unreachable!("no test here begins an act")
+        }
+
+        fn open_in(&self, _: &str, _: &str) -> Result<Option<Vec<u64>>> {
+            Ok(None)
         }
 
         fn wait_lock<'a>(&'a self, _: &str) -> Result<Box<dyn Guard + 'a>> {
@@ -3169,7 +3208,7 @@ mod tests {
             h.records.borrow().files[crate::records::FINISHED_INDEX],
             index
         );
-        assert!(!h.records.borrow().files.contains_key("log.jsonl"));
+        assert!(!h.records.borrow().files.contains_key("log"));
         assert_eq!(handed(&h, "5:landed"), ["inbox"]);
         let said = h.stores.world.said().join("\n");
         assert!(

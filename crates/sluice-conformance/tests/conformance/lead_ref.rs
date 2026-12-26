@@ -7,8 +7,11 @@ use std::time::Duration;
 
 use sluice_conformance::{policy, Crash, Harness, Rig, BRANCH};
 use sluice_core::branches::RemoveRefusal;
+use sluice_core::line::Line;
 use sluice_core::records::{Event, LandingIntent, State};
-use sluice_core::{Peer, Sluice, Step, SubmitHead, SubmitRequest};
+use sluice_core::{
+    Collect, LeadMoved, Peer, Sluice, Step, SubmitHead, SubmitRefusal, SubmitRequest,
+};
 use sluice_fakes::Unread;
 use sluice_seams::{Holder, Landed, Rev};
 
@@ -54,6 +57,11 @@ fn lead(host: &str, take: u64) -> Holder {
 /// `a` leads the branch, and `b` submitted work of its own to it, so its
 /// head is on the remote.
 fn led_by_a(h: &Harness) -> u64 {
+    led_by_a_for(h, None)
+}
+
+/// [`led_by_a`], where `b`'s submission names `drive`.
+fn led_by_a_for(h: &Harness, drive: Option<&str>) -> u64 {
     assert!(on(h, "a").keeps(BRANCH).unwrap());
     assert_eq!(h.w().lead_ref(BRANCH), Some(lead("a", 1)));
     h.w().be_host("b");
@@ -66,7 +74,7 @@ fn led_by_a(h: &Harness) -> u64 {
         priority: 0,
         subject: None,
         trace: None,
-        drive: None,
+        drive: drive.map(str::to_string),
     };
     let submitted = on(h, "b").submit(&request).expect("submit runs");
     submitted.expect("accepted").id
@@ -262,11 +270,23 @@ fn a_push_carries_the_lease_it_was_decided_on() {
 #[test]
 fn a_push_is_sent_again_only_where_the_remote_never_judged_it() {
     let h = apart();
-    let (one, left) = asleep_before_its_push(&h);
+    let one = led_by_a(&h);
+    on(&h, "a").step(BRANCH).unwrap();
     h.w().next_push_unread(Unread::Lost);
     assert!(on(&h, "a").step(BRANCH).is_err());
     assert_eq!(h.sub(one).state, State::Landing);
+    let left = h.doc().landing.expect("a landing decided");
     assert_eq!(h.tip(), left.from);
+    lands(&h, "a", one);
+    let pushes = h.w().pushes();
+    assert_eq!(pushes.len(), 2);
+    assert_eq!(pushes[0], pushes[1], "the same push, lease and all");
+    assert_eq!(h.tip(), left.to);
+
+    // So is one that a host makes for a push that stopped before it.
+    let h = apart();
+    let (one, left) = asleep_before_its_push(&h);
+    h.w().next_push_unread(Unread::Lost);
     lands(&h, "a", one);
     let pushes = h.w().pushes();
     assert_eq!(pushes.len(), 2);
@@ -290,10 +310,12 @@ fn a_push_is_sent_again_only_where_the_remote_never_judged_it() {
 #[test]
 fn a_push_with_no_read_answer_is_settled_by_reading_the_branch() {
     let h = apart();
-    let (one, left) = asleep_before_its_push(&h);
+    let one = led_by_a(&h);
+    on(&h, "a").step(BRANCH).unwrap();
     h.w().next_push_unread(Unread::Made);
     assert!(on(&h, "a").step(BRANCH).is_err());
     assert_eq!(h.sub(one).state, State::Landing, "not known to have landed");
+    let left = h.doc().landing.expect("a landing decided");
     lands(&h, "a", one);
     assert_eq!(h.sub(one).landed_as, Some(left.to.clone()));
     assert_eq!(h.tip(), left.to);
@@ -306,4 +328,130 @@ fn a_push_with_no_read_answer_is_settled_by_reading_the_branch() {
         on(&h, "b").step(BRANCH).unwrap();
     }
     assert_eq!(h.w().delivered_to("agent-a").len(), 1);
+}
+
+/// satisfies: `one-lead-advances-a-branch-at-a-time@49c042012573`: a host
+/// whose store does not sync with the lead's submits nothing and lands
+/// nothing, and is told who leads. A move of the lead from another holder
+/// than the one that stands changes nothing. A move from the one that stands
+/// makes this host the lead, names what stays behind in the store that led
+/// it where this computer keeps a copy, and this host's submit is taken.
+#[test]
+fn another_store_is_refused_and_told_who_leads() {
+    for open in [Some(vec![4, 5]), None] {
+        let h = apart();
+        let theirs = Holder {
+            client: "another-store".into(),
+            host: "box".into(),
+            take: 7,
+        };
+        h.w().set_lead_ref(BRANCH, Some(theirs.clone()));
+        if let Some(open) = &open {
+            h.w().keeps_store(BRANCH, &theirs.client, open);
+        }
+        let s = on(&h, "b");
+        assert_eq!(s.named_lead(BRANCH).unwrap(), Some(theirs.clone()));
+        h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+        h.w().from_host("unit/a", "b");
+        let request = SubmitRequest {
+            head: SubmitHead::Worktree(h.place("unit/a")),
+            branch: BRANCH.into(),
+            after: Vec::new(),
+            priority: 0,
+            subject: None,
+            trace: None,
+            drive: None,
+        };
+        let refused = s.submit(&request).unwrap().unwrap_err();
+        assert_eq!(refused, SubmitRefusal::Led(theirs.clone()));
+        assert!(!s.keeps(BRANCH).unwrap(), "it lands nothing");
+
+        let shown = lead("box", 6);
+        let held = s.move_lead(BRANCH, &shown).unwrap();
+        assert_eq!(held, LeadMoved::Held(Some(theirs.clone())));
+        assert_eq!(h.w().lead_ref(BRANCH), Some(theirs.clone()));
+
+        let moved = s.move_lead(BRANCH, &theirs).unwrap();
+        assert_eq!(
+            moved,
+            LeadMoved::Here {
+                take: 8,
+                left: open
+            }
+        );
+        assert_eq!(h.w().lead_ref(BRANCH), Some(lead("b", 8)));
+        let one = s.submit(&request).unwrap().unwrap().id;
+        lands(&h, "b", one);
+    }
+}
+
+/// satisfies: `one-lead-advances-a-branch-at-a-time@49c042012573`: a host
+/// that signs with a key which the branch does not list never moves its lead.
+#[test]
+fn a_host_the_branch_does_not_accept_moves_no_lead() {
+    let h = apart();
+    let theirs = lead("box", 3);
+    h.w().set_lead_ref(BRANCH, Some(theirs.clone()));
+    h.w().be_host("b");
+    h.w().key_unlisted(true);
+    let moved = on(&h, "b").move_lead(BRANCH, &theirs).unwrap();
+    assert_eq!(moved, LeadMoved::NotAccepted);
+    assert_eq!(h.w().lead_ref(BRANCH), Some(theirs));
+}
+
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`:
+/// the host that decided an outcome stops before it could record its
+/// delivery. The next lead records it, under the same key.
+#[test]
+fn the_next_lead_records_an_owed_delivery() {
+    let h = apart();
+    h.w().sync_store("team");
+    let one = led_by_a_for(&h, Some("team"));
+    h.w().fail_store_adds("team", Some("the disk is full"));
+    lands(&h, "a", one);
+    let owed = |host: &str| {
+        let s = on(&h, host);
+        let read = s.seams().state.read(BRANCH).unwrap();
+        s.undelivered(&Line::load(BRANCH, read).unwrap()).len()
+    };
+    assert_eq!(owed("a"), 1);
+    h.w().fail_store_adds("team", None);
+    the_lease_passes(&h, "b");
+    on(&h, "b").step(BRANCH).unwrap();
+    assert_eq!(owed("b"), 0);
+    let key = format!("this-repository:{BRANCH}:{one}:landed");
+    let events = h.w().store_events("team");
+    let of = |e: &&sluice_seams::NumberedEvent| {
+        e.event.name == "Delivery" && e.event.args["key"] == key.as_str()
+    };
+    assert_eq!(events.iter().filter(of).count(), 1, "{events:?}");
+}
+
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`:
+/// once the lead of a branch moved to another store, what is owed of it stays
+/// in the store that decided it, and its reader still collects it there.
+#[test]
+fn a_moved_branch_leaves_what_is_owed_in_its_old_store() {
+    let h = apart();
+    let one = led_by_a(&h);
+    lands(&h, "a", one);
+    // The host that it was submitted on records it.
+    on(&h, "b").step(BRANCH).unwrap();
+    let owed = || {
+        let s = on(&h, "b");
+        let me = s.seams().driver.session(&h.place("unit/a")).unwrap().from;
+        let owed = s.owed(&me, Collect::All).unwrap();
+        let ids = owed.outcomes.iter().map(|o| o.submission.id);
+        ids.collect::<Vec<_>>()
+    };
+    let before = owed();
+    let elsewhere = Holder {
+        client: "another-store".into(),
+        host: "studio".into(),
+        take: 9,
+    };
+    h.w().set_lead_ref(BRANCH, Some(elsewhere));
+    assert!(!on(&h, "b").keeps(BRANCH).unwrap());
+    assert_eq!(before, [one]);
+    assert_eq!(owed(), before);
 }

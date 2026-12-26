@@ -2445,6 +2445,20 @@ pub trait Branch {
     /// and its lead ref with it in one push. A branch that nobody leads goes
     /// for any host.
     fn remove(&self, branch: &str, by: &Holder, expected: &Rev) -> Result<Landed>;
+
+    /// Each revision that a branch of this name is at in the host's own refs
+    /// and on each remote as last asked, with no fetch; none where the name
+    /// is free.
+    fn revisions_of(&self, name: &str) -> Result<Vec<Rev>> {
+        Ok(self.held(name)?.into_iter().collect())
+    }
+
+    /// Move the branch aside to the free name `to` as `by`, its lead, only
+    /// while it is at `expected`: one push makes `to` there and removes the
+    /// branch and its lead ref, all or nothing. The host's own copy moves
+    /// with it, at the commit that it holds. A branch that nobody leads
+    /// moves for any host.
+    fn set_aside(&self, branch: &str, to: &str, by: &Holder, expected: &Rev) -> Result<Landed>;
 }
 
 // ---------------------------------------------------------------------------
@@ -2913,6 +2927,15 @@ pub trait Deliveries {
     /// Say `line` on the host's log: where a hand-over reached, who
     /// confirmed, and a commit that failed.
     fn say(&self, line: &str);
+
+    /// When this host last tried to record the delivery `key` in `drive`'s
+    /// store and could not; none where it did not fail since the host's
+    /// process started, which alone keeps it.
+    fn failed_at(&self, drive: &str, key: &str) -> Option<String>;
+
+    /// Keep that a try of `key` failed at `at`, or, with none, that the
+    /// delivery stands.
+    fn note_failed(&self, drive: &str, key: &str, at: Option<&str>);
 }
 
 /// A reference to deliveries is deliveries, so the core's adapter of one
@@ -2936,6 +2959,14 @@ impl<T: Deliveries + ?Sized> Deliveries for &T {
 
     fn say(&self, line: &str) {
         (**self).say(line)
+    }
+
+    fn failed_at(&self, drive: &str, key: &str) -> Option<String> {
+        (**self).failed_at(drive, key)
+    }
+
+    fn note_failed(&self, drive: &str, key: &str, at: Option<&str>) {
+        (**self).note_failed(drive, key, at)
     }
 }
 
@@ -2973,6 +3004,12 @@ impl Deliveries for NoStores {
     fn say(&self, line: &str) {
         eprintln!("{line}");
     }
+
+    fn failed_at(&self, _drive: &str, _key: &str) -> Option<String> {
+        None
+    }
+
+    fn note_failed(&self, _drive: &str, _key: &str, _at: Option<&str>) {}
 }
 
 /// The approvals that the host reads of its drives' stores: who approved an
@@ -3375,6 +3412,15 @@ pub struct SignedRun {
     pub bundle: Option<String>,
 }
 
+/// A decision that waits for the order of its store, which the cloud gives.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waits {
+    /// When the first that waits was decided.
+    pub since: String,
+    /// What waits: `#4's landing`.
+    pub what: String,
+}
+
 /// What a branch's gate makes of results that this computer signed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Signed {
@@ -3419,6 +3465,145 @@ pub struct KeptHere {
     /// The submission that work which no check reads waits behind, and why.
     /// It is read again where it is lost.
     pub waits_behind: BTreeMap<u64, (u64, BesideWhy)>,
+}
+
+/// What an act outside the queue does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActKind {
+    /// Moves a branch on its remote.
+    PushRef,
+    /// Asks a pool for a job.
+    Dispatch,
+    /// Posts a check to a commit on the forge.
+    CheckRun,
+    /// Writes a comment on a pull request.
+    Comment,
+    /// Reports to another tool.
+    Report,
+}
+
+/// How an act ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActResult {
+    /// It was done.
+    Done,
+    /// It was not.
+    Failed,
+    /// It took longer than its limit, so it may have been done.
+    TimedOut,
+    /// Nothing could tell whether it was done.
+    Unknown,
+}
+
+impl From<ActKind> for v8::ActKind {
+    fn from(kind: ActKind) -> v8::ActKind {
+        match kind {
+            ActKind::PushRef => v8::ActKind::PushRef,
+            ActKind::Dispatch => v8::ActKind::Dispatch,
+            ActKind::CheckRun => v8::ActKind::CheckRun,
+            ActKind::Comment => v8::ActKind::Comment,
+            ActKind::Report => v8::ActKind::Report,
+        }
+    }
+}
+
+impl From<&v8::ActKind> for ActKind {
+    fn from(kind: &v8::ActKind) -> ActKind {
+        match kind {
+            v8::ActKind::PushRef => ActKind::PushRef,
+            v8::ActKind::Dispatch => ActKind::Dispatch,
+            v8::ActKind::CheckRun => ActKind::CheckRun,
+            v8::ActKind::Comment => ActKind::Comment,
+            v8::ActKind::Report => ActKind::Report,
+        }
+    }
+}
+
+impl From<ActResult> for v8::ActResult {
+    fn from(result: ActResult) -> v8::ActResult {
+        match result {
+            ActResult::Done => v8::ActResult::Done,
+            ActResult::Failed => v8::ActResult::Failed,
+            ActResult::TimedOut => v8::ActResult::TimedOut,
+            ActResult::Unknown => v8::ActResult::Unknown,
+        }
+    }
+}
+
+/// An act outside the branch's queue that began and has no recorded end
+/// (`an-act-with-no-recorded-end-is-looked-at-before-it-is-repeated@a7a4a351f5bc`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenAct {
+    /// Its id. An act that is tried again has a new one.
+    pub id: String,
+    /// What it does.
+    pub kind: ActKind,
+    /// What it acts on, whole, so that it can be looked at and made again
+    /// from this alone.
+    pub target: String,
+}
+
+/// What an act came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActCame {
+    /// How it ended.
+    pub result: ActResult,
+    /// Why, where it was not done.
+    pub why: Option<String>,
+    /// The id that the forge gave it.
+    pub forge_id: Option<String>,
+}
+
+impl ActCame {
+    /// It was done.
+    pub fn done() -> ActCame {
+        ActCame {
+            result: ActResult::Done,
+            why: None,
+            forge_id: None,
+        }
+    }
+
+    /// It was not done, for `why`.
+    pub fn failed(why: impl Into<String>) -> ActCame {
+        ActCame {
+            result: ActResult::Failed,
+            why: Some(why.into()),
+            forge_id: None,
+        }
+    }
+
+    /// It may have been done, and nothing could tell, for `why`.
+    pub fn unknown(why: impl Into<String>) -> ActCame {
+        ActCame {
+            result: ActResult::Unknown,
+            why: Some(why.into()),
+            forge_id: None,
+        }
+    }
+}
+
+/// What a look at an act that may have happened found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Looked {
+    /// It happened, and came to this.
+    Happened(ActCame),
+    /// It did not.
+    NotDone,
+    /// Nothing can tell, for this reason.
+    Unknown(String),
+}
+
+/// What makes an act: whoever does the work that it belongs to
+/// ([`State::work`]).
+pub trait Hand {
+    /// Makes `act`. A failure is a call whose answer was not read, or a stop.
+    fn run(&self, act: &OpenAct) -> Result<ActCame>;
+
+    /// Looks, at what `act` changes, whether it happened. It changes nothing.
+    fn look(&self, act: &OpenAct) -> Result<Looked>;
 }
 
 /// The decisions of one write, as the branch's one store takes them.
@@ -3483,6 +3668,14 @@ pub trait State {
     /// last ask fetched them, with no fetch: what a reader's tick that
     /// decides nothing reads. A round reads with [`State::read`].
     fn read_held(&self, branch: &str) -> Result<Snapshot>;
+
+    /// Since when a decision of the branch waits for the order of the store
+    /// that it is in, and which; `None` where none waits. What a reader is
+    /// shown of the branch meanwhile holds nothing of it
+    /// ([`State::read_held`]).
+    fn waits(&self, _branch: &str) -> Result<Option<Waits>> {
+        Ok(None)
+    }
 
     /// Why the records the branch keeps elsewhere are read as last
     /// fetched: the refusal of the last ask of their remote, while it
@@ -3673,6 +3866,14 @@ pub trait State {
     /// files that they name, and the submitters, are kept before them.
     fn commit(&self, branch: &str, commit: StoreCommit) -> Result<Written>;
 
+    /// Has `hand` make `act` of `branch`, which began and has no recorded
+    /// end, on this thread, and gives back once its end is recorded. One
+    /// that this process did not begin is looked at first, and made only
+    /// where it did not happen. Another thread that works at it already goes
+    /// on alone. The branch's queue goes on meanwhile
+    /// (`a-call-that-can-wait-never-holds-a-queue@86cf773b3995`).
+    fn work(&self, branch: &str, act: &OpenAct, hand: &dyn Hand) -> Result<()>;
+
     /// Keep what the work of `submission`, of `branch`, waits behind. It is
     /// kept on this computer alone, and [`State::read`] gives it back in the
     /// submission's document.
@@ -3708,6 +3909,11 @@ pub trait State {
     fn own_results(&self, branch: &str, ask: &ResultAsk) -> Result<Vec<u8>> {
         self.results_for(branch, ask)
     }
+
+    /// The open submissions of `branch` in the store whose copy has the
+    /// client id `client`, by number: what stays behind in it where the lead
+    /// moves to another store. None where this computer keeps no such store.
+    fn open_in(&self, branch: &str, client: &str) -> Result<Option<Vec<u64>>>;
 
     /// Whether `branch`'s gate at `at`, the revision a round read it at,
     /// would count a run this host signs: the host signs as a signer the

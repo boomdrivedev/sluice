@@ -17,24 +17,27 @@ use std::sync::{Arc, Condvar, Mutex};
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Duration as Span, TimeZone, Utc};
 use sluice_core::line::Line as BranchLine;
+use sluice_core::machine::act::end_of;
 use sluice_core::machine::results::{lines_of, run_of, signed_of, Stood};
-use sluice_core::machine::{alive, replay, with_kept, Brought};
+use sluice_core::machine::{
+    alive, new_id, replay, with_kept, Branch as QueueBranch, Brought, Turn,
+};
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{parse_lines, to_line, ResultKind, ResultLine};
 use sluice_core::{Clock, Seams, Sluice};
 use sluice_events::v8;
 use sluice_seams::NumberedEvent;
 use sluice_seams::{
-    Adopted, Alive, Approval, Approvals, AtBound, BaseCheck, BesideWhy, Branch, Changes,
+    ActCame, Adopted, Alive, Approval, Approvals, AtBound, BaseCheck, BesideWhy, Branch, Changes,
     CheckFigures, CheckedOut, Checkout, ContestingCommit, Cost, DeclaredCost, Deliveries, Delivery,
-    Driver, Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, Holder, HostCopy,
-    HostRun, KeptHere, KeptOutTask, Landed, LandingCommit, LastResult, Listed, Listing, Merges,
-    Moved, Network, NotRun, Notification, Outcome, Over, Part, Place, PreviewPlace, Progress,
-    Proof, ReadRefused, Reading, Reads, ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev,
-    RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Session, SessionPlace, Setting,
-    Settings, SettingsRefusal, Signed, SignedRun, Snapshot, Source, StartFailed, State, Stopped,
-    StoreCommit, StoreEvent, Submitter, Taken, TaskLog, TaskProgress, TaskResult, TaskState, Tests,
-    Tree as SettingsTree, TreeRead, Unanswered, WorkflowsOf, Written,
+    Driver, Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, Hand, Holder,
+    HostCopy, HostRun, KeptHere, KeptOutTask, Landed, LandingCommit, LastResult, Listed, Listing,
+    Looked, Merges, Moved, Network, NotRun, Notification, OpenAct, Outcome, Over, Part, Place,
+    PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure, ReleasePolicy,
+    Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Session,
+    SessionPlace, Setting, Settings, SettingsRefusal, Signed, SignedRun, Snapshot, Source,
+    StartFailed, State, Stopped, StoreCommit, StoreEvent, Submitter, Taken, TaskLog, TaskProgress,
+    TaskResult, TaskState, Tests, Tree as SettingsTree, TreeRead, Unanswered, WorkflowsOf, Written,
 };
 
 /// A lock of the fakes' shared state, which a thread's panic does not
@@ -630,9 +633,11 @@ struct Inner {
     /// Each decision of each branch, in the order that they were written.
     events: Vec<v8::Decided>,
     crash_writes: usize,
+    /// The acts that began in this process and that nothing worked at yet.
+    acts_begun: BTreeSet<String>,
     interfere: usize,
-    /// What another process does before an act waits for a branch's lock.
-    before_waiting: Option<Arc<dyn Fn(&World) + Send + Sync>>,
+    /// What another process does before the next commit.
+    before_commit: Option<BeforeCommit>,
     // the deliveries of each drive's store
     /// Each drive's store, by the host that keeps it and the drive's id: its
     /// delivery events in the order added. A drive whose store syncs is
@@ -645,6 +650,12 @@ struct Inner {
     store_read_fails: BTreeMap<String, String>,
     /// The drives whose store's adds fail from now, each with its words.
     store_add_fails: BTreeMap<String, String>,
+    /// When each host last failed to record a delivery, by the host, the
+    /// drive and the delivery's key.
+    deliveries_failed: BTreeMap<(String, String, String), String>,
+    /// The open submissions of a branch in another store of this computer,
+    /// by the branch and the client id of that store.
+    open_elsewhere: BTreeMap<(String, String), Vec<u64>>,
     /// Each line said on the host's log, in order.
     said: Vec<String>,
     /// The drives whose deliveries are held, and the wait for a hold to be
@@ -1198,6 +1209,13 @@ impl World {
         self.0.locked().leads.get(branch).cloned()
     }
 
+    /// This computer keeps another store too, whose copy has the client id
+    /// `client`, with `open` submissions of `branch` in it.
+    pub fn keeps_store(&self, branch: &str, client: &str, open: &[u64]) {
+        let of = (branch.into(), client.into());
+        self.0.locked().open_elsewhere.insert(of, open.to_vec());
+    }
+
     /// The branch's lead ref names `holder` from now, or is gone with
     /// `None`, written there by none of the world's hosts.
     pub fn set_lead_ref(&self, branch: &str, holder: Option<Holder>) {
@@ -1234,8 +1252,7 @@ impl World {
     }
 
     /// From now, `host` is a pool's machine in the checkout it just made,
-    /// as a GitHub runner's of one revision or a CodeBuild sign build's
-    /// empty repository: it reads none of the records a remote keeps, and,
+    /// as a GitHub runner's of one revision: it reads none of the records a remote keeps, and,
     /// holding no revision of a branch to read the branch's remote from,
     /// no ask of one branch or of its work brings them. Its ask of every
     /// remote ([`Branch::ask_every_remote`]) brings them, and it reads
@@ -2991,7 +3008,9 @@ impl World {
     /// names, where nothing asks that they are signed.
     fn record(inner: &mut Inner, decided: &v8::Decided, revision: Option<&Rev>, files: &Brought) {
         let branch = decided.branch.0.clone().unwrap_or_default();
-        let signed: Vec<_> = decided.changes.iter().filter_map(signed_of).collect();
+        // A run that a forge signed is read by the results beside it.
+        let signed = decided.changes.iter().filter_map(signed_of);
+        let signed: Vec<_> = signed.filter(|r| r.payload_type == FAKE_RESULTS).collect();
         for run in &signed {
             let digit = |b: u8| (b as char).to_digit(16).unwrap_or_default() as u8;
             let pairs = run.payload.as_bytes().chunks(2);
@@ -3380,11 +3399,10 @@ impl World {
         self.0.locked().interfere += 1;
     }
 
-    /// Run `then` each time an act that waits for a branch's lock, a submit
-    /// among them, is about to take it: what another process does between
-    /// that act's reading and its write.
-    pub fn before_waiting(&self, then: impl Fn(&World) + Send + Sync + 'static) {
-        self.0.locked().before_waiting = Some(Arc::new(then));
+    /// Runs `then` once, before the next commit: what another process does
+    /// between a command's reading and its write.
+    pub fn before_commit(&self, then: impl FnOnce(&World) + Send + 'static) {
+        self.0.locked().before_commit = Some(Box::new(then));
     }
 
     /// The next number the records give is `n`: a branch whose records are
@@ -3859,6 +3877,21 @@ impl Deliveries for FakeDeliveries {
     fn say(&self, line: &str) {
         self.0 .0.locked().said.push(line.into());
     }
+
+    fn failed_at(&self, drive: &str, key: &str) -> Option<String> {
+        let inner = self.0 .0.locked();
+        let of = (inner.host.clone(), drive.into(), key.into());
+        inner.deliveries_failed.get(&of).cloned()
+    }
+
+    fn note_failed(&self, drive: &str, key: &str, at: Option<&str>) {
+        let mut inner = self.0 .0.locked();
+        let of = (inner.host.clone(), drive.into(), key.into());
+        match at {
+            Some(at) => inner.deliveries_failed.insert(of, at.into()),
+            None => inner.deliveries_failed.remove(&of),
+        };
+    }
 }
 
 impl Branch for FakeBranch {
@@ -4298,6 +4331,39 @@ impl Branch for FakeBranch {
         inner.refs.remove(branch);
         inner.leads.remove(branch);
         Ok(World::pushed(&mut inner, branch, pushed))
+    }
+
+    /// A branch kept on a remote stands there under its new name, and this
+    /// host's copy of it moves with it.
+    fn set_aside(&self, branch: &str, to: &str, by: &Holder, expected: &Rev) -> Result<Landed> {
+        let mut inner = self.0 .0.locked();
+        if inner.crash == Some(Crash::BeforeMove) {
+            inner.crash = None;
+            bail!("crashed before moving {branch} aside");
+        }
+        if inner.refs.contains_key(to) {
+            bail!("{to} is there already");
+        }
+        let pushed = match World::push(&mut inner, branch, by, expected, None) {
+            Push::Goes(pushed) => pushed,
+            Push::Ends(landed) => return Ok(landed),
+        };
+        inner.refs.remove(branch);
+        inner.leads.remove(branch);
+        inner.refs.insert(to.into(), expected.clone());
+        if let Some(copy) = World::copy_here(&inner, branch) {
+            let host = inner.host.clone();
+            inner.copies.insert((host.clone(), branch.into()), None);
+            inner.copies.insert((host, to.into()), copy);
+            inner.remote.insert(to.into(), None);
+            World::bring(&mut inner, to);
+        }
+        let landed = World::pushed(&mut inner, branch, pushed);
+        if inner.crash == Some(Crash::AfterMove) {
+            inner.crash = None;
+            bail!("crashed after moving {branch} aside");
+        }
+        Ok(landed)
     }
 }
 
@@ -5883,6 +5949,12 @@ impl Drop for FakeGuard<'_> {
     }
 }
 
+/// What another process does before a commit.
+type BeforeCommit = Box<dyn FnOnce(&World) + Send>;
+
+/// The type of what the fakes sign: the results' lines, as hex.
+const FAKE_RESULTS: &str = "sluice/fake-results";
+
 /// The name of `path` under the finished records, if it is one of them.
 fn finished_name(path: &str) -> Option<&str> {
     path.strip_prefix(sluice_seams::FINISHED)?.strip_prefix('/')
@@ -5992,10 +6064,6 @@ impl State for FakeState {
     }
 
     fn wait_lock<'a>(&'a self, branch: &str) -> Result<Box<dyn Guard + 'a>> {
-        let then = self.0 .0.locked().before_waiting.clone();
-        if let Some(then) = then {
-            then(&self.0);
-        }
         // One thread: a held lock would never be let go.
         self.lock(branch)?
             .ok_or_else(|| anyhow!("{branch}'s lock is held, and nothing here lets it go"))
@@ -6073,15 +6141,15 @@ impl State for FakeState {
     /// passed over exactly where the branch, or the count of numbers, moved
     /// from what it was made on.
     fn commit(&self, branch: &str, commit: StoreCommit) -> Result<Written> {
+        let then = self.0 .0.locked().before_commit.take();
+        if let Some(then) = then {
+            then(&self.0);
+        }
         let read = self.read_held(branch)?;
         let mut inner = self.0 .0.locked();
         if inner.crash_writes > 0 {
             inner.crash_writes -= 1;
             bail!("crashed before writing {branch}'s records");
-        }
-        // As the real store: a write needs the branch's lock.
-        if !inner.locks.contains(branch) {
-            bail!("writing {branch}'s records without holding its lock");
         }
         if inner.interfere > 0 {
             inner.interfere -= 1;
@@ -6126,12 +6194,67 @@ impl State for FakeState {
             inner.logs.extend(at.zip(texts));
         }
         inner.next_id = next;
+        let changes_of = commit.decided.iter().flat_map(|d| &d.changes);
+        let begun = changes_of.filter_map(|change| match change {
+            v8::Change::ActStarted { act, .. } => Some(act.0.clone()),
+            _ => None,
+        });
+        let begun: Vec<String> = begun.collect();
+        inner.acts_begun.extend(begun);
         for kept in commit.submitters {
             let here = inner.kept_here.entry((client.clone(), branch.into()));
             here.or_default().submitters.insert(kept.submission, kept);
         }
         inner.events.extend(commit.decided);
         Ok(Written::Written(World::put(&mut inner, branch, changes)))
+    }
+
+    /// The act is made at once, on the thread that asks. One that a stopped
+    /// process or another host began is looked at first, as the real queues
+    /// have it. A call that fails stands for the process's own end, so the
+    /// act stays open.
+    fn work(&self, branch: &str, act: &OpenAct, hand: &dyn Hand) -> Result<()> {
+        let begun_here = self.0 .0.locked().acts_begun.remove(&act.id);
+        let looked = match begun_here {
+            true => Looked::NotDone,
+            false => hand.look(act)?,
+        };
+        let came = match looked {
+            Looked::Happened(came) => came,
+            Looked::NotDone => hand.run(act)?,
+            Looked::Unknown(why) => ActCame::unknown(why),
+        };
+        loop {
+            let read = self.read_held(branch)?;
+            let read_at = read.version;
+            let turn = {
+                let inner = self.0 .0.locked();
+                Turn {
+                    at: inner.now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                    id: new_id(&inner.host, branch),
+                    host: inner.host.clone(),
+                    client: inner.host.clone(),
+                    repository: "o/r".into(),
+                    outputs: String::new(),
+                }
+            };
+            let state = QueueBranch {
+                line: BranchLine::load(branch, read)?,
+                turn,
+                stood: Default::default(),
+            };
+            let commit = StoreCommit {
+                read_at,
+                decided: end_of(&state, act, came.clone()),
+                ..StoreCommit::default()
+            };
+            if commit.decided.is_empty() {
+                return Ok(());
+            }
+            if let Written::Written(_) = self.commit(branch, commit)? {
+                return Ok(());
+            }
+        }
     }
 
     fn keep_wait_behind(
@@ -6339,6 +6462,11 @@ impl State for FakeState {
         Ok(())
     }
 
+    fn open_in(&self, branch: &str, client: &str) -> Result<Option<Vec<u64>>> {
+        let of = (branch.into(), client.into());
+        Ok(self.0 .0.locked().open_elsewhere.get(&of).cloned())
+    }
+
     fn next_number(&self, _branch: &str) -> Result<u64> {
         Ok(self.0 .0.locked().next_id)
     }
@@ -6361,7 +6489,7 @@ impl State for FakeState {
         let runs = inner.signer.iter().filter(|_| !counted.is_empty());
         let runs = runs.map(|signer| SignedRun {
             signer: signer.clone(),
-            payload_type: "sluice/fake-results".into(),
+            payload_type: FAKE_RESULTS.into(),
             payload: counted.iter().map(|b| format!("{b:02x}")).collect(),
             signatures: vec![(None, "ZmFrZQ==".into())],
             system: None,

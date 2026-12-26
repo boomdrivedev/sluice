@@ -4,21 +4,22 @@
 use sluice_events::v8;
 use sluice_seams::{Alive, Cost, HostRoom};
 
+use super::wire::count;
+
 /// The sign of life of `alive`, with the `room` that its own count holds.
 pub(crate) fn said(alive: &Alive, room: &HostRoom) -> v8::Change {
-    let number = |n: u64| v8::Count(n.try_into().unwrap_or(i64::MAX));
     let cost = |c: &Cost| v8::Room {
-        cores: number(c.cores as u64),
-        memory_bytes: number(c.memory),
+        cores: count(c.cores),
+        memory_bytes: count(c.memory),
     };
     v8::Change::HostAlive {
         allocation: cost(&room.allocation),
-        bound: number(alive.bound),
+        bound: count(alive.bound),
         drained: v8::Bool(alive.drained),
-        held: number(alive.held),
+        held: count(alive.held),
         holds: cost(&room.holds),
         host: v8::Name(alive.host.clone()),
-        share: number(room.share as u64),
+        share: count(room.share),
         signer: v8::NameOrNone(alive.signer.clone()),
         system: v8::NameOrNone(alive.system.clone()),
         systems: alive.systems.iter().cloned().map(v8::Name).collect(),

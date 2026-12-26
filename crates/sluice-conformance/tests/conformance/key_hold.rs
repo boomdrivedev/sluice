@@ -289,7 +289,7 @@ fn a_failure_beside_a_key_the_tree_lacks_is_told_and_holds_nothing() {
     assert!(h.results().iter().all(|r| r.task != "a:test"));
     assert!(held_lines(&h).is_empty());
     assert_eq!(h.doc().key_held, None);
-    let log = String::from_utf8(h.files()["log.jsonl"].clone()).unwrap();
+    let log = String::from_utf8(h.files()["log"].clone()).unwrap();
     assert!(!log.contains("the branch holds"), "{log}");
 }
 

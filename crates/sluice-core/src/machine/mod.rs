@@ -20,7 +20,7 @@
 //! changes that an event can hold are the closed list [`Change`], and the
 //! acts are the closed list [`Job`].
 
-mod act;
+pub mod act;
 pub mod alive;
 pub mod asks;
 mod change;
@@ -42,35 +42,28 @@ mod tests;
 pub mod things;
 mod wire;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use sluice_events::v8;
 use sluice_seams::{Changes, ReleaseFailure, Snapshot};
 use weir_decide::{Act, Decide, Decision, End, Message};
 
+pub use crate::turns::new_id;
 pub use act::{Job, Merge, Outcome};
 pub use change::{
     Change, Detail, Judged, Landed, NewSubmission, RunRead, RunRef, Taken, WhyDropped,
 };
 pub use record::{with_kept, Files};
+pub use sluice_seams::{ActCame, ActKind, ActResult, OpenAct};
 pub use sluice_seams::{Brought, Printed};
+pub use things::BranchKey;
 pub(crate) use wire::event_id;
 pub use wire::output_digest;
 
 use crate::line::Line;
 use crate::ops::{AmendRefusal, SubmitRefusal, WithdrawRefusal};
 use crate::records::SystemRun;
-
-/// A branch that sluice lands on, by its name in Git.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct BranchName(pub String);
-
-impl fmt::Display for BranchName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
 
 /// The turn that a state is read for: its time, the id that its event takes
 /// and the host that decides. The function reads no clock and makes no id,
@@ -100,6 +93,23 @@ pub struct Branch {
     pub line: Line,
     /// The turn it was read for.
     pub turn: Turn,
+    /// What the store holds beside the records.
+    pub stood: Stood,
+}
+
+/// What the queue of a branch reads of its store beside the records, for the
+/// events that it writes itself and for those that it is asked to write.
+/// Whoever decides beside the queue has none of it.
+#[derive(Clone, Debug, Default)]
+pub struct Stood {
+    /// The store's copy that alone keeps the branch, where it has no remote.
+    pub owner: Option<String>,
+    /// The last event of each open act.
+    pub last: BTreeMap<things::Thing, String>,
+    /// The last number of a submission in the count that the branch is in.
+    pub last_number: Option<i64>,
+    /// The last decisions of the branch that were passed over, by their ids.
+    pub passed_over: Vec<String>,
 }
 
 /// What a caller asks of a branch.
@@ -179,6 +189,11 @@ pub enum Request {
     ReadAgain(facts::ReadFact),
     /// To say that no carrier took an outcome.
     NotDelivered(facts::NotDelivered),
+    /// To write what the function decided on the branch as it stood at a
+    /// version, all or none.
+    Commit(Commit),
+    /// To begin an act outside the queue.
+    Begin(act::Begin),
     /// To lead the branch from here on.
     TakeLead {
         /// What the branch's lead ref counts already, 0 where it names no
@@ -193,6 +208,9 @@ pub enum Request {
     Made(facts::Made),
     /// To say that sluice removed the branch.
     Removed,
+    /// To say that sluice moved the branch aside, to the ref of this full
+    /// name.
+    SetAside(String),
     /// To say what the host's own copy of the branch came to.
     Copied(facts::Copied),
     /// To say that the protection refused a write.
@@ -201,6 +219,20 @@ pub enum Request {
     Released(facts::Released),
     /// To say what the profile kept of a preview's release that failed.
     ReleaseKept(String, ReleaseFailure),
+}
+
+/// What the function decided on a branch as it stood at a version. A round
+/// reads and decides beside the queue, since what it reads can wait, and the
+/// queue takes its events where the branch still stands there. So each is what
+/// the function gives in the turn that writes it.
+#[derive(Clone, Debug)]
+pub struct Commit {
+    /// The version, or none for facts, which rest on nothing.
+    pub read_at: Option<u64>,
+    /// The events, in order. Each names an act that it begins.
+    pub decided: Vec<v8::Decided>,
+    /// The files that they name.
+    pub brought: Brought,
 }
 
 /// Why the function refuses a message. A refusal changes nothing.
@@ -263,6 +295,9 @@ pub struct Decided {
     pub changes: Vec<Change>,
     /// The files that the event names.
     pub brought: Brought,
+    /// The id of the request that it is of, which every event of one answer
+    /// has; none for an event of no request.
+    pub cause: Option<String>,
 }
 
 /// Two events are the same where the store would hold the same of them. The
@@ -284,7 +319,7 @@ impl Eq for Decided {}
 pub struct Machine;
 
 impl Decide for Machine {
-    type Thing = BranchName;
+    type Thing = BranchKey;
     type State = Branch;
     type Request = Request;
     type Refusal = Refusal;
@@ -294,15 +329,20 @@ impl Decide for Machine {
 
     fn decide(
         &self,
-        _: &BranchName,
+        _: &BranchKey,
         branch: &Branch,
         message: &Message<Machine>,
     ) -> Result<Decision<Machine>, Refusal> {
         let mut draft = Draft::of(branch);
         match message {
+            Message::Request {
+                id,
+                request: Request::Commit(commit),
+            } => return committed(branch, id, commit),
             Message::Request { id, request } => {
                 // A repeat of the request is known by the event's own id.
                 draft.turn.id.clone_from(id);
+                draft.cause = Some(id.clone());
                 match request {
                     Request::Submit(submit) => queue::submit(&mut draft, submit)?,
                     Request::Amend(amend) => queue::amend(&mut draft, amend)?,
@@ -352,6 +392,8 @@ impl Decide for Machine {
                     Request::ReadAgain(read) => {
                         draft.change(Change::ReadAgain(read.clone()));
                     }
+                    Request::Commit(_) => {}
+                    Request::Begin(begin) => act::begin(&mut draft, begin),
                     Request::TakeLead { above } => {
                         facts::take_lead(&mut draft, *above);
                     }
@@ -359,6 +401,7 @@ impl Decide for Machine {
                     Request::Accept(accept) => facts::accept(&mut draft, accept)?,
                     Request::Made(made) => facts::made(&mut draft, made),
                     Request::Removed => facts::removed(&mut draft),
+                    Request::SetAside(to) => facts::set_aside(&mut draft, to),
                     Request::Copied(copied) => facts::copied(&mut draft, copied),
                     Request::Protected(write) => facts::protected(&mut draft, write),
                     Request::Released(released) => facts::released(&mut draft, released),
@@ -367,22 +410,82 @@ impl Decide for Machine {
                     }
                 }
             }
-            Message::Ended {
-                act,
-                end: End::Done(outcome),
-            } => {
-                if let Job::Merge(merge) = act.job() {
+            Message::Ended { act, end } => match (act.job(), end) {
+                (Job::Merge(merge), End::Done(outcome)) => {
                     forming::merged(&mut draft, merge, outcome);
                 }
+                (Job::Read(_), End::Done(Outcome::Read(Some(read)))) => {
+                    act::branch_read(&mut draft, read);
+                }
+                (Job::Merge(_) | Job::Read(_), _) => {}
+                (Job::Outside(open), end) => act::ended(&mut draft, open, end),
+            },
+            // Only the lead goes on with an act, whoever began it.
+            Message::Unfinished(act) if draft.leads() => {
+                return Ok(Decision::new().retry(act.clone()));
             }
-            Message::Ended { .. } | Message::Unfinished(_) | Message::Stored(_) | Message::News => {
-            }
+            Message::News => act::news(&mut draft),
+            Message::Unfinished(_) | Message::Stored(_) => {}
         }
         Ok(draft.decision())
     }
 
-    fn unfinished(&self, _: &Branch) -> Vec<Act<Job>> {
-        Vec::new()
+    fn unfinished(&self, branch: &Branch) -> Vec<Act<Job>> {
+        let open = &branch.line.doc.open_acts;
+        open.iter().map(act::act_of).collect()
+    }
+}
+
+/// The decision that writes `commit`, the request `id`.
+fn committed(branch: &Branch, id: &str, commit: &Commit) -> Result<Decision<Machine>, Refusal> {
+    let stood = &branch.stood;
+    let numbers = commit.decided.iter().flat_map(|event| &event.changes);
+    let numbers = numbers.filter_map(|change| match change {
+        v8::Change::Submitted { submission, .. } => Some(submission.0),
+        _ => None,
+    });
+    let follow = |last: i64| {
+        (last + 1..)
+            .zip(numbers)
+            .all(|(next, number)| next == number)
+    };
+    let passed = |event: &v8::Decided| stood.passed_over.contains(&event.id.0);
+    if commit.read_at.is_some_and(|at| at != branch.line.version)
+        || !stood.last_number.is_none_or(follow)
+        || commit.decided.iter().any(passed)
+    {
+        return Err(Refusal::ReadAgain);
+    }
+    let mut brought = Some(commit.brought.clone());
+    let mut decision = Decision::new();
+    for event in &commit.decided {
+        decision = with(
+            decision,
+            Decided {
+                event: event.clone(),
+                client: branch.turn.client.clone(),
+                changes: Vec::new(),
+                brought: brought.take().unwrap_or_default(),
+                cause: Some(id.into()),
+            },
+        );
+    }
+    Ok(decision)
+}
+
+/// `decision` with `event`, and the act that it begins.
+fn with(decision: Decision<Machine>, event: Decided) -> Decision<Machine> {
+    let begun = event.event.changes.iter().find_map(|change| match change {
+        v8::Change::ActStarted { act, kind, target } => Some(OpenAct {
+            id: act.0.clone(),
+            kind: kind.into(),
+            target: target.0.clone(),
+        }),
+        _ => None,
+    });
+    match begun {
+        Some(open) => decision.begin(event, act::act_of(&open)),
+        None => decision.write(event),
     }
 }
 
@@ -391,6 +494,7 @@ impl Decide for Machine {
 struct Draft {
     line: Line,
     turn: Turn,
+    stood: Stood,
     changes: Vec<Change>,
     /// The same changes as the store's event holds them, read into the
     /// line one by one.
@@ -400,6 +504,8 @@ struct Draft {
     rests_on: BTreeSet<things::Thing>,
     /// The acts that change nothing outside, and that no event begins.
     reads: Vec<Act<Job>>,
+    /// The id of the request that is decided.
+    cause: Option<String>,
 }
 
 impl Draft {
@@ -407,12 +513,20 @@ impl Draft {
         Draft {
             line: branch.line.clone(),
             turn: branch.turn.clone(),
+            stood: branch.stood.clone(),
             changes: Vec::new(),
             said: wire::Said::kept_in(&branch.turn.outputs),
             reading: record::Reading::default(),
             rests_on: BTreeSet::new(),
             reads: Vec::new(),
+            cause: None,
         }
+    }
+
+    /// Whether the host that decides leads the branch, or nobody does.
+    fn leads(&self) -> bool {
+        let lead = self.line.doc.lead.as_deref();
+        lead.is_none_or(|lead| lead == self.turn.host)
     }
 
     /// Makes `change`.
@@ -460,15 +574,16 @@ impl Draft {
         let mut decision = Decision::new();
         if !self.changes.is_empty() {
             let claims = self.rests_on.iter().filter(|t| t.is_claim());
-            let claims: Vec<v8::Read> = claims.map(|claim| claim.read(None)).collect();
+            let last = |thing: &things::Thing| thing.read(self.stood.last.get(thing).cloned());
+            let claims: Vec<v8::Read> = claims.map(last).collect();
             let event = v8::Decided {
                 at: v8::Time(self.turn.at),
                 branch: v8::BranchOrNone(Some(self.line.branch)),
                 changes: Vec::new(),
                 computer: v8::Name(self.turn.host),
                 id: v8::EventId(self.turn.id),
-                owner: v8::IdOrNone(None),
-                read: self.rests_on.iter().map(|thing| thing.read(None)).collect(),
+                owner: v8::IdOrNone(self.stood.owner.clone()),
+                read: self.rests_on.iter().map(last).collect(),
                 repository: v8::Repository(self.turn.repository),
             };
             let (before, last) = results::parted(self.said.changes);
@@ -483,9 +598,10 @@ impl Draft {
                     client: self.turn.client.clone(),
                     changes: Vec::new(),
                     brought: Brought::default(),
+                    cause: self.cause.clone(),
                 });
             }
-            decision = decision.write(Decided {
+            let last = Decided {
                 event: v8::Decided {
                     changes: last,
                     ..event
@@ -493,7 +609,9 @@ impl Draft {
                 client: self.turn.client,
                 changes: self.changes,
                 brought: self.said.files,
-            });
+                cause: self.cause,
+            };
+            decision = with(decision, last);
         }
         self.reads.into_iter().fold(decision, Decision::read)
     }

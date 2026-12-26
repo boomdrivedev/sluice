@@ -57,7 +57,7 @@ pub(super) fn clear(draft: &mut Draft, clear: &Clear) {
 }
 
 /// The branch was read.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BranchRead {
     /// What it holds.
     pub tip: Rev,

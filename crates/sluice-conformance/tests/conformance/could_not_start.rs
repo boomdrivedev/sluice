@@ -1212,35 +1212,3 @@ fn a_wait_on_a_setup_ends_once_a_sluice_that_knows_it_leads() {
     let tested = h.doc().candidates.last().cloned().expect("a combination");
     assert_eq!(tested.submissions, [one]);
 }
-
-/// satisfies: `a-pool-names-the-setup-of-its-machines@6ba3a963658c`: only a
-/// pool on GitHub has a setup, so a CodeBuild pool's job starts with
-/// nothing read of the combination's tree, which names no pool of its name.
-#[test]
-fn a_codebuild_pools_job_reads_no_setup_of_the_tree() {
-    let p = policy(false, "fail", 4).replace(
-        "trust = [\"open\", \"sandbox\", \"container\"]\n",
-        "trust = [\"box\", \"fleet\"]\nremote = \"origin\"\nsystems = [\"linux-x64\"]\n",
-    ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\nsystems = [\"linux-x64\"]\n\
-         \n[signers.fleet]\nkms = { key = \"arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\", public = \"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEg44RRacS1htcK8s6X92E7lTYn8f6s5LC4GIxCQv+9fg1UWxDvETlpCR7yLWZ337t0Q/nT0nGEvEP5rLDBHhtTg==\" }\n\
-         systems = [\"linux-x64\"]\n\
-         \n[pools.fleet]\ncodebuild = { region = \"us-east-1\", sign = \"sluice-sign\" }\nsigner = \"fleet\"\n\
-         runners = { linux-x64 = \"sluice-run-linux-x64\" }\n\
-         \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n";
-    let h = Harness::new(&p);
-    h.w().signs_as("box");
-    h.w().hold_runs(true);
-    let renamed = p.replace("[pools.fleet]", "[pools.builds]");
-    h.work(
-        "unit/a",
-        "agent-a",
-        &[(POLICY_PATH, Some(renamed.as_str()))],
-    );
-    h.submit("unit/a");
-    keeper(&h).step(BRANCH).unwrap();
-    let launches = h.w().launches();
-    assert_eq!(launches.len(), 1, "its job starts");
-    assert_eq!(launches[0].pool, "fleet");
-    assert_eq!(launches[0].combination, h.doc().candidates[0].revision);
-    assert!(h.doc().start_failures.is_empty());
-}

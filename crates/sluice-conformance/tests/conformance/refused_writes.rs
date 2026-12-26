@@ -112,10 +112,10 @@ fn written(at: DateTime<Utc>) -> String {
 /// records keep no line of the log.
 fn close_log(h: &Harness) {
     let mut files = h.w().files(BRANCH);
-    let log = files.remove("log.jsonl").expect("the branch has a log");
+    let log = files.remove("log").expect("the branch has a log");
     let mut changes = Changes::default();
     changes.put.insert("log/1.jsonl".into(), log);
-    changes.remove.insert("log.jsonl".into());
+    changes.remove.insert("log".into());
     h.w().rewrite(BRANCH, h.version(), changes);
     assert!(
         h.log().is_empty(),

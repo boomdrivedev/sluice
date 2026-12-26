@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sluice_events::v8;
 use sluice_seams::{
-    Brought, CoveringVerdict, KeptHere, KeptSubmitter, NotRun, Printed, Rev, RunDetail, RunHandle,
-    Submitter, TaskLog,
+    Brought, CoveringVerdict, KeptHere, KeptSubmitter, NotRun, OpenAct, Printed, Rev, RunDetail,
+    RunHandle, Submitter, TaskLog,
 };
 
 use super::checks::seconds_between;
@@ -598,6 +598,12 @@ impl Reading {
                 line.doc.kept = Some(now.into());
             }
             C::LeadKept { .. } => line.doc.kept = Some(now.into()),
+            C::ActStarted { act, kind, target } => line.doc.open_acts.push(OpenAct {
+                id: act.0.clone(),
+                kind: kind.into(),
+                target: target.0.clone(),
+            }),
+            C::ActEnded { act, .. } => line.doc.open_acts.retain(|open| open.id != act.0),
             C::ReleaseDecided { places } => {
                 line.doc.release.extend(places.iter().map(|p| p.0.clone()));
             }
@@ -957,6 +963,10 @@ impl Reading {
             untaken: untaken.0,
             never_cached: names(never_cached),
             settings,
+            unproven: unproven_of(ends, &results),
+            quarantine_unread: beside
+                .as_deref()
+                .and_then(|w| wire::Told::read(w).quarantine_unread),
         };
         if again {
             if let Some((_, r)) = run_of(line, run) {
@@ -990,7 +1000,6 @@ impl Reading {
             by,
             &combination,
             &ended,
-            ends,
             &results,
             said,
             files,
@@ -1268,6 +1277,22 @@ fn say_results(line: &mut Line, now: &str, combination: &Rev, results: &[Heard])
     }
 }
 
+/// Each replay among `ends` that no counted pass proves, with the key that
+/// `results` gives it.
+fn unproven_of(ends: &[v8::CheckEnd], results: &[Heard]) -> Vec<UnprovenKey> {
+    let of = |e: &&v8::CheckEnd| matches!(e.outcome, v8::EndOutcome::Unproven);
+    let key = |check: &str| {
+        let r = results.iter().find(|r| r.check == check);
+        r.map(|r| r.key.clone()).unwrap_or_default()
+    };
+    let read = |e: &v8::CheckEnd| UnprovenKey {
+        task: e.check.0.clone(),
+        key: key(&e.check),
+        why: e.why.0.clone().unwrap_or_default(),
+    };
+    ends.iter().filter(of).map(read).collect()
+}
+
 /// What a run's end says beside its outcomes.
 struct Said {
     detail: Option<RunDetail>,
@@ -1283,7 +1308,6 @@ fn said_of(
     by: Writer<'_>,
     combination: &Rev,
     ended: &Ended,
-    ends: &[v8::CheckEnd],
     results: &[Heard],
     said: Said,
     files: &dyn Files,
@@ -1335,19 +1359,7 @@ fn said_of(
         );
         quarantined.push((r.check.clone(), tests));
     }
-    let unproven: Vec<UnprovenKey> = ends
-        .iter()
-        .filter(|e| matches!(e.outcome, v8::EndOutcome::Unproven))
-        .map(|e| UnprovenKey {
-            task: e.check.0.clone(),
-            key: results
-                .iter()
-                .find(|r| r.check == e.check.0)
-                .map(|r| r.key.clone())
-                .unwrap_or_default(),
-            why: e.why.0.clone().unwrap_or_default(),
-        })
-        .collect();
+    let unproven = ended.unproven.clone();
     if !unproven.is_empty() {
         line.log(
             now,

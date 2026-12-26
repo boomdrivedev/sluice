@@ -1,10 +1,12 @@
 //! Making and removing a branch sluice lands on, over the fakes.
 
-use sluice_conformance::{policy, Harness, Rig, BRANCH};
-use sluice_core::branches::{MakeRefusal, RemoveRefusal};
+use sluice_conformance::{policy, Crash, Harness, Rig, BRANCH};
+use sluice_core::acts::Aside;
+use sluice_core::branches::{AsideRefusal, InUse, MakeRefusal, RemoveRefusal};
+use sluice_core::ops::BRANCH_NAME;
 use sluice_core::records::{Event, State};
-use sluice_core::Step;
-use sluice_seams::Holder;
+use sluice_core::{Peer, Sluice, Step, SubmitHead, SubmitRefusal, SubmitRequest};
+use sluice_seams::{Holder, Rev};
 
 /// Any host: `main` is on no remote here, so it has no lead.
 fn by() -> Holder {
@@ -221,4 +223,130 @@ fn a_held_branch_removed_leaves_no_hold() {
     assert!(h.doc().held.is_some());
     assert_eq!(s.remove_branch(BRANCH, "main").unwrap(), Ok(made));
     assert_eq!(h.doc().held, None);
+}
+
+/// `name` aside at `at`.
+fn aside(name: &str, at: &Rev) -> Aside {
+    Aside {
+        to: name.into(),
+        at: at.clone(),
+    }
+}
+
+/// The host `name` with the default lease of five minutes.
+fn on<'a>(h: &'a Harness, name: &str) -> Sluice<'a> {
+    h.w().be_host(name);
+    h.sluice().as_peer(Peer {
+        name: name.into(),
+        ..Peer::default()
+    })
+}
+
+/// A branch of ended work gives up its name with every commit on it, landed
+/// into another branch or not, and the new branch of that name starts at its
+/// own base. A name that is taken aside gets a number. On a remote it goes in
+/// one push, and one that stopped before it was recorded is not pushed again.
+#[test]
+fn a_taken_name_moves_the_old_branch_aside() {
+    let h = harness();
+    let s = h.sluice();
+    let revision = |branch: &str| s.seams().branch.fetch(branch).unwrap();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    h.settle();
+    let old = h.tip();
+    let main = revision("main").unwrap();
+    assert_ne!(old, main);
+
+    let first = format!("ended/{BRANCH}");
+    let moved = s.set_aside_branch(BRANCH).unwrap();
+    assert_eq!(moved, Ok(aside(&first, &old)));
+    assert_eq!(revision(BRANCH), None);
+    assert_eq!(revision(&first), Some(old.clone()));
+    assert_eq!(h.doc().landed, None);
+    assert_eq!(h.doc().made_from, None);
+    assert_eq!(
+        s.set_aside_branch(BRANCH).unwrap(),
+        Err(AsideRefusal::Absent)
+    );
+
+    assert_eq!(s.make_branch(BRANCH, "main").unwrap(), Ok(main.clone()));
+    assert_eq!(h.doc().landed, Some(main.clone()));
+    assert_eq!(h.doc().made_from.as_deref(), Some("main"));
+    let second = format!("{first}-2");
+    let moved = s.set_aside_branch(BRANCH).unwrap();
+    assert_eq!(moved, Ok(aside(&second, &main)));
+    assert_eq!(revision(&first), Some(old), "the first stays");
+
+    s.make_branch("bolt/r", "main").unwrap().unwrap();
+    h.w().on_remote("bolt/r");
+    h.w().crash(Crash::AfterMove);
+    assert!(s.set_aside_branch("bolt/r").is_err());
+    let moved = s.set_aside_branch("bolt/r").unwrap();
+    assert_eq!(moved, Ok(aside("ended/bolt/r", &main)));
+    assert_eq!(h.w().pushes().len(), 1, "one push");
+    assert_eq!(revision("bolt/r"), None);
+    assert_eq!(revision("ended/bolt/r"), Some(main));
+}
+
+/// An open submission, a worktree and a lead on another host that lives each
+/// keep a branch where it is, and the refusal names which. A lead that wrote
+/// nothing for the lease keeps nothing.
+#[test]
+fn a_branch_in_use_is_never_moved_aside() {
+    let h = harness();
+    let used = |s: &Sluice<'_>| match s.set_aside_branch(BRANCH).unwrap() {
+        Err(AsideRefusal::InUse(used)) => {
+            assert_eq!(s.in_use(BRANCH).unwrap(), Some(used.clone()));
+            used
+        }
+        other => panic!("{other:?}"),
+    };
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let id = h.submit("unit/a");
+    h.step();
+    assert_eq!(used(&h.sluice()), InUse::Submissions(vec![id]));
+    h.w().hold_runs(false);
+    h.w().complete_all();
+    h.settle();
+    let tip = h.tip();
+
+    h.w().check_out("/w/bolt", Some(BRANCH));
+    assert_eq!(used(&h.sluice()), InUse::Worktree("/w/bolt".into()));
+    h.w().check_out("/w/bolt", None);
+
+    h.w().on_remote(BRANCH);
+    assert!(on(&h, "a").keeps(BRANCH).unwrap());
+    assert_eq!(used(&on(&h, "b")), InUse::Led("a".into()));
+    h.w().advance(chrono::Duration::minutes(4));
+    assert_eq!(used(&on(&h, "b")), InUse::Led("a".into()));
+    assert_eq!(h.tip(), tip, "nothing moved");
+
+    h.w().advance(chrono::Duration::minutes(2));
+    let moved = on(&h, "b").set_aside_branch(BRANCH).unwrap();
+    assert_eq!(moved, Ok(aside(&format!("ended/{BRANCH}"), &tip)));
+    assert_eq!(h.w().lead_ref(BRANCH), None);
+}
+
+/// A branch whose name is above the bound of the store's events takes no
+/// submission: the name is refused whole, and never cut.
+#[test]
+fn a_branch_with_too_long_a_name_takes_no_submission() {
+    let h = harness();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let submit = |characters: usize| {
+        let request = SubmitRequest {
+            head: SubmitHead::Worktree(h.place("unit/a")),
+            branch: format!("bolt/{}", "é".repeat(characters - 5)),
+            after: Vec::new(),
+            priority: 0,
+            subject: None,
+            trace: None,
+            drive: None,
+        };
+        h.sluice().submit(&request).unwrap().unwrap_err()
+    };
+    assert_eq!(submit(BRANCH_NAME), SubmitRefusal::NoBranch);
+    assert_eq!(submit(BRANCH_NAME + 1), SubmitRefusal::LongName);
 }

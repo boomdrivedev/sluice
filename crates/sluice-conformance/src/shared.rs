@@ -815,7 +815,7 @@ pub fn every_record_written_is_the_real_format_and_names_its_schema(h: &impl Rig
 
     let files = h.files();
     assert!(h.version() > 0);
-    let doc: BranchDoc = serde_json::from_slice(&files["branch.json"]).unwrap();
+    let doc: BranchDoc = serde_json::from_slice(&files["branch"]).unwrap();
     assert_eq!(doc.schema, BRANCH_SCHEMA);
     for id in [one, two] {
         // Live, or among the finished records in the same form.
@@ -835,7 +835,7 @@ pub fn every_record_written_is_the_real_format_and_names_its_schema(h: &impl Rig
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert!(v["state"].is_string());
     }
-    let log: Vec<LogLine> = parse_lines(&files["log.jsonl"]).unwrap();
+    let log: Vec<LogLine> = parse_lines(&files["log"]).unwrap();
     assert!(!log.is_empty());
     // Every check of #1, and of #2 alone once #1 is blamed; #1 + #2 too,
     // unless #1's failure was read first and its run ended unfinished. A

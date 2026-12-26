@@ -283,8 +283,8 @@ fn an_outcome_is_given_after_a_position_once_its_number_is_settled() {
 
 /// A store that cannot be written leaves the outcome's outbox item, and
 /// the host's log names the store and the submission; once it can be
-/// written, the branch's next round records the delivery, and `sluice
-/// inbox` hands it over.
+/// written, the branch's round of a minute later records the delivery, and
+/// `sluice inbox` hands it over.
 ///
 /// satisfies: `sluices-outcomes-are-events-of-its-store`
 #[test]
@@ -312,6 +312,7 @@ fn a_store_that_cannot_be_written_then_can_records_the_delivery() {
     );
 
     h.w().fail_store_adds("local", None);
+    h.w().advance(chrono::Duration::minutes(1));
     h.step();
     assert_eq!(under(&h, &key).len(), 1);
     assert!(h.undelivered().is_empty());
@@ -384,4 +385,54 @@ fn a_resubmission_confirms_the_outcome_it_withdraws() {
         .any(|e| matches!(e, Line::Confirmed { .. })));
     h.settle();
     assert_eq!(h.sub(again).state, State::Landed);
+}
+
+/// A delivery whose commit fails is tried once a minute, however many rounds
+/// run meanwhile, and each try says so.
+///
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`
+#[test]
+fn a_delivery_whose_commit_fails_is_tried_each_minute() {
+    let h = harness();
+    h.w().fail_store_adds("local", Some("the disk is full"));
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    h.settle();
+    let tries = || {
+        let said = h.said();
+        let of = |line: &&String| line.contains("is not yet recorded in sluice_local");
+        said.iter().filter(of).count()
+    };
+    let first = tries();
+    assert!(first >= 1);
+    for minute in 1..=3 {
+        h.w().advance(chrono::Duration::seconds(61));
+        for _ in 0..4 {
+            h.step();
+        }
+        assert_eq!(tries(), first + minute, "once in minute {minute}");
+    }
+    h.w().fail_store_adds("local", None);
+    h.w().advance(chrono::Duration::seconds(61));
+    h.step();
+    assert_eq!(under(&h, &format!("{one}:landed")).len(), 1);
+}
+
+/// An outcome that two copies of the store recorded has one key: its reader
+/// gets it once, and one confirmation ends it.
+///
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`
+#[test]
+fn an_outcome_sent_twice_has_one_key_and_ends_when_confirmed() {
+    let h = harness();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    h.settle();
+    let first = h.w().store_events("local")[0].event.clone();
+    h.w().store_event_arrives("local", "elsewhere", first);
+    let key = format!("{one}:landed");
+    assert_eq!(under(&h, &key).len(), 2, "two copies of one delivery");
+    assert_eq!(inbox(&h, "unit/a"), [one]);
+    h.confirm_in("unit/a", &key);
+    assert!(inbox(&h, "unit/a").is_empty());
 }

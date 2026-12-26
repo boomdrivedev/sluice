@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use sluice_conformance::{policy, Crash, Harness, Rig, BRANCH};
 use sluice_core::records::{Candidate, CheckOutcome, Event, RunState, State, SystemRun};
-use sluice_core::{Peer, Sluice};
+use sluice_core::{Peer, Requester, Sluice};
 use sluice_seams::Changes;
 
 /// What a combination affects, read before a pool's job starts for it and
@@ -1313,6 +1313,25 @@ fn a_pools_run_is_claimed_before_its_job_is_dispatched() {
     assert!(run.claim.as_ref().unwrap().dispatched.is_some());
 }
 
+/// satisfies:
+/// `an-act-with-no-recorded-end-is-looked-at-before-it-is-repeated`: a
+/// dispatch with no recorded end holds nobody, so its submission is
+/// withdrawn, and the act ends without another job.
+#[test]
+fn a_submission_with_an_owed_act_can_be_withdrawn() {
+    let h = with_pool();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    h.w().crash(Crash::BeforeDispatch);
+    assert!(lead(&h).step(BRANCH).is_err(), "the step stopped");
+    assert_eq!(h.doc().open_acts.len(), 1);
+    h.withdraw(one, Requester::Operator);
+    assert_eq!(h.sub(one).state, State::Withdrawn);
+    lead(&h).step(BRANCH).unwrap();
+    assert!(h.doc().open_acts.is_empty());
+    assert!(h.w().launches().is_empty(), "no job for it");
+}
+
 /// satisfies: `a-run-is-taken-only-by-a-written-claim@678ec5ad62ac`: a
 /// pool still holds the ended job of an earlier branch whose claim had this
 /// claim's number, one that left no signed result, or one whose sign job
@@ -1323,7 +1342,7 @@ fn a_pools_run_is_claimed_before_its_job_is_dispatched() {
 fn an_earlier_branchs_job_of_the_same_number_is_not_this_claims() {
     for (pool, rig) in [
         ("forge", with_pool as fn() -> Harness),
-        ("codebuild", on_a_fleet),
+        ("fleet", on_a_fleet),
     ] {
         for recorded in [false, true] {
             let h = rig();
@@ -1375,13 +1394,11 @@ fn a_claim_an_older_sluice_wrote_finds_its_job() {
         let s = h.sluice();
         let _lock = s.seams().state.wait_lock(BRANCH).unwrap();
         let snap = s.seams().state.read(BRANCH).unwrap();
-        let text = String::from_utf8(snap.files["branch.json"].clone()).unwrap();
+        let text = String::from_utf8(snap.files["branch"].clone()).unwrap();
         let written = text.replace(&pool_run(&h).claim.unwrap().by, old);
         assert_ne!(written, text);
         let mut changes = Changes::default();
-        changes
-            .put
-            .insert("branch.json".into(), written.into_bytes());
+        changes.put.insert("branch".into(), written.into_bytes());
         h.w().rewrite(BRANCH, snap.version, changes);
     }
     let since = "2026-10-11T09:03:00Z";
@@ -1598,9 +1615,7 @@ fn a_pools_read_refused_is_logged_once_and_lapses_nothing() {
     lead(&h).step(BRANCH).unwrap();
     assert_eq!(pool_run(&h).state, RunState::Running);
 
-    let said = "BatchGetBuilds: AccessDeniedException: User: \
-                arn:aws:sts::111122223333:assumed-role/sluice-lead/host is not authorized to \
-                perform: codebuild:BatchGetBuilds";
+    let said = "GET /repos/acme/app/actions/runs: 403 Resource not accessible by integration";
     h.w().refuse_jobs(Some(said));
     for _ in 0..3 {
         lead(&h).step(BRANCH).unwrap();
@@ -1622,7 +1637,7 @@ fn a_pools_read_refused_is_logged_once_and_lapses_nothing() {
             host: "a".into(),
             remote: "forge".into(),
             asked: "pool forge's jobs".into(),
-            said: said.into(),
+            said: "GET <path>: 403 Resource not accessible by integration".into(),
             intake: false,
             pool: true,
         }]
@@ -1652,17 +1667,17 @@ fn a_pools_read_refused_is_logged_once_and_lapses_nothing() {
 
 /// A branch whose records are on its remote, its gate trusting `lead`, the
 /// signer its leading host signs as, which may claim no system, and
-/// `codebuild`, the `kms` signer of the CodeBuild pool `codebuild` that
+/// `fleet`, the signer of the pool `fleet` that
 /// runs `linux-x64`, testing two combinations side by side.
 fn on_a_fleet() -> Harness {
     let p = policy(false, "fail", 2).replace(
         "trust = [\"open\", \"sandbox\", \"container\"]\n",
-        "trust = [\"lead\", \"codebuild\"]\nremote = \"origin\"\nsystems = [\"linux-x64\"]\n",
+        "trust = [\"lead\", \"fleet\"]\nremote = \"origin\"\nsystems = [\"linux-x64\"]\n",
     ) + "\n[signers.lead]\nssh = \"lead ssh-ed25519 AAAA\"\nsystems = []\n\
-         \n[signers.codebuild]\nkms = { key = \"arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab\", public = \"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEg44RRacS1htcK8s6X92E7lTYn8f6s5LC4GIxCQv+9fg1UWxDvETlpCR7yLWZ337t0Q/nT0nGEvEP5rLDBHhtTg==\" }\n\
+         \n[signers.fleet]\ngithub = { workflow = \".github/workflows/sluice.yml\", ref = \"refs/heads/main\" }\n\
          systems = [\"linux-x64\"]\n\
-         \n[pools.codebuild]\ncodebuild = { region = \"us-east-1\", sign = \"sluice-sign\" }\nsigner = \"codebuild\"\n\
-         runners = { linux-x64 = \"sluice-run-linux-x64\" }\n\
+         \n[pools.fleet]\ngithub = { workflow = \".github/workflows/sluice.yml\" }\nsigner = \"fleet\"\n\
+         runners = { linux-x64 = \"ubuntu-24.04\" }\n\
          \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n";
     let h = Harness::new(&p);
     h.w().signs_as("lead");
@@ -1716,14 +1731,14 @@ fn a_gate_trusting_only_a_pools_signer_runs_every_run_on_its_pool() {
         let run = &combination.runs[0];
         assert_eq!(run.system.as_deref(), Some("linux-x64"));
         let claim = run.claim.as_ref().expect("claimed").by.clone();
-        assert!(claim.starts_with("pool/codebuild/"), "{claim}");
+        assert!(claim.starts_with("pool/fleet/"), "{claim}");
         claims.push(claim);
     }
     let launches = h.w().launches();
     assert_eq!(launches.len(), 2);
     for (l, claim) in launches.iter().zip(&claims) {
-        assert_eq!(l.kind.0, "codebuild");
-        assert_eq!(l.runner, "sluice-run-linux-x64");
+        assert_eq!(l.pool, "fleet");
+        assert_eq!(l.runner, "ubuntu-24.04");
         assert_eq!(&l.claim, claim);
     }
     assert!(h.w().started().is_empty(), "neither host started one");

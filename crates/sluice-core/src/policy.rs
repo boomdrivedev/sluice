@@ -20,7 +20,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
-use base64::Engine as _;
 use serde::Deserialize;
 use sluice_seams::{Cost, Limits, Network, Setting, Settings};
 
@@ -965,8 +964,12 @@ impl Policy {
                 known(&at, s)?;
             }
             let identity = one(table, &at, "identity")?;
-            if identity.0 == "kms" {
-                kms_identity(&identity.1, &format!("[signers.{name}] kms"))?;
+            if !POOL_SIGNERS.iter().any(|(_, s)| *s == identity.0) {
+                bail!(
+                    "{at} is a {} signer, a kind that sluice does not know; it knows {}",
+                    identity.0,
+                    kinds(|(_, signer)| signer)
+                );
             }
             signers.insert(
                 name,
@@ -1011,13 +1014,15 @@ impl Policy {
             let setup = table.remove("setup");
             let registry = table.remove("registry");
             let kind = one(table, &at, "kind")?;
+            if !POOL_SIGNERS.iter().any(|(p, _)| *p == kind.0) {
+                bail!(
+                    "{at} is a {} pool, a kind that sluice does not know; it knows {}",
+                    kind.0,
+                    kinds(|(pool, _)| pool)
+                );
+            }
             let registry = match registry {
                 None => None,
-                Some(_) if kind.0 != "github" => bail!(
-                    "{at} registry: only a pool on GitHub leaves its signed results in a \
-                     registry, and this is a {} pool",
-                    kind.0
-                ),
                 Some(toml::Value::String(host)) if registry_host(&host) => Some(host),
                 Some(v) => bail!(
                     "{at} registry must name an OCI registry by its host alone, such as \
@@ -1026,12 +1031,6 @@ impl Policy {
             };
             let setup = match setup {
                 None => Vec::new(),
-                Some(_) if kind.0 != "github" => bail!(
-                    "{at} setup: only a pool on GitHub names a setup, of {}; a {} pool's runs \
-                     keep [tests] toolchain",
-                    sluice_setup::known(),
-                    kind.0
-                ),
                 // Read of the tree under test for each run, so the gate of
                 // the branch's own revision holds without it.
                 Some(v) => setups(v, &at).unwrap_or_else(|e| {
@@ -1062,9 +1061,6 @@ impl Policy {
                         .collect::<Vec<_>>()
                         .join(" and ")
                 );
-            }
-            if kind.0 == "codebuild" {
-                codebuild_pool(&kind.1, &format!("{at} codebuild"))?;
             }
             let names: Vec<String> = runners.keys().cloned().collect();
             known(&format!("{at} runners"), &names)?;
@@ -1864,126 +1860,15 @@ fn strings(v: toml::Value, at: &str) -> Result<Vec<String>> {
 }
 
 /// Each kind of pool and the kind of signer it signs as: a forge's job
-/// keylessly as its workflow, a CodeBuild fleet's sign build with its key in
-/// KMS, and a pool of hosts by its machines' own keys, which the signer
-/// lists (`a-pools-type-decides-its-signers-type@86d32ddbc38a`).
-pub const POOL_SIGNERS: &[(&str, &str)] =
-    &[("github", "github"), ("codebuild", "kms"), (HOSTS, "ssh")];
+/// keylessly as its workflow, and a pool of hosts by its machines' own keys,
+/// which the signer lists
+/// (`a-pools-type-decides-its-signers-type@86d32ddbc38a`).
+pub const POOL_SIGNERS: &[(&str, &str)] = &[("github", "github"), (HOSTS, "ssh")];
 
-/// `[signers.<name>] kms = { key, public }`: `key` a key's ARN, which
-/// timber's key-service signer takes as the signer's one name, and
-/// `public` its public half as KMS's `GetPublicKey` answers it, read here
-/// by its form alone; the records profile reads the key itself.
-fn kms_identity(setting: &Setting, at: &str) -> Result<()> {
-    let Setting::Tables(tables) = setting else {
-        bail!("{at} must be a table: kms = {{ key = \"arn:aws:kms:…:key/…\", public = \"…\" }}");
-    };
-    let table = &tables[0];
-    if let Some(k) = table
-        .keys()
-        .find(|k| !["key", "public"].contains(&k.as_str()))
-    {
-        bail!("{at} names {k}; a kms signer names its key and public half");
-    }
-    let text = |field: &str| -> Result<&str> {
-        match table.get(field) {
-            Some(Setting::Text(t)) => Ok(t),
-            Some(_) => bail!("{at}.{field} must be a string"),
-            None => bail!(
-                "{at}.{field} is missing; a kms signer names its key by its ARN and lists its \
-                 public half"
-            ),
-        }
-    };
-    let key = text("key")?;
-    if !is_key_arn(key) {
-        bail!(
-            "{at}.key is {key:?}, which is no key's ARN; a kms signer names its key as \
-             arn:<partition>:kms:<region>:<account>:key/<id>, never an alias or a bare id"
-        );
-    }
-    let public = text("public")?;
-    let der = base64::engine::general_purpose::STANDARD
-        .decode(public)
-        .map_err(|e| anyhow::anyhow!("{at}.public is not base64: {e}"))?;
-    if !is_p256_spki(&der) {
-        bail!(
-            "{at}.public is no P-256 public key: it is the base64 of a DER \
-             SubjectPublicKeyInfo on prime256v1, as KMS's GetPublicKey answers an \
-             ECC_NIST_P256 key"
-        );
-    }
-    Ok(())
-}
-
-/// `arn:<partition>:kms:<region>:<account>:key/<id>`.
-fn is_key_arn(arn: &str) -> bool {
-    let parts: Vec<&str> = arn.splitn(6, ':').collect();
-    let [scheme, partition, service, region, account, resource] = parts[..] else {
-        return false;
-    };
-    scheme == "arn"
-        && !partition.is_empty()
-        && service == "kms"
-        && !region.is_empty()
-        && account.len() == 12
-        && account.bytes().all(|b| b.is_ascii_digit())
-        && resource
-            .strip_prefix("key/")
-            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
-}
-
-/// A DER SubjectPublicKeyInfo whose algorithm is `id-ecPublicKey` with the
-/// parameters `prime256v1`: a sequence of that algorithm identifier and a
-/// bit string, read by its form alone.
-fn is_p256_spki(der: &[u8]) -> bool {
-    // SEQUENCE { OID 1.2.840.10045.2.1, OID 1.2.840.10045.3.1.7 }
-    const ALGORITHM: &[u8] = &[
-        0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86,
-        0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
-    ];
-    let [0x30, len, rest @ ..] = der else {
-        return false;
-    };
-    if *len as usize != rest.len() || *len >= 0x80 {
-        return false;
-    }
-    let Some(rest) = rest.strip_prefix(ALGORITHM) else {
-        return false;
-    };
-    // BIT STRING, no unused bits, an uncompressed (65) or compressed (33) point.
-    match rest {
-        [0x03, n, 0x00, point @ ..] if *n as usize == point.len() + 1 => {
-            matches!(
-                (point.first(), point.len()),
-                (Some(0x04), 65) | (Some(0x02 | 0x03), 33)
-            )
-        }
-        _ => false,
-    }
-}
-
-/// `[pools.<name>] codebuild = { region, sign }`: where the projects are
-/// and the sign project; `runners` names each system's run project.
-fn codebuild_pool(setting: &Setting, at: &str) -> Result<()> {
-    let Setting::Tables(tables) = setting else {
-        bail!("{at} must be a table: codebuild = {{ region = \"…\", sign = \"…\" }}");
-    };
-    let table = &tables[0];
-    if let Some(k) = table
-        .keys()
-        .find(|k| !["region", "sign"].contains(&k.as_str()))
-    {
-        bail!("{at} names {k}; a codebuild pool names its region and sign project");
-    }
-    for field in ["region", "sign"] {
-        match table.get(field) {
-            Some(Setting::Text(t)) if !t.is_empty() => {}
-            Some(_) => bail!("{at}.{field} must be a string"),
-            None => bail!("{at}.{field} is missing; a codebuild pool names its region and the project that signs its runs"),
-        }
-    }
-    Ok(())
+/// The kinds that sluice knows, `of` each pair of [`POOL_SIGNERS`].
+fn kinds(of: impl Fn(&(&'static str, &'static str)) -> &'static str) -> String {
+    let kinds: Vec<&str> = POOL_SIGNERS.iter().map(of).collect();
+    kinds.join(" and ")
 }
 
 /// `[pools.<name>] hosts = {}`, in the pool's `table`: a pool of hosts takes
@@ -2371,8 +2256,8 @@ pub(crate) mod tests {
             a_signer_has_exactly_one_identity,
             an_unknown_system_is_refused_by_name,
             a_pool_runner_its_signer_may_not_claim_is_refused,
-            a_kms_signer_needs_a_key_arn_and_a_p256_public_half,
-            a_codebuild_pool_names_its_region_sign_project_and_runners,
+            a_kms_signer_is_refused_as_an_unknown_kind,
+            a_codebuild_pool_is_refused_as_an_unknown_kind,
             a_pool_signs_as_its_kinds_signer,
             a_setup_sluice_does_not_know_is_refused,
             a_remote_branch_with_signers_trusts_signers_by_name,
@@ -4149,103 +4034,28 @@ checks = ["codeql"]
         );
     }
 
-    /// A P-256 key's SubjectPublicKeyInfo, as KMS's `GetPublicKey` answers it.
-    const P256: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEg44RRacS1htcK8s6X92E7lTYn8f6s5LC4GIxCQv+9fg1UWxDvETlpCR7yLWZ337t0Q/nT0nGEvEP5rLDBHhtTg==";
-    /// The same of a P-384 key.
-    const P384: &str = "MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEPTyTx8dQ8U/5GmCq156JtNYFjdGXQOegWmbS/BjaQw5/sMksjG5C1m0o8c0HeeZSn0SqMDOyeTahr3mYeaWvgGozr9JvJsPHC54Y7VTuIEK+vb23eVh3O2cuDbl4dJTB";
-    const KEY_ARN: &str =
-        "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
-
-    fn with_kms(kms: &str) -> String {
-        format!("{PEERS}\n[signers.codebuild]\nkms = {kms}\nsystems = [\"linux-x64\"]\n")
-    }
-
-    fn kms(key: &str, public: &str) -> String {
-        format!("{{ key = \"{key}\", public = \"{public}\" }}")
-    }
-
     #[test]
-    fn a_kms_signer_names_its_key_and_public_half() {
-        let p = Policy::parse(&with_kms(&kms(KEY_ARN, P256))).unwrap();
-        let s = &p.signers["codebuild"];
-        assert_eq!(s.identity.0, "kms");
-        let Setting::Tables(t) = &s.identity.1 else {
-            panic!("{:?}", s.identity.1)
-        };
-        assert_eq!(t[0]["key"], Setting::Text(KEY_ARN.into()));
-        assert_eq!(t[0]["public"], Setting::Text(P256.into()));
-        assert!(s.may_claim("linux-x64") && !s.may_claim("macos-arm64"));
-        // Another partition's key is a key all the same.
-        Policy::parse(&with_kms(&kms(
-            "arn:aws-us-gov:kms:us-gov-west-1:111122223333:key/mrk-1234abcd",
-            P256,
-        )))
-        .unwrap();
-    }
-
-    #[test]
-    fn a_kms_signer_needs_a_key_arn_and_a_p256_public_half() {
-        for (kms_table, field) in [
-            (
-                kms("arn:aws:kms:us-east-1:111122223333:alias/sluice-sign", P256),
-                "kms.key",
-            ),
-            (kms("1234abcd-12ab-34cd-56ef-1234567890ab", P256), "kms.key"),
-            (kms("alias/sluice-sign", P256), "kms.key"),
-            (format!("{{ key = \"{KEY_ARN}\" }}"), "kms.public"),
-            (format!("{{ public = \"{P256}\" }}"), "kms.key"),
-            (kms(KEY_ARN, P384), "kms.public"),
-            (kms(KEY_ARN, "not base64!"), "kms.public"),
-            (kms(KEY_ARN, "AAAA"), "kms.public"),
-            (format!("\"{KEY_ARN}\""), "kms"),
-        ] {
-            let e = refused(&with_kms(&kms_table));
-            assert!(
-                e.contains("[signers.codebuild]") && e.contains(field),
-                "{kms_table}: {e}"
-            );
-        }
-    }
-
-    const CODEBUILD: &str = "\n[pools.codebuild]\ncodebuild = { region = \"us-east-1\", sign = \"sluice-sign\" }\nsigner = \"codebuild\"\nrunners = { linux-x64 = \"sluice-run-linux-x64\" }\n";
-
-    #[test]
-    fn a_codebuild_pool_names_its_region_sign_project_and_runners() {
-        let p = Policy::parse(&format!("{}{CODEBUILD}", with_kms(&kms(KEY_ARN, P256)))).unwrap();
-        let pool = p.pools.iter().find(|p| p.name == "codebuild").unwrap();
-        assert_eq!(pool.kind.0, "codebuild");
-        let Setting::Tables(t) = &pool.kind.1 else {
-            panic!("{:?}", pool.kind.1)
-        };
-        assert_eq!(t[0]["region"], Setting::Text("us-east-1".into()));
-        assert_eq!(t[0]["sign"], Setting::Text("sluice-sign".into()));
-        assert_eq!(pool.signer, "codebuild");
-        assert_eq!(pool.runners["linux-x64"], "sluice-run-linux-x64");
-        for (from, to, field) in [
-            (", sign = \"sluice-sign\"", "", "codebuild.sign"),
-            ("region = \"us-east-1\", ", "", "codebuild.region"),
-            (
-                "sign = \"sluice-sign\"",
-                "sign = \"s\", fleet = \"f\"",
-                "fleet",
-            ),
-        ] {
-            let e = refused(&format!(
-                "{}{}",
-                with_kms(&kms(KEY_ARN, P256)),
-                CODEBUILD.replace(from, to)
-            ));
-            assert!(e.contains("[pools.codebuild]") && e.contains(field), "{e}");
-        }
-        // A run project for a system the signer may not claim.
+    fn a_kms_signer_is_refused_as_an_unknown_kind() {
         let e = refused(&format!(
-            "{}{}",
-            with_kms(&kms(KEY_ARN, P256)),
-            CODEBUILD.replace("linux-x64 = ", "linux-arm64 = ")
+            "{PEERS}\n[signers.key]\nkms = {{ key = \"k\" }}\n"
         ));
-        assert!(
-            e.contains("[pools.codebuild]") && e.contains("linux-arm64"),
-            "{e}"
+        assert_eq!(
+            e,
+            "[signers.key] is a kms signer, a kind that sluice does not know; it knows github \
+             and ssh"
+        );
+    }
+
+    #[test]
+    fn a_codebuild_pool_is_refused_as_an_unknown_kind() {
+        let e = refused(&format!(
+            "{PEERS}\n[pools.aws]\ncodebuild = {{ region = \"us-east-1\" }}\nsigner = \"forge\"\n\
+             runners = {{ linux-x64 = \"run\" }}\n"
+        ));
+        assert_eq!(
+            e,
+            "[pools.aws] is a codebuild pool, a kind that sluice does not know; it knows github \
+             and hosts"
         );
     }
 
@@ -4257,12 +4067,12 @@ checks = ["codeql"]
     fn a_signer_that_may_claim_no_system_claims_nothing() {
         let p = Policy::parse(
             &format!(
-                "{}\n[signers.lead]\nssh = \"lead ssh-ed25519 AAAA\"\nsystems = []\n",
-                with_kms(&kms(KEY_ARN, P256))
+                "{PEERS}\n[signers.lead]\nssh = \"lead ssh-ed25519 AAAA\"\nsystems = []\n\n\
+                 [signers.studio]\nssh = \"studio ssh-ed25519 BBBB\"\nsystems = [\"linux-x64\"]\n"
             )
             .replace(
                 "trust = [\"box\", \"forge\"]\nconfined = true\n",
-                "trust = [\"lead\", \"codebuild\", \"sessions\"]\n",
+                "trust = [\"lead\", \"studio\", \"sessions\"]\n",
             ),
         )
         .unwrap();
@@ -4272,9 +4082,9 @@ checks = ["codeql"]
             assert!(!main.may_claim("lead", system), "{system:?}");
             assert!(!main.trusts_signed("lead", false, system), "{system:?}");
         }
-        assert!(main.may_claim("codebuild", Some("linux-x64")));
-        assert!(main.may_claim("codebuild", None));
-        assert!(!main.may_claim("codebuild", Some("macos-arm64")));
+        assert!(main.may_claim("studio", Some("linux-x64")));
+        assert!(main.may_claim("studio", None));
+        assert!(!main.may_claim("studio", Some("macos-arm64")));
         assert!(
             main.may_claim("sessions", None) && main.may_claim("sessions", Some("macos-arm64"))
         );
@@ -4291,44 +4101,16 @@ checks = ["codeql"]
                 && e.contains("a github pool's jobs sign as a github signer"),
             "{e}"
         );
-        // A github pool signing as a kms signer.
-        let e = refused(
-            &with_kms(&kms(KEY_ARN, P256)).replace("signer = \"forge\"", "signer = \"codebuild\""),
-        );
-        assert!(
-            e.contains("[pools.forge] is a github pool") && e.contains("is a kms signer"),
-            "{e}"
-        );
-        // A codebuild pool signing as a github signer.
+        // A pool of hosts signing as a github signer.
         let e = refused(&format!(
-            "{}{}",
-            with_kms(&kms(KEY_ARN, P256)),
-            CODEBUILD
-                .replace("signer = \"codebuild\"", "signer = \"forge\"")
-                .replace("linux-x64 = ", "linux-arm64 = ")
+            "{PEERS}\n[pools.studio]\nhosts = {{}}\nsigner = \"forge\"\n"
         ));
         assert!(
-            e.contains("[pools.codebuild] is a codebuild pool")
+            e.contains("[pools.studio] is a hosts pool")
                 && e.contains("its signer forge is a github signer")
-                && e.contains("a codebuild pool's jobs sign as a kms signer"),
+                && e.contains("a hosts pool's machines sign as an ssh signer"),
             "{e}"
         );
-        // A pool of hosts signing as a github or a kms signer.
-        let studio = |signer: &str| {
-            let kms = with_kms(&kms(KEY_ARN, P256));
-            refused(&format!(
-                "{kms}\n[pools.studio]\nhosts = {{}}\nsigner = \"{signer}\"\n"
-            ))
-        };
-        for (signer, kind) in [("forge", "github"), ("codebuild", "kms")] {
-            let e = studio(signer);
-            assert!(
-                e.contains("[pools.studio] is a hosts pool")
-                    && e.contains(&format!("its signer {signer} is a {kind} signer"))
-                    && e.contains("a hosts pool's machines sign as an ssh signer"),
-                "{e}"
-            );
-        }
         // A kind sluice does not know.
         let e = refused(&PEERS.replace(
             "github = { workflow = \".github/workflows/sluice.yml\" }\nsigner",
@@ -4470,19 +4252,6 @@ checks = ["codeql"]
             let e = refused(&with(&format!("registry = {other}\n")));
             assert!(e.contains("[pools.forge] registry"), "{other}: {e}");
         }
-        // A CodeBuild pool has a store of its own.
-        let e = refused(&format!(
-            "{}{}",
-            with_kms(&kms(KEY_ARN, P256)),
-            CODEBUILD.replace(
-                "signer = \"codebuild\"\n",
-                "signer = \"codebuild\"\nregistry = \"ghcr.io\"\n"
-            )
-        ));
-        assert!(
-            e.contains("[pools.codebuild] registry") && e.contains("only a pool on GitHub"),
-            "{e}"
-        );
     }
 
     #[test]
@@ -4508,21 +4277,6 @@ checks = ["codeql"]
                 "{other}: {e}"
             );
         }
-        // A setup on a CodeBuild pool.
-        let e = refused(&format!(
-            "{}{}",
-            with_kms(&kms(KEY_ARN, P256)),
-            CODEBUILD.replace(
-                "signer = \"codebuild\"\n",
-                "signer = \"codebuild\"\nsetup = \"proto\"\n"
-            )
-        ));
-        assert!(
-            e.contains("[pools.codebuild] setup")
-                && e.contains("only a pool on GitHub names a setup")
-                && e.contains(known),
-            "{e}"
-        );
     }
 
     #[test]

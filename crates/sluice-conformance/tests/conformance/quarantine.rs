@@ -9,6 +9,7 @@
 use sluice_conformance::{policy, Harness, Rig};
 use sluice_core::records::{Event, RecordedTests, State};
 use sluice_core::{SubmitHead, SubmitRequest};
+use sluice_events::v8;
 use sluice_fakes::{FakeApprovals, FakeQuarantine, Fakes};
 use sluice_seams::{
     Approval, Outcome, Quarantine as _, QuarantineEvent, QuarantineRow, QuarantineState, TaskTests,
@@ -138,6 +139,18 @@ fn a_list_not_read_blames_as_any_failure_and_logs_why() {
         })
         .collect();
     assert_eq!(why, ["sluice_local could not be read: it is not open"]);
+    // The verdict says it too, to whoever reads the branch's events.
+    let decided = h.w().decided();
+    let judged = decided
+        .iter()
+        .flat_map(|e| &e.changes)
+        .find_map(|c| match c {
+            v8::Change::Judged {
+                quarantine_unread, ..
+            } => quarantine_unread.0.clone(),
+            _ => None,
+        });
+    assert_eq!(judged.as_deref(), Some(why[0].as_str()));
 }
 
 /// A report of `a:test` whose flaky tests are `flaky`, passing.

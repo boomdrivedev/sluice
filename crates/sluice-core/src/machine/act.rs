@@ -1,11 +1,21 @@
-//! The closed list of the acts that a decision can begin: each call to the
-//! outside that can wait. weir runs them beside the queue, and their ends
-//! come back to the function as messages
-//! (`a-call-that-can-wait-never-holds-a-queue@86cf773b3995`).
+//! The acts that a decision begins: each call to the outside that can wait.
+//! weir runs them beside the queue, and their ends come back to the function
+//! as messages (`a-call-that-can-wait-never-holds-a-queue@86cf773b3995`).
+//!
+//! An act says what it does and what it acts on, whole, so that a lead that
+//! finds one with no recorded end can look at it from the record alone. What
+//! an act means for the branch, such as that a landing landed, is a later
+//! decision, on what the outside holds.
 
-use sluice_seams::{Contested, Rev, RunHandle};
+use std::time::Duration;
 
-use super::RunRef;
+use sluice_seams::{ActCame, ActKind, ActResult, Contested, OpenAct, Rev};
+use weir_decide::{Act, End};
+
+use sluice_events::v8;
+
+use super::landing::BranchRead;
+use super::{Branch, Change, Draft};
 
 /// What an act is to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,56 +23,11 @@ pub enum Job {
     /// Merge a submission's head onto what stands before it, in the clone
     /// alone.
     Merge(Merge),
-    /// Make a run's place, and start its checks there.
-    Run {
-        /// The run.
-        run: RunRef,
-        /// The place.
-        place: String,
-    },
-    /// Push a landing, leased on the revision it was decided on.
-    Push {
-        /// That revision.
-        from: Rev,
-        /// The revision that lands.
-        to: Rev,
-    },
-    /// Fetch the branch, and the heads that are lacking here.
-    Fetch,
-    /// Start a pool's job for a run.
-    Dispatch {
-        /// The run.
-        run: RunRef,
-        /// The pool.
-        pool: String,
-        /// The run's title at the forge, by which it is found again.
-        title: String,
-    },
-    /// Post a check run on a head.
-    CheckRun {
-        /// The head.
-        head: Rev,
-        /// The check run's name.
-        name: String,
-        /// What it says.
-        says: String,
-    },
-    /// Post a comment on a pull request.
-    Comment {
-        /// The request's number.
-        request: u64,
-        /// What tells the comment from every other, in its text.
-        mark: String,
-        /// Its text.
-        text: String,
-    },
-    /// Let a run's place go.
-    Release {
-        /// The run, where the place was one's.
-        run: Option<RunRef>,
-        /// The place.
-        place: String,
-    },
+    /// Read the branch where this computer holds it, and whether it holds
+    /// the landing that it must contain, where one is named.
+    Read(Option<Rev>),
+    /// Change something outside, which the record holds as begun.
+    Outside(OpenAct),
 }
 
 /// The merge that forms the next combination of a branch's queue.
@@ -104,20 +69,109 @@ pub enum Outcome {
         /// The submissions that it meets.
         with: Vec<Contested>,
     },
-    /// A run's checks began.
-    Started {
-        /// What the runner knows the run by.
-        handle: RunHandle,
-        /// When they began.
-        since: String,
-    },
-    /// The branch holds this revision: a push moved it there, or a fetch
-    /// read it.
-    Holds(Option<Rev>),
-    /// The forge or the remote took it, and names it so, where it names it.
-    Taken(Option<String>),
-    /// It was done, and has nothing to say.
-    Done,
-    /// It was refused, with these words.
-    Refused(String),
+    /// The branch was read; none where nothing here can read it.
+    Read(Option<BranchRead>),
+    /// An act that changes something outside came to this.
+    Came(ActCame),
+}
+
+/// How long an act of `kind` may take, past which it ends as timed out and
+/// is looked at.
+pub fn within(kind: ActKind) -> Duration {
+    Duration::from_secs(match kind {
+        // A push of a landing can carry a combination's whole work.
+        ActKind::PushRef => 15 * 60,
+        ActKind::Dispatch => 5 * 60,
+        ActKind::CheckRun | ActKind::Comment | ActKind::Report => 2 * 60,
+    })
+}
+
+/// `open` as weir runs it.
+pub fn act_of(open: &OpenAct) -> Act<Job> {
+    Act::new(&open.id, within(open.kind), Job::Outside(open.clone()))
+}
+
+/// How long a read of the branch on this computer may take.
+const READ_WITHIN: Duration = Duration::from_secs(60);
+
+/// Something outside may have changed: the lead reads the branch again,
+/// unless a landing says already where it goes
+/// (`news-from-outside-wakes-a-tool-and-decides-nothing`).
+pub(super) fn news(draft: &mut Draft) {
+    let doc = &draft.line.doc;
+    let settled = doc.landing.is_none() && doc.open_acts.is_empty();
+    if doc.lead.as_deref() == Some(&draft.turn.host) && doc.base.is_some() && settled {
+        let job = Job::Read(doc.landed.clone());
+        draft.reads.push(Act::new(draft.act_id(), READ_WITHIN, job));
+    }
+}
+
+/// The branch was read after news. A landing that began meanwhile moves it,
+/// so what was read before says nothing.
+pub(super) fn branch_read(draft: &mut Draft, read: &BranchRead) {
+    let doc = &draft.line.doc;
+    if doc.landing.is_none() && doc.open_acts.is_empty() {
+        super::landing::branch_read(draft, read);
+    }
+}
+
+/// An act to begin.
+#[derive(Clone, Debug)]
+pub struct Begin {
+    /// What it does.
+    pub kind: ActKind,
+    /// What it acts on.
+    pub target: String,
+}
+
+/// An act begins, unless one of its kind on its target is open.
+pub(super) fn begin(draft: &mut Draft, begin: &Begin) {
+    let open = &draft.line.doc.open_acts;
+    if open
+        .iter()
+        .any(|act| act.kind == begin.kind && act.target == begin.target)
+    {
+        return;
+    }
+    draft.change(Change::ActStarted(OpenAct {
+        id: super::event_id(&[draft.turn.id.as_bytes(), b"act"]),
+        kind: begin.kind,
+        target: begin.target.clone(),
+    }));
+}
+
+/// An act ended. The end of one that the record holds no longer says nothing.
+pub(super) fn ended(draft: &mut Draft, act: &OpenAct, end: &End<Outcome>) {
+    if !draft
+        .line
+        .doc
+        .open_acts
+        .iter()
+        .any(|open| open.id == act.id)
+    {
+        return;
+    }
+    let came = match end {
+        End::Done(Outcome::Came(came)) => came.clone(),
+        End::Done(_) => return,
+        End::TimedOut { after, .. } => ActCame {
+            result: ActResult::TimedOut,
+            why: Some(format!("it took more than {after:?}")),
+            forge_id: None,
+        },
+        End::Panicked(words) => ActCame::failed(words.clone()),
+        End::Unknown(words) => ActCame::unknown(words.clone()),
+    };
+    draft.change(Change::ActEnded {
+        act: act.id.clone(),
+        came,
+    });
+}
+
+/// The events by which `act` of `branch` ends as it `came`.
+pub fn end_of(branch: &Branch, act: &OpenAct, came: ActCame) -> Vec<v8::Decided> {
+    let mut draft = Draft::of(branch);
+    ended(&mut draft, act, &End::Done(Outcome::Came(came)));
+    let decision = draft.decision();
+    decision.events().map(|event| event.event.clone()).collect()
 }

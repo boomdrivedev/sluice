@@ -3,8 +3,8 @@
 //! and [`super::record::apply`] is the one place that says what each does.
 
 use sluice_seams::{
-    Contested, CoveringVerdict, Enforced, NotRun, Rev, RunDetail, RunHandle, SignedRun,
-    StartFailed, Submitter, TaskResult,
+    ActCame, Contested, CoveringVerdict, Enforced, NotRun, OpenAct, Rev, RunDetail, RunHandle,
+    SignedRun, StartFailed, Submitter, TaskResult,
 };
 
 use super::facts::ReadFact;
@@ -493,6 +493,15 @@ pub enum Change {
         /// The revision that mends them, where one does.
         revision: Option<Rev>,
     },
+    /// An act outside the queue is to begin.
+    ActStarted(OpenAct),
+    /// It ended.
+    ActEnded {
+        /// Its id.
+        act: String,
+        /// What it came to.
+        came: ActCame,
+    },
     /// A host leads the branch.
     LeadTaken {
         /// The host.
@@ -508,6 +517,11 @@ pub enum Change {
         from: String,
         /// The revision that it was made at.
         at: Rev,
+    },
+    /// Sluice moved the branch aside, with every commit on it.
+    BranchSetAside {
+        /// The ref where it stands, by its full name.
+        to: String,
     },
     /// A host's own copy of the branch lacks the last landing.
     CopyBehind {

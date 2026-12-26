@@ -11,13 +11,13 @@ use sluice_seams::Brought;
 use weir_decide::{Act, Decide, Message};
 
 use crate::line::Line;
-use crate::machine::{Branch, BranchName, Change, Job, Machine, Refusal, Request, Turn};
+use crate::machine::{Branch, BranchKey, Change, Job, Machine, Refusal, Request, Stood, Turn};
 use crate::Sluice;
 
 /// A new id for an event that `host` makes of `branch`. The store numbers its
 /// events again when it orders them, so an event is named by an id that no
 /// other has: this process, the time and a count of this process make it one.
-fn event_id(host: &str, branch: &str) -> String {
+pub fn new_id(host: &str, branch: &str) -> String {
     static MADE: AtomicU64 = AtomicU64::new(0);
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     crate::machine::event_id(&[
@@ -60,7 +60,7 @@ impl Sluice<'_> {
             branch: v8::BranchOrNone(branch.map(str::to_string)),
             changes,
             computer: v8::Name(self.peer.name.clone()),
-            id: v8::EventId(event_id(&self.peer.name, branch.unwrap_or_default())),
+            id: v8::EventId(new_id(&self.peer.name, branch.unwrap_or_default())),
             owner: v8::IdOrNone(None),
             read: Vec::new(),
             repository: v8::Repository(self.peer.repository.clone()),
@@ -70,7 +70,7 @@ impl Sluice<'_> {
     /// `request` of `branch` under an id of its own, which its event gets.
     pub(crate) fn asked(&self, branch: &str, request: Request) -> Message<Machine> {
         Message::Request {
-            id: event_id(&self.peer.name, branch),
+            id: new_id(&self.peer.name, branch),
             request,
         }
     }
@@ -100,15 +100,16 @@ impl Sluice<'_> {
         let state = Branch {
             turn: Turn {
                 at: now.into(),
-                id: event_id(&self.peer.name, &line.branch),
+                id: new_id(&self.peer.name, &line.branch),
                 host: self.peer.name.clone(),
                 client: self.client(),
                 repository: self.peer.repository.clone(),
                 outputs: self.seams.state.outputs(),
             },
             line: line.clone(),
+            stood: Stood::default(),
         };
-        let name = BranchName(line.branch.clone());
+        let name = BranchKey::with_remote(&self.peer.repository, &line.branch);
         let decision = Machine.decide(&name, &state, message)?;
         let mut changes = Vec::new();
         for event in decision.events() {

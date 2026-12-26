@@ -6,16 +6,25 @@
 //! revision it expects, refused when the branch was elsewhere and never
 //! retried blind (`a-branch-moves-only-from-the-revision-it-expects`).
 //!
+//! A branch whose work ended can hold a name that a new one needs. It is
+//! moved aside to `ended/<name>` with every commit on it, unless something
+//! still uses it.
+//!
 //! The operator accepts the revision a held branch is read at, under the
 //! same lock; it moves nothing
 //! (`a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`).
 
+use std::cell::RefCell;
+
 use anyhow::{bail, Result};
 use sluice_seams::{Holder, Landed, Moved, Rev};
 
+use crate::acts::{self, Aside};
+use crate::line::Line;
+use crate::machine::checks::seconds_between;
 use crate::machine::facts::{Accept, Made};
 use crate::machine::Request;
-use crate::Sluice;
+use crate::{LeadMoved, Sluice};
 
 /// Why a branch was not made
 /// (`sluice-makes-a-branch-only-from-a-branch-it-lands-on`).
@@ -55,6 +64,53 @@ pub enum RemoveRefusal {
     Elsewhere(Option<Rev>),
     /// Another host leads it, and alone removes it.
     Led(Holder),
+}
+
+/// What uses a branch, so that it keeps its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InUse {
+    /// These submissions of it are open.
+    Submissions(Vec<u64>),
+    /// The worktree at this path has it checked out.
+    Worktree(String),
+    /// This other host leads it, and lives as far as this host knows.
+    Led(String),
+}
+
+/// Why a branch was not moved aside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AsideRefusal {
+    /// Another step holds the branch's lock.
+    Busy,
+    /// There is no such branch.
+    Absent,
+    /// Something uses it.
+    InUse(InUse),
+    /// A landing on it was left unrecorded: the next round settles it.
+    LandingUnfinished,
+    /// This host, which another led the branch before, cannot lead it: its
+    /// policy does not list the key that this host signs with.
+    NotAccepted,
+    /// It moved after it was read.
+    Elsewhere(Option<Rev>),
+}
+
+/// Who leads a branch beside this host.
+enum OtherLead {
+    /// Nobody does.
+    Nobody,
+    /// This host does, and it lives as far as this one knows.
+    Lives(String),
+    /// Its lead ref names this one, which wrote nothing for the lease.
+    Lapsed(Holder),
+}
+
+/// What one try to move a branch aside came to.
+enum Tried {
+    /// Its answer.
+    Came(Result<Aside, AsideRefusal>),
+    /// Its lead ref names a lapsed lead, whose lead is taken first.
+    Lapsed(Holder),
 }
 
 /// A revision the operator accepted as a held branch's, and the landing
@@ -142,6 +198,7 @@ impl Sluice<'_> {
         let Some(_lock) = self.seams.state.lock(branch)? else {
             return Ok(Err(MakeRefusal::Busy));
         };
+        self.finish_aside(branch)?;
         // Git and gix both take making a branch at the revision it already
         // holds as done, so a branch present is refused before the move;
         // the move's own expectation refuses one made since.
@@ -235,17 +292,174 @@ impl Sluice<'_> {
         )
     }
 
-    /// The entries on `branch` still in a chain: neither landed, withdrawn,
-    /// blamed nor conflicting.
-    fn in_chain(&self, branch: &str) -> Result<Vec<u64>> {
-        Ok(self
-            .read_line(branch)?
-            .subs
-            .values()
-            .filter(|s| !s.state.is_out())
-            .map(|s| s.id)
-            .collect())
+    /// Move `branch`, whose work ended, aside to `ended/<branch>`, or to that
+    /// name with the first free number after it, with every commit on it. It
+    /// moves where it is kept, on its remote in one push. Its records say so
+    /// once it is known to have moved. A move that stopped on the way is gone
+    /// on with by the same call.
+    pub fn set_aside_branch(&self, branch: &str) -> Result<Result<Aside, AsideRefusal>> {
+        let lapsed = match self.try_aside(branch)? {
+            Tried::Came(came) => return Ok(came),
+            Tried::Lapsed(lead) => lead,
+        };
+        let led = |lead: Holder| Ok(Err(AsideRefusal::InUse(InUse::Led(lead.host))));
+        match self.move_lead(branch, &lapsed)? {
+            LeadMoved::Here { .. } | LeadMoved::Held(None) => {}
+            LeadMoved::Held(Some(lead)) => return led(lead),
+            LeadMoved::NotAccepted => return Ok(Err(AsideRefusal::NotAccepted)),
+        }
+        match self.try_aside(branch)? {
+            Tried::Came(came) => Ok(came),
+            Tried::Lapsed(lead) => led(lead),
+        }
     }
+
+    fn try_aside(&self, branch: &str) -> Result<Tried> {
+        let refused = |why| Ok(Tried::Came(Err(why)));
+        let Some(_lock) = self.seams.state.lock(branch)? else {
+            return refused(AsideRefusal::Busy);
+        };
+        if let Some(aside) = self.finish_aside(branch)? {
+            return Ok(Tried::Came(Ok(aside)));
+        }
+        let Some(tip) = self.seams.branch.fetch(branch)? else {
+            return refused(AsideRefusal::Absent);
+        };
+        let line = self.read_line(branch)?;
+        if let Some(used) = self.used_here(&line)? {
+            return refused(AsideRefusal::InUse(used));
+        }
+        if line.doc.landing.is_some() {
+            return refused(AsideRefusal::LandingUnfinished);
+        }
+        match self.other_lead(&line)? {
+            OtherLead::Nobody => {}
+            OtherLead::Lives(host) => return refused(AsideRefusal::InUse(InUse::Led(host))),
+            OtherLead::Lapsed(lead) => return Ok(Tried::Lapsed(lead)),
+        }
+        self.move_aside(&line, tip).map(Tried::Came)
+    }
+
+    /// Move `line`'s branch, which nothing uses, from `tip` to a free name.
+    fn move_aside(&self, line: &Line, tip: Rev) -> Result<Result<Aside, AsideRefusal>> {
+        let branch = line.branch.as_str();
+        let by = self.holder(line);
+        let aside = Aside {
+            to: self.free_name(branch)?,
+            at: tip,
+        };
+        let moved = RefCell::new(None);
+        self.act(branch, &acts::set_aside(branch, &aside), &|| {
+            let refs = self.seams.branch;
+            let landed = refs.set_aside(branch, &aside.to, &by, &aside.at)?;
+            let came = acts::came_of(&landed);
+            *moved.borrow_mut() = Some(landed);
+            Ok(came)
+        })?;
+        Ok(match moved.into_inner() {
+            Some(Landed::Moved) => {
+                self.note_aside(branch, &aside)?;
+                Ok(aside)
+            }
+            Some(Landed::Elsewhere(found)) => Err(AsideRefusal::Elsewhere(found)),
+            Some(Landed::Lost(Some(lead))) => Err(AsideRefusal::InUse(InUse::Led(lead.host))),
+            Some(Landed::Lost(None)) => {
+                bail!("{branch}'s lead ref went while {branch} was moved aside")
+            }
+            Some(Landed::Unanswered(words)) => bail!("moving {branch} aside: {words}"),
+            Some(Landed::Refused(words)) => {
+                bail!("the forge refused moving {branch} aside: {words}")
+            }
+            None => bail!("the move of {branch} aside was not made; ask again"),
+        })
+    }
+
+    /// The first name for `branch` moved aside that no branch here or on a
+    /// remote has.
+    fn free_name(&self, branch: &str) -> Result<String> {
+        let first = format!("ended/{branch}");
+        let mut name = first.clone();
+        let mut number = 2;
+        while !self.seams.branch.revisions_of(&name)?.is_empty() {
+            name = format!("{first}-{number}");
+            number += 1;
+        }
+        Ok(name)
+    }
+
+    /// What uses `branch`, so that it keeps its name; none where it can be
+    /// moved aside. Its remote is read as last asked.
+    pub fn in_use(&self, branch: &str) -> Result<Option<InUse>> {
+        let line = self.read_line(branch)?;
+        if let Some(used) = self.used_here(&line)? {
+            return Ok(Some(used));
+        }
+        Ok(match self.other_lead(&line)? {
+            OtherLead::Lives(host) => Some(InUse::Led(host)),
+            OtherLead::Nobody | OtherLead::Lapsed(_) => None,
+        })
+    }
+
+    /// The open submissions of `line`'s branch, else a worktree on it.
+    fn used_here(&self, line: &Line) -> Result<Option<InUse>> {
+        let open = open_of(line);
+        if !open.is_empty() {
+            return Ok(Some(InUse::Submissions(open)));
+        }
+        let worktrees = self.seams.checkout.checked_out()?;
+        let on = worktrees.into_iter().find(|w| w.branch == line.branch);
+        Ok(on.map(|w| InUse::Worktree(w.worktree.display().to_string())))
+    }
+
+    /// Who leads `line`'s branch beside this host, by its lead ref as last
+    /// asked for and by its records. A lead lives until this host saw it write
+    /// nothing for the lease
+    /// (`a-taker-measures-the-lease-by-its-own-observation`), and one whose
+    /// store does not sync with this host's lives as far as this host knows.
+    fn other_lead(&self, line: &Line) -> Result<OtherLead> {
+        let branch = line.branch.as_str();
+        if self.seams.branch.remote(branch)?.is_none() {
+            return Ok(OtherLead::Nobody);
+        }
+        let own = self.client();
+        let named = self.seams.branch.lead(branch)?;
+        let named = named.filter(|lead| lead.client != own);
+        let recorded = line.doc.lead.clone().filter(|l| *l != self.peer.name);
+        let Some(host) = named.as_ref().map(|lead| lead.host.clone()).or(recorded) else {
+            return Ok(OtherLead::Nobody);
+        };
+        if self.led_elsewhere(line)?.is_some() || !self.lease_passed(line)? {
+            return Ok(OtherLead::Lives(host));
+        }
+        Ok(named.map_or(OtherLead::Nobody, OtherLead::Lapsed))
+    }
+
+    /// Whether the records of `line`'s branch stood unchanged for the lease
+    /// since this host first saw them so. Records not seen before are seen
+    /// from now.
+    fn lease_passed(&self, line: &Line) -> Result<bool> {
+        let now = self.now();
+        let state = self.seams.state;
+        let seen = state.observed(&line.branch)?;
+        let Some((_, since)) = seen.filter(|(version, _)| *version == line.version) else {
+            state.observe(&line.branch, line.version, &now)?;
+            return Ok(false);
+        };
+        let lease = self.peer.lease.as_secs_f64();
+        Ok(seconds_between(&since, &now).is_some_and(|waited| waited >= lease))
+    }
+
+    /// The entries on `branch` still in a chain.
+    fn in_chain(&self, branch: &str) -> Result<Vec<u64>> {
+        Ok(open_of(&self.read_line(branch)?))
+    }
+}
+
+/// The submissions of `line` still in a chain: neither landed, withdrawn,
+/// blamed nor conflicting.
+fn open_of(line: &Line) -> Vec<u64> {
+    let open = line.subs.values().filter(|s| !s.state.is_out());
+    open.map(|s| s.id).collect()
 }
 
 #[cfg(test)]

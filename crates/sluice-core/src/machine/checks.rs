@@ -265,6 +265,8 @@ pub(crate) fn with_none(none: &[NotRun], now: &str) -> Ended {
         untaken: false,
         never_cached: Vec::new(),
         settings: Vec::new(),
+        unproven: Vec::new(),
+        quarantine_unread: None,
     }
 }
 
@@ -281,6 +283,8 @@ pub(crate) fn failing(named: &[FailedTask], now: &str) -> Ended {
         untaken: false,
         never_cached: Vec::new(),
         settings: Vec::new(),
+        unproven: Vec::new(),
+        quarantine_unread: None,
     }
 }
 

@@ -1,31 +1,27 @@
-//! The records' real format, one form whatever profile wrote them
-//! (`records-have-one-form-whatever-profile-wrote-them`).
+//! The forms in which the core reads and answers a branch's state, worked
+//! out from the store's events alone: named documents in memory, and no file.
 //!
-//! A branch's records are a directory of files:
-//!
-//! - `branch.json`: the queue's own state, one document;
-//! - `submissions/<id>.json`: one document per submission;
-//! - `log.jsonl`: every submission, run, result, blame and landing, one
-//!   event per line, appended and never rewritten
+//! - [`BRANCH_FILE`]: the queue's own state, one document;
+//! - `submissions/<id>.json`: one document for each submission;
+//! - [`LOG_FILE`]: every submission, run, result, blame and landing, one
+//!   event for each line, in the order of the store
 //!   (`a-log-line-never-changes-once-written`).
 //!
-//! and beside every branch, one `results.jsonl` for the repository: every
-//! check's outcome under its key, for any branch's gate to read
+//! A result is asked for by its key, for any branch's gate to read
 //! (`a-result-belongs-to-its-key-and-its-system`). No delivery, hand-over,
 //! confirmation or position is among them: each outcome is an event of the
 //! store of its submission's drive
 //! (`sluices-outcomes-are-events-of-its-store`).
 //!
-//! Every JSON document names its schema, and so does each log line, one
-//! written with none read as the log's; `branch.json` names the log's
-//! too (`log`).
+//! Every document names its schema, and so does each line of the log. The
+//! branch's document names the log's too (`log`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use sluice_seams::{
-    Contested, CoveringVerdict, Decided, Enforced, NotRun, Outcome, Rev, RunDetail, RunHandle,
-    SettingsRefusal, Submitter, TaskLog,
+    Contested, CoveringVerdict, Decided, Enforced, NotRun, OpenAct, Outcome, Rev, RunDetail,
+    RunHandle, SettingsRefusal, Submitter, TaskLog,
 };
 
 use crate::settings::{branch_lacks, mended_by, GateEntry};
@@ -43,14 +39,14 @@ fn result_schema() -> String {
     RESULT_SCHEMA.into()
 }
 
-pub const BRANCH_FILE: &str = "branch.json";
-pub const LOG_FILE: &str = "log.jsonl";
+pub const BRANCH_FILE: &str = "branch";
+pub const LOG_FILE: &str = "log";
 pub fn submission_file(id: u64) -> String {
     format!("submissions/{id}.json")
 }
 
 /// The live index of a branch's finished submissions, one line each.
-pub const FINISHED_INDEX: &str = "finished.jsonl";
+pub const FINISHED_INDEX: &str = "finished";
 
 /// A finished submission's name under the finished records.
 pub fn finished_name(id: u64) -> String {
@@ -879,6 +875,13 @@ pub struct Ended {
     /// pool's job handed it over, until the leading host reads it too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<SettingsRefusal>,
+    /// Each replay among `outcomes` that no counted pass proves, with its
+    /// key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unproven: Vec<UnprovenKey>,
+    /// Why the list of tests in quarantine could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine_unread: Option<String>,
 }
 
 /// One check's outcome in a run's end: passed, failed, a replay no counted
@@ -1421,6 +1424,9 @@ pub struct BranchDoc {
     pub failed_releases: Vec<FailedRelease>,
     #[serde(default)]
     pub outbox: Vec<OutboxItem>,
+    /// Each act outside the queue that began and has no recorded end.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_acts: Vec<OpenAct>,
     /// The instance that keeps the branch, on a branch whose records are
     /// on its remote; `None` until one takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1750,6 +1756,7 @@ impl BranchDoc {
             release: Vec::new(),
             failed_releases: Vec::new(),
             outbox: Vec::new(),
+            open_acts: Vec::new(),
             lead: None,
             landed: None,
             made_from: None,

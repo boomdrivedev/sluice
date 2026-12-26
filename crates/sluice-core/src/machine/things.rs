@@ -10,6 +10,7 @@
 //! rule, so no two copies of a store judge apart.
 
 use std::collections::BTreeSet;
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use sluice_events::v8;
@@ -56,6 +57,17 @@ impl BranchKey {
             branch: decided.branch.0.clone()?,
         })
     }
+}
+
+impl fmt::Display for BranchKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.repository, self.branch)
+    }
+}
+
+/// The name of `run` as the store's events say it.
+pub fn run_name(run: &RunRef) -> String {
+    run_id(run).0
 }
 
 /// A thing that a decision reads: of a branch, or [`Thing::Numbers`], of a

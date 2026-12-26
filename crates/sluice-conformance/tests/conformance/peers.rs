@@ -807,6 +807,8 @@ fn a_verdict_the_state_alone_holds_lands_nothing() {
                 untaken: false,
                 never_cached: Vec::new(),
                 settings: Vec::new(),
+                unproven: Vec::new(),
+                quarantine_unread: None,
             });
             r.place = None;
             r.run = None;

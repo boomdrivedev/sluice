@@ -144,12 +144,20 @@ fn short_or_none(text: Option<&str>) -> v8::ShortWordsOrNone {
     v8::ShortWordsOrNone(text.map(|t| said(t, SHORT_WORDS)))
 }
 
-fn count(n: impl TryInto<i64>) -> v8::Count {
-    v8::Count(n.try_into().unwrap_or(i64::MAX))
+/// The highest whole number that the store's schema has, the highest that
+/// every reader of JSON holds exactly. A bound that says "no bound" is above.
+const MOST: i64 = (1 << 53) - 1;
+
+fn whole(n: impl TryInto<i64>) -> i64 {
+    n.try_into().unwrap_or(MOST).min(MOST)
+}
+
+pub(super) fn count(n: impl TryInto<i64>) -> v8::Count {
+    v8::Count(whole(n))
 }
 
 pub(super) fn count_or_none(n: Option<impl TryInto<i64>>) -> v8::CountOrNone {
-    v8::CountOrNone(n.map(|n| n.try_into().unwrap_or(i64::MAX)))
+    v8::CountOrNone(n.map(whole))
 }
 
 fn revision(at: &Rev) -> v8::Revision {
@@ -161,7 +169,7 @@ fn revision_or_none(at: Option<&Rev>) -> v8::RevisionOrNone {
 }
 
 fn submission(id: u64) -> v8::Submission {
-    v8::Submission(id.try_into().unwrap_or(i64::MAX))
+    v8::Submission(whole(id))
 }
 
 fn submissions(ids: &[u64]) -> Vec<v8::Submission> {
@@ -388,6 +396,71 @@ fn one_line(words: &str) -> String {
         .map(str::trim)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// What the gate counts of a combination's checks, beside those that failed
+/// it.
+struct Gated<'c> {
+    /// The replays that no counted pass proves.
+    unproven: Vec<v8::Unproven>,
+    /// The checks whose results it does not count.
+    uncounted: Vec<v8::Uncounted>,
+    /// Why the list of tests in quarantine could not be read.
+    quarantine_unread: Option<&'c str>,
+}
+
+impl<'c> Gated<'c> {
+    /// Of `c`, by the last run that says anything of each check, with
+    /// `failed` and the checks in quarantine apart. A check that is not
+    /// proven on one system and not counted on another is named as not
+    /// proven, since a verdict names a check in one list alone.
+    fn of(c: &'c crate::records::Candidate, failed: &[v8::FailedCheck]) -> Self {
+        let mut gated = Self {
+            unproven: Vec::new(),
+            uncounted: Vec::new(),
+            quarantine_unread: None,
+        };
+        for chain in crate::asked::chains(&c.runs) {
+            let mut last = std::collections::BTreeMap::new();
+            for run in chain.iter().map(|n| &c.runs[*n]) {
+                let Some(ended) = &run.ended else {
+                    continue;
+                };
+                let unread = ended.quarantine_unread.as_deref();
+                gated.quarantine_unread = unread.or(gated.quarantine_unread);
+                last.extend(ended.outcomes.iter().map(|(check, o)| (check, (o, run))));
+            }
+            for (check, (outcome, run)) in last {
+                let elsewhere = failed.iter().any(|f| f.task.0 == *check)
+                    || c.quarantined.iter().any(|(q, _)| q == check);
+                if elsewhere {
+                    continue;
+                }
+                match outcome {
+                    CheckOutcome::Unproven => {
+                        let ended = run.ended.as_ref();
+                        let of = ended.and_then(|e| e.unproven.iter().find(|u| u.task == *check));
+                        gated.unproven.extend(of.map(|u| v8::Unproven {
+                            check: v8::Check(check.clone()),
+                            key: v8::Key(u.key.clone()),
+                            why: short(&u.why),
+                        }));
+                    }
+                    CheckOutcome::None { why } if why == super::checks::UNCOUNTED => {
+                        gated.uncounted.push(v8::Uncounted {
+                            check: v8::Check(check.clone()),
+                            host: name(run.holder().unwrap_or_default()),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let unproven = &gated.unproven;
+        let unproven_too = |u: &v8::Uncounted| unproven.iter().any(|p| p.check.0 == u.check.0);
+        gated.uncounted.retain(|u| !unproven_too(u));
+        gated
+    }
 }
 
 /// The id of an event, a UUID that its maker makes of `parts`, which no other
@@ -692,14 +765,15 @@ impl Said {
                 tests: self.file(tests, &host),
             })
             .collect();
+        let gate = Gated::of(c, &failed);
         self.changes.push(v8::Change::Judged {
             combination: id(&c.id),
             failed,
-            quarantine_unread: v8::WordsOrNone(None),
+            quarantine_unread: words_or_none(gate.quarantine_unread),
             quarantined,
             result: verdict(result),
-            uncounted: Vec::new(),
-            unproven: Vec::new(),
+            uncounted: gate.uncounted,
+            unproven: gate.unproven,
             unsigned,
             window: count(window),
         });
@@ -1091,6 +1165,9 @@ impl Said {
                     to: revision(at),
                 });
             }
+            Change::BranchSetAside { to } => self.changes.push(v8::Change::BranchSetAside {
+                ref_: v8::Ref(to.clone()),
+            }),
             _ => self.holds(line, change),
         }
     }
@@ -1189,6 +1266,17 @@ impl Said {
                 from: name_or_none(line.doc.lead.as_deref()),
                 host: name(host),
                 take: count(*take),
+            }),
+            Change::ActStarted(act) => self.changes.push(v8::Change::ActStarted {
+                act: id(&act.id),
+                kind: act.kind.into(),
+                target: v8::Target(act.target.clone()),
+            }),
+            Change::ActEnded { act, came } => self.changes.push(v8::Change::ActEnded {
+                act: id(act),
+                forge_id: v8::IdOrNone(came.forge_id.clone()),
+                outcome: came.result.into(),
+                why: words_or_none(came.why.as_deref()),
             }),
             Change::LeadKept => self.changes.push(v8::Change::LeadKept {
                 host: name(by.host),
@@ -1476,4 +1564,92 @@ pub(super) fn held_to(e: &Enforced) -> Option<v8::ExecutorOrNoneInner> {
         })),
         processors: count_or_none(e.processors),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What an ended run left undecided is said by the verdict, by the last
+    /// run that says anything of each check, and a check that failed the
+    /// combination is said once.
+    #[test]
+    fn a_verdict_says_what_the_gate_does_not_count() {
+        let end = |outcomes: Vec<(&str, CheckOutcome)>| crate::records::Ended {
+            outcomes: outcomes
+                .into_iter()
+                .map(|(check, o)| (check.to_string(), o))
+                .collect(),
+            unproven: vec![crate::records::UnprovenKey {
+                task: "a:test".into(),
+                key: "k1".into(),
+                why: "no run of its key is recorded".into(),
+            }],
+            quarantine_unread: Some("the store is not open".into()),
+            ..super::super::checks::with_none(&[], "2026-12-25T12:00:00Z")
+        };
+        let uncounted = || CheckOutcome::None {
+            why: super::super::checks::UNCOUNTED.into(),
+        };
+        let run = |ended, follows| {
+            let mut run: crate::records::SystemRun = serde_json::from_value(serde_json::json!({
+                "checks": [],
+                "state": "closed",
+                "claim": { "by": "two", "at": "2026-12-25T12:00:00Z" },
+            }))
+            .unwrap();
+            run.ended = Some(ended);
+            run.follows = follows;
+            run
+        };
+        let mut c: crate::records::Candidate = serde_json::from_value(serde_json::json!({
+            "id": "c1",
+            "on": "b0",
+            "submissions": [1],
+            "revision": "r1",
+            "state": "testing",
+        }))
+        .unwrap();
+        c.runs = vec![run(
+            end(vec![
+                ("a:test", CheckOutcome::Unproven),
+                ("b:test", uncounted()),
+                ("c:test", CheckOutcome::Failed),
+            ]),
+            None,
+        )];
+        let said = Gated::of(&c, &[]);
+        let unproven: Vec<_> = said
+            .unproven
+            .iter()
+            .map(|u| (&*u.check.0, &*u.key.0))
+            .collect();
+        assert_eq!(unproven, [("a:test", "k1")]);
+        let of: Vec<_> = said
+            .uncounted
+            .iter()
+            .map(|u| (&*u.check.0, &*u.host.0))
+            .collect();
+        assert_eq!(of, [("b:test", "two")]);
+        assert_eq!(said.quarantine_unread, Some("the store is not open"));
+
+        // The run after it decided one of them, and the other failed.
+        c.runs
+            .push(run(end(vec![("a:test", CheckOutcome::Passed)]), Some(0)));
+        let failed = FailedTask {
+            task: "b:test".into(),
+            hash: String::new(),
+            log: None,
+            flaky: None,
+            system: None,
+            not_run: Some(super::super::checks::UNCOUNTED.into()),
+            failed_by: Vec::new(),
+            failed_by_left_out: 0,
+            unsigned: None,
+            unsigned_pass: None,
+            settings: Vec::new(),
+        };
+        let said = Gated::of(&c, &[failed_check(&failed)]);
+        assert!(said.unproven.is_empty() && said.uncounted.is_empty());
+    }
 }

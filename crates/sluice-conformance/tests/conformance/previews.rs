@@ -221,7 +221,7 @@ fn a_preview_comes_up_or_fails_and_decides_nothing() {
     );
     assert!(h
         .w()
-        .file(BRANCH, "log.jsonl")
+        .file(BRANCH, "log")
         .unwrap()
         .contains(&format!("\"place\":\"{}\"", failed.name)));
     assert!(s.release_preview(&failed.name).unwrap());

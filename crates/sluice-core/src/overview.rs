@@ -160,6 +160,10 @@ pub struct BranchView {
     /// (`each-host-reads-a-shared-branchs-records-while-another-is-unreachable`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale: Option<String>,
+    /// A decision of the branch that waits for the store's order, of which
+    /// nothing is shown yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<sluice_seams::Waits>,
     /// Where the branch's queue is kept; `None` in a document from before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<HomeView>,
@@ -222,6 +226,7 @@ impl BranchView {
             start_failures: Vec::new(),
             unread: Some(format!("{why:#}")),
             stale: None,
+            waits: None,
             home: None,
         }
     }
@@ -583,6 +588,7 @@ pub fn branch_view(read: BranchRead) -> Result<BranchView> {
         start_failures: crate::start_failures::views(&line.doc, &now),
         unread: None,
         stale: None,
+        waits: None,
         home: None,
     })
 }
@@ -783,6 +789,7 @@ impl Sluice<'_> {
         // gone; its records are shown all the same.
         view.gone = stale.is_none() && view.revision.is_none();
         view.stale = stale.map(|r| r.to_string());
+        view.waits = self.seams.state.waits(branch)?;
         view.home = Some(HomeView::of(self.seams.branch.remote(branch)?));
         view.refused_writes = crate::refused_writes::standing(&view.refused_writes, || self.now());
         Ok(view)
@@ -1194,6 +1201,7 @@ mod tests {
             start_failures: Vec::new(),
             unread: None,
             stale: None,
+            waits: None,
             home: None,
         }
     }
@@ -1256,6 +1264,8 @@ mod tests {
                 untaken: false,
                 never_cached: Vec::new(),
                 settings: Vec::new(),
+                unproven: Vec::new(),
+                quarantine_unread: None,
             }
         };
         let run = |state: RunState, end: Option<bool>| {

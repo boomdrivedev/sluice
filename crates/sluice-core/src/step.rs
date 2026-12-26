@@ -19,22 +19,26 @@
 //! reader counts is a `tracing` event: the binary exports them when asked
 //! to. Nothing here reads them back: the records alone decide.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use sluice_seams::{
-    read_refused, AtBound, Contested, Delivery, FailedBy, Formed, Holder, HostCopy, Job, Landed,
-    LandingCommit, Limits, Moved, NotRun, Notification, Outcome, Over, Part, Progress, ReadRefused,
-    Reading, Reads, Refusals, Rev, RunHandle, RunKind, RunReport, RunRequest, SettingsRefusal,
-    SignedRun, Source, StartFailed, Submitter, Taken, TasksHeld, TasksOf, Written,
+    read_refused, ActCame, ActKind, AtBound, Contested, Delivery, FailedBy, Formed, Holder,
+    HostCopy, Job, Landed, LandingCommit, Limits, Moved, NotRun, Notification, Outcome, Over, Part,
+    Progress, ReadRefused, Reading, Reads, Refusals, Rev, RunHandle, RunKind, RunReport,
+    RunRequest, SettingsRefusal, SignedRun, Source, StartFailed, Submitter, Taken, TasksHeld,
+    TasksOf, Written,
 };
 use tracing::{info, info_span, warn};
 use weir_decide::Message;
 
+use crate::acts;
 use crate::deliveries::{
     confirmed_line, handed_line, store_name, DriveStore, StoreKey, StoreReader,
 };
 use crate::line::{HoldsRuns, Line, RunOwner};
+use crate::machine::act::Begin;
 use crate::machine::checks::{
     empty, gate_of, given_checks, lost, open_runs, placed_checks, seconds_between, takes_alone,
     to_open, waits_there, Unaffected, UNNAMED_TESTS,
@@ -45,6 +49,7 @@ use crate::machine::holds::{self, Tree};
 use crate::machine::landing::{self, Came, Ready};
 use crate::machine::report::{JobEnd, Kept, Report};
 use crate::machine::runs::{self, By, Claimer, End, Hold, How};
+use crate::machine::things;
 use crate::machine::{self, Change, Request, RunRead, RunRef};
 use crate::overview::Room;
 use crate::policy::{Policy, Rules, POLICY_PATH};
@@ -236,6 +241,23 @@ pub struct JobRead<'a> {
     pub signature: Option<&'a SignedRun>,
 }
 
+/// How a move of a branch's lead to this host came out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LeadMoved {
+    /// This host leads it.
+    Here {
+        /// The count of the take, which each change of lead raises.
+        take: u64,
+        /// The open submissions that stay behind in the store of the host
+        /// that led it; none where this computer keeps no copy of it.
+        left: Option<Vec<u64>>,
+    },
+    /// The lead ref names another holder than the one shown, or nobody.
+    Held(Option<Holder>),
+    /// The branch's policy does not accept this host's signature.
+    NotAccepted,
+}
+
 /// What a pool's run job says of its run's start, by which the pool's fault
 /// begins, goes on or ends (`a-run-whose-gate-never-started-blames-no-one`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -249,6 +271,10 @@ pub enum JobStart<'a> {
     /// The run could not start.
     Failed(&'a StartFailed),
 }
+
+/// How many seconds a delivery that could not be recorded waits for its next
+/// try.
+const RETRY_DELIVERY: f64 = 60.0;
 
 /// Whoever asked for `sub`'s outcome, as weir names a reader, each once: its
 /// submitter first, to whom the round pushes the notice.
@@ -574,6 +600,7 @@ impl Sluice<'_> {
         // The lead shows its sign of life each round, as every claim
         // holder does.
         self.alive_on(branch)?;
+        self.finish_acts(branch)?;
         // A round whose release step left a checkout no round has tried
         // decides nothing: it claims no run while one stands
         // (`a-host-claims-no-run-while-a-place-it-left-stands`), and the
@@ -582,8 +609,7 @@ impl Sluice<'_> {
             round.record("sluice.step", "releasing");
             return Ok(Step::Stepped);
         }
-        // A landing of the base that this branch follows, which the round
-        // that made it could not write a take of here, is taken in before
+        // A landing of the base that this branch follows is taken in before
         // anything is decided
         // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
         info_span!("sluice.takes").in_scope(|| self.take_base(branch))?;
@@ -842,6 +868,65 @@ impl Sluice<'_> {
                 Ok(true)
             }
             Taken::Held(_) => Ok(false),
+            Taken::Refused(words) => bail!("the forge refused {branch}'s lead ref: {words}"),
+            Taken::Unanswered(words) => bail!("naming the lead of {branch}: {words}"),
+        }
+    }
+
+    /// Who leads `line`'s branch where that lead's store does not sync with
+    /// this host's, by the lead ref as last asked for.
+    pub(crate) fn led_elsewhere(&self, line: &Line) -> Result<Option<Holder>> {
+        let own = self.client();
+        let known = |h: &Holder| h.client == own || line.doc.clients.contains(&h.client);
+        let named = self.seams.branch.lead(&line.branch)?;
+        Ok(named.filter(|h| !known(h)))
+    }
+
+    /// Who the lead ref of `branch` names, asked of its remote now; none
+    /// where nobody leads it, and for a branch with no remote.
+    pub fn named_lead(&self, branch: &str) -> Result<Option<Holder>> {
+        self.seams.branch.ask(branch)?;
+        self.seams.branch.lead(branch)
+    }
+
+    /// Move the lead of `branch` to this host from `shown`, the holder that
+    /// a person was shown, whatever its store: the event of the take stands,
+    /// then the lead ref names it. Where it stops between the two, the ref
+    /// still names the other store's holder, and the same call goes on.
+    pub fn move_lead(&self, branch: &str, shown: &Holder) -> Result<LeadMoved> {
+        let _lock = self.seams.state.wait_lock(branch)?;
+        match self.named_lead(branch)? {
+            Some(now) if now == *shown => {}
+            now => return Ok(LeadMoved::Held(now)),
+        }
+        let Some(tip) = self.seams.branch.held(branch)? else {
+            return Ok(LeadMoved::NotAccepted);
+        };
+        let rules = self.rules_in_force(branch, &tip)?;
+        let signed = rules.as_ref().is_some_and(|r| r.signed);
+        if rules.is_none() || (signed && !self.accepted(branch, &tip, rules.as_ref())?) {
+            return Ok(LeadMoved::NotAccepted);
+        }
+        let mut line = self.read_line(branch)?;
+        let above = Request::TakeLead { above: shown.take };
+        let changes = self.settle(&mut line, &self.now(), above)?;
+        if !changes.is_empty() && !matches!(self.write(&line)?, Written::Written(_)) {
+            bail!("{branch} changed while its lead was moved; ask again");
+        }
+        let by = self.holder(&line);
+        match self
+            .seams
+            .branch
+            .take_lead(branch, &by, Over::Shown(shown))?
+        {
+            Taken::Named => {
+                self.seams.branch.ask(branch)?;
+                Ok(LeadMoved::Here {
+                    take: by.take,
+                    left: self.seams.state.open_in(branch, &shown.client)?,
+                })
+            }
+            Taken::Held(now) => Ok(LeadMoved::Held(Some(now))),
             Taken::Refused(words) => bail!("the forge refused {branch}'s lead ref: {words}"),
             Taken::Unanswered(words) => bail!("naming the lead of {branch}: {words}"),
         }
@@ -1320,9 +1405,22 @@ impl Sluice<'_> {
                     })?;
                     return Ok(true);
                 }
-                self.seams
-                    .branch
-                    .move_to(branch, &self.holder(&line), &intent.from, &intent.to)?
+                let pushed = RefCell::new(None);
+                let by = self.holder(&line);
+                let begin = acts::push(branch, &intent.from, &intent.to);
+                self.act(branch, &begin, &|| {
+                    let to = &intent.to;
+                    let landed = self.seams.branch.move_to(branch, &by, &intent.from, to)?;
+                    let came = acts::came_of(&landed);
+                    *pushed.borrow_mut() = Some(landed);
+                    Ok(came)
+                })?;
+                match pushed.into_inner() {
+                    Some(landed) => landed,
+                    // Another thread made it, and the next round reads the
+                    // branch.
+                    None => return Ok(true),
+                }
             }
             // Moved, then moved again before the landing was recorded: it
             // is in the branch's history all the same.
@@ -1362,16 +1460,13 @@ impl Sluice<'_> {
                 if !confirmed {
                     return Ok(true);
                 }
-                // Then a take of the landing is written into each branch that
-                // follows this one, and the takes of each branch whose work
-                // landed here, which this branch now holds, are withdrawn.
-                self.write_takes(branch, &intent.to)?;
+                // Each branch that follows this one takes the landing in at a
+                // round of its own lead ([`Sluice::take_base`]).
                 let landed: Vec<&Submission> = intent
                     .ids
                     .iter()
                     .filter_map(|id| line.subs.get(id))
                     .collect();
-                self.withdraw_landed_takes(branch, &landed);
                 // The copy follows the landing; one left behind is recorded
                 // beside it and never fails it.
                 match self.level_copy(branch, &intent.to) {
@@ -1486,7 +1581,12 @@ impl Sluice<'_> {
     /// whoever asked.
     pub fn undelivered(&self, line: &Line) -> Vec<OutboxItem> {
         let me = self.peer.name.as_str();
-        let leads = line.doc.lead.as_deref().is_none_or(|lead| lead == me);
+        self.undelivered_as(line, line.doc.lead.as_deref().is_none_or(|lead| lead == me))
+    }
+
+    /// [`Sluice::undelivered`], as the branch's lead or not.
+    fn undelivered_as(&self, line: &Line, leads: bool) -> Vec<OutboxItem> {
+        let me = self.peer.name.as_str();
         let here = |o: &&OutboxItem| match (&o.drive, &o.host) {
             (None, Some(host)) => host == me,
             _ => leads,
@@ -1552,7 +1652,7 @@ impl Sluice<'_> {
             || doc.asked.iter().any(|a| !a.ended())
             || doc.landing.is_some()
             || !doc.release.is_empty()
-            || !self.undelivered(line).is_empty()
+            || !self.undelivered_as(line, true).is_empty()
             || self.owed_take(line)?.is_some())
     }
 
@@ -1603,6 +1703,12 @@ impl Sluice<'_> {
         let reader = readers[0].clone();
         let owed_to: Vec<&str> = readers.iter().map(String::as_str).collect();
         let now = self.now();
+        let waits = deliveries.failed_at(&drive, &key).is_some_and(|at| {
+            seconds_between(&at, &now).is_some_and(|s| (0.0..RETRY_DELIVERY).contains(&s))
+        });
+        if waits {
+            return Ok(());
+        }
         let recorded = (|| -> Result<Vec<weir_delivery::Numbered>> {
             let events = store.events()?;
             let notice = crate::notice(item.submission, branch, &item.outcome.to_decided());
@@ -1623,15 +1729,17 @@ impl Sluice<'_> {
         let events = match recorded {
             Ok(events) => events,
             Err(e) => {
+                deliveries.note_failed(&drive, &key, Some(&now));
                 deliveries.say(&format!(
                     "{repository}: {branch} #{}'s outcome {printed} is not yet recorded in {}, \
-                     so its next round tries again: {e:#}",
+                     and is tried again in a minute: {e:#}",
                     item.submission,
                     store_name(&drive)
                 ));
                 return Ok(());
             }
         };
+        deliveries.note_failed(&drive, &key, None);
         let owed = weir_delivery::pending(&events, &now)
             .map_err(|refused| anyhow!("reading {}: {refused}", store_name(&drive)))?;
         let unhanded = owed
@@ -5274,8 +5382,15 @@ impl Sluice<'_> {
     /// landed, is kept as the pool's fault ([`Sluice::setup_unread`]).
     fn perform_dispatches(&self, branch: &str, asked: bool) -> Result<()> {
         let line = self.read_line(branch)?;
+        // A combination whose every submission left the queue is dropped by
+        // the next decision, so no job is started for it.
+        let wanted = |c: &RunOwner| {
+            let mut live = c.submissions.iter().filter_map(|id| line.subs.get(id));
+            c.asked() || live.any(|s| !s.state.is_out())
+        };
         let undispatched: Vec<(RunOwner, usize)> = line
             .owners_at_work(asked)
+            .filter(wanted)
             .flat_map(|c| {
                 c.runs
                     .iter()
@@ -5357,7 +5472,7 @@ impl Sluice<'_> {
                         .then(|| c.on.clone())
                         .flatten()
                         .filter(|on| *on == base);
-                    let launched = self.seams.tests.launch(&sluice_seams::Launch {
+                    let launch = sluice_seams::Launch {
                         pool: pool.name.clone(),
                         kind: pool.kind.clone(),
                         signer,
@@ -5372,11 +5487,36 @@ impl Sluice<'_> {
                         no_replay: run.no_replay,
                         system: run.system.clone(),
                         claim: claim.clone(),
-                    });
+                    };
+                    let launched = RefCell::new(None);
+                    let begin = Begin {
+                        kind: ActKind::Dispatch,
+                        target: format!("{} {}", pool.name, things::run_name(&run_ref(&c.id, i))),
+                    };
+                    self.act(branch, &begin, &|| {
+                        let sent = self.seams.tests.launch(&launch);
+                        let came = match &sent {
+                            Ok(()) => ActCame::done(),
+                            // A process that stopped here records no end.
+                            Err(e) if sluice_seams::stopped(e) => {
+                                return sent.map(|()| ActCame::done())
+                            }
+                            Err(e) if sluice_seams::unanswered(e) => {
+                                ActCame::unknown(format!("{e:#}"))
+                            }
+                            Err(e) => ActCame::failed(format!("{e:#}")),
+                        };
+                        *launched.borrow_mut() = Some(sent);
+                        Ok(came)
+                    })?;
+                    let Some(launched) = launched.into_inner() else {
+                        // Another thread made it, and the next round reads
+                        // the run.
+                        continue;
+                    };
                     match launched {
                         Ok(()) => None,
                         Err(e) if sluice_seams::unanswered(&e) => Some(format!("{e:#}")),
-                        Err(e) if sluice_seams::stopped(&e) => return Err(e),
                         Err(e) => {
                             let why = format!("the forge refused its dispatch: {e:#}");
                             let host = start_failures::pool_name(&pool.name);
@@ -6431,8 +6571,7 @@ pub(crate) fn seconds_since(from: &str, to: &str) -> Option<f64> {
 }
 
 /// How much of a combination's revision a pool's claim holds: enough to
-/// tell combinations apart, and short, since the claim is CodeBuild's
-/// idempotency token, which holds 64 characters, its pool's name among them.
+/// tell combinations apart, and short, since a person reads the claim.
 const CLAIM_REVISION: usize = 12;
 
 /// The claim of the pool `pool` for run `n` of its branch, a run of
@@ -6644,6 +6783,8 @@ mod tests {
                     untaken: false,
                     never_cached: Vec::new(),
                     settings: Vec::new(),
+                    unproven: Vec::new(),
+                    quarantine_unread: None,
                 },
                 None,
             )
@@ -6807,6 +6948,8 @@ mod tests {
             untaken: false,
             never_cached: Vec::new(),
             settings: Vec::new(),
+            unproven: Vec::new(),
+            quarantine_unread: None,
         };
         let on = |system: &str, run: SystemRun| SystemRun {
             system: Some(system.into()),
@@ -7029,6 +7172,8 @@ mod tests {
             untaken: false,
             never_cached: Vec::new(),
             settings: Vec::new(),
+            unproven: Vec::new(),
+            quarantine_unread: None,
         };
         let checks = ["#gate", "a:test", "b:test", "c:test"];
         let c = Candidate {
@@ -7300,6 +7445,8 @@ mod tests {
             untaken: false,
             never_cached: never_cached.iter().map(|t| t.to_string()).collect(),
             settings: Vec::new(),
+            unproven: Vec::new(),
+            quarantine_unread: None,
         };
         let candidate = |runs: Vec<SystemRun>| Candidate {
             id: "c1".into(),
@@ -7437,6 +7584,8 @@ mod tests {
             untaken: false,
             never_cached: Vec::new(),
             settings: Vec::new(),
+            unproven: Vec::new(),
+            quarantine_unread: None,
         };
         let c = Candidate {
             id: "c1".into(),
@@ -7533,6 +7682,8 @@ mod tests {
             untaken: false,
             never_cached: Vec::new(),
             settings: Vec::new(),
+            unproven: Vec::new(),
+            quarantine_unread: None,
         };
         let read = read_runs(&[lost_run, run_ended(&[], passed, Some(0))], true);
         assert!(!read.waiting && !read.failed && read.follow.is_empty());
@@ -8004,7 +8155,7 @@ mod tests {
         f.world.task("a:test", "a/");
         let head = f.world.work(&tip, &[("a/lib", Some("2"))]);
         f.world.session("unit/a", "agent-a", &head);
-        let s = sluice(&f);
+        let s = Sluice::new(sluice(&f).seams, &f.clock);
         f.world.fail_store_adds("local", Some("the disk is full"));
         let one = submit(&s, "unit/a");
         assert_eq!(settle(&s, one), State::Landed);
@@ -8025,6 +8176,7 @@ mod tests {
         );
 
         f.world.fail_store_adds("local", None);
+        f.world.advance(chrono::Duration::seconds(61));
         s.step("main").unwrap();
         assert_eq!(deliveries_in(&f, "local").len(), 1);
         assert!(outbox(&s).is_empty());
@@ -9775,6 +9927,12 @@ mod tests {
                 .collect()
         }
 
+        /// [`takes_on`] `branch`, once its own round took its base in.
+        fn taken_on(s: &Sluice<'_>, branch: &str) -> Vec<Submission> {
+            s.take_base(branch).unwrap();
+            takes_on(s, branch)
+        }
+
         /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
         /// `bolt/x` and `bolt/y` follow `main`, each with a landing of its
         /// own; a submission lands on `main`, and each bolt holds one queued
@@ -9797,12 +9955,14 @@ mod tests {
             land(&s, "main", id);
             let to = f.world.tip("main");
             for bolt in ["bolt/x", "bolt/y"] {
-                let takes = takes_on(&s, bolt);
+                assert!(s.in_play(bolt).unwrap(), "{bolt} is woken");
+                let takes = taken_on(&s, bolt);
                 assert_eq!(takes.len(), 1, "{bolt}: {takes:?}");
                 assert_eq!(takes[0].head, to, "{bolt}");
                 assert_eq!(takes[0].state, State::Queued, "{bolt}");
             }
             assert_eq!(s.owed_take(&s.read_line("bolt/x").unwrap()).unwrap(), None);
+            s.take_base("bolt/w").unwrap();
             assert_eq!(
                 s.read_line("bolt/w").unwrap().version,
                 removed,
@@ -9811,23 +9971,18 @@ mod tests {
         }
 
         /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
-        /// another step holds `bolt/x` while a submission lands on `main`,
-        /// so no round of `main` can write `bolt/x` the take, as none
-        /// can that stopped after the landing's write. The next round of
-        /// `bolt/x` writes it, and `bolt/x` takes the landing in exactly
+        /// a submission lands on `main`, whose round writes nothing in
+        /// `bolt/x`. The next round of `bolt/x` writes the take, and `bolt/x` takes the landing in exactly
         /// once, however many rounds follow.
         #[test]
-        fn a_take_owed_by_a_round_that_stopped_is_written_once() {
+        fn a_take_is_made_once_by_its_own_branchs_round() {
             let (f, main) = world(BOLTS);
             let s = sluice(&f);
             assert_eq!(s.make_branch("bolt/x", "main").unwrap(), Ok(main));
             let id = submit_on(&f, &s, "bolt/x", "x");
             land(&s, "bolt/x", id);
             let id = submit_on(&f, &s, "main", "b");
-            {
-                let _held = s.seams.state.lock("bolt/x").unwrap().expect("its lock");
-                land(&s, "main", id);
-            }
+            land(&s, "main", id);
             let to = f.world.tip("main");
             let owed = |s: &Sluice<'_>| s.owed_take(&s.read_line("bolt/x").unwrap()).unwrap();
             assert_eq!(owed(&s), Some(("main".to_string(), to.clone())));
@@ -9887,7 +10042,7 @@ mod tests {
             let id = submit_on(&f, &s, "main", "b");
             land(&s, "main", id);
             for bolt in ["bolt/x", "bolt/v"] {
-                assert!(takes_on(&s, bolt).is_empty(), "{bolt} took");
+                assert!(taken_on(&s, bolt).is_empty(), "{bolt} took");
             }
             assert_eq!(s.owed_take(&s.read_line("bolt/x").unwrap()).unwrap(), None);
             let bolt = f.world.tip("bolt/x");
@@ -9915,7 +10070,7 @@ mod tests {
             land(&s, "bolt/x", id);
             let id = submit_on(f, &s, "main", "b");
             land(&s, "main", id);
-            let takes = takes_on(&s, "bolt/x");
+            let takes = taken_on(&s, "bolt/x");
             assert_eq!(takes.len(), 1, "{takes:?}");
             let take = takes[0].id;
             (f, s, take)
@@ -9950,21 +10105,17 @@ mod tests {
         /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
         /// `main` holds `bolt/x`'s own landing, and all `bolt/x` holds beyond
         /// it is a take of `main` that landed after. Each later landing on
-        /// `main` is taken into it no more, and the listing asks nothing.
+        /// `main` is taken into it no more.
         #[test]
         fn no_take_is_made_into_a_branch_that_is_over() {
             let (f, s, tip) = over();
             for path in ["a", "b"] {
                 let id = submit_on(f, &s, "main", path);
                 land(&s, "main", id);
-                assert!(takes_on(&s, "bolt/x").is_empty(), "took {path}'s landing");
+                assert!(taken_on(&s, "bolt/x").is_empty(), "took {path}'s landing");
             }
             assert_eq!(s.owed_take(&s.read_line("bolt/x").unwrap()).unwrap(), None);
             assert_eq!(f.world.tip("bolt/x"), tip);
-            let (fetches, calls) = (f.world.fetches(), f.world.calls());
-            let main = f.world.tip("main");
-            assert!(s.following("main", &main).unwrap().is_empty());
-            assert_eq!((f.world.fetches(), f.world.calls()), (fetches, calls));
         }
 
         /// `sluice-removes-a-branch-only-once-its-work-landed-elsewhere@dd26ebca1034`:
@@ -10027,7 +10178,7 @@ mod tests {
                 );
                 let id = submit_on(f, &s, "main", "a");
                 land(&s, "main", id);
-                assert_eq!(takes_on(&s, "bolt/x").len(), 1, "{own}");
+                assert_eq!(taken_on(&s, "bolt/x").len(), 1, "{own}");
             }
         }
 
@@ -10047,7 +10198,7 @@ mod tests {
             f.world.hand_commit("bolt/x", &[("y", Some("1"))]);
             let id = submit_on(&f, &s, "main", "b");
             land(&s, "main", id);
-            let takes = takes_on(&s, "bolt/x");
+            let takes = taken_on(&s, "bolt/x");
             assert_eq!(takes.len(), 1, "{takes:?}");
             land(&s, "bolt/x", takes[0].id);
         }
@@ -10066,7 +10217,7 @@ mod tests {
             f.world.on_remote("bolt/x");
             let id = submit_on(f, &s, "main", "a");
             land(&s, "main", id);
-            assert!(takes_on(&s, "bolt/x").is_empty());
+            assert!(taken_on(&s, "bolt/x").is_empty());
             let take = by_name(&s, "main", "bolt/x").unwrap();
             land(&s, "bolt/x", take);
             let tip = f.world.tip("bolt/x");
@@ -10077,7 +10228,7 @@ mod tests {
             assert_eq!(s.follows("bolt/x").unwrap().as_deref(), Some("main"));
             let id = submit_on(f, &s, "main", "b");
             land(&s, "main", id);
-            assert_eq!(takes_on(&s, "bolt/x").len(), 1);
+            assert_eq!(taken_on(&s, "bolt/x").len(), 1);
         }
 
         /// `a-host-fetches-only-for-an-act-even-under-load@19964faff924`:
@@ -10206,7 +10357,7 @@ mod tests {
             f.world.hold_runs(false);
             let id = submit_on(f, &s, "main", "a");
             land(&s, "main", id);
-            let two = takes_on(&s, "bolt/x")
+            let two = taken_on(&s, "bolt/x")
                 .into_iter()
                 .find(|t| t.id != a)
                 .expect("the take of R2")
@@ -10272,7 +10423,7 @@ mod tests {
             let both = holding(&line, &[eight, nine]).expect("9's combination");
             f.world.complete(&first.revision);
             land(&s, "main", eight);
-            let takes = takes_on(&s, "bolt/x");
+            let takes = taken_on(&s, "bolt/x");
             assert_eq!(takes.len(), 1, "{takes:?}");
             (f, s, nine, both, takes[0].id)
         }
@@ -10280,38 +10431,30 @@ mod tests {
         /// `sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`:
         /// submission 9, `bolt/x` by name, is under test on `main` behind
         /// 8. Once 8 lands, `bolt/x`'s take of it waits in no combination;
-        /// once 9 lands, the take is withdrawn `by` `landing`, `bolt/x` has
-        /// not moved, and it is removed into `main`. Where another step
-        /// holds `bolt/x` as 9 lands, `bolt/x`'s next round withdraws it so.
+        /// once 9 lands, `bolt/x`'s next round withdraws the take `by`
+        /// `landing`, `bolt/x` has not moved, and it is removed into `main`.
         #[test]
         fn a_take_waits_while_its_branch_is_submitted_to_its_base() {
-            for busy in [false, true] {
-                let (f, s, nine, both, take) = submitted_to_its_base();
-                let bolt = f.world.tip("bolt/x");
-                s.round("bolt/x").unwrap();
-                let line = s.read_line("bolt/x").unwrap();
-                assert_eq!(state(&s, take), State::Waiting, "busy {busy}");
-                assert!(
-                    line.doc.candidates.is_empty(),
-                    "busy {busy}: {:?}",
-                    line.doc.candidates
-                );
-                f.world.complete(&both.revision);
-                {
-                    let _held = busy.then(|| s.seams.state.lock("bolt/x").unwrap().unwrap());
-                    land(&s, "main", nine);
-                }
-                if busy {
-                    assert_eq!(takes_on(&s, "bolt/x").len(), 1, "withdrawn while busy");
-                    s.round("bolt/x").unwrap();
-                }
-                let withdrawn = s.state_on("bolt/x", take).unwrap().unwrap();
-                assert_eq!(withdrawn.state, State::Withdrawn, "busy {busy}");
-                assert_eq!(withdrawn.withdrawn.unwrap().by, "landing", "busy {busy}");
-                assert!(takes_on(&s, "bolt/x").is_empty(), "busy {busy}");
-                assert_eq!(f.world.tip("bolt/x"), bolt, "busy {busy}: bolt/x moved");
-                assert_eq!(s.remove_branch("bolt/x", "main").unwrap(), Ok(bolt));
-            }
+            let (f, s, nine, both, take) = submitted_to_its_base();
+            let bolt = f.world.tip("bolt/x");
+            s.round("bolt/x").unwrap();
+            let line = s.read_line("bolt/x").unwrap();
+            assert_eq!(state(&s, take), State::Waiting);
+            assert!(line.doc.candidates.is_empty(), "{:?}", line.doc.candidates);
+            f.world.complete(&both.revision);
+            land(&s, "main", nine);
+            assert_eq!(
+                takes_on(&s, "bolt/x").len(),
+                1,
+                "its own round's to withdraw"
+            );
+            s.round("bolt/x").unwrap();
+            let withdrawn = s.state_on("bolt/x", take).unwrap().unwrap();
+            assert_eq!(withdrawn.state, State::Withdrawn);
+            assert_eq!(withdrawn.withdrawn.unwrap().by, "landing");
+            assert!(takes_on(&s, "bolt/x").is_empty());
+            assert_eq!(f.world.tip("bolt/x"), bolt, "bolt/x moved");
+            assert_eq!(s.remove_branch("bolt/x", "main").unwrap(), Ok(bolt));
         }
 
         /// `a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`:
@@ -10372,18 +10515,14 @@ mod tests {
         /// landing into `bolt/x`: a take is open beside its branch's
         /// submission to its base only behind that submission
         /// (`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@1b6be39ada65`).
-        /// 9 lands while another step holds `bolt/x`, so that landing
-        /// withdraws nothing there. `main` holds `bolt/x`'s landing, and the
+        /// 9 lands before a round of `bolt/x` looked at the take. `main` holds `bolt/x`'s landing, and the
         /// next round of `bolt/x` withdraws the take still queued `by`
         /// `landing`.
         #[test]
         fn a_take_into_a_bolt_its_base_landed_is_withdrawn() {
             let (f, s, nine, both, take) = submitted_to_its_base();
             f.world.complete(&both.revision);
-            {
-                let _held = s.seams.state.lock("bolt/x").unwrap().expect("its lock");
-                land(&s, "main", nine);
-            }
+            land(&s, "main", nine);
             assert_eq!(
                 s.state_on("bolt/x", take).unwrap().unwrap().state,
                 State::Queued
@@ -10691,7 +10830,7 @@ mod tests {
         /// follows `main` with a landing of its own and no take. Beside a
         /// submit of `bolt/x` by name to `main`, between its numbering and
         /// its write, another process's round of `main` lands that
-        /// submission and writes its take into `bolt/x`: the submit is
+        /// submission, and one of `bolt/x` takes it in: the submit is
         /// refused at its write, naming the take, and `main`'s records hold
         /// no submission of `bolt/x`.
         #[test]
@@ -10711,12 +10850,14 @@ mod tests {
             assert!(takes_on(&s, "bolt/x").is_empty());
             let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let once = ran.clone();
-            f.world.before_waiting(move |world| {
+            f.world.before_commit(move |world| {
                 if once.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     return;
                 }
                 let beside = Fakes::of(world.clone());
-                world_sluice(&beside).step("main").unwrap();
+                let beside = world_sluice(&beside);
+                beside.step("main").unwrap();
+                beside.take_base("bolt/x").unwrap();
             });
             let refused = by_name(&s, "bolt/x", "main");
             assert!(
@@ -10777,7 +10918,7 @@ mod tests {
             assert_eq!(own.2, 1, "the landing's own push");
             let (f, s, before) = landed_with_bolts(BOLTS);
             for bolt in ["bolt/a", "bolt/b", "bolt/c"] {
-                let takes = takes_on(&s, bolt);
+                let takes = taken_on(&s, bolt);
                 assert_eq!(takes.len(), 1, "{bolt}: {takes:?}");
                 rounds_until_landed(&s, bolt, takes[0].id);
             }

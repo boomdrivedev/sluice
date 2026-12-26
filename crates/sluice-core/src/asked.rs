@@ -884,7 +884,6 @@ impl Sluice<'_> {
     /// the revision holds and no result there answers is wanted. Nothing is
     /// written where none is. The answer is what stands after it.
     pub fn ask_checks(&self, asked: &Asked) -> Result<Answer> {
-        let _lock = self.seams.state.wait_lock(&asked.branch)?;
         let turned = self.turn(&asked.branch, |line| {
             let (tip, rules, home) = self.asked_rules(&asked.branch)?;
             Ok(Request::Ask(asks::Ask {

@@ -215,7 +215,7 @@ fn state_that_names_no_covering_result_takes_the_queue_once() {
     assert_eq!(result_of(&h, &le), covered_by(&h, &ld));
 }
 
-/// `branch.json` as an older sluice left it, before a landing beside named
+/// The branch's document as an older sluice left it, before a landing beside named
 /// the result that covers it: covered, naming no result.
 fn forget_covering(h: &Harness) {
     let s = h.sluice();
@@ -226,14 +226,14 @@ fn forget_covering(h: &Harness) {
         .expect("the branch's lock");
     let snap = s.seams().state.read(BRANCH).expect("records read");
     let mut doc: serde_json::Value =
-        serde_json::from_slice(&snap.files["branch.json"]).expect("branch.json parses");
+        serde_json::from_slice(&snap.files["branch"]).expect("the document parses");
     doc.as_object_mut()
         .expect("an object")
         .remove("covered_by")
         .expect("a landing named its result");
     let mut changes = Changes::default();
     changes.put.insert(
-        "branch.json".into(),
+        "branch".into(),
         serde_json::to_vec_pretty(&doc).expect("serializes"),
     );
     h.w().rewrite(BRANCH, snap.version, changes);

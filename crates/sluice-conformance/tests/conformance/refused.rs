@@ -8,6 +8,7 @@ use sluice_conformance::{Harness, Rig, BRANCH};
 use sluice_core::records::{Event, State};
 use sluice_core::refused::Refusal;
 use sluice_core::{Peer, Step};
+use sluice_events::v8;
 use sluice_seams::read_refused;
 
 const NOT_FOUND: &str = "remote: Repository not found.\n\
@@ -403,4 +404,46 @@ fn a_refused_round_is_counted_when_its_write_fails() {
     let r = kept(&h).unwrap();
     assert_eq!((r.rounds, r.earlier.len()), (2, 0));
     assert!(r.causes.iter().all(|c| c.logged));
+}
+
+/// satisfies: `a-refused-remote-read-is-logged-once-per-cause-and-host`: the
+/// store holds one event for each cause and each host, however many rounds
+/// met it.
+#[test]
+fn a_refused_read_is_recorded_once_for_its_cause_and_host() {
+    let (h, _) = queued();
+    h.w().on_remote(BRANCH);
+    for host in ["build-1", "build-2"] {
+        for said in [NOT_FOUND, UNAVAILABLE] {
+            h.w().be_host(host);
+            h.w().refuse_reads(BRANCH, Some(said));
+            for _ in 0..3 {
+                assert!(round_on(&h, host).is_err());
+            }
+        }
+    }
+    let recorded = h.w().decided().into_iter().flat_map(|event| {
+        let by = event.computer.0;
+        let refused = |c: &v8::Change| matches!(c, v8::Change::ReadRefused { .. });
+        let refused = event.changes.into_iter().filter(refused);
+        refused.map(move |_| by.clone()).collect::<Vec<_>>()
+    });
+    let recorded: Vec<String> = recorded.collect();
+    assert_eq!(recorded, ["build-1", "build-1", "build-2", "build-2"]);
+}
+
+/// What the store holds goes to every copy of it, so the words of a refusal
+/// hold no token.
+#[test]
+fn a_refused_read_never_records_a_token() {
+    let (h, _) = queued();
+    let token = format!("ghs_{}", "a1B2c3D4e5".repeat(4));
+    let said = format!(
+        "fatal: unable to access 'https://x-access-token:{token}@github.com/acme/app.git/': 403"
+    );
+    h.w().refuse_reads(BRANCH, Some(&said));
+    assert!(round(&h).is_err());
+    let recorded = serde_json::to_string(&h.w().decided()).unwrap();
+    assert!(recorded.contains("unable to access"), "{recorded}");
+    assert!(!recorded.contains(&token), "{recorded}");
 }

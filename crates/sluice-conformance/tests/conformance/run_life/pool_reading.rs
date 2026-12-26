@@ -394,6 +394,8 @@ fn write_passed(h: &Harness, id: u64, check: &str) {
         untaken: false,
         never_cached: Vec::new(),
         settings: Vec::new(),
+        unproven: Vec::new(),
+        quarantine_unread: None,
     });
     let _g = state.lock(BRANCH).unwrap().unwrap();
     h.w().rewrite(BRANCH, line.version, line.changes());
