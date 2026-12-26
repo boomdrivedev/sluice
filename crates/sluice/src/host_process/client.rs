@@ -13,7 +13,9 @@
 //! one uses the process as it is. The process that hands over starts afresh in
 //! place as the command's own executable, and the command uses the image
 //! started afresh. A host process of an older sluice can end instead, and the
-//! command then starts its own.
+//! command then starts its own. A command that starts a process, or has one
+//! start afresh, says at the terminal which records of an earlier sluice its
+//! repository holds ([`crate::earlier`]).
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -455,7 +457,10 @@ impl Client {
                 &self.program,
                 &self.paths.log(),
             ) {
-                Handing::Use => return answered.context("the host process that answers").map(Some),
+                Handing::Use => {
+                    crate::earlier::say_at_start();
+                    return answered.context("the host process that answers").map(Some);
+                }
                 Handing::Start if starts => return self.start().map(Some),
                 Handing::Start => return Ok(None),
                 Handing::Fail(words) => bail!(words),
@@ -499,10 +504,11 @@ impl Client {
                 &self.paths.log(),
             ) {
                 Handing::Use => {
+                    crate::earlier::say_at_start();
                     return Ok(Some((
                         asked,
                         answered.context("the host process that answers")?,
-                    )))
+                    )));
                 }
                 Handing::Fail(words) => bail!(words),
                 Handing::Start | Handing::Wait => {}
@@ -625,6 +631,7 @@ impl Client {
                     if let Some(mut child) = child.take() {
                         std::thread::spawn(move || child.wait());
                     }
+                    crate::earlier::say_at_start();
                     return answered.context("the host process that answers");
                 }
                 Starting::Fail(words) => {

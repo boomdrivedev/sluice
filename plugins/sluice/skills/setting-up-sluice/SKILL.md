@@ -62,6 +62,12 @@ none is left. Restart then: the next host process takes tests again, and
 starts what waited. Where no restart follows, `sluice undrain` opens the
 host. An upgrade needs no drain.
 
+One upgrade needs an empty queue: that from a sluice that kept its queue
+in files or refs to the first one that has `sluice mark-earlier`. Do not
+install over it. Follow [its
+steps](https://sluice.boomdrive.dev/guides/upgrade-to-the-store/) in their
+order.
+
 An upgrade leaves sluice's Claude Code plugins at the tag they were
 installed at. After one, tell the person to add the marketplace at the
 new version's tag and update the plugins, as

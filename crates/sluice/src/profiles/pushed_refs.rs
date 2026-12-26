@@ -615,19 +615,25 @@ impl PushedRefs {
     /// The revision the remote's ref `name` holds, listed under the retry
     /// policy as a read; `None` when it has no such ref.
     fn on_remote(&self, name: &str) -> Result<Option<String>> {
-        let out = self.remote_git(Call::List { patterns: &[name] })?;
+        let mut listed = self.listed(name)?.into_iter();
+        Ok(listed.find(|(r, _)| r == name).map(|(_, at)| at))
+    }
+
+    /// Each ref of the remote that `pattern` matches, by its name, with the
+    /// revision it holds, listed under the retry policy as a read.
+    pub(crate) fn listed(&self, pattern: &str) -> Result<Vec<(String, String)>> {
+        let patterns = &[pattern];
+        let out = self.remote_git(Call::List { patterns })?;
         if !out.status.success() {
             bail!(
-                "listing {name} on {} failed: {}",
+                "listing {pattern} on {} failed: {}",
                 self.remote,
                 String::from_utf8_lossy(&out.stderr).trim()
             );
         }
-        Ok(String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|l| l.split_once('\t'))
-            .find(|(_, r)| *r == name)
-            .map(|(at, _)| at.to_string()))
+        let said = String::from_utf8_lossy(&out.stdout);
+        let refs = said.lines().filter_map(|l| l.split_once('\t'));
+        Ok(refs.map(|(at, name)| (name.into(), at.into())).collect())
     }
 
     fn tracking(&self, branch: &str) -> String {

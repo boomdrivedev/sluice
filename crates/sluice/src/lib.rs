@@ -943,10 +943,12 @@ pub enum Command {
     ///
     /// Run it before you restart the machine or the service that keeps
     /// `sluice daemon`; a new sluice needs none, since `sluice hand-over`
-    /// keeps the checks that run. A drain ends no check and has no time
-    /// limit: it names each check it waits for, of every repository on the
-    /// host, and exits 0 once none is left. What is submitted or asked for
-    /// meanwhile waits. Ctrl-C ends the wait alone, and the host stays
+    /// keeps the checks that run. The one that first keeps the queue in the
+    /// drive's store needs an empty queue instead:
+    /// https://sluice.boomdrive.dev/guides/upgrade-to-the-store/. A drain
+    /// ends no check and has no time limit: it names each check it waits
+    /// for, of every repository on the host, and exits 0 once none is left.
+    /// What is submitted or asked for meanwhile waits. Ctrl-C ends the wait alone, and the host stays
     /// drained. The restart opens the host again; so does `sluice
     /// undrain`.
     #[command(after_help = "Examples:\n  $ sluice drain\n  $ sluice drain --no-wait --json")]
@@ -1043,10 +1045,15 @@ pub enum Command {
     /// `credential get`, git's credential protocol on stdin.
     #[command(hide = true)]
     Credential { operation: String },
-    /// Leave, in each place where an earlier sluice kept a branch's record,
-    /// the mark at which it refuses the branch: a step of the reset by hand
-    /// that the version's notes give.
-    #[command(hide = true)]
+    /// Mark each record that an earlier sluice left of a branch, so that
+    /// sluice refuses the branch there and lands nothing beside this one.
+    ///
+    /// A step of the upgrade from a sluice that kept its queue in files or
+    /// refs: https://sluice.boomdrive.dev/guides/upgrade-to-the-store/. Run
+    /// it once every host's older sluice has stopped, in each clone. It marks
+    /// the records in the clone and those on each of its remotes, goes on
+    /// past a remote that refuses, and names it.
+    #[command(after_help = "Example:\n  $ sluice mark-earlier")]
     MarkEarlier,
 }
 

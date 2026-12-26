@@ -21,6 +21,7 @@ sidebar:
 | `sluice hand-over` | Have sluice's host process start afresh as this sluice, keeping the tests it runs, where it runs another sluice; it starts none ([below](#sluice-hand-over)). |
 | `sluice drain` | Close this host to new tests before a restart of the machine or of the service, name each test that still runs, and exit once none is left. `--no-wait` exits at once; `--json` prints one document ([below](#sluice-drain)). |
 | `sluice undrain` | Open a drained host again, where no restart follows. `--json` prints one document ([below](#sluice-undrain)). |
+| `sluice mark-earlier` | Mark each record that an earlier sluice left of a branch, in this clone and on each of its remotes, so that sluice refuses the branch there. It names each remote that refuses, and then exits other than `0`. A step of [the upgrade to the drive's store](/guides/upgrade-to-the-store/). |
 | `sluice host --stop` | Stop sluice's host process for this state folder, which ends its runs, and return once the process has exited. Where none runs, it returns at once and starts none. |
 | `sluice amend <id>` | Reorder a queued submission (`--after`, `--priority`) until it is under test. `--branch <branch>` names the branch its number is on, where more than one branch holds it ([below](#sluice-wait)). `--json` for scripts. |
 | `sluice withdraw <id>` | Take a submission out of the queue. One already withdrawn is said so, and exits `0`; one landed is refused. `--branch <branch>` names the branch its number is on, where more than one branch holds it ([below](#sluice-wait)). `--json` for scripts. |
@@ -3128,7 +3129,10 @@ $ sluice overview                    # the tests that waited now run
 ```
 
 A new version of sluice needs no drain:
-[`sluice hand-over`](#sluice-hand-over) keeps the tests that run.
+[`sluice hand-over`](#sluice-hand-over) keeps the tests that run. This
+version needs an empty queue instead, where the sluice before it kept
+its queue in files or refs: [Upgrade to the drive's
+store](/guides/upgrade-to-the-store/) gives the steps.
 
 The drain covers the whole host, every repository on it, and runs from any
 folder. It ends no test and has no time limit. A run that has its room and

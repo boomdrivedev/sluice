@@ -1,7 +1,6 @@
 //! What an earlier sluice left of a branch's record: files in the clone and
 //! a ref on the branch's remote. This sluice looks only whether they are
-//! there, reads none of them, and names the notes of its version, which give
-//! the reset by hand
+//! there, reads none of them, and names the page that gives the reset by hand
 //! (`an-upgrade-of-flume-or-sluice-starts-with-no-state@0c7fb686e0dc`).
 //!
 //! The reset leaves a mark in each of those places ([`mark`]), at which an
@@ -30,8 +29,11 @@ const HOME: &str = "home.json";
 /// What an earlier sluice says where it refuses a branch at a mark.
 const MARK: &str = "a newer sluice keeps this branch: take a newer version of sluice";
 
-/// Where each version's notes are.
-const NOTES: &str = "https://github.com/boomdrivedev/sluice/releases";
+/// The page that gives the steps of the reset.
+const PAGE: &str = "https://sluice.boomdrive.dev/guides/upgrade-to-the-store/";
+
+/// The refs of the records on a remote, each by its branch.
+const STATE: &str = "refs/sluice/state/";
 
 /// The folder of the records in the clone whose common folder is `common`.
 fn folder(common: &Path) -> PathBuf {
@@ -69,41 +71,71 @@ fn in_files(common: &Path) -> Result<Vec<String>> {
     Ok(found)
 }
 
-/// The branches whose record on `remote` an earlier sluice fetched to the
-/// clone, by the refs' names alone.
-fn fetched(local: &LocalRefs, remote: &str) -> Result<Vec<String>> {
-    let refs = local.refs_under(&format!("refs/sluice-fetched/{remote}/state/"))?;
-    Ok(refs.into_iter().map(|(branch, _)| branch).collect())
+/// Where an earlier sluice's fetches kept the records of `remote` in the
+/// clone.
+fn copies(remote: &str) -> String {
+    format!("refs/sluice-fetched/{remote}/state/")
 }
 
-/// What the host's log says of the records that an earlier sluice left in
-/// the clone of `local`; none where there is none.
+/// Whether the record of `branch` in the clone holds the mark.
+fn is_marked(common: &Path, branch: &str) -> bool {
+    let version = std::fs::read(folder(common).join(branch).join(VERSION));
+    version.is_ok_and(|version| version == MARK.as_bytes())
+}
+
+/// What is said of the records that an earlier sluice left in the clone of
+/// `local` and that hold no mark, naming each branch; none where there is
+/// none.
 pub fn found(local: &LocalRefs) -> Result<Option<String>> {
     let common = local.common_dir()?;
     let mut branches = in_files(&common)?;
+    branches.retain(|branch| !is_marked(&common, branch));
     for remote in local.remotes()? {
-        branches.extend(fetched(local, &remote)?);
+        let fetched = local.refs_under(&copies(&remote))?;
+        branches.extend(fetched.into_iter().map(|(branch, _)| branch));
     }
     branches.sort();
     branches.dedup();
-    let named = match branches.as_slice() {
-        [] => return Ok(None),
-        [one] => one.clone(),
-        [first, rest @ ..] => format!("{first} and {} more", rest.len()),
-    };
-    let version = crate::version::own().map_or("this version".into(), |v| format!("sluice {v}"));
+    if branches.is_empty() {
+        return Ok(None);
+    }
     Ok(Some(format!(
-        "{}: holds an earlier sluice's record of {named}, and this sluice reads none of it: \
-         the notes of {version} give the reset by hand, {NOTES}",
-        common.display()
+        "{}: holds an earlier sluice's record of {}, and this sluice reads none of it: what was \
+         queued there is in no queue now, and {PAGE} gives the steps",
+        common.display(),
+        branches.join(", ")
     )))
 }
 
+/// Says at the terminal, as a command starts the host process or has an
+/// older one start afresh, what [`found`] says of the repository that the
+/// command runs in. Nothing is said of a folder in no repository, and the
+/// host's log says what cannot be read.
+pub fn say_at_start() {
+    let folder = crate::caller::folder().unwrap_or_default();
+    let local = folder.ancestors().find_map(|at| LocalRefs::open(at).ok());
+    if let Some(line) = local.and_then(|local| found(&local).ok().flatten()) {
+        eprintln!("sluice: {line}");
+    }
+}
+
 /// `sluice mark-earlier` in the repository that holds `dir`: a mark in each
-/// place where the clone shows a record of an earlier sluice, each said on
-/// `out`. What else is there stays.
+/// record of an earlier sluice, in the clone and on each remote, each said
+/// on `out`. What else is there stays.
 pub fn mark(dir: &Path, programs: &Programs, out: &mut dyn Write) -> Result<i32> {
-    let local = LocalRefs::open(dir)?;
+    let open = |remote: &str| PushedRefs::open(dir, remote, programs.clone());
+    mark_through(&LocalRefs::open(dir)?, &open, out)
+}
+
+/// [`mark`] in the clone of `local`, each remote as `open` reaches it. Each
+/// remote is asked for its records, since a clone made after them holds no
+/// copy. One that refuses keeps no other from its marks, and is named at the
+/// end.
+fn mark_through(
+    local: &LocalRefs,
+    open: &dyn Fn(&str) -> Result<PushedRefs>,
+    out: &mut dyn Write,
+) -> Result<i32> {
     let common = local.common_dir()?;
     let mut marked = 0;
     for branch in in_files(&common)? {
@@ -111,20 +143,47 @@ pub fn mark(dir: &Path, programs: &Programs, out: &mut dyn Write) -> Result<i32>
         writeln!(out, "marked {}", at.display())?;
         marked += 1;
     }
+    let mut refused = Vec::new();
     for remote in local.remotes()? {
-        let branches = fetched(&local, &remote)?;
-        if branches.is_empty() {
-            continue;
+        let listed = open(&remote).and_then(|pushed| {
+            let records = pushed.listed(&format!("{STATE}*"))?;
+            Ok((pushed, records))
+        });
+        let (pushed, records) = match listed {
+            Ok(listed) => listed,
+            Err(why) => {
+                refused.push(format!("{remote}: {why:#}"));
+                continue;
+            }
+        };
+        let before = refused.len();
+        for (name, _) in records {
+            let Some(branch) = name.strip_prefix(STATE) else {
+                continue;
+            };
+            match mark_remote(&pushed, branch) {
+                Ok(name) => {
+                    writeln!(out, "marked {name} on {remote}")?;
+                    marked += 1;
+                }
+                Err(why) => refused.push(format!("{remote}: {why:#}")),
+            }
         }
-        let pushed = PushedRefs::open(dir, &remote, programs.clone())?;
-        for branch in branches {
-            let name = mark_remote(&pushed, &branch)?;
-            writeln!(out, "marked {name} on {remote}")?;
-            marked += 1;
+        // As an earlier sluice's own fetch would leave them.
+        if refused.len() == before {
+            for (branch, _) in local.refs_under(&copies(&remote))? {
+                local.delete_ref(&format!("{}{branch}", copies(&remote)))?;
+            }
         }
     }
+    if !refused.is_empty() {
+        bail!(
+            "not every record is marked; run sluice mark-earlier again once these answer:\n{}",
+            refused.join("\n")
+        );
+    }
     if marked == 0 {
-        writeln!(out, "no earlier sluice's record is here")?;
+        writeln!(out, "no earlier sluice's record is here or on a remote")?;
     }
     Ok(0)
 }
@@ -139,7 +198,7 @@ fn mark_files(common: &Path, branch: &str) -> Result<PathBuf> {
 /// The mark in the record of `branch` on the remote of `pushed`, in place of
 /// the record: the ref where it is. It is one commit, whoever leaves it.
 fn mark_remote(pushed: &PushedRefs, branch: &str) -> Result<String> {
-    let name = format!("refs/sluice/state/{branch}");
+    let name = format!("{STATE}{branch}");
     let home = serde_json::json!({ "state": MARK }).to_string();
     let local = pushed.local();
     let rev = local.root_commit(HOME, home.as_bytes(), &format!("sluice: {MARK}\n"))?;
@@ -175,7 +234,7 @@ mod tests {
 
     /// record-start's "An earlier record": the first binding of a clone that
     /// holds an earlier sluice's record of `main`, in its files and fetched
-    /// from its remote, says that it reads none of it and names the notes,
+    /// from its remote, says that it reads none of it and names the page,
     /// and no later one says it again. The branch starts with no state, and
     /// the files stay as they were.
     #[test]
@@ -214,9 +273,9 @@ mod tests {
             assert_eq!(
                 *said.lock().unwrap(),
                 [format!(
-                    "{}: holds an earlier sluice's record of bolt/x and 1 more, and this sluice \
-                     reads none of it: the notes of this version give the reset by hand, \
-                     https://github.com/boomdrivedev/sluice/releases",
+                    "{}: holds an earlier sluice's record of bolt/x, main, and this sluice reads \
+                     none of it: what was queued there is in no queue now, and \
+                     https://sluice.boomdrive.dev/guides/upgrade-to-the-store/ gives the steps",
                     common.display()
                 )]
             );
@@ -228,6 +287,56 @@ mod tests {
                 (kept(RECORD), kept(VERSION)),
                 ("no JSON".into(), "41\n".into())
             );
+        })
+    }
+
+    /// record-start's "A clone made after the record": a clone that never
+    /// fetched the remote's record of `main` marks it there, past a remote
+    /// that refuses, which it names. Once every remote answered, nothing is
+    /// said of a record any more.
+    #[test]
+    fn a_fresh_clone_marks_what_its_remote_holds() {
+        crate::in_kit(|kit, _| {
+            let world = World::new(&kit, "earlier-fresh", &[POLICY]);
+            let old = world.clone("a");
+            let state = old.commit(&[], &[(HOME, "no JSON")]);
+            world.push(&old, &state, "refs/sluice/state/main");
+
+            let away = "https://away.example/o/r.git";
+            world.remotes.refuse(away, "fatal: not today");
+            let repo = world.clone("b");
+            repo.config(&format!("[remote \"away\"]\n\turl = {away}\n"));
+            let marks = |repo: &ScratchRepo| {
+                let mut out = Vec::new();
+                let open = |remote: &str| {
+                    PushedRefs::open_through(
+                        repo.path(),
+                        remote,
+                        None,
+                        Arc::new(crate::retry::Policy::command().recording()),
+                        world.remotes.clone(),
+                        world.programs(),
+                    )
+                };
+                let local = LocalRefs::open(repo.path()).unwrap();
+                let done = mark_through(&local, &open, &mut out);
+                (done, String::from_utf8(out).unwrap())
+            };
+            let (done, said) = marks(&repo);
+            assert_eq!(said, "marked refs/sluice/state/main on origin\n");
+            let why = format!("{:#}", done.unwrap_err());
+            assert!(why.contains("away: ") && why.contains("not today"), "{why}");
+            assert!(!why.contains("origin"), "{why}");
+            let at = world.on_origin("refs/sluice/state/main").unwrap();
+            assert_ne!(at, state);
+
+            left(&old, "bolt/x");
+            old.set_ref("refs/sluice-fetched/origin/state/main", &state);
+            let said = || found(&LocalRefs::open(old.path()).unwrap()).unwrap();
+            assert!(said().unwrap().contains("record of bolt/x, main, and"));
+            assert_eq!(marks(&old).0.unwrap(), 0);
+            assert_eq!(said(), None);
+            assert_eq!(world.on_origin("refs/sluice/state/main"), Some(at));
         })
     }
 

@@ -34,21 +34,30 @@ sluice left there SHALL stay on the remote as history.
 
 A sluice of this form SHALL start with no state, and hold no code that
 reads or converts an earlier one. Where it finds an earlier record of a
-repository, it SHALL say so and name the notes of its version, which
-give the reset by hand
-(`an-upgrade-of-flume-or-sluice-starts-with-no-state@0c7fb686e0dc`).
+repository, it SHALL say so in the host's log, name each branch, and give
+the address of the page with the reset by hand
+(`an-upgrade-of-flume-or-sluice-starts-with-no-state@0c7fb686e0dc`). A
+command that starts the host process SHALL say it at the terminal too,
+until the record holds the mark.
 
 #### Scenario: An earlier record
 
 - **WHEN** the clone holds an older sluice's record of `main`
-- **THEN** sluice says that it reads none of it, and names the notes
+- **THEN** sluice says that it reads none of it, and names the page
 
 ### Requirement: An older sluice stops at the mark
 
 The reset SHALL leave a mark in each place where an older sluice kept a
 branch's record, on the host and on the remote. An older sluice SHALL
 refuse the branch at that mark, with words that say to take a newer
-version.
+version. `sluice mark-earlier` SHALL ask each remote for the records that
+it holds, go on past one that refuses, and name it.
+
+#### Scenario: A clone made after the record
+
+- **WHEN** a clone never fetched the record of `main` that its remote
+  holds, and `sluice mark-earlier` runs there
+- **THEN** the remote's record holds the mark
 
 #### Scenario: An older sluice on another host
 
