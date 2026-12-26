@@ -5678,7 +5678,11 @@ impl Sluice<'_> {
         }
         // A run no longer open waits for nothing. Those of the other kind,
         // the queue's or the asked, are not this look's.
-        waits.retain(|key, _| seen.contains(key) || key.starts_with('a') != asked);
+        let of_asked = |key: &str| {
+            let id = key.rsplit_once('/').map_or(key, |(id, _)| id);
+            line.doc.asked.iter().any(|a| a.id == id)
+        };
+        waits.retain(|key, _| seen.contains(key) || of_asked(key) != asked);
         if waits != kept {
             self.seams.state.keep_pool_waits(branch, &waits)?;
         }

@@ -1360,6 +1360,31 @@ fn a_run_waits_the_pools_usual_start_while_the_box_is_full() {
     );
 }
 
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`:
+/// an asked run's wait for a pool is one wait however many rounds of the queue
+/// come between, so with the box full it goes to the pool past the pool's
+/// usual start of 90 seconds.
+#[test]
+fn an_asked_run_waits_the_pools_usual_start_once() {
+    let h = with_pool_starting_in_90();
+    signer(&h, "box", "box").step(BRANCH).unwrap();
+    box_holding(&h, 12);
+    let before = pooled_on(&h, "linux-x64");
+    let asked = keeper(&h)
+        .read_ask(BRANCH, h.tip().as_str(), &["a:test".into()])
+        .unwrap()
+        .expect("the ask is taken");
+    keeper(&h).ask_checks(&asked).unwrap();
+    let mut waited = Vec::new();
+    for _ in 0..5 {
+        keeper(&h).step(BRANCH).unwrap();
+        waited.push(pooled_on(&h, "linux-x64") - before);
+        h.w().advance(chrono::Duration::seconds(31));
+        box_holding(&h, 12);
+    }
+    assert_eq!(waited, [0, 0, 0, 1, 1], "{:?}", h.doc().asked);
+}
+
 /// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room@2ae0b07cff0f`,
 /// run-claims' "A pool with no recorded start" and "No host of the run's
 /// system": with the box full and the branch's records holding no start
