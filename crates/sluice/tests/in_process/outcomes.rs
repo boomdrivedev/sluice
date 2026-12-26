@@ -726,12 +726,22 @@ fn confirm_json_gives_a_first_confirmation_and_the_worst_of_its_exits() {
     assert_eq!(status(&f, m)["delivery"]["state"], "owed");
 }
 
+/// A round of `branch`'s lead, which answers what was asked and what is asked
+/// from now on, and ends no run.
+fn led(f: &Fakes, branch: &str) {
+    f.world.hold_runs(true);
+    let (code, out) = sluice(f, &["step", branch]);
+    assert_eq!(code, 0, "{out}");
+    f.world.hold_runs(false);
+}
+
 /// A session `name` that submits a commit writing `src/<file>`, then a
 /// commit writing `src/<more>` on top of it: its first submission, which
 /// the second withdrew, and the second, which carries the first's work.
 fn resubmitted(f: &Fakes, name: &str, file: &str, more: &str) -> (String, u64, u64) {
     let a = session(f, name, file);
     let first = submit(f, &a);
+    led(f, BRANCH);
     let held = f.seams().driver.session(&a).unwrap().head;
     let head = f
         .world
@@ -1378,6 +1388,7 @@ fn the_forecast_names_what_the_submit_sends() {
     assert_eq!(v["ahead"], serde_json::json!([]), "{v}");
     let n = v["id"].as_u64().unwrap();
     assert_eq!(status(&f, n)["head"], forecast["head"]);
+    led(&f, BRANCH);
     let withdrawn = status(&f, first);
     assert_eq!(withdrawn["state"], "withdrawn", "{withdrawn}");
     assert_eq!(withdrawn["withdrawn"]["by"], "resubmission", "{withdrawn}");

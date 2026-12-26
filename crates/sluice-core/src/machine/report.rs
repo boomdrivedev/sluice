@@ -675,7 +675,7 @@ fn record_signed(draft: &mut Draft, c: &RunOwner, run: &RunRef, job: &JobEnd) {
             owner: c.id.clone(),
             result: Box::new(t.clone()),
             executor: Box::new(report.executor.clone()),
-            system: signature.system.clone(),
+            system: c.runs.get(run.run).and_then(|r| r.system.clone()),
             signer: Some(signature.signer.clone()),
         });
     }

@@ -3513,8 +3513,6 @@ pub struct SignedRun {
     pub payload: String,
     /// Each signature, with the key that made it where the signer names it.
     pub signatures: Vec<(Option<String>, String)>,
-    /// The system that the run was on.
-    pub system: Option<String>,
     /// The digest of the file in the registry that holds the whole proof of
     /// a result that a workflow signed.
     pub bundle: Option<String>,

@@ -1089,7 +1089,7 @@ fn a_forecast_lacking_a_head_leaves_it_out_after_a_reading_afresh() {
         said,
         format!(
             "no conflict with {BRANCH} or anything queued\n\
-             left out #1: its head is on another host\n"
+             left out #1: its head is on this-host\n"
         )
     );
     assert_eq!(f.world.fetches(), fetches, "the forecast fetched");
@@ -1868,12 +1868,12 @@ fn status_lists_the_queue() {
             format!("2 no longer in the queue: sluice status {BRANCH} --all"),
             "OWED".to_string(),
             "  unit/batch-review · never confirmed".to_string(),
-            "    2:failed #2  owed until 2026-10-18T09:00:16Z · handed over by notice at \
-             2026-10-11T09:00:17Z"
+            "    2:failed #2  owed until 2026-10-18T09:00:17Z · handed over by notice at \
+             2026-10-11T09:00:18Z"
                 .to_string(),
             "  unit/touches · never confirmed".to_string(),
-            "    1:landed #1  owed until 2026-10-18T09:00:18Z · handed over by notice at \
-             2026-10-11T09:00:19Z"
+            "    1:landed #1  owed until 2026-10-18T09:00:19Z · handed over by notice at \
+             2026-10-11T09:00:20Z"
                 .to_string(),
             "confirm one with: sluice confirm <key>, in its worktree, or sluice confirm <key> \
              --as operator"
@@ -2013,9 +2013,12 @@ fn a_landed_submission_moves_to_the_finished_records() {
     let files = f.world.files(BRANCH);
     assert!(files.contains_key(".finished/1.json"), "{:?}", files.keys());
     assert!(!files.contains_key("submissions/1.json"));
+    let mut finished = json(std::str::from_utf8(&files["finished"]).unwrap());
+    let uid = finished.as_object_mut().unwrap().remove("uid");
+    assert!(uid.is_some_and(|uid| uid.is_string()), "{finished}");
     assert_eq!(
-        std::str::from_utf8(&files["finished"]).unwrap(),
-        "{\"id\":1,\"state\":\"landed\",\"worktree\":\"unit/a\"}\n"
+        finished,
+        serde_json::json!({"id": 1, "state": "landed", "worktree": "unit/a"})
     );
     let (_, out) = sluice(&f, &["status", "1", "--json"]);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
@@ -2327,10 +2330,11 @@ fn overview_names_the_subjects_of_recent_submissions() {
     assert_eq!(b["recent_subjects"], serde_json::json!({}));
 
     sluice(&f, &["run", "--rounds", "6"]);
-    // Landed together, #2 moved to the finished records, #1 not yet.
+    // Landed together, both in the finished records.
     let files = f.world.files(BRANCH);
-    assert!(files.contains_key(".finished/2.json"), "{:?}", files.keys());
-    assert!(files.contains_key("submissions/1.json"));
+    for finished in [".finished/1.json", ".finished/2.json"] {
+        assert!(files.contains_key(finished), "{:?}", files.keys());
+    }
     let b = branch(&f);
     assert_eq!(b["recent"][0]["ids"], serde_json::json!([1, 2]), "{b}");
     assert_eq!(
@@ -9000,8 +9004,8 @@ fn status_and_overview_show_a_hold_while_it_lasts() {
             // #1's landing, which nobody confirmed.
             "OWED".to_string(),
             "  unit/a · never confirmed".to_string(),
-            "    1:landed #1  owed until 2026-10-18T09:00:23Z · handed over by notice at \
-             2026-10-11T09:00:24Z, wait at 2026-10-11T09:00:30Z"
+            "    1:landed #1  owed until 2026-10-18T09:00:22Z · handed over by notice at \
+             2026-10-11T09:00:23Z, wait at 2026-10-11T09:00:28Z"
                 .to_string(),
             "confirm one with: sluice confirm <key>, in its worktree, or sluice confirm <key> \
              --as operator"
@@ -9237,7 +9241,7 @@ fn a_landing_the_round_did_not_record_is_reported_landed() {
             if n == 1 {
                 f.world.crash(sluice_fakes::Crash::BeforeMove);
                 assert!(f.sluice().step(BRANCH).is_err());
-                f.world.crash_next_write();
+                f.world.crash(sluice_fakes::Crash::AfterMove);
             }
         };
         let pause = Between {
@@ -10695,8 +10699,8 @@ mod refused_alone {
 
     /// Status, amend and withdraw answer for a submission on another branch
     /// as when the branch that cannot be read reads, and say nothing of it.
-    /// Each submission's span is a trace id of its own, drawn at its
-    /// submit, so the two worlds' answers are compared with it left out.
+    /// Each submission's span and its id are its own, drawn at its submit, so
+    /// the two worlds' answers are compared with them left out.
     #[test]
     fn status_amend_and_withdraw_answer_as_when_every_branch_reads() {
         let answers = |f: &Fakes| -> Vec<(i32, String)> {
@@ -10715,6 +10719,8 @@ mod refused_alone {
                     .map(|l| {
                         if l.trim_start().starts_with("\"span\": ") {
                             "  \"span\": <its own>,"
+                        } else if l.trim_start().starts_with("\"uid\": ") {
+                            "  \"uid\": <its own>,"
                         } else {
                             l
                         }
@@ -11341,11 +11347,15 @@ mod number_on_two_branches {
         assert_eq!((code, out.as_str()), (0, "amended #26\n"));
         let (code, out) = sluice(&f, &["withdraw", N, "--branch", A]);
         assert_eq!((code, out.as_str()), (0, "withdrew #26\n"));
+        // Each branch's lead answers in its round.
+        f.world.hold_runs(true);
+        sluice(&f, &["step", A]);
+        sluice(&f, &["step", B]);
 
         let b = on(&f, B);
         assert_eq!(
             (b["state"].clone(), b["priority"].clone()),
-            ("queued".into(), 5.into())
+            ("testing".into(), 5.into())
         );
         let a = on(&f, A);
         assert_eq!(
@@ -11712,11 +11722,15 @@ mod number_on_two_branches {
         assert_eq!((code, out.as_str()), (0, "amended #26\n"));
         let (code, out) = sluice_in(&f, "unit/a", &["withdraw", N]);
         assert_eq!((code, out.as_str()), (0, "withdrew #26\n"));
+        // Each branch's lead answers in its round.
+        f.world.hold_runs(true);
+        sluice(&f, &["step", A]);
+        sluice(&f, &["step", B]);
 
         let b = on(&f, B);
         assert_eq!(
             (b["state"].clone(), b["priority"].clone()),
-            ("queued".into(), 5.into())
+            ("testing".into(), 5.into())
         );
         let a = on(&f, A);
         assert_eq!(
@@ -13181,8 +13195,7 @@ fn recorded_by_the_lead(
 /// bundle.
 fn as_stored(run: &sluice::pool_hand_over::SignedRun) -> sluice_seams::SignedRun {
     let bundle = crate::pool_hand_over::bundle(run);
-    let system = Some(run.run.claims.system.clone());
-    sluice::signing::runs::bundled_run("forge", &bundle, system).unwrap()
+    sluice::signing::runs::bundled_run("forge", &bundle).unwrap()
 }
 
 /// The run of `claim` that its run job left in `ran`, signed, and recorded

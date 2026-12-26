@@ -996,6 +996,7 @@ mod tests {
             std::fs::remove_file(common.0.join("packed-refs")).unwrap();
 
             s.withdraw(id, &Requester::Operator).unwrap().unwrap();
+            s.step("bolt/x").unwrap();
             assert!(judging(&f, &common.0, &delete).is_empty());
         })
     }

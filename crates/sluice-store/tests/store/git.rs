@@ -167,7 +167,7 @@ impl Git for FakeGit {
             payload_type: "application/vnd.in-toto+json".into(),
             payload: STANDARD.encode(lines),
             signatures: vec![(None, STANDARD.encode(format!("signed by {signer}")))],
-            system: None,
+
             bundle: None,
         });
         Ok(run.collect())

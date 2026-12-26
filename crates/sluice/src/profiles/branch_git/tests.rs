@@ -647,7 +647,7 @@ fn a_github_signers_run_counts_only_with_its_own_bundle() {
         let workflow = ".github/workflows/action.yaml";
         let world = under(&kit, "bg-forge", &forge_policy(workflow));
         let a = clone_at(&world, "https://github.com/prefix-dev/sigstore-example.git");
-        let run = bundled_run("forge", PUBLIC_GOOD.as_bytes(), None).unwrap();
+        let run = bundled_run("forge", PUBLIC_GOOD.as_bytes()).unwrap();
         let digest = sha256_hex(PUBLIC_GOOD.as_bytes());
         let runs = [run.clone()];
         for answer in [Some("{}"), None] {
@@ -709,7 +709,7 @@ fn a_bundle_that_cannot_be_read_is_read_again_at_the_next() {
         let policy = forge_policy(".github/workflows/action.yaml");
         let world = under(&kit, "bg-forge-away", &policy);
         let a = clone_at(&world, "https://github.com/prefix-dev/sigstore-example.git");
-        let runs = [bundled_run("forge", PUBLIC_GOOD.as_bytes(), None).unwrap()];
+        let runs = [bundled_run("forge", PUBLIC_GOOD.as_bytes()).unwrap()];
         let away = "the registry does not answer";
         let (asked, bundles) = registry(vec![Err(away), Err(away), Ok(Some(PUBLIC_GOOD))]);
         let git = bound(&world, &a, None, bundles);
@@ -742,7 +742,7 @@ fn a_run_read_for_one_workflow_is_read_again_for_another() {
         let release = commit_over(&a, &base, &[(POLICY, &own)]);
         a.set_ref("refs/heads/release", &release);
         a.set_ref("refs/remotes/origin/release", &release);
-        let runs = [bundled_run("forge", PUBLIC_GOOD.as_bytes(), None).unwrap()];
+        let runs = [bundled_run("forge", PUBLIC_GOOD.as_bytes()).unwrap()];
         let (asked, bundles) = registry(vec![Ok(Some(PUBLIC_GOOD)); 2]);
         let git = bound(&world, &a, None, bundles);
         for _ in 0..2 {

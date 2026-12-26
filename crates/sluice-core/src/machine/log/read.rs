@@ -1075,6 +1075,11 @@ impl Reads<'_> {
             let said = results.iter().find(|c| c.check == n.task);
             n.key = said.and_then(|c| c.cache_key.clone());
         }
+        // A tag is named for a run that says nothing of any task.
+        let names_a_task = not_run.iter().any(|n| !n.task.starts_with('#'));
+        not_run.retain(|n| {
+            !names_a_task || !n.task.starts_with('#') || n.reason != crate::verdict::NO_OUTCOME
+        });
         let named_run = run.clone();
         // Where nothing failed and a planned check is missing, the end counts
         // toward the bound, whatever it says of that.

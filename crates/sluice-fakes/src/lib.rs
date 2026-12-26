@@ -7133,7 +7133,7 @@ impl State for FakeState {
             payload_type: FAKE_RESULTS.into(),
             payload: counted.iter().map(|b| format!("{b:02x}")).collect(),
             signatures: vec![(None, "ZmFrZQ==".into())],
-            system: None,
+
             bundle: None,
         });
         Ok(Signed {

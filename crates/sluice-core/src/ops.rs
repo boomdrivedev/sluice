@@ -2117,6 +2117,9 @@ impl Sluice<'_> {
         let waits_for_head = self.waits_for_head(&line)?;
         let mut submissions: Vec<Submission> = line.subs.values().cloned().collect();
         self.show_waits(&line, rules.as_ref(), &mut submissions);
+        for sub in submissions.iter_mut().filter(|s| !s.failed.is_empty()) {
+            self.explain(branch, sub);
+        }
         let mut line = line;
         line.own = self.seams.state.own(branch)?;
         held::forget_moot(&mut line);
@@ -2381,13 +2384,19 @@ fn taken(line: &Line, submit: &queue::Submit, changes: &[Change]) -> Vec<Accepte
         }
     }
     let ids: Vec<u64> = each.iter().map(|(id, _)| *id).collect();
-    answers(line, submit, &ids)
+    for (id, withdrew) in &mut each {
+        withdrew.extend(earlier(line, *id));
+    }
+    let leaves = |id: &u64| each.iter().any(|(_, withdrew)| withdrew.contains(id));
+    let mut accepted = answers(line, submit, &ids);
+    for a in &mut accepted {
+        a.ahead.retain(|id| !leaves(id));
+    }
+    let withdrew = each.into_iter().map(|(_, withdrew)| withdrew);
+    accepted
         .into_iter()
-        .zip(each)
-        .map(|(a, (id, mut withdrew))| {
-            withdrew.extend(earlier(line, id));
-            Accepted { withdrew, ..a }
-        })
+        .zip(withdrew)
+        .map(|(a, withdrew)| Accepted { withdrew, ..a })
         .collect()
 }
 

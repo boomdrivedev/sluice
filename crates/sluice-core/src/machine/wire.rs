@@ -1596,7 +1596,7 @@ fn result_signed(
             })
             .collect(),
         signer: v8::Name(signed.signer.clone()),
-        system: v8::NameOrNone(signed.system.clone()),
+        system: v8::NameOrNone(None),
     }
 }
 

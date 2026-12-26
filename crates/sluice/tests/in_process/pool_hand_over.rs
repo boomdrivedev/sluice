@@ -562,7 +562,6 @@ fn the_lead_records_a_signed_result_from_the_registry() {
         let left = bundle(&signed);
         let named = digest(&left);
         assert_eq!(run.signer, "forge");
-        assert_eq!(run.system.as_deref(), Some("macos-arm64"));
         assert_eq!(run.bundle.as_deref(), Some(named.as_str()));
         assert_eq!(run.signatures, [(None, "c2lnbmVk".to_string())]);
         let statement = sluice::pool_hand_over::statement_in(&left).unwrap();

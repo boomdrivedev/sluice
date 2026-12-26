@@ -2270,10 +2270,11 @@ impl Sluice<'_> {
     /// otherwise by now, and whether a start that failed is to be told to
     /// the operator.
     fn end_in(&self, line: &mut Line, now: &str, end: End) -> Result<(Vec<Change>, bool)> {
+        let open = open_combinations(line);
         let ended = self.starts_failed(line, |line| {
             self.settle(line, now, Request::End(Box::new(end)))
         })?;
-        self.judged(line, &ended.0, now)?;
+        self.judged(line, &open, now)?;
         Ok(ended)
     }
 
@@ -4483,20 +4484,20 @@ impl Sluice<'_> {
             may_plan_none,
             tree,
         };
-        match self.settle(line, now, Request::Judge(judge)).or_waits()? {
-            Some(changes) => self.judged(line, &changes, now),
+        let open = open_combinations(line);
+        let judged = self.settle(line, now, Request::Judge(judge)).or_waits()?;
+        match judged {
+            Some(_) => self.judged(line, &open, now),
             None => Ok(()),
         }
     }
 
-    /// What follows the verdict that `changes` give a candidate, where they
-    /// give one.
-    fn judged(&self, line: &Line, changes: &[Change], now: &str) -> Result<()> {
-        let id = changes.iter().find_map(|c| match c {
-            Change::Judged(judged) => Some(judged.combination.as_str()),
-            _ => None,
-        });
-        let Some(c) = id.and_then(|id| line.candidate(id)) else {
+    /// What follows the verdict that `line` gives a combination of `open`,
+    /// those that had none before, where it gives one. That one has passed
+    /// follows from its runs, and no event says it.
+    fn judged(&self, line: &Line, open: &[String], now: &str) -> Result<()> {
+        let of = |id: &String| line.candidate(id).filter(|c| c.state.has_verdict());
+        let Some(c) = open.iter().find_map(of) else {
             return Ok(());
         };
         // A candidate with a verdict is open to no claim.
@@ -6936,6 +6937,13 @@ impl GivenTasks {
             .flat_map(|f| f.by.iter().cloned())
             .collect()
     }
+}
+
+/// The combinations of `line` with no verdict.
+fn open_combinations(line: &Line) -> Vec<String> {
+    let open = line.doc.candidates.iter();
+    let open = open.filter(|c| !c.state.has_verdict());
+    open.map(|c| c.id.clone()).collect()
 }
 
 /// The pool `name` of `pools`, where sluice starts jobs for it.

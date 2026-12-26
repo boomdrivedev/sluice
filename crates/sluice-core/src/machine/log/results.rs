@@ -227,7 +227,7 @@ pub fn signed_of(e: &v8::RunResultSigned) -> SignedRun {
         payload_type: e.payload_type.clone(),
         payload: e.payload.clone(),
         signatures: vec![(e.key_id.clone(), e.signature.clone())],
-        system: None,
+
         bundle: e.bundle_sha256.clone(),
     }
 }
@@ -434,7 +434,7 @@ mod tests {
             payload_type: "application/vnd.in-toto+json".into(),
             payload: "e30=".into(),
             signatures: vec![(Some("studio".into()), "c2ln".into())],
-            system: None,
+
             bundle: None,
         };
         let of = AgentRun {

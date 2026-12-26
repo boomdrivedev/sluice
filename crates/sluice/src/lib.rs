@@ -2895,10 +2895,13 @@ fn dispatch(
                 Ok(()) if json => {
                     serve();
                     // Another branch may take the number between the amend
-                    // and this read, which then finds none.
+                    // and this read, which then finds none. What was asked
+                    // stands once the branch's lead answers it.
                     let doc = match state(&s, id, branch.as_deref())? {
                         Some(sub) => serde_json::json!({
-                            "id": id, "after": sub.after, "priority": sub.priority,
+                            "id": id,
+                            "after": after.clone().unwrap_or(sub.after),
+                            "priority": priority.unwrap_or(sub.priority),
                         }),
                         None => serde_json::json!({ "id": id }),
                     };

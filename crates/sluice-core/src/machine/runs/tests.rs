@@ -596,7 +596,7 @@ fn a_pools_job_ends_its_run_by_what_it_signed() {
         payload_type: "application/vnd.in-toto+json".into(),
         payload: "e30=".into(),
         signatures: vec![(None, "c2ln".into())],
-        system: Some("linux-x64".into()),
+
         bundle: Some("0".repeat(64)),
     };
     let job = JobEnd {

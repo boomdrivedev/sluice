@@ -1221,7 +1221,6 @@ pub fn record_ended(
             claim: &claim,
             signer: &pool.signer,
             revision: &owner.revision,
-            system: held.system.as_deref(),
         };
         match record(s, &to, &handed) {
             Ok(lines) => said.extend(lines.into_iter().map(|l| format!("{l}{at}"))),
@@ -1240,7 +1239,6 @@ struct Recorded<'a> {
     claim: &'a str,
     signer: &'a str,
     revision: &'a Rev,
-    system: Option<&'a str>,
 }
 
 /// The end of a pool's run, from what its sign job left: the run ended and
@@ -1255,17 +1253,12 @@ fn record(s: &Sluice<'_>, to: &Recorded<'_>, handed: &Handed) -> Result<Vec<Stri
         claim,
         signer,
         revision,
-        system,
     } = to;
     let mut said = Vec::new();
     // What a landing verifies again, with the bundle that the registry holds
     // under its digest.
     let signature = match &handed.signed {
-        Ok(got) if !got.run.run.results.is_empty() => Some(bundled_run(
-            signer,
-            &got.bundle,
-            system.map(str::to_string),
-        )?),
+        Ok(got) if !got.run.run.results.is_empty() => Some(bundled_run(signer, &got.bundle)?),
         Ok(_) | Err(_) => None,
     };
     let (signed, left, why, unsigned, report, failed) = match &handed.signed {

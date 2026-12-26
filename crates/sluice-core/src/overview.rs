@@ -793,6 +793,9 @@ impl Sluice<'_> {
         // A branch the host holds no revision of, read with no refusal, is
         // gone; its records are shown all the same.
         view.gone = stale.is_none() && view.revision.is_none();
+        if view.gone && view.at.is_none() {
+            view.at = line.doc.named.deleted_at.clone();
+        }
         view.stale = stale.map(|r| r.to_string());
         view.waits = self.seams.state.waits(branch)?;
         view.home = Some(HomeView::of(self.seams.branch.remote(branch)?));

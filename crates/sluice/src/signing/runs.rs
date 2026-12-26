@@ -205,26 +205,18 @@ fn sign_each(
         })
         .collect();
     let of_each = statements(&ran).into_iter();
-    let unsigned: Vec<(Statement, Envelope)> = of_each
-        .map(|s| s.envelope().map(|envelope| (s, envelope)))
-        .collect::<Result<_>>()?;
+    let unsigned: Vec<Envelope> = of_each.map(|s| s.envelope()).collect::<Result<_>>()?;
     let mut runs = Vec::new();
-    for (s, mut envelope) in unsigned {
+    for mut envelope in unsigned {
         sign(&mut envelope)?;
-        let system = Some(s.predicate.claims.system).filter(|s| !s.is_empty());
-        runs.push(signed_run(signer, envelope, system, None));
+        runs.push(signed_run(signer, envelope, None));
     }
     Ok(runs)
 }
 
 /// `envelope` by `signer`, as the event of the results holds it, with the
 /// digest of the bundle that signs it where a forge does.
-pub fn signed_run(
-    signer: &str,
-    envelope: Envelope,
-    system: Option<String>,
-    bundle: Option<String>,
-) -> SignedRun {
+pub fn signed_run(signer: &str, envelope: Envelope, bundle: Option<String>) -> SignedRun {
     let signatures = envelope.signatures.into_iter();
     SignedRun {
         signer: signer.into(),
@@ -233,16 +225,15 @@ pub fn signed_run(
         signatures: signatures
             .map(|s| (Some(s.keyid).filter(|id| !id.is_empty()), s.sig))
             .collect(),
-        system,
         bundle,
     }
 }
 
 /// The signed results that `bundle` holds, a forge's signature by `signer`
-/// of a run on `system`, as the event of the results records them: the
+/// of a run, as the event of the results records them: the
 /// statement as it was signed, and the digest that the bundle is read by
 /// when they are verified again ([`verify`]).
-pub fn bundled_run(signer: &str, bundle: &[u8], system: Option<String>) -> Result<SignedRun> {
+pub fn bundled_run(signer: &str, bundle: &[u8]) -> Result<SignedRun> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Bundle {
@@ -251,7 +242,7 @@ pub fn bundled_run(signer: &str, bundle: &[u8], system: Option<String>) -> Resul
     let held: Bundle =
         serde_json::from_slice(bundle).context("the signed result holds no statement")?;
     let digest = sha256_hex(bundle);
-    Ok(signed_run(signer, held.dsse_envelope, system, Some(digest)))
+    Ok(signed_run(signer, held.dsse_envelope, Some(digest)))
 }
 
 /// The envelope that `run` was signed in.
@@ -387,11 +378,11 @@ mod tests {
     /// `signer` listed as `key` signed it.
     fn verify(signer: &str, key: &SignerKey, bytes: &[u8]) -> Result<Vec<ResultLine>> {
         let run = match serde_json::from_slice::<Envelope>(bytes) {
-            Ok(envelope) => signed_run(signer, envelope, None, None),
+            Ok(envelope) => signed_run(signer, envelope, None),
             Err(_) => {
                 let payload = crate::pool_hand_over::statement_in(bytes)?;
                 let envelope = Envelope::new(crate::signing::dsse::IN_TOTO, &payload);
-                signed_run(signer, envelope, None, Some(sha256_hex(bytes)))
+                signed_run(signer, envelope, Some(sha256_hex(bytes)))
             }
         };
         super::verify(signer, key, &run, |_| Ok(Some(bytes.to_vec())))
@@ -485,8 +476,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(runs.len(), 1, "one run: {runs:?}");
-        assert_eq!(runs[0].system.as_deref(), Some("linux-x64"));
         let lines = read(&runs, &listed("exec@build-1", &key)).unwrap();
+        for line in &lines {
+            assert_eq!(line.system.as_deref(), Some("linux-x64"), "{line:?}");
+        }
         let seen: Vec<(&str, ResultKind, Outcome)> = lines
             .iter()
             .map(|l| (l.task.as_str(), l.kind, l.outcome))
@@ -834,9 +827,8 @@ mod tests {
             "refs/heads/main",
         )));
         let bytes = PUBLIC_GOOD.as_bytes();
-        let run = bundled_run("forge", bytes, Some("linux-x64".into())).unwrap();
+        let run = bundled_run("forge", bytes).unwrap();
         assert_eq!(run.signer, "forge");
-        assert_eq!(run.system.as_deref(), Some("linux-x64"));
         assert_eq!(run.bundle, Some(sha256_hex(bytes)));
         assert_eq!(run.signatures.len(), 1);
         let held = crate::pool_hand_over::statement_in(bytes).unwrap();
@@ -852,7 +844,7 @@ mod tests {
             "{said}"
         );
         assert_eq!(asked.into_inner(), [sha256_hex(bytes)]);
-        assert!(bundled_run("forge", b"{}", None).is_err());
+        assert!(bundled_run("forge", b"{}").is_err());
     }
 
     /// A bundle counts only as the one that the record names, over the
@@ -870,7 +862,7 @@ mod tests {
         let payload = crate::pool_hand_over::statement_in(bytes).unwrap();
         let of = |payload: &[u8], bundle: Option<String>| {
             let envelope = Envelope::new(crate::signing::dsse::IN_TOTO, payload);
-            signed_run("forge", envelope, None, bundle)
+            signed_run("forge", envelope, bundle)
         };
         let said = |run: &SignedRun, held: Option<&[u8]>| {
             let read = super::verify("forge", &theirs, run, |_| Ok(held.map(<[u8]>::to_vec)));
