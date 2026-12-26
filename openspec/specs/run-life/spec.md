@@ -476,6 +476,61 @@ that no counted pass proved SHALL keep its job.
   (`a_follow_up_of_an_unproven_replay_keeps_its_job` in
   `crates/sluice-conformance/tests/conformance/run_life/pool_reading.rs`)
 
+### Requirement: A run behind another starts no pool's job for checks that only the work ahead changes
+
+The lead SHALL read a run bound for a pool that starts jobs, of a
+combination that adds a submission to one under test or passed, against
+that one too. Where the submission changes none of the run's checks, the
+lead SHALL start no job for the run while the combination ahead stands,
+and SHALL leave the run open, passed by nothing. Once the one ahead has
+landed, the run is read against the branch as any run bound for a pool
+(`a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`).
+
+#### Scenario: A text file behind work that changes an archive
+
+- **WHEN** `a:test` runs in a pool, #1 changes `a/lib`, and #2, behind
+  it, changes only `docs/page`, which `docs:lint` reads
+- **THEN** a job starts for `docs:lint` of `main + #1 + #2` and none for
+  its `a:test`, which waits until #1 has landed, and #2 then lands with no
+  other job
+  (`work_behind_another_starts_no_job_for_a_check_that_only_the_other_changes`
+  in `crates/sluice-conformance/tests/conformance/run_life/pool_reading.rs`)
+
+### Requirement: A run behind another waits only while the reading holds
+
+Where the combination ahead fails or leaves, the work behind it SHALL be
+read again in the combination formed without it. A job SHALL start as for
+any other run where the reading against the one ahead fails, where the
+combination runs every check, where the run holds a replay that no counted
+pass proved, where nothing tests the one ahead, and on a branch with a
+`hold`.
+
+#### Scenario: The work ahead fails or leaves
+
+- **WHEN** #1 changes `a/lib`, #2 behind it changes only `docs/page`,
+  #3 behind them changes `a/more` and `docs/more`, and #1 fails `a:test`
+  or is withdrawn
+- **THEN** #2 lands with no job for `a:test`, and #3 lands once jobs of
+  its new combination have passed `a:test` and `docs:lint`
+  (`work_behind_one_that_fails_is_read_again` in
+  `crates/sluice-conformance/tests/conformance/run_life/pool_reading.rs`)
+
+#### Scenario: What it changes cannot be read
+
+- **WHEN** what #2 adds to `main + #1` cannot be read
+- **THEN** a job starts for `a:test` of `main + #1 + #2` at once
+  (`work_behind_another_that_cannot_be_read_starts_its_jobs` in
+  `crates/sluice-conformance/tests/conformance/run_life/pool_reading.rs`)
+
+#### Scenario: The deepest combination is tested first
+
+- **WHEN** `main` tests the deepest combination first, and #1 and #2 are
+  submitted together
+- **THEN** a job starts for `a:test` of `main + #1 + #2`, since nothing
+  tests `main + #1`
+  (`the_deepest_combination_runs_what_the_one_ahead_of_it_changes` in
+  `crates/sluice-conformance/tests/conformance/run_life/pool_reading.rs`)
+
 ### Requirement: Each act leaves a proof that the next reader checks
 
 Each act on a run SHALL leave a proof that the next reader checks before
