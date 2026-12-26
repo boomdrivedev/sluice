@@ -5170,8 +5170,10 @@ impl Sluice<'_> {
                 let may = signer.as_deref().is_some_and(|s| {
                     trusted(s, run.system.as_deref()) && rules.may_run_on(&checks, Some(s))
                 }) && (run.system.is_none() || *system == run.system)
-                    && !waits_there(line, host, run, c.asked(), now)
-                    && !run.declined.contains_key(host.as_str());
+                    // One that turned the run down takes it no more, so its
+                    // room keeps the run from no pool.
+                    && !run.declined.contains_key(host.as_str())
+                    && !waits_there(line, host, run, c.asked(), now);
                 if !may {
                     continue;
                 }

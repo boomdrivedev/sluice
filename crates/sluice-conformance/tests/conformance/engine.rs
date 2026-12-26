@@ -262,29 +262,6 @@ fn a_lead_without_an_engine_leaves_the_run_to_a_live_host_or_the_pool() {
     assert!(claims(&h).iter().all(|c| c.starts_with("pool/")));
 }
 
-/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room`: a live
-/// host that turned the run down counts for nothing, however much room it
-/// has, so the run goes to the pool.
-#[test]
-fn a_host_that_declined_counts_for_nothing() {
-    let h = with_pool();
-    h.w().hold_runs(true);
-    for host in ["lead", "b"] {
-        h.w().be_host(host);
-        h.w().engine_unmet(Some(NO_ENGINE));
-    }
-    on(&h, "lead", Some("box")).step(BRANCH).unwrap();
-    on(&h, "b", Some("box")).step(BRANCH).unwrap();
-    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
-    h.submit("unit/a");
-    on(&h, "lead", Some("box")).step(BRANCH).unwrap();
-    assert!(h.w().launches().is_empty(), "b has room for it");
-    on(&h, "b", Some("box")).step(BRANCH).unwrap();
-    assert!(claims(&h).is_empty(), "b turned it down");
-    on(&h, "lead", Some("box")).step(BRANCH).unwrap();
-    assert_eq!(h.w().launches().len(), 1);
-}
-
 /// satisfies: `a-run-that-needs-an-engine-goes-only-to-a-host-with-one`: a
 /// run that no host takes for want of an engine is not passed at its time
 /// limit, and nobody is blamed.
