@@ -1003,6 +1003,10 @@ mod previews {
             );
             assert_eq!(events[0].1["revision"], rev.as_str(), "{events:?}");
             assert_eq!(events[2].1["reason"], "stopped", "{events:?}");
+            let host = sluice::profiles::checks::hostname();
+            for (name, args) in &events {
+                assert_eq!(args["host"], host.as_str(), "{name}");
+            }
             let local = d.state.join("sluice/host/stores/sluice_local");
             if local.join("eventlog.db").is_file() {
                 let previews: Vec<String> = crate::resident::drive_store_events(&d, "local")
