@@ -9,6 +9,8 @@
 //! The records fake stores the real bytes the core writes, so a file
 //! store need only put them on disk.
 
+pub mod connected;
+
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};

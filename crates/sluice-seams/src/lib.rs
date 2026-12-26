@@ -26,6 +26,8 @@
 //! [`StartFailed`], is a start that failed at a step before any check ran,
 //! which the core keeps as the queue's own fault, naming the step.
 
+pub mod connected;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
