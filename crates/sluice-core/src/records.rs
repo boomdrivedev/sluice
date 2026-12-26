@@ -270,6 +270,11 @@ pub struct RunLog {
     /// sluice read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
+    /// Where the output of each check that passed in it is kept, by the
+    /// check, where the run kept one: a check that failed under the same key
+    /// before is blamed, and names it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub passed: BTreeMap<String, String>,
 }
 
 /// A replay no counted pass proves, with its key and why none does: the

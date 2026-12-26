@@ -6951,7 +6951,7 @@ impl Following {
     /// `bolt/x`'s take waits, in no combination.
     fn waits(&self, take: u64, why: &str) {
         let line = self.line("bolt/x");
-        assert_eq!(line.sub(take).unwrap().state, State::Waiting, "{why}");
+        assert_eq!(self.on("bolt/x", take).state, State::Waiting, "{why}");
         let held = |c: &Candidate| c.submissions.contains(&take);
         assert!(!line.doc.candidates.iter().any(held), "{why}: formed");
     }

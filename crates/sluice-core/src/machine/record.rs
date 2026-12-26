@@ -1011,9 +1011,15 @@ impl Reading {
         let of_host = r_of_host && !self.lapsed.contains_key(run);
         let gone = of_host && (any_failed || ended.timed_out) && ended.settings.is_empty();
         if log.is_some() || gone {
+            let passed = |check: &String| {
+                let end = ended.outcomes.get(check);
+                matches!(end, Some(CheckOutcome::Passed))
+            };
+            let (run_log, checks) = log.map(|l| (l.run, l.checks)).unwrap_or_default();
             let of = RunLog {
                 system: system.clone(),
-                log: log.and_then(|l| l.run),
+                log: run_log,
+                passed: checks.into_iter().filter(|(c, _)| passed(c)).collect(),
             };
             line.add_run_log(&run.owner, run.run, of);
         }
@@ -1677,6 +1683,12 @@ fn judged(
             .iter()
             .find(|own| own.task == f.task && own.hash == f.hash && own.system == f.system);
         f.log = of_run.and_then(|own| own.log.clone());
+        // One that passed here and is blamed for an earlier fail names what
+        // it printed as it passed.
+        if f.log.is_none() && f.flaky.is_some() {
+            let runs = c.run_logs.iter().filter(|r| r.system == f.system);
+            f.log = runs.rev().find_map(|r| r.passed.get(&f.task).cloned());
+        }
         if f.task == SETTINGS_CHECK {
             let ends = c.runs.iter().filter_map(|r| r.ended.as_ref());
             f.settings = match &refused {

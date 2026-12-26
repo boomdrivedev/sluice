@@ -3801,9 +3801,9 @@ fn refusal(
             takes,
         } => words::take_open_refusal(work, base, takes),
         SubmitRefusal::Led(holder) => format!(
-            "refused: {} leads {branch}, and its store does not sync with this one: submit there, \
-             or move the lead here",
-            holder.host
+            "refused: {host} leads {branch}, and its store does not sync with this one: submit \
+             there, or move the lead here: sluice branch lead {branch} --from {host}",
+            host = holder.host
         ),
     })
 }
