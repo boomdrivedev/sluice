@@ -1,6 +1,6 @@
 //! What a decision says of the branch, in the form that the store keeps
 //! (`each-decision-of-a-branch-is-one-event@034eacc11e84`): each [`Change`]
-//! as the named changes of `v8.Decided`.
+//! as the store's named changes.
 //!
 //! [`super::record::apply`] reads that form alone, so what a decision does
 //! to the branch it was made on is what each copy of the store makes of it.

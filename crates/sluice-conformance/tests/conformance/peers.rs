@@ -3500,10 +3500,15 @@ fn a_host_that_lost_the_lead_ends_a_run_that_it_never_started() {
 
 /// A branch on a remote whose policy names no signers, each run held.
 fn unsigned() -> Harness {
+    unsigned_and("")
+}
+
+/// [`unsigned`], its policy ending in `more`.
+fn unsigned_and(more: &str) -> Harness {
     let p = policy(false, "fail", 4).replace(
         "trust = [\"open\", \"sandbox\", \"container\"]\n",
         "trust = [\"open\", \"sandbox\", \"container\"]\nremote = \"origin\"\n",
-    );
+    ) + more;
     let h = Harness::new(&p);
     h.w().on_remote(BRANCH);
     h.w().hold_runs(true);
@@ -3547,10 +3552,12 @@ fn a_lead_that_takes_its_branch_again_goes_on_with_its_runs() {
 }
 
 /// A branch with nothing open that owes an outcome tells it in its rounds, in
-/// a new process too, and asks its remote nothing and takes no lead for it.
+/// a new process too, and asks its remote nothing and takes no lead for it,
+/// nor for the list of quarantined tests, which a round of its work decides.
 #[test]
 fn a_round_that_only_tells_an_outcome_asks_the_remote_nothing() {
-    let h = unsigned();
+    let h = unsigned_and("\n[quarantine]\n");
+    h.w().set_head(BRANCH);
     h.w().hold_runs(false);
     h.w().carrier_fails(Some("the forge is away"));
     h.work("unit/a", "agent-a", &[("a/lib", Some("2"))]);
@@ -3561,6 +3568,20 @@ fn a_round_that_only_tells_an_outcome_asks_the_remote_nothing() {
     assert_eq!(h.sub(landed).state, State::Landed);
 
     h.w().restarts("a");
+    h.f.quarantine.set(vec![sluice_seams::QuarantineRow {
+        task: "a:test".into(),
+        test: "t::flaky".into(),
+        state: sluice_seams::QuarantineState::Flaky,
+        branch: Some(BRANCH.into()),
+        combination: Some("c0".into()),
+        found_at: "2026-10-11T09:00:00Z".into(),
+        quarantined_at: None,
+        approvers: Vec::new(),
+        passes: 0,
+        released_at: None,
+        moved: false,
+        cause: None,
+    }]);
     let (asked, take) = (h.w().fetches(), h.doc().take);
     for away in [true, true, false, false] {
         h.w().carrier_fails(away.then_some("the forge is away"));
@@ -3573,6 +3594,9 @@ fn a_round_that_only_tells_an_outcome_asks_the_remote_nothing() {
     }
     assert_eq!(h.w().delivered().len(), 1);
     assert_eq!((h.w().fetches(), h.doc().take), (asked, take));
+    assert!(h.f.quarantine.added().is_empty());
+    on(&h, "a").step(BRANCH).unwrap();
+    assert_eq!(h.f.quarantine.added().len(), 1);
 }
 
 /// A lead that died before it told what it owes a drive has it told by the next
