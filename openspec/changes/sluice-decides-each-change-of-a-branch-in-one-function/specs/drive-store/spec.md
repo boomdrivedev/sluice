@@ -5,6 +5,23 @@
 
 ## ADDED Requirements
 
+### Requirement: A store that LiveStore shuts by itself is opened again
+
+Where LiveStore shuts a store by itself, a drive's or the host's, the host
+process SHALL say so with the cause, and SHALL open the store again from its
+log at the next call that needs it. It looks at the store of each drive that
+a `host.toml` names once a minute. Where the store does not open, the call
+SHALL fail with the cause, and the other stores SHALL go on.
+
+#### Scenario: The leader of a store stops
+
+- **WHEN** an event makes LiveStore shut the store of a drive, and a later
+  event is committed to it
+- **THEN** the log names the store and the cause, and the store holds the
+  events from before and the later one
+  (`a_store_that_livestore_shut_by_itself_is_opened_again` in
+  `crates/sluice-store/src/drive.rs`)
+
 ### Requirement: A branch's events are in the store of the drive that registers its repository
 
 Each decision of a branch SHALL be in the store of the drive whose

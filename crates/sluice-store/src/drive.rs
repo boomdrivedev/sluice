@@ -1443,7 +1443,12 @@ impl Stores {
     /// drive, shuts the store and fails the call. A store whose shut
     /// returns with LiveStore's lock still held fails the call where it
     /// would open again, and is said where it only shuts, so no second
-    /// store opens on a held lock. `weir-resident` fixes a
+    /// store opens on a held lock.
+    ///
+    /// A store that LiveStore shut by itself, the store of the host too, is
+    /// said with its cause, and opened again at the next call; the host
+    /// process looks at each drive's store once a minute ([`Stores::serve`]).
+    /// Where it does not open, the call fails with why. `weir-resident` fixes a
     /// store's backend while it is open, so this check is sluice's; flume
     /// meets the same need, and where it does, the check moves into
     /// `weir-resident`, one owner that both call.
@@ -1480,7 +1485,13 @@ impl Stores {
             .as_ref()
             .map_or(Backend::None, |(_, backend)| backend.clone());
         if let Some(opened) = open.get(of) {
-            if *opened.store.backend() == backend {
+            // LiveStore shut it by itself: it is opened again, from its log,
+            // since it answers nothing more.
+            let closed = opened.store.closed();
+            if let Some(closed) = closed {
+                (self.say)(&format!("{closed}; it is opened again"));
+            }
+            if closed.is_none() && *opened.store.backend() == backend {
                 return Ok(opened.clone());
             }
             let opened = open.remove(of).expect("just found");
@@ -1827,6 +1838,72 @@ pub(crate) mod tests {
                 .core(move |_| s.commit(&Drive::local(), vec![landed("o/r")]))
                 .await
                 .expect("a shut store opens again at its next commit");
+            stores.shut().await;
+        });
+    }
+
+    /// A store that LiveStore shuts by itself, a drive's or the host's, is said
+    /// with its cause and opened again at the next call, and holds what was
+    /// committed before.
+    #[test]
+    fn a_store_that_livestore_shut_by_itself_is_opened_again() {
+        run(|kit| async move {
+            let (host, _) = folders(&kit);
+            let said: Arc<Mutex<Vec<String>>> = Arc::default();
+            let lines = said.clone();
+            let stores = Stores::new(&host, kit.tasks(), SPOKEN, build());
+            let stores = Arc::new(stores.saying(move |line| locked(&lines).push(line.into())));
+            for of in [Of::Drive(Drive::named("d1")), Of::Host] {
+                let (s, at) = (stores.clone(), of.clone());
+                kit.tasks()
+                    .core(move |_| s.commit_of(&at, vec![landed("o/a")]))
+                    .await
+                    .unwrap();
+                let opened = locked(&stores.open).remove(&of).unwrap();
+                opened.shut().await.unwrap();
+                let opening = Opening::new(
+                    &store_folders(&host),
+                    STORE,
+                    of.id(),
+                    tables::schema().materialize::<v1::Landed, _>(|e, _| {
+                        let breaks = livestore_schema::MaterializeError::Other("it breaks".into());
+                        match e.repository.0.as_str() {
+                            "o/b" => Err(breaks),
+                            _ => Ok(Vec::<livestore_schema::SqlStatement>::new()),
+                        }
+                    }),
+                    SPOKEN,
+                    build(),
+                );
+                let scope = kit.tasks().scope();
+                let token = scope.token().child_token();
+                let store = weir_resident::store::open(opening, scope.tracker(), token).await;
+                let store = Arc::new(store.unwrap());
+                let breaks = Opened {
+                    store: store.clone(),
+                    queues: None,
+                    live: None,
+                };
+                locked(&stores.open).insert(of.clone(), breaks);
+                store
+                    .commit(vec![landed("o/b").input().unwrap()])
+                    .await
+                    .unwrap_err();
+                kit.tasks()
+                    .core(move |_| while store.closed().is_none() {})
+                    .await;
+
+                let (s, at) = (stores.clone(), of.clone());
+                let held = kit.tasks().core(move |_| {
+                    s.commit_of(&at, vec![landed("o/c")])?;
+                    s.events_of(&at)
+                });
+                let names = held.await.unwrap().len();
+                assert!(names >= 2, "{names}");
+                let last = locked(&said).pop().unwrap_or_default();
+                assert!(last.contains("it breaks"), "{last}");
+                assert!(last.ends_with("it is opened again"), "{last}");
+            }
             stores.shut().await;
         });
     }
