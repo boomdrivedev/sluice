@@ -53,6 +53,7 @@ use crate::machine::lead::{Cloud, Lead, Next, Sight, Waited};
 use crate::machine::log::held::claim_waits;
 use crate::machine::report::{JobEnd, Kept, Report};
 use crate::machine::runs::{self, By, Claimer, End, Hold, How};
+use crate::machine::signed;
 use crate::machine::things;
 use crate::machine::{self, Change, Request, RunRead, RunRef};
 use crate::overview::Room;
@@ -6859,10 +6860,55 @@ fn said_of_hold(line: &Line, repository: &str) -> Option<String> {
 }
 
 impl Sluice<'_> {
+    /// Say of each check that `sub` failed what the results say of it, and no
+    /// event of the failure does. Results that cannot be read say nothing.
+    pub(crate) fn explain(&self, branch: &str, sub: &mut Submission) {
+        let said = self
+            .point_at_flakes(branch, sub)
+            .and_then(|()| self.say_unsigned(branch, sub));
+        if let Err(e) = said {
+            tracing::warn!(
+                sluice.branch = %branch,
+                sluice.submission = sub.id,
+                "reading the results of what it failed failed: {e:#}"
+            );
+        }
+    }
+
+    /// Why no signature bears out each pass that `sub` failed for.
+    fn say_unsigned(&self, branch: &str, sub: &mut Submission) -> Result<()> {
+        let Some(tested) = sub.tested.clone() else {
+            return Ok(());
+        };
+        if sub.failed.iter().all(|f| f.unsigned_pass.is_none()) {
+            return Ok(());
+        }
+        let Some(rules) = self.rules_in_force(branch, &tested.on)? else {
+            return Ok(());
+        };
+        let ask = sluice_seams::ResultAsk::default().combination(&tested.combination);
+        let results = self.results_for(branch, &ask)?;
+        let home = self.home_system(&tested.on)?;
+        let signed = signed::SignedResults {
+            results: &results,
+            combination: &tested.combination,
+            rules: &rules,
+            home: home.as_deref(),
+            list: &verdict::List::Off,
+        };
+        let policy = format!("{branch}'s policy at {}", tested.on.short());
+        for f in &mut sub.failed {
+            if let Some(why) = &mut f.unsigned_pass {
+                *why = signed::why_unsigned(&signed, &policy, &f.task, f.system.as_deref());
+            }
+        }
+        Ok(())
+    }
+
     /// Beside each check that `sub` failed, the earlier result of its key that
     /// says otherwise, read from the results: the end of a run says that the
     /// gate read the check as failed, and each result has an event of its own.
-    pub(crate) fn point_at_flakes(&self, branch: &str, sub: &mut Submission) -> Result<()> {
+    fn point_at_flakes(&self, branch: &str, sub: &mut Submission) -> Result<()> {
         let Some(tested) = sub.tested.as_ref().map(|t| t.combination.clone()) else {
             return Ok(());
         };

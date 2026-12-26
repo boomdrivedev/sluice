@@ -55,7 +55,7 @@ impl Sluice<'_> {
             true => Vec::new(),
             false => parse_lines(&self.seams.state.results_for(branch, &ask)?)?,
         };
-        self.point_at_flakes(branch, &mut sub)?;
+        self.explain(branch, &mut sub);
         let mut view = verdict_view(&sub, &ahead, &results, &log);
         if view.standing == Standing::Testing {
             let candidate = line

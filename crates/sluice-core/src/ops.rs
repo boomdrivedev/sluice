@@ -1668,7 +1668,7 @@ impl Sluice<'_> {
             let rules = at.and_then(|at| self.rules_in_force(branch, &at).ok().flatten());
             self.show_waits(&line, rules.as_ref(), [&mut found]);
         }
-        self.point_at_flakes(branch, &mut found)?;
+        self.explain(branch, &mut found);
         // Where the run that a flaky failure contradicts keeps its output is
         // on that run's own record.
         if found.failed.iter().any(|f| f.flaky.is_some()) {

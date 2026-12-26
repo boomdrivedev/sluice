@@ -201,6 +201,41 @@ impl<'r> SignedResults<'r> {
     }
 }
 
+/// Why no signed result on `system` bears out the pass of `check`, which the
+/// lead found as it read the results for the landing: the same results say it
+/// again to whoever asks. `policy` names the gate, as in [`Stands::why_not`].
+pub(crate) fn why_unsigned(
+    signed: &SignedResults<'_>,
+    policy: &str,
+    check: &str,
+    system: Option<&str>,
+) -> String {
+    let trust = signed.rules.trust.join(", ");
+    let on = signed.on(system);
+    let why = |task: &str| {
+        let places = signed.rules.places_of_task(task, &signed.rules.require);
+        let stands = signed.stands(&on, task, places.as_ref(), false);
+        stands.why_not(policy, &trust, places.as_ref())
+    };
+    let none = || {
+        Stands::None
+            .why_not(policy, &trust, None)
+            .unwrap_or_default()
+    };
+    if !check.starts_with('#') {
+        return why(check).unwrap_or_else(none);
+    }
+    let tasks: BTreeSet<&str> = on.iter().map(|r| r.task.as_str()).collect();
+    let whys = tasks
+        .iter()
+        .filter_map(|t| Some(format!("{t}: {}", why(t)?)));
+    let whys: Vec<String> = whys.collect();
+    match whys.is_empty() {
+        true => none(),
+        false => whys.join("; "),
+    }
+}
+
 /// What bears out a task's pass as a landing reads it again.
 enum Borne {
     /// A signed result that the gate counts.
