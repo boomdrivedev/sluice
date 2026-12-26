@@ -1446,6 +1446,7 @@ pub(crate) mod tests {
                 ..Output::default()
             };
             let (left, given) = (parting.clone(), answer.clone());
+            let stage = Stage::default();
             let running = tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(waits)).await;
                 let _ = sender.send(Answer::Stdout("failed: a:test\n".into()));
@@ -1459,7 +1460,7 @@ pub(crate) mod tests {
                 tokio::time::sleep(Duration::from_secs(stops)),
                 &stop,
                 &stopped,
-                &Stage::default(),
+                &stage,
                 &parting,
                 false,
             );
@@ -1859,6 +1860,7 @@ pub(crate) mod tests {
                 every: Duration::from_secs(60 * 60),
                 runtime: tokio::runtime::Handle::current(),
                 handing: None,
+                parting: Parting::default(),
             };
             let (paused, ()) = tokio::join!(kit.tasks().core(move |_| pause.pause()), async {
                 stopped.cancel()

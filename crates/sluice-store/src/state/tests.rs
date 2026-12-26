@@ -592,6 +592,7 @@ fn a_clone_knows_the_submitters_of_every_clone() {
             let by = KeptSubmitter {
                 submission: 8,
                 head: Rev::new(head),
+                by_name: false,
                 session: Some("a-session".into()),
                 path: Some(worktree.into()),
                 trace: None,

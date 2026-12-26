@@ -2271,6 +2271,7 @@ fn submitter_kept(new: &super::NewSubmission) -> Option<KeptSubmitter> {
     let kept = KeptSubmitter {
         submission: new.submission,
         head: new.head.clone(),
+        by_name: new.from.by_name(),
         session: new.from.session.clone(),
         path: new.from.path.clone(),
         trace: new.trace.clone(),
@@ -2279,8 +2280,8 @@ fn submitter_kept(new: &super::NewSubmission) -> Option<KeptSubmitter> {
     let says = kept.session.is_some()
         || kept.path.is_some()
         || kept.trace.is_some()
-        || (new.from.by_name() && new.takes.is_none())
-        || kept.span.is_some();
+        || kept.span.is_some()
+        || (kept.by_name && new.takes.is_none());
     says.then_some(kept)
 }
 
@@ -2308,7 +2309,7 @@ pub fn with_kept(files: &mut BTreeMap<String, Vec<u8>>, host: &str, kept: &KeptH
             {
                 s.from.session.clone_from(&by.session);
                 s.from.path.clone_from(&by.path);
-                if by.path.is_none() && by.session.is_none() && s.from.head.is_none() {
+                if by.by_name && s.from.head.is_none() {
                     s.from.head = Some(s.from.worktree.clone());
                 }
                 s.trace.clone_from(&by.trace);

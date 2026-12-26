@@ -3547,6 +3547,8 @@ pub struct KeptSubmitter {
     pub submission: u64,
     /// The commit that was submitted.
     pub head: Rev,
+    /// Whether a branch was submitted by its name, and no worktree's work.
+    pub by_name: bool,
     /// The session to tell.
     pub session: Option<String>,
     /// The worktree that it was submitted from.

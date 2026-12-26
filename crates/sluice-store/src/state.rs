@@ -441,6 +441,8 @@ impl StoreState {
             let by = KeptSubmitter {
                 submission,
                 head: Rev::new(s.head.0),
+                // A worktree's work always has its folder.
+                by_name: s.worktree.0.is_none() && s.session.0.is_none(),
                 session: s.session.0,
                 path: s.worktree.0,
                 trace: s.trace.0,
