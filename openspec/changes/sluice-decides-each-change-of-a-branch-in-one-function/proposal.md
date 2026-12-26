@@ -37,7 +37,7 @@ Each of these is a later piece of its own, and nothing here waits on it:
 - Timber's reading of a version's results from the new place, which waits on the form of the answer that part C2 fixes.
 - sluice-action's side of the hand-over, which waits on the file that part B writes.
 
-This change waits on the published set of the store's new version before its merge.
+The store's new version is in the published set that `devenv.yaml` pins.
 
 ## Capabilities
 
