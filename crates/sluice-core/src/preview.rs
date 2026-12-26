@@ -275,9 +275,14 @@ impl Sluice<'_> {
 
     /// Start a preview's command in `part`, the room in the host's bound
     /// its caller holds for it, which it holds while it runs as a session's
-    /// run does.
+    /// run does. Its caller holds the branch's lock too, and may have waited
+    /// for it, so a preview that was let go meanwhile starts nothing.
     pub fn start_preview(&self, plan: &PreviewPlan, place: Place, part: Part) -> Result<RunHandle> {
         let name = place.name.clone();
+        let mut previews = self.seams.checkout.previews()?.into_iter();
+        if !previews.any(|p| p.name == name) {
+            anyhow::bail!("{name} was released before its command started");
+        }
         let run = self
             .seams
             .tests
@@ -363,8 +368,8 @@ impl Sluice<'_> {
         Ok(out)
     }
 
-    /// Release the preview `name` at its caller's asking; `false` when
-    /// there is none.
+    /// Release the preview `name` at its caller's asking, under its branch's
+    /// lock, as its start is; `false` when there is none.
     pub fn release_preview(&self, name: &str) -> Result<bool> {
         let branch = self
             .seams
@@ -373,9 +378,12 @@ impl Sluice<'_> {
             .into_iter()
             .find(|p| p.name == name)
             .map(|p| p.branch);
-        let retries = match branch {
-            Some(b) => self.release_retries(&b),
-            None => crate::step::RELEASE_RETRIES,
+        let (_lock, retries) = match branch {
+            Some(b) => {
+                let lock = self.seams.state.wait_lock(&b)?;
+                (Some(lock), self.release_retries(&b))
+            }
+            None => (None, crate::step::RELEASE_RETRIES),
         };
         self.seams
             .checkout
@@ -923,6 +931,34 @@ mod tests {
         assert_eq!(listed(&f, &name), before);
         let (_, callers) = s.make_preview(&plan, None, None).unwrap().unwrap();
         assert_eq!(callers, before);
+    }
+
+    /// A release by name waits for its branch's lock, which a start holds, and
+    /// a start that waited for a release starts nothing: no command runs for
+    /// a preview whose record is gone.
+    #[test]
+    fn a_release_by_name_and_a_start_never_cross() {
+        let f = Fakes::new();
+        let name = started(&f);
+        let s = sluice(&f);
+        let lock = f.state.lock("main").unwrap().expect("the branch is free");
+        // The fakes have one thread, so a wait for a held lock is an error.
+        s.release_preview(&name).unwrap_err();
+        assert!(f.world.release_attempts().is_empty());
+        assert_eq!(f.checkout.previews().unwrap().len(), 1);
+        drop(lock);
+        assert!(s.release_preview(&name).unwrap());
+
+        let ran = f.world.requests().len();
+        let plan = s.preview_plan("main", &f.world.tip("main"));
+        let plan = plan.unwrap().unwrap();
+        let (place, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
+        assert!(s.release_preview(&made.name).unwrap());
+        let cost = &sluice_seams::DeclaredCost::EVEN_SHARE;
+        let part = f.tests.hold(RunKind::Session, "main", cost);
+        let part = part.unwrap().unwrap();
+        s.start_preview(&plan, place, part).unwrap_err();
+        assert_eq!(f.world.requests().len(), ran, "no command ran");
     }
 
     /// Words cut inside a digest's name, or right before a folder of a web

@@ -1076,6 +1076,26 @@ mod tests {
             })
         }
 
+        /// So does one whose release failed, and whose failure the person then
+        /// accepts.
+        #[test]
+        fn a_waiting_preview_whose_failed_release_is_accepted_is_not_taken_again() {
+            in_kit(|a| {
+                let name = a.made(false);
+                a.asked(None, false);
+                a.f.world
+                    .place_release_fails(&name, Some("a container stays"));
+                a.s().release_preview(&name).unwrap_err();
+                assert!(a.names().is_empty(), "a release that fails ends nothing");
+                assert!(a.s().accept_preview(&name).unwrap());
+                a.release(true);
+                assert_eq!(a.taken(), 0);
+                assert_eq!(a.names(), ["v8.PreviewEnded"]);
+                assert_eq!(a.ends(), [("cleanup_waived".into(), None)]);
+                assert!(!a.in_play());
+            })
+        }
+
         /// A preview made for an ask is released once its lease's end has
         /// passed.
         #[test]

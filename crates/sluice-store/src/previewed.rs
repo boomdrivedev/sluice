@@ -213,10 +213,11 @@ impl<C: Checkout> Previewed<C> {
         end: PreviewEnd,
         act: impl FnOnce(PreviewEnd) -> Result<T>,
     ) -> Result<T> {
+        let by_name = matches!(end, PreviewEnd::Released | PreviewEnd::CleanupWaived);
         let Some((store, p)) = self
             .before(name)
             .filter(|(_, p)| p.id.is_some() && p.failed.is_none())
-            .filter(|(_, p)| p.run.is_some() || (p.lease.is_some() && end == PreviewEnd::Released))
+            .filter(|(_, p)| p.run.is_some() || (p.lease.is_some() && by_name))
         else {
             return act(end);
         };
