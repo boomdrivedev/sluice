@@ -3541,6 +3541,20 @@ pub(crate) fn refused_landing_line(
     )
 }
 
+/// An event of the lead that the store refused, as a status says it.
+fn store_refused_line(refused: &sluice_seams::StoreRefused) -> String {
+    format!(
+        "the store refuses a decision since {}: {}; it is tried again later",
+        refused.tries.since, refused.words
+    )
+}
+
+/// The pushes of a landing that had no answer, as a status says them.
+fn unanswered_line(pushes: &sluice_seams::Tries) -> String {
+    let (times, since) = (pushes.times, &pushes.since);
+    format!("the last {times} pushes of the landing had no answer, since {since}; the next waits")
+}
+
 /// A decision that waits for the store's order, as a status says it.
 pub(crate) fn waits_line(waits: &sluice_seams::Waits) -> String {
     format!("{} waits for the cloud since {}", waits.what, waits.since)
@@ -8454,6 +8468,12 @@ fn write_status(
     if let Some(waits) = &status.waits {
         writeln!(out, "{}", waits_line(waits))?;
     }
+    if let Some(refused) = &status.store_refused {
+        writeln!(out, "{}", store_refused_line(refused))?;
+    }
+    if let Some(pushes) = &status.pushes_unanswered {
+        writeln!(out, "{}", unanswered_line(pushes))?;
+    }
     if let Some(hold) = &status.held {
         writeln!(out, "{}", held_line(&status.branch, hold))?;
     }
@@ -8706,6 +8726,8 @@ fn status_json(
         "warnings": status.warnings,
         "stale": status.stale,
         "waits": status.waits,
+        "store_refused": status.store_refused,
+        "pushes_unanswered": status.pushes_unanswered,
         "held": status.held.as_ref().map(held_json),
         "key_held": status.key_held,
         "gate_held": status.gate_held,

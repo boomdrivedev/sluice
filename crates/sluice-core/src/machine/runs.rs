@@ -527,6 +527,14 @@ pub(super) fn end(draft: &mut Draft, end: &End) {
     let given = given_checks(&owner, r, &end.rules);
     let now = draft.turn.at.clone();
     let run = &end.run;
+    // The store refuses the same end each time.
+    let refused = draft.line.doc.named.run_id(run);
+    let refused = refused.is_some_and(|id| draft.line.own.ends_refused.contains(id));
+    let how = if refused {
+        &How::ResultRefused
+    } else {
+        &end.how
+    };
     let plain = |ended: Ended| Ending {
         ended,
         failed: Vec::new(),
@@ -534,7 +542,7 @@ pub(super) fn end(draft: &mut Draft, end: &End) {
         read: None,
         page: None,
     };
-    let ending = match &end.how {
+    let ending = match how {
         How::NoRoom => plain(with_none(&lost(&given, AT_BOUND), &now)),
         How::Unmade(not_run) => {
             draft.say_lost(run, not_run, false);

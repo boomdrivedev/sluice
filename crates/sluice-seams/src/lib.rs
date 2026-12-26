@@ -27,6 +27,7 @@
 //! which the core keeps as the queue's own fault, naming the step.
 
 pub mod connected;
+pub mod event_refused;
 pub mod too_large;
 
 use std::collections::{BTreeMap, BTreeSet};

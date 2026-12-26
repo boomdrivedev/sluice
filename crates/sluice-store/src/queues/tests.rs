@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use sluice_core::machine::act::Begin;
 use sluice_core::records::BranchDoc;
 use sluice_events::v8;
+use sluice_seams::event_refused::event_refused;
 use sluice_seams::ActKind;
 use weir_resident::kit::{self, Kit, Setup};
 use weir_resident::store::Opening;
@@ -333,6 +334,28 @@ fn nothing_cancels_a_landing_whose_push_went_out() {
         });
         let cancel = commit(Some(read_at), cancelled);
         assert!(!queues.commit(&main(), cancel).await.unwrap());
+        assert_eq!(read::version(&tables(&queues), &main()).unwrap(), read_at);
+        queues.shut().await;
+    });
+}
+
+/// An event that its store never takes is told apart, with its place in the
+/// commit and the store's words, and nothing of the commit is written.
+#[test]
+fn an_event_past_the_stores_bound_is_refused_with_its_place() {
+    kit::run(Setup::default(), |kit| async move {
+        let queues = opened(&kit).await;
+        let read_at = read::version(&tables(&queues), &main()).unwrap();
+        let mut both = commit(Some(read_at), moves(7, "b7"));
+        let Event::BranchMoved(mut large) = moves(8, "b8") else {
+            panic!("a move");
+        };
+        large.host = "h".repeat(2_000_000);
+        both.events.push(large.into());
+        let refused = queues.commit(&main(), both).await.unwrap_err();
+        let refused = event_refused(&refused).expect("told apart by its type");
+        assert_eq!(refused.at, 1);
+        assert!(!refused.words.is_empty());
         assert_eq!(read::version(&tables(&queues), &main()).unwrap(), read_at);
         queues.shut().await;
     });

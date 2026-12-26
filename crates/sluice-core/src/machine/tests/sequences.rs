@@ -252,6 +252,7 @@ impl World {
             push: own.push,
             unanswered: own.unanswered.clone(),
             refused: own.refused.clone(),
+            ends_refused: Default::default(),
             waiting: own.waiting.clone(),
         };
         let branch = super::super::Branch {

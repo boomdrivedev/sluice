@@ -16,6 +16,7 @@ use std::time::Duration;
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::records::{Event, ResultKind, State, UnprovenKey};
 use sluice_core::Peer;
+use sluice_events::{v8, Event as NamedEvent};
 
 /// What the store holds of a ran pass whose record is not where the
 /// fakes looked for it.
@@ -494,4 +495,55 @@ fn a_result_that_stays_too_large_stops_its_own_work_alone() {
     let two = h.submit("unit/b");
     h.settle();
     assert_eq!(h.sub(two).state, State::Landed, "{:?}", h.events());
+}
+
+/// The store refuses the event of a run's end, as one that is too large: the
+/// run ends with no result, in the words of sluice alone, and counts toward
+/// the retry limit.
+#[test]
+fn a_run_whose_end_the_store_refuses_ends_with_no_result() {
+    let h = Harness::bolt();
+    h.w()
+        .refuses_events(Some(|e| matches!(e, NamedEvent::RunFinished(_))));
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let id = h.submit("unit/a");
+    for _ in 0..20 {
+        let _ = h.sluice().step(BRANCH);
+    }
+    let said = h.w().events();
+    let lost = said.iter().filter_map(|e| match e {
+        NamedEvent::RunLost(e) => Some(e.reason.clone()),
+        _ => None,
+    });
+    let lost: Vec<_> = lost.collect();
+    assert!(!lost.is_empty(), "{said:?}");
+    let refused = |r: &v8::RunLostReason| matches!(r, v8::RunLostReason::ResultRefused);
+    assert!(lost.iter().all(refused), "{lost:?}");
+    assert!(h.w().started().len() <= 3, "it is not tried without end");
+    assert_ne!(h.sub(id).state, State::Landed);
+}
+
+/// The store refuses an event of the lead: nothing that rests on it is done,
+/// the branch's status says the store's words and since when, and the lead
+/// tries again after a wait that grows.
+#[test]
+fn a_decision_that_the_store_refuses_waits_and_is_told() {
+    let h = Harness::bolt();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let id = h.submit("unit/a");
+    h.w()
+        .refuses_events(Some(|e| matches!(e, NamedEvent::LandingStarted(_))));
+    for _ in 0..30 {
+        h.step();
+    }
+    assert_eq!(h.sub(id).state, State::Passed);
+    let view = h.sluice().status(BRANCH).unwrap();
+    let refused = view.store_refused.expect("said in the status");
+    assert_eq!(refused.words, "it is too large");
+    assert!((2..8).contains(&refused.tries.times), "{refused:?}");
+    h.w().refuses_events(None);
+    h.w().advance(chrono::Duration::minutes(11));
+    h.settle();
+    assert_eq!(h.sub(id).state, State::Landed);
+    assert_eq!(h.sluice().status(BRANCH).unwrap().store_refused, None);
 }

@@ -28,6 +28,7 @@ use sluice_core::records::{parse_lines, to_line, ResultKind, ResultLine};
 use sluice_core::{Clock, Seams, Sluice};
 use sluice_events::Event;
 use sluice_seams::connected::{Connected, Here, Host};
+use sluice_seams::event_refused::EventRefused;
 use sluice_seams::NumberedEvent;
 use sluice_seams::{
     ActCame, Adopted, Alive, Approval, Approvals, AtBound, BaseCheck, BesideWhy, Branch, Changes,
@@ -653,6 +654,8 @@ struct Inner {
     before_read: Option<BeforeCommit>,
     /// What happens once the next push of a branch is on its way.
     before_move: Option<BeforeCommit>,
+    /// The events that the store refuses.
+    refused_events: Option<fn(&Event) -> bool>,
     /// No claim written here has its place in the store's order yet.
     claims_wait: bool,
     /// The head that the next submission is written with.
@@ -2403,6 +2406,12 @@ impl World {
         };
         let written = state.commit(branch, commit).unwrap();
         assert!(matches!(written, Written::Written(_)), "{branch} moved");
+    }
+
+    /// From now, the store refuses each event that `is` says; with none, it
+    /// takes every event again.
+    pub fn refuses_events(&self, is: Option<fn(&Event) -> bool>) {
+        self.0.locked().refused_events = is;
     }
 
     /// Whether the claims written here wait for their places in the store's
@@ -6421,6 +6430,11 @@ impl State for FakeState {
         }
         if read.version != commit.read_at {
             return Ok(Written::Refused);
+        }
+        let is = inner.refused_events;
+        if let Some(at) = is.and_then(|is| commit.events.iter().position(is)) {
+            let words = "it is too large".into();
+            return Err(EventRefused { at, words }.into());
         }
         let client = inner.host.clone();
         let own = inner.own.get(&(client.clone(), branch.to_string()));

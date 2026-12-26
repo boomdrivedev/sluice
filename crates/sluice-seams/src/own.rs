@@ -1,11 +1,14 @@
 //! What one process knows of its own lead of a branch. No event says any of
 //! it, and it ends with the process.
 
-use sluice_events::Event;
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+use sluice_events::{v8, Event};
 
 /// How often something went wrong in a row. No event says it, and what comes
 /// after waits longer each time.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tries {
     /// How many times.
     pub times: u32,
@@ -29,7 +32,7 @@ impl Tries {
 }
 
 /// The store refused an event of the lead.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoreRefused {
     /// The store's words.
     pub words: String,
@@ -72,11 +75,43 @@ pub struct Own {
     pub unanswered: Option<Tries>,
     /// The store refused an event of the lead, each time that it tried since.
     pub refused: Option<StoreRefused>,
+    /// The ids of the runs whose end the store refused: each ends with no
+    /// result.
+    pub ends_refused: BTreeSet<String>,
     /// The branch's own events that wait for their place in the store's order.
     pub waiting: Vec<Event>,
 }
 
 impl Own {
+    /// The store refused `event`, which this process said of the branch, with
+    /// `words` at `now`. A run's end is said again with no result, and the
+    /// lead's decisions wait, longer each time. What was asked for is told to
+    /// who asked, and nothing is kept of it here.
+    pub fn refuses(&mut self, event: &Event, words: &str, now: &str) {
+        match event {
+            Event::RunFinished(v8::RunFinished { run_id, .. })
+            | Event::RunResultSigned(v8::RunResultSigned { run_id, .. }) => {
+                self.ends_refused.insert(run_id.clone());
+            }
+            event if is_leads(event) => {
+                let before = self.refused.take().map(|refused| refused.tries);
+                self.refused = Some(StoreRefused {
+                    words: words.into(),
+                    tries: Tries::again(before, now),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// The store took `events`, which this process said of the branch.
+    pub fn takes(&mut self, events: &[Event]) {
+        if events.iter().any(is_leads) {
+            self.refused = None;
+        }
+        events.iter().for_each(|event| self.says(event));
+    }
+
     /// This process says `event` of the branch.
     pub fn says(&mut self, event: &Event) {
         match event {
@@ -89,4 +124,9 @@ impl Own {
             _ => {}
         }
     }
+}
+
+/// Whether the lead alone says `event`: it names the lead's term.
+fn is_leads(event: &Event) -> bool {
+    event.args().get("lead_term").is_some()
 }

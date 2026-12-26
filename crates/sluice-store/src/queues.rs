@@ -20,10 +20,12 @@ use sluice_core::machine::{
     log, new_id, Branch, BranchKey, Commit, Decided, Job, Machine, Outcome, Refusal, Request, Turn,
 };
 use sluice_events::Event;
+use sluice_seams::event_refused::EventRefused;
 use sluice_seams::{ActCame, Brought, Hand, Looked, OpenAct, Own, Pushing, Rev, Snapshot};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use weir_bounded::Halt;
+use weir_resident::check::check;
 use weir_resident::queues::{
     Act, Acts, Checked, Confirm, Queues, Records, Running, Stores, Tables, Unanswered,
 };
@@ -31,6 +33,7 @@ use weir_resident::store::{Logged, OpenStore};
 use weir_resident::tasks::Tasks;
 
 use crate::branch::{branch_of, stands};
+use crate::drive::{self, SPOKEN};
 use crate::read;
 use crate::state::{locked, Git};
 
@@ -380,12 +383,29 @@ impl BranchQueues {
         let Some(id) = last.map(str::to_string) else {
             return Ok(true);
         };
+        let events = commit.events.clone();
         let request = Request::Commit(commit);
         match self.queues.request(branch.clone(), id, request).await {
             Ok(_) => Ok(true),
             Err(Unanswered::Refused(Refusal::ReadAgain)) => Ok(false),
-            Err(why) => Err(anyhow!("{branch}: {why}")),
+            // An event that its store never takes is told apart from a turn
+            // that can succeed the next time.
+            Err(why) => Err(match self.unfit(&events) {
+                Some(refused) => refused.into(),
+                None => anyhow!("{branch}: {why}"),
+            }),
         }
+    }
+
+    /// The first of `events` that does not pass the check of their store.
+    fn unfit(&self, events: &[Event]) -> Option<EventRefused> {
+        let (fields, client) = (drive::fields(), self.store.client_id());
+        events.iter().enumerate().find_map(|(at, event)| {
+            let (name, args) = (event.name(), event.args());
+            let checked = check(&SPOKEN, &fields, None, client, None, name, &args);
+            let words = checked.err()?.to_string();
+            Some(EventRefused { at, words })
+        })
     }
 
     /// What `branch` is without the decisions that wait for the store's
