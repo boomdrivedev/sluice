@@ -26,6 +26,7 @@ use sluice_seams::{
     Own, ReadRefused, RemoteSaid, RemoteWaits, ResultAsk, Rev, Signed, SignedRun, Snapshot, State,
     StoreCommit, TaskProgress, Waits, Written, FINISHED, KEPT_LOGS,
 };
+use weir_resident::health::SyncHealth;
 use weir_resident::queues::Tables;
 use weir_resident::store::OpenStore;
 use weir_resident::sync::Backend;
@@ -516,8 +517,9 @@ impl StoreState {
                 written = &mut written => return written,
                 () = tokio::time::sleep(SAID_AFTER) => {}
             }
+            let what = with_refusal("a decision".into(), refusal_of(&held.store).as_deref());
             self.stores.say(&format!(
-                "{key}: a decision waits for the cloud to order it, and goes on by itself"
+                "{key}: {what} waits for the cloud to order it, and goes on by itself"
             ));
             written.await
         })
@@ -631,6 +633,23 @@ fn what_waits(rows: &Tables, branch: &BranchKey, events: &[Event]) -> Result<Str
     .into())
 }
 
+/// `what` waits, with the cloud's words where it refuses what the store pushes.
+fn with_refusal(what: String, refusal: Option<&str>) -> String {
+    match refusal {
+        Some(words) => format!("{what} (the cloud refuses it: {words})"),
+        None => what,
+    }
+}
+
+/// Why the cloud refuses the events that `store` pushes; none where it takes
+/// them, or was not reached.
+fn refusal_of(store: &OpenStore) -> Option<String> {
+    match store.health() {
+        SyncHealth::Cloud(sync) => sync.push_refusal.map(|refusal| refusal.reason),
+        SyncHealth::NoBackend => None,
+    }
+}
+
 /// The events of `branch` that wait for their place in the store's order; none
 /// where no cloud orders them, as those of a branch that this computer alone
 /// has: these have it at their commit.
@@ -731,7 +750,10 @@ impl State for StoreState {
         };
         Ok(Some(Waits {
             since: branch::written_at(first).unwrap_or_default().into(),
-            what: what_waits(&held.tables, &key, &of_branch).map_err(unread)?,
+            what: with_refusal(
+                what_waits(&held.tables, &key, &of_branch).map_err(unread)?,
+                refusal_of(&held.store).as_deref(),
+            ),
         }))
     }
 

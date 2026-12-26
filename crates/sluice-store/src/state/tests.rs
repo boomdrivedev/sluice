@@ -628,3 +628,14 @@ fn a_signature_stands_with_its_result_or_not_at_all() {
         deneb.stores.shut().await;
     });
 }
+
+/// What waits says why the cloud refuses it, in the cloud's words.
+#[test]
+fn what_waits_says_why_the_cloud_refuses_it() {
+    let what = || "#4's landing".to_string();
+    assert_eq!(with_refusal(what(), None), what());
+    assert_eq!(
+        with_refusal(what(), Some("v8.LandingStarted is not spoken")),
+        "#4's landing (the cloud refuses it: v8.LandingStarted is not spoken)"
+    );
+}
