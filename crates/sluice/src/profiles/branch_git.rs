@@ -411,16 +411,12 @@ impl sluice_store::Git for BranchGit {
     }
 
     fn highest_landing(&self, branch: &str) -> Result<Option<i64>> {
-        let own = self.branches.local().held(branch)?;
-        let there = match self.branches.remote(branch)? {
-            Some(remote) => self.branches.on_remote(&remote)?.held(branch)?,
-            None => None,
-        };
-        let mut highest = None;
-        for tip in [own, there].into_iter().flatten() {
-            highest = highest.max(self.branches.local().highest_submission(&tip)?);
+        let local = self.branches.local();
+        let mut tips: Vec<Rev> = local.held(branch)?.into_iter().collect();
+        if let Some(remote) = self.branches.remote(branch)? {
+            tips.extend(local.tips_of(&remote)?);
         }
-        Ok(highest)
+        local.highest_submission(&tips.iter().collect::<Vec<_>>())
     }
 
     fn counts_signed(&self, branch: &str) -> Result<bool> {

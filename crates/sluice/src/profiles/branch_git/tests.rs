@@ -1196,10 +1196,10 @@ fn landing(repo: &ScratchRepo, onto: &Rev, number: i64) -> Rev {
         .unwrap()
 }
 
-/// The highest landing of a branch is the higher of what this host's own ref
-/// of it and its copy of the remote's name, whichever is ahead, with no
-/// fetch; a branch on no remote has its own ref alone, and one with no
-/// landing, or not here at all, has none.
+/// The highest landing of a branch is the highest that this host's own ref of
+/// it and its copy of any branch of the remote name, since those share one
+/// count, with no fetch; a branch on no remote has its own ref alone, and one
+/// with no landing has none.
 #[test]
 fn the_highest_landing_is_of_the_branch_and_its_remotes_copy() {
     crate::in_kit(|kit, _| {
@@ -1222,6 +1222,8 @@ fn the_highest_landing_is_of_the_branch_and_its_remotes_copy() {
             a.set_ref("refs/remotes/origin/main", theirs);
             assert_eq!(git.highest_landing("main").unwrap(), highest);
         }
+        a.set_ref("refs/remotes/origin/bolt/x", &eight);
+        assert_eq!(git.highest_landing("main").unwrap(), Some(8));
         let policy = [(POLICY, "[branches.scratch]\n")];
         let scratch = commit_over(&a, &base, &policy);
         a.set_ref("refs/heads/scratch", &landing(&a, &scratch, 5));

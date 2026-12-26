@@ -908,19 +908,43 @@ fn is_hex(text: &str) -> bool {
 }
 
 impl LocalRefs {
-    /// The highest number of a submission that a landing on `tip`'s
-    /// first-parent line names in its trailers, none where none does. The
-    /// whole line is read.
-    pub fn highest_submission(&self, tip: &Rev) -> Result<Option<i64>> {
+    /// The tip of each branch of `remote` as last fetched. Its `HEAD` names
+    /// one of them, or one that is gone, so it is left out.
+    pub fn tips_of(&self, remote: &str) -> Result<Vec<Rev>> {
+        let prefix = format!("refs/remotes/{remote}/");
         let repo = self.repo();
+        let refs = repo
+            .references()
+            .map_err(|e| anyhow!("reading {prefix}: {e}"))?;
+        let refs = refs
+            .prefixed(prefix.as_str())
+            .map_err(|e| anyhow!("reading {prefix}: {e}"))?;
+        let mut tips = Vec::new();
+        for r in refs {
+            let r = r.map_err(|e| anyhow!("reading {prefix}: {e}"))?;
+            if let gix::refs::TargetRef::Object(id) = r.target() {
+                tips.push(Rev::new(id.to_string()));
+            }
+        }
+        Ok(tips)
+    }
+
+    /// The highest number of a submission that a landing on the first-parent
+    /// line of one of `tips` names in its trailers, none where none does. The
+    /// whole of each line is read, and what they share is read once.
+    pub fn highest_submission(&self, tips: &[&Rev]) -> Result<Option<i64>> {
+        let repo = self.repo();
+        let ids = tips.iter().map(|tip| self.id(tip));
         let walk = repo
-            .rev_walk([self.id(tip)?])
+            .rev_walk(ids.collect::<Result<Vec<_>>>()?)
             .first_parent_only()
             .all()
-            .map_err(|e| anyhow!("the commits of {tip}: {e}"))?;
+            .map_err(|e| anyhow!("the commits of {tips:?}: {e}"))?;
         let mut highest = None;
         for commit in walk {
-            let id = commit.map_err(|e| anyhow!("the commits of {tip}: {e}"))?.id;
+            let id = commit
+                .map_err(|e| anyhow!("the commits of {tips:?}: {e}"))?
+                .id;
             let commit = repo
                 .find_commit(id)
                 .map_err(|e| anyhow!("reading the commit {id}: {e}"))?;
@@ -1682,17 +1706,17 @@ mod tests {
         crate::in_kit(|kit, _| {
             let (repo, main, x) = two_branches(kit.state(), "highest");
             let r = LocalRefs::open(repo.path()).unwrap();
-            assert_eq!(r.highest_submission(&main).unwrap(), None);
-            assert_eq!(r.highest_submission(&x).unwrap(), None);
+            assert_eq!(r.highest_submission(&[&main]).unwrap(), None);
+            assert_eq!(r.highest_submission(&[&x]).unwrap(), None);
             let seven = landing(&r, &main, &x, "Sluice-Submission: 7\n");
-            assert_eq!(r.highest_submission(&seven).unwrap(), Some(7));
+            assert_eq!(r.highest_submission(&[&seven]).unwrap(), Some(7));
             let twelve = landing(&r, &seven, &x, "Sluice-Submission: 12\n");
             let plain = repo.commit(&[&twelve], &[("a", "2\n")]);
             let nine = landing(&r, &plain, &x, "Sluice-Submission: 9\n");
             let top = repo.commit(&[&nine], &[("a", "3\n")]);
-            assert_eq!(r.highest_submission(&top).unwrap(), Some(12));
+            assert_eq!(r.highest_submission(&[&top]).unwrap(), Some(12));
             let missing = Rev::new("0123456789abcdef0123456789abcdef01234567");
-            assert!(r.highest_submission(&missing).is_err());
+            assert!(r.highest_submission(&[&missing]).is_err());
         })
     }
 
@@ -1704,11 +1728,11 @@ mod tests {
             let (repo, main, x) = two_branches(kit.state(), "highest-merged");
             let r = LocalRefs::open(repo.path()).unwrap();
             let bolt = landing(&r, &x, &main, "Sluice-Submission: 90\n");
-            assert_eq!(r.highest_submission(&bolt).unwrap(), Some(90));
+            assert_eq!(r.highest_submission(&[&bolt]).unwrap(), Some(90));
             let three = landing(&r, &main, &bolt, "Sluice-Submission: 3\n");
-            assert_eq!(r.highest_submission(&three).unwrap(), Some(3));
+            assert_eq!(r.highest_submission(&[&three]).unwrap(), Some(3));
             let unnamed = landing(&r, &main, &bolt, "Reviewed-By: a person\n");
-            assert_eq!(r.highest_submission(&unnamed).unwrap(), None);
+            assert_eq!(r.highest_submission(&[&unnamed]).unwrap(), None);
         })
     }
 
