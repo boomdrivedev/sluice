@@ -179,14 +179,6 @@ expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
 expect "$named" "it names not main and both workflows: $out" \
   says "$out" "release: main: timber's signer main is https://github.com/boomdrivedev/sluice/.github/workflows/ci.yml@refs/heads/main, where it is .github/workflows/timber.yml@refs/heads/main"
 
-named="The flake's package on the pool"
-fresh
-edit .config/sluice.toml '{ sub(/^runners = \{ pool-macos-arm64 = /, "runners = { macos-arm64 = \"macos-15\", pool-macos-arm64 = "); print }'
-check
-expect "$named" "check-release.sh exits $status" [ "$status" -ne 0 ]
-expect "$named" "it names not the pool's runner of nix:build's system: $out" \
-  says "$out" "release: pools.forge: has a runner for macos-arm64, which main runs nix:build on, where it runs on the hosts alone"
-
 named="timber.yml by steps of its own"
 fresh
 edit .github/workflows/timber.yml '

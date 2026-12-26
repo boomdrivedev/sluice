@@ -194,27 +194,6 @@ require no dist task whose archive the release does not publish.
 - **THEN** `root:release` fails, naming it as a task whose archive the
   release does not publish
 
-### Requirement: Main's gate builds the flake's package on its hosts
-
-`main` SHALL require `nix:build`, which builds the flake's package for
-the host's system and runs its `sluice`, on its hosts alone, on a
-system the pool has no runner for: no pool's setup installs Nix
-(`nix-is-installed-on-a-github-hosted-runner-only-to-build-nix-packages@0d6f717edaec`).
-`root:release` SHALL fail where main requires no `nix:build`, or where
-the pool has a runner for its system.
-
-#### Scenario: The policy as it lands
-
-- **WHEN** `root:release` reads `.config/sluice.toml`
-- **THEN** `main` requires `nix:build` on `macos-arm64`, which
-  `[pools.forge]` has no runner for
-
-#### Scenario: The flake's package on the pool
-
-- **WHEN** `[pools.forge]` gives `macos-arm64` a runner
-- **THEN** `root:release` fails, naming the pool, `macos-arm64` and
-  `nix:build`
-
 ### Requirement: The pool's checks job pushes each archive's cache entry
 
 The checks job of sluice's pool SHALL push the cache entries of each build

@@ -26,16 +26,12 @@ pub use kit::*;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-#[cfg(feature = "tools")]
-use std::process::Stdio;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sluice::programs::Programs;
-use weir_resident::children::Call;
-#[cfg(feature = "tools")]
-use weir_resident::children::Child;
+use weir_resident::children::{Call, Child};
 use weir_resident::kit::Kit;
 
 /// The environment of a `sluice` a test starts in the kit: this
@@ -112,7 +108,6 @@ pub fn sluice_call(env: &[(OsString, OsString)], args: &[&str]) -> Call {
     Call::new("sluice", command)
 }
 
-#[cfg(feature = "tools")]
 /// Gives the kit `sluice host --stop` in `env`: the stop command of each
 /// `sluice host` that a command of the test starts there, in a session of
 /// its own, which the kit runs at its end. The kit keeps a stop command
@@ -330,7 +325,6 @@ impl Watched {
         }
     }
 
-    #[cfg(feature = "tools")]
     /// Blocks until the file `path`, under the kit's state folder, holds
     /// `words`.
     pub fn until_holds(&self, path: &Path, words: &str) {
@@ -407,7 +401,6 @@ pub fn start(
     tests.start(request, part)
 }
 
-#[cfg(feature = "tools")]
 /// A git that counts its starts: a folder of the kit's holding a
 /// `git` script that appends the pid of the process that started it and
 /// its arguments, one line per start, to a log, then runs the git found
@@ -418,7 +411,6 @@ pub struct CountingGit {
     dir: PathBuf,
 }
 
-#[cfg(feature = "tools")]
 impl CountingGit {
     /// The counting git in the kit's folder `name`.
     pub fn new(kit: &Kit, name: &str) -> CountingGit {
@@ -464,6 +456,7 @@ impl CountingGit {
         c.env("PATH", std::env::join_paths(path).unwrap())
     }
 
+    #[cfg(feature = "tools")]
     /// Each push of a submitted head waits `seconds` from now on, or, with
     /// none, at once again: a submit that sluice host makes slowly, as a
     /// push to a remote is on a loaded host.
@@ -475,11 +468,13 @@ impl CountingGit {
         }
     }
 
+    #[cfg(feature = "tools")]
     /// Each start so far, its arguments as one line.
     pub fn starts(&self) -> Vec<String> {
         self.parented().into_iter().map(|(_, args)| args).collect()
     }
 
+    #[cfg(feature = "tools")]
     /// Each start so far: the pid of the process that started it, and its
     /// arguments as one line.
     pub fn parented(&self) -> Vec<(u32, String)> {
@@ -493,13 +488,13 @@ impl CountingGit {
             .collect()
     }
 
+    #[cfg(feature = "tools")]
     /// How many times it has started.
     pub fn count(&self) -> usize {
         self.starts().len()
     }
 }
 
-#[cfg(feature = "tools")]
 /// A repository on disk whose `main` holds a policy, driven through the
 /// binary with the host's config and state its own, folders of the kit's,
 /// and git counting its starts. The kit holds the stop command of the
@@ -510,10 +505,10 @@ pub struct OnDisk {
     pub git: CountingGit,
     pub config: PathBuf,
     pub state: PathBuf,
+    #[cfg(feature = "tools")]
     pub sessions: PathBuf,
 }
 
-#[cfg(feature = "tools")]
 impl OnDisk {
     /// `policy` committed on `main` of a repository in the kit's folder
     /// `name`, the branch checked out.
@@ -537,6 +532,7 @@ impl OnDisk {
             git: CountingGit::new(kit, &format!("{name}-git")),
             config,
             state,
+            #[cfg(feature = "tools")]
             sessions: folder(kit, &format!("{name}-sessions")),
         };
         stops_host(kit, &env_of(&d.command(d.repo.dir())));
@@ -574,6 +570,7 @@ impl OnDisk {
             .expect("the command ran")
     }
 
+    #[cfg(feature = "tools")]
     /// The binary run in the repository with `args`, its pauses between
     /// rounds skipped.
     pub fn sluice(&self, args: &[&str]) -> Output {
@@ -582,12 +579,14 @@ impl OnDisk {
         self.output(c)
     }
 
+    #[cfg(feature = "tools")]
     /// A session's worktree on `unit/<name>` off `main`, with one commit
     /// of its own file: its directory.
     pub fn session(&self, name: &str) -> PathBuf {
         self.session_with(name, &[])
     }
 
+    #[cfg(feature = "tools")]
     /// [`OnDisk::session`], its commit also writing `files`.
     pub fn session_with(&self, name: &str, files: &[(&str, &str)]) -> PathBuf {
         let dir = self.sessions.join(name);
@@ -610,12 +609,14 @@ impl OnDisk {
         dir
     }
 
+    #[cfg(feature = "tools")]
     /// [`OnDisk::session`] submitted to `main` and waited on until it
     /// landed.
     pub fn land(&self, name: &str) {
         self.land_with(name, &[]);
     }
 
+    #[cfg(feature = "tools")]
     /// [`OnDisk::session_with`] submitted to `main` and waited on until it
     /// landed.
     pub fn land_with(&self, name: &str, files: &[(&str, &str)]) {
@@ -633,7 +634,6 @@ impl OnDisk {
     }
 }
 
-#[cfg(feature = "tools")]
 /// `sluice daemon`, `like`'s program run in `like`'s folder with what a
 /// command of `like`'s environment gives the host process it starts, and
 /// kept running until the kit ends, once it answers: a read starts no
@@ -676,7 +676,6 @@ pub fn daemon_like(kit: &Kit, like: &Command) -> Child {
     child
 }
 
-#[cfg(feature = "tools")]
 /// The environment `c` runs with: the test's own, with what `c` sets and
 /// removes.
 pub fn env_of(c: &Command) -> Vec<(OsString, OsString)> {
@@ -694,7 +693,6 @@ pub fn env_of(c: &Command) -> Vec<(OsString, OsString)> {
     env.into_iter().collect()
 }
 
-#[cfg(feature = "tools")]
 /// sluice's binary copied into `bin`: another sluice, at its own path.
 pub fn copied(bin: &Path) -> PathBuf {
     let copy = bin.join("sluice");
@@ -702,7 +700,6 @@ pub fn copied(bin: &Path) -> PathBuf {
     std::fs::canonicalize(&copy).unwrap()
 }
 
-#[cfg(feature = "tools")]
 /// A copy of sluice in the kit's folder `name`, with `version` written
 /// beside it in `sluice.version`, as the package that installs it would,
 /// where one is given.
@@ -797,14 +794,12 @@ impl Repo {
         &self.programs
     }
 
-    #[cfg(feature = "tools")]
     /// From now on, the hook of its git reaches the `sluice host` of the
     /// settings folder `config` and the state folder `state`.
     pub fn with_host(&self, config: &Path, state: &Path) {
         *self.host.lock().unwrap() = Some((config.to_path_buf(), state.to_path_buf()));
     }
 
-    #[cfg(feature = "tools")]
     /// A bare clone of this repository, in the kit's folder named after
     /// it, added as its remote `origin`: a remote to git as a forge is.
     /// Its folder.

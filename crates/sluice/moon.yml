@@ -1,10 +1,11 @@
 $schema: 'https://moonrepo.dev/schemas/project.json'
 
-dependsOn: [seams, setup, core, fakes, store, forge, forge-fake]
+dependsOn: [seams, setup, core, fakes, store, forge, forge-fake, conformance]
 
-# Each task that builds sluice's binary has a target folder of its own: cargo
-# writes `target/debug/sluice` again at each build, and a test that runs the binary
-# meanwhile finds no file there. tests/gate_targets.rs holds the tasks to this.
+# Of a merge's checks on one host, `test` alone builds sluice's binary: cargo writes
+# `target/debug/sluice` again at each build, and a test that runs the binary meanwhile
+# finds no file there. A second such check takes `test` in its `deps`. The tasks run
+# by hand and the archives have target folders of their own.
 #
 # tests/leaks.sh stops a process that a test left, and fails the task.
 tasks:
@@ -13,16 +14,8 @@ tasks:
     script: "sh tests/leaks.sh cargo nextest run -p sluice -E 'not test(sandbox) and not test(speed)'"
     # Unit tests read the flake module's rendered files and its options, and this
     # repository's own policy and workflows.
-    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/plugins/sluice/skills/**/*', '/e2e/check.sh', '/nix/tests/files/**/*', '/nix/modules/options.nix', '/.config/sluice.toml', '/.github/workflows/sluice.yml', '/.github/workflows/sluice-pr.yml', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/crates/sluice-conformance/src/**/*', '/crates/sluice-conformance/Cargo.toml', '/plugins/sluice/skills/**/*', '/e2e/check.sh', '/nix/tests/files/**/*', '/nix/modules/options.nix', '/.config/sluice.toml', '/.github/workflows/sluice.yml', '/.github/workflows/sluice-pr.yml', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [cargo-test, check-fast]
-    options: {runFromWorkspaceRoot: true}
-  # The count of a repository's calls to its remote. Its filter names each of its
-  # tests.
-  count:
-    script: "sh tests/leaks.sh cargo nextest run -p sluice --lib -E 'test(/::(under_load_a_repository_asks_its_remote_only_for_an_act|reads_call_no_remote|acts_within_a_floor_make_one_call|refusals_in_a_row_double_the_wait_to_a_minute|a_refusal_of_sluices_own_keeps_its_words|a_refused_ask_holds_asks_back_for_its_wait|a_hold_of_the_remote_host_holds_asks_back|an_ask_in_flight_joins_the_call|an_ask_fetches_every_branch_and_the_records_in_one_call|the_remotes_head_is_read_once_an_hour_where_unset|the_floor_and_the_wait_resume_after_a_restart|a_wait_the_remote_names_is_kept_where_it_is_longer|a_refusals_remote_host_is_read_from_the_address|a_refused_sign_in_or_rate_holds_every_repository_on_its_host|a_refusal_of_one_repository_holds_it_alone|a_hold_is_kept_across_a_restart|a_held_remote_host_is_read_by_no_try|at_most_four_reads_of_a_remote_run_at_one_time_on_a_host|a_push_waits_for_no_read_of_a_remote|a_refusals_wait_counts_from_its_end|an_ask_older_than_its_age_makes_no_call|a_look_pushes_no_held_landing|a_reads_reading_is_a_look_and_runs_no_round|refreshes_within_a_floor_make_one_fetch|the_refresh_asks_each_clone_once_an_interval_spread_across_it|the_refresh_passes_over_a_clone_an_act_fetched_within_the_interval|with_the_refresh_off_no_clone_is_fetched|the_early_check_asks_each_branch_once_an_interval|with_the_early_check_off_no_worktree_is_checked|the_early_check_left_unset_checks_each_worktree_with_work|a_worktree_at_a_following_branchs_head_is_passed_over)$/)'"
-    inputs: ['/tests/leaks.sh', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/plugins/sluice/skills/**/*', '/e2e/check.sh', '/nix/tests/files/**/*', '/nix/modules/options.nix', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
-    tags: [check-static]
-    env: {CARGO_TARGET_DIR: 'target/count'}
     options: {runFromWorkspaceRoot: true}
   # `moon run cli:test-files -- --test moon a_key`
   test-files:
@@ -36,25 +29,18 @@ tasks:
     tags: [check-tools]
     env: {CARGO_TARGET_DIR: 'target/tools'}
     options: {runFromWorkspaceRoot: true}
-  # The end-to-end tests of the AWS seam, against a fake of AWS on localhost.
-  aws:
-    script: "sh tests/leaks.sh cargo nextest run -p sluice --features tools --test end_to_end -E 'test(/^aws::/)'"
-    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/crates/sluice-conformance/src/**/*', '/crates/sluice-conformance/Cargo.toml', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
-    tags: [cargo-test, check-fast]
-    env: {CARGO_TARGET_DIR: 'target/aws'}
-    options: {runFromWorkspaceRoot: true}
   # macOS refuses a sandbox inside another, so no gate runs these: by hand, outside
   # one.
   sandbox:
     script: "sh tests/leaks.sh cargo nextest run -p sluice --features tools --test end_to_end -E 'test(sandbox)'"
-    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/crates/sluice-conformance/src/**/*', '/crates/sluice-conformance/Cargo.toml', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [cargo-test, starts-a-sandbox, needs-localhost]
     env: {CARGO_TARGET_DIR: 'target/sandbox'}
     options: {runFromWorkspaceRoot: true}
   # By hand, on a quiet host: no bound on milliseconds holds beside a gate's work.
   speed:
     script: "sh tests/leaks.sh cargo nextest run -p sluice --features tools --test end_to_end -E 'test(speed)'"
-    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/crates/sluice-conformance/src/**/*', '/crates/sluice-conformance/Cargo.toml', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     env: {CARGO_TARGET_DIR: 'target/speed'}
     options: {runFromWorkspaceRoot: true}
   # It reads the tools it drives from outside the tree, so it never replays.

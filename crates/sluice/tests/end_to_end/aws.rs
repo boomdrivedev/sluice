@@ -72,7 +72,6 @@ fn the_aws_calls_over_http() {
 /// host process's version writes, and a sluice of no version reads none,
 /// so the command and its host process are a copy of sluice packaged as
 /// 9.8.7 (`a-tool-reads-its-version-from-the-package-that-installed-it`).
-#[cfg(feature = "tools")]
 #[test]
 fn pool_check_reads_aws_as_the_callers_profile() {
     use crate::support::{self, OnDisk};
