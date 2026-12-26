@@ -822,6 +822,8 @@ fn a_branch_with_no_remote_lands_with_the_cloud_away() {
         let fakes = world(POLICY);
         work(&fakes, "unit/a", &[("a/lib", Some("a2"))]);
         let id = submit(&sluice(&fakes, &here.state, here.peer()), "unit/a", None);
+        // Its submission stands, though the cloud has it not.
+        assert!(here.state.own(BRANCH).unwrap().waiting.is_empty());
         for _ in 0..8 {
             round(&fakes, &here);
         }

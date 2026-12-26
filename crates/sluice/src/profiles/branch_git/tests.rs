@@ -1426,6 +1426,15 @@ fn a_clone_without_the_branch_cancels_no_landing_of_it() {
             let state = s.seams().state;
             let read = state.read("bolt/x").unwrap().version;
             let head = to.to_string();
+            let passed = serde_json::json!({
+                "check": "a:test", "cache_key": "k1", "outcome": "passed",
+                "outcome_for_gate": "passed", "not_counted_reason": null, "from_cache": false,
+                "never_cached": false, "failed_dependencies": [], "missing_input_file": null,
+                "error_message": null, "duration_ms": 9, "attempt_count": 1, "cpu_ms": null,
+                "peak_memory_bytes": null, "failed_tests": [], "failed_test_count": 0,
+                "quarantined_tests_passed": [], "quarantined_tests_failed": [],
+                "test_report_sha256": null,
+            });
             let events = [
                 (
                     "SubmissionNumberingStarted",
@@ -1440,11 +1449,33 @@ fn a_clone_without_the_branch_cancels_no_landing_of_it() {
                     serde_json::json!({ "submission_id": "s1", "head_revision": head }),
                 ),
                 (
+                    "CombinationFormed",
+                    serde_json::json!({
+                        "combination_id": "c1", "branch_revision": main.to_string(),
+                        "combined_revision": head, "submission_ids": ["s1"],
+                    }),
+                ),
+                (
+                    "RunPlanned",
+                    serde_json::json!({
+                        "run_id": "c1/0", "combination_id": "c1", "checks": ["a:test"],
+                    }),
+                ),
+                ("RunClaimed", serde_json::json!({ "run_id": "c1/0" })),
+                (
+                    "RunFinished",
+                    serde_json::json!({
+                        "run_id": "c1/0", "claim_event_id": said_id(6),
+                        "check_results": [passed], "check_result_count": 1,
+                        "signature_event_ids": [], "platform": null, "output_sha256": null, "file_host": null,
+                    }),
+                ),
+                (
                     "LandingStarted",
                     serde_json::json!({
                         "landing_id": "l1", "from_revision": main.to_string(), "to_revision": head,
                         "commits": [{
-                            "submission_id": "s1", "landed_revision": head, "combination_id": null,
+                            "submission_id": "s1", "landed_revision": head, "combination_id": "c1",
                         }],
                     }),
                 ),
@@ -1472,6 +1503,10 @@ fn a_clone_without_the_branch_cancels_no_landing_of_it() {
     });
 }
 
+fn said_id(n: u32) -> String {
+    format!("0190b1c2-{n:04}-7c3e-9e21-4f0d6b7c8a91")
+}
+
 /// The published example of the event `name`, the `n`th of a test and of
 /// `bolt/x`, in `term`, with the fields of `with` in place of its own.
 fn said(n: u32, name: &str, term: u64, with: serde_json::Value) -> sluice_events::Event {
@@ -1481,7 +1516,7 @@ fn said(n: u32, name: &str, term: u64, with: serde_json::Value) -> sluice_events
     let mut args = schema["examples"][0].clone();
     let fields = args.as_object_mut().unwrap();
     let every = serde_json::json!({
-        "event_id": format!("0190b1c2-{n:04}-7c3e-9e21-4f0d6b7c8a91"),
+        "event_id": said_id(n),
         "repository": "o/r", "branch": "bolt/x", "branch_has_remote": true,
         "host": "one", "cause": null,
     });
