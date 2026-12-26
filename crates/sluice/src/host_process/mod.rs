@@ -1644,6 +1644,9 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     if let Some(t) = telemetry {
         t.finish();
     }
+    // The lock goes with the process: a command that takes it, as `sluice
+    // host --stop` does, finds none running.
+    std::mem::forget(lock);
     ending.map(|_| 0)
 }
 
