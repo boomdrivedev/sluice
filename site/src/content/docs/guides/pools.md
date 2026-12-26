@@ -340,9 +340,9 @@ jobs:
   that failed is a result, and fails no step. It runs none of the
   combination's code. It keeps only the results whose keys the
   combination's tree bears out, pushes the files of the passed checks
-  where the policy's
+  where
   [`[cache]`](/reference/configuration/#cache-the-push-of-a-runs-files)
-  names a push, signs the results with the workflow's own identity through
+  names a push at the commit the workflow runs from, signs the results with the workflow's own identity through
   GitHub's attestations, and leaves them in the pool's registry. It holds
   no key of the app's and names no environment.
 

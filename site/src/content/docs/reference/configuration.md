@@ -1120,8 +1120,10 @@ has no `{folder}`, and any other key, naming `[cache]` and the key.
 A [pool on GitHub](/guides/pools/#github-actions) runs the push, in the
 job that signs the run and before it signs. It pushes the files that the
 run's passed checks made, each named by its check's key, and runs none of
-the combination's code: the command runs in a checkout of the branch's own
-revision. A push that fails fails the job, so nothing of the run is
+the combination's code. The command is the one named at the commit that the
+workflow runs from, `GITHUB_SHA`, and runs in a checkout of that commit. So
+a push named on the branch of the signer's `ref`, such as `main`, serves the
+runs of every branch. A push that fails fails the job, so nothing of the run is
 signed. A host runs no push.
 
 A sluice older than the release that reads `[cache]` refuses the whole

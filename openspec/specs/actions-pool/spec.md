@@ -238,6 +238,23 @@ with no environment and no secret. `sluice job sign` SHALL keep of the
 run job's report only the keys the combination's tree bears out (78,
 109; `a-launched-run-runs-in-one-job-and-is-signed-in-another@f2ca38c4e15a`).
 
+What a sign job runs, what it installs and where its credentials go SHALL
+come from the commit that its workflow runs from, `GITHUB_SHA`, and from the
+policy there, whichever branch the run is of: the push that `[cache]` names,
+the checkout that it runs in and that checkout's settings, and the setup with
+its versions, which `sluice job setup --event <e> --sign` answers. The policy
+at the run's base SHALL say what the gate asks of the run.
+
+#### Scenario: A run of another branch
+
+- **WHEN** `sluice.yml` runs on `main` for a run of the branch `x`, and the
+  policies of `main` and `x` each name a push and a setup of their own
+- **THEN** the sign job runs the push of `main` in a checkout of `main`'s
+  commit and installs the setup of `main`, at the version pinned there
+  (`a_sign_job_pushes_by_the_commit_its_workflow_runs_from` and
+  `a_sign_job_installs_the_setup_of_the_commit_its_workflow_runs_from` in
+  `crates/sluice/tests/in_process/pool_hand_over.rs`)
+
 #### Scenario: The sign job in the template
 
 - **WHEN** `sluice init actions` writes `sluice.yml`

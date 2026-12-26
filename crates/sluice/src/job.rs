@@ -1,7 +1,7 @@
 //! `sluice job`, a pool's job as `sluice.yml` runs it, in five commands.
 //!
 //! - `setup` names the setup that the pool's machines install before the
-//!   checks.
+//!   checks, or for a sign job what that job installs.
 //! - `run`, in the run job, starts the run that the job's inputs state, or a
 //!   pull request's head, and leaves what it reported and what proves its
 //!   keys for the sign job in a directory. It reads and writes no record and
@@ -10,7 +10,7 @@
 //!   (`a-pools-job-releases-its-checkout-before-it-ends`).
 //! - `sign`, in the sign job, keeps of that report only what the tree of the
 //!   combination bears out, running nothing of it, pushes the files of the
-//!   checks that passed, and writes what `actions/attest` signs
+//!   checks that passed by the push of its workflow's own commit, and writes what `actions/attest` signs
 //!   (`a-launched-run-runs-in-one-job-and-is-signed-in-another@021fb0b865e3`).
 //! - `push` leaves the signed result in the registry
 //!   (`a-pools-run-hands-over-through-the-drives-registry@002bfd75f72e`).
@@ -121,9 +121,14 @@ pub fn run(
             branch,
             event,
             head,
+            sign,
             json,
         } => {
             let under_test = match (event, branch) {
+                (Some(event), _) if sign => {
+                    let given = Given::of_event(&s, &event)?;
+                    UnderTest::Own(Own::here(&s)?, given.pool.name)
+                }
                 (Some(event), _) => UnderTest::Given(Box::new(Given::of_event(&s, &event)?)),
                 (None, Some(branch)) => UnderTest::Head { head, branch },
                 (None, None) => bail!("sluice job setup: give --event or --branch"),
@@ -141,11 +146,11 @@ pub fn run(
             out: dir,
         } => {
             let given = Given::of_event(&s, &event)?;
-            sign(&s, host, &given, &from, &dir, clock, out)
+            sign(&s, host, &given, &Own::here(&s)?, &from, &dir, clock, out)
         }
         JobCommand::Push { event, bundle } => {
             let given = Given::of_event(&s, &event)?;
-            let (registry, name) = results_here(&given)?;
+            let (registry, name) = results_here(&given, &Own::here(&s)?)?;
             push(&given, &registry, &name, &bundle, out)
         }
     }
@@ -244,6 +249,35 @@ impl Given {
             system: run.system.as_deref(),
         }
     }
+}
+
+/// The commit that this job's workflow runs from, `GITHUB_SHA`, and the
+/// policy there. What a sign job runs, what it installs and where its
+/// credentials go come from it alone. The run's inputs say what the run was
+/// asked, and the policy at their base what its gate asks.
+struct Own {
+    at: Rev,
+    policy: Policy,
+}
+
+impl Own {
+    fn here(s: &Sluice<'_>) -> Result<Own> {
+        let at = Rev::new(github("GITHUB_SHA")?);
+        if !s.seams().branch.holds(&at)? {
+            bail!("the workflow runs from {at}, which is not in the repository");
+        }
+        let policy = s
+            .policy_at(&at)?
+            .with_context(|| format!("the workflow runs from {at}, which has no policy"))?;
+        Ok(Own { at, policy })
+    }
+}
+
+/// What GitHub says of this job in its variable `name`.
+fn github(name: &str) -> Result<String> {
+    crate::caller::var(name)
+        .filter(|v| !v.is_empty())
+        .with_context(|| format!("{name} is not set, so this is no job of a workflow run"))
 }
 
 /// What a run job runs.
@@ -563,10 +597,12 @@ fn run_of(ran: Ran<'_>, results: Vec<RunResult>, pushed: Option<bool>, clock: &d
 ///
 /// It signs the result of its own attempt, whatever else is known of the
 /// combination: the leading host alone leaves out a result that came late.
+#[allow(clippy::too_many_arguments)]
 fn sign(
     s: &Sluice<'_>,
     host: &dyn crate::exec::Host,
     given: &Given,
+    own: &Own,
     from: &Path,
     dir: &Path,
     clock: &dyn Clock,
@@ -604,7 +640,15 @@ fn sign(
             for n in &left {
                 writeln!(out, "not signed: {}: {}", n.task, n.reason)?;
             }
-            let pushed = push_files(s, host, given, &artifact.join(FILES), &mut results, out)?;
+            let pushed = push_files(
+                s,
+                host,
+                given,
+                own,
+                &artifact.join(FILES),
+                &mut results,
+                out,
+            )?;
             let run = run_of(given.ran(&report.executor), results, pushed, clock);
             SignedRun::reported(run, left, &report)
         }
@@ -619,21 +663,21 @@ fn sign(
 }
 
 /// Push the files in `folder` that bear the key of a check that ran and
-/// passed, by the command that the branch's policy names, and name each in
-/// `results`; whether it pushed any, `None` where there was none. The
-/// command runs in a checkout of the run's base, so it is the branch's own
-/// and nothing of the combination runs beside the job's identity. A push
+/// passed, by the command that the policy of the job's `own` commit names, and
+/// name each in `results`; whether it pushed any, `None` where there was none.
+/// The command runs in a checkout of that commit. A push
 /// that fails is an error, so its run is not signed
 /// (`a-run-ends-with-the-push-of-its-cache-entries@62a8b66bb680`).
 fn push_files(
     s: &Sluice<'_>,
     host: &dyn crate::exec::Host,
     given: &Given,
+    own: &Own,
     folder: &Path,
     results: &mut [RunResult],
     out: &mut dyn Write,
 ) -> Result<Option<bool>> {
-    let Some(cache) = &given.policy.cache else {
+    let Some(cache) = &own.policy.cache else {
         return Ok(None);
     };
     for dropped in documents::keep_files(folder, results)? {
@@ -648,9 +692,8 @@ fn push_files(
         "{}/push",
         sluice_core::step::given_place(&given.start.claim)
     );
-    let run = &given.start.run;
     let pushed = checkout
-        .materialize(&name, &run.base, &given.policy.checkout)
+        .materialize(&name, &own.at, &own.policy.checkout)
         .and_then(|place| {
             let programs = host.programs()?;
             let mut command = programs.command("/bin/sh");
@@ -688,16 +731,15 @@ fn shell_word(path: &Path) -> String {
 }
 
 /// The registry that the signed results of this repository's runs lie in,
-/// as the policy at the run's base names it, reached with the job's own
+/// as the policy of the job's `own` commit names it, reached with the job's own
 /// token (`an-outside-registry-is-reached-with-the-callers-own-credential@14d68377cccb`),
 /// and the name of this workflow run's result there.
-fn results_here(given: &Given) -> Result<(Registry, ResultName)> {
-    let var = |name: &str| {
-        crate::caller::var(name)
-            .filter(|v| !v.is_empty())
-            .with_context(|| format!("{name} is not set, so this is no job of a workflow run"))
-    };
-    let host = given.pool.registry(None)?;
+fn results_here(given: &Given, own: &Own) -> Result<(Registry, ResultName)> {
+    let var = github;
+    let of_workflow = format!("the workflow's commit {}", own.at);
+    let pool = pool_on_github(&own.policy, &of_workflow, Some(&given.pool.name))
+        .map_err(anyhow::Error::msg)?;
+    let host = pool.registry(None)?;
     let repository = var("GITHUB_REPOSITORY")?;
     let (owner, name) = repository
         .split_once('/')
@@ -750,8 +792,11 @@ fn push(
 /// Whose tree names a job's setup
 /// (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`, point 12).
 enum UnderTest {
-    /// The run that the job's inputs state.
+    /// The run that the job's inputs state, for its run job.
     Given(Box<Given>),
+    /// The commit that a sign job's workflow runs from, for the pool of the
+    /// run, by its name.
+    Own(Own, String),
     /// A pull request's head, or with none the commit checked out in the
     /// folder the command runs in, where sluice's action checks a pull
     /// request's head out; and the branch it lands on, whose one pool on
@@ -771,6 +816,7 @@ impl UnderTest {
     ) -> Result<std::result::Result<(String, Rev), String>> {
         let (head, branch) = match self {
             Self::Given(given) => return Ok(Ok((given.pool.name.clone(), given.tree(s)?.clone()))),
+            Self::Own(own, pool) => return Ok(Ok((pool.clone(), own.at.clone()))),
             Self::Head { head, branch } => (head, branch),
         };
         let pool = match head_pool(s, branch)? {
@@ -1062,7 +1108,9 @@ fn pool_on_github<'p>(
 /// every other part of the pool, stays the branch's own, at the base of a
 /// claimed run and else at its current revision, so no submission changes
 /// the checks that judge it
-/// (`a-branchs-gate-is-read-from-its-current-revision@53ce3bf5686b`).
+/// (`a-branchs-gate-is-read-from-its-current-revision@53ce3bf5686b`). A sign
+/// job runs none of the tree under test, and installs what the commit that
+/// its workflow runs from names, [`Own`].
 /// Where the policy names no such pool, the tree's setup cannot be read, or
 /// the tree names a version the crate holds no release of, it prints
 /// nothing, says why and exits 1.

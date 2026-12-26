@@ -2316,6 +2316,10 @@ the branch.
   setup installs, with each setup it needs that no earlier one gives, or
   the earlier setup that gives it.
 
+  `--sign` beside `--event` names what the sign job installs: the setup
+  and the versions at the commit that the workflow runs from,
+  `GITHUB_SHA`.
+
   `--head <revision> --branch <branch>`, in place of `--event`, reads a
   pull request's head, for the branch's one pool on GitHub. With
   `--branch` alone, it reads the commit checked out in the folder it runs
@@ -2419,9 +2423,9 @@ the fetch fails the command, with exit `3`.
 - `sluice job sign --event <event> --from <zip> --out <dir>`, in the sign
   job, takes what the run job left, keeps only the results whose keys the
   combination's tree bears out, and names each it drops and why. It runs
-  nothing of the combination. Where the policy's `[cache]` names a push,
-  it pushes the files of the passed checks by it, in a checkout of the
-  branch's own revision. It then writes what `actions/attest` signs. A run
+  nothing of the combination. Where `[cache]` names a push at the commit
+  that the workflow runs from, `GITHUB_SHA`, it pushes the files of the
+  passed checks by it, in a checkout of that commit. It then writes what `actions/attest` signs. A run
   that could not start is signed too, with why. A push that fails, a
   hand-over it can't read, or a revision that isn't on the branch fails
   the job, and nothing is signed.

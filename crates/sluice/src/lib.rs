@@ -1847,6 +1847,11 @@ pub enum JobCommand {
         /// out in this folder.
         #[arg(long)]
         head: Option<String>,
+        /// With --event, what the workflow's sign job installs: read from the
+        /// commit that the workflow runs from, `GITHUB_SHA`, and not from the
+        /// tree under test, of which that job runs nothing.
+        #[arg(long, requires = "event")]
+        sign: bool,
         /// Print `{"pool":"<name>","setup":[...]}`, each setup with its
         /// releases, archives and SHA-256.
         #[arg(long)]
@@ -1870,8 +1875,9 @@ pub enum JobCommand {
     },
     /// Keep of a run job's artifact, --from, only the results that the tree
     /// of the run's revision bears out, running nothing of it, push the
-    /// files of the checks that passed by the command the policy's `[cache]`
-    /// names, and write the subjects and the predicate that `actions/attest`
+    /// files of the checks that passed by the `[cache]` push that the policy
+    /// names at the commit the workflow runs from, `GITHUB_SHA`, in a checkout
+    /// of that commit, and write the subjects and the predicate that `actions/attest`
     /// signs to --out. A run that could not start is signed too, with why.
     /// It fails, writing nothing to sign, where the artifact is not in its
     /// form, the run's base is no revision of the branch, or the push fails.

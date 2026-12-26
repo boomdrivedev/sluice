@@ -13203,7 +13203,8 @@ fn job_sign(
         "--out",
         sign.to_str().unwrap(),
     ];
-    let (code, said) = sluice(f, &args);
+    let vars = [("GITHUB_SHA".to_string(), f.world.tip("main").to_string())];
+    let (code, said) = sluice::caller::as_caller(vars.into(), || sluice(f, &args));
     assert_eq!(code, 0, "{said}");
     let predicate = std::fs::read(sign.join("predicate.json")).unwrap();
     serde_json::from_slice(&predicate).unwrap()

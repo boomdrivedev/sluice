@@ -15,7 +15,7 @@ use sluice::{run, Cli, Pause, FAILED, INTERNAL, STOPPED};
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{CheckOutcome, RunState, SystemRun};
 use sluice_fakes::Fakes;
-use sluice_seams::{Outcome, Setting};
+use sluice_seams::{Checkout, Outcome, Place, Rev, Setting, Settings};
 
 use crate::support;
 
@@ -41,11 +41,20 @@ impl Pause for Rounds {
 }
 
 fn sluice_with(f: &Fakes, goes_on: bool, args: &[&str]) -> anyhow::Result<(i32, String)> {
+    sluice_on(f, f.seams(), goes_on, args)
+}
+
+fn sluice_on(
+    f: &Fakes,
+    seams: sluice_core::Seams<'_>,
+    goes_on: bool,
+    args: &[&str],
+) -> anyhow::Result<(i32, String)> {
     let cli = Cli::try_parse_from(std::iter::once("sluice").chain(args.iter().copied())).unwrap();
     let mut out = Vec::new();
     let code = run(
         cli,
-        f.seams(),
+        seams,
         &support::FakeHost::new(f.world.clone(), 0),
         &(),
         &(),
@@ -54,6 +63,61 @@ fn sluice_with(f: &Fakes, goes_on: bool, args: &[&str]) -> anyhow::Result<(i32, 
         &mut out,
     )?;
     Ok((code, String::from_utf8(out).unwrap()))
+}
+
+/// The fake's checkouts, each a folder under `dir` that a command can run in,
+/// whose file `revision` names the commit it is of.
+struct Checkouts<'a> {
+    of: &'a dyn Checkout,
+    dir: PathBuf,
+}
+
+impl Checkout for Checkouts<'_> {
+    fn materialize(&self, name: &str, rev: &Rev, settings: &Settings) -> anyhow::Result<Place> {
+        let place = self.of.materialize(name, rev, settings)?;
+        let path = self.dir.join(name);
+        std::fs::create_dir_all(&path)?;
+        std::fs::write(path.join("revision"), rev.as_str())?;
+        Ok(Place { path, ..place })
+    }
+
+    fn release(&self, name: &str) -> anyhow::Result<()> {
+        self.of.release(name)
+    }
+
+    fn gone(&self, name: &str) -> anyhow::Result<bool> {
+        self.of.gone(name)
+    }
+
+    fn path(&self, name: &str) -> anyhow::Result<Option<PathBuf>> {
+        self.of.path(name)
+    }
+
+    fn free(&self, name: &str) -> anyhow::Result<()> {
+        self.of.free(name)
+    }
+
+    fn release_gone(&self, name: &str) -> anyhow::Result<sluice_seams::GoneRelease> {
+        self.of.release_gone(name)
+    }
+
+    fn remove_unnamed_scratch(&self) -> anyhow::Result<Vec<PathBuf>> {
+        self.of.remove_unnamed_scratch()
+    }
+
+    fn made(&self) -> anyhow::Result<Vec<String>> {
+        self.of.made()
+    }
+
+    fn adopt(
+        &self,
+        worktree: &str,
+        branch: &str,
+        settings: &Settings,
+        at: &str,
+    ) -> anyhow::Result<Place> {
+        self.of.adopt(worktree, branch, settings, at)
+    }
 }
 
 /// Host `a`, which leads `main` and has no room of its own.
@@ -181,7 +245,58 @@ impl Pooled {
             "--out",
             &self.path("sign"),
         ];
-        sluice_with(&self.f, true, &args)
+        let checkout = Checkouts {
+            of: &self.f.checkout,
+            dir: self.dir.join("places"),
+        };
+        let seams = sluice_core::Seams {
+            checkout: &checkout,
+            ..self.f.seams()
+        };
+        self.of_workflow(|| sluice_on(&self.f, seams, true, &args))
+    }
+
+    /// `f` as a job of a workflow run that was started on `main`.
+    fn of_workflow<T>(&self, f: impl FnOnce() -> T) -> T {
+        let sha = self.f.world.tip("main").to_string();
+        let vars = [("GITHUB_SHA".to_string(), sha)];
+        sluice::caller::as_caller(vars.into(), f)
+    }
+
+    /// A file that the run job left of its first check that passed.
+    fn leaves_a_file(&self) {
+        let RunEnd::Reported(report) = self.left() else {
+            panic!("the run reported");
+        };
+        let files = self.dir.join("run").join(FILES);
+        std::fs::create_dir_all(&files).unwrap();
+        let name = format!("{}.tar.gz", report.tasks[0].hash);
+        std::fs::write(files.join(name), "made").unwrap();
+    }
+
+    /// The run of a workflow that was started on `main` for the branch `x`,
+    /// which stands at a commit of its own with `policy`; its run job done.
+    fn for_a_branch(kit: &weir_resident::kit::Kit, name: &str, main: &str, policy: &str) -> Pooled {
+        let mut p = Pooled::under(kit, name, main);
+        let world = &p.f.world;
+        let policy = policy.replace("[branches.main]", "[branches.x]");
+        let changes = [
+            (POLICY_PATH, Some(policy.as_str())),
+            (".prototools", Some("proto = \"0.0.1\"\n")),
+        ];
+        let at = world.work(&world.tip("main"), &changes);
+        world.set_branch("x", &at);
+        p.start.run = RunInputs {
+            branch: "x".into(),
+            base: at.clone(),
+            combination: None,
+            revision: at,
+            since: None,
+            ..p.start.run.clone()
+        };
+        let (code, said) = p.job_run(true);
+        assert_eq!(code, 0, "{said}");
+        p
     }
 
     /// What the sign job wrote to sign.
@@ -603,23 +718,77 @@ fn a_failed_step_voids_the_run() {
         let policy = format!("{POLICY}\n[cache]\npush = \"false {{folder}}\"\n");
         let p = Pooled::under(&kit, "sign-push-fails", &policy);
         assert_eq!(p.job_run(true).0, 0);
-        let RunEnd::Reported(report) = p.left() else {
-            panic!("the run reported");
-        };
-        let files = p.dir.join("run").join(FILES);
-        std::fs::create_dir_all(&files).unwrap();
-        let name = format!("{}.tar.gz", report.tasks[0].hash);
-        std::fs::write(files.join(name), "made").unwrap();
+        p.leaves_a_file();
         let why = p.job_sign().expect_err("the push fails");
-        assert!(
-            format!("{why:#}").contains("pushing the run's files"),
-            "{why:#}"
-        );
+        let why = format!("{why:#}");
+        assert!(why.contains("pushing the run's files: false "), "{why}");
         assert!(!p.dir.join("sign/predicate.json").exists());
         assert!(!p.dir.join("sign/subjects").exists());
         let pushed = p.f.world.made_places().last().cloned().unwrap();
         assert!(pushed.ends_with("/push"), "{pushed}");
         assert!(p.f.world.released_places().contains(&pushed));
+    });
+}
+
+/// satisfies: `a-run-ends-with-the-push-of-its-cache-entries@62a8b66bb680`: the
+/// sign job runs the push that the policy names at the commit its workflow
+/// runs from, in a checkout of that commit, for a run of any branch. A push
+/// that the branch of the run names is not run.
+#[test]
+fn a_sign_job_pushes_by_the_commit_its_workflow_runs_from() {
+    support::in_kit(|kit| {
+        let push = |by: &str| {
+            format!("{POLICY}\n[cache]\npush = \"cp revision {{folder}}/../../../../{by}\"\n")
+        };
+        for (name, main, pushes) in [
+            ("push-of-main", push("of-main"), true),
+            ("push-of-none", POLICY.to_string(), false),
+        ] {
+            let p = Pooled::for_a_branch(&kit, name, &main, &push("of-x"));
+            p.leaves_a_file();
+            let (code, said) = p.job_sign().unwrap();
+            assert_eq!(code, 0, "{said}");
+            assert_eq!(p.signed().run.pushed, pushes.then_some(true), "{said}");
+            let left = |by: &str| std::fs::read_to_string(p.dir.join(by)).ok();
+            let tip = p.f.world.tip("main").to_string();
+            assert_eq!(left("of-main"), pushes.then_some(tip));
+            assert_eq!(left("of-x"), None, "{said}");
+        }
+    });
+}
+
+/// satisfies: `a-pool-names-the-setup-of-its-machines@6ba3a963658c`: a sign job
+/// installs the setup, at the version, that the commit its workflow runs from
+/// names, for a run of any branch; the run job installs that of the tree under
+/// test.
+#[test]
+fn a_sign_job_installs_the_setup_of_the_commit_its_workflow_runs_from() {
+    support::in_kit(|kit| {
+        let of = |setup: &str| {
+            let named = format!("signer = \"forge\"\nsetup = \"{setup}\"\nregistry");
+            POLICY.replace("signer = \"forge\"\nregistry", &named)
+        };
+        let p = Pooled::for_a_branch(&kit, "setup-of-main", &of("proto"), &of("nix"));
+        let setup = |sign: bool| {
+            let event = p.event();
+            let mut args = vec!["job", "setup", "--event", &event];
+            args.extend(sign.then_some("--sign"));
+            let (code, said) = p.of_workflow(|| sluice_with(&p.f, true, &args)).unwrap();
+            assert_eq!(code, 0, "{said}");
+            said
+        };
+        assert_eq!(setup(false), "nix 2.36.0\n");
+        assert_eq!(setup(true), "proto 0.64.2\n");
+
+        // Both name proto, and the branch pins a version of its own.
+        let p = Pooled::for_a_branch(&kit, "pins-of-main", &of("proto"), &of("proto"));
+        let event = p.event();
+        let setup = |args: &[&str]| {
+            let args = [&["job", "setup", "--event", &event], args].concat();
+            p.of_workflow(|| sluice_with(&p.f, true, &args)).unwrap()
+        };
+        assert_eq!(setup(&["--sign"]), (0, "proto 0.64.2\n".to_string()));
+        assert_eq!(setup(&[]).0, FAILED, "the tree pins one that sluice lacks");
     });
 }
 

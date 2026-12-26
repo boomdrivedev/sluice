@@ -75,9 +75,13 @@ Each revision is a commit's full id. A key that is not listed here is
 refused.
 
 Both jobs read the inputs from the event that started the workflow run, and
-never from what the other job left. Whoever may start the workflow can name
-any `base`. So the sign job takes one only where the branch on the remote
-holds it, and refuses the run otherwise.
+never from what the other job left. The inputs say what was asked. The
+policy at `base`, which the branch on the remote has to hold, says what the
+gate asks of the run.
+
+What the sign job runs, what it installs and where its credentials go come
+from the commit that the workflow itself runs from, `GITHUB_SHA`, and from
+the policy there. That holds for a run of any branch.
 
 ## 2. The artifact of the run job
 
@@ -206,9 +210,8 @@ sluice takes it apart.
    - each result whose key the tree does not bear out;
    - each file that is no regular file directly in `files/` bearing the key
      of a check that ran and passed.
-3. Where the policy at `base` names a push of the files, it runs that
-   command in a checkout of `base`, so no file of the combination decides
-   what runs. A push that fails fails the job. Where the policy names none,
+3. Where the policy at `GITHUB_SHA` names a push of the files, it runs that
+   command in a checkout of that commit. A push that fails fails the job. Where the policy names none,
    the result names no file.
 4. `actions/attest` signs the statement below, from the files `subjects`,
    `predicate.json` and `predicate-type` that sluice writes.
@@ -351,8 +354,8 @@ claim's text:
 
 The signed result lies in the drive's registry. A drive with no account
 names an OCI registry in its pool's policy, by its host alone. The sign job
-takes the registry from the account's sign-in or from the policy at `base`,
-and never from an input, since it sends the registry a credential.
+takes the registry from the account's sign-in or from the policy at
+`GITHUB_SHA`.
 
 - The repository is `<registry>/<owner>/<name>/runs`, in lower case.
 - The tag is `<id>-<attempt>-<system>`: the id and the attempt of the
@@ -413,6 +416,7 @@ sluice's action runs these, each with the file at `GITHUB_EVENT_PATH`:
 | run | `sluice job setup --event <file> --json` | names the setup that the action installs |
 | run | `sluice job run --event <file> --out <folder> --checkout <file>` | runs the checks, and leaves in the folder what the artifact holds |
 | run | `sluice job release --checkout <file>` | releases the checkout, after the repository's own steps |
+| sign | `sluice job setup --event <file> --sign --json` | names the setup that the action installs in this job, from the commit at `GITHUB_SHA` |
 | sign | `sluice job sign --event <file> --from <zip> --out <folder>` | steps 1 to 3, and the files that `actions/attest` reads |
 | sign | `sluice job push --event <file> --bundle <file>` | step 5, with the job's token as `GITHUB_TOKEN` |
 
