@@ -1028,15 +1028,14 @@ mod previews {
 
     /// Writes the account `acct-1`'s `host.toml` in `d`'s config,
     /// attaching the host to `d1` at an origin that refuses every
-    /// connection.
+    /// connection, the file registering no repository to it.
     fn attach(d: &OnDisk) {
-        registers(d, None);
+        registers(d, "[]");
     }
 
     /// [`attach`], the file registering `repositories`, a list in TOML, to
-    /// `d1` where it is given. It is written whole beside its place, then
-    /// moved there.
-    fn registers(d: &OnDisk, repositories: Option<&str>) {
+    /// `d1`. It is written whole beside its place, then moved there.
+    fn registers(d: &OnDisk, repositories: &str) {
         let path = d.config.join("flume/accounts/acct-1/host.toml");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let written = d.config.join("host.toml.written");
@@ -1056,13 +1055,11 @@ mod previews {
             },
         )
         .unwrap();
-        if let Some(repositories) = repositories {
-            let mut text = std::fs::read_to_string(&written).unwrap();
-            text.push_str(&format!(
-                "\n[registered_repositories]\nd1 = {repositories}\n"
-            ));
-            std::fs::write(&written, text).unwrap();
-        }
+        let mut text = std::fs::read_to_string(&written).unwrap();
+        text.push_str(&format!(
+            "\n[registered_repositories]\nd1 = {repositories}\n"
+        ));
+        std::fs::write(&written, text).unwrap();
         std::fs::rename(&written, &path).unwrap();
     }
 
@@ -1272,7 +1269,7 @@ mod previews {
                 format!("[clones]\nroot = {:?}\n", root.display().to_string()),
             )
             .unwrap();
-            registers(&d, Some("[\"acme/atlas\"]"));
+            registers(&d, "[\"acme/atlas\"]");
             let ends =
                 (chrono::Utc::now() + lease).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
             let atlas = |event: Event| match event {
@@ -1299,7 +1296,7 @@ mod previews {
             let mut daemon = start();
             let record = clone.join(format!("sluice/.previews/preview%2F{}.json", &rev[..12]));
             watched.until_holds(&record, "\"up\":");
-            registers(&d, Some("[]"));
+            registers(&d, "[]");
             if stopped {
                 assert!(daemon.stop().success());
                 commit(&d, vec![atlas(stop(&d))]);

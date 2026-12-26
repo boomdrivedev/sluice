@@ -2,7 +2,7 @@
 //! drive that a `host.toml` registers it to is the one whose store holds its
 //! queues, and no record moves with it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sluice_core::records::State as Stage;
@@ -23,9 +23,9 @@ const REPOSITORY: &str = "o/r";
 const HOST: &str = "this-host";
 
 /// Writes the `host.toml` of one account in `accounts`, which names the
-/// drives `d1` and `d2`, whose stores sync nowhere, and registers the
-/// repository to `drive`.
-fn register(accounts: &Path, drive: &str) {
+/// drives `d1` and `d2`, whose stores sync nowhere, and holds no word of
+/// their repositories, as before the cloud sends them. It gives its path.
+fn attach(accounts: &Path) -> PathBuf {
     let host_toml = accounts.join("acct-1").join(HOST_TOML);
     std::fs::create_dir_all(host_toml.parent().unwrap()).unwrap();
     let drives = ["d1", "d2"].map(|id| weir_attach::Drive {
@@ -41,6 +41,12 @@ fn register(accounts: &Path, drive: &str) {
         tools: Default::default(),
     };
     write_attachment(&host_toml, &attachment).unwrap();
+    host_toml
+}
+
+/// [`attach`], the file registering the repository to `drive`.
+fn register(accounts: &Path, drive: &str) {
+    let host_toml = attach(accounts);
     let mut written = std::fs::read_to_string(&host_toml).unwrap();
     written.push_str(&format!(
         "\n[registered_repositories]\n{drive} = [\"{REPOSITORY}\"]\n"
@@ -123,6 +129,61 @@ fn a_repository_moves_only_with_empty_queues() {
             register(&accounts, "d1");
             let why = state.read(BRANCH).unwrap_err().to_string();
             assert!(why.contains("does not move to the drive d1"), "{why}");
+        };
+        kit.tasks().core(move |_| test()).await;
+        stores.shut().await;
+    });
+}
+
+/// While the drive that holds the repository is not known, since its
+/// `host.toml` does not read or the cloud has not sent the drive's
+/// repositories, a read and a submission are refused with the file and why,
+/// and the store of `local` is not made: what it took would be left behind
+/// there. Once the file registers the repository, its drive takes the work.
+#[test]
+fn a_repository_whose_drive_is_not_known_goes_to_no_store() {
+    crate::run(|kit| async move {
+        let (host, accounts) = (kit.state().join("host"), kit.state().join("accounts"));
+        let clone = kit.state().join("clone");
+        for folder in [&host, &clone] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let build = Build::new("a test", "a test");
+        let stores = Stores::new(&host, kit.tasks(), SPOKEN, build).attached(Accounts {
+            folder: accounts.clone(),
+            keys: Arc::new(MemoryKeys::default()),
+            words: host_calls(),
+        });
+        let stores = Arc::new(stores);
+        let given = stores.clone();
+        let test = move || {
+            let git = Arc::new(FakeGit::alone());
+            let state = StoreState::new(given.clone(), git, REPOSITORY, &clone, HOST);
+            let refused = |file: &Path, why: &str| {
+                let read = state.read(BRANCH).unwrap_err().to_string();
+                let submitted = state.next_number(BRANCH).unwrap_err().to_string();
+                for said in [read, submitted] {
+                    assert!(said.contains(&file.display().to_string()), "{said}");
+                    assert!(said.contains(why), "{said}");
+                }
+                assert!(!given.folder(&Drive::local()).exists());
+            };
+
+            let host_toml = attach(&accounts);
+            refused(&host_toml, "has not sent yet");
+            std::fs::write(&host_toml, "not [toml").unwrap();
+            refused(&host_toml, "does not read");
+
+            // weir writes over no file that is not an attach's own.
+            std::fs::remove_file(&host_toml).unwrap();
+            register(&accounts, "d1");
+            let fakes = world(POLICY);
+            work(&fakes, "unit/a", &[("a/lib", Some("a2"))]);
+            let id = submit(&sluice(&fakes, &state, peer()), "unit/a", None);
+            settle(&fakes, &state);
+            let landed = sluice(&fakes, &state, peer()).state_on(BRANCH, id);
+            assert_eq!(landed.unwrap().unwrap().state, Stage::Landed);
+            assert!(given.folder(&Drive::named("d1")).is_dir());
         };
         kit.tasks().core(move |_| test()).await;
         stores.shut().await;

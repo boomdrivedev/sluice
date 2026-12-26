@@ -1004,15 +1004,31 @@ impl Stores {
     /// repository's name there: the one whose `host.toml` registers it, by
     /// [`Accounts::holding`], under the name that it registers, else
     /// `local`, as for a host that is not attached, under the name asked for.
+    ///
+    /// Where none registers it, and a file does not read or the cloud has not
+    /// sent a drive's repositories, a drive could still hold it, so it fails
+    /// naming the file and why: a submission taken into `local` meanwhile
+    /// would stay there once the file says which drive has the repository.
     pub fn drive_of(&self, repository: &str) -> Result<(Drive, String)> {
-        let holding = match &self.accounts {
-            Some(accounts) => accounts.holding(repository)?.0,
-            None => None,
+        let (holding, unread) = match &self.accounts {
+            Some(accounts) => accounts.holding(repository)?,
+            None => Default::default(),
         };
-        Ok(match holding {
-            Some(h) if h.registers => (Drive::named(&h.drive), h.name),
-            _ => (Drive::local(), repository.into()),
-        })
+        match holding {
+            Some(h) if h.registers => Ok((Drive::named(&h.drive), h.name)),
+            _ if !unread.is_empty() => bail!(
+                "which drive holds {repository} is not known: no host.toml that reads registers \
+                 it, and one does not read: {}",
+                unread.join("; ")
+            ),
+            Some(h) => bail!(
+                "which drive holds {repository} is not known: {} names the drive {}, whose \
+                 repositories the cloud has not sent yet",
+                h.host_toml.display(),
+                h.drive
+            ),
+            None => Ok((Drive::local(), repository.into())),
+        }
     }
 
     /// The store of `drive`, opened where it is not.

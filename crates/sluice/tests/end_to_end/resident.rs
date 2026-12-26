@@ -1200,6 +1200,9 @@ fn an_attached_host_process_outlives_its_queue() {
             },
         )
         .unwrap();
+        let mut text = std::fs::read_to_string(&file).unwrap();
+        text.push_str("\n[registered_repositories]\nd1 = []\n");
+        std::fs::write(&file, text).unwrap();
         let a = d.session("a");
         let id = queued_live(&d, &a);
         held.began();
