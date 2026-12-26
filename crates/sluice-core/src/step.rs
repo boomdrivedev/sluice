@@ -814,14 +814,20 @@ impl Sluice<'_> {
         let waits = || line.doc.landing.is_some() || self.has_open(&line);
         if held.is_none() && line.own.on_remote && waits() {
             // This clone may never have had a ref of it.
-            self.seams.branch.ask_every_remote()?;
+            let asked = self.seams.branch.ask_every_remote();
             held = self.seams.branch.held(branch)?;
+            // A remote that refused may be the one that has it.
+            if held.is_none() {
+                asked?;
+            }
         }
-        let Some(tip) = held else {
-            return Ok(true);
-        };
-        if !self.may_lead(&line, &tip, self.signs()?.as_ref())? {
-            return Ok(false);
+        match held {
+            Some(tip) if !self.may_lead(&line, &tip, self.signs()?.as_ref())? => return Ok(false),
+            Some(_) => {}
+            // What waits on a branch that is gone is ended by its lead, as any
+            // decision is.
+            None if waits() => {}
+            None => return Ok(true),
         }
         if self.leads_now(&line) {
             return self.leads(branch, line);

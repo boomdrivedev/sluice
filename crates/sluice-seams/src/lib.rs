@@ -2424,7 +2424,8 @@ pub trait Branch {
     /// in the checkout its machine made, which reads the run its claim
     /// holds from what the ask brought
     /// (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them@31f5f6683fe2`).
-    /// One call for each remote; a refusal is a [`ReadRefused`]. A
+    /// One call for each remote, whatever another of them refuses; a refusal
+    /// is a [`ReadRefused`], told once each was asked. A
     /// repository with no remote needs no asking.
     fn ask_every_remote(&self) -> Result<()> {
         Ok(())

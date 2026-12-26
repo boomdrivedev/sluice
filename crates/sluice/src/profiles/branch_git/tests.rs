@@ -1412,93 +1412,149 @@ fn without_the_branch(world: &World) -> ScratchRepo {
     b
 }
 
+/// Leads `bolt/x`, and has a landing of the submission `s1` open there that
+/// moves it from `from` to `to`.
+fn opens_a_landing(s: &sluice_core::Sluice<'_>, from: &Rev, to: &Rev) {
+    assert!(s.keeps("bolt/x").unwrap());
+    let state = s.seams().state;
+    let read = state.read("bolt/x").unwrap().version;
+    let head = to.to_string();
+    let passed = serde_json::json!({
+        "check": "a:test", "cache_key": "k1", "outcome": "passed",
+        "outcome_for_gate": "passed", "not_counted_reason": null, "from_cache": false,
+        "never_cached": false, "failed_dependencies": [], "missing_input_file": null,
+        "error_message": null, "duration_ms": 9, "attempt_count": 1, "cpu_ms": null,
+        "peak_memory_bytes": null, "failed_tests": [], "failed_test_count": 0,
+        "quarantined_tests_passed": [], "quarantined_tests_failed": [],
+        "test_report_sha256": null,
+    });
+    let events = [
+        (
+            "SubmissionNumberingStarted",
+            serde_json::json!({ "first_submission_number": 1 }),
+        ),
+        (
+            "BranchMoved",
+            serde_json::json!({ "from_revision": null, "to_revision": from.to_string() }),
+        ),
+        (
+            "WorkSubmitted",
+            serde_json::json!({ "submission_id": "s1", "head_revision": head }),
+        ),
+        (
+            "CombinationFormed",
+            serde_json::json!({
+                "combination_id": "c1", "branch_revision": from.to_string(),
+                "combined_revision": head, "submission_ids": ["s1"],
+            }),
+        ),
+        (
+            "RunPlanned",
+            serde_json::json!({
+                "run_id": "c1/0", "combination_id": "c1", "checks": ["a:test"],
+            }),
+        ),
+        ("RunClaimed", serde_json::json!({ "run_id": "c1/0" })),
+        (
+            "RunFinished",
+            serde_json::json!({
+                "run_id": "c1/0", "claim_event_id": said_id(6),
+                "check_results": [passed], "check_result_count": 1,
+                "signature_event_ids": [], "platform": null, "output_sha256": null, "file_host": null,
+            }),
+        ),
+        (
+            "LandingStarted",
+            serde_json::json!({
+                "landing_id": "l1", "from_revision": from.to_string(), "to_revision": head,
+                "commits": [{
+                    "submission_id": "s1", "landed_revision": head, "combination_id": "c1",
+                }],
+            }),
+        ),
+    ];
+    let term = state.own("bolt/x").unwrap().term.unwrap();
+    let events = events.into_iter().zip(1..);
+    let commit = sluice_seams::StoreCommit {
+        read_at: read,
+        events: events
+            .map(|((name, with), n)| said(n, name, term, with))
+            .collect(),
+        ..Default::default()
+    };
+    let written = state.commit("bolt/x", commit).unwrap();
+    assert!(matches!(written, sluice_seams::Written::Written(_)));
+    assert!(as_read(s, "bolt/x").1.landing.is_some());
+}
+
+/// `repo` has another remote, listed before origin, that nothing answers at.
+fn with_a_dead_remote(world: &World, repo: &ScratchRepo) {
+    let gone = "https://gone.example/o/r.git";
+    repo.config(&format!("[remote \"archive\"]\n\turl = {gone}\n"));
+    world.remotes.refuse(gone, "fatal: repository not found");
+}
+
 /// A clone with no ref of a branch asks the remotes before it takes the branch
-/// for gone: a landing whose push arrived is completed, and not cancelled.
+/// for gone: a landing whose push arrived is completed, and not cancelled. A
+/// remote that refuses keeps no other from being asked.
 #[test]
 fn a_clone_without_the_branch_cancels_no_landing_of_it() {
-    over_a_store("bg-second-landing", |world, a, run| {
-        let main = ref_at(a, "refs/heads/bolt/x").unwrap();
-        let b = without_the_branch(world);
-        let to = commit_over(a, &main, &[("work", "done")]);
-        world.push(a, &to, "refs/heads/bolt/x");
-        run(a, &|s, _| {
-            assert!(s.keeps("bolt/x").unwrap());
-            let state = s.seams().state;
-            let read = state.read("bolt/x").unwrap().version;
-            let head = to.to_string();
-            let passed = serde_json::json!({
-                "check": "a:test", "cache_key": "k1", "outcome": "passed",
-                "outcome_for_gate": "passed", "not_counted_reason": null, "from_cache": false,
-                "never_cached": false, "failed_dependencies": [], "missing_input_file": null,
-                "error_message": null, "duration_ms": 9, "attempt_count": 1, "cpu_ms": null,
-                "peak_memory_bytes": null, "failed_tests": [], "failed_test_count": 0,
-                "quarantined_tests_passed": [], "quarantined_tests_failed": [],
-                "test_report_sha256": null,
+    for (name, dead) in [("bg-second-landing", false), ("bg-dead-landing", true)] {
+        over_a_store(name, move |world, a, run| {
+            let main = ref_at(a, "refs/heads/bolt/x").unwrap();
+            let b = without_the_branch(world);
+            if dead {
+                with_a_dead_remote(world, &b);
+            }
+            let to = commit_over(a, &main, &[("work", "done")]);
+            world.push(a, &to, "refs/heads/bolt/x");
+            run(a, &|s, _| opens_a_landing(s, &main, &to));
+            run(&b, &|s, stores| {
+                let step = s.step("bolt/x");
+                let told = told_on_a_remote(stores);
+                let has = |name: &str| told.iter().any(|told| told == name);
+                assert!(!has("v8.LandingCancelled"), "{told:?} {step:?}");
+                assert!(has("v8.LandingCompleted"), "{told:?} {step:?}");
             });
-            let events = [
-                (
-                    "SubmissionNumberingStarted",
-                    serde_json::json!({ "first_submission_number": 1 }),
-                ),
-                (
-                    "BranchMoved",
-                    serde_json::json!({ "from_revision": null, "to_revision": main.to_string() }),
-                ),
-                (
-                    "WorkSubmitted",
-                    serde_json::json!({ "submission_id": "s1", "head_revision": head }),
-                ),
-                (
-                    "CombinationFormed",
-                    serde_json::json!({
-                        "combination_id": "c1", "branch_revision": main.to_string(),
-                        "combined_revision": head, "submission_ids": ["s1"],
-                    }),
-                ),
-                (
-                    "RunPlanned",
-                    serde_json::json!({
-                        "run_id": "c1/0", "combination_id": "c1", "checks": ["a:test"],
-                    }),
-                ),
-                ("RunClaimed", serde_json::json!({ "run_id": "c1/0" })),
-                (
-                    "RunFinished",
-                    serde_json::json!({
-                        "run_id": "c1/0", "claim_event_id": said_id(6),
-                        "check_results": [passed], "check_result_count": 1,
-                        "signature_event_ids": [], "platform": null, "output_sha256": null, "file_host": null,
-                    }),
-                ),
-                (
-                    "LandingStarted",
-                    serde_json::json!({
-                        "landing_id": "l1", "from_revision": main.to_string(), "to_revision": head,
-                        "commits": [{
-                            "submission_id": "s1", "landed_revision": head, "combination_id": "c1",
-                        }],
-                    }),
-                ),
-            ];
-            let term = state.own("bolt/x").unwrap().term.unwrap();
-            let events = events.into_iter().zip(1..);
+        });
+    }
+}
+
+/// A branch that somebody deleted on its remote while a landing was open is
+/// led by a process that starts anew: the landing ends, and the withdrawal
+/// that waited for it is answered.
+#[test]
+fn what_waits_on_a_deleted_branch_ends_after_a_new_start() {
+    over_a_store("bg-deleted", |world, a, run| {
+        let main = ref_at(a, "refs/heads/bolt/x").unwrap();
+        let to = commit_over(a, &main, &[("work", "done")]);
+        run(a, &|s, _| {
+            opens_a_landing(s, &main, &to);
+            let state = s.seams().state;
+            let asks = serde_json::json!({ "submission_id": "s1" });
             let commit = sluice_seams::StoreCommit {
-                read_at: read,
-                events: events
-                    .map(|((name, with), n)| said(n, name, term, with))
-                    .collect(),
+                read_at: state.read("bolt/x").unwrap().version,
+                events: vec![said(9, "WithdrawalRequested", 1, asks)],
                 ..Default::default()
             };
             let written = state.commit("bolt/x", commit).unwrap();
             assert!(matches!(written, sluice_seams::Written::Written(_)));
-            assert!(as_read(s, "bolt/x").1.landing.is_some());
         });
-        run(&b, &|s, stores| {
-            let step = s.step("bolt/x");
+        let origin = LocalRefs::open(world.origin.path()).unwrap();
+        origin.delete_ref("refs/heads/bolt/x").unwrap();
+        let here = LocalRefs::open(a.path()).unwrap();
+        for name in ["refs/heads/bolt/x", "refs/remotes/origin/bolt/x"] {
+            here.delete_ref(name).unwrap();
+        }
+        run(a, &|s, stores| {
+            // What a process that starts knows of its lead: nothing.
+            let forgets = &mut |own: &mut sluice_seams::Own| *own = Default::default();
+            s.seams().state.change_own("bolt/x", forgets).unwrap();
+            let steps: Vec<_> = (0..3).map(|_| s.step("bolt/x")).collect();
             let told = told_on_a_remote(stores);
             let has = |name: &str| told.iter().any(|told| told == name);
-            assert!(!has("v8.LandingCancelled"), "{told:?} {step:?}");
-            assert!(has("v8.LandingCompleted"), "{told:?} {step:?}");
+            assert!(has("v8.LandingCancelled"), "{told:?} {steps:?}");
+            assert!(has("v8.SubmissionWithdrawn"), "{told:?} {steps:?}");
         });
     });
 }
@@ -1535,6 +1591,7 @@ fn a_clone_without_the_branch_does_not_tell_that_it_is_gone() {
     over_a_store("bg-second-delete", |world, a, run| {
         let main = ref_at(a, "refs/heads/bolt/x").unwrap();
         let b = without_the_branch(world);
+        with_a_dead_remote(world, &b);
         let more = commit_over(a, &main, &[("work", "more")]);
         world.push(a, &more, "refs/heads/bolt/x");
         world.fetch(a, &["+refs/heads/*:refs/remotes/origin/*"]);

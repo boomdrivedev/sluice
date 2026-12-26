@@ -432,12 +432,16 @@ impl Branch for Branches {
     }
 
     /// Each of the repository's remotes asked through its one fetcher, one
-    /// after another, needing no revision of a branch to route by.
+    /// after another, needing no revision of a branch to route by. One that
+    /// refuses keeps no other from being asked, and the first refusal is the
+    /// answer.
     fn ask_every_remote(&self) -> Result<()> {
+        let mut answer = Ok(());
         for remote in self.remotes()? {
-            self.on_remote(&remote)?.ask()?;
+            let asked = self.on_remote(&remote).and_then(|pushed| pushed.ask());
+            answer = answer.and(asked);
         }
-        Ok(())
+        answer
     }
 
     fn held(&self, branch: &str) -> Result<Option<Rev>> {

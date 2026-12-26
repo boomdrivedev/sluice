@@ -262,8 +262,12 @@ impl Sluice<'_> {
         let mut found = self.seams.branch.fetch(branch)?;
         if found.is_none() && line.own.on_remote {
             // This clone may never have had a ref of it.
-            self.seams.branch.ask_every_remote()?;
+            let asked = self.seams.branch.ask_every_remote();
             found = self.seams.branch.fetch(branch)?;
+            // A remote that refused may be the one that has it.
+            if found.is_none() {
+                asked?;
+            }
             line = self.read_line(branch)?;
         }
         let Some(tip) = found else {
