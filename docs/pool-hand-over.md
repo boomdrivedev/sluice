@@ -294,6 +294,7 @@ and the job fails.
       "cli:build",
       "cli:test"
     ],
+    "base": "0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901",
     "since": "0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901",
     "pushed": true,
     "left": [
@@ -310,7 +311,7 @@ and the job fails.
 Beside the results, the predicate holds what the leading host needs of the
 run, so that it reads no report:
 
-- `checks` and `since`: what the run was given, as its start states it.
+- `checks`, `base` and `since`: what the run was given, as its start states it.
 - `left`: each check without a result, with why. Its words are cut at 200
   characters. A check whose key names a file that the combination does not
   hold has that file as `file`: the branch then waits, and no submission is
@@ -357,6 +358,7 @@ claim's text:
       "cli:build",
       "cli:test"
     ],
+    "base": "0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901",
     "since": "0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901",
     "unstarted": {
       "failed": {
@@ -388,9 +390,10 @@ this holds:
 1. its signature is that of the pool's signer in the policy;
 2. its claim, branch, revision and system are those of the run that its own
    store holds under that claim;
-3. its `checks` hold each check that the leading host gives that run, and its
-   `since` is null or the revision that the leading host takes the affected
-   checks against.
+3. its `checks` hold each check that the leading host gives that run;
+4. its `base` is a revision of the branch that the combination stands on, or
+   stood on before work landed ahead of it, and its `since` is null or one of
+   those that was verified. No other older revision of the branch counts.
 
 Any job of a workflow run can leave an artifact of that name, and nothing but
 this says who signed it. Where the sign job did not end with success, there is

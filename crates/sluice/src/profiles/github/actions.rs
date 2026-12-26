@@ -739,7 +739,8 @@ mod tests {
                         revision: &rev('b'),
                         system: Some("linux-x64"),
                         checks: &[],
-                        since: None,
+                        bases: &[],
+                        sinces: &[],
                     },
                 })
             };

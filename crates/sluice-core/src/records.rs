@@ -1060,6 +1060,10 @@ pub struct Candidate {
     /// (`a-landing-moves-the-branch-only-from-the-revision-it-expects`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carries: Vec<Rev>,
+    /// The revisions of the branch that it stood on before `on`, in order: a
+    /// run started on one of them is still its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stood_on: Vec<StoodOn>,
     /// The checks the branch's gate requires that this combination's own
     /// policy drops and no task of its tree gives, as the leading host read
     /// it: no result of them is asked for.
@@ -1069,6 +1073,16 @@ pub struct Candidate {
     /// them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quarantined: Vec<(String, Vec<String>)>,
+}
+
+/// A revision of the branch that a combination, or a revision that checks are
+/// asked for at, stood on while its runs were open.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoodOn {
+    pub at: Rev,
+    /// The branch's gate was verified there, so affected checks may be taken
+    /// against it.
+    pub verified: bool,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -1108,6 +1122,8 @@ struct CandidateForm {
     passed_at: Option<String>,
     #[serde(default)]
     carries: Vec<Rev>,
+    #[serde(default)]
+    stood_on: Vec<StoodOn>,
     #[serde(default)]
     not_asked: Vec<String>,
     #[serde(default)]
@@ -1157,6 +1173,7 @@ impl From<CandidateForm> for Candidate {
             not_run_runs: f.not_run_runs,
             passed_at: f.passed_at,
             carries: f.carries,
+            stood_on: f.stood_on,
             not_asked: f.not_asked,
             quarantined: f.quarantined,
         }
@@ -1215,6 +1232,10 @@ pub struct AskedChecks {
     /// combination counts them.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub not_run_runs: u32,
+    /// The branch's revisions that it stood at while a run of it was open, as
+    /// a combination's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stood_on: Vec<StoodOn>,
     /// What stopped the last round's step of it, until a round takes the
     /// step whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2867,6 +2888,7 @@ mod tests {
             failed: BTreeMap::new(),
             run_logs: BTreeMap::new(),
             not_run_runs: 0,
+            stood_on: Vec::new(),
             error: None,
         };
         doc.asked.push(entry(0, true));

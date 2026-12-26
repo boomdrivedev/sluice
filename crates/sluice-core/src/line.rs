@@ -12,7 +12,7 @@ use crate::machine::{Change, Turn};
 use crate::records::{
     finished_file, parse_lines, submission_file, to_document, to_line, AskedChecks, BranchDoc,
     Candidate, CandidateState, Ended, Event, FailedTask, FinishedLine, InStep, LogLine, OutboxItem,
-    QueueStep, RunLog, RunState, State, Submission, SystemRun, WayBack, BRANCH_FILE,
+    QueueStep, RunLog, RunState, State, StoodOn, Submission, SystemRun, WayBack, BRANCH_FILE,
     FINISHED_INDEX, LOG_FILE,
 };
 
@@ -76,6 +76,8 @@ pub struct RunOwner {
     pub submissions: Vec<u64>,
     /// The revision a combination was formed on; `None` for an asked one.
     pub on: Option<Rev>,
+    /// The branch's revisions that it stood on before.
+    pub stood_on: Vec<StoodOn>,
     pub runs: Vec<SystemRun>,
     pub opened: Option<String>,
     /// Whether its runs run every check they hold.
@@ -121,6 +123,7 @@ impl From<&Candidate> for RunOwner {
             revision: c.revision.clone(),
             submissions: c.submissions.clone(),
             on: Some(c.on.clone()),
+            stood_on: c.stood_on.clone(),
             runs: c.runs.clone(),
             opened: c.opened.clone(),
             every_check: c.every_check,
@@ -137,6 +140,7 @@ impl From<&AskedChecks> for RunOwner {
             revision: a.revision.clone(),
             submissions: Vec::new(),
             on: None,
+            stood_on: a.stood_on.clone(),
             runs: a.runs.clone(),
             opened: None,
             every_check: true,
@@ -1119,6 +1123,7 @@ mod tests {
                 not_run_runs: 0,
                 passed_at: None,
                 carries: Vec::new(),
+                stood_on: Vec::new(),
                 not_asked: Vec::new(),
                 quarantined: Vec::new(),
             })

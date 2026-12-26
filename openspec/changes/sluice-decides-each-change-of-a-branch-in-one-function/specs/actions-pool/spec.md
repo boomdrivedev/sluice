@@ -234,9 +234,8 @@ job SHALL answer no setup, push nothing and sign the run.
 ### Requirement: A signed result counts only for what its run was given
 
 The statement of a signed result SHALL name the checks that the run was
-given and the revision that the affected ones were taken against. The
-result SHALL count only where those checks hold each one that the host
-gives the run, and that revision is none or the host's own.
+given. The result SHALL count only where those checks hold each one that
+the host gives the run.
 
 #### Scenario: A run that was given less
 
@@ -244,6 +243,31 @@ gives the run, and that revision is none or the host's own.
   run
 - **THEN** it counts for nothing
   (`a_result_of_a_run_given_less_counts_for_nothing` in
+  `crates/sluice/tests/in_process/pool_hand_over.rs`)
+
+### Requirement: A signed result names the revisions that its run was given
+
+The statement of a signed result SHALL name the revision of the branch by
+whose policy the run ran, and the revision that its affected checks were
+taken against, or none. The result SHALL count only where the combination
+stands on each of them, or stood on it before work landed, and the second
+was verified. No other older revision of the branch SHALL count.
+
+#### Scenario: Work lands while a pool's job runs
+
+- **WHEN** work lands ahead of a combination in the queue, or beside the
+  queue, while the combination's job runs
+- **THEN** the job's signed result counts, the combination lands, and no
+  second job starts
+  (`a_pools_result_counts_after_work_landed_while_its_job_ran` in
+  `crates/sluice/tests/in_process/pool_hand_over.rs`)
+
+#### Scenario: A revision that the combination never stood on
+
+- **WHEN** a signed result names an older revision of the branch that the
+  combination never stood on
+- **THEN** it counts for nothing
+  (`a_pools_result_counts_after_work_landed_while_its_job_ran` in
   `crates/sluice/tests/in_process/pool_hand_over.rs`)
 
 ### Requirement: A job runs only on a runner that the policy names

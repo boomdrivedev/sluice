@@ -4466,7 +4466,8 @@ mod tests {
                 revision: &revision,
                 system: None,
                 checks: &[],
-                since: None,
+                bases: &[],
+                sinces: &[],
             },
         });
         assert_eq!(handed.unwrap_err().to_string(), words);

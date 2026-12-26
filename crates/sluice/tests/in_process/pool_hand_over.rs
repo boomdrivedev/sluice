@@ -13,7 +13,7 @@ use sluice::pool_hand_over::{
 use sluice::profiles::checks::{Asked, Checks, Gone, Handed, Launcher, Signed};
 use sluice::{run, Cli, Pause, FAILED, INTERNAL, STOPPED};
 use sluice_core::policy::POLICY_PATH;
-use sluice_core::records::{CheckOutcome, RunState, SystemRun};
+use sluice_core::records::{to_line, CheckOutcome, ResultLine, RunState, SystemRun};
 use sluice_fakes::Fakes;
 use sluice_seams::{self as seams, Checkout, Outcome, Place, Rev, Setting, Settings};
 
@@ -210,6 +210,39 @@ fn lead(f: &Fakes) -> sluice_core::Sluice<'_> {
     })
 }
 
+/// Submits the head of the worktree `from` to `main` on the leading host.
+fn submit(f: &Fakes, from: &str) -> u64 {
+    let request = sluice_core::SubmitRequest {
+        head: sluice_core::SubmitHead::Worktree(from.into()),
+        branch: "main".into(),
+        after: Vec::new(),
+        priority: 0,
+        subject: None,
+        trace: None,
+        drive: None,
+    };
+    let accepted = lead(f).submit(&request).unwrap().expect("accepted");
+    accepted.id
+}
+
+/// What the job of `launch` is started with.
+fn start_of(launch: &seams::Launch) -> Start {
+    Start {
+        claim: launch.claim.clone(),
+        runner: launch.runner.clone(),
+        run: RunInputs {
+            branch: launch.branch.clone(),
+            base: launch.base.clone(),
+            combination: launch.candidate.clone(),
+            revision: launch.combination.clone(),
+            checks: launch.checks.clone(),
+            since: launch.since.clone(),
+            system: launch.system.clone(),
+            no_replay: launch.no_replay,
+        },
+    }
+}
+
 /// A pool's run: the world, the start its job is given, and the folder that
 /// its jobs write in.
 struct Pooled {
@@ -233,36 +266,12 @@ impl Pooled {
         f.world.be_host("a");
         f.world.signs_as("box");
         f.world.no_room();
-        let lead = lead(&f);
-        lead.submit(&sluice_core::SubmitRequest {
-            head: sluice_core::SubmitHead::Worktree("unit/a".into()),
-            branch: "main".into(),
-            after: Vec::new(),
-            priority: 0,
-            subject: None,
-            trace: None,
-            drive: None,
-        })
-        .unwrap()
-        .expect("accepted");
-        lead.step("main").unwrap();
+        submit(&f, "unit/a");
+        lead(&f).step("main").unwrap();
         let [launch] = &f.world.launches()[..] else {
             panic!("one job is dispatched");
         };
-        let start = Start {
-            claim: launch.claim.clone(),
-            runner: launch.runner.clone(),
-            run: RunInputs {
-                branch: launch.branch.clone(),
-                base: launch.base.clone(),
-                combination: launch.candidate.clone(),
-                revision: launch.combination.clone(),
-                checks: launch.checks.clone(),
-                since: launch.since.clone(),
-                system: launch.system.clone(),
-                no_replay: launch.no_replay,
-            },
-        };
+        let start = start_of(launch);
         let dir = support::folder(kit, name).as_path().to_path_buf();
         f.world.be_host("runner");
         Pooled { f, start, dir }
@@ -669,14 +678,15 @@ fn a_result_of_a_run_given_less_counts_for_nothing() {
             assert_eq!(p.job_sign().unwrap().0, 0, "{name}");
             let signed = p.signed();
             let checks = p.f.world.launches()[0].checks.clone();
-            let given = p.f.world.launches()[0].since.clone();
+            let given = p.f.world.launches()[0].clone();
             let of = Of {
                 claim: &p.start.claim,
                 branch: "main",
                 revision: &p.start.run.revision,
                 system: p.start.run.system.as_deref(),
                 checks: &checks,
-                since: given.as_ref(),
+                bases: std::slice::from_ref(&given.base),
+                sinces: given.since.as_slice(),
             };
             let why = format!("{:#}", signed.is_of(&of).unwrap_err());
             let said = p.lead_records(Ok(signed));
@@ -690,6 +700,113 @@ fn a_result_of_a_run_given_less_counts_for_nothing() {
             assert!(ended.outcomes.values().all(none), "{name}: {ended:?}");
             assert_eq!(p.f.world.tip("main"), tip, "{name}: nothing lands");
         }
+    });
+}
+
+/// satisfies: `the-leading-host-records-a-pools-signed-result@493f8781b50e`: a
+/// pool's result counts where work landed, beside the queue and ahead in it,
+/// while its job ran: it ran by the policy at a revision that its combination
+/// stood on, and took its affected checks against that. An older revision of
+/// the branch, which the combination never stood on, is none of its own.
+#[test]
+fn a_pools_result_counts_after_work_landed_while_its_job_ran() {
+    support::in_kit(|kit| {
+        let mut p = Pooled::new(&kit, "landed-meanwhile");
+        let root = p.f.world.tip("main");
+        // The job of the launch `n`, whose sign job left its result.
+        let runs = |p: &mut Pooled, n: usize| {
+            p.start = start_of(&p.f.world.launches()[n]);
+            // Each job's machine is new, and holds no result of another.
+            p.start.run.no_replay = true;
+            p.f.world.be_host("runner");
+            assert_eq!(p.job_run(true).0, 0);
+            assert_eq!(p.job_sign().unwrap().0, 0);
+            // The fakes read no forge's signature, so its results are signed
+            // as the leading host's.
+            let RunEnd::Reported(report) = p.left() else {
+                panic!("the run reported");
+            };
+            let run = &p.start.run;
+            let line = |t| {
+                let system = run.system.as_deref();
+                ResultLine::of(
+                    "2026-11-16T03:00:00Z",
+                    t,
+                    &report.executor,
+                    &run.branch,
+                    &run.revision,
+                    None,
+                    system,
+                )
+            };
+            let lines: Vec<u8> = report
+                .tasks
+                .iter()
+                .flat_map(|t| to_line(&line(t)))
+                .collect();
+            p.f.world.record_results(&lines);
+            p.signed()
+        };
+        #[track_caller]
+        fn lands(p: &Pooled) {
+            let before = p.f.world.tip("main");
+            let step = || lead(&p.f).step("main").unwrap();
+            let landed = (0..4).any(|_| {
+                step();
+                p.f.world.tip("main") != before
+            });
+            assert!(landed, "work lands");
+        }
+        let first = runs(&mut p, 0);
+        p.lead_records(Ok(first));
+        lands(&p);
+
+        let works = [("unit/b", "a/lib"), ("unit/c", "b/lib")];
+        for (from, file) in works {
+            let head =
+                p.f.world
+                    .work(&p.f.world.tip("main"), &[(file, Some(from))]);
+            p.f.world.session(from, from, &head);
+            submit(&p.f, from);
+        }
+        lead(&p.f).step("main").unwrap();
+        assert_eq!(p.f.world.launches().len(), 3, "each combination has a job");
+        let on = p.f.world.tip("main");
+        let (ahead, behind) = (runs(&mut p, 1), runs(&mut p, 2));
+        assert_eq!(behind.since.as_ref(), Some(&on));
+
+        let docs = [("docs/guide.md", Some("guide"))];
+        let head = p.f.world.work(&on, &docs);
+        p.f.world.session("unit/d", "agent-d", &head);
+        submit(&p.f, "unit/d");
+        lands(&p);
+        p.lead_records(Ok(ahead));
+        lands(&p);
+
+        let snap = p.f.sluice().seams().state.read("main").unwrap();
+        let line = sluice_core::line::Line::load("main", snap).unwrap();
+        let (c, _, run) = line.runs().next().expect("the last run");
+        let c = line.owner(c).expect("its combination");
+        let gives = lead(&p.f).gives(&line, &c, run).unwrap();
+        let of = Of {
+            claim: &p.start.claim,
+            branch: "main",
+            revision: &p.start.run.revision,
+            system: p.start.run.system.as_deref(),
+            checks: &gives.checks,
+            bases: &gives.bases,
+            sinces: &gives.sinces,
+        };
+        behind.is_of(&of).unwrap();
+        let (mut by, mut against) = (behind.clone(), behind.clone());
+        by.base = root.clone();
+        against.since = Some(root);
+        assert!(by.is_of(&of).is_err() && against.is_of(&of).is_err());
+
+        let said = p.lead_records(Ok(behind));
+        assert!(said[0].starts_with("ended pool/forge/"), "{said:?}");
+        lands(&p);
+        assert_eq!(p.f.world.launches().len(), 3, "no check runs again");
     });
 }
 

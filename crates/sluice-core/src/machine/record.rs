@@ -21,8 +21,8 @@ use crate::records::{
     ConflictRecord, CopyBehind, DecidedRecord, Ended, Event, FailedRelease, FailedTask, FlakyKey,
     GateHold, HeldEntry, InStep, KeyHold, LandingCommitRecord, LandingIntent, LandingRefused,
     LostRun, OutboxItem, ProofMissing, QueueStep, Recorded, RecordedTests, RefusedWrite, RunLog,
-    RunState, SentBack, State, Submission, SystemRun, Tested, UnprovenKey, WayBack, Withdrawal,
-    SETTINGS_CHECK, SUBMISSION_SCHEMA,
+    RunState, SentBack, State, StoodOn, Submission, SystemRun, Tested, UnprovenKey, WayBack,
+    Withdrawal, SETTINGS_CHECK, SUBMISSION_SCHEMA,
 };
 use crate::refused_writes::{command_of, ends};
 use crate::{proof, start_failures};
@@ -257,6 +257,7 @@ impl Reading {
                     not_run_runs: 0,
                     passed_at: None,
                     carries: Vec::new(),
+                    stood_on: Vec::new(),
                     not_asked: Vec::new(),
                     quarantined: Vec::new(),
                 });
@@ -863,6 +864,10 @@ impl Reading {
                     to: to.clone(),
                 },
             );
+        }
+        if let Some(at) = line.doc.base.take() {
+            let verified = line.doc.verified;
+            asks_stood_on(line, StoodOn { at, verified });
         }
         line.doc.base = Some(to);
         line.doc.verified = false;
@@ -1907,6 +1912,7 @@ fn asked(line: &mut Line, now: &str, id: &str, checks: &[v8::AskedCheck], revisi
                 failed: BTreeMap::new(),
                 run_logs: BTreeMap::new(),
                 not_run_runs: 0,
+                stood_on: Vec::new(),
                 error: None,
             }
         }
@@ -2460,6 +2466,15 @@ fn landing_refused(line: &mut Line, by: Writer<'_>, words: &str) {
     }
 }
 
+/// Keeps `at`, which the branch leaves, with each revision that checks are
+/// asked for at and that has a run open.
+fn asks_stood_on(line: &mut Line, at: StoodOn) {
+    let open = |a: &&mut AskedChecks| a.runs.iter().any(|r| r.ended.is_none());
+    for a in line.doc.asked.iter_mut().filter(open) {
+        a.stood_on.push(at.clone());
+    }
+}
+
 /// The landing that was decided is on the branch.
 fn landed(line: &mut Line, by: Writer<'_>) {
     let Some(landed) = line.doc.landing.take() else {
@@ -2499,12 +2514,17 @@ fn landed(line: &mut Line, by: Writer<'_>) {
             beside: landed.beside,
         },
     );
+    let before = StoodOn {
+        at: landed.from.clone(),
+        verified: line.doc.verified,
+    };
     // Every combination formed before a landing beside is the same one on
     // the revision that it made, carrying its work; its runs and its verdict
     // stand.
     if landed.beside {
         for c in &mut line.doc.candidates {
             if c.on == landed.from {
+                c.stood_on.push(before.clone());
                 c.on = landed.to.clone();
                 c.carries.extend(heads.iter().cloned());
             }
@@ -2515,6 +2535,7 @@ fn landed(line: &mut Line, by: Writer<'_>) {
     line.doc.candidates.retain_mut(|c| {
         if c.on == landed.from && c.submissions.starts_with(&ids) {
             c.submissions.drain(..ids.len());
+            c.stood_on.push(before.clone());
             c.on = landed.to.clone();
             if c.submissions.is_empty() {
                 return false;
@@ -2522,6 +2543,7 @@ fn landed(line: &mut Line, by: Writer<'_>) {
         }
         true
     });
+    asks_stood_on(line, before);
     line.doc.base = Some(landed.to.clone());
     line.doc.verified = true;
     line.doc.covered_by = landed.covering;

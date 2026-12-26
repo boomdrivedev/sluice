@@ -259,7 +259,8 @@ impl Given {
             revision: &run.revision,
             system: run.system.as_deref(),
             checks: &run.checks,
-            since: run.since.as_ref(),
+            bases: std::slice::from_ref(&run.base),
+            sinces: run.since.as_slice(),
         }
     }
 }
@@ -1262,7 +1263,7 @@ pub fn record_ended(
         let Some((owner, held)) = held_under(&line, &claim) else {
             continue;
         };
-        let (checks_given, since) = s.gives(&line, &owner, &held)?;
+        let gives = s.gives(&line, &owner, &held)?;
         let read = checks.handed(&Asked {
             kind: &pool.kind,
             signer: &signer.identity,
@@ -1272,8 +1273,9 @@ pub fn record_ended(
                 branch,
                 revision: &owner.revision,
                 system: held.system.as_deref(),
-                checks: &checks_given,
-                since: since.as_ref(),
+                checks: &gives.checks,
+                bases: &gives.bases,
+                sinces: &gives.sinces,
             },
         });
         let handed = match read {

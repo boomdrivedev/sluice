@@ -447,12 +447,27 @@ fn given_in_pool(
     base: &Rev,
     rules: &Rules,
 ) -> (Vec<String>, Option<Rev>) {
-    let gate = run.follows.is_none() || run.checks.is_empty();
-    let since = (gate && line.doc.verified && !c.every_check)
+    let since = (line.doc.verified && takes_affected(c, run))
         .then(|| c.on.clone())
         .flatten()
         .filter(|on| on == base);
     (given_checks(c, run, rules), since)
+}
+
+/// Whether `run`, one of those `c` holds, may run the affected checks alone.
+fn takes_affected(c: &RunOwner, run: &SystemRun) -> bool {
+    !c.every_check && (run.follows.is_none() || run.checks.is_empty())
+}
+
+/// What a pool's run is given, as its signed result has to say it.
+#[derive(Clone, Debug)]
+pub struct Gives {
+    pub checks: Vec<String>,
+    /// The revisions by whose policy it may have run.
+    pub bases: Vec<Rev>,
+    /// The verified ones that its affected checks may be taken against; none
+    /// for a run of every check.
+    pub sinces: Vec<Rev>,
 }
 
 /// A claimed run as the inputs of its pool's job state it.
@@ -475,18 +490,26 @@ pub struct GivenRun<'a> {
 }
 
 impl Sluice<'_> {
-    /// What the pool's run `run`, one of those `c` holds in `line`, is given:
-    /// its checks, and the revision that the affected ones are taken against.
-    /// A signed result of anything less is none of it.
-    pub fn gives(
-        &self,
-        line: &Line,
-        c: &RunOwner,
-        run: &SystemRun,
-    ) -> Result<(Vec<String>, Option<Rev>)> {
+    /// What the pool's run `run`, one of those `c` holds in `line`, is given,
+    /// now or on a revision that `c` stood on before. A signed result of
+    /// anything less is none of it.
+    pub fn gives(&self, line: &Line, c: &RunOwner, run: &SystemRun) -> Result<Gives> {
         let base = line.doc.base.as_ref().context("the branch has no base")?;
         let rules = self.gate(&line.branch, base)?;
-        Ok(given_in_pool(line, c, run, base, &rules))
+        let (checks, since) = given_in_pool(line, c, run, base, &rules);
+        let mut gives = Gives {
+            checks,
+            bases: vec![base.clone()],
+            sinces: since.into_iter().collect(),
+        };
+        let affected = takes_affected(c, run);
+        for on in &c.stood_on {
+            gives.bases.push(on.at.clone());
+            if affected && on.verified {
+                gives.sinces.push(on.at.clone());
+            }
+        }
+        Ok(gives)
     }
 
     /// One round of `branch`'s work that a person or an agent asked for,
@@ -7806,6 +7829,7 @@ mod tests {
             not_run_runs: 0,
             passed_at: None,
             carries: Vec::new(),
+            stood_on: Vec::new(),
             not_asked: Vec::new(),
             quarantined: Vec::new(),
         };
@@ -7929,6 +7953,7 @@ mod tests {
             not_run_runs: 0,
             passed_at: None,
             carries: Vec::new(),
+            stood_on: Vec::new(),
             not_asked: Vec::new(),
             quarantined: Vec::new(),
         };
@@ -8049,6 +8074,7 @@ mod tests {
             not_run_runs: 0,
             passed_at: None,
             carries: Vec::new(),
+            stood_on: Vec::new(),
             not_asked: Vec::new(),
             quarantined: Vec::new(),
         }
@@ -8190,6 +8216,7 @@ mod tests {
             not_run_runs: 0,
             passed_at: None,
             carries: Vec::new(),
+            stood_on: Vec::new(),
             not_asked: Vec::new(),
             quarantined: Vec::new(),
         };
@@ -8462,6 +8489,7 @@ mod tests {
             not_run_runs: 0,
             passed_at: None,
             carries: Vec::new(),
+            stood_on: Vec::new(),
             not_asked: Vec::new(),
             quarantined: Vec::new(),
         };
@@ -8601,6 +8629,7 @@ mod tests {
             not_run_runs: 0,
             passed_at: None,
             carries: Vec::new(),
+            stood_on: Vec::new(),
             not_asked: Vec::new(),
             quarantined: Vec::new(),
         };

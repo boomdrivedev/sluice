@@ -559,6 +559,8 @@ pub struct SignedRun {
     pub run: Run,
     /// The checks that the run was given, as its start names them.
     pub checks: Vec<String>,
+    /// The branch's revision by whose policy it ran.
+    pub base: Rev,
     /// The revision that its affected checks were taken against, `None` where
     /// it ran every one.
     pub since: Option<Rev>,
@@ -595,8 +597,11 @@ pub struct Of<'a> {
     pub system: Option<&'a str>,
     /// The checks that the leading host gives the run.
     pub checks: &'a [String],
-    /// The revision that it takes the affected checks against.
-    pub since: Option<&'a Rev>,
+    /// The branch's revisions by whose policy it may have run.
+    pub bases: &'a [Rev],
+    /// The revisions that its affected checks may be taken against; none for a
+    /// run of every check.
+    pub sinces: &'a [Rev],
 }
 
 /// What `actions/attest` reads to sign a [`SignedRun`].
@@ -631,6 +636,7 @@ impl SignedRun {
     ) -> SignedRun {
         SignedRun {
             checks: given.checks.clone(),
+            base: given.base.clone(),
             since: given.since.clone(),
             left: left
                 .into_iter()
@@ -670,6 +676,7 @@ impl SignedRun {
         SignedRun {
             run,
             checks: given.checks.clone(),
+            base: given.base.clone(),
             since: given.since.clone(),
             left: Vec::new(),
             missing: Vec::new(),
@@ -764,8 +771,9 @@ impl SignedRun {
 
     /// Refuses a result of another run than `of`: another claim, branch,
     /// revision or system, one that was given less than each check of `of`,
-    /// and one that took its affected checks against another revision. A run
-    /// that ran every check fits either way.
+    /// one that ran by the policy at another revision, and one that took its
+    /// affected checks against another one. A run that ran every check fits
+    /// either way.
     pub fn is_of(&self, of: &Of<'_>) -> Result<()> {
         let run = &self.run;
         if run.claim.as_deref() != Some(of.claim)
@@ -794,11 +802,22 @@ impl SignedRun {
                 of.checks
             );
         }
-        if self.since.is_some() && self.since.as_ref() != of.since {
+        let named = |all: &[Rev]| match all {
+            [] => "none".to_string(),
+            all => all.iter().map(Rev::as_str).collect::<Vec<_>>().join(" or "),
+        };
+        if !of.bases.contains(&self.base) {
             bail!(
-                "the signed result takes the affected checks against {}, and the run against {}",
-                self.since.as_ref().map_or("none", Rev::as_str),
-                of.since.map_or("none", Rev::as_str)
+                "the signed result ran by the policy at {}, and the run by the one at {}",
+                self.base,
+                named(of.bases)
+            );
+        }
+        if let Some(since) = self.since.as_ref().filter(|s| !of.sinces.contains(s)) {
+            bail!(
+                "the signed result takes the affected checks against {since}, and the run \
+                 against {}",
+                named(of.sinces)
             );
         }
         Ok(())
@@ -1288,7 +1307,10 @@ mod tests {
         assert_eq!(told.missing, ["c:test"]);
 
         let revision = rev('b');
-        let (since, other) = (rev('a'), rev('c'));
+        let other = rev('c');
+        // On the branch's newest revision, or one that it stood on before.
+        let stood_on = [other.clone(), rev('a')];
+        let others = [other.clone()];
         let checks = ["#gate".to_string()];
         let of = Of {
             claim: CLAIM,
@@ -1296,7 +1318,8 @@ mod tests {
             revision: &revision,
             system: Some("linux-x64"),
             checks: &checks,
-            since: Some(&since),
+            bases: &stood_on,
+            sinces: &stood_on,
         };
         read.is_of(&of).unwrap();
         let more = ["#gate".to_string(), "#slow".to_string()];
@@ -1325,9 +1348,13 @@ mod tests {
                 ..of
             },
             Of { checks: &[], ..of },
-            Of { since: None, ..of },
             Of {
-                since: Some(&other),
+                bases: &others,
+                ..of
+            },
+            Of { sinces: &[], ..of },
+            Of {
+                sinces: &others,
                 ..of
             },
         ] {

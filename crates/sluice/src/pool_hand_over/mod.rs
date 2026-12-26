@@ -120,7 +120,8 @@ mod tests {
             revision: &start.run.revision,
             system: start.run.system.as_deref(),
             checks: &start.run.checks,
-            since: start.run.since.as_ref(),
+            bases: std::slice::from_ref(&start.run.base),
+            sinces: start.run.since.as_slice(),
         };
         for name in ["statement", "statement-unstarted"] {
             let signed = SignedRun::of_statement(value(name)).unwrap();
@@ -150,7 +151,8 @@ mod tests {
             revision: &revision,
             system: Some("linux-x64"),
             checks: &[],
-            since: None,
+            bases: &[],
+            sinces: &[],
         };
         let signer =
             Identity::workflow("o", "r", ".github/workflows/sluice.yml", "refs/heads/main");
@@ -182,7 +184,8 @@ mod tests {
             revision: &revision,
             system: Some("linux-x64"),
             checks: &[],
-            since: None,
+            bases: &[],
+            sinces: &[],
         };
         let refused = |statement: &[u8]| {
             let e = verified(&bundle, statement, &signer, &of).unwrap_err();
