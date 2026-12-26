@@ -298,7 +298,7 @@ pub fn next_beside(line: &Line, read: &BesideRead) -> Option<NextBeside> {
         .map(|(id, _)| *id)
         .collect();
     let after = read.read.last().map_or(0, |(id, _)| *id);
-    let incomplete = line.doc.named.incomplete();
+    let kept_out = line.doc.named.kept_out();
     let next = live.iter().find(|s| {
         // An entry whose after-entries have not landed waits; and of an
         // act's heads only the leading ones land beside, each after the one
@@ -311,7 +311,7 @@ pub fn next_beside(line: &Line, read: &BesideRead) -> Option<NextBeside> {
         let clear = |id: u64| landed.contains(&id) || lands.contains(&id);
         s.id > after
             && s.beside.is_none()
-            && !incomplete.contains(&s.id)
+            && !kept_out.contains(&s.id)
             && !formed(line, at, s.id)
             && s.after.iter().copied().chain(act).all(clear)
     })?;

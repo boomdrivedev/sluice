@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "CheckResultsRecorded",
-  "description": "Results of a run with more than 200 checks, in parts, before the run's end.",
+  "description": "A part of a run's results, written before the run's end where they are more than one event takes: 200 checks or 400,000 bytes.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
   "additionalProperties": false,
@@ -37,8 +37,11 @@
       "description": "The computer that wrote the event."
     },
     "cause": {
-      "type": "string",
-      "description": "The request or the event that made Sluice write this one, by its id."
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The request or the event that made Sluice write this one, by its id. Null where neither did, as when a host starts or finds something at the remote."
     },
     "at": {
       "type": "string",
@@ -161,8 +164,11 @@
             "description": "The first 50."
           },
           "failed_test_count": {
-            "type": "integer",
-            "description": "All failed tests, also those past the first 50.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "All failed tests, also those past the first 50; null when the report could not be read.",
             "maximum": 9007199254740991,
             "minimum": 0
           },
@@ -216,15 +222,15 @@
   },
   "examples": [
     {
-      "event_id": "0190b1c2-002a-7c3e-9e21-4f0d6b7c8a91",
+      "event_id": "0190b1c2-0029-7c3e-9e21-4f0d6b7c8a91",
       "repository": "acme/shop",
       "branch": "main",
       "branch_has_remote": true,
       "host": "studio",
-      "cause": "0190b1c2-002b-7c3e-9e21-4f0d6b7c8a91",
+      "cause": "0190b1c2-002a-7c3e-9e21-4f0d6b7c8a91",
       "at": "2026-12-25T09:20:00Z",
       "run_id": "c17/0",
-      "claim_event_id": "0190b1c2-002c-7c3e-9e21-4f0d6b7c8a91",
+      "claim_event_id": "0190b1c2-002b-7c3e-9e21-4f0d6b7c8a91",
       "check_results": [
         {
           "check": "cli:test",

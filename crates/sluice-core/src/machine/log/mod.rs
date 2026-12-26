@@ -13,6 +13,7 @@
 //! changes as events, and [`Named`] is what the reader keeps of the ids
 //! beside the branch's records.
 
+pub mod causes;
 pub mod read;
 pub mod write;
 
@@ -53,6 +54,10 @@ pub struct Waiting {
     /// Its group, where it is one of several that come together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// Its caller lets it land on an approval alone. This sluice reads none, so
+    /// it waits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual: bool,
     /// What it is to land after and that this branch never had.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unknown: Vec<String>,
@@ -191,6 +196,9 @@ pub struct Named {
     /// The highest lease of each launch, whether its work still waits or left.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub leases: BTreeMap<String, Highest>,
+    /// The last event of each of these, which later ones name as their cause.
+    #[serde(skip_serializing_if = "causes::Causes::is_empty")]
+    pub causes: causes::Causes,
     /// The person's word that has no answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accepts: Option<Accepts>,
@@ -225,6 +233,15 @@ impl Named {
     pub fn owed(&self) -> Vec<u64> {
         let owed = self.waiting.iter().filter(|(_, w)| w.owed());
         owed.map(|(number, _)| *number).collect()
+    }
+
+    /// The submissions that no combination holds and that do not land: those
+    /// of the groups that are not whole, and those that wait for an approval.
+    pub fn kept_out(&self) -> BTreeSet<u64> {
+        let manual = self.waiting.iter().filter(|(_, w)| w.manual);
+        let mut all = self.incomplete();
+        all.extend(manual.map(|(number, _)| *number));
+        all
     }
 
     /// The submissions of the groups that are not whole.
@@ -302,6 +319,7 @@ pub(super) fn came(line: &mut Line, came: Came<'_>) {
         asked_out: None,
         replaced_by: None,
         group: came.group.map(|(id, _)| id.into()),
+        manual: false,
         unknown: came.unknown,
         reorder: Vec::new(),
     };

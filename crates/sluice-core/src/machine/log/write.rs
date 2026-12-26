@@ -23,8 +23,8 @@ use crate::records::{
 pub struct Decision<'a> {
     /// The turn that it was made in.
     pub turn: &'a Turn,
-    /// The request, or the event, that it answers.
-    pub cause: &'a str,
+    /// The id of the request that it answers, where somebody asked.
+    pub cause: Option<&'a str>,
     /// The branch is on a remote, and not on this computer alone.
     pub has_remote: bool,
     /// The id of a submission by its number, one that waits no more with
@@ -52,7 +52,84 @@ pub fn events(line: &Line, decision: Decision<'_>, changes: &[Change]) -> Vec<Ev
     for change in changes {
         says.change(change);
     }
+    let mut causes = line.doc.named.causes.clone();
+    let mut combinations = BTreeMap::new();
+    for event in &mut says.events {
+        let cause = causes.of(event, &line.doc.named, decision.cause);
+        names_cause(event, cause);
+        let (run, of) = match &*event {
+            Event::RunPlanned(e) => (&e.run_id, e.combination_id.clone()),
+            Event::RunFinished(e) => (&e.run_id, None),
+            Event::RunLost(e) => (&e.run_id, None),
+            _ => {
+                causes.read(event, None);
+                continue;
+            }
+        };
+        let of = of.or_else(|| combinations.get(run).cloned());
+        let of = of.or_else(|| Some(line.doc.named.runs.get(run)?.combination.clone()));
+        if let Some(of) = &of {
+            combinations.insert(run.clone(), of.clone());
+        }
+        causes.read(event, of.as_deref());
+    }
     says.events
+}
+
+/// `event` names `because` as what made sluice write it.
+fn names_cause(event: &mut Event, because: Option<String>) {
+    macro_rules! each {
+        ($($name:ident),*) => {
+            match event {
+                $(Event::$name(v8::$name { cause, .. }) => *cause = because,)*
+                _ => {}
+            }
+        };
+    }
+    each!(
+        WorkSubmitted,
+        WithdrawalRequested,
+        SubmissionWithdrawn,
+        MergeConflictFound,
+        CombinationFormed,
+        RunPlanned,
+        RunClaimed,
+        RunResultSigned,
+        RunFinished,
+        CheckResultsRecorded,
+        RunLost,
+        CombinationFailed,
+        SubmissionRejected,
+        LeadAcquired,
+        LandingStarted,
+        LandingPushRejected,
+        LandingCompleted,
+        LandingCancelled,
+        ReorderRequested,
+        ReorderRefused,
+        SubmissionReordered,
+        SubmissionAlreadyLanded,
+        CombinationDiscarded,
+        RequiredChecksRemoved,
+        SettingsErrorFound,
+        ChecksSkipped,
+        RunDeclined,
+        RunStarted,
+        CheckRequested,
+        CheckRequestDelayed,
+        BranchProblemFound,
+        BranchProblemFixed,
+        BranchMoved,
+        LandingMissing,
+        MissingLandingRestored,
+        MissingLandingAcceptRequested,
+        MissingLandingAccepted,
+        BranchCreated,
+        BranchArchived,
+        BranchDeleted,
+        ExternalCallStarted,
+        ExternalCallFinished
+    )
 }
 
 fn number(n: impl TryInto<i64>) -> i64 {
@@ -90,7 +167,7 @@ macro_rules! say {
             at: $says.decision.turn.at.clone(),
             branch: $says.line.branch.clone(),
             branch_has_remote: $says.decision.has_remote,
-            cause: $says.decision.cause.into(),
+            cause: None,
             event_id: $says.id("event"),
             host: $says.decision.turn.host.clone(),
             repository: $says.decision.turn.repository.clone(),
@@ -158,6 +235,7 @@ impl Says<'_> {
                         lease_number: new.lease.map(number),
                         land_after_submission_ids: after,
                         priority: new.priority,
+                        promotion_policy: v8::WorkSubmittedPromotionPolicy::Auto,
                         merges_base_branch: new.takes.clone(),
                         group_id: group,
                         group_size: number(size),
@@ -821,6 +899,7 @@ impl Says<'_> {
                     reason: end.lost,
                     error_message: end.words.or(why).as_deref().map(wire::kept),
                     output_sha256: None,
+                    file_host: None,
                     pool_job_url: None,
                     lead_term: (!own).then(|| self.term()),
                 }
@@ -1170,7 +1249,8 @@ fn in_parts(
     let mut parts = vec![Vec::new()];
     let mut bytes = 0;
     for result in results {
-        let size = serde_json::to_vec(&result).map_or(0, |json| json.len());
+        // With the comma that follows it.
+        let size = serde_json::to_vec(&result).map_or(0, |json| json.len() + 1);
         let part = parts.last_mut().expect("there is a part");
         if !part.is_empty() && (part.len() >= CHECKS || bytes + size > BYTES) {
             parts.push(vec![result]);
@@ -1238,7 +1318,10 @@ fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem>
             attempt_count: result.and_then(|r| r.attempts).map(number),
             cpu_ms: result.and_then(|r| r.figures.cpu_ms).map(number),
             peak_memory_bytes: result.and_then(|r| r.figures.peak_memory).map(number),
-            failed_test_count: number(failed_tests.len()),
+            failed_test_count: match tests {
+                Some(RecordedTests::Unread { .. }) => None,
+                _ => Some(number(failed_tests.len())),
+            },
             failed_tests: named(failed_tests),
             test_report_sha256: tests.as_ref().map(wire::tests_digest),
             quarantined_tests_passed: named(&beside.quarantined_passed),

@@ -244,12 +244,12 @@ impl World {
         }
         let changes: Vec<_> = decision.events().flat_map(|e| e.changes.clone()).collect();
         let cause = match message {
-            Message::Request { id, .. } => id.clone(),
-            _ => branch.turn.id.clone(),
+            Message::Request { id, .. } => Some(id.as_str()),
+            _ => None,
         };
         let of = write::Decision {
             turn: &branch.turn,
-            cause: &cause,
+            cause,
             has_remote: !self.alone,
             id_of: &|n| self.numbers().id(n),
         };
@@ -1057,6 +1057,93 @@ fn a_request_just_before_a_conflict_goes_first() {
         assert_eq!(w.state(leaves), State::Withdrawn);
         assert!(!w.state(3 - leaves).is_out());
     }
+}
+
+/// Work that its caller lets land on an approval alone waits, and what does not
+/// depend on it lands. A landing or a combination that holds it does not
+/// count, whoever writes it.
+#[test]
+fn work_that_waits_for_an_approval_never_lands() {
+    let mut w = World::new(&["a"]);
+    w.take_lead(A);
+    w.submit(A, "x", 1);
+    w.submit(A, "y", 2);
+    w.order(A);
+    let manual = |w: &mut World, is| {
+        let mut all = w.log.iter_mut().filter_map(|(e, _)| match e {
+            Event::WorkSubmitted(e) => Some(e),
+            _ => None,
+        });
+        all.next().unwrap().promotion_policy = is;
+    };
+    manual(&mut w, v8::WorkSubmittedPromotionPolicy::Manual);
+    w.form(A);
+    w.test(A, &[2], Outcomes::Pass);
+    w.land(A).unwrap();
+    w.order(A);
+    let landing = w.begun(A).unwrap();
+    let came = w.push(A, &landing);
+    w.pushed(A, &landing, came);
+    assert_eq!((w.state(1), w.state(2)), (State::Queued, State::Landed));
+
+    // A sluice that does not know of it forms and lands it.
+    let mut w = passed(&["a"], &["x"]);
+    w.land(A).unwrap();
+    w.order(A);
+    assert!(w.begun(A).is_some());
+    manual(&mut w, v8::WorkSubmittedPromotionPolicy::Manual);
+    assert!(w.line().doc.candidates.is_empty());
+    assert!(w.begun(A).is_none());
+}
+
+/// Each event names the event or the request that made sluice write it, and
+/// none where neither did.
+#[test]
+fn each_event_names_what_made_it() {
+    let mut w = passed(&["a"], &["x"]);
+    w.land(A).unwrap();
+    w.order(A);
+    let landing = w.begun(A).unwrap();
+    let came = w.push(A, &landing);
+    w.pushed(A, &landing, came);
+    w.submit(A, "y", 2);
+    w.withdraw(A, 2);
+    w.order(A);
+    let ids: Vec<(serde_json::Value, &str)> = w
+        .log
+        .iter()
+        .map(|(e, _)| {
+            (
+                serde_json::to_value(e.clone().input().unwrap().args()).unwrap(),
+                e.name(),
+            )
+        })
+        .collect();
+    let named = ids.iter().map(|(args, name)| {
+        let of = ids.iter().find(|(o, _)| o["event_id"] == args["cause"]);
+        let cause = match (&args["cause"], of) {
+            (serde_json::Value::Null, _) => "none",
+            (_, Some((_, cause))) => cause.trim_start_matches("v8."),
+            _ => "a request",
+        };
+        (name.trim_start_matches("v8."), cause)
+    });
+    let named: Vec<(&str, &str)> = named.collect();
+    let expected = [
+        ("LeadAcquired", "none"),
+        ("BranchMoved", "none"),
+        ("WorkSubmitted", "a request"),
+        ("CombinationFormed", "WorkSubmitted"),
+        ("RunPlanned", "CombinationFormed"),
+        ("RunClaimed", "RunPlanned"),
+        ("RunFinished", "RunClaimed"),
+        ("LandingStarted", "RunFinished"),
+        ("LandingCompleted", "LandingStarted"),
+        ("WorkSubmitted", "a request"),
+        ("WithdrawalRequested", "a request"),
+        ("SubmissionWithdrawn", "WithdrawalRequested"),
+    ];
+    assert_eq!(named, expected);
 }
 
 /// Work of a lower lease never replaces that of a higher one.

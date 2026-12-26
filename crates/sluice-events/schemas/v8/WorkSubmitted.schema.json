@@ -21,6 +21,7 @@
     "submitted_by",
     "launch_id",
     "lease_number",
+    "promotion_policy",
     "land_after_submission_ids",
     "priority",
     "merges_base_branch",
@@ -47,8 +48,11 @@
       "description": "The computer that wrote the event."
     },
     "cause": {
-      "type": "string",
-      "description": "The request or the event that made Sluice write this one, by its id."
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The request or the event that made Sluice write this one, by its id. Null where neither did, as when a host starts or finds something at the remote."
     },
     "at": {
       "type": "string",
@@ -56,7 +60,7 @@
     },
     "submission_id": {
       "type": "string",
-      "description": "Its number, such as #42, is its place among the submissions in the log."
+      "description": "Its number, such as #42, is its place among the submissions of this branch."
     },
     "source_branch": {
       "type": "string",
@@ -102,6 +106,14 @@
       "maximum": 9007199254740991,
       "minimum": 0
     },
+    "promotion_policy": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "manual"
+      ],
+      "description": "The caller's: manual waits for a signed approval of this commit, and auto never lowers the branch's own gate."
+    },
     "land_after_submission_ids": {
       "type": "array",
       "items": {
@@ -138,12 +150,12 @@
   },
   "examples": [
     {
-      "event_id": "0190b1c2-0003-7c3e-9e21-4f0d6b7c8a91",
+      "event_id": "0190b1c2-0002-7c3e-9e21-4f0d6b7c8a91",
       "repository": "acme/shop",
       "branch": "main",
       "branch_has_remote": true,
       "host": "studio",
-      "cause": "0190b1c2-0004-7c3e-9e21-4f0d6b7c8a91",
+      "cause": "0190b1c2-0003-7c3e-9e21-4f0d6b7c8a91",
       "at": "2026-12-25T09:20:00Z",
       "submission_id": "s8f3k",
       "source_branch": "change/wrap-lines",
@@ -153,6 +165,7 @@
       "submitted_by": "flume",
       "launch_id": "lch-6791e0ed211b1408b6d9da87523872c6",
       "lease_number": 2,
+      "promotion_policy": "auto",
       "land_after_submission_ids": [],
       "priority": 0,
       "merges_base_branch": null,

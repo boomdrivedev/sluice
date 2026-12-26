@@ -36,8 +36,11 @@
       "description": "The computer that wrote the event."
     },
     "cause": {
-      "type": "string",
-      "description": "The request or the event that made Sluice write this one, by its id."
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The request or the event that made Sluice write this one, by its id. Null where neither did, as when a host starts or finds something at the remote."
     },
     "at": {
       "type": "string",
@@ -52,12 +55,12 @@
   },
   "examples": [
     {
-      "event_id": "0190b1c2-0025-7c3e-9e21-4f0d6b7c8a91",
+      "event_id": "0190b1c2-0024-7c3e-9e21-4f0d6b7c8a91",
       "repository": "acme/shop",
       "branch": "main",
       "branch_has_remote": true,
       "host": "studio",
-      "cause": "0190b1c2-0026-7c3e-9e21-4f0d6b7c8a91",
+      "cause": "0190b1c2-0025-7c3e-9e21-4f0d6b7c8a91",
       "at": "2026-12-25T09:20:00Z",
       "run_id": "c17/0",
       "error_message": "The host has no Docker."

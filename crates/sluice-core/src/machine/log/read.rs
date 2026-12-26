@@ -74,9 +74,18 @@ pub fn read(line: &mut Line, event: &Event, place: Place<'_>) -> bool {
         said: wire::Said::kept_in(""),
         reading: Reading::default(),
     };
+    let run = match event {
+        Event::RunFinished(e) => Some(&e.run_id),
+        Event::RunLost(e) => Some(&e.run_id),
+        _ => None,
+    };
+    let of = run.and_then(|run| line.doc.named.runs.get(run));
+    let combination = of.map(|run| run.combination.clone());
     if reads.event(line, event).is_none() {
         return false;
     }
+    let causes = &mut line.doc.named.causes;
+    causes.read(event, combination.as_deref());
     reads.follows(line);
     reads.reading.finish(line, by);
     forget(line);
@@ -617,6 +626,10 @@ impl Reads<'_> {
             unknown,
         };
         super::came(line, came);
+        if let Some(waiting) = line.doc.named.waiting.get_mut(&submission) {
+            use v8::WorkSubmittedPromotionPolicy as Policy;
+            waiting.manual = matches!(e.promotion_policy, Policy::Manual);
+        }
         Some(())
     }
 
@@ -674,7 +687,11 @@ impl Reads<'_> {
     fn formed(&mut self, line: &mut Line, e: &v8::CombinationFormed) -> Option<()> {
         self.leads(line, e.lead_term)?;
         let submissions = numbers(line, &e.submission_ids)?;
-        if submissions.is_empty() || line.candidate(&e.combination_id).is_some() {
+        let kept_out = line.doc.named.kept_out();
+        if submissions.is_empty()
+            || submissions.iter().any(|id| kept_out.contains(id))
+            || line.candidate(&e.combination_id).is_some()
+        {
             return None;
         }
         self.stands_at(line, &e.branch_revision);
@@ -1102,7 +1119,8 @@ impl Reads<'_> {
         for c in &e.commits {
             let id = line.doc.named.number(&c.submission_id)?;
             // A request, or newer work, that came before it goes first.
-            if line.doc.named.waiting.get(&id)?.owed() {
+            let waiting = line.doc.named.waiting.get(&id)?;
+            if waiting.owed() || waiting.manual {
                 return None;
             }
             if beside {
@@ -1244,6 +1262,16 @@ fn forget(line: &mut Line) {
     named.planned.retain(|id, _| stands(id));
     let runs = &named.runs;
     named.parts.retain(|id, _| runs.contains_key(id));
+    let open = &line.doc.open_acts;
+    let mut causes = std::mem::take(&mut named.causes);
+    causes.keep(|id| {
+        stands(id)
+            || named.runs.contains_key(id)
+            || named.waiting.values().any(|w| w.id == id)
+            || named.landing.as_deref() == Some(id)
+            || open.iter().any(|act| act.id == id)
+    });
+    named.causes = causes;
     named.settings.retain(|id, _| stands(id));
 }
 

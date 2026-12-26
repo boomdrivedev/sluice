@@ -144,7 +144,7 @@ fn standing(line: &Line, read: &Arrange) -> Vec<u64> {
     let beside = !line.doc.named.is_empty();
     let order = line.order(Some(&read.gate.at), beside, &read.awaiting);
     let mut left_out = line.kept_by_hold();
-    left_out.extend(line.doc.named.incomplete());
+    left_out.extend(line.doc.named.kept_out());
     if let Some(h) = &line.doc.gate_held {
         left_out.extend(&h.ids);
     }
