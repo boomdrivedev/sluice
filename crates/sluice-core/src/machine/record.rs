@@ -2252,18 +2252,15 @@ pub(super) fn note(line: &mut Line, change: &super::Change) {
 /// What this computer alone keeps of the branch, since no other reads it:
 /// no event of the drive's store says it.
 pub(crate) fn kept_here(line: &mut Line, change: &super::Change) {
-    match change {
-        super::Change::Submitted(new) => {
-            line.submitters.extend(submitter_kept(new));
-            if let Some(s) = line.subs.get_mut(&new.submission) {
-                s.from.path.clone_from(&new.from.path);
-                s.from.session.clone_from(&new.from.session);
-                s.from.head.clone_from(&new.from.head);
-                s.trace.clone_from(&new.trace);
-                s.span.clone_from(&new.span);
-            }
+    if let super::Change::Submitted(new) = change {
+        line.submitters.extend(submitter_kept(new));
+        if let Some(s) = line.subs.get_mut(&new.submission) {
+            s.from.path.clone_from(&new.from.path);
+            s.from.session.clone_from(&new.from.session);
+            s.from.head.clone_from(&new.from.head);
+            s.trace.clone_from(&new.trace);
+            s.span.clone_from(&new.span);
         }
-        _ => {}
     }
 }
 
