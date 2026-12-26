@@ -671,7 +671,7 @@ pub(super) struct Ending {
 }
 
 /// The end of a run whose tree fails the settings check for `why`.
-pub(crate) fn refused_end(why: Vec<SettingsRefusal>, now: &str) -> Ended {
+fn refused_end(why: Vec<SettingsRefusal>, now: &str) -> Ended {
     Ended {
         outcomes: [(SETTINGS_CHECK.to_string(), CheckOutcome::Failed)].into(),
         settings: why,
