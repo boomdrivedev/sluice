@@ -518,6 +518,9 @@ pub enum Command {
         /// a landing whose worktree it removes.
         #[arg(long, hide = true)]
         confirm_landing: bool,
+        /// What Flume submits for, which only an ask of `sluice host` names.
+        #[arg(skip)]
+        launch: Option<host_process::protocol::LaunchAsk>,
     },
     /// Wait for a submission's outcome, running sluice's rounds meanwhile
     /// unless `sluice run` drives the repository on this host, as a waiting
@@ -2395,6 +2398,7 @@ pub fn submit_run(
         json,
         confirm,
         confirm_landing,
+        launch,
         ..
     }) = cli.command
     else {
@@ -2413,6 +2417,7 @@ pub fn submit_run(
         json,
         confirm,
         confirm_landing,
+        launch,
     };
     let mut made = None;
     telemetry::command(caller.as_ref(), &words, || {
@@ -2524,6 +2529,7 @@ fn dispatch(
             json,
             confirm,
             confirm_landing,
+            launch,
         } => {
             let ask = host_process::protocol::SubmitAsk {
                 branch,
@@ -2538,6 +2544,7 @@ fn dispatch(
                 json,
                 confirm,
                 confirm_landing,
+                launch,
             };
             match submit_command(&here, pushers, ask, check, trace, out)? {
                 Submitted::Done(code) => Ok(code),
@@ -3360,8 +3367,31 @@ pub fn submit_command(
         json,
         confirm,
         confirm_landing,
+        launch,
     } = ask;
     let confirms = Confirms::of(confirm, confirm_landing);
+    if priority.unsigned_abs() > MOST_WHOLE.unsigned_abs() {
+        writeln!(
+            out,
+            "sluice submit: --priority {priority} is not between {} and {MOST_WHOLE}",
+            -MOST_WHOLE
+        )?;
+        return Ok(Submitted::Done(USAGE));
+    }
+    let launch = match launch.map(host_process::protocol::LaunchAsk::read) {
+        Some(Err(why)) => {
+            writeln!(out, "sluice submit: {why}")?;
+            return Ok(Submitted::Done(USAGE));
+        }
+        Some(Ok(_)) if worktree.len() > 1 => {
+            writeln!(
+                out,
+                "sluice submit: a launch names one submission; give one worktree with it"
+            )?;
+            return Ok(Submitted::Done(USAGE));
+        }
+        launch => launch.transpose().unwrap_or_default(),
+    };
     // A submit by name reads no worktree, and has no last submission of
     // one to report (`a-submission-by-name-is-the-branchs-own-work`).
     if head.is_some() && !check {
@@ -3439,6 +3469,7 @@ pub fn submit_command(
             subjects: subject,
             trace,
             drive,
+            launch: None,
         };
         if takes_pulls(s, &req.branch)? {
             return submit_pull_group(s, host, pulls, clock, req, no_wait, json, out);
@@ -3489,6 +3520,7 @@ pub fn submit_command(
                 trace,
                 drive,
             },
+            launch,
             no_wait,
             json,
             confirms,
@@ -3530,6 +3562,7 @@ pub fn submit_command(
             trace,
             drive,
         },
+        launch,
         no_wait,
         json,
         confirms,
@@ -4045,12 +4078,13 @@ fn submit(
     pulls: &dyn PullRequests,
     clock: &dyn Clock,
     req: SubmitRequest,
+    launch: Option<sluice_core::ops::Launched>,
     no_wait: bool,
     json: bool,
     confirms: Confirms,
     out: &mut dyn Write,
 ) -> Result<Submitted> {
-    let accepted = match s.submit(&req)? {
+    let accepted = match s.submit_launched(&req, launch)? {
         Ok(a) => a,
         Err(r) => {
             let named = head_name(s, &req.head);

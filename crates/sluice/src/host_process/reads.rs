@@ -289,6 +289,7 @@ pub(crate) fn cli_of(request: Request) -> Option<Cli> {
                 json,
                 confirm: false,
                 confirm_landing: false,
+                launch: None,
             }),
             false,
             ".".to_string(),

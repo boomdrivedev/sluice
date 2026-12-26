@@ -34,6 +34,16 @@ pub struct Submit {
     /// The store holds no number of the repository, so its count starts with
     /// this one.
     pub starts: bool,
+    /// Its one head's id is made of its caller's own numbers, so the id alone
+    /// says whether it was submitted before; none for any other submit.
+    pub by_id: Option<ById>,
+}
+
+/// A submit that its caller numbers.
+#[derive(Clone, Copy, Debug)]
+pub struct ById {
+    /// The submission that has the id already, live or finished.
+    pub there: Option<u64>,
 }
 
 /// One head of a [`Submit`], as it was read.
@@ -156,8 +166,12 @@ pub fn refused(line: &Line, submit: &Submit) -> Vec<(String, SubmitRefusal)> {
 /// with the same words, which is still in the queue; for several heads, those
 /// of one act and that act's alone. None where a head has no such one, which
 /// is then submitted as any head is
-/// (`a-submit-at-its-live-entrys-head-gives-that-entry-back`).
+/// (`a-submit-at-its-live-entrys-head-gives-that-entry-back`). A submit that
+/// its caller numbers gives back the submission of its id, and no other.
 pub fn given_back(line: &Line, submit: &Submit) -> Option<Vec<u64>> {
+    if let Some(by_id) = submit.by_id {
+        return by_id.there.map(|id| vec![id]);
+    }
     let live = submit
         .heads
         .iter()

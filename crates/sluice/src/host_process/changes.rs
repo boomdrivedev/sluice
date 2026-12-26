@@ -666,6 +666,7 @@ fn cli_of(request: Request) -> Cli {
             json: submit.json,
             confirm: submit.confirm,
             confirm_landing: submit.confirm_landing,
+            launch: submit.launch,
         }),
         Request::Amend {
             id,

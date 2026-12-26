@@ -1,8 +1,10 @@
 //! Submission and order, and the driver's operations.
 
 use sluice_conformance::{shared, Harness, Rig, BRANCH};
+use sluice_core::ops::{Launched, SubmitHead};
 use sluice_core::records::{Event, State};
-use sluice_core::{AmendRefusal, Requester, WithdrawRefusal, Withdrew};
+use sluice_core::{Accepted, AmendRefusal, Requester, SubmitRequest, WithdrawRefusal, Withdrew};
+use sluice_events::Event as Said;
 
 /// satisfies: `a-session-submits-a-head-and-never-moves-a-branch`,
 /// `a-submission-names-its-after-entries-its-priority-and-its-submitter`,
@@ -27,6 +29,81 @@ fn a_submit_asked_again_at_its_entrys_head_gives_that_entry_back() {
 #[test]
 fn a_blamed_head_submitted_again_is_a_new_submission() {
     shared::a_blamed_head_submitted_again_is_a_new_submission(&Harness::bolt());
+}
+
+/// The submission `number` of the launch's work in `unit/a`, by its caller's
+/// own numbers.
+fn launched(h: &Harness, lease: Option<u64>, event: Option<u64>, number: u64) -> Accepted {
+    let request = SubmitRequest {
+        head: SubmitHead::Worktree(h.place("unit/a")),
+        branch: BRANCH.into(),
+        after: Vec::new(),
+        priority: 0,
+        subject: None,
+        trace: None,
+        drive: Some("d1".into()),
+    };
+    let launch = Launched {
+        launch: lease.map(|_| "launch-1".into()),
+        place: "place-1".into(),
+        lease,
+        launch_event: event,
+        submission: number,
+    };
+    let submitted = h.sluice().submit_launched(&request, Some(launch)).unwrap();
+    submitted.expect("accepted")
+}
+
+/// `sluice-host-decides-each-branchs-events-in-turn`: a submit that its caller
+/// numbers is one submission however often it comes, while it waits, once it
+/// landed and with its place gone; its next number is another one, at the same
+/// head too.
+#[test]
+fn the_same_numbered_submit_is_one_submission_after_its_landing_too() {
+    let h = Harness::bolt();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let first = launched(&h, Some(2), Some(7), 1);
+    assert!(!first.already_submitted);
+    let written = h.w().events();
+    // The number of the launch's event is no part of what the submission is.
+    let again = launched(&h, Some(2), None, 1);
+    assert_eq!((again.id, again.already_submitted), (first.id, true));
+    assert_eq!(h.w().events().len(), written.len(), "it wrote nothing");
+    let work = written.into_iter().find_map(|e| match e {
+        Said::WorkSubmitted(e) => Some(e),
+        _ => None,
+    });
+    let work = work.expect("the work's event");
+    assert_eq!(work.launch_id.as_deref(), Some("launch-1"));
+    assert_eq!(
+        (work.lease_number, work.launch_event_number),
+        (Some(2), Some(7))
+    );
+
+    let next = launched(&h, Some(2), Some(7), 2);
+    assert_ne!(next.id, first.id, "another number is another submission");
+    assert_eq!(next.withdrew, vec![first.id]);
+
+    h.settle();
+    assert_eq!(h.sub(next.id).state, State::Landed);
+    h.w().remove_worktree(&h.place("unit/a"));
+    let written = h.w().events().len();
+    for (id, number) in [(first.id, 1), (next.id, 2)] {
+        let again = launched(&h, Some(2), Some(7), number);
+        assert_eq!((again.id, again.already_submitted), (id, true));
+    }
+    assert_eq!(h.w().events().len(), written, "it wrote nothing");
+}
+
+/// Work with no launch is one submission by its place and its number.
+#[test]
+fn a_numbered_submit_with_no_launch_is_one_submission() {
+    let h = Harness::bolt();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let first = launched(&h, None, None, 1);
+    let again = launched(&h, None, None, 1);
+    assert_eq!((again.id, again.already_submitted), (first.id, true));
+    assert_ne!(launched(&h, Some(1), None, 1).id, first.id);
 }
 
 /// satisfies: `a-head-is-submitted-only-from-a-place-that-holds-only-its-commits`

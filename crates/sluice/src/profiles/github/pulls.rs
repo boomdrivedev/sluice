@@ -1759,6 +1759,7 @@ impl Pulls {
                     // A pull request's submission carries no drive, as it carries no
                     // trace context, and stays on the host's drive `local`.
                     drive: None,
+                    launch: None,
                 };
                 match s.submit_group(&req)? {
                     Ok(accepted) => {
@@ -1904,6 +1905,7 @@ impl Pulls {
             // A pull request's submission carries no drive, as it carries no
             // trace context, and stays on the host's drive `local`.
             drive: None,
+            launch: None,
         };
         let accepted = match s.submit_group(&req)? {
             Ok(accepted) => accepted,

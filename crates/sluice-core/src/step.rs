@@ -11428,6 +11428,7 @@ mod tests {
                 subjects: Vec::new(),
                 trace: None,
                 drive: None,
+                launch: None,
             };
             assert_eq!(
                 s.submit_group(&req).unwrap().map(|a| a.len()),

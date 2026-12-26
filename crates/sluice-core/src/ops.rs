@@ -93,6 +93,35 @@ pub struct GroupRequest {
     /// each submission of the act keeps alike; `None` where it names none
     /// (`a-submissions-drive-is-the-one-its-caller-names`).
     pub drive: Option<String>,
+    /// The launch that the act's one head is submitted for, where its caller
+    /// names it.
+    pub launch: Option<Launched>,
+}
+
+/// What a submit is made for, by the numbers of the one who asks for it. The
+/// same submission asked again is the submission that it made at first,
+/// whatever became of that one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Launched {
+    /// The launch; none for work without one.
+    pub launch: Option<String>,
+    /// The place that the work is in.
+    pub place: String,
+    /// The number of the launch's lease that it is submitted under.
+    pub lease: Option<u64>,
+    /// The number of the launch's first event in its drive's log.
+    pub launch_event: Option<u64>,
+    /// The caller's own number of this submission.
+    pub submission: u64,
+}
+
+impl Launched {
+    /// The submission's id. The launch's event says how new the launch is and
+    /// is no part of it.
+    fn id(&self) -> String {
+        let of = serde_json::json!([self.launch, self.place, self.lease, self.submission]);
+        crate::machine::event_id(&[b"submission", of.to_string().as_bytes()])
+    }
 }
 
 impl GroupRequest {
@@ -720,6 +749,15 @@ impl Sluice<'_> {
 
     /// Admit a head to a branch's queue, and nothing more: a group of one.
     pub fn submit(&self, req: &SubmitRequest) -> Result<Result<Accepted, SubmitRefusal>> {
+        self.submit_launched(req, None)
+    }
+
+    /// [`Sluice::submit`] for `launch`, where its caller names one.
+    pub fn submit_launched(
+        &self,
+        req: &SubmitRequest,
+        launch: Option<Launched>,
+    ) -> Result<Result<Accepted, SubmitRefusal>> {
         let group = GroupRequest {
             branch: req.branch.clone(),
             heads: vec![req.head.clone()],
@@ -728,6 +766,7 @@ impl Sluice<'_> {
             subjects: req.subject.iter().cloned().collect(),
             trace: req.trace.clone(),
             drive: req.drive.clone(),
+            launch,
         };
         Ok(match self.submit_group(&group)? {
             Ok(mut accepted) => Ok(accepted.remove(0)),
@@ -763,6 +802,16 @@ impl Sluice<'_> {
             let refused = heads.map(|h| (h.name().to_string(), SubmitRefusal::LongName));
             return Ok(Err(refused.collect()));
         }
+        if req.launch.is_some() && req.heads.len() != 1 {
+            bail!("a submit for a launch to {} names one head", req.branch);
+        }
+        // Asked before the head is read: its place can be gone since.
+        if let Some(launch) = &req.launch {
+            if let Some(id) = self.seams.state.number_of(&req.branch, &launch.id())? {
+                let line = self.read_line(&req.branch)?;
+                return Ok(Ok(vec![accepted_before(&line, id)]));
+            }
+        }
         // Where the branch moves while the act is read, it is read again.
         for reading in 1..=READINGS {
             if let Some(answer) = self.submit_read(req, reading)? {
@@ -796,6 +845,7 @@ impl Sluice<'_> {
             trace: req.trace.clone(),
             drive: req.drive.clone(),
             starts: false,
+            by_id: req.launch.as_ref().map(|_| queue::ById { there: None }),
         };
         let mut named = Vec::new();
         for (k, head) in req.heads.iter().enumerate() {
@@ -822,10 +872,13 @@ impl Sluice<'_> {
                 subject: req.subjects.get(k).cloned(),
                 // Given once nothing refuses the act.
                 number: 0,
-                id: crate::turns::new_id(&self.peer.name, &req.branch),
-                launch: None,
-                lease: None,
-                launch_event: None,
+                id: match &req.launch {
+                    Some(launch) => launch.id(),
+                    None => crate::turns::new_id(&self.peer.name, &req.branch),
+                },
+                launch: req.launch.as_ref().and_then(|l| l.launch.clone()),
+                lease: req.launch.as_ref().and_then(|l| l.lease),
+                launch_event: req.launch.as_ref().and_then(|l| l.launch_event),
                 span: crate::life::span_of(req.trace.as_deref()),
                 takes: Vec::new(),
             });
@@ -927,6 +980,11 @@ impl Sluice<'_> {
             // The store's order gives the numbers, so these are what they are
             // where no other submission of the repository comes first.
             submit.starts = self.number(&req.branch, &mut submit.heads)?;
+            // The same submission asked twice at once is written once.
+            if let Some(by_id) = &mut submit.by_id {
+                let id = &submit.heads[0].id;
+                by_id.there = self.seams.state.number_of(&req.branch, id)?;
+            }
             Ok(Request::Submit(submit.clone()))
         })?;
         let Turned { changes, line } = match turned {
@@ -2365,6 +2423,21 @@ fn answers(line: &Line, submit: &queue::Submit, ids: &[u64]) -> Vec<Accepted> {
         .collect()
 }
 
+/// The submission `id`, which an earlier delivery of the same submit made.
+fn accepted_before(line: &Line, id: u64) -> Accepted {
+    let chain = line
+        .order(line.doc.base.as_ref(), true, &BTreeSet::new())
+        .chain;
+    Accepted {
+        id,
+        ahead: order::ahead_of(id, &chain, |i| line.subs.get(&i)),
+        withdrew: Vec::new(),
+        warnings: Vec::new(),
+        copy: None,
+        already_submitted: true,
+    }
+}
+
 /// The entries `ids`, given back to a submit that is delivered again.
 fn given(line: &Line, submit: &queue::Submit, ids: &[u64]) -> Vec<Accepted> {
     answers(line, submit, ids)
@@ -2572,6 +2645,7 @@ mod tests {
                 subjects: Vec::new(),
                 trace: None,
                 drive: None,
+                launch: None,
             }
         }
     }

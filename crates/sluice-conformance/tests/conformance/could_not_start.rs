@@ -1135,11 +1135,11 @@ fn says(
     decides: bool,
     name: impl FnOnce(serde_json::Value) -> serde_json::Result<Said>,
 ) {
-    let terms = h.w().events().into_iter().filter_map(|e| match e {
+    let mut terms = h.w().events().into_iter().filter_map(|e| match e {
         Said::LeadAcquired(e) => Some(e.lead_term),
         _ => None,
     });
-    let term = terms.last().expect("a host leads");
+    let term = terms.next_back().expect("a host leads");
     fields["at"] = json!("2026-10-11T09:00:05Z");
     fields["branch"] = json!(BRANCH);
     fields["branch_has_remote"] = json!(true);

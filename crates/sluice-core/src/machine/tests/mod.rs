@@ -145,5 +145,6 @@ pub(super) fn submit(work: &str, number: u64) -> queue::Submit {
         trace: None,
         drive: None,
         starts: false,
+        by_id: None,
     }
 }

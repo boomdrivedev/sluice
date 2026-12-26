@@ -160,6 +160,7 @@ fn change_request_from(
             json,
             confirm,
             confirm_landing,
+            launch,
         }) => Request::Submit {
             folder,
             caller,
@@ -176,6 +177,7 @@ fn change_request_from(
                 json: *json,
                 confirm: *confirm,
                 confirm_landing: *confirm_landing,
+                launch: launch.clone(),
             },
         },
         Some(Command::Amend {

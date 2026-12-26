@@ -674,6 +674,7 @@ pub(crate) mod tests {
             json: false,
             confirm: false,
             confirm_landing: false,
+            launch: None,
         }
     }
 

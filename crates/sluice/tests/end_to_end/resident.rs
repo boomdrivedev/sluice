@@ -2888,9 +2888,7 @@ fn a_claimed_worktree_takes_only_its_submitters_submission() {
             .into_iter()
             .partition(|(name, _)| name.starts_with("v5."));
         assert!(
-            others
-                .iter()
-                .all(|(name, _)| name == "v1.SubmitterRecorded"),
+            others.iter().all(|(name, _)| name.starts_with("v1.")),
             "{others:?}"
         );
         let names: Vec<&str> = claims.iter().map(|(name, _)| name.as_str()).collect();
