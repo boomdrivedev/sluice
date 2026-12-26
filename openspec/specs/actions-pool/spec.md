@@ -352,6 +352,21 @@ another runner for that system in the run's pool
   last (`a_run_whose_signed_result_is_gone_is_lost_and_any_other_waits` in
   `crates/sluice/tests/in_process/pool_hand_over.rs`)
 
+### Requirement: A host that cannot ask a pool gives it no run
+
+A host that leads a branch and can ask no pool of a kind, such as one with no
+app for GitHub, SHALL choose no such pool for a run, SHALL write no run as sent
+to it, and SHALL say why in the branch's status. A read of a job that such a
+host cannot make SHALL be an error, and SHALL lapse no claim.
+
+#### Scenario: A lead with no app
+
+- **WHEN** the lead can ask no pool, and a run waits that only the pool can take
+- **THEN** no job starts, the run stays open, and the status says that the host
+  cannot ask the pool; once it can, the run goes there
+  (`a_lead_that_cannot_ask_a_pool_sends_it_no_run` in
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)
+
 ### Requirement: sluice job run records nothing
 
 `sluice job run --claim <c> --branch <b>` SHALL make the claimed run's

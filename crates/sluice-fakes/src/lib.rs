@@ -569,6 +569,8 @@ struct Inner {
     /// Where set, every read of a pool's job fails with these words, as a
     /// pool refusing it.
     jobs_refused: Option<String>,
+    /// Why this host can ask no pool, where it cannot.
+    pools_unasked: Option<String>,
     /// Each pool job's state as a test moved it, by its claim.
     jobs: BTreeMap<String, sluice_seams::Job>,
     /// Every branch a pool was woken for, in order.
@@ -2687,6 +2689,13 @@ impl World {
 
     pub fn end_job(&self, claim: &str) {
         self.0.locked().jobs_ended.insert(claim.into());
+    }
+
+    /// This host can ask no pool anything, for `words`, from now, or, with
+    /// `None`, it can again.
+    pub fn cannot_ask_pools(&self, words: Option<&str>) {
+        self.0.locked().pools_unasked = words.map(String::from);
+        self.refuse_jobs(words);
     }
 
     /// Every read of a pool's job fails with `words` from now, or, with
@@ -5413,6 +5422,10 @@ impl Tests for FakeTests {
                 Ok(())
             }
         }
+    }
+
+    fn cannot_ask(&self, _kind: &str) -> Option<String> {
+        self.0 .0.locked().pools_unasked.clone()
     }
 
     /// The job's state as a test moved it; one launched and not moved is

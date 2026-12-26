@@ -949,6 +949,10 @@ mod entering {
             self.inner.bound()
         }
 
+        fn cannot_ask(&self, kind: &str) -> Option<String> {
+            self.inner.cannot_ask(kind)
+        }
+
         fn platform(&self) -> Result<Platform> {
             self.inner.platform()
         }

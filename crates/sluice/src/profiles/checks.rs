@@ -343,12 +343,23 @@ pub struct Checks {
 
 impl Checks {
     /// What the sign job of the run `asked` left, as its pool's
-    /// [`Launcher::handed`] gives it; `None` from a pool that this host
+    /// [`Launcher::handed`] gives it; an error from a pool that this host
     /// cannot ask.
     pub fn handed(&self, asked: &Asked<'_>) -> Result<Option<Handed>> {
         match self.pools.get(&asked.kind.0) {
             Some(p) => p.handed(asked),
-            None => Ok(None),
+            None => Err(self.cannot_ask_of(&asked.kind.0)),
+        }
+    }
+
+    /// Why no pool of `kind` can be asked anything here.
+    fn cannot_ask_of(&self, kind: &str) -> anyhow::Error {
+        match kind {
+            "github" => anyhow!(
+                "this host cannot ask a pool of kind github: name the app it reaches GitHub as \
+                 under [forge]"
+            ),
+            _ => anyhow!("this host cannot ask a pool of kind {kind}"),
         }
     }
 
@@ -2864,6 +2875,11 @@ impl Tests for Checks {
         Ok(self.instance.bound)
     }
 
+    fn cannot_ask(&self, kind: &str) -> Option<String> {
+        let asks = self.pools.contains_key(kind);
+        (!asks).then(|| self.cannot_ask_of(kind).to_string())
+    }
+
     /// To the launcher of the pool's kind; a kind no launcher is bound for
     /// starts nothing, naming the kind.
     fn launch(&self, launch: &sluice_seams::Launch) -> Result<()> {
@@ -2891,10 +2907,10 @@ impl Tests for Checks {
     ) -> Result<sluice_seams::Job> {
         match self.pools.get(&kind.0) {
             Some(p) => p.job(kind, runners, claim, remote),
-            // A host that cannot ask the pool reads its jobs as waiting: a
-            // claim lapses only by what is known of it
+            // Its jobs are not read, so nothing of them is known: no claim
+            // lapses by it, and no run is taken for sent
             // (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`).
-            None => Ok(sluice_seams::Job::Queued),
+            None => Err(self.cannot_ask_of(&kind.0)),
         }
     }
 
@@ -4423,6 +4439,42 @@ mod tests {
         }
     }
 
+    /// A host with no pool of a kind bound reads none of that kind's jobs as
+    /// waiting: it says that it cannot ask the pool, and what to do.
+    #[test]
+    fn a_host_that_cannot_ask_a_pool_says_so_of_each_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let checks = Checks::new(
+            dir.path(),
+            "sluice".into(),
+            Instance::from_file(None, 4).unwrap(),
+            crate::programs::Programs::of_command().unwrap(),
+        );
+        let kind = ("github".to_string(), Setting::Text(String::new()));
+        let words = checks.cannot_ask("github").expect("no pool is bound");
+        assert!(words.contains("under [forge]"), "{words}");
+        let job = checks.job(&kind, &BTreeMap::new(), "pool/forge/1", None);
+        assert_eq!(job.unwrap_err().to_string(), words);
+        let revision = sluice_seams::Rev::new("b".repeat(40));
+        let handed = checks.handed(&Asked {
+            kind: &kind,
+            signer: &kind,
+            remote: None,
+            of: crate::pool_hand_over::Of {
+                claim: "pool/forge/1",
+                branch: "main",
+                revision: &revision,
+                system: None,
+                checks: &[],
+                since: None,
+            },
+        });
+        assert_eq!(handed.unwrap_err().to_string(), words);
+        let named = Named("forge", Default::default());
+        let checks = checks.with_pool("github", Box::new(named));
+        assert_eq!(checks.cannot_ask("github"), None);
+    }
+
     /// A run keeps the archive of each check that ran and passed, by its
     /// key, and no other file of moon's folder.
     #[test]
@@ -4492,8 +4544,8 @@ mod tests {
     }
 
     /// A pool's launch, job and wake go to the launcher bound for its kind,
-    /// a job with the pool's runners; a kind no launcher is bound for reads
-    /// its jobs as waiting and refuses a launch naming the kind.
+    /// a job with the pool's runners; a kind no launcher is bound for
+    /// reads none of its jobs and refuses a launch, each naming the kind.
     #[test]
     fn a_pool_is_reached_by_its_kind() {
         crate::in_kit(|_kit, programs| {
@@ -4544,12 +4596,9 @@ mod tests {
                     "fleet wake main",
                 ]
             );
-            assert_eq!(
-                checks
-                    .job(&kind("gitlab"), &runners, "pool/gl/1", None)
-                    .unwrap(),
-                sluice_seams::Job::Queued
-            );
+            let e = checks.job(&kind("gitlab"), &runners, "pool/gl/1", None);
+            let e = format!("{:#}", e.unwrap_err());
+            assert!(e.contains("cannot ask a pool of kind gitlab"), "{e}");
             let e = format!(
                 "{:#}",
                 checks.launch(&launch("gitlab", "pool/gl/1")).unwrap_err()

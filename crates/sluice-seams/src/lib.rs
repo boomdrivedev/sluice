@@ -1563,6 +1563,12 @@ pub trait Tests {
         anyhow::bail!("no pool is bound for {}", launch.pool)
     }
 
+    /// Why this host can ask no pool of `kind` anything; none where it can.
+    /// Such a pool is given no run by this host, and none of its jobs is read.
+    fn cannot_ask(&self, _kind: &str) -> Option<String> {
+        None
+    }
+
     /// Where the job under `claim` that pool `kind`, running each system on
     /// `runners`, was given stands, read from the pool: none of its title,
     /// queued, its run job running since its own start, or ended, with whether

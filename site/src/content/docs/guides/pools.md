@@ -361,6 +361,10 @@ and against the run it started, and writes it whole with the run's end in the
 store. A signed result that doesn't verify ends the run with no outcome,
 saying why. A landing checks the same result again from the store alone.
 
+A host that is given no app for GitHub cannot ask the pool. While such a host
+leads the branch, it starts no job there, and `sluice status` says why. A run
+that only the pool can take waits.
+
 Where GitHub gives no result, `sluice status` says so with GitHub's words. A
 result that is gone, also a minute later, loses the run, and its checks run
 again. Where sluice's app may not read it, the run waits until the app has the

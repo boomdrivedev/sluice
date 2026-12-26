@@ -1593,6 +1593,41 @@ fn a_pools_job_ended_with_its_why_lapses_with_it() {
     assert!(runs[1].claim.is_some());
 }
 
+/// A lead that cannot ask the pool gives it no run, writes none as sent, and
+/// says in the branch's status why. A run that it gave the pool before stays as
+/// it stood. Once it can ask the pool again, the run goes to it.
+#[test]
+fn a_lead_that_cannot_ask_a_pool_sends_it_no_run() {
+    let h = with_pool();
+    let why = "this host cannot ask a pool of kind github";
+    let shown = |h: &Harness| {
+        let r = lead(h).pool_refusal(BRANCH).unwrap();
+        let r = r.filter(|r| r.ended.is_none());
+        r.and_then(|r| Some(r.latest()?.said.clone()))
+    };
+    h.w().cannot_ask_pools(Some(why));
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    for _ in 0..3 {
+        lead(&h).step(BRANCH).unwrap();
+        assert!(h.w().launches().is_empty(), "no job is started");
+        let run = pool_run(&h);
+        assert_eq!((run.state, run.claim), (RunState::Open, None));
+        assert_eq!(shown(&h).as_deref(), Some(why));
+    }
+    h.w().cannot_ask_pools(None);
+    lead(&h).step(BRANCH).unwrap();
+    assert_eq!(h.w().launches().len(), 1, "the run goes to the pool");
+    let claim = pool_run(&h).claim.unwrap().by;
+
+    h.w().cannot_ask_pools(Some(why));
+    for _ in 0..3 {
+        lead(&h).step(BRANCH).unwrap();
+    }
+    assert_eq!(pool_run(&h).claim.unwrap().by, claim);
+    assert_eq!(shown(&h).as_deref(), Some(why));
+}
+
 /// satisfies: `a-refused-remote-read-is-logged-once-per-cause-and-host`,
 /// `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`: a lead's
 /// reads of a running pool run's job fail for three rounds with one cause,

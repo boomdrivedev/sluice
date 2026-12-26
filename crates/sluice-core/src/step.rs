@@ -5865,8 +5865,9 @@ impl Sluice<'_> {
             // system, whose signer the gate trusts, where every check of it
             // may run, that the branch's own fault does not make unusable,
             // and that does not wait to try the branch there again.
+            // One that this host cannot ask is none, and the status says why.
             let unusable = self.unusable_pools(branch, &policy, &c)?;
-            let pool = policy.pools.iter().find(|p| {
+            let mut may = policy.pools.iter().filter(|p| {
                 p.starts_jobs()
                     && trusted(&p.signer, run.system.as_deref())
                     && match &run.system {
@@ -5883,7 +5884,18 @@ impl Sluice<'_> {
                         now,
                     )
             });
+            let mut unasked = None;
+            let pool = may.find(|p| match self.seams.tests.cannot_ask(&p.kind.0) {
+                Some(why) => {
+                    unasked.get_or_insert((&p.name, why));
+                    false
+                }
+                None => true,
+            });
             let Some(pool) = pool else {
+                if let Some((name, why)) = unasked {
+                    self.note_pool_refused(branch, name, &why);
+                }
                 continue;
             };
             // While a live host that could take it is full, it waits the
