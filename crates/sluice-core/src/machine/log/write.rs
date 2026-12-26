@@ -1330,10 +1330,6 @@ impl<'a> End<'a> {
 /// holds them all.
 const NAMES: usize = 50;
 
-/// The most characters of a name. A longer one is left out, since a part of a
-/// name would name something else.
-const NAME: usize = 500;
-
 /// The most checks that one event holds the results of, and the most bytes of
 /// them. The store refuses an event that is much larger.
 const CHECKS: usize = 200;
@@ -1341,8 +1337,8 @@ const BYTES: usize = 400_000;
 
 /// The first of `names`, as a check's record holds them.
 pub(super) fn named<'a>(names: impl IntoIterator<Item = &'a String>) -> Vec<String> {
-    let short = names.into_iter().filter(|n| n.chars().count() <= NAME);
-    short.take(NAMES).map(|n| wire::kept_name(n)).collect()
+    let first = names.into_iter().take(NAMES);
+    first.map(|n| crate::told::name(n)).collect()
 }
 
 /// A record in the same form of another event.
@@ -1423,7 +1419,7 @@ fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem>
             from_cache: result.is_some_and(|r| matches!(r.source, Source::Replayed { .. })),
             never_cached: ended.never_cached.iter().any(|c| c == check),
             failed_dependencies: named(failed.iter().flat_map(|f| &f.failed_by)),
-            missing_input_file: beside.lacks.as_deref().map(wire::kept_name),
+            missing_input_file: beside.lacks.as_deref().map(crate::told::name),
             error_message: why.or(words).as_deref().map(wire::kept),
             duration_ms: result.and_then(|r| r.took_ms).map(number),
             attempt_count: result.and_then(|r| r.attempts).map(number),
@@ -1464,10 +1460,5 @@ mod tests {
         assert!(!names[0].contains("/Users/ann"), "{names:?}");
         assert!(names[0].starts_with("reads["), "{names:?}");
         assert_eq!(names[1], digest);
-        // Two names that differ in what is taken out stay two, and a kept name
-        // is kept as it is.
-        let other = named([&String::from("reads[/Users/ann/y.csv]")]);
-        assert_ne!(names[0], other[0]);
-        assert_eq!(named([&names[0]])[0], names[0]);
     }
 }

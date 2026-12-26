@@ -8,7 +8,9 @@
 //! `<error>` failed; one holding `<flakyFailure>` or `<flakyError>` and
 //! neither of those is flaky; one holding `<skipped>` is skipped; any other
 //! passed. A test named in two reports of one task, or twice in one, reads
-//! as its worst: failed, then flaky, then passed.
+//! as its worst: failed, then flaky, then passed. A name that the store can
+//! not hold, such as one with a path of this computer in it, is changed here
+//! into the one that every list and event names ([`sluice_core::told::name`]).
 //!
 //! A report that does not parse, has a root other than `<testsuites>` or
 //! `<testsuite>`, or names more than [`MAX_FAILED`] failed tests leaves its
@@ -97,6 +99,7 @@ fn read_one(path: &str, content: &str, tests: &mut BTreeMap<String, State>) -> R
         } else {
             State::Passed
         };
+        let name = sluice_core::told::name(&name);
         let at = tests.entry(name).or_insert(state);
         *at = (*at).max(state);
     }
@@ -156,6 +159,21 @@ mod tests {
                </testcase>"#,
         );
         assert_eq!(error, of(&[], &["app::cli::a_refund_is_refused"], &[]));
+    }
+
+    /// A name with a path of this computer in it is the one that the list of
+    /// quarantined tests holds, so that the list excuses its failure.
+    #[test]
+    fn a_name_with_a_path_is_the_one_that_the_list_holds() {
+        let raw = "app::cli::reads[/Users/ann/x.csv]";
+        let failure = read_of(
+            r#"<testcase classname="app::cli" name="reads[/Users/ann/x.csv]">
+                 <failure type="test failure">panicked</failure>
+               </testcase>"#,
+        );
+        let listed = sluice_core::told::name(raw);
+        assert!(listed.contains("<path>"), "{listed}");
+        assert_eq!(failure, of(&[&listed], &[], &[]));
     }
 
     /// A case holding a `<failure>`, with its retries' `<rerunFailure>`s, or

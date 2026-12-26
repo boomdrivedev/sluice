@@ -138,20 +138,6 @@ fn said(text: &str, most: usize) -> String {
     }
 }
 
-/// A name from outside, such as that of a test, as the store keeps it: with a
-/// stand-in for each secret and each path of this computer in it. A long mixed
-/// word is a part of the name. Where that changed it, the start of the whole
-/// name's digest follows, so two names stay two. A name that this gave comes
-/// out unchanged.
-pub(super) fn kept_name(text: &str) -> String {
-    use weir_words::Held;
-    let held = [Held::Secret, Held::Path];
-    match held.into_iter().any(|held| weir_words::holds(text, held)) {
-        true => format!("{} {}", clean(text), &digest(text.as_bytes())[..8]),
-        false => text.into(),
-    }
-}
-
 /// The most characters of a submission's title.
 const TITLE: usize = 300;
 

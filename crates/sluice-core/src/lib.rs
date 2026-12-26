@@ -36,6 +36,7 @@ pub mod start_failures;
 pub mod step;
 pub mod takes;
 pub mod text;
+pub mod told;
 mod turns;
 pub mod verdict;
 pub mod verdict_view;
