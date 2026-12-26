@@ -320,9 +320,10 @@ as a failed combination and the submission that it sends back, is several
 events in one order. Where sluice stops between two of them, the next lead
 writes the ones that lack.
 
-The store holds a branch's events in one order. Only the branch's lead
-decides, and an event of a lead that another host has followed counts for
-nothing, so two hosts never both decide the same thing. No file and no ref
+The store holds a branch's events in one order. Only the host that runs
+the branch's queue decides, and what a host decides after another took the
+queue over counts for nothing, so two hosts never both decide the same
+thing. No file and no ref
 beside the store says what was decided. An event names what a run printed
 by its SHA-256, and the file stays in `host/files/`.
 
@@ -484,7 +485,7 @@ The queue of a branch on a remote is in the drive's store, as every
 branch's is. Several hosts share one queue only through a drive that
 syncs: each reads and writes the same events, and none of them has to be
 running for the rest to go on. The remote holds only the commits that the
-hosts exchange, and who leads each branch:
+hosts exchange, and which host runs each branch's queue:
 
 ```
 refs/sluice/heads/<commit>       a submitted head, only where another host leads its
@@ -500,24 +501,24 @@ refs/sluice/lead/<branch>        who leads the branch: one commit with lead.json
 
 A host fetches them under `refs/sluice-fetched/<remote>/`.
 
-One host at a time leads a branch on a remote: it forms the combinations,
-judges them and lands. The lead stays the lead while it's connected to the
-drive's store in the cloud and can push to the branch's remote. Where
-another connected host has not seen it there for one
+One host at a time runs the queue of a branch on a remote: it forms the
+combinations, judges them and lands. It goes on running it while it's
+connected to the drive's store in the cloud and can push to the branch's
+remote. Where another connected host has not seen it there for one
 [`[peers] lease`](/reference/configuration/#peers) by its own clock, that
-host takes the lead. Its `LeadAcquired` stands first, then the lead ref
-names it, then it reads the branch, and only then does it act. Where the branch's policy names
+host takes the queue over. Its `LeadAcquired` stands first, then
+`refs/sluice/lead/<branch>` names it, then it reads the branch, and only
+then does it act. Where the branch's policy names
 [`[signers]`](/reference/configuration/#signersname-who-may-sign-results),
-only a host whose key it lists takes the lead.
+only a host whose key it lists takes the queue over.
 
-Each landing moves the branch and its lead ref in one push, all or
-nothing. A host that lost the lead while it slept has its late push
-refused whole: the branch hasn't moved, and nobody is blamed.
+Each landing moves the branch and that ref in one push, all or nothing. A
+host that lost the queue while it slept has its late push refused whole: the branch hasn't moved, and nobody is blamed.
 
-A host whose store doesn't sync with the lead's takes nothing over by
-itself, and a submit there is refused and names the host that leads.
-[`sluice branch lead`](/reference/commands/#sluice-branch) shows who
-leads a branch, and moves the lead by hand.
+A host whose store doesn't sync with that host's takes nothing over by
+itself, and a submit there is refused and names the host that runs the
+queue. [`sluice branch lead`](/reference/commands/#sluice-branch) shows
+which host that is, and moves the queue to another by hand.
 
 What each host says of itself, that it's there, the systems it runs and the
 room it has, is no event. Its live connection to the store says it, and
@@ -630,8 +631,8 @@ last refused write. `sluice status <branch>` and `sluice overview`
 show those refused in the last day; read them there, since this form
 is sluice's own. The field is left out when it is empty.
 
-`lead` names the host that leads a branch on a remote, and `take` how many
-times the lead was taken. Both are left out on a branch on no remote.
+`lead` names the host that runs the queue of a branch on a remote, and
+`take` how many times a host took it over. Both are left out on a branch on no remote.
 
 `proof_missing` holds, on a branch with signers, each reason this host's
 runs kept no proof of a test that passed, while it stands, from the
@@ -669,7 +670,7 @@ last read them at. `ids` lists the submissions that wait. Nobody is blamed,
 and sluice tests none of them again until a revision of the branch adds
 the task or stops requiring the check. A round that reads a new revision
 keeps only the checks that nothing gives yet. A `setup` of the branch's own
-policy that sluice does not know has an entry too, its `check` the key.
+policy that sluice does not know is listed too, its `check` the key.
 The field is left out when no submission waits so.
 
 `start_failures` holds each host and pool whose runs of the branch could
@@ -1293,16 +1294,18 @@ runs could not start:
 
 `protected` is logged once for each command a host's protection
 refused, with the `host`, the `ref`, its `from` and `to`, and `by`, the
-command as git ran it. `to` is `null` for a deletion. Each later write
-of that command refused on that host is counted in the record's
-`refused_writes`, from the one `RefWriteRefused` that each write is in
-that host's `sluice_host`. A day after the last of them the command is
-counted no more, and its next refused write is logged as `protected`
-again. When one host has more than twenty commands counted on the
-branch, the twenty refused last are shown:
+command with each full revision in it as `<revision>`. `to` is `null` for
+a deletion. Each later write of that command refused on that host is
+counted in the record's `refused_writes`, from the one `RefWriteRefused`
+that each write is in that host's `sluice_host`. A day after the last of
+them the command is shown no more. No event says that a day is over, so
+the next refused write on the branch there logs `protected-ended`, at the
+time the day ended, with `times`, the `first` and the `last`. When one
+host has more than twenty commands counted on the branch, the one refused
+longest ago ends at once:
 
 ```json
-{"schema":"sluice/log@1","event":"protected","ref":"refs/heads/main","from":"10e4791a2b","to":"8079db3c55","by":"git -C /home/me/app update-ref refs/heads/main 8079db3c55e9d71f5ee7c92d6dc9e92ffdad17b8 10e4791a2b86f7e437faa5a7fce15d1ddcb9eaea","host":"build-1"}
+{"schema":"sluice/log@1","event":"protected","ref":"refs/heads/main","from":"10e4791a2b","to":"8079db3c55","by":"git -C /home/me/app update-ref refs/heads/main <revision> <revision>","host":"build-1"}
 ```
 
 A round that can't read the branch forms, starts and lands nothing, and
