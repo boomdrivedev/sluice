@@ -14,6 +14,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// How old the cloud's list may grow. Nobody knows who came and went while it
+/// was not read, so past this age the answer is [`Connected::Unknown`], and
+/// the next read starts every count again, as a reconnect does. It is as long
+/// as the cloud itself takes a quiet host for connected.
+pub const OLDEST: Duration = Duration::from_secs(30);
+
 /// Who is connected to the stores of this computer's branches.
 pub trait Connections {
     /// Who is connected now to the store that holds the events of `branch`.
@@ -22,7 +28,8 @@ pub trait Connections {
 
     /// Calls `tell` after each change of an answer of
     /// [`Connections::connected`]: a host that came or left, a fact of one,
-    /// or this computer's own connection. It names no branch, and whoever is
+    /// or this computer's own connection, a list that grew past [`OLDEST`] and
+    /// the read after it among them. It names no branch, and whoever is
     /// told reads again. No time is a change, neither a count that went on
     /// nor when the cloud last saw a host.
     fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>);
@@ -41,17 +48,18 @@ pub enum Connected {
     /// name. It is of this computer, not of a branch, and says nothing of
     /// who else is there.
     Refused(String),
-    /// The store cannot be reached. Nobody is known to be there, and nobody
-    /// is known to be gone.
+    /// The store cannot be reached, or its list is older than [`OLDEST`].
+    /// Nobody is known to be there, and nobody is known to be gone.
     Unknown,
 }
 
 /// What this computer sees while it is itself connected: the cloud's last
-/// list of the hosts. Each count in it ends when that list was read, so a
-/// list that grows old makes nobody longer gone.
+/// list of the hosts. Each count in it ends when that list was read, and
+/// goes over no time in which the list was not read for longer than
+/// [`OLDEST`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Here {
-    /// How long ago the list was read.
+    /// How long ago the list was read, at most [`OLDEST`].
     pub age: Duration,
     /// How long this computer had been connected without a break.
     pub connected_for: Duration,
@@ -117,6 +125,7 @@ impl Connected {
         match self {
             Connected::Alone | Connected::Unknown => Presence::NotKnown,
             Connected::Refused(words) => Presence::Refused(words),
+            Connected::Here(here) if here.age > OLDEST => Presence::NotKnown,
             Connected::Here(here) => match here.hosts.get(host) {
                 Some(there) => Presence::Connected(there),
                 None => Presence::NotConnected {
@@ -155,5 +164,13 @@ mod tests {
         let gone = |unseen| Presence::NotConnected { unseen };
         assert_eq!(here.of("vega"), gone(4 * minute));
         assert_eq!(here.of("rigel"), gone(9 * minute));
+
+        let Connected::Here(here) = here else {
+            unreachable!()
+        };
+        let age = OLDEST + Duration::from_secs(1);
+        let old = Connected::Here(Here { age, ..here });
+        assert_eq!(old.of("vega"), Presence::NotKnown);
+        assert_eq!(old.of("deneb"), Presence::NotKnown);
     }
 }

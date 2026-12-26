@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use sluice_seams::connected::{Connected, Connections, Facts, Here, Host};
+use sluice_seams::connected::{Connected, Connections, Facts, Here, Host, OLDEST};
 
 type Tell = Arc<dyn Fn() + Send + Sync>;
 
@@ -90,20 +90,40 @@ impl FakeConnections {
         self.tell();
     }
 
-    /// `time` passes, and the cloud's list is read again at its end.
+    /// The cloud's list is read now and all along while `time` passes.
     pub fn pass(&self, time: Duration) {
-        self.pass_unread(time);
         let mut state = held(&self.state);
+        let before = state.now;
+        state.now += time;
         let now = state.now;
-        if let Cloud::Here(seen) = &mut state.cloud {
-            seen.read = now;
+        let anew = match &mut state.cloud {
+            Cloud::Here(seen) => {
+                let anew = seen.read_at(before);
+                seen.read = now;
+                anew
+            }
+            _ => false,
+        };
+        drop(state);
+        if anew {
+            self.tell();
         }
     }
 
     /// `time` passes, and the cloud's list is not read again, so it grows
-    /// old.
+    /// old. Past [`OLDEST`] nobody knows who is there.
     pub fn pass_unread(&self, time: Duration) {
-        held(&self.state).now += time;
+        let mut state = held(&self.state);
+        let before = state.now;
+        state.now += time;
+        let aged = match &state.cloud {
+            Cloud::Here(seen) => !seen.old(before) && seen.old(state.now),
+            _ => false,
+        };
+        drop(state);
+        if aged {
+            self.tell();
+        }
     }
 
     /// The list, read now, holds `name` with `facts`, last seen by the cloud
@@ -149,8 +169,8 @@ impl FakeConnections {
         let Cloud::Here(seen) = &mut state.cloud else {
             panic!("this computer is not connected");
         };
-        seen.read = now;
-        let changed = change(seen, now);
+        let anew = seen.read_at(now);
+        let changed = change(seen, now) || anew;
         drop(state);
         if changed {
             self.tell();
@@ -165,6 +185,27 @@ impl FakeConnections {
 }
 
 impl Seen {
+    /// Whether the list is older than it may be at `now`.
+    fn old(&self, now: Duration) -> bool {
+        now - self.read > OLDEST
+    }
+
+    /// The list is read at `now`. One that had grown too old starts every
+    /// count again, as a reconnect does, and gives true.
+    fn read_at(&mut self, now: Duration) -> bool {
+        let anew = self.old(now);
+        self.read = now;
+        if anew {
+            self.since = now;
+            self.left.clear();
+            for there in self.hosts.values_mut() {
+                there.since = now;
+                there.barred.values_mut().for_each(|since| *since = now);
+            }
+        }
+        anew
+    }
+
     fn at(&self, now: Duration) -> Here {
         let host = |(name, there): (&String, &There)| {
             let barred = there.barred.iter();
@@ -196,6 +237,7 @@ impl Connections for FakeConnections {
             Cloud::NotSetUp => Connected::Alone,
             Cloud::Away => Connected::Unknown,
             Cloud::Refuses(words) => Connected::Refused(words.clone()),
+            Cloud::Here(seen) if seen.old(state.now) => Connected::Unknown,
             Cloud::Here(seen) => Connected::Here(seen.at(state.now)),
         }
     }
@@ -336,21 +378,56 @@ mod tests {
         assert_eq!(barred("acme/shop"), Some(Duration::ZERO));
     }
 
-    /// A list that is not read again says its age, and nobody grows longer
-    /// gone by it.
+    /// A list that is not read again says its age, and past the oldest that
+    /// it may be, nobody is known to be there or gone.
     #[test]
-    fn an_old_list_says_its_age_and_counts_no_further() {
+    fn a_list_that_grew_too_old_knows_nobody() {
         let fake = FakeConnections::default();
         fake.connect();
         fake.arrive("vega", AT, Facts::default());
         fake.leave("vega");
         fake.pass(MINUTE);
-        fake.pass_unread(9 * MINUTE);
-        assert_eq!(here(&fake).age, 9 * MINUTE);
+        let told = count(&fake);
+        fake.pass_unread(OLDEST);
+        assert_eq!(here(&fake).age, OLDEST);
         unseen(&fake, 1);
-        fake.pass(Duration::ZERO);
-        assert_eq!(here(&fake).age, Duration::ZERO);
-        unseen(&fake, 10);
+        assert_eq!(told.load(Ordering::Relaxed), 0);
+        fake.pass_unread(Duration::from_secs(1));
+        assert_eq!(fake.connected("main"), Connected::Unknown);
+        assert_eq!(told.load(Ordering::Relaxed), 1);
+    }
+
+    /// Time in which the list was not read is no absence: a host that was
+    /// missed before it can have been there since, and is counted anew from
+    /// the next read, as is how long another is there and barred.
+    #[test]
+    fn unread_time_counts_as_no_absence() {
+        let fake = FakeConnections::default();
+        let barred = Facts {
+            unpushable: BTreeSet::from(["acme/shop".to_string()]),
+            ..Facts::default()
+        };
+        fake.connect();
+        fake.arrive("vega", AT, Facts::default());
+        fake.arrive("deneb", AT, barred);
+        fake.leave("vega");
+        fake.pass(MINUTE);
+        fake.pass_unread(9 * MINUTE);
+        let told = count(&fake);
+        fake.pass(MINUTE);
+        assert_eq!(told.load(Ordering::Relaxed), 1, "known again");
+        unseen(&fake, 1);
+        let now = here(&fake);
+        assert_eq!(now.connected_for, MINUTE);
+        let deneb = &now.hosts["deneb"];
+        assert_eq!(deneb.connected_for, MINUTE);
+        assert_eq!(deneb.barred["acme/shop"], MINUTE);
+
+        fake.pass_unread(9 * MINUTE);
+        fake.leave("deneb");
+        let gone = fake.connected("main");
+        let unseen = Duration::ZERO;
+        assert_eq!(gone.of("deneb"), Presence::NotConnected { unseen });
     }
 
     /// Whoever is told reads the new answer; a refusal leaves a branch with
