@@ -6596,6 +6596,14 @@ impl Sluice<'_> {
             }
         }
 
+        // What this host has of a branch that names no signers is ended, and its
+        // checkouts are released: nobody can tell there that a pass is its own.
+        if !rules.signed {
+            for asked in [false, true] {
+                self.give_up_mine(branch, asked, &rules)?;
+            }
+            return self.release_round(branch, releases);
+        }
         // This host's runs that ended, reported while its claim holds.
         self.report_mine(branch, false, &tip, &rules, home.as_deref(), &unmet.limits)?;
         self.report_asked(branch, &tip, &rules, home.as_deref(), &unmet.limits)?;
@@ -6713,6 +6721,35 @@ impl Sluice<'_> {
             return Ok(());
         }
         self.execute_asked(branch, &rules, home.as_deref(), listed, &unmet, releases)
+    }
+
+    /// End each run that this host claimed of a branch that another host leads
+    /// and that names no signers, the asked ones where `asked` is set: with no
+    /// result, started or not, since none of another host counts there. The
+    /// lead plans each check again.
+    fn give_up_mine(&self, branch: &str, asked: bool, rules: &Rules) -> Result<()> {
+        let me = self.peer.name.as_str();
+        let at_work = |r: &SystemRun| {
+            matches!(r.state, RunState::Claimed | RunState::Running) && r.holder() == Some(me)
+        };
+        let line = self.read_line(branch)?;
+        for owner in line.owners_at_work(asked) {
+            for (i, run) in owner.runs.iter().enumerate().filter(|(_, r)| at_work(r)) {
+                if self.elsewhere(&line, run)? {
+                    continue;
+                }
+                let end = End {
+                    run: run_ref(&owner.id, i),
+                    hold: Hold::Held(me.into()),
+                    rules: rules.clone(),
+                    left: true,
+                    how: How::Unusable(LED_BY_ANOTHER.into()),
+                };
+                let now = self.now();
+                self.update(branch, |l| self.end_in(l, &now, end.clone()).map(|_| ()))?;
+            }
+        }
+        Ok(())
     }
 
     /// This host's runs of the branch that ended, the asked ones where
@@ -7010,6 +7047,10 @@ impl Sluice<'_> {
 pub(crate) fn passes_through(e: &anyhow::Error) -> bool {
     sluice_seams::unanswered(e) || read_refused(e).is_some() || sluice_seams::stopped(e)
 }
+
+/// Why a host ends a run of a branch with no signers that it leads no more.
+const LED_BY_ANOTHER: &str =
+    "another host leads the branch, whose policy names no signers, so no result of this host counts";
 
 /// How long a submission that git could not merge waits until it is tried
 /// again, in seconds.

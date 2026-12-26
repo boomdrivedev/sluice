@@ -3484,6 +3484,16 @@ fn a_refused_landing_is_not_pushed_again_while_the_cloud_is_away() {
 /// signers too.
 #[test]
 fn a_host_that_lost_the_lead_ends_its_run_on_a_branch_with_no_signers() {
+    ends_what_it_claimed(true);
+}
+
+/// So does one that stopped before the checks of its run began.
+#[test]
+fn a_host_that_lost_the_lead_ends_a_run_that_it_never_started() {
+    ends_what_it_claimed(false);
+}
+
+fn ends_what_it_claimed(started: bool) {
     let p = policy(false, "fail", 4).replace(
         "trust = [\"open\", \"sandbox\", \"container\"]\n",
         "trust = [\"open\", \"sandbox\", \"container\"]\nremote = \"origin\"\n",
@@ -3493,7 +3503,10 @@ fn a_host_that_lost_the_lead_ends_its_run_on_a_branch_with_no_signers() {
     h.w().hold_runs(true);
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     h.submit("unit/a");
-    on(&h, "a").step(BRANCH).unwrap();
+    if !started {
+        h.w().crash(Crash::AfterCheckout);
+    }
+    assert_eq!(on(&h, "a").step(BRANCH).is_ok(), started);
     let run = || h.doc().candidates[0].runs[0].clone();
     assert_eq!(run().holder(), Some("a"));
     on(&h, "a")
@@ -3511,7 +3524,12 @@ fn a_host_that_lost_the_lead_ends_its_run_on_a_branch_with_no_signers() {
     }
     assert_eq!(h.doc().lead.as_deref(), Some("b"));
     assert!(run().ended.is_none());
+    // Its checks passed, and it writes no pass: nothing says who wrote it.
     h.w().complete_all();
     on(&h, "a").step(BRANCH).unwrap();
-    assert!(run().ended.is_some(), "{:?}", run());
+    let events = h.w().events();
+    let lost = |e: &&sluice_events::Event| matches!(e, sluice_events::Event::RunLost(_));
+    assert_eq!(events.iter().filter(lost).count(), 1, "{:?}", run());
+    let finished = |e: &sluice_events::Event| matches!(e, sluice_events::Event::RunFinished(_));
+    assert!(!events.iter().any(finished));
 }
