@@ -243,7 +243,11 @@ come from the commit that its workflow runs from, `GITHUB_SHA`, and from the
 policy there, whichever branch the run is of: the push that `[cache]` names,
 the checkout that it runs in and that checkout's settings, and the setup with
 its versions, which `sluice job setup --event <e> --sign` answers. The policy
-at the run's base SHALL say what the gate asks of the run.
+at the run's base SHALL say what the gate asks of the run. Where that commit
+has no policy, or one that does not name the run's pool, the sign job SHALL
+answer no setup, push nothing and sign the run
+(`a_sign_job_of_a_pool_that_its_own_commit_does_not_name_signs` in
+`crates/sluice/tests/in_process/pool_hand_over.rs`).
 
 #### Scenario: A run of another branch
 

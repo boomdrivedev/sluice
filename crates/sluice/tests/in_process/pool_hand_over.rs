@@ -15,7 +15,7 @@ use sluice::{run, Cli, Pause, FAILED, INTERNAL, STOPPED};
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{CheckOutcome, RunState, SystemRun};
 use sluice_fakes::Fakes;
-use sluice_seams::{Checkout, Outcome, Place, Rev, Setting, Settings};
+use sluice_seams::{self as seams, Checkout, Outcome, Place, Rev, Setting, Settings};
 
 use crate::support;
 
@@ -117,6 +117,81 @@ impl Checkout for Checkouts<'_> {
         at: &str,
     ) -> anyhow::Result<Place> {
         self.of.adopt(worktree, branch, settings, at)
+    }
+
+    fn adopted(&self, worktree: &str) -> anyhow::Result<Option<seams::Adopted>> {
+        self.of.adopted(worktree)
+    }
+
+    fn release_session(
+        &self,
+        name: &str,
+        policy: Option<&seams::ReleasePolicy>,
+    ) -> anyhow::Result<seams::Released> {
+        self.of.release_session(name, policy)
+    }
+
+    fn session_places(&self) -> anyhow::Result<Vec<seams::SessionPlace>> {
+        self.of.session_places()
+    }
+
+    fn ran(&self, name: &str, last: &seams::LastResult) -> anyhow::Result<()> {
+        self.of.ran(name, last)
+    }
+
+    fn checked(&self, name: &str, check: Option<&seams::BaseCheck>) -> anyhow::Result<()> {
+        self.of.checked(name, check)
+    }
+
+    fn checked_out(&self) -> anyhow::Result<Vec<seams::CheckedOut>> {
+        self.of.checked_out()
+    }
+
+    fn preview(
+        &self,
+        _: &str,
+        _: &Rev,
+        _: &str,
+        _: Option<&str>,
+        _: Option<&seams::Asked>,
+        _: &Settings,
+        _: &std::collections::BTreeMap<String, String>,
+        _: &str,
+    ) -> anyhow::Result<(Place, seams::PreviewPlace)> {
+        anyhow::bail!("a pool's job makes no preview")
+    }
+
+    fn preview_run(&self, name: &str, run: &seams::RunHandle) -> anyhow::Result<()> {
+        self.of.preview_run(name, run)
+    }
+
+    fn preview_up(&self, name: &str, at: &str) -> anyhow::Result<bool> {
+        self.of.preview_up(name, at)
+    }
+
+    fn previews(&self) -> anyhow::Result<Vec<seams::PreviewPlace>> {
+        self.of.previews()
+    }
+
+    fn note_end(&self, name: &str, end: Option<seams::PreviewEnd>) -> anyhow::Result<()> {
+        self.of.note_end(name, end)
+    }
+
+    fn ended_previews(&self) -> anyhow::Result<Vec<seams::PreviewPlace>> {
+        self.of.ended_previews()
+    }
+
+    fn forget_ended(&self, id: &str) -> anyhow::Result<()> {
+        self.of.forget_ended(id)
+    }
+
+    fn release_preview(
+        &self,
+        name: &str,
+        end: seams::PreviewEnd,
+        retries: u32,
+    ) -> anyhow::Result<bool> {
+        self.of.release_preview(name, end, retries)
     }
 }
 
@@ -753,6 +828,32 @@ fn a_sign_job_pushes_by_the_commit_its_workflow_runs_from() {
             let tip = p.f.world.tip("main").to_string();
             assert_eq!(left("of-main"), pushes.then_some(tip));
             assert_eq!(left("of-x"), None, "{said}");
+        }
+    });
+}
+
+/// Where the commit that the workflow runs from names no pool of the run's
+/// name, or has no policy, the sign job answers no setup, pushes nothing and
+/// signs the run.
+#[test]
+fn a_sign_job_of_a_pool_that_its_own_commit_does_not_name_signs() {
+    support::in_kit(|kit| {
+        let push = format!("{POLICY}\n[cache]\npush = \"cp revision {{folder}}/pushed\"\n");
+        let renamed = push.replace("[pools.forge]", "[pools.other]");
+        for (name, main) in [("pool-of-x", Some(&*renamed)), ("no-policy", None)] {
+            let p = Pooled::for_a_branch(&kit, name, POLICY, POLICY);
+            p.leaves_a_file();
+            let world = &p.f.world;
+            let at = world.work(&world.tip("main"), &[(POLICY_PATH, main)]);
+            world.set_branch("main", &at);
+            let setup = ["job", "setup", "--event", &p.event(), "--sign", "--json"];
+            let (code, said) = p.of_workflow(|| sluice_with(&p.f, true, &setup)).unwrap();
+            assert_eq!((code, said.trim()), (0, r#"{"pool":"forge","setup":[]}"#));
+            let (code, said) = p.job_sign().unwrap();
+            assert_eq!(code, 0, "{name}: {said}");
+            let signed = p.signed();
+            assert_eq!(signed.run.results.len(), 2, "{name}");
+            assert_eq!(signed.run.pushed, None, "{name}");
         }
     });
 }

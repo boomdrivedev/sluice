@@ -253,11 +253,13 @@ impl Given {
 
 /// The commit that this job's workflow runs from, `GITHUB_SHA`, and the
 /// policy there. What a sign job runs, what it installs and where its
-/// credentials go come from it alone. The run's inputs say what the run was
+/// credentials go come from it alone. Where it has no policy, or one that does
+/// not name the run's pool, the sign job installs and pushes nothing, and
+/// signs. The run's inputs say what the run was
 /// asked, and the policy at their base what its gate asks.
 struct Own {
     at: Rev,
-    policy: Policy,
+    policy: Option<Policy>,
 }
 
 impl Own {
@@ -266,10 +268,14 @@ impl Own {
         if !s.seams().branch.holds(&at)? {
             bail!("the workflow runs from {at}, which is not in the repository");
         }
-        let policy = s
-            .policy_at(&at)?
-            .with_context(|| format!("the workflow runs from {at}, which has no policy"))?;
+        let policy = s.policy_at(&at)?;
         Ok(Own { at, policy })
+    }
+
+    /// Its policy, where that names `pool` on GitHub.
+    fn policy_of(&self, pool: &str) -> Option<&Policy> {
+        let named = |p: &&Policy| pool_on_github(p, "the workflow", Some(pool)).is_ok();
+        self.policy.as_ref().filter(named)
     }
 }
 
@@ -677,7 +683,10 @@ fn push_files(
     results: &mut [RunResult],
     out: &mut dyn Write,
 ) -> Result<Option<bool>> {
-    let Some(cache) = &own.policy.cache else {
+    let Some((policy, cache)) = own
+        .policy_of(&given.pool.name)
+        .and_then(|p| Some((p, p.cache.as_ref()?)))
+    else {
         return Ok(None);
     };
     for dropped in documents::keep_files(folder, results)? {
@@ -693,7 +702,7 @@ fn push_files(
         sluice_core::step::given_place(&given.start.claim)
     );
     let pushed = checkout
-        .materialize(&name, &own.at, &own.policy.checkout)
+        .materialize(&name, &own.at, &policy.checkout)
         .and_then(|place| {
             let programs = host.programs()?;
             let mut command = programs.command("/bin/sh");
@@ -736,9 +745,10 @@ fn shell_word(path: &Path) -> String {
 /// and the name of this workflow run's result there.
 fn results_here(given: &Given, own: &Own) -> Result<(Registry, ResultName)> {
     let var = github;
-    let of_workflow = format!("the workflow's commit {}", own.at);
-    let pool = pool_on_github(&own.policy, &of_workflow, Some(&given.pool.name))
-        .map_err(anyhow::Error::msg)?;
+    let pool = own
+        .policy_of(&given.pool.name)
+        .and_then(|p| p.pools.iter().find(|p| p.name == given.pool.name))
+        .with_context(|| format!("the policy at {} names no such pool", own.at))?;
     let host = pool.registry(None)?;
     let repository = var("GITHUB_REPOSITORY")?;
     let (owner, name) = repository
@@ -808,6 +818,11 @@ enum UnderTest {
 }
 
 impl UnderTest {
+    /// Whether it is a sign job's own commit, which does not name the pool.
+    fn names_no_pool(&self) -> bool {
+        matches!(self, Self::Own(own, pool) if own.policy_of(pool).is_none())
+    }
+
     /// The pool and the tree, or why there is none.
     fn read(
         &self,
@@ -1123,6 +1138,7 @@ fn setup(
 ) -> Result<i32> {
     type Found = (String, Rev, Vec<&'static sluice_setup::Setup>);
     let found: std::result::Result<Found, String> = match under_test.read(s, host)? {
+        Ok((pool, tree)) if under_test.names_no_pool() => Ok((pool, tree, Vec::new())),
         Ok((pool, tree)) => s.setup_at(&tree, &pool)?.map(|setup| (pool, tree, setup)),
         Err(why) => Err(why),
     };

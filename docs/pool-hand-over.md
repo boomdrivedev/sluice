@@ -81,7 +81,9 @@ gate asks of the run.
 
 What the sign job runs, what it installs and where its credentials go come
 from the commit that the workflow itself runs from, `GITHUB_SHA`, and from
-the policy there. That holds for a run of any branch.
+the policy there. That holds for a run of any branch. Where that policy does
+not name the run's pool, or there is none, the sign job installs no setup and
+pushes no file, and signs.
 
 ## 2. The artifact of the run job
 
