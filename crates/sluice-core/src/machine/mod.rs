@@ -260,6 +260,8 @@ pub struct Commit {
     pub events: Vec<Event>,
     /// The files that they name.
     pub brought: Brought,
+    /// They were decided while a push of the open landing was out.
+    pub push_out: bool,
 }
 
 /// Why the function refuses a message. A refusal changes nothing.
@@ -501,8 +503,13 @@ fn committed(branch: &Branch, id: &str, commit: &Commit) -> Result<Decision<Mach
         let id = log::id_of(event);
         id.is_some_and(|id| branch.passed_over.iter().any(|passed| passed == id))
     };
+    // A push went out since they were decided, and what cancels its landing
+    // waits for its end.
+    let cancels = |e: &Event| matches!(e, Event::LandingCancelled(_));
+    let late = !commit.push_out && branch.line.own.push == Pushing::Out;
     if commit.read_at.is_some_and(|at| at != branch.line.version)
         || commit.events.iter().any(passed)
+        || (late && commit.events.iter().any(cancels))
     {
         return Err(Refusal::ReadAgain);
     }

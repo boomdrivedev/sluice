@@ -75,7 +75,7 @@ impl State for NoRecords {
         Ok(Own::default())
     }
 
-    fn keep_own(&self, branch: &str, _own: &Own) -> Result<()> {
+    fn change_own(&self, branch: &str, _: &mut dyn FnMut(&mut Own)) -> Result<()> {
         unkept(&format!("the lead of {branch}"))
     }
 

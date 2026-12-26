@@ -7,7 +7,6 @@
 use std::time::Duration;
 
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
-use sluice_core::line::Line;
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{Beside, Event, State, SETTINGS_CHECK};
 use sluice_core::settings::TRUST_RULE;

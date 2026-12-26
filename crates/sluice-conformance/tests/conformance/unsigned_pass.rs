@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use sluice_conformance::{forge_passed, policy, Harness, Rig, BRANCH};
+use sluice_conformance::{forge_passed, policy, Harness, Rig};
 use sluice_core::records::{Beside, Event, State};
 use sluice_core::Peer;
 use sluice_seams::{Outcome, Rev};

@@ -3,10 +3,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use sluice_core::acts::{look_at_push, push, push_of};
 use sluice_core::machine::act::Begin;
 use sluice_core::records::BranchDoc;
 use sluice_events::v8;
+use sluice_seams::ActKind;
 use weir_resident::kit::{self, Kit, Setup};
 use weir_resident::store::Opening;
 use weir_testing::{restart_cases, RestartScenario};
@@ -66,8 +66,19 @@ fn whole(short: &str) -> Rev {
     Rev::new(format!("{short:0<40}"))
 }
 
+/// The act that pushes `main` from b0 to b1.
 fn begin() -> Begin {
-    push("main", &whole("b0"), &whole("b1"))
+    Begin {
+        kind: ActKind::PushRef,
+        target: format!("refs/heads/main {}..{}", whole("b0"), whole("b1")),
+    }
+}
+
+/// What that act moves the branch from, and to.
+fn push_of(target: &str) -> (Rev, Rev) {
+    let (_, moves) = target.rsplit_once(' ').expect("the act is a push");
+    let (from, to) = moves.split_once("..").expect("the act is a push");
+    (Rev::new(from), Rev::new(to))
 }
 
 /// The store of a drive on `kit`, in which the host `one` leads `main`, which
@@ -118,7 +129,7 @@ impl Acts<Machine> for OnOutside {
                 holds_last: true,
             })),
             Job::Outside(open) => {
-                let (from, to) = push_of(&open.target).expect("the act is a push");
+                let (from, to) = push_of(&open.target);
                 let mut outside = locked(&self.0 .0);
                 Outcome::Came(match outside.0 == from {
                     true => {
@@ -137,13 +148,15 @@ impl Acts<Machine> for OnOutside {
         let Job::Outside(open) = act.job() else {
             return Checked::NotDone;
         };
-        let (from, to) = push_of(&open.target).expect("the act is a push");
-        let looked = look_at_push(Some(self.0.at()), &from, &to, |_, _| Ok(false));
-        match looked.expect("nothing here fails") {
-            Looked::Happened(came) => Checked::Happened(Outcome::Came(came)),
-            Looked::NotDone => Checked::NotDone,
-            Looked::Unknown(why) => Checked::Unknown(why),
+        let (from, to) = push_of(&open.target);
+        let at = self.0.at();
+        if at == from {
+            return Checked::NotDone;
         }
+        Checked::Happened(Outcome::Came(match at == to {
+            true => ActCame::done(),
+            false => ActCame::failed(format!("the branch is at {at}")),
+        }))
     }
 }
 
@@ -209,7 +222,7 @@ async fn opened(kit: &Kit) -> BranchQueues {
     let queues = BranchQueues::open(led(kit).await, Arc::new(chrono::Utc::now), kit.tasks());
     let queues = queues.await.unwrap();
     queues.host.get_or_init(|| HOST.into());
-    queues.keep_own(&main(), &lead());
+    queues.change_own(&main(), &mut |own| *own = lead());
     queues
 }
 
@@ -234,6 +247,7 @@ fn commit(read_at: Option<u64>, event: Event) -> Commit {
         read_at,
         events: vec![event],
         brought: Brought::default(),
+        push_out: false,
     }
 }
 
@@ -290,6 +304,36 @@ fn two_commands_of_one_branch_are_decided_in_turn() {
         assert_eq!((one.unwrap(), two.unwrap()), (true, false));
         let again = commit(Some(read_at + 1), moves(6, "b3"));
         assert!(queues.commit(&main, again).await.unwrap());
+        queues.shut().await;
+    });
+}
+
+/// A cancel of the open landing that was decided before its push went out is
+/// refused once it is out, and the empty turn that a push takes first writes
+/// nothing.
+#[test]
+fn nothing_cancels_a_landing_whose_push_went_out() {
+    kit::run(Setup::default(), |kit| async move {
+        let queues = opened(&kit).await;
+        let read_at = read::version(&tables(&queues), &main()).unwrap();
+        assert!(queues.change_own(&main(), &mut |own| own.push = Pushing::Out));
+        queues.settle(&main()).await.unwrap();
+        let cancelled = Event::LandingCancelled(v8::LandingCancelled {
+            event_id: "0190b1c2-0008-8c3e-9e21-4f0d6b7c8a91".into(),
+            repository: "o/r".into(),
+            branch: "main".into(),
+            branch_has_remote: true,
+            host: HOST.into(),
+            cause: None,
+            at: "2026-12-25T12:01:00Z".into(),
+            branch_revision: None,
+            landing_id: "0190b1c2-0010-8c3e-9e21-4f0d6b7c8a91".into(),
+            lead_term: 1,
+            reason: v8::LandingCancelledReason::SubmissionLeft,
+        });
+        let cancel = commit(Some(read_at), cancelled);
+        assert!(!queues.commit(&main(), cancel).await.unwrap());
+        assert_eq!(read::version(&tables(&queues), &main()).unwrap(), read_at);
         queues.shut().await;
     });
 }

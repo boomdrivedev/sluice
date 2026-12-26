@@ -974,13 +974,12 @@ fn a_calls_event_tells_the_call_whole() {
     let mut w = waiting(&["a"], &["x"]);
     w.form(A);
     let run = things::run_name(&w.last_run(A, &[1]));
-    let (b, c) = (commit("b"), commit("c"));
+    let b = commit("b");
     let aside = crate::acts::Aside {
         to: "ended/main".into(),
         at: b.clone(),
     };
     let calls = [
-        (crate::acts::push("main", &b, &c), "refs/heads/main"),
         (crate::acts::set_aside("main", &aside), "refs/heads/main"),
         (
             Begin {

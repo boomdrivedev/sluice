@@ -20,7 +20,7 @@ use sluice_core::machine::{
     log, new_id, Branch, BranchKey, Commit, Decided, Job, Machine, Outcome, Refusal, Request, Turn,
 };
 use sluice_events::Event;
-use sluice_seams::{ActCame, Brought, Hand, Looked, OpenAct, Own, Rev, Snapshot};
+use sluice_seams::{ActCame, Brought, Hand, Looked, OpenAct, Own, Pushing, Rev, Snapshot};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use weir_bounded::Halt;
@@ -419,13 +419,36 @@ impl BranchQueues {
         own_of(&self.owns, branch)
     }
 
-    /// Keeps `own` as what this process knows of its lead of `branch`.
-    pub(crate) fn keep_own(&self, branch: &BranchKey, own: &Own) {
-        let own = Own {
-            waiting: Vec::new(),
-            ..own.clone()
+    /// Changes what this process knows of its lead of `branch`. Whether a push
+    /// goes out by it.
+    pub(crate) fn change_own(&self, branch: &BranchKey, change: &mut dyn FnMut(&mut Own)) -> bool {
+        let mut owns = locked(&self.owns);
+        let own = owns.entry(branch.clone()).or_insert_with(|| Own {
+            on_remote: branch.owner.is_none(),
+            ..Own::default()
+        });
+        let was = own.push;
+        change(own);
+        own.waiting.clear();
+        own.push == Pushing::Out && was != Pushing::Out
+    }
+
+    /// Waits until each decision of `branch` that began before this is
+    /// written or refused: a turn of its own, which writes nothing.
+    pub(crate) async fn settle(&self, branch: &BranchKey) -> Result<()> {
+        let commit = Commit {
+            read_at: None,
+            events: Vec::new(),
+            brought: Brought::default(),
+            push_out: true,
         };
-        locked(&self.owns).insert(branch.clone(), own);
+        let id = new_id("settle", &branch.branch);
+        let turn = self
+            .queues
+            .request(branch.clone(), id, Request::Commit(commit));
+        turn.await
+            .map(|_| ())
+            .map_err(|why| anyhow!("{branch}: {why}"))
     }
 
     /// Whether the act `act` of `branch` has no end yet, and this process still

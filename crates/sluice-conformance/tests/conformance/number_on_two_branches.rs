@@ -10,6 +10,7 @@ use sluice_core::{
     AmendRefusal, Lookup, Requester, Several, SubmitHead, SubmitRequest, Unread, WithdrawRefusal,
     Withdrew,
 };
+use sluice_fakes::Fakes;
 
 /// The other branch that holds the number, listed before `bolt/x`.
 const OTHER: &str = "bolt/a";
@@ -34,20 +35,25 @@ fn branch(h: &Harness, name: &str) {
     );
 }
 
+/// The ask that submits `worktree` to `branch`.
+fn to(branch: &str, worktree: &str) -> SubmitRequest {
+    SubmitRequest {
+        head: SubmitHead::Worktree(worktree.into()),
+        branch: branch.into(),
+        after: vec![],
+        priority: 0,
+        subject: None,
+        trace: None,
+        drive: None,
+    }
+}
+
 /// A submission from `worktree` to `branch`, on its tip.
 fn submit_to(h: &Harness, branch: &str, worktree: &str, path: &str) -> u64 {
     let head = h.w().work(&h.w().tip(branch), &[(path, Some("new"))]);
     h.w().session(worktree, &format!("agent-{worktree}"), &head);
     h.sluice()
-        .submit(&SubmitRequest {
-            head: SubmitHead::Worktree(worktree.into()),
-            branch: branch.into(),
-            after: vec![],
-            priority: 0,
-            subject: None,
-            trace: None,
-            drive: None,
-        })
+        .submit(&to(branch, worktree))
         .expect("submit runs")
         .expect("accepted")
         .id
@@ -258,4 +264,23 @@ fn a_branch_named_that_holds_no_such_number_holds_none() {
         s.withdraw_on(REFUSED, N, &Requester::Operator).unwrap(),
         Err(WithdrawRefusal::NoSuchSubmission(vec![]))
     );
+}
+
+/// The store's order gives the numbers. Where another branch's submit comes
+/// first and takes the number that this one read, this one is told its own.
+#[test]
+fn a_submit_is_told_the_number_that_the_order_gave_it() {
+    let h = Harness::new(&policy(false, "fail", 4));
+    branch(&h, OTHER);
+    let head = h.w().work(&h.w().tip(OTHER), &[("a/lib", Some("new"))]);
+    h.w().session("unit/other", "agent-other", &head);
+    h.w().before_commit(|world| {
+        let beside = Fakes::of(world.clone());
+        let request = to(OTHER, "unit/other");
+        let first = beside.sluice().submit(&request).unwrap().unwrap();
+        assert_eq!(first.id, 1);
+    });
+    let mine = submit_to(&h, BRANCH, "unit/mine", "b/lib");
+    assert_eq!(mine, 2);
+    assert_eq!(on(&h, BRANCH, mine).from.worktree, "unit/mine");
 }

@@ -12,7 +12,7 @@ use sluice_core::records::{Event, LandingIntent, State};
 use sluice_core::{
     Clock, Collect, LeadMoved, Peer, Sluice, Step, SubmitHead, SubmitRefusal, SubmitRequest,
 };
-use sluice_fakes::Unread;
+use sluice_fakes::{PushRecord, Unread};
 use sluice_seams::{Holder, Landed, Rev};
 
 /// The bolt, on `origin` with its records, trusting the signer `box` that
@@ -151,8 +151,9 @@ fn a_change_of_lead_goes_event_ref_read_act() {
             true => assert_eq!(late, Landed::Moved),
             false => assert_eq!(late, Landed::Lost(Some(lead("b", 2)))),
         }
+        // It starts again, and leads in a term of its own.
         lands(&h, "b", one);
-        assert_eq!(h.w().lead_ref(BRANCH), Some(lead("b", 2)));
+        assert_eq!(h.w().lead_ref(BRANCH), Some(lead("b", 3)));
         assert_eq!(h.w().moves().len(), 1, "{crash:?}");
         assert_eq!(h.tip() == left.to, goes, "{crash:?}");
         assert!(!blames(&h), "{crash:?}");
@@ -265,8 +266,8 @@ fn a_push_carries_the_lease_it_was_decided_on() {
 }
 
 /// satisfies: `a-push-is-tried-again-only-with-its-first-lease`: a push that
-/// the remote never judged is sent again with the same lease, once the
-/// branch was read where it was. One that the remote judged is not.
+/// the remote never judged is sent again with the same lease, in a new term
+/// of the lead in which the branch was read where it was. One that the remote judged is not.
 #[test]
 fn a_push_is_sent_again_only_where_the_remote_never_judged_it() {
     let h = apart();
@@ -280,17 +281,22 @@ fn a_push_is_sent_again_only_where_the_remote_never_judged_it() {
     lands(&h, "a", one);
     let pushes = h.w().pushes();
     assert_eq!(pushes.len(), 2);
-    assert_eq!(pushes[0], pushes[1], "the same push, lease and all");
+    let of = |p: &PushRecord| (p.from.clone(), p.to.clone());
+    assert_eq!(of(&pushes[0]), of(&pushes[1]), "the same push");
+    assert!(pushes[0].by.take < pushes[1].by.take, "in a later term");
     assert_eq!(h.tip(), left.to);
 
     // So is one that a host makes for a push that stopped before it.
     let h = apart();
     let (one, left) = asleep_before_its_push(&h);
     h.w().next_push_unread(Unread::Lost);
+    assert!(on(&h, "a").step(BRANCH).is_err());
     lands(&h, "a", one);
     let pushes = h.w().pushes();
     assert_eq!(pushes.len(), 2);
-    assert_eq!(pushes[0], pushes[1], "the same push, lease and all");
+    let of = |p: &PushRecord| (p.from.clone(), p.to.clone());
+    assert_eq!(of(&pushes[0]), of(&pushes[1]), "the same push");
+    assert!(pushes[0].by.take < pushes[1].by.take, "in a later term");
     assert_eq!(h.tip(), left.to);
 
     let h = apart();

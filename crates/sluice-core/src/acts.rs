@@ -6,7 +6,7 @@
 //! it on what the outside then holds.
 
 use anyhow::Result;
-use sluice_seams::{ActCame, ActKind, ActResult, Hand, Holder, Landed, Looked, OpenAct, Rev};
+use sluice_seams::{ActCame, ActKind, ActResult, Hand, Landed, Looked, OpenAct, Rev};
 
 use crate::machine::act::Begin;
 use crate::machine::Request;
@@ -35,21 +35,6 @@ impl Hand for Made<'_> {
 struct Left<'a, 'b> {
     sluice: &'a Sluice<'b>,
     branch: &'a str,
-}
-
-/// The push that `target` names, from what to what.
-pub fn push_of(target: &str) -> Option<(Rev, Rev)> {
-    let (_, moves) = target.rsplit_once(' ')?;
-    let (from, to) = moves.split_once("..")?;
-    Some((Rev::new(from), Rev::new(to)))
-}
-
-/// The act that pushes `branch` from `from` to `to`.
-pub fn push(branch: &str, from: &Rev, to: &Rev) -> Begin {
-    Begin {
-        kind: ActKind::PushRef,
-        target: format!("refs/heads/{branch} {from}..{to}"),
-    }
 }
 
 /// An old branch moved aside, so that its name is free.
@@ -81,22 +66,7 @@ fn aside_of(act: &OpenAct) -> Option<Aside> {
     })
 }
 
-/// Whether the push from `from` to `to` happened, by where the branch is, `at`,
-/// and by `holds`, whether a revision's history holds another.
-pub fn look_at_push(
-    at: Option<Rev>,
-    from: &Rev,
-    to: &Rev,
-    holds: impl FnOnce(&Rev, &Rev) -> Result<bool>,
-) -> Result<Looked> {
-    Ok(match at {
-        Some(at) if at == *from => Looked::NotDone,
-        Some(at) if at == *to || holds(&at, to)? => Looked::Happened(ActCame::done()),
-        at => Looked::Happened(came_of(&Landed::Elsewhere(at))),
-    })
-}
-
-/// What a push of a landing came to, as its act.
+/// What a move of a branch came to, as its act.
 pub(crate) fn came_of(landed: &Landed) -> ActCame {
     match landed {
         Landed::Moved => ActCame::done(),
@@ -109,46 +79,21 @@ pub(crate) fn came_of(landed: &Landed) -> ActCame {
 }
 
 impl Hand for Left<'_, '_> {
-    /// The push of a landing that still stands is made as it was decided.
-    /// Any other act needs what its asker holds, who makes it again.
-    fn run(&self, act: &OpenAct) -> Result<ActCame> {
-        let sluice = self.sluice;
-        let line = sluice.read_line(self.branch)?;
-        let push = push_of(&act.target).filter(|_| act.kind == ActKind::PushRef);
-        let stands = |(from, to): &(Rev, Rev)| {
-            let landing = line.doc.landing.as_ref();
-            landing.is_some_and(|l| l.from == *from && l.to == *to) && line.left_landing().is_none()
-        };
-        let Some((from, to)) = push.filter(stands) else {
-            return Ok(ActCame::failed("nothing asks for it as it was begun"));
-        };
-        if !sluice.seams.branch.holds(&to)? {
-            return Ok(ActCame::failed(
-                "its commit is in the clone of another host",
-            ));
-        }
-        let by: Holder = sluice.holder(&line);
-        let landed = sluice.seams.branch.move_to(self.branch, &by, &from, &to)?;
-        Ok(came_of(&landed))
+    /// An act needs what its asker holds, who makes it again.
+    fn run(&self, _: &OpenAct) -> Result<ActCame> {
+        Ok(ActCame::failed("nothing asks for it as it was begun"))
     }
 
     fn look(&self, act: &OpenAct) -> Result<Looked> {
-        if let Some(aside) = aside_of(act) {
-            return Ok(match self.sluice.stands_aside(self.branch, &aside)? {
-                true => Looked::Happened(ActCame::done()),
-                false => Looked::NotDone,
-            });
-        }
-        let push = push_of(&act.target).filter(|_| act.kind == ActKind::PushRef);
-        let Some((from, to)) = push else {
+        let Some(aside) = aside_of(act) else {
             return Ok(Looked::Unknown(
                 "it stopped before its end was known".into(),
             ));
         };
-        let branch = self.sluice.seams.branch;
-        branch.ask(self.branch)?;
-        let at = branch.held(self.branch)?;
-        look_at_push(at, &from, &to, |tip, rev| branch.contains(tip, rev))
+        Ok(match self.sluice.stands_aside(self.branch, &aside)? {
+            true => Looked::Happened(ActCame::done()),
+            false => Looked::NotDone,
+        })
     }
 }
 
@@ -182,6 +127,12 @@ impl Sluice<'_> {
             self.finish_act(branch, act)?;
         }
         Ok(())
+    }
+
+    /// Whether a move aside of `branch` has no recorded end.
+    pub(crate) fn moves_aside(&self, branch: &str) -> Result<bool> {
+        let open = self.read_line(branch)?.doc.open_acts;
+        Ok(open.iter().any(|act| aside_of(act).is_some()))
     }
 
     /// Finish the move aside of `branch` that a stopped process left with no

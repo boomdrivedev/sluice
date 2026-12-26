@@ -35,12 +35,12 @@ use sluice_seams::{
     Driver, Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, Hand, Holder,
     HostCopy, HostRun, KeptHere, KeptOutTask, Landed, LandingCommit, LastResult, Listed, Listing,
     Looked, Merges, Moved, Network, NextNumber, NotRun, Notification, OpenAct, Outcome, Over, Own,
-    Part, Place, PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure,
-    ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest,
-    Running, Session, SessionPlace, Setting, Settings, SettingsRefusal, Signed, SignedRun,
-    Snapshot, Source, StartFailed, State, Stopped, StoreCommit, StoreEvent, Submitter, Taken,
-    TaskLog, TaskProgress, TaskResult, TaskState, Tests, Tree as SettingsTree, TreeRead,
-    Unanswered, WorkflowsOf, Written,
+    Part, Place, PreviewPlace, Progress, Proof, Pushing, ReadRefused, Reading, Reads,
+    ReleaseFailure, ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs,
+    RunReport, RunRequest, Running, Session, SessionPlace, Setting, Settings, SettingsRefusal,
+    Signed, SignedRun, Snapshot, Source, StartFailed, State, Stopped, StoreCommit, StoreEvent,
+    Submitter, Taken, TaskLog, TaskProgress, TaskResult, TaskState, Tests, Tree as SettingsTree,
+    TreeRead, Unanswered, WorkflowsOf, Written,
 };
 
 /// A lock of the fakes' shared state, which a thread's panic does not
@@ -647,6 +647,8 @@ struct Inner {
     interfere: usize,
     /// What another process does before the next commit.
     before_commit: Option<BeforeCommit>,
+    /// What happens once the next push of a branch is on its way.
+    before_move: Option<BeforeCommit>,
     /// The head that the next submission is written with.
     submits: Option<Rev>,
     // the deliveries of each drive's store
@@ -2341,6 +2343,24 @@ impl World {
         World::put(&mut inner, branch, changes);
     }
 
+    /// `then` happens once, when the next push of a branch is on its way and
+    /// did not reach the remote yet.
+    pub fn before_move(&self, then: impl FnOnce(&World) + Send + 'static) {
+        self.0.locked().before_move = Some(Box::new(then));
+    }
+
+    /// The process on `host` ends, and what it knew of its own leads with it.
+    pub fn restarts(&self, host: &str) {
+        self.0.locked().own.retain(|(of, _), _| of != host);
+    }
+
+    /// The process that works here stops, as a crash has it.
+    fn stops(inner: &mut Inner) {
+        inner.crash = None;
+        let host = inner.host.clone();
+        inner.own.retain(|(of, _), _| *of != host);
+    }
+
     /// Writes `event` into `branch` with no decision, as a computer that can
     /// write the store may.
     pub fn says(&self, branch: &str, event: Event) {
@@ -3066,6 +3086,34 @@ impl World {
         if own || inner.signer.is_none() {
             inner.results.extend(run.lines.iter().flat_map(to_line));
         }
+    }
+
+    /// Whether the store passes over one of `events`, which are of `line`.
+    fn falls(inner: &Inner, line: &BranchLine, events: &[Event], files: &Brought) -> bool {
+        let (mut line, mut numbers) = (line.clone(), inner.numbers.clone());
+        let mut next = inner.next_id;
+        events.iter().any(|event| {
+            let place = EventPlace {
+                client: &inner.host,
+                number: &|id| numbers.get(id).copied(),
+                next,
+                files,
+            };
+            let counts = match event {
+                Event::AgentRunFinished(_)
+                | Event::BranchGatesChanged(_)
+                | Event::SubmissionNumberingStarted(_) => true,
+                Event::RunResultSigned(e) if e.claim_event_id.is_none() => true,
+                _ => read(&mut line, event, place),
+            };
+            if let Event::WorkSubmitted(e) = event {
+                if !numbers.contains_key(&e.submission_id) {
+                    numbers.insert(e.submission_id.clone(), next);
+                    next += 1;
+                }
+            }
+            !counts
+        })
     }
 
     /// `event`, which this host's copy of the store wrote, gets its place in
@@ -4339,7 +4387,7 @@ impl Branch for FakeBranch {
             return Ok(Taken::Named);
         }
         if inner.crash == Some(Crash::BeforeLeadRef) {
-            inner.crash = None;
+            World::stops(&mut inner);
             bail!("crashed before {branch}'s lead ref was written");
         }
         let key = (inner.host.clone(), branch.to_string());
@@ -4367,7 +4415,7 @@ impl Branch for FakeBranch {
         }
         inner.leads.insert(branch.into(), by.clone());
         if inner.crash == Some(Crash::AfterLeadRef) {
-            inner.crash = None;
+            World::stops(&mut inner);
             bail!("crashed after {branch}'s lead ref was written");
         }
         inner.leads_held.insert(key, Some(by.clone()));
@@ -4377,9 +4425,13 @@ impl Branch for FakeBranch {
     /// On a remote, the branch and its lead ref are checked and moved in one
     /// step; a branch in the host's own refs is moved alone.
     fn move_to(&self, branch: &str, by: &Holder, expected: &Rev, to: &Rev) -> Result<Landed> {
+        let then = self.0 .0.locked().before_move.take();
+        if let Some(then) = then {
+            then(&self.0);
+        }
         let mut inner = self.0 .0.locked();
         if inner.crash == Some(Crash::BeforeMove) {
-            inner.crash = None;
+            World::stops(&mut inner);
             bail!("crashed before moving {branch}");
         }
         let pushed = match World::push(&mut inner, branch, by, expected, Some(to)) {
@@ -4404,7 +4456,7 @@ impl Branch for FakeBranch {
         });
         let landed = World::pushed(&mut inner, branch, pushed);
         if inner.crash == Some(Crash::AfterMove) {
-            inner.crash = None;
+            World::stops(&mut inner);
             bail!("crashed after moving {branch}");
         }
         Ok(landed)
@@ -4437,7 +4489,7 @@ impl Branch for FakeBranch {
     fn set_aside(&self, branch: &str, to: &str, by: &Holder, expected: &Rev) -> Result<Landed> {
         let mut inner = self.0 .0.locked();
         if inner.crash == Some(Crash::BeforeMove) {
-            inner.crash = None;
+            World::stops(&mut inner);
             bail!("crashed before moving {branch} aside");
         }
         if inner.refs.contains_key(to) {
@@ -4459,7 +4511,7 @@ impl Branch for FakeBranch {
         }
         let landed = World::pushed(&mut inner, branch, pushed);
         if inner.crash == Some(Crash::AfterMove) {
-            inner.crash = None;
+            World::stops(&mut inner);
             bail!("crashed after moving {branch} aside");
         }
         Ok(landed)
@@ -4748,6 +4800,7 @@ impl Tests for FakeTests {
             return Err(AtBound.into());
         }
         if std::mem::take(&mut inner.crash_start) {
+            World::stops(&mut inner);
             bail!("crashed before starting a run in {}", request.place.name);
         }
         if let Some(words) = &inner.start_fails {
@@ -4792,7 +4845,7 @@ impl Tests for FakeTests {
         });
         let run = RunHandle(format!("run-{}", inner.runs.len() - 1));
         if inner.crash == Some(Crash::AfterStart) {
-            inner.crash = None;
+            World::stops(&mut inner);
             return Err(Stopped(format!(
                 "crashed after starting a run in {}",
                 request.place.name
@@ -4956,11 +5009,11 @@ impl Tests for FakeTests {
         let mut inner = self.0 .0.locked();
         let path = format!("dispatching {} for {}", launch.pool, launch.claim);
         if inner.crash == Some(Crash::BeforeDispatch) {
-            inner.crash = None;
+            World::stops(&mut inner);
             return Err(Stopped(format!("crashed before {path}")).into());
         }
         if inner.crash == Some(Crash::AfterDispatch) {
-            inner.crash = None;
+            World::stops(&mut inner);
             inner.launches.push(launch.clone());
             return Err(Stopped(format!("crashed after {path}")).into());
         }
@@ -5563,7 +5616,7 @@ impl Checkout for FakeCheckout {
         let host = inner.host.clone();
         inner.place_host.insert(name.into(), host);
         if inner.crash == Some(Crash::AfterCheckout) {
-            inner.crash = None;
+            World::stops(&mut inner);
             return Err(Stopped(format!("crashed after making {name}")).into());
         }
         Ok(Place {
@@ -5761,7 +5814,7 @@ impl Checkout for FakeCheckout {
         self.drop_place(name);
         let mut inner = self.0 .0.locked();
         if inner.crash == Some(Crash::AfterRelease) {
-            inner.crash = None;
+            World::stops(&mut inner);
             return Err(Stopped(format!("crashed after releasing {name}")).into());
         }
         Ok(())
@@ -6028,6 +6081,7 @@ impl Driver for FakeDriver {
         }
         inner.delivered.push(notification.clone());
         if std::mem::take(&mut inner.crash_notify) {
+            World::stops(&mut inner);
             bail!("crashed after delivering {}", notification.id);
         }
         Ok(Delivery::Handed {
@@ -6088,10 +6142,13 @@ impl State for FakeState {
         })
     }
 
-    fn keep_own(&self, branch: &str, own: &Own) -> Result<()> {
+    fn change_own(&self, branch: &str, change: &mut dyn FnMut(&mut Own)) -> Result<()> {
         let mut inner = self.0 .0.locked();
+        let on_remote = !World::kept(&inner, branch).starts_with("here@");
         let key = (inner.host.clone(), branch.to_string());
-        inner.own.insert(key, own.clone());
+        let own = inner.own.entry(key).or_default();
+        own.on_remote = on_remote;
+        change(own);
         Ok(())
     }
 
@@ -6304,6 +6361,7 @@ impl State for FakeState {
         let mut inner = self.0 .0.locked();
         if inner.crash_writes > 0 {
             inner.crash_writes -= 1;
+            World::stops(&mut inner);
             bail!("crashed before writing {branch}'s records");
         }
         if inner.interfere > 0 {
@@ -6320,12 +6378,23 @@ impl State for FakeState {
             return Ok(Written::Refused);
         }
         let client = inner.host.clone();
+        let own = inner.own.get(&(client.clone(), branch.to_string()));
+        let out = own.is_some_and(|own| own.push == Pushing::Out);
+        let cancels = |e: &Event| matches!(e, Event::LandingCancelled(_));
+        if out && !commit.push_out && commit.events.iter().any(cancels) {
+            return Ok(Written::Refused);
+        }
         for event in &mut commit.events {
             if let (Event::WorkSubmitted(e), Some(head)) = (event, inner.submits.take()) {
                 e.head_revision = head.0;
             }
         }
         let mut line = BranchLine::load(branch, read)?;
+        // A branch that the store orders has all of a commit or none of it.
+        let ordered = !World::kept(&inner, branch).starts_with("here@");
+        if ordered && World::falls(&inner, &line, &commit.events, &commit.files) {
+            return Ok(Written::Refused);
+        }
         for event in &commit.events {
             World::stands(&mut inner, &mut line, event, &commit.files);
         }
@@ -6335,7 +6404,15 @@ impl State for FakeState {
             let texts = printed.run.iter().chain(printed.checks.values()).cloned();
             inner.logs.extend(at.zip(texts));
         }
-        for kept in commit.submitters {
+        for mut kept in commit.submitters {
+            // The store's order gave the number.
+            let number = commit.events.iter().find_map(|event| match event {
+                Event::WorkSubmitted(e) if e.head_revision == kept.head.0 => {
+                    inner.numbers.get(&e.submission_id).copied()
+                }
+                _ => None,
+            });
+            kept.submission = number.unwrap_or(kept.submission);
             let here = inner.kept_here.entry((client.clone(), branch.into()));
             here.or_default().submitters.insert(kept.submission, kept);
         }

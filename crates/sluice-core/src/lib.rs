@@ -47,8 +47,8 @@ use std::sync::Mutex;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
 use sluice_seams::{
-    Approvals, Branch, Checkout, Deliveries, Driver, Listed, Listing, Quarantine, ReadRefused, Rev,
-    State, StoreCommit, Tests, Written,
+    Approvals, Branch, Checkout, Deliveries, Driver, Listed, Listing, Pushing, Quarantine,
+    ReadRefused, Rev, State, StoreCommit, Tests, Written,
 };
 
 use tracing::debug;
@@ -564,10 +564,13 @@ impl<'a> Sluice<'a> {
                 events: with.pending.clone(),
                 files: with.brought.clone(),
                 submitters: with.submitters.clone(),
+                push_out: line.own.push == Pushing::Out,
             },
         )?;
         if let Written::Written(_) = written {
-            state.keep_own(branch, &with.own)?;
+            state.change_own(branch, &mut |own| {
+                with.pending.iter().for_each(|event| own.says(event));
+            })?;
             // Each step and each submission this write ended is sent once,
             // by whichever process wrote it (the design of
             // `sluice-traces-each-submission`, decision 4).

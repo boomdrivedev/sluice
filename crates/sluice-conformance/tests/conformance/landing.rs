@@ -51,7 +51,7 @@ fn a_submissions_work_is_on_its_branch_once_the_branch_holds_its_landing() {
     // The branch moved and the write confirming it failed: the record
     // still says landing, and the work is on the branch all the same,
     // past a commit added on top.
-    h.w().crash_next_write();
+    h.w().crash(Crash::AfterMove);
     assert!(h.sluice().step(BRANCH).is_err());
     assert_eq!(h.sub(one).state, State::Landing);
     let landing = h.tip();

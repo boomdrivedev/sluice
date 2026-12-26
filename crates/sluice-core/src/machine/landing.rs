@@ -36,7 +36,9 @@ pub struct Clear {
 /// left the queue. A combination under test goes once one of its submissions
 /// was withdrawn or waits for an approval.
 pub(super) fn clear(draft: &mut Draft, clear: &Clear) {
-    if draft.line.left_landing().is_some() {
+    // Whoever is to leave leaves before anything is chosen or formed.
+    let_go(draft);
+    if draft.line.left_landing().is_some() && !draft.pushes() {
         draft.change(Change::LandingDropped(WhyDropped::Left));
     }
     let line = &draft.line;
@@ -642,15 +644,12 @@ pub enum Came {
 /// of it is to leave, or this process did not read the branch yet.
 pub(super) fn push(draft: &mut Draft) {
     answer(draft);
-    let doc = &draft.line.doc;
-    let (Some(landing), Some(id), Some(term)) =
-        (&doc.landing, &doc.named.landing, draft.line.own.term)
-    else {
+    let Some(push) = push_of(&draft.line) else {
         return;
     };
     // Its start has its place in the order before anything is pushed.
     let own = &draft.line.own;
-    let began = |e: &Event| matches!(e, Event::LandingStarted(e) if e.landing_id == *id);
+    let began = |e: &Event| matches!(e, Event::LandingStarted(e) if e.landing_id == push.landing);
     if own.push != Pushing::Free || own.waiting.iter().any(began) {
         return;
     }
@@ -660,14 +659,20 @@ pub(super) fn push(draft: &mut Draft) {
     if unanswered.is_some_and(|tries| super::log::still_waits(tries, 1, &draft.turn.at)) {
         return;
     }
-    let push = LandingPush {
-        landing: id.clone(),
-        from: landing.from.clone(),
-        to: landing.to.clone(),
-        term,
-    };
     let act = Act::new(draft.act_id(), within(ActKind::PushRef), Job::Push(push));
     draft.reads.push(act);
+}
+
+/// The push of the open landing of `line` that this process makes in its term;
+/// none where it leads none, or no landing is open.
+pub fn push_of(line: &Line) -> Option<LandingPush> {
+    let landing = line.doc.landing.as_ref()?;
+    Some(LandingPush {
+        landing: line.doc.named.landing.clone()?,
+        from: landing.from.clone(),
+        to: landing.to.clone(),
+        term: line.own.term?,
+    })
 }
 
 /// The push of a landing ended. Where its answer is not known, it can still
@@ -686,6 +691,9 @@ pub(super) fn push_ended(draft: &mut Draft, push: &LandingPush, end: &End<Outcom
         End::Done(Outcome::Pushed(came)) => {
             let (from, to) = (push.from.clone(), push.to.clone());
             let came = came.clone();
+            if !matches!(came, Came::LeadLost) {
+                draft.line.own.push = Pushing::Free;
+            }
             pushed(draft, &Pushed { from, to, came });
         }
         _ => super::facts::take_lead(draft, push.term),

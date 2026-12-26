@@ -3641,6 +3641,9 @@ pub struct StoreCommit {
     pub files: Brought,
     /// The submitters that this computer alone keeps.
     pub submitters: Vec<KeptSubmitter>,
+    /// They were decided while a push of the open landing was out. Any other
+    /// write that cancels the landing is refused while one is.
+    pub push_out: bool,
 }
 
 /// One write: whole files replaced, bytes appended to logs, and files
@@ -3759,9 +3762,12 @@ pub trait State {
     /// the branch's events that wait for their place in the store's order.
     fn own(&self, branch: &str) -> Result<Own>;
 
-    /// Keep `own` as what this process knows of its lead of the branch, while
-    /// it runs. The events that wait are the store's to know.
-    fn keep_own(&self, branch: &str, own: &Own) -> Result<()>;
+    /// Change what this process knows of its lead of the branch, whole: no
+    /// other change comes between. The events that wait are the store's to
+    /// know. Once this returns for a push that goes out, each write that was
+    /// decided before it stands or is refused, so whoever reads the branch
+    /// now sees all that the push can rest on.
+    fn change_own(&self, branch: &str, change: &mut dyn FnMut(&mut Own)) -> Result<()>;
 
     /// The number of the submission of the branch's repository that has the
     /// unique id `id`; none for one that the store does not hold.

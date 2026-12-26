@@ -702,6 +702,7 @@ impl State for StoreState {
             read_at: Some(commit.read_at),
             events,
             brought: commit.files,
+            push_out: commit.push_out,
         };
         if !self.queue(&held, &key, request)? {
             return Ok(Written::Refused);
@@ -754,6 +755,7 @@ impl State for StoreState {
                 read_at: None,
                 events: vec![fact],
                 brought: Brought::default(),
+                push_out: false,
             };
             if !self.queue(&held, &key, commit)? {
                 bail!("{key}: a fact that rests on nothing was passed over");
@@ -771,10 +773,12 @@ impl State for StoreState {
         })
     }
 
-    fn keep_own(&self, branch: &str, own: &Own) -> Result<()> {
+    fn change_own(&self, branch: &str, change: &mut dyn FnMut(&mut Own)) -> Result<()> {
         let held = self.held()?;
         let key = self.key(&held, branch)?;
-        held.queues.keep_own(&key, own);
+        if held.queues.change_own(&key, change) {
+            self.stores.block_on(held.queues.settle(&key))?;
+        }
         Ok(())
     }
 

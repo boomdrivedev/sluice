@@ -28,14 +28,13 @@ use sluice_seams::connected::{Connected, Presence};
 use sluice_seams::{
     read_refused, ActCame, ActKind, AtBound, Contested, Delivery, FailedBy, Formed, Holder,
     HostCopy, Job, Landed, LandingCommit, Limits, Moved, NotRun, Notification, Outcome, Over, Part,
-    Progress, ReadRefused, Reading, Reads, Refusals, Rev, RunHandle, RunKind, RunReport,
+    Progress, Pushing, ReadRefused, Reading, Reads, Refusals, Rev, RunHandle, RunKind, RunReport,
     RunRequest, SettingsRefusal, SignedRun, Source, StartFailed, Submitter, Taken, TasksHeld,
-    TasksOf, Written,
+    TasksOf, Tries, Written,
 };
 use tracing::{info, info_span, warn};
-use weir_decide::Message;
+use weir_decide::{Act, Message};
 
-use crate::acts;
 use crate::deliveries::{
     confirmed_line, handed_line, store_name, DriveStore, StoreKey, StoreReader,
 };
@@ -61,7 +60,7 @@ use crate::records::{
     Recorded, ResultLine, RunState, Submission, SystemRun,
 };
 use crate::refused::Refusal;
-use crate::turns::{not_its_own, Unsettled};
+use crate::turns::{new_id, not_its_own, Unsettled};
 use settings_check::GateRead;
 
 use crate::release::{ReleaseOutcome, Releasing, RELEASING_FOR};
@@ -602,6 +601,11 @@ impl Sluice<'_> {
             round.record("sluice.step", "releasing");
             return Ok(Step::Stepped);
         }
+        // Its push of an open landing found that another host leads.
+        if !self.seams.state.own(branch)?.moved {
+            round.record("sluice.step", "elsewhere");
+            return Ok(Step::Led);
+        }
         // A landing of the base that this branch follows is taken in before
         // anything is decided
         // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
@@ -861,8 +865,12 @@ impl Sluice<'_> {
     pub(crate) fn leads(&self, branch: &str, mut line: Line) -> Result<bool> {
         let client = self.client();
         let named = self.seams.branch.lead(branch)?;
-        if !self.leads_now(&line) {
+        // A round makes its push while it holds the branch's lock, so one that
+        // is out here has an end that nobody read, and it can still arrive.
+        let stray = line.own.push == Pushing::Out;
+        if stray || !self.leads_now(&line) {
             let above = match &named {
+                _ if stray => line.doc.take,
                 // This copy of the store led it by a count that these records
                 // do not hold.
                 Some(h) if h.client == client => h.take,
@@ -880,6 +888,9 @@ impl Sluice<'_> {
             if taken.is_empty() || !matches!(self.write(&line)?, Written::Written(_)) {
                 return Ok(false);
             }
+            if stray {
+                self.note_unanswered(branch)?;
+            }
             line = self.read_line(branch)?;
         }
         // The take decides nothing before it has its place in the order, and
@@ -890,6 +901,11 @@ impl Sluice<'_> {
         }
         let by = self.holder(&line);
         if line.own.moved && (!line.own.on_remote || named.as_ref() == Some(&by)) {
+            return Ok(true);
+        }
+        // No push moves a branch that is gone, and it has no lead ref.
+        if self.seams.branch.held(branch)?.is_none() {
+            self.moved(&mut line)?;
             return Ok(true);
         }
         let over = Over::Store(&line.doc.clients);
@@ -907,8 +923,11 @@ impl Sluice<'_> {
 
     /// The lead ref of `line`'s branch names this process's term.
     fn moved(&self, line: &mut Line) -> Result<()> {
+        let term = line.own.term;
         line.own.moved = true;
-        self.seams.state.keep_own(&line.branch, &line.own)
+        self.seams.state.change_own(&line.branch, &mut |own| {
+            own.moved |= own.term == term;
+        })
     }
 
     /// Who leads `line`'s branch where that lead's store does not sync with
@@ -1301,16 +1320,18 @@ impl Sluice<'_> {
         if line.left_landing().is_some() {
             return self.drop_landing(branch).map(|()| true);
         }
-        if intent.refused.is_some() {
-            let now = self.now();
-            let due = self
-                .seams
-                .state
-                .held_pushed(branch)?
-                .is_none_or(|at| !still_waits(&at, MINUTE.as_secs_f64(), &now));
-            if !due {
-                return Ok(true);
+        let due = match intent.refused {
+            None => true,
+            Some(_) => {
+                let last = self.seams.state.held_pushed(branch)?;
+                let now = self.now();
+                last.is_none_or(|at| !still_waits(&at, MINUTE.as_secs_f64(), &now))
             }
+        };
+        // One that this process did not read the branch for is read at once:
+        // only then can a submission leave it.
+        if !due && line.own.push != Pushing::Unread {
+            return Ok(true);
         }
         let span = info_span!(
             "sluice.land",
@@ -1346,6 +1367,8 @@ impl Sluice<'_> {
             }
         }
         let found = self.seams.branch.held(branch)?;
+        // The push that this round makes, where it makes one.
+        let mut out = None;
         let moved = match &found {
             // Moved by a step that stopped before recording it.
             Some(f) if *f == intent.to => Landed::Moved,
@@ -1365,22 +1388,21 @@ impl Sluice<'_> {
                     })?;
                     return Ok(true);
                 }
-                let pushed = RefCell::new(None);
-                let by = self.holder(&line);
-                let begin = acts::push(branch, &intent.from, &intent.to);
-                self.act(branch, &begin, &|| {
-                    let to = &intent.to;
-                    let landed = self.seams.branch.move_to(branch, &by, &intent.from, to)?;
-                    let came = acts::came_of(&landed);
-                    *pushed.borrow_mut() = Some(landed);
-                    Ok(came)
-                })?;
-                match pushed.into_inner() {
-                    Some(landed) => landed,
-                    // Another thread made it, and the next round reads the
-                    // branch.
-                    None => return Ok(true),
+                // An earlier term's push can change nothing any more.
+                if line.own.push == Pushing::Unread {
+                    self.set_push(&line, Pushing::Free, true)?;
                 }
+                if !due {
+                    return Ok(true);
+                }
+                let Some(act) = self.push_begins(branch)? else {
+                    return Ok(true);
+                };
+                out = Some(act);
+                let by = self.holder(&line);
+                self.seams
+                    .branch
+                    .move_to(branch, &by, &intent.from, &intent.to)?
             }
             // Moved, then moved again before the landing was recorded: it
             // is in the branch's history all the same.
@@ -1398,15 +1420,30 @@ impl Sluice<'_> {
             }
         }
         let write = |came: Came| {
-            let pushed = landing::Pushed {
-                from: intent.from.clone(),
-                to: intent.to.clone(),
-                came,
+            let ended = match &out {
+                Some(act) => Message::Ended {
+                    act: act.clone(),
+                    end: weir_decide::End::Done(machine::Outcome::Pushed(came.clone())),
+                },
+                None => {
+                    let (from, to) = (intent.from.clone(), intent.to.clone());
+                    let came = came.clone();
+                    self.asked(branch, Request::Pushed(landing::Pushed { from, to, came }))
+                }
             };
-            self.update(branch, |l| {
-                let changes = self.settle(l, &now, Request::Pushed(pushed.clone()))?;
-                Ok(!changes.is_empty())
-            })
+            let written = self.update(branch, |l| {
+                Ok(!self.decided(l, &now, &ended)?.changes.is_empty())
+            });
+            if out.is_some() {
+                // The branch is read again where the end is not written, and
+                // where another host leads.
+                let push = match (&written, &came) {
+                    (Err(_), _) | (_, Came::LeadLost) => Pushing::Unread,
+                    _ => Pushing::Free,
+                };
+                self.set_push(&line, push, !matches!(came, Came::LeadLost))?;
+            }
+            written
         };
         match moved {
             Landed::Moved => {
@@ -1491,12 +1528,95 @@ impl Sluice<'_> {
                 write(Came::LeadLost)?;
                 Ok(false)
             }
-            // The next step reads the branch, which says whether it landed.
+            // It can still arrive, so this process leads on in a new term, in
+            // which the next round reads the branch.
             Landed::Unanswered(words) => {
                 span.record("sluice.outcome", "unanswered");
+                self.push_unanswered(branch, &words)?;
                 bail!("landing on {branch}: {words}")
             }
         }
+    }
+
+    /// What this process knows of its push of the open landing is `push` from
+    /// now on, in the term that `line` was read in; `leads` where the
+    /// remote did not say that another host does, else the lead ref is read before anything is decided.
+    fn set_push(&self, line: &Line, push: Pushing, leads: bool) -> Result<()> {
+        let term = line.own.term;
+        self.seams.state.change_own(&line.branch, &mut |own| {
+            if own.term == term {
+                own.push = push;
+                own.moved &= leads;
+                if push == Pushing::Free {
+                    own.unanswered = None;
+                }
+            }
+        })
+    }
+
+    /// Ask for the push of the branch's open landing: from here until its end
+    /// nothing cancels the landing, and who asks to leave it waits. None where
+    /// it is not pushed now, as where somebody left it first.
+    fn push_begins(&self, branch: &str) -> Result<Option<Act<machine::Job>>> {
+        let mut asked = None;
+        self.update(branch, |l| {
+            let push = self.asked(branch, Request::Push);
+            let acts = self.decided(l, &self.now(), &push)?.acts;
+            asked = acts
+                .into_iter()
+                .find(|act| matches!(act.job(), machine::Job::Push(_)));
+            Ok(())
+        })?;
+        let Some(act) = asked else {
+            return Ok(None);
+        };
+        let before = self.read_line(branch)?;
+        self.seams.state.change_own(branch, &mut |own| {
+            if own.term == before.own.term {
+                own.push = Pushing::Out;
+            }
+        })?;
+        // What was decided before that stands by now.
+        let line = self.read_line(branch)?;
+        let same = landing::push_of(&line).map(machine::Job::Push);
+        let cancels = |e: &NamedEvent| matches!(e, NamedEvent::LandingCancelled(_));
+        if self.leads_now(&line)
+            && same.as_ref() == Some(act.job())
+            && !line.own.waiting.iter().any(cancels)
+        {
+            return Ok(Some(act));
+        }
+        self.set_push(&before, Pushing::Free, true)?;
+        Ok(None)
+    }
+
+    /// The push of the branch's open landing has no end that is known: this
+    /// process takes a new term, and once the lead ref names that, the push
+    /// can change nothing.
+    fn push_unanswered(&self, branch: &str, words: &str) -> Result<()> {
+        let now = self.now();
+        self.update(branch, |l| {
+            let Some(push) = landing::push_of(l) else {
+                return Ok(());
+            };
+            let id = new_id(&self.peer.name, branch);
+            let within = machine::act::within(ActKind::PushRef);
+            let ended = Message::Ended {
+                act: Act::new(id, within, machine::Job::Push(push)),
+                end: weir_decide::End::Unknown(words.into()),
+            };
+            self.decided(l, &now, &ended)?;
+            Ok(())
+        })?;
+        self.note_unanswered(branch)
+    }
+
+    /// One more push of `branch` in a row had no end that is known.
+    fn note_unanswered(&self, branch: &str) -> Result<()> {
+        let now = self.now();
+        self.seams.state.change_own(branch, &mut |own| {
+            own.unanswered = Some(Tries::again(own.unanswered.take(), &now));
+        })
     }
 
     /// Drop the landing of `branch` that one of its submissions left: the
@@ -2839,7 +2959,8 @@ impl Sluice<'_> {
         let told_before = told(&line);
         self.drop_withdrawn(&mut line, &awaiting, &now)?;
         if let Some(landing) = &line.doc.landing {
-            if landing.refused.is_none() {
+            // The next push waits after pushes that had no answer.
+            if landing.refused.is_none() && line.own.unanswered.is_none() {
                 bail!("{branch} has a landing left unfinished");
             }
             // While the forge's refusal of the branch's landing stands,

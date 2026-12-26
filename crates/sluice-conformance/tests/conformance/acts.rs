@@ -1,11 +1,13 @@
-//! The acts outside a branch's queue: each begins with an event that stands
-//! before it is made, and ends with one, whatever stops between the two
+//! The push of a landing: its start stands before it is made, its end is what
+//! the branch then holds, whatever stops between the two, and nothing cancels
+//! the landing while a push of it is out
 //! (`an-act-with-no-recorded-end-is-looked-at-before-it-is-repeated`).
 
-use sluice_conformance::{Crash, Harness, Rig, BRANCH};
+use sluice_conformance::{policy, Crash, Harness, Rig, BRANCH};
 use sluice_core::records::State;
+use sluice_core::Requester;
 use sluice_events::Event;
-use sluice_seams::{ActKind, OpenAct};
+use sluice_fakes::Fakes;
 
 /// A bolt whose one submission passed, with its landing not pushed yet.
 fn ready() -> (Harness, u64) {
@@ -16,50 +18,46 @@ fn ready() -> (Harness, u64) {
     (h, one)
 }
 
-/// Each act's beginning and end that the store holds, by the act's id, in
-/// order: what it does and acts on, then how it ended.
-fn acts(h: &Harness) -> Vec<(String, String)> {
-    let mut found = Vec::new();
-    for event in h.w().events() {
-        match event {
-            Event::ExternalCallStarted(e) => {
-                found.push((e.call_id, format!("{:?} {}", e.call_type, e.target)));
-            }
-            Event::ExternalCallFinished(e) => found.push((e.call_id, format!("{:?}", e.outcome))),
-            _ => {}
-        }
-    }
-    found
+/// Each start and end of a landing that the store holds, in order: the
+/// landing's id, and what is said of it.
+fn landings(h: &Harness) -> Vec<(String, &'static str)> {
+    let said = |event| match event {
+        Event::LandingStarted(e) => Some((e.landing_id, "started")),
+        Event::LandingPushRejected(e) => Some((e.landing_id, "refused")),
+        Event::LandingCancelled(e) => Some((e.landing_id, "cancelled")),
+        Event::LandingCompleted(e) => Some((e.landing_id, "landed")),
+        _ => None,
+    };
+    h.w().events().into_iter().filter_map(said).collect()
 }
 
-fn open(h: &Harness) -> Vec<OpenAct> {
-    h.doc().open_acts
+/// What is said of the landings, which are of one id.
+fn said_of_one(h: &Harness) -> Vec<&'static str> {
+    let said = landings(h);
+    assert!(said.windows(2).all(|two| two[0].0 == two[1].0), "{said:?}");
+    said.into_iter().map(|(_, said)| said).collect()
 }
 
 /// satisfies:
 /// `an-act-with-no-recorded-end-is-looked-at-before-it-is-repeated`: the
-/// push's beginning stands before anything is sent, with what it moves from
+/// landing's start stands before anything is sent, with what it moves from
 /// and to.
 #[test]
-fn an_acts_begin_is_recorded_before_it_runs() {
+fn a_landings_start_is_recorded_before_its_push() {
     let (h, _) = ready();
     let from = h.tip();
     h.w().crash(Crash::BeforeMove);
     assert!(h.sluice().step(BRANCH).is_err());
     assert_eq!(h.tip(), from, "nothing was pushed");
     let landing = h.doc().landing.expect("a landing decided");
-    let target = format!("refs/heads/{BRANCH} {from}..{}", landing.to);
-    let begun = open(&h);
-    assert_eq!(begun.len(), 1);
-    assert_eq!(
-        (begun[0].kind, &begun[0].target),
-        (ActKind::PushRef, &target)
-    );
+    assert_eq!(landing.from, from);
+    assert_eq!(said_of_one(&h), ["started"]);
 }
 
 /// satisfies: `a-branch-moves-only-from-the-revision-it-expects`,
 /// `an-act-with-no-recorded-end-is-looked-at-before-it-is-repeated`: stopped
-/// before the push or after it, the landing is pushed once.
+/// before the push or after it, the landing is pushed once, and its end is
+/// that of the landing that began.
 #[test]
 fn a_landing_is_never_done_twice() {
     for crash in [Crash::BeforeMove, Crash::AfterMove] {
@@ -69,30 +67,13 @@ fn a_landing_is_never_done_twice() {
         h.settle();
         assert_eq!(h.sub(one).state, State::Landed, "{crash:?}");
         assert_eq!(h.w().moves().len(), 1, "{crash:?}");
-        assert!(open(&h).is_empty(), "{crash:?}");
+        assert_eq!(said_of_one(&h), ["started", "landed"], "{crash:?}");
     }
 }
 
-/// An act with no recorded end keeps its id through a restart: its end is
-/// that of the act that began.
+/// A landing that the forge refuses is pushed again as the same landing.
 #[test]
-fn a_restart_keeps_the_id_of_an_act_with_no_end() {
-    for crash in [Crash::BeforeMove, Crash::AfterMove] {
-        let (h, _) = ready();
-        h.w().crash(crash);
-        assert!(h.sluice().step(BRANCH).is_err());
-        let begun = open(&h).remove(0).id;
-        h.settle();
-        let acts = acts(&h);
-        assert_eq!(acts.len(), 2, "{crash:?}: {acts:?}");
-        assert_eq!(acts[1], (begun, "Done".to_string()), "{crash:?}");
-    }
-}
-
-/// Each push of a landing that the forge refuses is an act of its own, with
-/// its own beginning and end.
-#[test]
-fn a_push_made_again_has_a_new_id_with_its_own_begin_and_end() {
+fn a_push_made_again_is_of_the_same_landing() {
     let (h, one) = ready();
     h.w().forge_refuses(BRANCH, Some("a rule refuses it"));
     h.step();
@@ -100,11 +81,63 @@ fn a_push_made_again_has_a_new_id_with_its_own_begin_and_end() {
     h.w().forge_refuses(BRANCH, None);
     h.settle();
     assert_eq!(h.sub(one).state, State::Landed);
-    let acts = acts(&h);
-    let ends: Vec<&str> = acts.iter().map(|(_, said)| said.as_str()).collect();
-    assert_eq!((ends[1], ends[3]), ("Failed", "Done"), "{acts:?}");
-    assert_eq!(acts.len(), 4, "{acts:?}");
-    assert_eq!(ends[0], ends[2], "the same push");
-    assert_eq!((&acts[0].0, &acts[2].0), (&acts[1].0, &acts[3].0));
-    assert_ne!(acts[0].0, acts[2].0, "each with an id of its own");
+    assert_eq!(said_of_one(&h), ["started", "refused", "landed"]);
+}
+
+/// Work whose push is on its way cannot leave: who withdraws it on the lead's
+/// computer waits for the push's end, and the work is told as landed alone.
+/// Where the forge refuses the push, it leaves then.
+#[test]
+fn a_withdrawal_during_a_push_waits_for_its_end() {
+    for refused in [None, Some("a rule refuses it")] {
+        let (h, one) = ready();
+        h.w().forge_refuses(BRANCH, refused);
+        h.w().before_move(move |world| {
+            let beside = Fakes::of(world.clone());
+            let asked = beside.sluice().withdraw(one, &Requester::Operator);
+            asked.unwrap().unwrap();
+        });
+        h.settle();
+        let (state, end, moves) = match refused {
+            None => (State::Landed, "landed", 1),
+            Some(_) => (State::Withdrawn, "cancelled", 0),
+        };
+        assert_eq!(h.sub(one).state, state);
+        assert_eq!(said_of_one(&h).last(), Some(&end));
+        assert_eq!(h.w().moves().len(), moves);
+    }
+}
+
+/// A lead that starts again reads the branch for a landing that it finds
+/// refused, so work that is withdrawn leaves it, whatever the forge says.
+#[test]
+fn a_withdrawal_leaves_a_refused_landing_after_a_restart() {
+    let (h, one) = ready();
+    h.w().forge_refuses(BRANCH, Some("a rule refuses it"));
+    h.step();
+    h.w().restarts("this-host");
+    h.withdraw(one, Requester::Operator);
+    for _ in 0..3 {
+        h.step();
+    }
+    assert_eq!(h.sub(one).state, State::Withdrawn);
+    assert_eq!(said_of_one(&h), ["started", "refused", "cancelled"]);
+}
+
+/// Work that no check reads, asked out while nobody led the branch, leaves
+/// before a landing beside the queue is chosen, so no round chooses it again.
+#[test]
+fn work_that_is_to_leave_begins_no_landing_beside_the_queue() {
+    let h = Harness::new(&policy(false, "fail", 4));
+    h.work("unit/w", "agent-w", &[("c/lib", Some("c2"))]);
+    h.submit("unit/w");
+    h.settle();
+    let before = landings(&h).len();
+    h.work("unit/d", "agent-d", &[("docs/guide.md", Some("guide"))]);
+    let d = h.submit("unit/d");
+    h.w().restarts("this-host");
+    h.withdraw(d, Requester::Operator);
+    h.step();
+    assert_eq!(h.sub(d).state, State::Withdrawn);
+    assert_eq!(landings(&h).len(), before, "nothing began");
 }

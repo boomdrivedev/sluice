@@ -5,7 +5,6 @@
 //! alone.
 
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
-use sluice_core::line::Line;
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{Candidate, CheckOutcome, Ended, Event, RunState, State, SystemRun};
 use sluice_core::{JobRead, JobStart, SignedResult, Unsigned};

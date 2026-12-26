@@ -326,6 +326,12 @@ impl Sluice<'_> {
         let Some(_lock) = self.seams.state.lock(branch)? else {
             return refused(AsideRefusal::Busy);
         };
+        // The end of a move that stopped on the way is the lead's to say.
+        if self.moves_aside(branch)? {
+            if let Err(lead) = self.lead_for(branch)? {
+                return refused(AsideRefusal::InUse(InUse::Led(lead.host)));
+            }
+        }
         if let Some(aside) = self.finish_aside(branch)? {
             return Ok(Tried::Came(Ok(aside)));
         }

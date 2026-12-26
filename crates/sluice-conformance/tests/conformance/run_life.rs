@@ -1325,9 +1325,10 @@ fn a_submission_with_an_owed_act_can_be_withdrawn() {
     h.w().crash(Crash::BeforeDispatch);
     assert!(lead(&h).step(BRANCH).is_err(), "the step stopped");
     assert_eq!(h.doc().open_acts.len(), 1);
+    // Asked of a process that leads nothing yet, and answered by the lead.
     h.withdraw(one, Requester::Operator);
-    assert_eq!(h.sub(one).state, State::Withdrawn);
     lead(&h).step(BRANCH).unwrap();
+    assert_eq!(h.sub(one).state, State::Withdrawn);
     assert!(h.doc().open_acts.is_empty());
     assert!(h.w().launches().is_empty(), "no job for it");
 }

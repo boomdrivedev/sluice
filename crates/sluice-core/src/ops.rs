@@ -925,7 +925,7 @@ impl Sluice<'_> {
             Ok(Request::Submit(submit.clone()))
         })?;
         let Turned { changes, line } = match turned {
-            Ok(turned) => turned,
+            Ok(turned) => self.numbered(&req.branch, turned)?,
             Err(Refusal::Submit(refused)) => return Ok(Some(Err(refused))),
             Err(Refusal::ReadAgain) => return Ok(None),
             Err(Refusal::KeptMoving(_)) => return Ok(Some(Err(kept_moving(req)))),
@@ -998,6 +998,30 @@ impl Sluice<'_> {
             head.takes = self.takes_open(&head.session.from.worktree, base)?;
         }
         Ok(())
+    }
+
+    /// A submit that is written, by the numbers that the store's order gave its
+    /// submissions: another branch's can have come first and taken the ones
+    /// that it was decided with.
+    fn numbered(&self, branch: &str, turned: Turned) -> Result<Turned> {
+        let Turned { mut changes, line } = turned;
+        let mut moved = false;
+        for change in &mut changes {
+            let Change::Submitted(new) = change else {
+                continue;
+            };
+            let Some(number) = self.seams.state.number_of(branch, &new.id)? else {
+                let id = &new.id;
+                bail!("{branch}: the submission {id} is written, and has no number yet");
+            };
+            moved |= number != new.submission;
+            new.submission = number;
+        }
+        let line = match moved {
+            true => self.read_line(branch)?,
+            false => line,
+        };
+        Ok(Turned { changes, line })
     }
 
     /// Give each of `heads` the next numbers of `branch`'s count, in order,
@@ -2774,12 +2798,15 @@ mod tests {
             Ok(sluice_seams::Own::default())
         }
 
-        fn keep_own(&self, _: &str, _: &sluice_seams::Own) -> Result<()> {
+        fn change_own(&self, _: &str, _: &mut dyn FnMut(&mut sluice_seams::Own)) -> Result<()> {
             Ok(())
         }
 
-        fn number_of(&self, _: &str, _: &str) -> Result<Option<u64>> {
-            Ok(None)
+        fn number_of(&self, branch: &str, id: &str) -> Result<Option<u64>> {
+            let line = Line::load(branch, Records::read(self, branch)?)?;
+            let mut subs = line.subs.values();
+            let of = subs.find(|s| s.uid.as_deref() == Some(id));
+            Ok(of.map(|s| s.id))
         }
 
         fn connected(&self, _: &str) -> Result<sluice_seams::connected::Connected> {
