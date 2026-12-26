@@ -132,21 +132,25 @@ pub fn mark(dir: &Path, names: &[String], programs: &Programs, out: &mut dyn Wri
     mark_through(&branches, names, out)
 }
 
-/// The remotes that a policy of the repository names, by every branch that
-/// the clone holds. One whose remote cannot be told names none.
-fn named_remotes(branches: &Branches) -> Result<BTreeSet<String>> {
-    let local = branches.local();
-    let mut held = local.refs_under("refs/heads/")?;
-    for remote in local.remotes()? {
-        held.extend(local.refs_under(&format!("refs/remotes/{remote}/"))?);
+/// The remotes that the default branch's policy names in any of its tables, at
+/// each revision of it that the clone holds. One that cannot be read names
+/// none, and is said on `out`.
+fn named_remotes(branches: &Branches, out: &mut dyn Write) -> Result<BTreeSet<String>> {
+    let mut named = BTreeSet::new();
+    let Some(default) = branches.default_branch()? else {
+        return Ok(named);
+    };
+    for policy in branches.policies_of(&default)? {
+        match policy {
+            Ok(policy) => named.extend(policy.branches.into_iter().filter_map(|(_, r)| r.remote)),
+            Err(why) => writeln!(out, "took no remote from a policy that cannot be read: {why:#}")?,
+        }
     }
-    let held: BTreeSet<String> = held.into_iter().map(|(branch, _)| branch).collect();
-    let remote = |branch: &String| branches.remote(branch).ok().flatten();
-    Ok(held.iter().filter_map(remote).collect())
+    Ok(named)
 }
 
 /// [`mark`] through `branches`. An earlier sluice kept its records on the
-/// remotes that a policy names, and fetched them from there: any other
+/// remotes that the policy names, and fetched them from there: any other
 /// remote can be another team's, whose queue a mark would stop, so it is
 /// marked only by its name. Each is asked for its records, since a clone
 /// made after them holds no copy. One that refuses keeps no other from its
@@ -157,7 +161,7 @@ fn mark_through(branches: &Branches, names: &[String], out: &mut dyn Write) -> R
     if let Some(name) = names.iter().find(|name| !remotes.contains(name)) {
         bail!("this repository has no remote {name}, and nothing is marked");
     }
-    let policy = named_remotes(branches)?;
+    let policy = named_remotes(branches, out)?;
     let common = local.common_dir()?;
     let mut marked = 0;
     for branch in in_files(&common)? {
@@ -171,8 +175,8 @@ fn mark_through(branches: &Branches, names: &[String], out: &mut dyn Write) -> R
         if !own && local.refs_under(&copies(&remote))?.is_empty() {
             writeln!(
                 out,
-                "left {remote}, which no policy here names: if its records are this \
-                 repository's own, mark them with sluice mark-earlier {remote}"
+                "left {remote}, which the default branch's policy does not name: if its records \
+                 are this repository's own, mark them with sluice mark-earlier {remote}"
             )?;
             continue;
         }
@@ -412,6 +416,29 @@ mod tests {
             used.set_ref("refs/sluice-fetched/upstream/state/main", &own);
             marks(&world, &used, &[]).0.unwrap();
             assert_ne!(held(), Some(state));
+        })
+    }
+
+    /// record-start's "A remote that a pattern names": a remote that the
+    /// default branch's policy names for bolts alone is marked in a clone with
+    /// no bolt, and a policy that cannot be read is said.
+    #[test]
+    fn every_table_of_the_default_branchs_policy_names_its_remote() {
+        crate::in_kit(|kit, _| {
+            let bolts = "[branches.main]\nrequired = [\"#gate\"]\n\n\
+                         [branches.\"bolt/*\"]\nrequired = [\"#gate\"]\nremote = \"origin\"\n";
+            let world = World::new(&kit, "earlier-bolts", &[(ON_ORIGIN.0, bolts)]);
+            let repo = world.clone("a");
+            let state = repo.commit(&[], &[(HOME, "no JSON")]);
+            world.push(&repo, &state, "refs/sluice/state/bolt/x");
+            let (done, said) = marks(&world, &repo, &[]);
+            assert_eq!(done.unwrap(), 0);
+            assert_eq!(said, "marked refs/sluice/state/bolt/x on origin\n");
+
+            let world = World::new(&kit, "earlier-unread", &[(ON_ORIGIN.0, "no TOML")]);
+            let (_, said) = marks(&world, &world.clone("a"), &[]);
+            assert!(said.contains("a policy that cannot be read: "), "{said}");
+            assert!(said.contains("sluice mark-earlier origin"), "{said}");
         })
     }
 

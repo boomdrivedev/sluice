@@ -1054,12 +1054,13 @@ pub enum Command {
     /// A step of the upgrade from a sluice that kept its queue in files or
     /// refs: https://sluice.boomdrive.dev/guides/upgrade-to-the-store/. Run
     /// it once every host's older sluice has stopped, in each clone. It marks
-    /// the records in the clone, and those on each remote that a policy here
-    /// names or that this clone fetched a record from. It names every other
-    /// remote and leaves it, goes on past one that refuses, and names that.
+    /// the records in the clone, and those on each remote that the default
+    /// branch's policy names or that this clone fetched a record from. It names
+    /// every other remote and leaves it, goes on past one that refuses, and
+    /// names that.
     #[command(after_help = "Examples:\n  $ sluice mark-earlier\n  $ sluice mark-earlier upstream")]
     MarkEarlier {
-        /// A remote to mark though no policy here names it.
+        /// A remote to mark though the policy does not name it.
         #[arg(value_name = "REMOTE")]
         remotes: Vec<String>,
     },

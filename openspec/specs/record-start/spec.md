@@ -52,14 +52,22 @@ until the record holds the mark.
 The reset SHALL leave a mark in each place where an older sluice kept a
 branch's record, on the host and on the remote. An older sluice SHALL
 refuse the branch at that mark, with words that say to take a newer
-version. `sluice mark-earlier` SHALL ask each remote that a policy names,
-or that the clone fetched a record from, for the records that it holds, go
-on past one that refuses, and name it. It SHALL leave every other remote
-as it is unless it is given its name, and say so.
+version. `sluice mark-earlier` SHALL ask each remote that any table of the
+default branch's policy names, or that the clone fetched a record from, for
+the records that it holds, go on past one that refuses, and name it. It
+SHALL leave every other remote as it is unless it is given its name, and say
+so. A policy that it cannot read SHALL count as one that names no remote, and
+it SHALL say so.
+
+#### Scenario: A remote that a pattern names
+
+- **WHEN** the default branch's policy names `origin` for `bolt/*` alone, the
+  clone holds no bolt, and `sluice mark-earlier` runs
+- **THEN** the record of `bolt/x` on `origin` holds the mark
 
 #### Scenario: Another team's remote
 
-- **WHEN** no policy names the remote `upstream`, which holds a record of
+- **WHEN** the policy does not name the remote `upstream`, which holds a record of
   `main`, and `sluice mark-earlier` runs
 - **THEN** that record stays, and sluice names `upstream` and the command
   that marks it
