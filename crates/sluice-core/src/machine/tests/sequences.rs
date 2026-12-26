@@ -23,7 +23,7 @@ use super::{asked, submit};
 use crate::line::Line;
 use crate::ops::Requester;
 use crate::policy::{Policy, Rules};
-use crate::records::{CandidateState, LandingIntent, ResultLine, State};
+use crate::records::{CandidateState, LandingIntent, ResultLine, RunState, State};
 use crate::verdict;
 
 const POLICY: &str = r#"
@@ -69,6 +69,9 @@ struct World {
     turns: u64,
     /// The checks that the gate requires.
     require: &'static str,
+    /// The branch is on this computer alone, with no remote and no cloud:
+    /// each event has its place as it is written.
+    alone: bool,
 }
 
 const A: usize = 0;
@@ -89,6 +92,7 @@ impl World {
             lead: None,
             turns: 0,
             require: "a:test",
+            alone: false,
         }
     }
 
@@ -176,7 +180,7 @@ impl World {
         let of = write::Decision {
             turn: &branch.turn,
             cause: &cause,
-            has_remote: true,
+            has_remote: !self.alone,
             id_of: &|n| self.numbers().id(n),
         };
         let events = write::events(&branch.line, of, &changes);
@@ -190,6 +194,9 @@ impl World {
             }
         }
         self.hosts[host].waiting.extend(events);
+        if self.alone {
+            self.order(host);
+        }
         Ok(decision.acts().cloned().collect())
     }
 
@@ -242,7 +249,9 @@ impl World {
 
     fn goes_on(&mut self, host: usize) {
         let own = &self.hosts[host];
-        self.lead = Some((own.name, own.term.unwrap()));
+        if !self.alone {
+            self.lead = Some((own.name, own.term.unwrap()));
+        }
         let landing = self.line().doc.landing;
         if let Some(landing) = landing {
             let came = self.found(&landing);
@@ -286,7 +295,7 @@ impl World {
     /// branch and the lead ref together, or neither.
     fn push(&mut self, host: usize, landing: &LandingIntent) -> Came {
         let own = &self.hosts[host];
-        if self.lead != own.term.map(|term| (own.name, term)) {
+        if !self.alone && self.lead != own.term.map(|term| (own.name, term)) {
             return Came::LeadLost;
         }
         if self.tip == landing.from {
@@ -813,7 +822,6 @@ fn newer_work_during_a_landing_is_answered_as_the_landing_ends() {
         w.land(A).unwrap();
         w.order(A);
         w.submit(B, "x", 2);
-        w.withdraw(B, 1);
         w.order(B);
         w.make(A, Request::Answer);
         assert_eq!(w.state(1), State::Landing, "it is not answered yet");
@@ -834,6 +842,52 @@ fn newer_work_during_a_landing_is_answered_as_the_landing_ends() {
         w.form(A);
         w.test(A, &[2], Outcomes::Pass);
         assert_eq!(w.state(2), State::Passed);
+    }
+}
+
+/// A lead can stop between any two events of one decision. The next lead goes
+/// on from each such place, and the work lands once.
+#[test]
+fn a_stop_inside_a_decision_is_gone_on_from() {
+    let mut whole = passed(&["a", "b"], &["x"]);
+    whole.land(A).unwrap();
+    whole.order(A);
+    let landing = whole.begun(A).unwrap();
+    let came = whole.push(A, &landing);
+    whole.pushed(A, &landing, came);
+    let submitted = |(e, _): &(Event, &str)| matches!(e, Event::WorkSubmitted(_));
+    let from = whole.log.iter().position(submitted).unwrap() + 1;
+    for stop in from..=whole.log.len() {
+        let mut w = World::new(&["a", "b"]);
+        w.lead = Some(("a", 1));
+        w.turns = 100;
+        w.log = whole.log[..stop].to_vec();
+        let last = w.log.last().unwrap().0.clone();
+        w.take_lead(B);
+        if !w.state(1).is_out() {
+            w.form(B);
+            let run = w.last_run(B, &[1]);
+            let line = w.line();
+            let r = &line.candidate(&run.owner).unwrap().runs[run.run];
+            // A run that the stopped host claimed is lost, and tried again.
+            if r.state == RunState::Claimed {
+                let why = "a shows no sign of life".into();
+                w.end(B, &[1], "a", How::Lapsed { system: None, why });
+                w.order(B);
+                w.judge(B, &[1]).unwrap();
+                w.order(B);
+            }
+            if w.state(1) != State::Passed {
+                w.test(B, &[1], Outcomes::Pass);
+            }
+            w.land(B).unwrap();
+            w.order(B);
+            let landing = w.begun(B).unwrap();
+            let came = w.push(B, &landing);
+            w.pushed(B, &landing, came);
+        }
+        let came_to = (w.state(1), w.landings(1));
+        assert_eq!(came_to, (State::Landed, 1), "after {last:?}");
     }
 }
 
@@ -918,6 +972,7 @@ fn the_first_claim_of_a_run_counts() {
 #[test]
 fn one_computer_with_no_cloud_lands_its_work() {
     let mut w = World::new(&["a"]);
+    w.alone = true;
     w.take_lead(A);
     w.submit(A, "x", 1);
     w.submit(A, "y", 2);
@@ -1070,3 +1125,5 @@ fn a_refusal_in_the_same_words_is_written_once() {
     let refused = refused.filter(|(e, _)| matches!(e, Event::LandingPushRejected(_)));
     assert_eq!(refused.count(), 2);
 }
+
+mod features;

@@ -255,6 +255,14 @@ impl Request {
                 | Request::Land(_)
                 | Request::Pushed(_)
                 | Request::Answer
+                | Request::OpenAsked(_)
+                | Request::AsksStepped(_)
+                | Request::FollowAsked
+                | Request::DropTakes(_)
+                | Request::Begin(_)
+                | Request::Made(_)
+                | Request::Removed
+                | Request::SetAside(_)
         )
     }
 }

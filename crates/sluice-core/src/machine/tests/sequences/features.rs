@@ -1,0 +1,440 @@
+//! What the events of the other features bring about on a branch, beside its
+//! straight way from a submit to a landing.
+
+use std::collections::BTreeSet;
+
+use sluice_seams::{ActCame, ActKind, Refused};
+
+use super::super::super::act::{Begin, Outcome};
+use super::super::super::facts::{Accept, Made};
+use super::super::super::holds::{Found, GateRead, Lacks, Tree, Weigh};
+use super::super::super::landing::{BesideFound, BesideRead, FoundLanded};
+use super::super::super::queue::Amend;
+use super::super::super::takes::Take;
+use super::super::super::{holds, Job};
+use super::*;
+use crate::records::HeldEntry;
+
+/// How many events of the order `is` picks.
+fn count(w: &World, is: impl Fn(&Event) -> bool) -> usize {
+    w.log.iter().filter(|(e, _)| is(e)).count()
+}
+
+fn amend(submission: u64, after: Option<Vec<u64>>, priority: Option<i64>) -> Request {
+    Request::Amend(Amend {
+        submission,
+        by: Requester::Operator,
+        after,
+        priority,
+        finished: None,
+    })
+}
+
+/// `a` leads, and `works` wait, none of them formed.
+fn waiting(hosts: &[&'static str], works: &[&str]) -> World {
+    let mut w = World::new(hosts);
+    w.take_lead(A);
+    for (n, work) in works.iter().enumerate() {
+        w.submit(A, work, n as u64 + 1);
+    }
+    w.order(A);
+    w
+}
+
+/// `host` lands what passed.
+fn lands(w: &mut World, host: usize) {
+    w.land(host).unwrap();
+    w.order(host);
+    let landing = w.begun(host).unwrap();
+    let came = w.push(host, &landing);
+    w.pushed(host, &landing, came);
+}
+
+/// Another host asks for another order, and the lead answers: what waits
+/// moves, and what is under test keeps its place.
+#[test]
+fn a_new_order_is_the_leads_to_give() {
+    let mut w = waiting(&["a", "b"], &["x", "y"]);
+    w.make(B, amend(2, None, Some(5)));
+    assert_eq!(w.line().subs[&2].priority, 0, "nobody answered yet");
+    w.make(A, Request::Answer);
+    assert_eq!(w.line().subs[&2].priority, 5);
+    // This request crosses the lead's own decision to test it.
+    w.ask(B, amend(1, None, Some(9))).unwrap();
+    w.form(A);
+    let line = w.line();
+    assert!(line.doc.candidates.iter().any(|c| c.submissions == [2, 1]));
+    w.order(B);
+    w.make(A, Request::Answer);
+    assert_eq!(w.line().subs[&1].priority, 0);
+    assert_eq!(count(&w, |e| matches!(e, Event::ReorderRefused(_))), 1);
+    // Each request has one answer.
+    let events = w.log.len();
+    w.make(A, Request::Answer);
+    assert_eq!(w.log.len(), events);
+}
+
+/// Work that is to land after a submission which this branch never had can
+/// never land, so it is taken out with the reason.
+#[test]
+fn work_after_a_submission_that_nobody_knows_is_taken_out() {
+    let mut w = World::new(&["a", "b"]);
+    w.take_lead(A);
+    w.submit(B, "x", 1);
+    for event in &mut w.hosts[B].waiting {
+        if let Event::WorkSubmitted(e) = event {
+            let other = "00000000-0000-4000-8000-000000000000";
+            e.land_after_submission_ids.push(other.into());
+        }
+    }
+    w.order(B);
+    w.make(A, Request::Answer);
+    assert_eq!(w.state(1), State::Withdrawn);
+    let why = w.log.iter().find_map(|(e, _)| match e {
+        Event::SubmissionWithdrawn(e) => Some((e.reason.clone(), e.error_message.clone())),
+        _ => None,
+    });
+    let (reason, words) = why.unwrap();
+    assert!(matches!(
+        reason,
+        v8::SubmissionWithdrawnReason::InvalidOrder
+    ));
+    assert!(words.unwrap().contains("00000000"));
+}
+
+/// `x` waits, and `b` submits newer work of it with `y`, as one group.
+fn group() -> World {
+    let mut w = waiting(&["a", "b"], &["x"]);
+    let mut request = submit("x", 2);
+    request.heads[0].submitted.head = commit("x-2");
+    let mut other = submit("y", 3).heads.remove(0);
+    other.submitted.head = commit("y-3");
+    request.heads.push(other);
+    request.read.recorded.clone_from(&w.line().doc.base);
+    request.read.tip.clone_from(&request.read.recorded);
+    w.ask(B, Request::Submit(request)).unwrap();
+    assert_eq!(w.hosts[B].waiting.len(), 2);
+    w
+}
+
+/// Submissions that come together count once each of them is there: until
+/// then none is formed, and none replaces earlier work.
+#[test]
+fn a_group_counts_once_it_is_whole() {
+    let mut w = group();
+    let second = w.hosts[B].waiting.pop().unwrap();
+    w.order(B);
+    w.make(A, Request::Answer);
+    assert!(!w.state(1).is_out(), "nothing replaces it yet");
+    w.form(A);
+    let formed = |w: &World| -> Vec<Vec<u64>> {
+        let line = w.line();
+        line.doc
+            .candidates
+            .iter()
+            .map(|c| c.submissions.clone())
+            .collect()
+    };
+    assert_eq!(formed(&w), [vec![1]]);
+
+    w.log.push((second, "b"));
+    w.make(A, Request::Answer);
+    assert_eq!(w.state(1), State::Withdrawn, "replaced");
+    w.form(A);
+    assert_eq!(formed(&w), [vec![2], vec![2, 3]]);
+}
+
+/// A member that leaves before its group is whole takes the group with it,
+/// so no half of it lands.
+#[test]
+fn a_group_that_one_leaves_goes_out_whole() {
+    let mut w = group();
+    let mut third = w.hosts[B].waiting.clone();
+    for event in w.hosts[B].waiting.iter_mut().chain(&mut third) {
+        if let Event::WorkSubmitted(e) = event {
+            e.group_size = 3;
+        }
+    }
+    w.order(B);
+    w.withdraw(B, 3);
+    w.order(B);
+    w.make(A, Request::Answer);
+    assert_eq!(
+        (w.state(2), w.state(3)),
+        (State::Withdrawn, State::Withdrawn)
+    );
+    assert!(!w.state(1).is_out(), "nothing replaced it");
+    let broken = |e: &Event| match e {
+        Event::SubmissionWithdrawn(e) => {
+            matches!(e.reason, v8::SubmissionWithdrawnReason::GroupIncomplete)
+        }
+        _ => false,
+    };
+    assert_eq!(count(&w, broken), 2);
+}
+
+/// Two hosts that take one landing of the base make one submission, and a
+/// take of a newer landing leaves the one that is under test.
+#[test]
+fn one_landing_of_the_base_is_taken_once() {
+    let take = |number, head: &str| {
+        Request::Take(Take {
+            number,
+            base: "trunk".into(),
+            head: commit(head),
+            span: None,
+        })
+    };
+    let mut w = waiting(&["a", "b"], &[]);
+    w.ask(A, take(1, "t1")).unwrap();
+    w.ask(B, take(1, "t1")).unwrap();
+    w.order(A);
+    w.order(B);
+    assert!(!w.last_counted());
+    assert_eq!(w.line().subs.len(), 1);
+    w.make(A, take(2, "t2"));
+    w.make(A, Request::Answer);
+    assert_eq!(w.state(1), State::Withdrawn, "it was not under test");
+    w.form(A);
+    w.make(A, take(3, "t3"));
+    w.make(A, Request::Answer);
+    assert!(!w.state(2).is_out(), "it is under test");
+}
+
+/// Work that the branch holds already is out of the queue as landed.
+#[test]
+fn work_that_the_branch_holds_already_has_landed() {
+    let mut w = waiting(&["a"], &["x", "y"]);
+    let found = FoundLanded {
+        at: commit("b0"),
+        landed: vec![(1, commit("b0"))],
+    };
+    w.make(A, Request::FoundLanded(found));
+    assert_eq!(w.state(1), State::Landed);
+    assert!(!w.state(2).is_out());
+}
+
+/// A branch that lacks its last landing takes nothing until a person says
+/// that it may go on, or it holds the landing again.
+#[test]
+fn a_branch_that_lost_a_landing_waits_for_a_person() {
+    for accepts in [true, false] {
+        let mut w = passed(&["a", "b"], &["x"]);
+        lands(&mut w, A);
+        let landed = w.tip.clone();
+        w.tip = commit("forced");
+        w.been = vec![w.tip.clone()];
+        w.read_branch(A);
+        w.read_branch(A);
+        assert_eq!(count(&w, |e| matches!(e, Event::LandingMissing(_))), 1);
+        assert!(w.line().doc.held.is_some());
+        if accepts {
+            let accept = Accept {
+                revision: commit("forced"),
+                lacked: landed,
+                by: "operator".into(),
+            };
+            w.make(B, Request::Accept(accept));
+            assert!(w.line().doc.held.is_some(), "the lead answers it");
+            w.make(A, Request::Answer);
+            w.read_branch(A);
+            assert_eq!(w.line().doc.base, Some(commit("forced")));
+        } else {
+            w.tip = landed.clone();
+            w.been.push(landed.clone());
+            w.read_branch(A);
+            assert_eq!(w.line().doc.base, Some(landed));
+        }
+        assert!(w.line().doc.held.is_none());
+        w.submit(A, "y", 2);
+        w.order(A);
+        w.form(A);
+        w.test(A, &[2], Outcomes::Pass);
+        lands(&mut w, A);
+        assert_eq!(w.state(2), State::Landed);
+    }
+}
+
+/// An archived branch begins anew under its name: what waited there does not
+/// count, and its numbers and its terms go on.
+#[test]
+fn an_archived_branch_begins_anew_and_counts_on() {
+    for deleted in [true, false] {
+        let mut w = waiting(&["a"], &["x"]);
+        let gone = match deleted {
+            true => Request::Removed,
+            false => Request::SetAside("refs/archive/main".into()),
+        };
+        w.make(A, gone);
+        assert!(w.state(1).is_out());
+        assert!(w.line().doc.base.is_none());
+        let made = Made {
+            from: "trunk".into(),
+            at: commit("b0"),
+        };
+        w.make(A, Request::Made(made));
+        w.read_branch(A);
+        w.submit(A, "y", 2);
+        w.order(A);
+        assert_eq!(w.line().subs.keys().max(), Some(&2));
+        w.form(A);
+        w.test(A, &[2], Outcomes::Pass);
+        lands(&mut w, A);
+        assert_eq!(w.state(2), State::Landed);
+        w.take_lead(A);
+        assert_eq!(w.hosts[A].term, Some(2));
+    }
+}
+
+/// The settings that the branch itself has wrong hold the submissions that
+/// meet them, blame nobody, and let them go once they are right.
+#[test]
+fn a_problem_of_the_branch_holds_what_meets_it() {
+    let entry = |check: &str| HeldEntry {
+        check: check.into(),
+        why: format!("no task {check}"),
+    };
+    let mut w = waiting(&["a"], &["x", "y"]);
+    w.form(A);
+    let read = holds::Read {
+        gate: w.gate(A),
+        combination: w.combination(A, &[1]),
+        found: Found::Fails(Tree::Held {
+            entries: vec![entry("u:test"), entry("v:test")],
+            ahead: Vec::new(),
+        }),
+    };
+    w.make(A, Request::TreeRead(read));
+    let problems = |w: &World| w.line().doc.named.problems.len();
+    assert_eq!(problems(&w), 2);
+    assert_eq!(w.line().doc.gate_held.unwrap().entries.len(), 2);
+    assert!(!w.state(1).is_out());
+    w.form(A);
+    let held = w.line().doc.gate_held.unwrap().ids;
+    let line = w.line();
+    let mut formed = line.doc.candidates.iter().flat_map(|c| &c.submissions);
+    assert!(formed.all(|id| !held.contains(id)), "{held:?}");
+
+    let weigh = |w: &World, left: Vec<HeldEntry>| {
+        Request::Weigh(Weigh {
+            at: w.line().doc.base.unwrap(),
+            key_changed: false,
+            gate: Some(GateRead {
+                left,
+                clear: BTreeSet::new(),
+            }),
+        })
+    };
+    w.push_by_hand("b1");
+    w.read_branch(A);
+    let one = weigh(&w, vec![entry("v:test")]);
+    w.make(A, one);
+    assert_eq!(problems(&w), 1);
+    w.push_by_hand("b2");
+    w.read_branch(A);
+    let none = weigh(&w, Vec::new());
+    w.make(A, none);
+    assert_eq!(problems(&w), 0);
+    assert!(w.line().doc.gate_held.is_none());
+    w.form(A);
+    w.test(A, &[1], Outcomes::Pass);
+    assert_eq!(w.state(1), State::Passed);
+}
+
+/// Work that no check reads lands beside the queue on a commit that is
+/// covered. What passed on the commit before it lands behind it with no new
+/// run.
+#[test]
+fn work_that_no_check_reads_lands_beside_what_is_tested() {
+    let mut w = passed(&["a"], &["x"]);
+    lands(&mut w, A);
+    w.submit(A, "y", 2);
+    w.order(A);
+    w.form(A);
+    w.test(A, &[2], Outcomes::Pass);
+    w.submit(A, "z", 3);
+    w.order(A);
+    let beside = BesideRead {
+        gate: w.gate(A),
+        passed_over: BTreeSet::new(),
+        waiting_takes: BTreeSet::new(),
+        read: vec![(
+            3,
+            BesideFound::Lands {
+                formed: commit("beside"),
+                commit: commit("beside"),
+            },
+        )],
+    };
+    w.make(A, Request::Beside(beside));
+    let landing = w.begun(A).unwrap();
+    assert!(landing.beside);
+    let came = w.push(A, &landing);
+    w.pushed(A, &landing, came);
+    assert_eq!((w.state(2), w.state(3)), (State::Passed, State::Landed));
+    let planned = count(&w, |e| matches!(e, Event::RunPlanned(_)));
+    lands(&mut w, A);
+    assert_eq!((w.landings(2), w.landings(3)), (1, 1));
+    assert_eq!(count(&w, |e| matches!(e, Event::RunPlanned(_))), planned);
+}
+
+/// A call to the outside stands from its start to its end, whoever leads
+/// then.
+#[test]
+fn a_call_to_the_outside_stands_until_its_end() {
+    let mut w = waiting(&["a", "b"], &[]);
+    let begin = Begin {
+        kind: ActKind::Comment,
+        target: "o/r#7".into(),
+    };
+    w.make(A, Request::Begin(begin.clone()));
+    w.take_lead(B);
+    let open = w.line().doc.open_acts;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].target, "o/r#7");
+    // The same call is not begun again beside it.
+    w.make(B, Request::Begin(begin));
+    assert_eq!(w.line().doc.open_acts.len(), 1);
+    let act = Act::new(
+        &open[0].id,
+        std::time::Duration::from_secs(1),
+        Job::Outside(open[0].clone()),
+    );
+    let end = Ends::Done(Outcome::Came(ActCame::failed("it is closed")));
+    w.hear(B, &Message::Ended { act, end }).unwrap();
+    w.order(B);
+    assert!(w.line().doc.open_acts.is_empty());
+}
+
+/// A file that a check's key names and the branch lacks holds the work that
+/// meets it, until somebody brings the file.
+#[test]
+fn a_file_that_the_branch_lacks_holds_the_work_that_needs_it() {
+    let mut w = passed(&["a"], &["x"]);
+    let lacks = Lacks {
+        combination: w.combination(A, &[1]),
+        lacking: vec![(
+            0,
+            vec![Refused {
+                task: "a:test".into(),
+                key: "k".into(),
+                why: "its key names a file".into(),
+                file: Some("file".into()),
+            }],
+        )],
+    };
+    w.make(A, Request::Lacks(lacks));
+    let hold = w.line().doc.key_held.unwrap();
+    assert_eq!((hold.check.as_str(), hold.ids), ("a:test", vec![1]));
+    assert_eq!(count(&w, |e| matches!(e, Event::BranchProblemFound(_))), 1);
+    w.push_by_hand("b1");
+    w.read_branch(A);
+    let weigh = Weigh {
+        at: commit("b1"),
+        key_changed: true,
+        gate: None,
+    };
+    w.make(A, Request::Weigh(weigh));
+    assert!(w.line().doc.key_held.is_none());
+    assert!(w.line().doc.named.problems.is_empty());
+}
