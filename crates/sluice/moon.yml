@@ -1,6 +1,6 @@
 $schema: 'https://moonrepo.dev/schemas/project.json'
 
-dependsOn: [seams, setup, core, fakes, store, forge, forge-fake]
+dependsOn: [seams, setup, core, fakes, store, forge, forge-fake, conformance]
 
 # Of a merge's checks on one host, `test` alone builds sluice's binary: cargo writes
 # `target/debug/sluice` again at each build, and a test that runs the binary meanwhile
@@ -14,7 +14,7 @@ tasks:
     script: "sh tests/leaks.sh cargo nextest run -p sluice -E 'not test(sandbox) and not test(speed)'"
     # Unit tests read the flake module's rendered files and its options, and this
     # repository's own policy and workflows.
-    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/plugins/sluice/skills/**/*', '/e2e/check.sh', '/nix/tests/files/**/*', '/nix/modules/options.nix', '/.config/sluice.toml', '/.github/workflows/sluice.yml', '/.github/workflows/sluice-pr.yml', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/crates/sluice-conformance/src/**/*', '/crates/sluice-conformance/Cargo.toml', '/plugins/sluice/skills/**/*', '/e2e/check.sh', '/nix/tests/files/**/*', '/nix/modules/options.nix', '/.config/sluice.toml', '/.github/workflows/sluice.yml', '/.github/workflows/sluice-pr.yml', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [cargo-test, check-fast]
     options: {runFromWorkspaceRoot: true}
   # `moon run cli:test-files -- --test moon a_key`
@@ -33,14 +33,14 @@ tasks:
   # one.
   sandbox:
     script: "sh tests/leaks.sh cargo nextest run -p sluice --features tools --test end_to_end -E 'test(sandbox)'"
-    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/crates/sluice-conformance/src/**/*', '/crates/sluice-conformance/Cargo.toml', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [cargo-test, starts-a-sandbox, needs-localhost]
     env: {CARGO_TARGET_DIR: 'target/sandbox'}
     options: {runFromWorkspaceRoot: true}
   # By hand, on a quiet host: no bound on milliseconds holds beside a gate's work.
   speed:
     script: "sh tests/leaks.sh cargo nextest run -p sluice --features tools --test end_to_end -E 'test(speed)'"
-    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    inputs: ['/tests/leaks.sh', '/tests/git-fence.gitconfig', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-store/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/crates/sluice-conformance/src/**/*', '/crates/sluice-conformance/Cargo.toml', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     env: {CARGO_TARGET_DIR: 'target/speed'}
     options: {runFromWorkspaceRoot: true}
   # It reads the tools it drives from outside the tree, so it never replays.
