@@ -418,6 +418,15 @@ fn a_host_that_goes_with_no_word_is_missed_from_then() {
         deneb.told();
         pass(5 * MINUTE).await;
         assert_eq!(deneb.told(), 0, "nothing changed");
+        let mut busy = facts("vega");
+        busy["free_cpu_cores"] = json!(1);
+        cloud.has(busy.clone());
+        pass(SETTLED).await;
+        assert_eq!(deneb.told(), 0, "only its free room changed");
+        busy["is_draining"] = json!(true);
+        cloud.has(busy);
+        pass(SETTLED).await;
+        assert_eq!(deneb.told(), 1, "it takes no new work");
         cloud.hush("vega");
         pass(LEASE).await;
         assert!(deneb.unseen() < LEASE, "the cloud itself waits 30 seconds");

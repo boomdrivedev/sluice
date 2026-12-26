@@ -174,6 +174,20 @@ impl Branches {
         Ok(self.routing(branch, branch)?.at)
     }
 
+    /// The policy at each revision of `branch` that this host holds, or why
+    /// it cannot be read, as far as [`Branches::policy_of`] reads one.
+    pub fn policies_of(&self, branch: &str) -> Result<Vec<Result<Policy>>> {
+        let mut read: Vec<Rev> = Vec::new();
+        let mut out = Vec::new();
+        for (name, rev) in self.revisions(branch)? {
+            if !read.contains(&rev) {
+                out.extend(self.policy_at(&name, &rev).transpose());
+                read.push(rev);
+            }
+        }
+        Ok(out)
+    }
+
     /// A file of a revision's tree.
     pub fn file_at(&self, rev: &Rev, path: &str) -> Result<Option<Vec<u8>>> {
         self.local.read_file(rev, path)

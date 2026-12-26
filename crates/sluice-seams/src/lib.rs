@@ -3463,10 +3463,13 @@ impl Printed {
 const LOG_NAME: usize = 60;
 
 /// The name of the file of what `check`, the `n`th of its run's, printed.
-/// One whose name does not fit is told from the others by its place.
+/// One whose name does not fit is told from the others by its place, and so
+/// is one with a capital, since a Mac's disk holds two names that differ only
+/// in their case as one.
 fn log_name(n: usize, check: &str) -> String {
     let flat = check.replace('/', "_");
-    if flat == check && flat.chars().count() <= LOG_NAME {
+    let one = flat == check && !check.chars().any(char::is_uppercase);
+    if one && flat.chars().count() <= LOG_NAME {
         return format!("{flat}.log");
     }
     let first: String = flat.chars().take(LOG_NAME).collect();
@@ -4176,6 +4179,21 @@ pub trait State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two checks whose names differ only in their case have a file each, on a
+    /// disk that tells no case apart too.
+    #[test]
+    fn checks_that_differ_only_in_case_have_a_file_each() {
+        let printed = Printed {
+            checks: ["App:test", "app:test"]
+                .map(|check| (check.to_string(), check.to_string()))
+                .into(),
+            ..Printed::default()
+        };
+        let names = printed.parts().into_iter().map(|(name, _)| name);
+        let names: std::collections::BTreeSet<_> = names.map(|n| n.to_lowercase()).collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+    }
 
     /// A host that reads no approvals fails each read, saying so, for an
     /// artifact in any drive, and through a reference as by value.

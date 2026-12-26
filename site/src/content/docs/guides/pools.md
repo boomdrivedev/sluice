@@ -28,8 +28,8 @@ run and has room takes it first. A pool's runs hold no part of any
 host's allocation.
 
 A host has room for a run where the run's cost fits what its allocation
-leaves free, in cores and in memory, by the host's last sign of life.
-The run's cost on that host is what the policy's
+leaves free, in cores and in memory, by what the host last
+said over its connection to the drive's store. The run's cost on that host is what the policy's
 [`[costs]`](/reference/configuration/#costs-what-a-check-costs-a-host)
 declares for its checks, or the host's even share where a check declares
 none. So a host with four cores free has room for a run of format
@@ -252,7 +252,9 @@ sluice's app, which needs Actions, read and write.
 
 The signer is the workflow itself, at the branch it runs from: a result
 counts only when that workflow on that branch signed it. The pool names
-the runner GitHub gives each system, and the
+the runner GitHub gives each system. Add a new runner on the default
+branch first: the sign job reads the policy there, and signs nothing for a
+runner that it doesn't name. The pool also names the
 [setup](/reference/configuration/#setup-the-tools-on-a-pools-machine)
 its machines install: `proto` where the repository's root holds
 `.prototools`, and none where it doesn't, so the checks run in the

@@ -140,8 +140,6 @@ pub enum Request {
     FollowAsked,
     /// To say what the settings check read in a combination's tree.
     TreeRead(holds::Read),
-    /// To say what this host reads in a tree that a pool's job refused.
-    Confirm(holds::Confirm),
     /// To say whether this host could list a tree's tasks.
     Listing(holds::Listing),
     /// To hold the branch on the files that checks of a combination lack.
@@ -418,7 +416,6 @@ impl Decide for Machine {
                     Request::Judge(judge) => runs::judge(&mut draft, judge)?,
                     Request::FollowAsked => runs::follow_asked(&mut draft),
                     Request::TreeRead(read) => holds::read(&mut draft, read)?,
-                    Request::Confirm(confirm) => holds::confirm(&mut draft, confirm),
                     Request::Listing(_) => {}
                     Request::Lacks(lacks) => holds::lacks(&mut draft, lacks),
                     Request::Weigh(weigh) => holds::weigh(&mut draft, weigh)?,

@@ -702,7 +702,7 @@ verify SHALL count for nothing.
 
 ### Requirement: A run past one statement is signed in several
 
-A host's statement SHALL hold at most 600,000 bytes, checked before
+A host's statement SHALL hold at most 400,000 bytes, checked before
 anything is signed. A run whose results need more SHALL be signed in
 several statements that count as one run. One result that is past them by
 itself SHALL end its run with no result, in words that name the check and

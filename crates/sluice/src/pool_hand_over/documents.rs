@@ -56,7 +56,7 @@ const ARTIFACT_MOST: u64 = 2 * 1024 * 1024 * 1024;
 /// The most files and folders an artifact holds.
 const ENTRIES_MOST: usize = 20_000;
 
-/// The most subjects `actions/attest` signs in one statement.
+/// The most subjects that sluice's action signs in one statement.
 const SUBJECTS_MOST: usize = 1024;
 
 /// The most bytes a statement holds: as base64, what the event of a signed
@@ -604,7 +604,7 @@ pub struct Of<'a> {
     pub sinces: &'a [Rev],
 }
 
-/// What `actions/attest` reads to sign a [`SignedRun`].
+/// What sluice's action reads to sign a [`SignedRun`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToSign {
     /// The subjects, a line each, as `sha256sum` writes them.
@@ -703,7 +703,7 @@ impl SignedRun {
         }]
     }
 
-    /// The statement that `actions/attest` makes of it.
+    /// The statement that sluice's action makes of it.
     pub fn statement(&self) -> Result<Value> {
         Ok(serde_json::to_value(Form {
             type_: STATEMENT_TYPE.into(),
@@ -916,8 +916,7 @@ impl SignedRun {
 }
 
 impl ToSign {
-    /// Write it in `dir`, as the files that sluice's action gives
-    /// `actions/attest`.
+    /// Write it in `dir`, as the files that sluice's action signs.
     pub fn write(&self, dir: &Path) -> Result<()> {
         let write = |name: &str, bytes: &[u8]| {
             let path = dir.join(name);

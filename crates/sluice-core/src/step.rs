@@ -1663,8 +1663,8 @@ impl Sluice<'_> {
         );
         if !takes {
             self.seams.branch.ask(branch)?;
-            // The ask brings what another host wrote, as a withdrawal: only
-            // the landing that still stands, whole, is pushed.
+            // Another host can have written while the remote was asked, as a
+            // withdrawal: only the landing that still stands, whole, is pushed.
             line = self.read_line(branch)?;
             let same = |l: &LandingIntent| l.from == intent.from && l.to == intent.to;
             if !line.doc.landing.as_ref().is_some_and(same) {
@@ -1761,11 +1761,7 @@ impl Sluice<'_> {
         };
         match moved {
             Landed::Moved => {
-                let from = self.rules_left(branch, &intent.from)?;
-                let gate = self.rules_left(branch, &intent.to)?;
                 let confirmed = write(Came::Holds {
-                    same_gate: from == gate,
-                    gate: gate.map(Box::new),
                     changed: self.gates_changed(&line, &intent.to),
                 })?;
                 span.record("sluice.outcome", "landed");
@@ -2759,9 +2755,8 @@ impl Sluice<'_> {
     /// theirs; the rest run on a combination of the branch, as any check
     /// does (`a-policy-lists-where-a-check-may-run@840893b4924b`,
     /// `a-pass-on-one-system-never-stands-for-another@d3e870c68add`).
-    /// Nothing is written: a head's run is no combination's, and its keys
-    /// count by key alone once signed
-    /// (`a-pull-requests-head-run-counts-by-its-key`). A checkout that
+    /// Nothing is written: a head's run is no combination's, and counts for
+    /// no merge (`a-pull-requests-head-run-counts-for-no-merge@44a73a522223`). A checkout that
     /// cannot be made is [`Started::Unmade`], and a start that fails, or
     /// a gate that has no check for `pool` on `system`,
     /// [`Started::NotRun`], and keeps no fault of the pool's.
@@ -6276,7 +6271,7 @@ impl Sluice<'_> {
                 rules.remote.as_deref(),
             ) {
                 Ok(job) => {
-                    self.note_pool_read(branch);
+                    self.note_read_of_pool(branch, &pool.name);
                     job
                 }
                 Err(e) => {
@@ -6473,7 +6468,7 @@ impl Sluice<'_> {
         Ok(
             match tests.job(&pool.kind, &pool.runners, &claim, remote.as_deref()) {
                 Ok(job) => {
-                    self.note_pool_read(branch);
+                    self.note_read_of_pool(branch, &pool.name);
                     !matches!(job, Job::None)
                 }
                 Err(e) => {
@@ -6505,11 +6500,11 @@ impl Sluice<'_> {
         Ok(
             match self.seams.tests.job(&p.kind, &p.runners, claim, remote) {
                 Ok(Job::Running { since }) => {
-                    self.note_pool_read(branch);
+                    self.note_read_of_pool(branch, &p.name);
                     Some(since)
                 }
                 Ok(_) => {
-                    self.note_pool_read(branch);
+                    self.note_read_of_pool(branch, &p.name);
                     None
                 }
                 Err(e) => {
@@ -6687,7 +6682,7 @@ impl Sluice<'_> {
             // lapses nothing.
             let job = match self.seams.tests.job(&p.kind, &p.runners, host, remote) {
                 Ok(job) => {
-                    self.note_pool_read(branch);
+                    self.note_read_of_pool(branch, &p.name);
                     job
                 }
                 Err(e) => {
@@ -7645,11 +7640,10 @@ mod tests {
     use sluice_fakes::Fakes;
 
     use super::*;
-    use crate::machine::checks::{judged_under, lacking_runs, read_runs, with_none, LOST};
+    use crate::machine::checks::{lacking_runs, read_runs, with_none, LOST};
     use crate::machine::signed::unsigned_checks;
     use crate::records::{
-        Beside, CandidateState, CheckOutcome, DecidedRecord, LandingCommitRecord, LandingIntent,
-        ResultKind, SentBack, State, WayBack,
+        Beside, CandidateState, CheckOutcome, DecidedRecord, ResultKind, SentBack, State, WayBack,
     };
     use crate::{Clock, Requester, Seams, SubmitHead, SubmitRequest};
 
@@ -8037,28 +8031,6 @@ mod tests {
             shape(lacking_runs(&c, &new, None)),
             [(Some("macos-arm64".into()), vec!["cli:build".to_string()])]
         );
-
-        // The landing's verdict is that of the candidate its last commit
-        // names.
-        let intent = LandingIntent {
-            ids: vec![1],
-            from: Rev::new("base"),
-            to: Rev::new("landed"),
-            commits: vec![LandingCommitRecord {
-                id: 1,
-                commit: Rev::new("landed"),
-                tested: Rev::new("combination"),
-            }],
-            beside: false,
-            covering: None,
-            refused: None,
-        };
-        let under_old = [candidate(open_runs(&old, None))];
-        let under_new = [candidate(open_runs(&new, None))];
-        assert!(judged_under(&under_old, &intent, Some(&old)));
-        assert!(!judged_under(&under_old, &intent, Some(&new)));
-        assert!(judged_under(&under_new, &intent, Some(&new)));
-        assert!(!judged_under(&[], &intent, Some(&new)));
     }
 
     /// `main` requiring `required`, with `a:test`, tagged `gate`, reading

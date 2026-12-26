@@ -433,8 +433,8 @@ impl List {
     }
 
     /// The list that was asked for at `asked` and came at `now`, after
-    /// `before`, and whether anything changed but the times. After one that
-    /// had grown too old each count begins again.
+    /// `before`, and whether anything changed but the times and the room that
+    /// a host has free. After one that had grown too old each count begins again.
     fn hear(
         before: Option<List>,
         hosts: Vec<ConnectedHost>,
@@ -457,7 +457,7 @@ impl List {
             let name = host.facts.host.clone();
             let facts = read(host.facts);
             let was = were.remove(&name);
-            changed |= was.as_ref().is_none_or(|was| was.facts != facts);
+            changed |= was.as_ref().is_none_or(|was| !may_as(&was.facts, &facts));
             let (since, was) = was.map_or((now, BTreeMap::new()), |was| (was.since, was.barred));
             list.left.remove(&name);
             let there = There {
@@ -567,6 +567,17 @@ fn seen(host: &ConnectedHost) -> String {
     let at = chrono::DateTime::from_timestamp(at.unix_timestamp(), at.nanosecond());
     let at = at.unwrap_or_default();
     at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Whether `now` may lead, run and push all that `was` may: its free cores and
+/// memory change with each run, and are no news to a repository with no work.
+fn may_as(was: &Facts, now: &Facts) -> bool {
+    let room = Facts {
+        free_cores: was.free_cores,
+        free_memory: was.free_memory,
+        ..now.clone()
+    };
+    room == *was
 }
 
 /// The sign of life of the connected host `name`, by its facts: its free cores
