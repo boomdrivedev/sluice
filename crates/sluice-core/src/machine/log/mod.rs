@@ -123,6 +123,30 @@ pub struct AskedOut {
     pub by: String,
 }
 
+/// Submissions whose combination no host could take, which are combined again
+/// once one connects that can, or after a wait that grows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Again {
+    pub submissions: Vec<u64>,
+    /// The systems of the runs that no host took.
+    pub systems: BTreeSet<Option<String>>,
+    /// How many times in a row it was so, and when it last was.
+    pub times: u32,
+    pub at: String,
+}
+
+impl Again {
+    /// Whether they still wait at `now`, while the connected hosts can take
+    /// runs of the systems `can`.
+    pub fn waits(&self, now: &str, can: &BTreeSet<Option<String>>) -> bool {
+        // Five seconds at first, twice as long each time, ten minutes at most.
+        let wait = 5_u64 << self.times.saturating_sub(1).min(7);
+        let since = super::checks::seconds_between(&self.at, now);
+        let over = since.is_none_or(|since| since >= wait.min(600) as f64);
+        !over && !self.systems.is_subset(can)
+    }
+}
+
 /// The highest lease of a launch that work was submitted under.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Highest {
@@ -194,6 +218,9 @@ pub struct Named {
     /// failed for it yet, by the combination.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub settings: BTreeMap<String, Vec<SettingsRefusal>>,
+    /// The submissions whose combination no host could take.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub again: Vec<Again>,
     /// The highest lease of each launch, whether its work still waits or left.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub leases: BTreeMap<String, Highest>,
@@ -249,6 +276,19 @@ impl Named {
     pub fn incomplete(&self) -> BTreeSet<u64> {
         let here = self.groups.values().flat_map(|g| &g.here);
         here.copied().collect()
+    }
+
+    /// No host could take a run of `submissions` at `at`.
+    fn untaken(&mut self, submissions: Vec<u64>, systems: BTreeSet<Option<String>>, at: &str) {
+        let before = self.again.iter().position(|a| a.submissions == submissions);
+        let times = before.map_or(0, |at| self.again.remove(at).times) + 1;
+        let at = at.into();
+        self.again.push(Again {
+            submissions,
+            systems,
+            times,
+            at,
+        });
     }
 
     /// The submission `number` came under `lease`. The highest of a launch

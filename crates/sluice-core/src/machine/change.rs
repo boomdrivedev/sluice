@@ -719,4 +719,6 @@ pub struct Judged {
     pub failed: Vec<FailedTask>,
     /// How many combinations are tested at once from here on.
     pub window: usize,
+    /// It did not pass since no host can take a run of it.
+    pub no_host: bool,
 }

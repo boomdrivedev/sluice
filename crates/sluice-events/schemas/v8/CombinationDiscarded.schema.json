@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "CombinationDiscarded",
-  "description": "A combination is given up for something that the log does not show, such as an approval that was taken back.",
+  "description": "A combination is given up for something that the log does not show, such as an approval that was taken back, or work that landed beside it and that it no longer merges with.",
   "x-permission": "boomdrive.host.report",
   "type": "object",
   "additionalProperties": false,
@@ -51,7 +51,7 @@
     },
     "lead_term": {
       "type": "integer",
-      "description": "The number of the lead's term when this was decided. Ignored where an event of a higher term stands before it in the log.",
+      "description": "The number of the lead's term when this was decided. Ignored where an event of this branch with a higher term stands before it in the log.",
       "maximum": 9007199254740991,
       "minimum": 0
     }

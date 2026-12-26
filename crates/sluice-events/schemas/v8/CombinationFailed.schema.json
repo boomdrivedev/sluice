@@ -60,8 +60,11 @@
         "checks_failed",
         "timed_out",
         "no_result",
-        "settings_invalid"
-      ]
+        "settings_invalid",
+        "no_host",
+        "branch_problem"
+      ],
+      "description": "With no_host, no host could take its run; with branch_problem, a problem of the branch holds it; neither blames a submission."
     },
     "failed_checks": {
       "type": "array",
@@ -82,7 +85,7 @@
     },
     "lead_term": {
       "type": "integer",
-      "description": "The number of the lead's term when this was decided. Ignored where an event of a higher term stands before it in the log.",
+      "description": "The number of the lead's term when this was decided. Ignored where an event of this branch with a higher term stands before it in the log.",
       "maximum": 9007199254740991,
       "minimum": 0
     },

@@ -63,6 +63,7 @@ fn form(kept: &mut Kept) -> Vec<String> {
         takes_wait: false,
         unfit: BTreeSet::new(),
         lacking: BTreeSet::new(),
+        taken: BTreeSet::new(),
     };
     loop {
         let asked = asked(Request::Arrange(read.clone()));

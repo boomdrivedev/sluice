@@ -537,6 +537,11 @@ pub(super) fn land(draft: &mut Draft, land: &Land) -> Result<(), Refusal> {
         }
         let ids: Vec<&str> = landing.iter().map(|c| c.id.as_str()).collect();
         draft.ordered(&ids)?;
+        // What a landing before it added to the gate runs first.
+        let lacks = super::forming::lacking(&draft.line, &land.gate);
+        if ids.iter().any(|id| lacks.iter().any(|l| l == id)) {
+            return Err(Refusal::ReadAgain);
+        }
     }
     let ids: Vec<u64> = landing.iter().map(Candidate::newest).collect();
     let (Some(deepest), Some((_, to))) = (landing.last(), land.commits.last()) else {

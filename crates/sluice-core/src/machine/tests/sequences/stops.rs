@@ -69,6 +69,9 @@ struct Rounds {
     /// The next answers of a push are not known, though it moved the branch
     /// where this says so.
     unknown: Vec<bool>,
+    /// A push that moved nothing is only late: it arrives before the next lead
+    /// ref moves where this says so, and else after it.
+    stray: Option<bool>,
     /// A host that stopped had pushed what it began.
     late: bool,
     /// How the remote takes what each host pushes.
@@ -92,6 +95,7 @@ impl Rounds {
             held: false,
             refuses: false,
             unknown: Vec::new(),
+            stray: None,
             late,
             remote: [Remote::Takes; 4],
             barred: Default::default(),
@@ -206,7 +210,11 @@ impl Rounds {
                 continue;
             }
             self.barred[host].moved("o/r", "main");
+            if self.stray == Some(true) {
+                self.w.strays_arrive();
+            }
             self.w.goes_on(host);
+            self.w.strays_arrive();
             return Some(host);
         }
         None
@@ -250,6 +258,10 @@ impl Rounds {
         if let Some(moved) = self.unknown.pop().or(away.then_some(false)) {
             if moved {
                 self.w.push(lead, &landing);
+            } else if self.stray.is_some() {
+                let own = &self.w.hosts[lead];
+                let of = (own.name, own.term.unwrap());
+                self.w.strays.push((of, landing));
             }
             self.w.hosts[lead].out = None;
             let after = std::time::Duration::from_secs(900);
@@ -620,7 +632,8 @@ pub(super) fn reported(checks: &[String], revision: &Rev, outcome: Outcomes) -> 
 
 /// A sequence: what happens on the branch, and the ends that its submissions
 /// can come to, in order. More than one is right where the stop decides
-/// whether a push went out before a request.
+/// whether a push went out before a request; the first is the one with no
+/// stop.
 struct Sequence {
     happens: fn(&mut Rounds),
     ends: &'static [&'static [State]],
@@ -633,6 +646,7 @@ const LANDED: &[State] = &[State::Landed];
 const FAILED: &[State] = &[State::Failed];
 const LEFT: &[State] = &[State::Withdrawn];
 const EITHER: &[State] = &[State::Landed, State::Withdrawn];
+const RATHER_LEFT: &[State] = &[State::Withdrawn, State::Landed];
 
 fn is_start(e: &Event) -> bool {
     matches!(e, Event::LandingStarted(_))
@@ -754,6 +768,22 @@ sequences! {
         r.submit("y", 2);
     } => &[EITHER, LANDED];
 
+    a_push_with_no_answer_that_arrives_before_the_lead_ref_moves: |r| {
+        (r.unknown, r.stray) = (vec![false], Some(true));
+        r.submit("x", 1);
+        r.until_out();
+        r.withdraw(1);
+        r.submit("y", 2);
+    } => &[EITHER, LANDED];
+
+    a_push_with_no_answer_that_arrives_after_the_lead_ref_moved: |r| {
+        (r.unknown, r.stray) = (vec![false], Some(false));
+        r.submit("x", 1);
+        r.until_out();
+        r.withdraw(1);
+        r.submit("y", 2);
+    } => &[RATHER_LEFT, LANDED];
+
     newer_work_during_a_landing: |r| {
         r.submit("x", 1);
         r.until_out();
@@ -778,6 +808,18 @@ sequences! {
         r.submit("y", 2);
         r.submit("z", 3);
     } => &[LANDED, LEFT, LANDED];
+
+    work_ahead_of_a_rejection_that_is_leaving: |r| {
+        r.fates = |of, _| match of.contains(&2) {
+            true => Fate::Fails,
+            false => Fate::Passes,
+        };
+        let is = |e: &Event| matches!(e, Event::SubmissionRejected(_));
+        r.w.before.push((is, Box::new(|w| withdraw(w, 1))));
+        r.submit("x", 1);
+        r.submit("y", 2);
+        r.submit("z", 3);
+    } => &[EITHER, FAILED, LANDED];
 
     a_request_just_before_a_rejection: |r| {
         r.fates = |of, _| match of.contains(&1) {
@@ -819,6 +861,7 @@ sequences! {
         r.submit("y", 2);
         r.until("landed", |w| w.state(1).is_out());
         r.w.require = "a:test\", \"b:test";
+        r.w.adds = true;
     } => &[LANDED, LANDED];
 
     the_branch_moves_under_a_landing: |r| {
@@ -934,6 +977,42 @@ fn played(sequence: &Sequence, late: bool, stop: Option<usize>) -> World {
     rounds.w
 }
 
+/// Each landing through the queue holds a counted pass of each check that the
+/// gate asked for where it began: in the runs of its last combination.
+fn each_landing_has_every_check(w: &World) {
+    let mut required = vec!["a:test"];
+    let mut passed: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut runs = BTreeMap::new();
+    for (event, _) in &w.log {
+        match event {
+            Event::RunPlanned(e) => {
+                runs.insert(&*e.run_id, e.combination_id.as_deref().unwrap());
+            }
+            Event::CheckResultsRecorded(e) => {
+                let of = passed.entry(runs[&*e.run_id]).or_default();
+                let all = e.check_results.iter();
+                let pass = all.filter(|c| format!("{:?}", c.outcome_for_gate) == "Passed");
+                of.extend(pass.map(|c| &*c.check));
+            }
+            Event::RunFinished(e) => {
+                let of = passed.entry(runs[&*e.run_id]).or_default();
+                let all = e.check_results.iter();
+                let pass = all.filter(|c| format!("{:?}", c.outcome_for_gate) == "Passed");
+                of.extend(pass.map(|c| &*c.check));
+            }
+            Event::LandingStarted(e) => {
+                let last = e.commits.last().unwrap();
+                let of = &passed[last.combination_id.as_deref().unwrap()];
+                let lacks: Vec<_> = required.iter().filter(|c| !of.contains(*c)).collect();
+                assert!(lacks.is_empty(), "a landing lacks {lacks:?}: {of:?}");
+            }
+            // What the first landing adds is asked of the next.
+            Event::LandingCompleted(_) if w.adds => required.push("b:test"),
+            _ => {}
+        }
+    }
+}
+
 fn stopped_after_each_event(sequence: &Sequence) {
     let check = |w: &World| {
         let ends = states(w);
@@ -943,9 +1022,24 @@ fn stopped_after_each_event(sequence: &Sequence) {
         let once = ends.iter().all(|(n, s)| w.landings(*n) == landed(s));
         let holds = w.line().doc.landed.is_none_or(|l| w.been.contains(&l));
         assert!(right && once && holds, "{ends:?}");
+        let landed = ends.iter().filter(|(_, s)| *s == State::Landed);
+        let landed: BTreeSet<u64> = landed.map(|(n, _)| *n).collect();
+        assert_eq!(landed, w.on_the_remote(), "what landed, and what is there");
+        each_landing_has_every_check(w);
+        w.reasons()
     };
     let whole = played(sequence, false, None);
-    check(&whole);
+    let why = check(&whole);
+    let first: Vec<State> = sequence.ends.iter().map(|may| may[0]).collect();
+    let ends: Vec<State> = states(&whole).into_iter().map(|(_, s)| s).collect();
+    assert_eq!(ends, first);
+    let check = |w: &World| {
+        let same = |(n, why): (&u64, &String), of: &BTreeMap<u64, String>| {
+            of.get(n).is_none_or(|other| other == why)
+        };
+        let reasons = check(w);
+        assert!(reasons.iter().all(|r| same(r, &why)), "{reasons:?} {why:?}");
+    };
     let mut faults = Vec::new();
     for stop in 1..=whole.log.len() {
         for late in [false, true] {

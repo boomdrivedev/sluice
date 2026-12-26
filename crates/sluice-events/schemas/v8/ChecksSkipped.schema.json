@@ -58,7 +58,7 @@
     },
     "lead_term": {
       "type": "integer",
-      "description": "The number of the lead's term when this was decided. Ignored where an event of a higher term stands before it in the log.",
+      "description": "The number of the lead's term when this was decided. Ignored where an event of this branch with a higher term stands before it in the log.",
       "maximum": 9007199254740991,
       "minimum": 0
     }

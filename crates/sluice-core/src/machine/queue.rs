@@ -193,7 +193,10 @@ fn same_submitter(line: &Line, one: &Submitter, other: &Submitter) -> bool {
 /// out. So each id that a submitter holds gets an end in the log.
 fn same_ask(line: &Line, submission: u64, head: &Head) -> bool {
     let waiting = line.doc.named.waiting.get(&submission);
-    waiting.is_none_or(|w| w.lease == head.launch.clone().zip(head.lease) && !w.owed())
+    waiting.is_none_or(|w| {
+        // Work is submitted here to land on its verdict.
+        w.lease == head.launch.clone().zip(head.lease) && !w.owed() && !w.manual
+    })
 }
 
 /// Take the heads of `submit` into the queue as one act, or none of them,

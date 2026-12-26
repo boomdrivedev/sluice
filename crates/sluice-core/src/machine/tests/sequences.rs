@@ -88,6 +88,11 @@ struct World {
     /// The branch is on this computer alone, with no remote and no cloud:
     /// each event has its place as it is written.
     alone: bool,
+    /// The first landing adds a check to the gate.
+    adds: bool,
+    /// Pushes with no answer that did not reach the remote yet, with the term
+    /// that each was made in.
+    strays: Vec<((&'static str, u64), LandingIntent)>,
     /// The files that the events name, on the computers that keep them.
     files: Brought,
     /// The lead stops once the order holds this many events.
@@ -126,6 +131,8 @@ impl World {
             turns: 0,
             require: "a:test",
             alone: false,
+            adds: false,
+            strays: Vec::new(),
             files: Brought::default(),
             stop: None,
             before: Vec::new(),
@@ -422,6 +429,17 @@ impl World {
         self.found(host, landing)
     }
 
+    /// The pushes that had no answer reach the remote at last. Each moves the
+    /// branch only while the lead ref names the term that it was made in.
+    fn strays_arrive(&mut self) {
+        for (of, landing) in std::mem::take(&mut self.strays) {
+            if self.lead == Some(of) && self.tip == landing.from {
+                self.tip = landing.to.clone();
+                self.been.push(self.tip.clone());
+            }
+        }
+    }
+
     /// The push of `host` ended, or the branch was read, and it `came` to
     /// this.
     fn pushed(&mut self, host: usize, landing: &LandingIntent, came: Came) {
@@ -460,11 +478,12 @@ impl World {
             takes_wait: false,
             unfit: BTreeSet::new(),
             lacking: BTreeSet::new(),
+            taken: BTreeSet::new(),
         }
     }
 
     fn chain(&self, host: usize) -> Chain {
-        forming::chain(&self.seen(host), &self.arrange(host), "now")
+        forming::chain(&self.seen(host), &self.arrange(host), &self.now())
     }
 
     /// The lead forms each combination and plans its runs.
@@ -506,20 +525,23 @@ impl World {
     /// The last run of the combination of `of`.
     fn last_run(&self, host: usize, of: &[u64]) -> RunRef {
         let owner = self.combination(host, of);
-        let runs = self.seen(host).candidate(&owner).unwrap().runs.len();
-        RunRef {
-            owner,
-            run: runs - 1,
-        }
+        let line = self.seen(host);
+        // A part that was skipped has its place after the run that it is of.
+        let runs = &line.candidate(&owner).unwrap().runs;
+        let run = runs.iter().rposition(|r| !r.state.done());
+        let run = run.unwrap_or(runs.len() - 1);
+        RunRef { owner, run }
     }
 
     fn claim(&mut self, host: usize, of: &[u64]) -> Result<Vec<Act<Job>>, Refusal> {
         let run = self.last_run(host, of);
         let name = self.hosts[host].name;
+        let line = self.seen(host);
+        let system = &line.candidate(&run.owner).unwrap().runs[run.run].system;
         let by = By::Host(Claimer {
             name: name.into(),
             signer: None,
-            systems: None,
+            systems: system.clone().map(|s| vec![s]),
             home: None,
             listed: false,
         });
@@ -626,13 +648,55 @@ impl World {
         self.ask(host, Request::Judge(judge))
     }
 
+    /// The submissions whose work the remote holds.
+    fn on_the_remote(&self) -> BTreeSet<u64> {
+        let numbers = self.numbers();
+        let started = self.log.iter().filter_map(|(e, _)| match e {
+            Event::LandingStarted(e) => Some(e),
+            _ => None,
+        });
+        let there = started.filter(|e| self.been.contains(&Rev::new(&e.to_revision)));
+        let all = there.flat_map(|e| &e.commits);
+        all.filter_map(|c| numbers.known(&c.submission_id))
+            .collect()
+    }
+
+    /// Why each submission left the queue without landing, by the events that
+    /// count.
+    fn reasons(&self) -> BTreeMap<u64, String> {
+        let numbers = self.numbers();
+        let (_, counted) = self.read(self.log.iter().map(|(e, c)| (e, *c)));
+        let counted = self.log.iter().zip(counted).filter(|(_, counts)| *counts);
+        let mut failed = BTreeMap::new();
+        let mut reasons = BTreeMap::new();
+        for ((event, _), _) in counted {
+            let (of, why) = match event {
+                Event::CombinationFailed(e) => {
+                    let why = format!("{:?} of {:?}", e.reason, e.failed_checks);
+                    failed.insert(&e.combination_id, why);
+                    continue;
+                }
+                Event::SubmissionRejected(e) => {
+                    (&e.submission_id, failed[&e.combination_id].clone())
+                }
+                Event::SubmissionWithdrawn(e) => (&e.submission_id, format!("{:?}", e.reason)),
+                _ => continue,
+            };
+            reasons.insert(numbers.known(of).unwrap(), why);
+        }
+        reasons
+    }
+
     /// The lead decides that the combinations which passed land.
     fn land(&mut self, host: usize) -> Result<Vec<Act<Job>>, Refusal> {
         let line = self.seen(host);
         let chain = self.chain(host).ids;
         let passed = chain.iter().filter_map(|id| line.candidate(id));
         let passed = passed.take_while(|c| c.state == CandidateState::Passed);
-        let commits = passed.map(|c| (c.newest(), commit(&format!("land-{}", c.revision))));
+        let commits = passed.map(|c| {
+            let of = format!("land-{}-{}", c.newest(), c.revision);
+            (c.newest(), commit(&of))
+        });
         let land = Land {
             gate: self.gate(host),
             chain: chain.clone(),

@@ -3,7 +3,9 @@
 
 use std::collections::BTreeSet;
 
-use sluice_seams::{ActCame, ActKind, ActResult, Printed, Refused, RunDetail, TaskTests};
+use sluice_seams::{
+    ActCame, ActKind, ActResult, Printed, Refused, RunDetail, StartFailed, TaskTests,
+};
 
 use super::super::super::act::{Begin, Outcome};
 use super::super::super::asks::{Ask, OpenAsked};
@@ -12,6 +14,7 @@ use super::super::super::holds::{Found, GateRead, Lacks, Tree, Weigh};
 use super::super::super::landing::{BesideFound, BesideRead, FoundLanded};
 use super::super::super::queue::Amend;
 use super::super::super::report::Kept;
+use super::super::super::runs::{Look, Spare};
 use super::super::super::takes::Take;
 use super::super::super::{holds, pool_claim, things, Job};
 use super::*;
@@ -646,4 +649,151 @@ fn a_run_that_a_pool_has_stays_the_pools_under_the_next_lead() {
     );
     let calls = |e: &Event| matches!(e, Event::ExternalCallFinished(_));
     assert_eq!(count(&w, calls), 1);
+}
+
+/// The runs of the submission `of`, by the lead `a`, who claims the last one
+/// and ends it so.
+fn runs_so(w: &mut World, of: &[u64], checks: &[&str], how: Option<Outcomes>) {
+    w.claim(A, of).unwrap();
+    w.order(A);
+    let line = w.line();
+    let revision = line
+        .candidate(&w.combination(A, of))
+        .unwrap()
+        .revision
+        .clone();
+    let checks: Vec<String> = checks.iter().map(|c| c.to_string()).collect();
+    let how = match how {
+        Some(outcome) => stops::reported(&checks, &revision, outcome),
+        None => How::Stopped {
+            system: None,
+            kept: None,
+        },
+    };
+    w.end(A, of, "a", how);
+    w.order(A);
+    let judge = w.judge(A, of);
+    assert!(judge.is_ok(), "{judge:?}");
+    w.order(A);
+}
+
+/// A part of a run that is skipped is no run of the plan: the run that
+/// follows a lost one counts beside it, and the combination passes.
+#[test]
+fn a_combination_with_a_skipped_check_and_a_lost_run_passes() {
+    let mut w = World::new(&["a", "b"]);
+    w.require = "a:test\", \"b:test";
+    w.take_lead(A);
+    w.submit(A, "x", 1);
+    w.order(A);
+    w.form(A);
+    runs_so(&mut w, &[1], &["a:test", "b:test"], Some(Outcomes::Pass));
+    lands(&mut w, A);
+    w.submit(A, "y", 2);
+    w.order(A);
+    w.form(A);
+    let mut gate = w.gate(A);
+    gate.before = Some(rules(w.require));
+    let spare = Spare {
+        gate,
+        run: w.last_run(A, &[2]),
+        checks: Some(vec!["a:test".into()]),
+    };
+    w.make(A, Request::Spare(spare));
+    assert_eq!(count(&w, |e| matches!(e, Event::ChecksSkipped(_))), 1);
+    runs_so(&mut w, &[2], &["b:test"], None);
+    let planned = w.log.iter().filter_map(|(e, _)| match e {
+        Event::RunPlanned(e) => Some(e.planned_run_count),
+        _ => None,
+    });
+    assert_eq!(planned.collect::<Vec<_>>(), [1, 1, 2]);
+    runs_so(&mut w, &[2], &["b:test"], Some(Outcomes::Pass));
+    assert_eq!(w.state(2), State::Passed);
+    lands(&mut w, A);
+    assert_eq!(w.state(2), State::Landed);
+}
+
+/// Nobody is blamed for a run that no host can take. Its submissions are
+/// combined again once a host that can take it connects, or after a wait that
+/// grows, and whoever leads then knows of the wait.
+#[test]
+fn a_run_that_no_host_takes_blames_nobody() {
+    let mut w = World::new(&["a", "b"]);
+    w.require = "a:test\"]\ntimeout = \"1m\"\nsystems = [\"macos-arm64";
+    w.take_lead(A);
+    w.submit(A, "x", 1);
+    w.order(A);
+    let look = |w: &World, host| Look {
+        gate: w.gate(host),
+        owner: w.combination(host, &[1]),
+        takeable: BTreeMap::from([(0, false)]),
+    };
+    let formed = |w: &World| count(w, |e| matches!(e, Event::CombinationFormed(_)));
+    let mut waits = Vec::new();
+    for n in 1..=3 {
+        let lead = usize::from(n > 1);
+        if n == 2 {
+            w.take_lead(B);
+        }
+        w.form(lead);
+        assert_eq!(formed(&w), n);
+        w.turns += 60;
+        let looks = look(&w, lead);
+        w.make(lead, Request::Look(looks));
+        let Some((Event::CombinationFailed(e), _)) = w.log.last() else {
+            panic!("{:?}", w.log.last());
+        };
+        assert!(matches!(e.reason, v8::CombinationFailedReason::NoHost));
+        assert!(!e.blames_submission);
+        let from = w.turns;
+        w.form(lead);
+        assert_eq!(formed(&w), n, "it is not combined again at once");
+        assert!(!w.state(1).is_out());
+        let again = |w: &World| forming::chain(&w.seen(lead), &w.arrange(lead), &w.now());
+        if n == 3 {
+            let mut read = w.arrange(lead);
+            read.taken = BTreeSet::from([Some("macos-arm64".into())]);
+            let chain = forming::chain(&w.seen(lead), &read, &w.now());
+            assert!(chain.next.is_some(), "a host that can take it is here");
+        }
+        while again(&w).next.is_none() {
+            w.turns += 1;
+        }
+        waits.push(w.turns - from);
+    }
+    assert!(waits[0] < waits[1] && waits[1] < waits[2], "{waits:?}");
+    // A run that a host took before the lead's word had its place goes on.
+    w.form(B);
+    let looks = look(&w, B);
+    w.turns += 60;
+    w.ask(B, Request::Look(looks)).unwrap();
+    w.claim(A, &[1]).unwrap();
+    w.order(A);
+    w.order(B);
+    assert!(!w.last_counted());
+}
+
+/// A host's failure to start a run is over once it starts one again.
+#[test]
+fn a_host_that_starts_again_has_no_failure() {
+    let mut w = waiting(&["a", "b"], &["x"]);
+    w.form(A);
+    w.claim(A, &[1]).unwrap();
+    let not_started = How::NotStarted {
+        host: "a".into(),
+        failed: StartFailed {
+            step: "place".into(),
+            words: "the disk is full".into(),
+        },
+        not_run: Vec::new(),
+    };
+    w.end(A, &[1], "a", not_started);
+    w.order(A);
+    assert_eq!(w.line().doc.start_failures.len(), 1);
+    w.judge(A, &[1]).unwrap();
+    w.order(A);
+    // It waits before it tries again.
+    w.turns += 600;
+    w.test(A, &[1], Outcomes::Pass);
+    assert!(w.line().doc.start_failures.is_empty());
 }

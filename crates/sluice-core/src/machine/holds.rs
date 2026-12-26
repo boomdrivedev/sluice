@@ -101,6 +101,7 @@ pub(super) fn read(draft: &mut Draft, read: &Read) -> Result<(), Refusal> {
         result,
         failed: tree.failed().into_iter().collect(),
         window,
+        no_host: false,
     })));
     Ok(())
 }

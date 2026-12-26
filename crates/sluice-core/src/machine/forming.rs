@@ -71,6 +71,9 @@ pub struct Arrange {
     pub unfit: BTreeSet<String>,
     /// The submissions whose head this host lacks.
     pub lacking: BTreeSet<u64>,
+    /// The systems whose runs a connected host can take, none among them for
+    /// a run of no system.
+    pub taken: BTreeSet<Option<String>>,
 }
 
 /// The queue in order, as far as its combinations are formed.
@@ -106,6 +109,13 @@ pub fn chain(line: &Line, read: &Arrange, now: &str) -> Chain {
         // (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
         if read.lacking.contains(&id) {
             chain.unformed.extend(&ids[k..]);
+            break;
+        }
+        // Nobody is blamed for a combination that no host could take, and it
+        // is not formed again at once.
+        let again = line.doc.named.again.iter();
+        let mut again = again.filter(|a| a.submissions[..] == ids[..=k]);
+        if again.any(|a| a.waits(now, &read.taken)) {
             break;
         }
         let Some(s) = line.subs.get(&id) else {

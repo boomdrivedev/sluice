@@ -94,7 +94,7 @@
     },
     "lead_term": {
       "type": "integer",
-      "description": "The number of the lead's term when this was decided. Ignored where an event of a higher term stands before it in the log.",
+      "description": "The number of the lead's term when this was decided. Ignored where an event of this branch with a higher term stands before it in the log.",
       "maximum": 9007199254740991,
       "minimum": 0
     }
@@ -112,6 +112,11 @@
       "from_revision": "9b2d7c1e0f3a4b5c6d7e8f901a2b3c4d5e6f7a8b",
       "to_revision": "4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f",
       "commits": [
+        {
+          "submission_id": "s2c9d",
+          "landed_revision": "7c1e5a9b3d2f4a6c8e0b1d3f5a7c9e2b4d6f8a1c",
+          "combination_id": "c17"
+        },
         {
           "submission_id": "s8f3k",
           "landed_revision": "4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f",

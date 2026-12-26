@@ -47,7 +47,7 @@
     },
     "first_submission_number": {
       "type": "integer",
-      "description": "The first of these events counts, and later ones are ignored.",
+      "description": "The first of these events of this branch counts, and later ones are ignored.",
       "maximum": 9007199254740991,
       "minimum": 0
     }

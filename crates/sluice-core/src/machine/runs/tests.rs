@@ -47,6 +47,7 @@ fn arrange() -> Arrange {
         takes_wait: false,
         unfit: BTreeSet::new(),
         lacking: BTreeSet::new(),
+        taken: BTreeSet::new(),
     }
 }
 

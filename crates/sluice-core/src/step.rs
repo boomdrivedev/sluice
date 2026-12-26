@@ -4238,6 +4238,7 @@ impl Sluice<'_> {
             takes_wait,
             unfit,
             lacking: BTreeSet::new(),
+            taken: BTreeSet::new(),
         };
         loop {
             let tested: BTreeSet<String> = line

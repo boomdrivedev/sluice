@@ -786,6 +786,10 @@ impl Says<'_> {
         let owner = self.line.owner(combination);
         let asked = owner.as_ref().is_some_and(RunOwner::asked);
         let before = owner.map_or(0, |o| o.runs.len());
+        // A part of a run that was skipped has a place of its own among the
+        // runs, and no event planned it.
+        let named = self.line.doc.named.runs.values();
+        let named = named.filter(|p| p.combination == combination).count();
         let more: usize = self.changes.iter().map(|c| plans(c, combination)).sum();
         let so_far = self.opened.entry(combination.into()).or_default();
         let run = RunRef {
@@ -808,7 +812,7 @@ impl Says<'_> {
                 combination_id: (!asked).then(|| combination.into()),
                 check_request_id: asked.then(|| combination.into()),
                 branch_revision: None,
-                planned_run_count: number(before + more),
+                planned_run_count: number(named + more),
                 checks: planned.checks.clone(),
                 platform: planned.system.clone(),
                 ignore_cache: planned.no_replay,
@@ -984,6 +988,8 @@ impl Says<'_> {
             // A pass follows from the ends of its runs.
             CandidateState::Passed | CandidateState::Formed | CandidateState::Testing => return,
             CandidateState::TimedOut => v8::CombinationFailedReason::TimedOut,
+            _ if judged.no_host => v8::CombinationFailedReason::NoHost,
+            CandidateState::NotPassed => v8::CombinationFailedReason::BranchProblem,
             _ if of_settings => v8::CombinationFailedReason::SettingsInvalid,
             _ if unread => v8::CombinationFailedReason::NoResult,
             _ => v8::CombinationFailedReason::ChecksFailed,

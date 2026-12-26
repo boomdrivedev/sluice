@@ -1,7 +1,7 @@
 //! The one reader of an event of a branch: whether it counts, and what it
 //! then changes of the branch's records.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sluice_events::{v8, Event};
 use sluice_seams::{
@@ -347,6 +347,7 @@ impl Reads<'_> {
                 let (run, _) = self.ends(line, &e.run_id, &e.claim_event_id)?;
                 let claimed = |r: &SystemRun| r.state == RunState::Claimed;
                 run_in(line, &run).filter(|r| claimed(r))?;
+                self.starts(line, &run);
                 let change = Change::RunStarted {
                     run,
                     handle: None,
@@ -755,7 +756,9 @@ impl Reads<'_> {
         named.runs.insert(e.run_id.clone(), planned);
         let most = named.planned.entry(owner.clone()).or_default();
         *most = (*most).max(usize::try_from(e.planned_run_count).unwrap_or_default());
-        let whole = run + 1 >= *most;
+        let most = *most;
+        let of_it = named.runs.values().filter(|p| p.combination == *owner);
+        let whole = of_it.count() >= most;
         if asked && whole {
             // Each check that a run holds waits for its runs alone. One that
             // was asked for meanwhile waits for the lead.
@@ -842,6 +845,20 @@ impl Reads<'_> {
     }
 
     /// A part of the results of a run, which count once its end does.
+    /// Who holds `run` starts runs again: its failures to start one are over.
+    fn starts(&mut self, line: &mut Line, run: &RunRef) {
+        let Some(r) = run_in(line, run) else {
+            return;
+        };
+        let host = starter(r.holder().unwrap_or_default());
+        let system = r.system.clone();
+        let every = !host.starts_with("pool/");
+        let of = |f: &crate::records::StartFailure| f.host == host && (every || f.system == system);
+        if line.doc.start_failures.iter().any(of) {
+            self.make(line, &Change::StartedAgain { host, system });
+        }
+    }
+
     fn recorded(&mut self, line: &mut Line, e: &v8::CheckResultsRecorded) -> Option<()> {
         let claim = e.claim_event_id.as_ref()?;
         self.ends(line, &e.run_id, claim)?;
@@ -857,6 +874,7 @@ impl Reads<'_> {
     fn finished(&mut self, line: &mut Line, e: &v8::RunFinished) -> Option<()> {
         let (run, _) = self.ends(line, &e.run_id, &e.claim_event_id)?;
         let r = run_in(line, &run)?.clone();
+        self.starts(line, &run);
         let results = super::results::all_of(line, e);
         line.doc.named.parts.remove(&e.run_id);
         // A part of the results is missing, so nothing of them is a pass.
@@ -988,7 +1006,7 @@ impl Reads<'_> {
                 self.make(line, &lost(false));
                 let change = Change::StartFailed {
                     run: run.clone(),
-                    host: holder.clone(),
+                    host: starter(&holder),
                     failed: StartFailed {
                         step: START.into(),
                         words: why.clone(),
@@ -1074,7 +1092,13 @@ impl Reads<'_> {
             result,
             failed,
             window: usize::try_from(e.max_parallel_combinations).unwrap_or(usize::MAX),
+            no_host: matches!(e.reason, v8::CombinationFailedReason::NoHost),
         }));
+        let waits = matches!(e.reason, v8::CombinationFailedReason::NoHost);
+        let (submissions, systems) = (c.submissions.clone(), open_systems(c));
+        if waits {
+            line.doc.named.untaken(submissions, systems, &e.at);
+        }
         self.make(line, &change);
         Some(())
     }
@@ -1229,6 +1253,7 @@ impl Reads<'_> {
                 result: CandidateState::Passed,
                 failed: Vec::new(),
                 window: if window == 0 { 0 } else { window + 1 },
+                no_host: false,
             }));
             self.make(line, &change);
         }
@@ -1272,6 +1297,15 @@ fn forget(line: &mut Line) {
     });
     named.causes = causes;
     named.settings.retain(|id, _| stands(id));
+    let passed = |of: &[u64]| {
+        let mut all = candidates.iter();
+        all.any(|c| c.state == CandidateState::Passed && c.submissions == of)
+    };
+    let waiting = &named.waiting;
+    let queued = |of: &[u64]| of.iter().all(|id| waiting.contains_key(id));
+    named
+        .again
+        .retain(|a| queued(&a.submissions) && !passed(&a.submissions));
 }
 
 /// The first request to change the order of `submission` has its answer.
@@ -1344,7 +1378,26 @@ fn bears_out(c: &crate::records::Candidate, e: &v8::CombinationFailed) -> bool {
             let row = |(n, ..): &(usize, _, _)| super::super::checks::in_a_row(&c.runs, *n);
             read.follow.iter().any(|last| row(last) >= bound)
         }
+        // A host took it before the lead said that none can.
+        v8::CombinationFailedReason::NoHost => {
+            let taken = |r: &&SystemRun| r.state.held();
+            !c.runs.iter().any(|r| taken(&r)) && !open_systems(c).is_empty()
+        }
         _ => true,
+    }
+}
+
+/// The system of each run of `c` that no host has taken.
+fn open_systems(c: &crate::records::Candidate) -> BTreeSet<Option<String>> {
+    let open = c.runs.iter().filter(|r| r.state == RunState::Open);
+    open.map(|r| r.system.clone()).collect()
+}
+
+/// Who starts the runs that `holder` holds: the host, or the pool.
+fn starter(holder: &str) -> String {
+    match wire::pool_job(holder) {
+        Some((pool, _)) => format!("pool/{pool}"),
+        None => holder.into(),
     }
 }
 

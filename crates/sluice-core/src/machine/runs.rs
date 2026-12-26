@@ -283,6 +283,18 @@ pub(super) fn look(draft: &mut Draft, look: &Look) -> Result<(), Refusal> {
         if takeable || nowhere || !over || owner.asked() {
             continue;
         }
+        if draft.named() {
+            let window = draft.line.window(rules.parallel);
+            draft.ordered(&[&look.owner])?;
+            draft.change(Change::Judged(Box::new(Judged {
+                combination: look.owner.clone(),
+                result: CandidateState::NotPassed,
+                failed: Vec::new(),
+                window,
+                no_host: true,
+            })));
+            return Ok(());
+        }
         let why = match r.declined.is_empty() {
             false => waited_for(&r.declined),
             true => NO_LIVE_HOST.to_string(),
@@ -639,6 +651,7 @@ impl Draft {
             result,
             failed,
             window: self.line.window(parallel),
+            no_host: false,
         })));
     }
 
@@ -898,6 +911,7 @@ pub(super) fn judge(draft: &mut Draft, judge: &Judge) -> Result<(), Refusal> {
             true => (window + 1).min(rules.parallel),
             false => window,
         },
+        no_host: false,
     })));
     Ok(())
 }
