@@ -7009,8 +7009,11 @@ impl Sluice<'_> {
     /// Say of each check that `sub` failed what the results say of it, and no
     /// event of the failure does. Results that cannot be read say nothing.
     pub(crate) fn explain(&self, branch: &str, sub: &mut Submission) {
-        let said = self
-            .point_at_flakes(branch, sub)
+        let tested = sub.tested.as_ref().map(|t| t.combination.clone());
+        let said = tested
+            .map_or(Ok(()), |at| {
+                self.point_at_flakes(branch, &at, &mut sub.failed)
+            })
             .and_then(|()| self.say_unsigned(branch, sub));
         if let Err(e) = said {
             tracing::warn!(
@@ -7051,14 +7054,16 @@ impl Sluice<'_> {
         Ok(())
     }
 
-    /// Beside each check that `sub` failed, the earlier result of its key that
+    /// Beside each check of `failed`, at the combination `tested`, the earlier result of its key that
     /// says otherwise, read from the results: the end of a run says that the
     /// gate read the check as failed, and each result has an event of its own.
-    fn point_at_flakes(&self, branch: &str, sub: &mut Submission) -> Result<()> {
-        let Some(tested) = sub.tested.as_ref().map(|t| t.combination.clone()) else {
-            return Ok(());
-        };
-        for f in &mut sub.failed {
+    pub(crate) fn point_at_flakes(
+        &self,
+        branch: &str,
+        tested: &Rev,
+        failed: &mut [FailedTask],
+    ) -> Result<()> {
+        for f in failed {
             let has_result = !f.hash.is_empty() && f.unsigned.is_none() && f.not_run.is_none();
             if !has_result || f.flaky.is_some() || !f.failed_by.is_empty() {
                 continue;
@@ -7067,7 +7072,7 @@ impl Sluice<'_> {
             let mut of_key = self.results_for(branch, &ask)?;
             of_key.retain(|r| r.system == f.system || f.system.is_none());
             let here = of_key.iter().rposition(|r| {
-                r.branch == branch && r.combination == tested && r.worktree.is_none()
+                r.branch == branch && r.combination == *tested && r.worktree.is_none()
             });
             let Some(here) = here else {
                 continue;

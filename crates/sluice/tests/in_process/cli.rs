@@ -329,6 +329,8 @@ fn a_hold_on_a_key_is_given_by_the_inbox() {
     for _ in 0..4 {
         pool_lead(&f).step("main").unwrap();
     }
+    // The computer that the submission was made on delivers what it is told.
+    f.sluice().step("main").unwrap();
 
     let (code, out) = sluice(&f, &["inbox", "--worktree", "unit/a", "--json"]);
     assert_eq!(code, 0, "{out}");

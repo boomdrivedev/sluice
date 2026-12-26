@@ -785,6 +785,18 @@ impl Sluice<'_> {
             now: self.now(),
         })?;
         self.show_waits(&line, shown.as_ref(), &mut view.submissions);
+        for sub in view.submissions.iter_mut().filter(|s| !s.failed.is_empty()) {
+            self.explain(branch, sub);
+        }
+        for c in &mut view.candidates {
+            if let Err(e) = self.point_at_flakes(branch, &c.revision, &mut c.failed) {
+                tracing::warn!(
+                    sluice.branch = %branch,
+                    sluice.candidate = %c.revision,
+                    "reading the results of what it failed failed: {e:#}"
+                );
+            }
+        }
         let stale = self.seams.state.stale(branch);
         view.revision = match &stale {
             Some(_) => None,

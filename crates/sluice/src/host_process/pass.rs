@@ -1094,7 +1094,7 @@ mod tests {
                     .place_release_fails(&name, Some("a container stays"));
                 a.s().release_preview(&name).unwrap_err();
                 assert!(a.names().is_empty(), "a release that fails ends nothing");
-                assert!(a.s().accept_preview(&name).unwrap());
+                assert!(a.s().accept_preview(&name, "operator").unwrap());
                 a.release(true);
                 assert_eq!(a.taken(), 0);
                 assert_eq!(a.names(), ["v8.PreviewEnded"]);
