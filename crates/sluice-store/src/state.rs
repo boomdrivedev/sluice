@@ -51,6 +51,10 @@ pub trait Git: Send + Sync {
     /// this computer alone keeps.
     fn remote(&self, branch: &str) -> Result<Option<String>>;
 
+    /// The remote that a branch `branch` made at `at` is on, by the policy
+    /// there.
+    fn remote_at(&self, branch: &str, at: &Rev) -> Result<Option<String>>;
+
     /// [`State::publish_head`], of a branch on a remote.
     fn publish_head(&self, branch: &str, head: &Rev) -> Result<bool>;
 
@@ -122,6 +126,9 @@ pub(crate) struct Memory {
     shown: Mutex<BTreeMap<(String, String), (u64, Alive)>>,
     /// The branches whose locks are held, and the wait for one to be let go.
     locks: Arc<(Mutex<BTreeSet<Of>>, Condvar)>,
+    /// Whether each branch that a person makes is to be on a remote, by the
+    /// clone's folder and its name, until a ref of it says so.
+    made: Mutex<BTreeMap<(String, String), bool>>,
     /// When a delivery last could not be recorded, by the drive and its key.
     deliveries: Mutex<BTreeMap<(String, String), String>>,
     /// The drive that each repository was last found to be in whole, by the
@@ -317,11 +324,31 @@ impl StoreState {
         Ok(open)
     }
 
-    /// `branch` in `held`: a branch with no remote is its store's own.
+    /// `branch` in `held`: a branch with no remote is its store's own. One
+    /// with no ref here, which was removed, moved aside or not made yet, has
+    /// no policy that says where it is: it is where its maker puts it, and
+    /// else where the store's events have it.
     fn key(&self, held: &Held, branch: &str) -> Result<BranchKey> {
-        Ok(match self.git.remote(branch)? {
-            Some(_) => BranchKey::with_remote(&held.repository, branch),
-            None => BranchKey::with_no_remote(&held.repository, held.store.client_id(), branch),
+        let on_remote = BranchKey::with_remote(&held.repository, branch);
+        let here = (self.clone_name(), branch.to_string());
+        let gone = self.git.remote(branch)?.is_none() && self.git.tip(branch)?.is_none();
+        let made = {
+            let mut made = locked(&self.stores.memory.made);
+            if !gone {
+                made.remove(&here);
+            }
+            made.get(&here).copied()
+        };
+        let remote = match (gone, made) {
+            (false, _) => self.git.remote(branch)?.is_some(),
+            (true, Some(remote)) => remote,
+            (true, None) => read::holds(&held.tables, &on_remote).map_err(unread)?,
+        };
+        Ok(match remote {
+            true => on_remote,
+            false => {
+                BranchKey::with_no_remote(&held.repository, held.store.client_id(), branch)
+            }
         })
     }
 
@@ -992,6 +1019,13 @@ impl State for StoreState {
             Connected::Here(_) if !anew => Connected::Unknown,
             now => now,
         })
+    }
+
+    fn makes(&self, branch: &str, at: &Rev) -> Result<()> {
+        let remote = self.git.remote_at(branch, at)?.is_some();
+        let here = (self.clone_name(), branch.to_string());
+        locked(&self.stores.memory.made).insert(here, remote);
+        Ok(())
     }
 
     fn remote_said(&self, branch: &str, said: RemoteSaid) -> Result<()> {

@@ -87,6 +87,16 @@ pub fn branches(rows: &impl Rows, repository: &str) -> Result<Vec<BranchKey>, St
     found.iter().map(branch).collect()
 }
 
+/// Whether an event counts on `branch`, gone or not.
+pub(crate) fn holds(rows: &impl Rows, branch: &BranchKey) -> Result<bool, String> {
+    let found = rows.rows(
+        r#"select 1 as "found" from "queue_documents"
+           where "repository" = ? and "owner" = ? and "branch" = ? limit 1"#,
+        &key(branch),
+    )?;
+    Ok(!found.is_empty())
+}
+
 /// Each repository that the store holds a branch of.
 pub fn repositories(rows: &impl Rows) -> Result<Vec<String>, String> {
     let found = rows.rows(

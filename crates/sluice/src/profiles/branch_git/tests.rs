@@ -12,6 +12,7 @@ use sluice_seams::{
     read_refused, Branch, Enforced, Holder, Landed, LandingCommit, Outcome, Over, ReadRefused, Rev,
     SignedRun, Taken,
 };
+use sluice_store::drive::{Drive, Stores};
 use sluice_store::Git as _;
 use ssh_key::{Algorithm, PrivateKey};
 use weir_resident::kit::Kit;
@@ -1255,4 +1256,141 @@ fn the_highest_landing_is_of_the_branch_and_its_remotes_copy() {
         assert_eq!(git.highest_landing("scratch").unwrap(), Some(5));
         assert_eq!(world.remotes.calls().len(), calls, "nothing fetched");
     })
+}
+
+/// A policy that keeps `main` and each `bolt/` branch on origin.
+const BOLTS: &str = "[tests]\nrunner = \"fake\"\n\n[branches.main]\nremote = \"origin\"\n\n\
+     [branches.\"bolt/*\"]\nremote = \"origin\"\n";
+
+/// Runs `test` with sluice's core over the real refs of a clone of `origin`,
+/// which holds `main` and `bolt/x` at one commit, and over a real store.
+fn over_a_store(
+    name: &'static str,
+    test: impl FnOnce(&World, &ScratchRepo, &dyn Fn(&dyn Fn(&sluice_core::Sluice<'_>, &Stores)))
+        + Send
+        + 'static,
+) {
+    crate::in_kit(|kit, _| {
+        let world = under(&kit, name, BOLTS);
+        let main = world.on_origin("refs/heads/main").unwrap();
+        let a = world.clone("a");
+        world.push(&a, &main, "refs/heads/bolt/x");
+        world.fetch(&a, &["+refs/heads/*:refs/remotes/origin/*"]);
+        a.set_ref("refs/heads/bolt/x", &main);
+        let folder = kit.state().join(format!("{name}-host"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let stores = Arc::new(Stores::new(
+            &folder,
+            kit.tasks(),
+            sluice_store::drive::SPOKEN,
+            crate::store_build(),
+        ));
+        let fakes = sluice_fakes::Fakes::new();
+        // Each call is a process of its own over the refs, on one store.
+        let run = |act: &dyn Fn(&sluice_core::Sluice<'_>, &Stores)| {
+            let policy = Arc::new(crate::retry::Policy::command().recording());
+            let branches = Branches::open_as(a.path(), None, policy, world.programs())
+                .unwrap()
+                .through(world.remotes.clone());
+            let git = Arc::new(host(&world, &a));
+            let of = |g: Arc<BranchGit>| -> Arc<dyn sluice_store::Git> { g };
+            let state =
+                sluice_store::StoreState::new(stores.clone(), of(git), "o/r", a.path(), "one");
+            let seams = sluice_core::Seams {
+                branch: &branches,
+                state: &state,
+                ..fakes.seams()
+            };
+            let peer = sluice_core::Peer {
+                name: "one".into(),
+                repository: "o/r".into(),
+                ..sluice_core::Peer::default()
+            };
+            act(
+                &sluice_core::Sluice::new(seams, &fakes.clock).as_peer(peer),
+                &stores,
+            );
+        };
+        test(&world, &a, &run);
+    })
+}
+
+/// The branch `name` as a process that starts now reads it: whether it is one
+/// on a remote, and its records.
+fn as_read(s: &sluice_core::Sluice<'_>, name: &str) -> (bool, sluice_core::records::BranchDoc) {
+    let state = s.seams().state;
+    let line = sluice_core::line::Line::load(name, state.read(name).unwrap()).unwrap();
+    (state.own(name).unwrap().on_remote, line.doc)
+}
+
+/// A branch that was removed from its remote has no ref here, and is still the
+/// one that the store has: its end is told, and the same call again gives it.
+#[test]
+fn a_removed_branch_is_the_one_that_its_remote_had() {
+    over_a_store("bg-removed", |world, a, run| {
+        let main = ref_at(a, "refs/heads/main").unwrap();
+        run(&|s, stores| {
+            assert!(s.keeps("bolt/x").unwrap());
+            let removed = s.remove_branch("bolt/x", "main").unwrap();
+            assert_eq!(removed, Ok(main.clone()));
+            let events = stores.events(&Drive::local()).unwrap();
+            let told = events.iter().find(|(name, _)| name == "v8.BranchDeleted");
+            let (_, told) = told.expect("its end is told");
+            assert_eq!(told["branch_has_remote"], true);
+        });
+        assert_eq!(world.on_origin("refs/heads/bolt/x"), None);
+        run(&|s, _| assert!(as_read(s, "bolt/x").0));
+    });
+}
+
+/// Once the refs of a branch that is moved aside have gone, and before the end
+/// of the move is told, whoever reads the branch finds the move open.
+#[test]
+fn a_branch_moved_aside_shows_its_open_move() {
+    use sluice_core::acts::{set_aside, Aside};
+    use sluice_seams::ActCame;
+    over_a_store("bg-aside", |_, a, run| {
+        let at = ref_at(a, "refs/heads/bolt/x").unwrap();
+        run(&|s, _| {
+            assert!(s.keeps("bolt/x").unwrap());
+            let seams = s.seams();
+            let by = Holder {
+                client: seams.state.client(),
+                host: "one".into(),
+                take: seams.state.own("bolt/x").unwrap().term.unwrap(),
+            };
+            let aside = Aside {
+                to: "ended/bolt/x".into(),
+                at: at.clone(),
+            };
+            s.act("bolt/x", &set_aside("bolt/x", &aside), &|| {
+                let moved = seams.branch.set_aside("bolt/x", &aside.to, &by, &at)?;
+                assert!(matches!(moved, Landed::Moved), "{moved:?}");
+                assert_eq!(seams.branch.held("bolt/x")?, None);
+                let (on_remote, doc) = as_read(s, "bolt/x");
+                assert!(on_remote);
+                assert_eq!(doc.open_acts.len(), 1);
+                Ok(ActCame::done())
+            })
+            .unwrap();
+            assert!(as_read(s, "bolt/x").1.open_acts.is_empty());
+        });
+    });
+}
+
+/// A branch that a person makes is on the remote that the policy names for it
+/// before any ref of it is there, so its lead and its making are of one branch.
+#[test]
+fn a_branch_that_is_made_is_on_the_remote_that_the_policy_names() {
+    over_a_store("bg-made", |world, a, run| {
+        let main = ref_at(a, "refs/heads/main").unwrap();
+        run(&|s, _| {
+            let made = s.make_branch("bolt/y", "main").unwrap();
+            assert_eq!(made, Ok(main.clone()));
+            let (on_remote, doc) = as_read(s, "bolt/y");
+            assert!(on_remote);
+            assert_eq!(doc.made_from.as_deref(), Some("main"));
+        });
+        assert_eq!(world.on_origin("refs/heads/bolt/y"), Some(main));
+    });
 }

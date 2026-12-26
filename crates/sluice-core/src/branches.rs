@@ -219,6 +219,7 @@ impl Sluice<'_> {
         if self.rules_at(branch, &at)?.is_none() {
             return Ok(Err(MakeRefusal::NotManaged));
         }
+        self.seams.state.makes(branch, &at)?;
         let queued = self.in_chain(branch)?;
         if !queued.is_empty() {
             return Ok(Err(MakeRefusal::Queued(queued)));

@@ -349,6 +349,10 @@ impl sluice_store::Git for BranchGit {
         self.branches.remote(branch)
     }
 
+    fn remote_at(&self, branch: &str, at: &Rev) -> Result<Option<String>> {
+        self.branches.named(branch, at)
+    }
+
     /// Pushed only where the copy of the remote's refs lacks the head.
     fn publish_head(&self, branch: &str, head: &Rev) -> Result<bool> {
         let pushed = self.pushed(branch)?;

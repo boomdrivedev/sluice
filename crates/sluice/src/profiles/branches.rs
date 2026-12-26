@@ -242,7 +242,7 @@ impl Branches {
 
     /// The remote the policy at `rev` names for `branch`, read as the
     /// routing reads it.
-    fn named(&self, branch: &str, rev: &Rev) -> Result<Option<String>> {
+    pub(super) fn named(&self, branch: &str, rev: &Rev) -> Result<Option<String>> {
         let Some(policy) = self.policy_at(branch, rev)? else {
             return Ok(None);
         };

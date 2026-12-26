@@ -99,6 +99,10 @@ impl Git for FakeGit {
         Ok(self.shared().remote.clone())
     }
 
+    fn remote_at(&self, branch: &str, _: &Rev) -> Result<Option<String>> {
+        self.remote(branch)
+    }
+
     fn publish_head(&self, branch: &str, head: &Rev) -> Result<bool> {
         if let Some(world) = &self.world {
             world.publish_head(branch, head)?;

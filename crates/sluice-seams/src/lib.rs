@@ -3889,6 +3889,12 @@ pub trait State {
         Ok(absent(self.connected(branch)?) && absent(self.connected_anew(branch)?))
     }
 
+    /// A person makes `branch` at `at`, whose policy says where it is to be:
+    /// until it is there, no ref of it says that.
+    fn makes(&self, _branch: &str, _at: &Rev) -> Result<()> {
+        Ok(())
+    }
+
     /// Note what the branch's remote said to a push of this host from this
     /// clone, a push that changes nothing among them. The other hosts are
     /// told of a repository to which no clone of it here can push.

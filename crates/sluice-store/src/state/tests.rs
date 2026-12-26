@@ -31,6 +31,9 @@ impl Git for FakeGit {
             _ => Ok((branch != "mine").then(|| "origin".into())),
         }
     }
+    fn remote_at(&self, branch: &str, _: &Rev) -> Result<Option<String>> {
+        self.remote(branch)
+    }
     fn publish_head(&self, _: &str, _: &Rev) -> Result<bool> {
         Ok(false)
     }
