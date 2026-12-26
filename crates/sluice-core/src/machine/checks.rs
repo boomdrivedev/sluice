@@ -10,8 +10,7 @@ use sluice_seams::{NotRun, RunReport};
 use crate::line::{HoldsRuns, Line};
 use crate::policy::{CheckPlace, Rules};
 use crate::records::{
-    Candidate, CandidateState, CheckOutcome, Ended, FailedTask, Held, LandingIntent, RunState,
-    SystemRun,
+    Candidate, CandidateState, CheckOutcome, Ended, FailedTask, Held, RunState, SystemRun,
 };
 use crate::{start_failures, verdict};
 
@@ -740,24 +739,3 @@ pub(crate) fn waits_there(
 /// check not run and fail none on its own result, past which it reads not
 /// passed (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`).
 pub const NOT_RUN_BOUND: u32 = 3;
-
-/// Whether the verdict that `intent`'s last commit names, the one its
-/// landing is covered by, was judged under the gate `rules` that the landed
-/// revision carries: its candidate's runs hold a result for every check on
-/// every system that gate requires
-/// (`every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`).
-/// Not where `candidates`, the branch's as the landing found them, hold no
-/// such candidate.
-pub(crate) fn judged_under(
-    candidates: &[Candidate],
-    intent: &LandingIntent,
-    rules: Option<&Rules>,
-) -> bool {
-    let Some(tested) = intent.commits.last().map(|c| &c.tested) else {
-        return false;
-    };
-    let Some(c) = candidates.iter().find(|c| c.revision == *tested) else {
-        return false;
-    };
-    rules.is_none_or(|rules| lacking_runs(c, rules, None).is_empty())
-}

@@ -468,11 +468,7 @@ impl World {
     /// What the branch says to `host` of `landing`.
     fn found(&self, host: usize, landing: &LandingIntent) -> Came {
         if self.been.contains(&landing.to) {
-            Came::Holds {
-                gate: None,
-                same_gate: true,
-                changed: None,
-            }
+            Came::Holds { changed: None }
         } else if self.tip != landing.from {
             Came::Elsewhere(Some(self.tip.clone()))
         } else if self.hosts[host].holds.contains(&landing.to) {

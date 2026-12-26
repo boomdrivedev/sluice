@@ -1505,7 +1505,6 @@ impl Reads<'_> {
             to: landing.to,
             beside: landing.beside,
             covering: landing.covering,
-            covered: true,
         }));
         self.make(line, &change);
         line.doc.named.landing = None;

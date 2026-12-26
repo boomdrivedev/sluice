@@ -792,11 +792,8 @@ pub struct Landed {
     pub to: Rev,
     /// It landed beside the chain, with nothing run.
     pub beside: bool,
-    /// The verdict that covers the branch from here on; none where the
-    /// landing changed the gate or the verdict lacks a check that it asks.
+    /// The verdict that covers the branch from here on.
     pub covering: Option<CoveringVerdict>,
-    /// Whether a verdict covers the branch.
-    pub covered: bool,
 }
 
 /// A combination's verdict.

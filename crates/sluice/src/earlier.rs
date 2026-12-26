@@ -143,7 +143,10 @@ fn named_remotes(branches: &Branches, out: &mut dyn Write) -> Result<BTreeSet<St
     for policy in branches.policies_of(&default)? {
         match policy {
             Ok(policy) => named.extend(policy.branches.into_iter().filter_map(|(_, r)| r.remote)),
-            Err(why) => writeln!(out, "took no remote from a policy that cannot be read: {why:#}")?,
+            Err(why) => writeln!(
+                out,
+                "took no remote from a policy that cannot be read: {why:#}"
+            )?,
         }
     }
     Ok(named)

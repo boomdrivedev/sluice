@@ -1761,11 +1761,7 @@ impl Sluice<'_> {
         };
         match moved {
             Landed::Moved => {
-                let from = self.rules_left(branch, &intent.from)?;
-                let gate = self.rules_left(branch, &intent.to)?;
                 let confirmed = write(Came::Holds {
-                    same_gate: from == gate,
-                    gate: gate.map(Box::new),
                     changed: self.gates_changed(&line, &intent.to),
                 })?;
                 span.record("sluice.outcome", "landed");
@@ -7645,7 +7641,7 @@ mod tests {
     use sluice_fakes::Fakes;
 
     use super::*;
-    use crate::machine::checks::{judged_under, lacking_runs, read_runs, with_none, LOST};
+    use crate::machine::checks::{lacking_runs, read_runs, with_none, LOST};
     use crate::machine::signed::unsigned_checks;
     use crate::records::{
         Beside, CandidateState, CheckOutcome, DecidedRecord, LandingCommitRecord, LandingIntent,
@@ -8037,28 +8033,6 @@ mod tests {
             shape(lacking_runs(&c, &new, None)),
             [(Some("macos-arm64".into()), vec!["cli:build".to_string()])]
         );
-
-        // The landing's verdict is that of the candidate its last commit
-        // names.
-        let intent = LandingIntent {
-            ids: vec![1],
-            from: Rev::new("base"),
-            to: Rev::new("landed"),
-            commits: vec![LandingCommitRecord {
-                id: 1,
-                commit: Rev::new("landed"),
-                tested: Rev::new("combination"),
-            }],
-            beside: false,
-            covering: None,
-            refused: None,
-        };
-        let under_old = [candidate(open_runs(&old, None))];
-        let under_new = [candidate(open_runs(&new, None))];
-        assert!(judged_under(&under_old, &intent, Some(&old)));
-        assert!(!judged_under(&under_old, &intent, Some(&new)));
-        assert!(judged_under(&under_new, &intent, Some(&new)));
-        assert!(!judged_under(&[], &intent, Some(&new)));
     }
 
     /// `main` requiring `required`, with `a:test`, tagged `gate`, reading
