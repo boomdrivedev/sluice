@@ -270,12 +270,17 @@ fn a_branch_that_lost_a_landing_waits_for_a_person() {
 fn an_archived_branch_begins_anew_and_counts_on() {
     for deleted in [true, false] {
         let mut w = waiting(&["a"], &["x"]);
+        w.form(A);
+        w.test(A, &[1], Outcomes::Fail);
+        w.judge(A, &[1]).unwrap();
+        w.make(A, Request::Answer);
+        assert_eq!(w.state(1), State::Failed);
         let gone = match deleted {
             true => Request::Removed(Some(commit("b0"))),
             false => Request::SetAside("refs/archive/main".into()),
         };
         w.make(A, gone);
-        assert!(w.state(1).is_out());
+        assert_eq!(w.state(1), State::Withdrawn, "nor is it sent back there");
         assert!(w.line().doc.base.is_none());
         let made = Made {
             from: "trunk".into(),
@@ -566,6 +571,99 @@ fn a_file_that_the_branch_lacks_holds_the_work_that_needs_it() {
     w.make(A, Request::Weigh(weigh));
     assert!(w.line().doc.key_held.is_none());
     assert!(w.line().doc.named.problems.is_empty());
+}
+
+/// A failure under a key that the tree does not bear out proves nothing, so it
+/// keeps no work from the hold that a missing file beside it brings.
+#[test]
+fn a_failure_that_nothing_proves_leaves_the_hold_for_a_missing_file() {
+    let mut w = waiting(&["a"], &["x"]);
+    w.form(A);
+    w.claim(A, &[1]).unwrap();
+    w.order(A);
+    let How::Reported(mut read) = w.report(A, &[1], Outcomes::Fail) else {
+        panic!("a report");
+    };
+    let why = "its key is not what the tree gives";
+    read.refused = vec![Refused {
+        task: "a:test".into(),
+        key: read.report.tasks[0].hash.clone(),
+        why: why.into(),
+        file: None,
+    }];
+    w.end(A, &[1], "a", How::Reported(read));
+    w.order(A);
+    let c = w.combination(A, &[1]);
+    let failed = w.line().candidate(&c).unwrap().failed.clone();
+    let [failed] = &failed[..] else {
+        panic!("{failed:?}");
+    };
+    assert!(failed.unsigned.as_deref().unwrap().contains(why));
+    let lacking = vec![Refused {
+        task: "b:test".into(),
+        key: "k".into(),
+        why: "its key names a file".into(),
+        file: Some("file".into()),
+    }];
+    let lacking = vec![(0, lacking)];
+    let combination = c;
+    w.make(
+        A,
+        Request::Lacks(Lacks {
+            combination,
+            lacking,
+        }),
+    );
+    assert_eq!(w.line().doc.key_held.unwrap().check, "b:test");
+}
+
+/// Newer work of a pull request ends the work of that pull request that was
+/// sent back, and not that of a branch that has the name of the pull
+/// request's own branch.
+#[test]
+fn new_work_of_a_pull_request_ends_its_own_failure_alone() {
+    let mut w = waiting(&["a"], &["x"]);
+    let of_pull = |w: &mut World, n| {
+        w.submit(A, "pull/12", n);
+        let last = w.hosts[A].waiting.iter_mut().rev();
+        let mut works = last.filter_map(|e| match e {
+            Event::WorkSubmitted(e) => Some(e),
+            _ => None,
+        });
+        works.next().unwrap().source_branch = "x".into();
+        w.order(A);
+    };
+    let fails = |w: &mut World, n| {
+        w.form(A);
+        w.test(A, &[n], Outcomes::Fail);
+        w.judge(A, &[n]).unwrap();
+        w.make(A, Request::Answer);
+        assert_eq!(w.state(n), State::Failed);
+    };
+    fails(&mut w, 1);
+    of_pull(&mut w, 2);
+    fails(&mut w, 2);
+    of_pull(&mut w, 3);
+    assert_eq!(w.state(1), State::Failed);
+    assert_eq!(w.state(2), State::Withdrawn);
+}
+
+/// The same ask again gives the first submission back, also where the store
+/// keeps less of its title than the ask holds.
+#[test]
+fn an_ask_with_a_long_title_is_given_back() {
+    let mut w = waiting(&["a"], &["x"]);
+    for n in [2, 3] {
+        let mut request = submit("y", 2);
+        request.read.tip = Some(w.tip.clone());
+        request.read.recorded = w.seen(A).doc.base;
+        request.heads[0].submitted.head = commit("y");
+        request.heads[0].number = n;
+        request.heads[0].id = format!("0190b1c2-000{n}-8c3e-9e21-4f0d6b7c8a91");
+        request.heads[0].subject = Some("long ".repeat(100));
+        w.make(A, Request::Submit(request));
+    }
+    assert_eq!(count(&w, |e| matches!(e, Event::WorkSubmitted(_))), 2);
 }
 
 /// What a run's end says of each check reaches every computer: the names of

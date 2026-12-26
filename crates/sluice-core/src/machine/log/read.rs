@@ -487,10 +487,13 @@ impl Reads<'_> {
         Some(())
     }
 
-    /// The branch is gone from its name, with all that waited there. Its
-    /// numbers and its terms go on.
+    /// The branch is gone from its name, with all that waited there or was
+    /// sent back. Its numbers and its terms go on.
     fn gone(&mut self, line: &mut Line, to: &str) {
-        for submission in line.doc.named.waiting.keys().copied().collect::<Vec<_>>() {
+        let left = line.subs.values().filter(|s| !s.state.ends());
+        let mut all: BTreeSet<u64> = left.map(|s| s.id).collect();
+        all.extend(line.doc.named.waiting.keys());
+        for submission in all {
             let change = Change::Withdrawn {
                 submission,
                 by: crate::records::NOT_NEEDED.into(),
@@ -657,6 +660,7 @@ impl Reads<'_> {
             takes: e.merges_base_branch.clone(),
         };
         let lease = new.lease;
+        let work = new.from.worktree.clone();
         self.make(line, &Change::Submitted(Box::new(new)));
         let came = Came {
             number: submission,
@@ -673,10 +677,10 @@ impl Reads<'_> {
             waiting.manual = matches!(e.promotion_policy, Policy::Manual);
         }
         // What was sent back has its end already, and goes once newer work of
-        // its branch came.
+        // the same place came: a pull request's of that pull request alone.
         let waiting = line.doc.named.waiting.get(&submission);
         if waiting.is_some_and(|w| !w.late && !w.broken) {
-            for before in line.sent_back(&e.source_branch) {
+            for before in line.sent_back(&work) {
                 self.goes(line, before, crate::records::RESUBMISSION);
             }
         }

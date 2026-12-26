@@ -2005,3 +2005,23 @@ fn a_command_suite_that_could_not_start_is_run_again_whole() {
     }
     assert_eq!(h.sub(one).state, State::Landed, "{:?}", h.sub(one));
 }
+
+/// A claim starts nothing before it has its place in the store's order, also
+/// for the process that finds it after a restart: until then another host's
+/// can come first, and both would run.
+#[test]
+fn a_claim_with_no_place_in_the_order_starts_no_run() {
+    let h = Harness::bolt();
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    h.w().crash(Crash::AfterCheckout);
+    assert!(h.sluice().step(BRANCH).is_err(), "it stopped at the start");
+    assert_eq!(candidates(&h)[0].runs[0].state, RunState::Claimed);
+    h.w().claims_wait(true);
+    h.step();
+    assert!(h.w().started().is_empty(), "the claim has no place yet");
+    h.w().claims_wait(false);
+    h.step();
+    assert_eq!(h.w().started().len(), 1);
+}

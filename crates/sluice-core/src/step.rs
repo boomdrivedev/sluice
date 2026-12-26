@@ -1937,6 +1937,7 @@ impl Sluice<'_> {
                     .iter()
                     .enumerate()
                     .filter(|(_, r)| r.state == RunState::Claimed && self.mine(r))
+                    .filter(|(i, _)| claim_counts(&line, &c.id, *i))
                     .map(|(i, _)| (c.clone(), i))
                     .collect::<Vec<_>>()
             })
@@ -2178,6 +2179,7 @@ impl Sluice<'_> {
                 c.runs
                     .iter()
                     .position(|r| r.holder() == Some(claim) && waits_for_its_job(r))
+                    .filter(|i| claim_counts(&line, &c.id, *i))
                     .map(|i| (c.clone(), i))
             });
         let Some((c, i)) = held else {
@@ -6526,6 +6528,18 @@ fn lacks_a_file(c: &RunOwner) -> Vec<(usize, Vec<sluice_seams::Refused>)> {
     };
     let runs = c.runs.iter().enumerate().map(|(i, r)| (i, of(r)));
     runs.filter(|(_, lacking)| !lacking.is_empty()).collect()
+}
+
+/// Whether the claim of run `run` of `owner` has its place in the store's
+/// order. Until then another host's can come first, and nothing starts by it.
+fn claim_counts(line: &Line, owner: &str, run: usize) -> bool {
+    !line.own.waiting.iter().any(|event| match event {
+        NamedEvent::RunClaimed(e) => {
+            let of = line.doc.named.runs.get(&e.run_id);
+            of.is_some_and(|of| of.combination == owner && of.run == run)
+        }
+        _ => false,
+    })
 }
 
 /// Tell the operator of a run that could not start on `host`.

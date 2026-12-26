@@ -4,7 +4,7 @@
 use sluice_seams::{Session, Submitter};
 
 use super::reading::ReadAt;
-use super::{Change, Draft, NewSubmission, Refusal, WhyDropped};
+use super::{wire, Change, Draft, NewSubmission, Refusal, WhyDropped};
 use crate::line::Line;
 use crate::ops::{AmendRefusal, Requester, SubmitRefusal, SubmittedHead, WithdrawRefusal};
 use crate::records::{State, Submission};
@@ -169,7 +169,7 @@ pub fn given_back(line: &Line, submit: &Submit) -> Option<Vec<u64>> {
                     && s.after == submit.after
                     && s.priority == submit.priority
                     && s.drive == submit.drive
-                    && s.subject == head.subject
+                    && s.subject == head.subject.as_deref().map(wire::title)
                     && same_ask(line, s.id, head)
             })
         })

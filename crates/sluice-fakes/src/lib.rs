@@ -649,6 +649,8 @@ struct Inner {
     before_commit: Option<BeforeCommit>,
     /// What happens once the next push of a branch is on its way.
     before_move: Option<BeforeCommit>,
+    /// No claim written here has its place in the store's order yet.
+    claims_wait: bool,
     /// The head that the next submission is written with.
     submits: Option<Rev>,
     // the deliveries of each drive's store
@@ -852,6 +854,19 @@ fn hex_id(bytes: &[u8]) -> String {
         fnv(3, bytes)
     );
     s[..40].to_string()
+}
+
+impl Inner {
+    /// The claims of `branch` that this host wrote and that wait for the
+    /// store's order.
+    fn unplaced(&self, branch: &str) -> Vec<Event> {
+        let of = |e: &&Event| match e {
+            Event::RunClaimed(e) => e.branch == branch && e.host == self.host,
+            _ => false,
+        };
+        let claims = self.events.iter().filter(of).cloned();
+        claims.filter(|_| self.claims_wait).collect()
+    }
 }
 
 impl World {
@@ -2373,6 +2388,12 @@ impl World {
         };
         let written = state.commit(branch, commit).unwrap();
         assert!(matches!(written, Written::Written(_)), "{branch} moved");
+    }
+
+    /// Whether the claims written here wait for their places in the store's
+    /// order, as while its cloud is away.
+    pub fn claims_wait(&self, wait: bool) {
+        self.0.locked().claims_wait = wait;
     }
 
     /// The next submission is written with `head`, which no computer read
@@ -6137,7 +6158,7 @@ impl State for FakeState {
         let own = inner.own.get(&(inner.host.clone(), branch.to_string()));
         Ok(Own {
             on_remote: !World::kept(&inner, branch).starts_with("here@"),
-            waiting: Vec::new(),
+            waiting: inner.unplaced(branch),
             ..own.cloned().unwrap_or_default()
         })
     }
