@@ -23,11 +23,12 @@ use serde_json::{json, Value};
 use sluice_core::records::State;
 use sluice_core::Peer;
 use sluice_seams::State as _;
-use sluice_store::decided::{decided, read, HostFiles};
+use sluice_store::branch::branches;
 use sluice_store::drive::{
     host_calls, store_folders, Accounts, Drive, KeyRead, Stores, HOST_TOML, SPOKEN, STORE,
 };
-use sluice_store::{tables, StoreState};
+use sluice_store::files::HostFiles;
+use sluice_store::{read, tables, StoreState};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use weir_attach::{
@@ -38,7 +39,7 @@ use weir_resident::store::{open, Build, OpenStore, Opening};
 use weir_resident::sync::{Attached, AttachedTokens, Backend, Tokens};
 
 use crate::git::FakeGit;
-use crate::lives::{sluice, submit, work, world};
+use crate::lives::{sluice, submit, work, world, LIFE};
 
 const BRANCH: &str = "main";
 const REPOSITORY: &str = "o/r";
@@ -239,13 +240,10 @@ fn events(store: &OpenStore) -> Vec<(String, Value)> {
     events.collect()
 }
 
-/// The changes of `events` that say a submission's life, in their order.
-fn said(events: &[(String, Value)]) -> Vec<Value> {
-    let decided = events.iter().filter(|(name, _)| name == "v8.Decided");
-    let changes = decided.flat_map(|(_, args)| args["changes"].as_array().unwrap());
-    let life = ["Submitted", "Combined", "Judged", "Landed"];
-    let of_a_life = |change: &&Value| life.contains(&change["change"].as_str().unwrap());
-    changes.filter(of_a_life).cloned().collect()
+/// Those of `events` that say a submission's life, in their order.
+fn said(events: &[(String, Value)]) -> Vec<(String, Value)> {
+    let of_a_life = |(name, _): &&(String, Value)| LIFE.contains(&name.as_str());
+    events.iter().filter(of_a_life).cloned().collect()
 }
 
 /// Every file under `folder`, read whole.
@@ -292,7 +290,7 @@ fn a_landing_reaches_a_second_host() {
         &store_folders(second.state.path()),
         STORE,
         &drive,
-        decided(
+        branches(
             tables::schema(),
             HostFiles::new(second.state.path().join("files")),
         ),
@@ -340,10 +338,16 @@ fn a_landing_reaches_a_second_host() {
     );
 
     let deadline = Instant::now() + REACHED_WITHIN;
-    let wanted = ["Submitted", "Combined", "Judged", "Landed"];
+    let wanted = [
+        "v8.WorkSubmitted",
+        "v8.CombinationFormed",
+        "v8.RunFinished",
+        "v8.LandingStarted",
+        "v8.LandingCompleted",
+    ];
     let reached = loop {
         let said = said(&events(&reader));
-        let names: Vec<&str> = said.iter().map(|c| c["change"].as_str().unwrap()).collect();
+        let names: Vec<&str> = said.iter().map(|(name, _)| name.as_str()).collect();
         if names == wanted {
             break true;
         }
@@ -359,13 +363,15 @@ fn a_landing_reaches_a_second_host() {
         REACHED_WITHIN.as_secs()
     );
     let said = said(&held);
-    assert_eq!(said[0]["submission"], json!(id));
-    assert_eq!(said[3]["commits"][0]["submission"], json!(id));
+    let submission = &said[0].1["submission_id"];
+    assert_eq!(said[3].1["commits"][0]["submission_id"], *submission);
     // Its tables give the branch, with the submission among those finished.
     let rows = reader.tables().expect("the store is open");
     let branches = read::branches(&rows, REPOSITORY).unwrap();
     assert_eq!(branches.len(), 1);
     assert_eq!((&*branches[0].branch, &branches[0].owner), (BRANCH, &None));
+    let number = read::number_of(&rows, &branches[0], submission.as_str().unwrap());
+    assert_eq!(number.unwrap(), i64::try_from(id).ok());
     let landed = read::document(&rows, &branches[0], &format!(".finished/{id}.json")).unwrap();
     let landed: Value = serde_json::from_slice(&landed.expect("its document")).unwrap();
     assert_eq!(landed["state"], json!("landed"));

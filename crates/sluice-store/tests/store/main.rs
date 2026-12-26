@@ -9,6 +9,7 @@
 
 mod cloud;
 mod decided;
+mod events;
 mod git;
 mod lives;
 mod moves;

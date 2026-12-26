@@ -16,17 +16,15 @@ use sluice_core::records::{
     parse_lines, Event as Line, LogLine, ResultLine, State as Stage, Submission, LOG_FILE,
 };
 use sluice_core::{Peer, Seams, Sluice, SubmitHead, SubmitRequest};
-use sluice_events::v8;
+use sluice_events::Event;
 use sluice_fakes::Fakes;
 use sluice_seams::{Brought, ResultAsk, Rev, State, StoreCommit, TaskProgress, TaskState, Written};
-use sluice_store::decided::Thing;
 use sluice_store::drive::{Drive, Stores};
 use sluice_store::{Git as _, StoreState};
 use weir_resident::kit::Kit;
 
-use crate::decided::{
-    combined, decision, main_branch, opened, passed, printed, run_ended, submitted,
-};
+use crate::decided::printed;
+use crate::events::{but, claimed, finished, formed, lead, passed, planned, submitted};
 use crate::git::FakeGit;
 
 const BRANCH: &str = "main";
@@ -52,8 +50,17 @@ pub(super) const SIGNED: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
     flaky = \"fail\"\ntimeout = \"20m\"\ntrust = [\"box\"]\nremote = \"origin\"\n\n\
     [signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n";
 
-/// The changes that say a submission's life.
-const LIFE: [&str; 5] = ["Submitted", "Combined", "Judged", "Landed", "Blamed"];
+/// The events that say a submission's life. None says that a combination
+/// passed: the ends of its runs do.
+pub(super) const LIFE: [&str; 7] = [
+    "v8.WorkSubmitted",
+    "v8.CombinationFormed",
+    "v8.RunFinished",
+    "v8.CombinationFailed",
+    "v8.LandingStarted",
+    "v8.LandingCompleted",
+    "v8.SubmissionRejected",
+];
 
 /// `main` in a world of the fakes, holding the project `a/` under the policy
 /// `policy`, whose check `a:test` is tagged `gate`.
@@ -228,47 +235,37 @@ impl Life {
         parse_lines(&self.state.read(BRANCH).unwrap().files[LOG_FILE]).unwrap()
     }
 
-    /// Each decision in the store, in its log's order.
-    fn decided(&self) -> Vec<Value> {
+    /// Each event of the store, by its name, in its log's order.
+    fn events(&self) -> Vec<(String, Value)> {
         let events = self.stores.events(&Drive::local()).unwrap();
-        let mut decided = Vec::new();
-        for (name, args) in events {
-            assert_eq!(name, "v8.Decided", "the store holds decisions alone");
+        for (name, args) in &events {
+            assert!(name.starts_with("v8."), "the store holds {name}");
             assert_eq!(args["repository"], json!(REPOSITORY));
-            decided.push(args);
+            assert_eq!(args["branch"], json!(BRANCH));
         }
-        decided
+        events
     }
 
-    /// Each change that says a submission's life, with the time of its
-    /// decision, in the store's order.
+    /// Each event that says a submission's life, in the store's order.
     fn said(&self) -> Vec<(String, Value)> {
-        let mut said = Vec::new();
-        for decided in self.decided() {
-            for change in decided["changes"].as_array().unwrap() {
-                if LIFE.contains(&change["change"].as_str().unwrap()) {
-                    assert_eq!(decided["branch"], json!(BRANCH));
-                    said.push((decided["at"].as_str().unwrap().into(), change.clone()));
-                }
-            }
-        }
+        let mut said = self.events();
+        said.retain(|(name, _)| LIFE.contains(&name.as_str()));
         said
     }
 
-    /// [`Life::said`], each by its name and the submissions it names.
-    fn named(&self) -> Vec<(String, Value)> {
-        let said = self.said().into_iter().map(|(_, change)| {
-            let numbers = change["commits"].as_array().map(|commits| {
-                let numbers = commits.iter().map(|c| c["submission"].clone());
-                Value::Array(numbers.collect())
-            });
-            let named = numbers
-                .or_else(|| change.get("submissions").cloned())
-                .or_else(|| change.get("submission").cloned());
-            pair(
-                change["change"].as_str().unwrap(),
-                named.unwrap_or_default(),
-            )
+    /// [`Life::said`], each by its name and the numbers of the submissions it
+    /// names.
+    fn named(&self) -> Vec<(String, Vec<u64>)> {
+        let number = |id: &Value| {
+            let number = self.state.number_of(BRANCH, id.as_str().unwrap());
+            number.unwrap().expect("the submission has a number")
+        };
+        let said = self.said().into_iter().map(|(name, args)| {
+            let commits = args["commits"].as_array().into_iter().flatten();
+            let ids = args["submission_ids"].as_array().into_iter().flatten();
+            let one = args.get("submission_id").into_iter();
+            let all = commits.map(|c| &c["submission_id"]).chain(ids).chain(one);
+            (name, all.map(number).collect())
         });
         said.collect()
     }
@@ -284,8 +281,19 @@ impl Life {
     }
 }
 
-fn pair(name: &str, named: Value) -> (String, Value) {
-    (name.to_string(), named)
+/// The event `name` of a life, which names `submissions`.
+fn pair(name: &str, submissions: &[u64]) -> (String, Vec<u64>) {
+    (format!("v8.{name}"), submissions.to_vec())
+}
+
+/// `args` with none of the ids that sluice makes, the ids taken out of it
+/// checked to be there.
+fn without_ids(mut args: Value, ids: &[&str]) -> Value {
+    let fields = args.as_object_mut().unwrap();
+    for id in ids {
+        assert!(fields.remove(*id).is_some_and(|id| !id.is_null()), "{id}");
+    }
+    args
 }
 
 /// Whether the drive `named` has a store of its own.
@@ -307,16 +315,17 @@ fn two_submissions_of_one_drive_land_in_the_repositorys_store() {
         assert_eq!(
             life.named(),
             [
-                pair("Submitted", json!(one)),
-                pair("Submitted", json!(two)),
-                pair("Combined", json!([one])),
-                pair("Combined", json!([one, two])),
-                pair("Judged", Value::Null),
-                pair("Landed", json!([one, two])),
+                pair("WorkSubmitted", &[one]),
+                pair("WorkSubmitted", &[two]),
+                pair("CombinationFormed", &[one]),
+                pair("CombinationFormed", &[one, two]),
+                pair("RunFinished", &[]),
+                pair("LandingStarted", &[one, two]),
+                pair("LandingCompleted", &[]),
             ]
         );
         for (_, submitted) in &life.said()[..2] {
-            assert_eq!(submitted["drive"], json!("d1"));
+            assert_eq!(submitted["drive_id"], json!("d1"));
         }
         for id in [one, two] {
             assert_eq!(life.submission(id).drive.as_deref(), Some("d1"));
@@ -337,17 +346,18 @@ fn a_combination_of_two_drives_is_said_once() {
         assert_eq!(
             life.named(),
             [
-                pair("Submitted", json!(one)),
-                pair("Submitted", json!(two)),
-                pair("Combined", json!([one])),
-                pair("Combined", json!([one, two])),
-                pair("Judged", Value::Null),
-                pair("Landed", json!([one, two])),
+                pair("WorkSubmitted", &[one]),
+                pair("WorkSubmitted", &[two]),
+                pair("CombinationFormed", &[one]),
+                pair("CombinationFormed", &[one, two]),
+                pair("RunFinished", &[]),
+                pair("LandingStarted", &[one, two]),
+                pair("LandingCompleted", &[]),
             ]
         );
         let said = life.said();
-        assert_eq!(said[0].1["drive"], json!("d1"));
-        assert_eq!(said[1].1["drive"], Value::Null);
+        assert_eq!(said[0].1["drive_id"], json!("d1"));
+        assert_eq!(said[1].1["drive_id"], Value::Null);
         assert!(!made(life, "d1"));
     });
 }
@@ -382,50 +392,75 @@ fn a_landed_life_is_in_the_store_in_order() {
         assert_eq!(life.fakes.world.tip(BRANCH), to);
 
         let said = life.said();
-        let names: Vec<&str> = said
+        let names: Vec<&str> = said.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "v8.WorkSubmitted",
+                "v8.CombinationFormed",
+                "v8.RunFinished",
+                "v8.LandingStarted",
+                "v8.LandingCompleted",
+            ]
+        );
+        let times: Vec<&str> = said
             .iter()
-            .map(|(_, c)| c["change"].as_str().unwrap())
+            .map(|(_, e)| e["at"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["Submitted", "Combined", "Judged", "Landed"]);
-        let times: Vec<String> = said.iter().map(|(at, _)| at.clone()).collect();
+        let judged_at = at(&log, |e| matches!(e, Line::Result { .. }));
+        let landed_at = at(&log, |e| matches!(e, Line::Landed { .. }));
         assert_eq!(
             times,
             [
                 at(&log, |e| matches!(e, Line::Submitted { .. })),
                 at(&log, |e| matches!(e, Line::Testing { .. })),
-                at(&log, |e| matches!(e, Line::Result { .. })),
-                at(&log, |e| matches!(e, Line::Landed { .. })),
+                judged_at.clone(),
+                // The turn that reads the pass begins the landing.
+                judged_at,
+                landed_at,
             ]
         );
         assert_eq!(
-            said[0].1,
+            without_ids(
+                said[0].1.clone(),
+                // Its cause is the request that asked for it.
+                &["event_id", "cause", "submission_id"],
+            ),
             json!({
-                "change": "Submitted", "submission": id, "head": landed.head.0,
-                "work": "unit/a", "agent": "agent-a", "from_head": null, "host": null,
-                "subject": "a's work", "submitted_at": times[0], "attempt": 1, "after": [],
-                "priority": 0, "group": null, "drive": null, "promotion_policy": "auto",
-                "takes": null,
+                "repository": REPOSITORY, "branch": BRANCH, "branch_has_remote": false,
+                "host": HOST, "at": times[0], "source_branch": "unit/a",
+                "pull_request": null, "head_revision": landed.head.0, "title": "a's work",
+                "submitted_by": "agent-a", "launch_id": null, "lease_number": null,
+                "drive_id": null, "launch_event_number": null, "promotion_policy": "auto",
+                "land_after_submission_ids": [], "priority": 0, "merges_base_branch": null,
+                "group_id": null, "group_size": 1,
             })
         );
+        let submission = &said[0].1["submission_id"];
         let formed = &said[1].1;
-        assert_eq!(formed["on"], json!(base.0));
-        assert_eq!(formed["revision"], json!(combination.0));
-        assert_eq!(formed["submissions"], json!([id]));
+        assert_eq!(formed["branch_revision"], json!(base.0));
+        assert_eq!(formed["combined_revision"], json!(combination.0));
+        assert_eq!(formed["submission_ids"], json!([submission]));
+        let results = said[2].1["check_results"].as_array().unwrap();
+        let results: Vec<(&Value, &Value)> = results
+            .iter()
+            .map(|c| (&c["check"], &c["outcome_for_gate"]))
+            .collect();
+        // The tag that the gate requires, and the check that it names.
+        let each = [json!("#gate"), json!("a:test")];
+        let passed = json!("passed");
+        assert_eq!(results, each.each_ref().map(|check| (check, &passed)));
+        let landing = &said[3].1;
+        assert_eq!(landing["from_revision"], json!(base.0));
+        assert_eq!(landing["to_revision"], json!(to.0));
         assert_eq!(
-            said[2].1,
-            json!({
-                "change": "Judged", "combination": formed["combination"], "result": "passed",
-                "failed": [], "unsigned": [], "unproven": [], "uncounted": [],
-                "quarantined": [], "quarantine_unread": null, "window": 1,
-            })
+            landing["commits"],
+            json!([{
+                "submission_id": submission, "landed_revision": to.0,
+                "combination_id": formed["combination_id"],
+            }])
         );
-        assert_eq!(
-            said[3].1,
-            json!({
-                "change": "Landed", "how": "tested",
-                "commits": [{"commit": to.0, "submission": id, "tested": null}],
-            })
-        );
+        assert_eq!(said[4].1["landing_id"], landing["landing_id"]);
     });
 }
 
@@ -447,29 +482,33 @@ fn a_blamed_life_is_in_the_store_in_order() {
         assert_eq!(life.fakes.world.tip(BRANCH), base);
 
         let said = life.said();
-        let names: Vec<&str> = said
-            .iter()
-            .map(|(_, c)| c["change"].as_str().unwrap())
-            .collect();
-        assert_eq!(names, ["Submitted", "Combined", "Judged", "Blamed"]);
-        let formed = &said[1].1;
-        assert_eq!(formed["revision"], json!(combination.0));
-        assert_eq!(formed["submissions"], json!([id]));
-        let (judged_at, judged) = &said[2];
-        assert_eq!(*judged_at, at(&log, |e| matches!(e, Line::Result { .. })));
-        assert_eq!(judged["combination"], formed["combination"]);
-        assert_eq!(judged["result"], json!("failed"));
-        let failed = judged["failed"].as_array().unwrap();
-        let tasks: Vec<&Value> = failed.iter().map(|f| &f["task"]).collect();
-        assert_eq!(tasks, [&json!("a:test")]);
-        let (blamed_at, blamed) = &said[3];
-        assert_eq!(*blamed_at, at(&log, |e| matches!(e, Line::Blamed { .. })));
+        let names: Vec<&str> = said.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(
-            *blamed,
-            json!({
-                "change": "Blamed", "submission": id, "combination": formed["combination"],
-            })
+            names,
+            [
+                "v8.WorkSubmitted",
+                "v8.CombinationFormed",
+                "v8.RunFinished",
+                "v8.CombinationFailed",
+                "v8.SubmissionRejected",
+            ]
         );
+        let submission = &said[0].1["submission_id"];
+        let formed = &said[1].1;
+        assert_eq!(formed["combined_revision"], json!(combination.0));
+        assert_eq!(formed["submission_ids"], json!([submission]));
+        let judged = &said[3].1;
+        let judged_at = at(&log, |e| matches!(e, Line::Result { .. }));
+        assert_eq!(judged["at"], json!(judged_at));
+        assert_eq!(judged["combination_id"], formed["combination_id"]);
+        assert_eq!(judged["reason"], json!("checks_failed"));
+        assert_eq!(judged["blames_submission"], json!(true));
+        assert_eq!(judged["failed_checks"], json!(["a:test"]));
+        let blamed = &said[4].1;
+        let blamed_at = at(&log, |e| matches!(e, Line::Blamed { .. }));
+        assert_eq!(blamed["at"], json!(blamed_at));
+        assert_eq!(blamed["submission_id"], *submission);
+        assert_eq!(blamed["combination_id"], formed["combination_id"]);
     });
 }
 
@@ -494,8 +533,8 @@ fn a_life_on_a_remote_lands_on_its_signed_results() {
         }
         assert_eq!(life.submission(id).state, Stage::Landed);
         // No branch of a remote is of one store alone.
-        for decided in life.decided() {
-            assert_eq!(decided["owner"], Value::Null);
+        for (name, args) in life.events() {
+            assert_eq!(args["branch_has_remote"], json!(true), "{name}");
         }
         let results = || -> Vec<ResultLine> {
             let found = life.state.results_for(BRANCH, &ResultAsk::every());
@@ -523,7 +562,7 @@ fn another_state_on_the_same_stores_reads_the_same_branch() {
         assert_eq!(first.unwrap(), again.unwrap());
         assert_eq!(another.branches().unwrap(), [BRANCH]);
         assert_eq!(another.client(), life.state.client());
-        assert_eq!(another.next_number(BRANCH).unwrap(), id + 1);
+        assert_eq!(another.next_number(BRANCH).unwrap().number, id + 1);
         let name = format!("{id}.json");
         let finished = another.read_finished(BRANCH, &name).unwrap();
         assert!(finished.is_some());
@@ -572,33 +611,17 @@ fn a_branch_goes_on_after_its_stores_open_again() {
     });
 }
 
-/// Commits `decided` and `files` to `main` as `state`, as decided at
+/// Commits `events` and `files` to `main` as `state`, as decided at
 /// `read_at`, under the branch's lock.
-pub(super) fn put(
-    state: &StoreState,
-    read_at: u64,
-    decided: Vec<v8::Decided>,
-    files: Brought,
-) -> Written {
+pub(super) fn put(state: &StoreState, read_at: u64, events: Vec<Event>, files: Brought) -> Written {
     let _lock = state.wait_lock(BRANCH).unwrap();
     let commit = StoreCommit {
         read_at,
-        decided,
+        events,
         files,
         submitters: Vec::new(),
     };
     state.commit(BRANCH, commit).unwrap()
-}
-
-/// The decision `n`, which submits `work` as the submission `number`.
-fn submits(n: u32, number: i64, work: &str) -> Vec<v8::Decided> {
-    let read = vec![Thing::Numbers.read(None), Thing::Queue.read(None)];
-    vec![decision(
-        n,
-        &main_branch(),
-        read,
-        json!([submitted(number, work)]),
-    )]
 }
 
 #[test]
@@ -608,21 +631,19 @@ fn a_commit_is_refused_where_another_wrote_since_it_read() {
         let another = life.clone_of("two");
         let read_at = life.version();
         assert_eq!(read_at, 0);
-        let first = put(&another, read_at, submits(1, 1, "b"), Brought::default());
+        let submits = |n: u32, work: &str| vec![submitted(n, &format!("s{n}"), work)];
+        let first = put(&another, read_at, submits(1, "b"), Brought::default());
         assert_eq!(first, Written::Written(1));
 
         let before = life.state.read(BRANCH).unwrap();
-        let late = put(&life.state, read_at, submits(2, 1, "a"), Brought::default());
+        let late = put(&life.state, read_at, submits(2, "a"), Brought::default());
         assert_eq!(late, Written::Refused);
-        // So is one of the present version with a number that is taken.
-        let taken = put(&life.state, 1, submits(3, 1, "a"), Brought::default());
-        assert_eq!(taken, Written::Refused);
-        // Neither left anything in the store.
+        // It left nothing in the store.
         assert_eq!(life.state.read(BRANCH).unwrap(), before);
-        assert_eq!(life.decided().len(), 1);
+        assert_eq!(life.events().len(), 1);
 
         // Read again, and decided on what it read, it stands.
-        let again = put(&life.state, 1, submits(4, 2, "a"), Brought::default());
+        let again = put(&life.state, 1, submits(2, "a"), Brought::default());
         assert_eq!(again, Written::Written(2));
         assert_eq!(another.read(BRANCH).unwrap().version, 2);
     });
@@ -631,16 +652,21 @@ fn a_commit_is_refused_where_another_wrote_since_it_read() {
 #[test]
 fn a_first_number_follows_the_highest_landing() {
     in_life(POLICY, |life| {
-        assert_eq!(life.state.next_number(BRANCH).unwrap(), 1);
+        let next = || {
+            let next = life.state.next_number(BRANCH).unwrap();
+            (next.number, next.starts)
+        };
+        assert_eq!(next(), (1, true));
         life.git.landed(330);
-        assert_eq!(life.state.next_number(BRANCH).unwrap(), 331);
-        let first = put(&life.state, 0, submits(1, 1, "a"), Brought::default());
-        assert_eq!(first, Written::Refused);
-        let follows = put(&life.state, 0, submits(2, 331, "a"), Brought::default());
-        assert_eq!(follows, Written::Written(1));
+        assert_eq!(next(), (331, true));
+        assert_eq!(life.submit(&[("a/lib", Some("a2"))]), 331);
         // From then on the store alone counts.
         life.git.landed(400);
-        assert_eq!(life.state.next_number(BRANCH).unwrap(), 332);
+        assert_eq!(next(), (332, false));
+        assert_eq!(
+            life.submit_from("unit/b", &[("a/other", Some("b"))], None),
+            332
+        );
     });
 }
 
@@ -659,7 +685,7 @@ fn a_clone_is_refused_where_another_of_its_name_has_live_work() {
         let kept = life.submission(id).from.path;
         assert_eq!(kept.as_deref(), Some("/work/unit-a"));
         // No event of the drive's store holds that path.
-        let events = json!(life.decided()).to_string();
+        let events = json!(life.events()).to_string();
         assert!(!events.contains("/work/unit-a"), "{events}");
 
         let another = life.clone_of("two");
@@ -694,26 +720,31 @@ fn old_output_is_dropped_past_the_last_twenty_combinations() {
             n => format!("it failed, {n}\n"),
         };
         let digest = |n: u32| printed(&text(n)).0;
+        let led = put(&life.state, 0, vec![lead(1, 1)], Brought::default());
+        assert_eq!(led, Written::Written(1));
         for n in 1..=23 {
             let (named, output) = printed(&text(n));
             let (combination, run) = (format!("c{n}"), format!("c{n}/0"));
             // The first ran on another computer.
             let host = if n == 1 { "annex" } else { HOST };
-            let changes = json!([
-                submitted(n.into(), &format!("w{n}")),
-                combined(&combination, &[n.into()]),
-                opened(&run, &combination, &["a:test"]),
-                run_ended(&run, &["a:test"], json!({"digest": named, "host": host})),
-            ]);
-            let read = vec![Thing::Numbers.read(None), Thing::Queue.read(None)];
-            let decided = decision(n, &main_branch(), read, changes);
+            let (submission, at) = (format!("s{n}"), n * 5);
+            let end = finished(at + 4, &run, at + 3, &[passed("a:test", "k1")]);
+            let end = but(end, json!({"output_sha256": named, "file_host": host}));
+            let events = vec![
+                submitted(at, &submission, &format!("w{n}")),
+                formed(at + 1, &combination, &[&submission]),
+                planned(at + 2, &run, &combination, 1, &["a:test"]),
+                claimed(at + 3, &run),
+                end,
+            ];
             let brought = Brought {
                 outputs: BTreeMap::from([(named, output)]),
                 folder: life.state.outputs(),
                 ..Brought::default()
             };
-            let written = put(&life.state, u64::from(n) - 1, vec![decided], brought);
-            assert_eq!(written, Written::Written(n.into()));
+            let read_at = u64::from(n) * 5 - 4;
+            let written = put(&life.state, read_at, events, brought);
+            assert_eq!(written, Written::Written(read_at + 5));
             if n == 21 {
                 assert!(files.output(&digest(2), None).is_some(), "twenty are kept");
             }
@@ -770,7 +801,7 @@ fn what_memory_keeps_is_of_one_clone() {
         assert_eq!(state.refusal(BRANCH).unwrap(), None);
         assert!(state.progress(BRANCH).unwrap().is_empty());
         // None of it is an event.
-        assert!(life.decided().is_empty());
+        assert!(life.events().is_empty());
     });
 }
 
@@ -779,25 +810,17 @@ fn what_memory_keeps_is_of_one_clone() {
 #[test]
 fn a_branch_with_no_remote_counts_its_own_results_unsigned() {
     in_life(POLICY, |life| {
-        let changes = json!([
-            submitted(1, "a"),
-            combined("c1", &[1]),
-            opened("c1/0", "c1", &["a:test"]),
-        ]);
-        let read = vec![Thing::Numbers.read(None), Thing::Queue.read(None)];
-        let formed = decision(1, &main_branch(), read, changes);
-        let ended = decision(
-            2,
-            &main_branch(),
-            vec![Thing::Claim("c1/0".into()).read(None)],
-            json!([
-                passed("a:test", "k1", "c1"),
-                run_ended("c1/0", &["a:test"], Value::Null),
-            ]),
-        );
-        // The two are one commit, and the second rests on the first.
-        let written = put(&life.state, 0, vec![formed, ended], Brought::default());
-        assert_eq!(written, Written::Written(2));
+        let events = vec![
+            lead(1, 1),
+            submitted(2, "s1", "a"),
+            formed(3, "c1", &["s1"]),
+            planned(4, "c1/0", "c1", 1, &["a:test"]),
+            claimed(5, "c1/0"),
+            finished(6, "c1/0", 5, &[passed("a:test", "k1")]),
+        ];
+        // They are one commit, and each rests on those before it.
+        let written = put(&life.state, 0, events, Brought::default());
+        assert_eq!(written, Written::Written(6));
         let ask = ResultAsk::default().key("a:test", "k1");
         let found = life.state.results_for(BRANCH, &ask).unwrap();
         let lines: Vec<ResultLine> = parse_lines(&found).unwrap();
@@ -867,11 +890,11 @@ fn a_landing_verifies_each_signature_again() {
     }
 }
 
-/// satisfies: "A quiet store gains signs of life alone". Twenty submissions
-/// land one after another on a remote, then a day of rounds passes with
-/// nothing queued.
+/// Twenty submissions land one after another on a remote, then a day of
+/// rounds passes with nothing queued. No event says that a host is there: the
+/// live connection alone does.
 #[test]
-fn a_quiet_day_writes_signs_of_life_alone() {
+fn a_quiet_day_writes_no_event() {
     let git = FakeGit::on_a_remote().signing_as("box");
     git.trust(&["box"]);
     in_life_on(git, SIGNED, |life| {
@@ -879,14 +902,8 @@ fn a_quiet_day_writes_signs_of_life_alone() {
         life.fakes.world.on_remote(BRANCH);
         let kinds = |from: usize| -> BTreeMap<String, usize> {
             let mut kinds = BTreeMap::new();
-            for decided in &life.decided()[from..] {
-                let changes = decided["changes"].as_array().unwrap();
-                let named: BTreeSet<&str> = changes
-                    .iter()
-                    .map(|c| c["change"].as_str().unwrap())
-                    .collect();
-                let named: Vec<&str> = named.into_iter().collect();
-                *kinds.entry(named.join("+")).or_default() += 1;
+            for (name, _) in &life.events()[from..] {
+                *kinds.entry(name.clone()).or_default() += 1;
             }
             kinds
         };
@@ -901,13 +918,12 @@ fn a_quiet_day_writes_signs_of_life_alone() {
             assert_eq!(life.submission(id).state, Stage::Landed);
         }
         life.sluice().step(BRANCH).expect("a round runs");
-        let worked = life.decided().len();
-        // About fourteen for each landing, its signs of life among them.
+        let worked = life.events().len();
         assert!(worked <= 20 * 15, "{worked}: {:?}", kinds(0));
         for _ in 0..288 {
             life.fakes.world.advance(chrono::Duration::minutes(5));
             life.sluice().step(BRANCH).expect("a round runs");
         }
-        assert_eq!(kinds(worked).into_keys().collect::<Vec<_>>(), ["HostAlive"]);
+        assert_eq!(kinds(worked), BTreeMap::new());
     });
 }

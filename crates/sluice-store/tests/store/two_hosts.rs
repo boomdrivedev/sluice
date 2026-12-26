@@ -17,10 +17,9 @@ use serde_json::{json, Value};
 use sluice_core::deliveries::DriveStore;
 use sluice_core::owed::{Collect, ConfirmAs, Confirmation, DeliveryView};
 use sluice_core::records::{parse_lines, ResultLine, State as Stage};
-use sluice_core::{Peer, Seams, Sluice, Step};
+use sluice_core::{LeadMoved, Peer, Seams, Sluice, Step};
 use sluice_fakes::Fakes;
-use sluice_seams::{Brought, Deliveries, ResultAsk, State, StoreEvent, Submitter, Written};
-use sluice_store::decided::Thing;
+use sluice_seams::{Brought, Deliveries, Own, ResultAsk, State, StoreEvent, Submitter, Written};
 use sluice_store::drive::{host_calls, Accounts, Drive, Stores, HOST_TOML, SPOKEN, STORE};
 use sluice_store::{StoreDeliveries, StoreState};
 use weir_attach::{write_attachment, Attachment, HostKey, KeyName, KeyStore, Origin};
@@ -29,7 +28,7 @@ use weir_resident::store::Build;
 use weir_resident::tasks::Tasks;
 
 use crate::cloud::MemoryKeys;
-use crate::decided::{combined, decision, main_branch, opened, passed, run_ended, submitted};
+use crate::events::{claimed, finished, formed, lead, passed, planned, submitted};
 use crate::git::FakeGit;
 use crate::lives::{put, sluice, submit, work, world, POLICY, SIGNED};
 
@@ -215,15 +214,34 @@ impl Computer {
         self.state.read(BRANCH).unwrap().version
     }
 
-    /// The ids of the decisions of `main` that its store holds, ordered or
-    /// not.
+    /// This computer leads `main` from here on, in the term 1. A computer
+    /// whose store syncs takes no lead by itself while the cloud's word of
+    /// who is connected does not reach the store
+    /// (`StoreState::connected`), so the test takes it.
+    fn takes_the_lead(&self) {
+        let read_at = self.version();
+        let took = put(
+            &self.state,
+            read_at,
+            vec![lead(0xffff, 1)],
+            Brought::default(),
+        );
+        assert_eq!(took, Written::Written(read_at + 1));
+        let own = Own {
+            term: Some(1),
+            ..self.state.own(BRANCH).unwrap()
+        };
+        self.state.keep_own(BRANCH, &own).unwrap();
+    }
+
+    /// The ids of the events of `main` that its store holds, ordered or not.
     fn decisions(&self) -> Vec<String> {
         let events = self.stores.events(&Drive::named(DRIVE)).unwrap();
         let of_main = events
             .into_iter()
             .filter(|(_, e)| e["branch"] == json!(BRANCH));
         of_main
-            .map(|(_, e)| e["id"].as_str().unwrap().to_string())
+            .map(|(_, e)| e["event_id"].as_str().unwrap().to_string())
             .collect()
     }
 }
@@ -268,8 +286,10 @@ fn round(fakes: &Fakes, computer: &Computer) -> Step {
 }
 
 /// `a` leads the branch and falls asleep between a decision and its push.
-/// `b` takes the lead meanwhile. The store orders `b`'s decisions first, so
-/// `a`'s is passed over, and `a` acts on nothing of it when it wakes.
+/// Nobody is known to be gone, so `b` takes nothing from it by itself, and a
+/// person moves the lead to `b` meanwhile. The store orders `b`'s decisions
+/// first, so `a`'s are passed over, and `a` acts on nothing of them when it
+/// wakes.
 #[test]
 fn a_lead_that_slept_before_its_push_acts_on_nothing() {
     let fakes = world(SIGNED);
@@ -282,6 +302,7 @@ fn a_lead_that_slept_before_its_push_acts_on_nothing() {
     let of = |_: &str| git.moving(Fakes::of(fakes.world.clone()).state);
     with_two(of, |cloud, a, b| {
         fakes.world.be_host("a");
+        a.takes_the_lead();
         assert!(sluice(&fakes, &a.state, a.peer()).keeps(BRANCH).unwrap());
         until("a's lead at b", || b.version() == a.version());
         fakes.world.be_host("b");
@@ -293,6 +314,7 @@ fn a_lead_that_slept_before_its_push_acts_on_nothing() {
         cloud.hold_pushes_of(a.token);
         fakes.world.be_host("a");
         let before = a.decisions();
+        let ordered = cloud.log().len();
         let asleep = {
             let (fakes, a) = (Fakes::of(fakes.world.clone()), a.clone());
             std::thread::spawn(move || {
@@ -303,15 +325,22 @@ fn a_lead_that_slept_before_its_push_acts_on_nothing() {
         until("a's decision", || a.decisions().len() > before.len());
         let decided: Vec<String> = a.decisions();
         let decided: Vec<&String> = decided.iter().filter(|id| !before.contains(id)).collect();
-        let ordered = |id: &String| cloud.log().iter().any(|(_, _, of)| of == id);
-        assert!(!decided.iter().any(|id| ordered(id)));
+        assert_eq!(cloud.log().len(), ordered, "the cloud holds the push");
         std::thread::sleep(HELD);
         assert!(!asleep.is_finished(), "a waits for the store's order");
         assert!(fakes.world.requests().is_empty(), "a started no run");
 
-        // b sees the branch stand still for longer than the lease.
+        // b sees the branch stand still for longer than the lease, and nothing
+        // says that a is gone.
         assert_eq!(round(&fakes, b), Step::Led);
         fakes.world.advance(chrono::Duration::minutes(6));
+        assert_eq!(round(&fakes, b), Step::Led);
+        fakes.world.be_host("b");
+        let there = sluice(&fakes, &b.state, b.peer());
+        let shown = there.named_lead(BRANCH).unwrap().expect("a leads");
+        assert_eq!(shown.host, "a");
+        let moved = there.move_lead(BRANCH, &shown).unwrap();
+        assert!(matches!(moved, LeadMoved::Here { .. }), "{moved:?}");
         assert_eq!(round(&fakes, b), Step::Stepped);
         let lead = |computer: &Computer| {
             let read = computer.state.read(BRANCH).unwrap();
@@ -329,11 +358,11 @@ fn a_lead_that_slept_before_its_push_acts_on_nothing() {
         until("the end of a's round", || asleep.is_finished());
         assert_eq!(asleep.join().unwrap(), Step::Contended);
         assert_eq!(acts(), done, "a acts on nothing");
-        let passed = "select id, computer from decisions where applied = 0";
+        let passed = "select id, host from branch_events where applied = 0";
         let passed = a.stores.rows(&Drive::named(DRIVE), passed).unwrap();
         assert!(!passed.is_empty());
         for row in &passed {
-            assert_eq!(row["computer"], json!("a"));
+            assert_eq!(row["host"], json!("a"));
             assert!(decided.iter().any(|id| row["id"] == json!(id)));
         }
         until("b's decisions at a", || a.version() == b.version());
@@ -367,24 +396,21 @@ fn an_unsigned_pass_of_another_computer_counts_for_nothing() {
     let git = FakeGit::on_a_remote();
     let of = |name: &'static str| git.signing_as(name);
     with_two(of, |_, a, b| {
-        let formed = json!([
-            submitted(1, "w"),
-            combined("c1", &[1]),
-            opened("c1/0", "c1", &["a:test"]),
-            opened("c1/1", "c1", &["a:test"]),
-        ]);
-        let read = vec![Thing::Numbers.read(None), Thing::Queue.read(None)];
-        let formed = decision(1, &main_branch(), read, formed);
-        let written = put(&a.state, 0, vec![formed], Brought::default());
-        assert_eq!(written, Written::Written(1));
+        let begun = vec![
+            lead(1, 1),
+            submitted(2, "s1", "w"),
+            formed(3, "c1", &["s1"]),
+            planned(4, "c1/0", "c1", 2, &["a:test"]),
+            planned(5, "c1/1", "c1", 2, &["a:test"]),
+        ];
+        let written = put(&a.state, 0, begun, Brought::default());
+        assert_eq!(written, Written::Written(5));
 
         // One pass of one key, by the run `run`, which took `took` ms.
         let pass = |n: u32, run: &str, took: u64| {
-            let mut result = passed("a:test", "k1", "c1");
-            result["took_ms"] = json!(took);
-            let changes = json!([result, run_ended(run, &["a:test"], Value::Null)]);
-            let read = vec![Thing::Claim(run.into()).read(None)];
-            vec![decision(n, &main_branch(), read, changes)]
+            let mut result = passed("a:test", "k1");
+            result["duration_ms"] = json!(took);
+            vec![claimed(n, run), finished(n + 1, run, n, &[result])]
         };
         let counted = |computer: &Computer| -> Vec<Option<u64>> {
             let ask = ResultAsk::default().key("a:test", "k1");
@@ -393,15 +419,15 @@ fn an_unsigned_pass_of_another_computer_counts_for_nothing() {
             assert!(lines.iter().all(|line| line.signer.is_none()));
             lines.into_iter().map(|line| line.took_ms).collect()
         };
-        let first = put(&a.state, 1, pass(2, "c1/0", 100), Brought::default());
-        assert_eq!(first, Written::Written(2));
-        until("a's pass at b", || b.version() == 2);
+        let first = put(&a.state, 5, pass(6, "c1/0", 100), Brought::default());
+        assert_eq!(first, Written::Written(7));
+        until("a's pass at b", || b.version() == 7);
         assert_eq!(counted(a), [Some(100)]);
         assert_eq!(counted(b), []);
 
-        let second = put(&b.state, 2, pass(3, "c1/1", 200), Brought::default());
-        assert_eq!(second, Written::Written(3));
-        until("b's pass at a", || a.version() == 3);
+        let second = put(&b.state, 7, pass(8, "c1/1", 200), Brought::default());
+        assert_eq!(second, Written::Written(9));
+        until("b's pass at a", || a.version() == 9);
         assert_eq!(counted(a), [Some(100)]);
         assert_eq!(counted(b), [Some(200)]);
 
@@ -661,6 +687,7 @@ fn a_branch_with_a_remote_waits_for_the_cloud_and_says_so_once() {
         fakes.world.on_remote(BRANCH);
         work(&fakes, "unit/a", &[("a/lib", Some("a2"))]);
         let id = submit(&sluice(&fakes, &here.state, here.peer()), "unit/a", None);
+        here.takes_the_lead();
         let before = here.state.read_held(BRANCH).unwrap();
         assert_eq!(here.state.waits(BRANCH).unwrap(), None);
 
@@ -736,6 +763,7 @@ fn a_decision_not_yet_ordered_reads_as_waiting() {
         fakes.world.on_remote(BRANCH);
         work(&fakes, "unit/a", &[("a/lib", Some("a2"))]);
         let id = submit(&sluice(&fakes, &here.state, here.peer()), "unit/a", None);
+        here.takes_the_lead();
         let landing = format!("#{id}'s landing");
         let stage = || {
             let sluice = sluice(&fakes, &here.state, here.peer()).holding();
@@ -744,8 +772,8 @@ fn a_decision_not_yet_ordered_reads_as_waiting() {
         };
 
         // How often the branch had moved, at each look at a landing that
-        // waits.
-        let mut looks = Vec::new();
+        // waits; and all that waited, for a failure to say.
+        let (mut looks, mut said) = (Vec::new(), Vec::new());
         for _ in 0..8 {
             if stage() == Stage::Landed {
                 break;
@@ -767,6 +795,7 @@ fn a_decision_not_yet_ordered_reads_as_waiting() {
                             assert_ne!(shown, Stage::Landed, "{waits:?}");
                             looks.push(moves);
                         }
+                        said.push((moves, waits.what));
                         // The order takes what waits, and holds what comes
                         // after it.
                         cloud.let_pushes_go(here.token);
@@ -778,8 +807,8 @@ fn a_decision_not_yet_ordered_reads_as_waiting() {
             });
             cloud.let_pushes_go(here.token);
         }
-        assert!(looks.contains(&0), "before the branch moved: {looks:?}");
-        assert!(looks.contains(&1), "after the branch moved: {looks:?}");
+        assert!(looks.contains(&0), "before the branch moved: {said:?}");
+        assert!(looks.contains(&1), "after the branch moved: {said:?}");
         assert_eq!(stage(), Stage::Landed);
         let sluice = sluice(&fakes, &here.state, here.peer()).holding();
         assert_eq!(sluice.status(BRANCH).unwrap().waits, None);

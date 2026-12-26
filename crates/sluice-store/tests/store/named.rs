@@ -7,13 +7,14 @@ use sluice_core::line::Line;
 use sluice_core::records::State;
 use sluice_events::Event;
 use sluice_seams::ResultAsk;
-use sluice_store::decided::read::{self, Row, Rows};
-use sluice_store::decided::{BranchKey, HostFiles};
+use sluice_store::branch::{branches, BranchKey};
 use sluice_store::drive::SPOKEN;
-use sluice_store::named;
+use sluice_store::files::HostFiles;
+use sluice_store::read::{self, Row, Rows};
+use sluice_store::tables;
 use weir_resident::store::OpenStore;
 
-use crate::decided::{id, revision};
+use crate::events::{event, id, revision};
 
 struct Of<'a>(&'a OpenStore);
 
@@ -21,26 +22,6 @@ impl Rows for Of<'_> {
     fn rows(&self, sql: &str, binds: &[livestore_schema::SqlValue]) -> Result<Vec<Row>, String> {
         self.0.tables().expect("the store is open").rows(sql, binds)
     }
-}
-
-/// The published example of the event `name`, the `n`th of a test, with the
-/// fields of `with` in place of its own.
-fn event(n: u32, name: &str, with: Value) -> Event {
-    let path = format!(
-        "{}/../sluice-events/schemas/v8/{name}.schema.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let schema: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let mut event = schema["examples"][0].clone();
-    let fields = event.as_object_mut().unwrap();
-    let every = json!({
-        "event_id": id(n), "repository": "o/r", "branch": "main", "branch_has_remote": true,
-        "host": "studio", "at": "2026-12-25T09:26:00Z", "cause": null,
-    });
-    for more in [every, with] {
-        fields.extend(more.as_object().unwrap().clone());
-    }
-    Event::read(&format!("v8.{name}"), event).unwrap()
 }
 
 async fn commit(store: &OpenStore, events: Vec<Event>) {
@@ -136,9 +117,8 @@ fn life() -> Vec<Event> {
 #[test]
 fn work_lands_event_by_event() {
     crate::run(|kit| async move {
-        let files = || HostFiles::new(kit.state().join("files"));
-        let tables = sluice_store::decided::decided(sluice_store::tables::schema(), files());
-        let store = kit.store(named::named(tables, files()), SPOKEN).await;
+        let files = HostFiles::new(kit.state().join("files"));
+        let store = kit.store(branches(tables::schema(), files), SPOKEN).await;
         let main = BranchKey::with_remote("o/r", "main");
         commit(&store, life()).await;
 
@@ -151,7 +131,7 @@ fn work_lands_event_by_event() {
         assert_eq!(landed[0]["id"], 7, "the numbers go on from the first");
         assert_eq!(landed[0]["state"], json!(State::Landed));
         assert_eq!(line(&store).doc.base.unwrap().0, revision(0xc1));
-        assert_eq!(named::id_of(&Of(&store), &main, 7), Ok(Some("s1".into())));
+        assert_eq!(read::id_of(&Of(&store), &main, 7), Ok(Some("s1".into())));
 
         let ask = ResultAsk::default().key("a:test", "k1");
         let found = read::results(&Of(&store), "o/r", &ask).unwrap();
@@ -181,6 +161,9 @@ fn work_lands_event_by_event() {
         assert_eq!(read::version(&Of(&store), &main), Ok(version));
         assert_eq!(read::snapshot(&Of(&store), &main).unwrap().files, before);
         assert_eq!(read::last_number(&Of(&store), &main), Ok(Some(7)));
-        assert_eq!(read::passed_over(&Of(&store), &main).unwrap().len(), 2);
+        assert_eq!(
+            read::last_passed_over(&Of(&store), &main).unwrap(),
+            [id(13), id(12)]
+        );
     });
 }
