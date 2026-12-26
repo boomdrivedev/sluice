@@ -426,7 +426,7 @@ fn a_check_that_fails_while_the_system_stood_is_recorded_as_failed() {
 /// Once the store takes events again, the same run is recorded.
 #[test]
 fn a_run_that_the_store_refuses_ends_as_its_checks_did() {
-    let refused = "not recorded: the results were refused: the disk is full\n";
+    let refused = "not recorded: the disk is full\n";
     for (outcome, exit) in [(Outcome::Pass, LANDED), (Outcome::Fail, FAILED)] {
         let f = setup(POLICY);
         work(&f, &[("a/lib", Some("2"))]);
@@ -468,6 +468,37 @@ fn a_pass_under_a_new_grant_is_recorded_beside_the_old() {
     let (code, out) = exec(&f, &[]);
     assert_eq!(code, LANDED, "{out}");
     assert!(!out.contains("running them again"), "{out}");
+}
+
+/// The store cannot say what it holds when the run ends: what the checks
+/// found is told, and the command says why nothing was recorded.
+#[test]
+fn a_run_whose_store_cannot_be_read_ends_as_its_checks_did() {
+    let f = setup(POLICY);
+    work(&f, &[("a/lib", Some("2"))]);
+    f.world.fail_results(Some("the store is locked"));
+    let (code, out) = exec(&f, &[]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(out.contains("passed: 1 task\n"), "{out}");
+    assert!(out.contains("not recorded: the store is locked\n"), "{out}");
+    assert_eq!(recorded(&f), []);
+}
+
+/// `a-replay-counts-only-through-a-trusted-pass-for-its-key`: nothing proves a
+/// replay while the store cannot be read, so the check runs, and what it then
+/// gives is its outcome.
+#[test]
+fn a_replay_that_the_store_cannot_prove_is_no_pass() {
+    let f = setup(POLICY);
+    work(&f, &[("a/lib", Some("2"))]);
+    let (code, out) = exec(&f, &[]);
+    assert_eq!(code, LANDED, "{out}");
+    f.world.fail_results(Some("the store is locked"));
+    f.world.fails_with("a:test", "a/lib", "2");
+    let (code, out) = exec(&f, &[]);
+    assert!(out.contains("running them again"), "{out}");
+    assert!(out.contains("failed: a:test\n"), "{out}");
+    assert_eq!(code, FAILED, "{out}");
 }
 
 /// Ctrl-C on a session's checks, or a client killed while its checks run,

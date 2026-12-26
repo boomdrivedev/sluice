@@ -729,6 +729,8 @@ struct Inner {
     synced: BTreeSet<String>,
     /// The drives whose store's reads fail from now, each with its words.
     store_read_fails: BTreeMap<String, String>,
+    /// The words that each read of results fails with, from now.
+    results_fail: Option<String>,
     /// The words that the branches' store refuses each fact with, from now.
     refuses_facts: Option<String>,
     /// The drives whose store's adds fail from now, each with its words.
@@ -2524,6 +2526,12 @@ impl World {
     /// Each event written so far, of every branch, in order.
     pub fn events(&self) -> Vec<Event> {
         self.0.locked().events.clone()
+    }
+
+    /// From now, each read of the results fails with `words`; with `None`,
+    /// they are read again.
+    pub fn fail_results(&self, words: Option<&str>) {
+        self.0.locked().results_fail = words.map(str::to_string);
     }
 
     /// From now, the store of the branches refuses each fact that rests on
@@ -7063,7 +7071,11 @@ impl State for FakeState {
 
     /// From their own log, the lines `ask` names.
     fn results_for(&self, _: &str, ask: &ResultAsk) -> Result<Vec<u8>> {
-        Ok(ask.answer(&self.0 .0.locked().results))
+        let inner = self.0 .0.locked();
+        if let Some(words) = &inner.results_fail {
+            bail!("{words}");
+        }
+        Ok(ask.answer(&inner.results))
     }
 
     /// Each host's key has the host's name.

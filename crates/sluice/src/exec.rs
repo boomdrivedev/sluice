@@ -861,7 +861,7 @@ impl Exec<'_> {
                 false
             }
             Recorded::Refused(why) => {
-                let text = format!("not recorded: the results were refused: {why}");
+                let text = format!("not recorded: {why}");
                 say(out, json, &text)?;
                 false
             }

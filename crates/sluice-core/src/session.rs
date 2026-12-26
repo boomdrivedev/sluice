@@ -7,7 +7,6 @@
 
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
-use sluice_seams::too_large::result_too_large;
 use sluice_seams::{
     GoneRelease, Guard, LastResult, Limits, Outcome, Part, Place, ReleasePolicy, Rev, RunHandle,
     RunOutcome, RunReport, RunRequest, Session, SessionPlace, SessionRunKind, Source, TaskProgress,
@@ -198,8 +197,8 @@ pub enum Recorded {
     },
     /// Nothing: a command, or a run that hit its time limit.
     Nothing,
-    /// Not all of them: the store refused an event, or one result is larger
-    /// than a signature may hold, with these words. What the checks found
+    /// Not all of them, for these words: the store could not be read or
+    /// refused an event, or nothing could be signed. What the checks found
     /// stands all the same.
     Refused(String),
 }
@@ -538,7 +537,7 @@ impl Sluice<'_> {
         let recorded = self.record_finished(plan, session, started, command, report)?;
         let (report, unproven) = &match command {
             true => (report.clone(), Vec::new()),
-            false => self.read_replays(plan, &session.head, report.clone())?,
+            false => self.read_replays(plan, &session.head, report.clone()),
         };
         // The list, read as the round reads it, so `sluice exec` and the
         // gate agree; a command's exit is its own.
@@ -660,14 +659,15 @@ impl Sluice<'_> {
     /// with why (`a-replay-counts-only-through-a-trusted-pass-for-its-key`);
     /// a proven one whose key holds a counted fail too reads as `flaky`
     /// says, a fail in the report where it reads failed
-    /// (`a-flaky-key-reads-as-the-policy-says-whatever-came-first`). Nothing
-    /// of the reading is recorded or decides anything.
+    /// (`a-flaky-key-reads-as-the-policy-says-whatever-came-first`). Where the
+    /// store cannot say what it holds, nothing proves any of them. Nothing of
+    /// the reading is recorded or decides anything.
     fn read_replays(
         &self,
         plan: &SessionPlan,
         head: &Rev,
         mut report: RunReport,
-    ) -> Result<(RunReport, Vec<UnprovenKey>)> {
+    ) -> (RunReport, Vec<UnprovenKey>) {
         let replayed = |t: &sluice_seams::TaskResult| matches!(t.source, Source::Replayed { .. });
         let ask = report
             .tasks
@@ -678,10 +678,17 @@ impl Sluice<'_> {
                 ask.key(&t.task, &t.hash)
             });
         if ask == sluice_seams::ResultAsk::default() {
-            return Ok((report, Vec::new()));
+            return (report, Vec::new());
         }
-        let results = self.results_for(&plan.branch, &ask)?;
-        let home = self.home_system(&plan.base)?;
+        let held = self.results_for(&plan.branch, &ask);
+        let held = held.and_then(|held| Ok((held, self.home_system(&plan.base)?)));
+        let (results, home) = held.unwrap_or_else(|e| {
+            tracing::warn!(
+                sluice.branch = %plan.branch,
+                "nothing proves a replay, since the results could not be read: {e:#}"
+            );
+            (Vec::new(), None)
+        });
         let v = crate::verdict::read(
             &report,
             head,
@@ -707,7 +714,7 @@ impl Sluice<'_> {
                 t.outcome = Outcome::Fail;
             }
         }
-        Ok((report, v.unproven))
+        (report, v.unproven)
     }
 
     /// A session run that ended with no report, lost or stopped, leaves
@@ -786,7 +793,7 @@ impl Sluice<'_> {
                 })
             }
         }
-        self.record_session(plan, &session.head, report)
+        Ok(self.record_session(plan, &session.head, report))
     }
 
     /// A clean session run's observed results, recorded under their keys as
@@ -794,13 +801,17 @@ impl Sluice<'_> {
     /// (`a-task-that-failed-a-check-fails-it-under-its-own-key`); a replay is
     /// never recorded as a run
     /// (`an-outcome-is-observed-and-a-replay-says-it-is-one`). Returns how
-    /// many were written, or the words that they were refused with.
-    pub fn record_session(
-        &self,
-        plan: &SessionPlan,
-        head: &Rev,
-        report: &RunReport,
-    ) -> Result<Recorded> {
+    /// many were written, or why not all could be: the checks ended before
+    /// it, so nothing here takes their outcome away.
+    pub fn record_session(&self, plan: &SessionPlan, head: &Rev, report: &RunReport) -> Recorded {
+        match self.record_results(plan, head, report) {
+            Ok(written) => Recorded::Written(written),
+            Err(why) => Recorded::Refused(format!("{why:#}")),
+        }
+    }
+
+    /// Writes the results of `report`, and says how many.
+    fn record_results(&self, plan: &SessionPlan, head: &Rev, report: &RunReport) -> Result<usize> {
         let now = self.now();
         // Ask for the results of the keys this run observed alone, never
         // the whole log.
@@ -844,7 +855,7 @@ impl Sluice<'_> {
             }
         }
         if lines.is_empty() {
-            return Ok(Recorded::Written(0));
+            return Ok(0);
         }
         // One event for each part of them that one holds, with its signature.
         let (mut facts, mut files) = (Vec::new(), sluice_seams::Brought::default());
@@ -852,13 +863,7 @@ impl Sluice<'_> {
             let mut signed = Vec::new();
             if plan.rules.signed {
                 let bytes: Vec<u8> = lines.iter().flat_map(crate::records::to_line).collect();
-                signed = match self.seams.state.signed(&plan.branch, &bytes) {
-                    Ok(signed) => signed.runs,
-                    Err(e) => match result_too_large(&e) {
-                        Some(why) => return Ok(Recorded::Refused(why.to_string())),
-                        None => return Err(e),
-                    },
-                };
+                signed = self.seams.state.signed(&plan.branch, &bytes)?.runs;
             }
             let of = results::AgentRun {
                 repository: &self.peer.repository,
@@ -873,10 +878,8 @@ impl Sluice<'_> {
             facts.extend(events);
             files.small.extend(brought.small);
         }
-        Ok(match self.seams.state.note(facts, files) {
-            Ok(()) => Recorded::Written(lines.len()),
-            Err(why) => Recorded::Refused(format!("{why:#}")),
-        })
+        self.seams.state.note(facts, files)?;
+        Ok(lines.len())
     }
 }
 
@@ -1643,9 +1646,7 @@ mod tests {
             );
             f.world.signs_as(signer);
             f.world.record_results(&crate::records::to_line(&line));
-            let (_, unproven) = studio
-                .read_replays(&plan, &plan.base, replay.clone())
-                .unwrap();
+            let (_, unproven) = studio.read_replays(&plan, &plan.base, replay.clone());
             unproven.into_iter().map(|u| u.why).collect::<Vec<_>>()
         };
         assert_eq!(

@@ -946,7 +946,7 @@ fn a_session_run_records_what_it_ran_and_never_a_replay() {
         refusals_unread: None,
         refused: None,
     };
-    let record = || s.record_session(&plan, &head, &report).unwrap();
+    let record = || s.record_session(&plan, &head, &report);
     assert_eq!(record(), sluice_core::session::Recorded::Written(1));
     // The same run again is never recorded twice.
     assert_eq!(record(), sluice_core::session::Recorded::Written(0));
