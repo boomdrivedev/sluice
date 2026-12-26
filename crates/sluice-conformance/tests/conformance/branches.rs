@@ -357,10 +357,10 @@ fn a_branch_in_use_is_never_moved_aside() {
     h.w().check_out("/w/bolt", None);
 
     h.w().on_remote(BRANCH);
-    assert!(on(&h, "a").keeps(BRANCH).unwrap());
-    assert_eq!(used(&on(&h, "b")), InUse::Led("a".into()));
+    assert!(on(&h, "this-host").keeps(BRANCH).unwrap());
+    assert_eq!(used(&on(&h, "b")), InUse::Led("this-host".into()));
     h.w().advance(chrono::Duration::minutes(4));
-    assert_eq!(used(&on(&h, "b")), InUse::Led("a".into()));
+    assert_eq!(used(&on(&h, "b")), InUse::Led("this-host".into()));
     assert_eq!(h.tip(), tip, "nothing moved");
 
     h.w().advance(chrono::Duration::minutes(2));

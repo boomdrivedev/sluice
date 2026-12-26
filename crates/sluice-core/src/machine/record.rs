@@ -2263,19 +2263,6 @@ pub(crate) fn kept_here(line: &mut Line, change: &super::Change) {
                 s.span.clone_from(&new.span);
             }
         }
-        super::Change::WaitsBehind {
-            submission,
-            behind,
-            why,
-        } => {
-            line.waits_behind.insert(*submission, (*behind, *why));
-            if let Some(s) = line.subs.get_mut(submission) {
-                s.beside = Some(Beside::Behind {
-                    behind: *behind,
-                    why: *why,
-                });
-            }
-        }
         _ => {}
     }
 }

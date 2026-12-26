@@ -78,12 +78,16 @@ pub(crate) fn came_of(landed: &Landed) -> ActCame {
 }
 
 impl Hand for Left<'_, '_> {
-    /// An act needs what its asker holds, who makes it again.
+    /// An act needs what its asker holds, who makes it again. So does the
+    /// start of a pool's job, once the pool says that no job has its claim.
     fn run(&self, _: &OpenAct) -> Result<ActCame> {
         Ok(ActCame::failed("nothing asks for it as it was begun"))
     }
 
     fn look(&self, act: &OpenAct) -> Result<Looked> {
+        if act.kind == ActKind::Dispatch && !self.sluice.has_job(self.branch, act)? {
+            return Ok(Looked::NotDone);
+        }
         let Some(aside) = aside_of(act) else {
             return Ok(Looked::Unknown(
                 "it stopped before its end was known".into(),

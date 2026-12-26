@@ -62,7 +62,7 @@ pub use sluice_seams::{Brought, Printed};
 pub use sluice_seams::{Own, Pushing, StoreRefused, Tries};
 pub use things::BranchKey;
 pub use wire::output_digest;
-pub(crate) use wire::{event_id, pool_claim};
+pub(crate) use wire::{event_id, pool_claim, run_ref as run_of_id};
 
 use crate::line::Line;
 use crate::ops::{AmendRefusal, SubmitRefusal, WithdrawRefusal};

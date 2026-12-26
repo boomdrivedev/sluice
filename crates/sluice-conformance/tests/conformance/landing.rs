@@ -115,6 +115,8 @@ fn one_step_at_a_time_and_a_refused_write_does_nothing() {
     assert_eq!(h.step(), Step::Busy);
     h.w().hold_lock(BRANCH, false);
 
+    // Its take of the lead stands, so the write is one of the round's own.
+    assert!(h.sluice().keeps(BRANCH).unwrap());
     h.w().interfere_next_write();
     assert_eq!(h.step(), Step::Contended);
     assert!(h.w().made_places().is_empty());

@@ -376,8 +376,8 @@ fn a_check_that_uses_more_than_it_declares_is_counted_at_its_cost() {
 }
 
 /// The run states of `main`'s candidates' runs, with whether each has a
-/// place and a claim.
-fn run_states(h: &Harness) -> Vec<(sluice_core::records::RunState, bool, bool)> {
+/// checkout here.
+fn run_states(h: &Harness) -> Vec<(sluice_core::records::RunState, bool)> {
     let s = h.sluice();
     let line =
         sluice_core::line::Line::load(BRANCH, s.seams().state.read(BRANCH).unwrap()).unwrap();
@@ -385,7 +385,7 @@ fn run_states(h: &Harness) -> Vec<(sluice_core::records::RunState, bool, bool)> 
         .candidates
         .iter()
         .flat_map(|c| &c.runs)
-        .map(|r| (r.state, r.place.is_some(), r.claim.is_some()))
+        .map(|r| (r.state, r.place.is_some()))
         .collect()
 }
 
@@ -405,9 +405,7 @@ fn a_start_refused_at_the_bound_waits_for_a_later_round() {
     h.step();
     assert!(h.w().started().is_empty(), "nothing of it ran");
     assert!(h.w().live_places().is_empty(), "its place was released");
-    // Its checkout, named until the run closed, released once its end
-    // was written.
-    assert_eq!(run_states(&h), [(RunState::Closed, true, false)]);
+    assert_eq!(run_states(&h), [(RunState::Closed, false)]);
     assert!(h.w().results_log().is_empty(), "no run is recorded");
     assert!(!h
         .events()
@@ -419,10 +417,7 @@ fn a_start_refused_at_the_bound_waits_for_a_later_round() {
     assert_eq!(h.w().started().len(), 1);
     assert_eq!(
         run_states(&h),
-        [
-            (RunState::Closed, true, false),
-            (RunState::Running, true, false)
-        ]
+        [(RunState::Closed, false), (RunState::Running, true)]
     );
     h.w().hold_runs(false);
     h.w().complete_all();
@@ -450,10 +445,7 @@ fn a_refused_start_starts_no_further_run_that_round() {
     assert_eq!(h.w().made_places().len(), 1, "only the refused run's place");
     assert_eq!(
         run_states(&h),
-        [
-            (RunState::Closed, true, false),
-            (RunState::Closed, false, false)
-        ]
+        [(RunState::Closed, false), (RunState::Closed, false)]
     );
     h.step();
     assert_eq!(h.w().started().len(), 2);
@@ -631,6 +623,7 @@ mod by_name {
         h.w().session(NAMED, "agent-w", &at);
         let from_worktree = h.try_submit(NAMED, &[], 0).expect("accepted");
         assert_eq!(from_worktree.withdrew, vec![by_name]);
+        h.step();
         let old = h.sub(by_name);
         assert_eq!(old.state, State::Withdrawn);
         assert_eq!(old.withdrawn.map(|w| w.by).as_deref(), Some("resubmission"));
@@ -640,6 +633,7 @@ mod by_name {
         // And by name again, after it.
         let again = h.try_submit_by_name(NAMED).expect("accepted");
         assert_eq!(again.withdrew, vec![from_worktree.id]);
+        h.step();
         assert_eq!(h.sub(from_worktree.id).state, State::Withdrawn);
         assert_eq!(h.sub(again.id).attempt, 3);
     }

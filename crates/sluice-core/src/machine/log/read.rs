@@ -1066,6 +1066,11 @@ impl Reads<'_> {
             self.make(line, &Change::ProofKept { host });
         }
         let mut not_run = not_run(&outcomes);
+        // A signer whose results do not count ran them all the same.
+        not_run.retain(|n| {
+            let said = results.iter().find(|c| c.check == n.task);
+            said.and_then(|c| c.not_counted_reason.as_deref()) != Some("untrusted_signer")
+        });
         for n in &mut not_run {
             let said = results.iter().find(|c| c.check == n.task);
             n.key = said.and_then(|c| c.cache_key.clone());

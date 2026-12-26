@@ -316,6 +316,8 @@ fn a_host_that_reads_no_approvals_holds_every_submission_to_a_manual_branch() {
         },
         &h.f.clock,
     );
+    // The first round takes the lead.
+    s.step(BRANCH).expect("a step runs");
     let version = h.version();
     for _ in 0..4 {
         s.step(BRANCH).expect("a step runs");

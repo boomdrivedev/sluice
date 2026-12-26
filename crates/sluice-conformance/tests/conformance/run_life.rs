@@ -100,7 +100,6 @@ fn a_run_started_before_its_running_was_written_is_not_started_again() {
         run.running, began,
         "running from the run's own start, not the round's"
     );
-    assert!(run.run.is_some());
     assert_eq!(h.w().started().len(), 1, "nothing started again");
     assert_eq!(h.w().made_places(), std::slice::from_ref(&place));
     assert_eq!(h.releases_of(&place), 0, "nothing released");
@@ -241,7 +240,7 @@ fn a_release_found_done_is_closed_and_not_run_again() {
     h.w().crash(Crash::AfterRelease);
     assert!(h.sluice().step(BRANCH).is_err(), "the step stopped");
     let run = &runs_of(&h, &[one])[0];
-    assert_eq!(run.state, RunState::Ended);
+    assert!(run.ended.is_some(), "written ended before its release");
     assert_eq!(h.releases_of(&place), 1);
     assert!(h.w().live_places().is_empty(), "its checkout is gone");
 
@@ -300,11 +299,10 @@ fn a_checkout_is_released_only_once_its_run_is_written_ended() {
             "{how:?}: the step stopped"
         );
         let run = &runs_of(&h, &[one])[0];
-        let place = run.place.clone().expect("its checkout named until closed");
+        let place = h.w().made_places().pop().expect("its checkout");
         assert_eq!(h.releases_of(&place), 1, "{how:?}: its checkout released");
-        assert_eq!(
-            run.state,
-            RunState::Ended,
+        assert!(
+            run.ended.is_some(),
             "{how:?}: written ended before its checkout was released"
         );
         assert!(

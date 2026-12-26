@@ -379,15 +379,6 @@ pub(super) fn beside(draft: &mut Draft, read: &BesideRead) -> Result<(), Refusal
             });
         }
     }
-    for (submission, found) in &read.read {
-        if let BesideFound::Behind(behind, why) = found {
-            draft.change(Change::WaitsBehind {
-                submission: *submission,
-                behind: *behind,
-                why: *why,
-            });
-        }
-    }
     let Some(to) = commits.last().map(|c| c.commit.clone()) else {
         return Ok(());
     };

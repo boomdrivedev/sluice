@@ -2360,18 +2360,24 @@ fn given(line: &Line, submit: &queue::Submit, ids: &[u64]) -> Vec<Accepted> {
 }
 
 /// The heads that a submit took, each with the earlier submissions of its
-/// work: those that `changes` withdrew, and those that wait still, which the
-/// branch's lead withdraws.
+/// work: those that `changes` withdrew, which come after the heads where this
+/// host leads, and those that wait still, which the branch's lead withdraws.
 fn taken(line: &Line, submit: &queue::Submit, changes: &[Change]) -> Vec<Accepted> {
-    let mut withdrew = Vec::new();
-    let mut each = Vec::new();
+    let heads = changes.iter().filter_map(|change| match change {
+        Change::Submitted(new) => Some((new.submission, Vec::new())),
+        _ => None,
+    });
+    let mut each: Vec<(u64, Vec<u64>)> = heads.collect();
+    let work = |id: u64| line.subs.get(&id).map(|s| s.from.worktree.as_str());
     for change in changes {
-        match change {
-            Change::Withdrawn { submission, .. } => withdrew.push(*submission),
-            Change::Submitted(new) => {
-                each.push((new.submission, std::mem::take(&mut withdrew)));
-            }
-            _ => {}
+        let Change::Withdrawn { submission, .. } = change else {
+            continue;
+        };
+        let same = each
+            .iter()
+            .position(|(id, _)| work(*id) == work(*submission));
+        if let Some((_, withdrew)) = same.and_then(|at| each.get_mut(at)) {
+            withdrew.push(*submission);
         }
     }
     let ids: Vec<u64> = each.iter().map(|(id, _)| *id).collect();

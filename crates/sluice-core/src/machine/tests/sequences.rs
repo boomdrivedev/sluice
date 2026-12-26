@@ -256,6 +256,7 @@ impl World {
             refused: own.refused.clone(),
             ends_refused: own.ends_refused.clone(),
             unplaceable: BTreeSet::new(),
+            unhanded: BTreeSet::new(),
             unfit: None,
             waiting: own.waiting.clone(),
         };

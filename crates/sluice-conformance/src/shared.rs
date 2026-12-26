@@ -1592,14 +1592,15 @@ fn running(h: &impl Rig) -> usize {
 /// round reading any: at once on the fakes, as its checks end on the real
 /// profiles.
 fn finished(h: &impl Rig) {
-    let runs: Vec<RunHandle> = h
-        .doc()
-        .candidates
-        .iter()
-        .flat_map(|c| c.runs.iter().filter_map(|r| r.run.clone()))
+    let s = h.sluice();
+    let doc = h.doc();
+    let runs = doc.candidates.iter().flat_map(|c| &c.runs);
+    let places = runs.filter_map(|r| r.place.as_deref());
+    let runs: Vec<RunHandle> = places
+        .filter_map(|p| s.seams().tests.found(p).expect("the host's files"))
+        .map(|found| found.run)
         .collect();
     assert!(!runs.is_empty(), "no run under test");
-    let s = h.sluice();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(300);
     for run in &runs {
         loop {

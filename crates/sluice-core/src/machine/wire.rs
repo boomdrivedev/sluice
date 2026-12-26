@@ -65,7 +65,7 @@ pub(super) fn run_id(run: &RunRef) -> v8::Id {
 }
 
 /// The run that `id` names, as [`run_id`] made it.
-pub(super) fn run_ref(id: &str) -> Option<RunRef> {
+pub(crate) fn run_ref(id: &str) -> Option<RunRef> {
     let (owner, run) = id.rsplit_once('/')?;
     Some(RunRef {
         owner: owner.into(),

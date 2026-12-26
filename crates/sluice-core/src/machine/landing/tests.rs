@@ -282,13 +282,6 @@ fn work_no_check_reads_lands_beside_the_queue() {
     let landing = kept.line.doc.landing.clone().unwrap();
     assert!(landing.beside);
     assert_eq!(landing.ids, [1]);
-    assert_eq!(
-        kept.line.subs[&2].beside,
-        Some(Beside::Behind {
-            behind: 3,
-            why: BesideWhy::Read
-        })
-    );
     pushed(&mut kept, "l1", holds_it());
     assert!(kept.line.doc.verified);
     assert_eq!(kept.line.subs[&1].beside, Some(Beside::Landed));

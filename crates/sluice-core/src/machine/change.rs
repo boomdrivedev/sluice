@@ -11,8 +11,8 @@ use sluice_seams::{
 
 use super::facts::ReadFact;
 use crate::records::{
-    AskedCheck, BesideWhy, CandidateState, Ended, FailedTask, HeldEntry, LandingCommitRecord,
-    LandingIntent, LostRun, RefusedWrite, SystemRun, UnprovenKey,
+    AskedCheck, CandidateState, Ended, FailedTask, HeldEntry, LandingCommitRecord, LandingIntent,
+    LostRun, RefusedWrite, SystemRun, UnprovenKey,
 };
 
 /// A run of a combination, or of the checks asked for at a landed revision:
@@ -466,16 +466,6 @@ pub enum Change {
     ReadRefused(ReadFact),
     /// The deciding host reads it again.
     ReadAgain(ReadFact),
-    /// Work that no check reads at the branch's revision takes the queue all
-    /// the same.
-    WaitsBehind {
-        /// Its submission's number.
-        submission: u64,
-        /// The submission that it waits behind.
-        behind: u64,
-        /// Why.
-        why: BesideWhy,
-    },
     /// A host could not start the runner that lists a tree's tasks: nobody's
     /// work, and no run was tried.
     TasksUnread {

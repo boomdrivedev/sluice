@@ -616,6 +616,7 @@ impl Sluice<'_> {
             round.record("sluice.step", "elsewhere");
             return Ok(Step::Led);
         }
+        self.answer_asked(branch)?;
         // A landing of the base that this branch follows is taken in before
         // anything is decided
         // (`sluice-takes-each-landing-into-each-branch-that-follows-its-base@19c074ecf19a`).
@@ -679,6 +680,21 @@ impl Sluice<'_> {
         self.asked_step(branch, !asks.refused, releases)?;
         round.record("sluice.step", "stepped");
         Ok(Step::Stepped)
+    }
+
+    /// The lead's answer to each request to change the order of a submission
+    /// or to accept the branch where it is, which any computer writes and the
+    /// lead alone answers. It comes before the round forms anything.
+    fn answer_asked(&self, branch: &str) -> Result<()> {
+        let named = self.read_line(branch)?.doc.named;
+        let reorders = named.waiting.values().any(|w| !w.reorder.is_empty());
+        if reorders || named.accepts.is_some() {
+            self.update(branch, |line| {
+                let answered = self.settle(line, &self.now(), Request::Answer);
+                Ok(answered.or_waits()?.is_some())
+            })?;
+        }
+        Ok(())
     }
 
     /// What a round of `branch` waits on that only its remote can tell,
@@ -4792,7 +4808,17 @@ impl Sluice<'_> {
             };
             read.read.push((next.submission, found));
         }
+        let behind = read.read.iter().filter_map(|(id, found)| match found {
+            landing::BesideFound::Behind(behind, why) => Some((*id, *behind, *why)),
+            _ => None,
+        });
+        let behind: Vec<_> = behind.collect();
         let changes = self.settle(line, now, Request::Beside(read)).or_waits()?;
+        // No event says what work waits behind: it is read again where it is
+        // lost.
+        for (id, behind, why) in behind {
+            line.waits_behind_of(id, behind, why);
+        }
         let changes = changes.unwrap_or_default();
         let lands = |c: &Change| matches!(c, Change::LandingStarted(_));
         Ok(changes.iter().any(lands))
@@ -5744,11 +5770,12 @@ impl Sluice<'_> {
     /// landed, is kept as the pool's fault ([`Sluice::setup_unread`]).
     fn perform_dispatches(&self, branch: &str, asked: bool) -> Result<()> {
         let line = self.read_line(branch)?;
-        // A combination whose every submission left the queue is dropped by
-        // the next decision, so no job is started for it.
+        // A combination whose every submission left the queue, or is to leave
+        // it, is dropped by the next decision, so no job is started for it.
+        let leaves = line.doc.named.owed();
         let wanted = |c: &RunOwner| {
             let mut live = c.submissions.iter().filter_map(|id| line.subs.get(id));
-            c.asked() || live.any(|s| !s.state.is_out())
+            c.asked() || live.any(|s| !s.state.is_out() && !leaves.contains(&s.id))
         };
         let undispatched: Vec<(RunOwner, usize)> = line
             .owners_at_work(asked)
@@ -5968,6 +5995,42 @@ impl Sluice<'_> {
             warn_unstarted(branch, &host, &failed);
         }
         Ok(())
+    }
+
+    /// Whether the job that the open act `act` starts may be there: not so
+    /// only where the pool says that no job has its run's claim.
+    pub(crate) fn has_job(&self, branch: &str, act: &sluice_seams::OpenAct) -> Result<bool> {
+        let line = self.read_line(branch)?;
+        let of = act.target.rsplit_once(' ');
+        let run = of.and_then(|(_, run)| machine::run_of_id(run));
+        let claim = run.and_then(|run| {
+            let owner = line.owner(&run.owner)?;
+            Some(owner.runs.get(run.run)?.holder()?.to_string())
+        });
+        let (Some(claim), Some(base)) = (claim, line.doc.base.clone()) else {
+            return Ok(true);
+        };
+        let Some(policy) = self.policy_at(&base)? else {
+            return Ok(true);
+        };
+        let name = claim.split('/').nth(1).unwrap_or_default();
+        let Some(pool) = job_pool(&policy.pools, name) else {
+            return Ok(true);
+        };
+        let remote = self.gate(branch, &base)?.remote;
+        let tests = self.seams.tests;
+        Ok(
+            match tests.job(&pool.kind, &pool.runners, &claim, remote.as_deref()) {
+                Ok(job) => {
+                    self.note_pool_read(branch);
+                    !matches!(job, Job::None)
+                }
+                Err(e) => {
+                    self.note_pool_refused(branch, &pool.name, &format!("{e:#}"));
+                    true
+                }
+            },
+        )
     }
 
     /// Whether the run job of the pool's job under `claim` runs; not so for

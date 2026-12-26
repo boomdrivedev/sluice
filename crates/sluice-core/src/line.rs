@@ -774,6 +774,14 @@ impl Line {
         self
     }
 
+    /// This process read submission `id` to wait behind `behind`, for `why`.
+    pub(crate) fn waits_behind_of(&mut self, id: u64, behind: u64, why: BesideWhy) {
+        self.waits_behind.insert(id, (behind, why));
+        if let Some(s) = self.subs.get_mut(&id) {
+            s.beside = Some(crate::records::Beside::Behind { behind, why });
+        }
+    }
+
     /// Marks each open run that this process last found no live executor for.
     pub(crate) fn mark_unplaceable(&mut self) {
         let none = &self.own.unplaceable;

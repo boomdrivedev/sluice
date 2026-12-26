@@ -83,7 +83,11 @@ fn a_submission_is_found_past_a_branch_that_cannot_be_read() {
     s.amend(x, &Requester::Operator, None, Some(1))
         .unwrap()
         .expect("amended");
-    assert_eq!(h.sub(x).priority, 1);
+    h.w().hold_runs(true);
+    h.step();
+    assert_eq!(h.sub(x).priority, 1, "the lead answered");
+    h.w().hold_runs(false);
+    h.w().complete_all();
     assert_eq!(
         s.withdraw(gone, &Requester::Operator).unwrap(),
         Ok(Withdrew::Now)

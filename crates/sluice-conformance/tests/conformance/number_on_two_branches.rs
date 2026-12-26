@@ -161,13 +161,15 @@ fn a_number_one_branch_holds_is_found_as_before() {
     s.amend(one, &Requester::Operator, None, Some(1))
         .unwrap()
         .expect("amended");
+    s.step(OTHER).expect("its lead answers");
     assert_eq!(
         s.withdraw(one, &Requester::Operator).unwrap(),
         Ok(Withdrew::Now)
     );
+    s.step(OTHER).expect("its lead answers");
     let gone = on(&h, OTHER, one);
     assert_eq!((gone.state, gone.priority), (State::Withdrawn, 1));
-    assert_eq!(on(&h, OTHER, N).state, State::Queued);
+    assert!(!on(&h, OTHER, N).state.is_out());
 }
 
 /// satisfies: `a-number-two-branches-hold-names-neither-alone`
@@ -199,6 +201,7 @@ fn the_branch_named_is_read_alone() {
     s.amend_on(OTHER, N, &Requester::Operator, None, Some(5))
         .unwrap()
         .expect("amended");
+    s.step(OTHER).expect("its lead answers");
     assert_eq!(on(&h, OTHER, N).priority, 5);
     assert_eq!(
         s.withdraw_on(BRANCH, N, &Requester::Operator).unwrap(),
@@ -208,6 +211,7 @@ fn the_branch_named_is_read_alone() {
         s.withdraw_on(OTHER, N, &Requester::Operator).unwrap(),
         Ok(Withdrew::Now)
     );
+    s.step(OTHER).expect("its lead answers");
     assert_eq!(on(&h, OTHER, N).state, State::Withdrawn);
     assert_eq!(on(&h, BRANCH, N).state, State::Landed);
 }
