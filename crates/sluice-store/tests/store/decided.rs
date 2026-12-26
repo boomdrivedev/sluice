@@ -1070,3 +1070,53 @@ fn a_fact_of_a_computer_stands_until_it_ends() {
         assert!(branches.is_empty());
     });
 }
+
+/// landing-proof's "Two signers at once": two hosts record the signed
+/// results of a run each from one state. Neither commit waits for the
+/// other's or for the lead, and both results stand.
+#[test]
+fn two_signers_record_at_once() {
+    with_cloud(|cloud, store| async move {
+        cloud.let_pushes_go(TOKEN);
+        let main = main_branch();
+        let formed = json!([
+            submitted(1, "a"),
+            combined("c", &[1]),
+            opened("c/0", "c", &["cli:test"]),
+            opened("c/1", "c", &["ui:test"]),
+        ]);
+        decide(&store, 1, &main, &[Thing::Numbers, Thing::Queue], formed).await;
+        cloud.hold_pushes_of(TOKEN);
+        let recorded = |n: u32, run: &str, check: &str, signer: &str| {
+            let mut result = passed(check, "k", "c");
+            result["signer"] = json!(signer);
+            let signed = json!({
+                "change": "ResultSigned", "run": run, "revision": null, "combination": "c",
+                "system": null, "signer": signer, "payload": "eyJ9",
+                "payload_type": "application/json", "bundle": null,
+                "signatures": [{"keyid": null, "sig": "c2ln"}],
+            });
+            let changes = json!([result, run_ended(run, &[check], Value::Null), signed]);
+            let on = [Thing::Claim(run.into())];
+            decision(n, &main, reads(&store, &main, &on), changes)
+        };
+        let theirs = recorded(2, "c/0", "cli:test", "box");
+        let ours = recorded(3, "c/1", "ui:test", "studio");
+        // This host's commit returns while the cloud holds its push.
+        commit(&store, ours).await.unwrap();
+        another_writes(&cloud, &theirs);
+        within(|| holds(&store, &id(2)), "the other signer's results").await;
+        cloud.let_pushes_go(TOKEN);
+        store.settled().await.unwrap();
+        let rows = Counted::of(&store);
+        assert!(read::applied(&rows, [id(2).as_str(), id(3).as_str()]).unwrap());
+        for (check, signer) in [("cli:test", "box"), ("ui:test", "studio")] {
+            let ask = ResultAsk::default().key(check, "k");
+            let found = read::results(&rows, REPOSITORY, &ask).unwrap();
+            assert_eq!(found.len(), 1, "{check}");
+            let signed = read::signed(&rows, &found).unwrap();
+            let signers: Vec<&str> = signed.iter().map(|run| &*run.signer).collect();
+            assert_eq!(signers, [signer], "{check}");
+        }
+    });
+}

@@ -624,3 +624,5 @@ fn one_state_and_one_message_give_one_decision() {
     assert!(!first.0.is_empty());
     assert_eq!(kept.ask(&message).unwrap(), first);
 }
+
+mod proof;

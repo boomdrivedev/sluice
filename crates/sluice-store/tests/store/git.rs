@@ -20,6 +20,8 @@ struct Shared {
     heads: BTreeSet<Rev>,
     /// The signers that the policy names.
     signers: BTreeSet<String>,
+    /// The combinations whose signed results were changed since.
+    changed: BTreeSet<Rev>,
     highest: Option<i64>,
 }
 
@@ -68,6 +70,12 @@ impl FakeGit {
     /// From now the policy names `signers`, and no other.
     pub fn trust(&self, signers: &[&str]) {
         self.shared().signers = signers.iter().map(ToString::to_string).collect();
+    }
+
+    /// From now each result on `combination` is another than was signed, so
+    /// that no signature of it verifies.
+    pub fn change_results_on(&self, combination: &Rev) {
+        self.shared().changed.insert(combination.clone());
     }
 
     /// From now the branch holds a landing of the submission `number`.
@@ -161,12 +169,19 @@ impl Git for FakeGit {
         Ok(run.collect())
     }
 
-    /// The lines of each run whose signer the policy names.
+    /// The lines of each run whose signer the policy names, and whose
+    /// results are those that were signed.
     fn verified(&self, _: &str, runs: &[SignedRun]) -> Result<Vec<ResultLine>> {
-        let signers = self.shared().signers.clone();
+        let (signers, changed) = {
+            let shared = self.shared();
+            (shared.signers.clone(), shared.changed.clone())
+        };
         let mut counted = Vec::new();
         for run in runs.iter().filter(|run| signers.contains(&run.signer)) {
             let lines: Vec<ResultLine> = parse_lines(&STANDARD.decode(&run.payload)?)?;
+            if lines.iter().any(|line| changed.contains(&line.combination)) {
+                continue;
+            }
             counted.extend(lines.into_iter().map(|line| ResultLine {
                 signer: Some(run.signer.clone()),
                 ..line

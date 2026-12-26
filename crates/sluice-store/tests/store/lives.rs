@@ -808,3 +808,61 @@ fn a_branch_with_no_remote_counts_its_own_results_unsigned() {
         assert_eq!(signed.counted, found);
     });
 }
+
+/// [`SIGNED`], two combinations tested at once.
+const SIGNED_TWO: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
+    [branches.main]\nrequire = [\"#gate\"]\nparallel = 4\nbatch = false\n\
+    flaky = \"fail\"\ntimeout = \"20m\"\ntrust = [\"box\"]\nremote = \"origin\"\n\n\
+    [signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n";
+
+/// landing-proof's "A changed result": the second combination passed on its
+/// signed results while the first was under test. Those results were changed
+/// before its turn to land, so the landing, which verifies each signature
+/// again, counts them as missing and lands the first alone.
+#[test]
+fn a_landing_verifies_each_signature_again() {
+    for changed in [false, true] {
+        let git = FakeGit::on_a_remote().signing_as("box");
+        git.trust(&["box"]);
+        in_life_on(git, SIGNED_TWO, move |life| {
+            let world = &life.fakes.world;
+            world.signs_as("box");
+            world.on_remote(BRANCH);
+            world.hold_runs(true);
+            let one = life.submit_from("unit/a", &[("a/lib", Some("a2"))], None);
+            let two = life.submit_from("unit/b", &[("a/other", Some("b"))], None);
+            let round = || life.sluice().step(BRANCH).expect("a round runs");
+            let stage = |id| life.submission(id).state;
+            let rounds_until = |done: &dyn Fn() -> bool| {
+                for _ in 0..16 {
+                    if done() {
+                        break;
+                    }
+                    round();
+                }
+                assert!(done(), "#1 {:?}, #2 {:?}", stage(one), stage(two));
+            };
+            rounds_until(&|| world.live_runs() == 2);
+            let tested = life.submission(two).tested.expect("tested");
+            world.complete(&tested.combination);
+            rounds_until(&|| stage(two) == Stage::Passed);
+            assert_ne!(stage(one), Stage::Landed);
+
+            if changed {
+                life.git.change_results_on(&tested.combination);
+            }
+            world.complete_all();
+            rounds_until(&|| stage(one) == Stage::Landed);
+            let ends = [Stage::Landed, Stage::Failed];
+            rounds_until(&|| ends.contains(&stage(two)));
+            let read = life.submission(two);
+            if !changed {
+                assert_eq!(read.state, Stage::Landed);
+                return;
+            }
+            assert_eq!(read.state, Stage::Failed, "{read:?}");
+            assert!(!read.failed.is_empty());
+            assert!(read.failed.iter().all(|f| f.unsigned_pass.is_some()));
+        });
+    }
+}

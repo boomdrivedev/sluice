@@ -540,3 +540,5 @@ fn a_landing_past_its_bound_lands_what_fits() {
     line.doc.window = 0;
     assert_eq!(line.window(1_000), most, "no more than that is tested");
 }
+
+mod proof;
