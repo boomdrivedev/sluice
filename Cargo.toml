@@ -156,7 +156,8 @@ backon = { version = "1.6", default-features = false, features = [
 # and its pack. A try of a call to a remote runs no longer than the
 # family's limit, and is ended with everything it started, through
 # weir's crate for it. Every weir crate is taken at one revision of
-# weir's main, 3c735231, by which a request may write to the store of its
+# weir's main, 1cc2a9c5, by which a store's sync says what its host is and
+# hears who else is connected, and a request may write to the store of its
 # host alone: weir-attach reads the `stores` that flume writes for each drive
 # of a `host.toml` from v0.60.1, and a drive's store syncs only where
 # its drive lists it; weir-resident names each store's tables by the
@@ -181,13 +182,13 @@ backon = { version = "1.6", default-features = false, features = [
 # client id, and limits the open of the store's sync socket to the
 # family's limit, `weir-bounded`'s `TRY_FOR`. weir-attach signs the
 # upgrade of a host's socket.
-weir-delivery = { git = "https://github.com/boomdrivedev/weir", rev = "3c7352310a399e53885c3398c9b71da34f2a32e9" }
-weir-pack = { git = "https://github.com/boomdrivedev/weir", rev = "3c7352310a399e53885c3398c9b71da34f2a32e9" }
-weir-bounded = { git = "https://github.com/boomdrivedev/weir", rev = "3c7352310a399e53885c3398c9b71da34f2a32e9" }
+weir-delivery = { git = "https://github.com/boomdrivedev/weir", rev = "1cc2a9c5202fa964dcba52a06045e586260b917f" }
+weir-pack = { git = "https://github.com/boomdrivedev/weir", rev = "1cc2a9c5202fa964dcba52a06045e586260b917f" }
+weir-bounded = { git = "https://github.com/boomdrivedev/weir", rev = "1cc2a9c5202fa964dcba52a06045e586260b917f" }
 # The check that the store's committed Rust is what weir's generator writes
 # from the published schema that devenv.yaml pins, with no weir binary and no
 # Node.
-weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "3c7352310a399e53885c3398c9b71da34f2a32e9" }
+weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "1cc2a9c5202fa964dcba52a06045e586260b917f" }
 # Each drive's store, opened through weir's one way for a tool to open its
 # store and synced while an account's `host.toml` names its drive and lists
 # the store
@@ -198,21 +199,21 @@ weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "3c7352310a3
 # which also signs the ask of each repository's forge token on a host
 # attached to the cloud
 # (`a-repositorys-forge-tokens-come-from-the-control-plane-of-its-account`).
-weir-resident = { git = "https://github.com/boomdrivedev/weir", rev = "3c7352310a399e53885c3398c9b71da34f2a32e9" }
-weir-attach = { git = "https://github.com/boomdrivedev/weir", rev = "3c7352310a399e53885c3398c9b71da34f2a32e9" }
+weir-resident = { git = "https://github.com/boomdrivedev/weir", rev = "1cc2a9c5202fa964dcba52a06045e586260b917f" }
+weir-attach = { git = "https://github.com/boomdrivedev/weir", rev = "1cc2a9c5202fa964dcba52a06045e586260b917f" }
 # The types of a decision, which the function that decides each change of a
 # branch takes and answers: it depends on nothing.
-weir-decide = { git = "https://github.com/boomdrivedev/weir", rev = "3c7352310a399e53885c3398c9b71da34f2a32e9" }
+weir-decide = { git = "https://github.com/boomdrivedev/weir", rev = "1cc2a9c5202fa964dcba52a06045e586260b917f" }
 # The cases of a stop at each point of a turn and of an act, which a tool's
 # function, records and acts pass: a test's alone.
-weir-testing = { git = "https://github.com/boomdrivedev/weir", rev = "3c7352310a399e53885c3398c9b71da34f2a32e9" }
+weir-testing = { git = "https://github.com/boomdrivedev/weir", rev = "1cc2a9c5202fa964dcba52a06045e586260b917f" }
 # What finds a secret or a path of the computer in words and puts a stand-in
 # in its place, by the patterns that a store refuses an event by. It depends
 # on nothing.
-weir-words = { git = "https://github.com/boomdrivedev/weir", rev = "3c7352310a399e53885c3398c9b71da34f2a32e9" }
+weir-words = { git = "https://github.com/boomdrivedev/weir", rev = "1cc2a9c5202fa964dcba52a06045e586260b917f" }
 # The one check of an event against its schema version, which the Rust
 # that weir's generator writes for the store calls.
-weir-instance = { git = "https://github.com/boomdrivedev/weir", rev = "3c7352310a399e53885c3398c9b71da34f2a32e9" }
+weir-instance = { git = "https://github.com/boomdrivedev/weir", rev = "1cc2a9c5202fa964dcba52a06045e586260b917f" }
 # The time weir-attach's forge token call is asked at, given from sluice's
 # own clock: the crate reads no clock of its own.
 time = { version = "0.3", default-features = false }
