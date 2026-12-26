@@ -320,7 +320,11 @@ impl Computer {
                 keys,
                 words: host_calls(),
             })
-            .named(if knows.named { name.into() } else { String::new() })
+            .named(if knows.named {
+                name.into()
+            } else {
+                String::new()
+            })
             .linked(knows.links);
         let stores = Arc::new(stores);
         Computer {
@@ -1320,7 +1324,7 @@ fn a_line_that_goes_down_and_up_begins_every_count_again() {
 }
 
 /// An ask that gets no answer says of nobody that it is gone, on a line that
-/// stands.
+/// stands: neither while it goes on, nor once it was given up.
 #[test]
 fn an_ask_with_no_answer_is_never_read_as_nobody_there() {
     let knows = Knows::itself();
@@ -1334,7 +1338,8 @@ fn an_ask_with_no_answer_is_never_read_as_nobody_there() {
                 !cloud.facts_carried_by("token-a").is_empty()
             });
             led_by_b(here);
-            for _ in 0..3 {
+            // An ask is given up after ten seconds.
+            for _ in 0..24 {
                 std::thread::sleep(Duration::from_millis(500));
                 assert_eq!(here.knows("b"), "not known");
                 assert!(!here.state.gone(BRANCH, "b", Duration::ZERO).unwrap());
