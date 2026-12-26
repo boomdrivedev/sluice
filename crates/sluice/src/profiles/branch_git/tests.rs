@@ -1262,13 +1262,14 @@ fn the_highest_landing_is_of_the_branch_and_its_remotes_copy() {
 const BOLTS: &str = "[tests]\nrunner = \"fake\"\n\n[branches.main]\nremote = \"origin\"\n\n\
      [branches.\"bolt/*\"]\nremote = \"origin\"\n";
 
+/// Runs an act in a clone.
+type Run<'a> = dyn Fn(&ScratchRepo, &dyn Fn(&sluice_core::Sluice<'_>, &Stores)) + 'a;
+
 /// Runs `test` with sluice's core over the real refs of a clone of `origin`,
 /// which holds `main` and `bolt/x` at one commit, and over a real store.
 fn over_a_store(
     name: &'static str,
-    test: impl FnOnce(&World, &ScratchRepo, &dyn Fn(&dyn Fn(&sluice_core::Sluice<'_>, &Stores)))
-        + Send
-        + 'static,
+    test: impl FnOnce(&World, &ScratchRepo, &Run<'_>) + Send + 'static,
 ) {
     crate::in_kit(|kit, _| {
         let world = under(&kit, name, BOLTS);
@@ -1287,15 +1288,15 @@ fn over_a_store(
         ));
         let fakes = sluice_fakes::Fakes::new();
         // Each call is a process of its own over the refs, on one store.
-        let run = |act: &dyn Fn(&sluice_core::Sluice<'_>, &Stores)| {
+        let run = |repo: &ScratchRepo, act: &dyn Fn(&sluice_core::Sluice<'_>, &Stores)| {
             let policy = Arc::new(crate::retry::Policy::command().recording());
-            let branches = Branches::open_as(a.path(), None, policy, world.programs())
+            let branches = Branches::open_as(repo.path(), None, policy, world.programs())
                 .unwrap()
                 .through(world.remotes.clone());
-            let git = Arc::new(host(&world, &a));
+            let git = Arc::new(host(&world, repo));
             let of = |g: Arc<BranchGit>| -> Arc<dyn sluice_store::Git> { g };
             let state =
-                sluice_store::StoreState::new(stores.clone(), of(git), "o/r", a.path(), "one");
+                sluice_store::StoreState::new(stores.clone(), of(git), "o/r", repo.path(), "one");
             let seams = sluice_core::Seams {
                 branch: &branches,
                 state: &state,
@@ -1329,7 +1330,7 @@ fn as_read(s: &sluice_core::Sluice<'_>, name: &str) -> (bool, sluice_core::recor
 fn a_removed_branch_is_the_one_that_its_remote_had() {
     over_a_store("bg-removed", |world, a, run| {
         let main = ref_at(a, "refs/heads/main").unwrap();
-        run(&|s, stores| {
+        run(a, &|s, stores| {
             assert!(s.keeps("bolt/x").unwrap());
             let removed = s.remove_branch("bolt/x", "main").unwrap();
             assert_eq!(removed, Ok(main.clone()));
@@ -1339,7 +1340,7 @@ fn a_removed_branch_is_the_one_that_its_remote_had() {
             assert_eq!(told["branch_has_remote"], true);
         });
         assert_eq!(world.on_origin("refs/heads/bolt/x"), None);
-        run(&|s, _| assert!(as_read(s, "bolt/x").0));
+        run(a, &|s, _| assert!(as_read(s, "bolt/x").0));
     });
 }
 
@@ -1351,7 +1352,7 @@ fn a_branch_moved_aside_shows_its_open_move() {
     use sluice_seams::ActCame;
     over_a_store("bg-aside", |_, a, run| {
         let at = ref_at(a, "refs/heads/bolt/x").unwrap();
-        run(&|s, _| {
+        run(a, &|s, _| {
             assert!(s.keeps("bolt/x").unwrap());
             let seams = s.seams();
             let by = Holder {
@@ -1384,7 +1385,7 @@ fn a_branch_moved_aside_shows_its_open_move() {
 fn a_branch_that_is_made_is_on_the_remote_that_the_policy_names() {
     over_a_store("bg-made", |world, a, run| {
         let main = ref_at(a, "refs/heads/main").unwrap();
-        run(&|s, _| {
+        run(a, &|s, _| {
             let made = s.make_branch("bolt/y", "main").unwrap();
             assert_eq!(made, Ok(main.clone()));
             let (on_remote, doc) = as_read(s, "bolt/y");
@@ -1392,5 +1393,169 @@ fn a_branch_that_is_made_is_on_the_remote_that_the_policy_names() {
             assert_eq!(doc.made_from.as_deref(), Some("main"));
         });
         assert_eq!(world.on_origin("refs/heads/bolt/y"), Some(main));
+    });
+}
+
+/// The names of the store's events of branches with a remote.
+fn told_on_a_remote(stores: &Stores) -> Vec<String> {
+    let events = stores.events(&Drive::local()).unwrap().into_iter();
+    let events = events.filter(|(_, args)| args["branch_has_remote"] == true);
+    events.map(|(name, _)| name).collect()
+}
+
+/// The clone of another person, made before `bolt/x` was on origin.
+fn without_the_branch(world: &World) -> ScratchRepo {
+    let b = world.clone("b");
+    let refs = b.git_dir().join("refs/remotes/origin/bolt");
+    let _ = std::fs::remove_dir_all(refs);
+    assert_eq!(ref_at(&b, "refs/remotes/origin/bolt/x"), None);
+    b
+}
+
+/// A clone with no ref of a branch asks the remotes before it takes the branch
+/// for gone: a landing whose push arrived is completed, and not cancelled.
+#[test]
+fn a_clone_without_the_branch_cancels_no_landing_of_it() {
+    over_a_store("bg-second-landing", |world, a, run| {
+        let main = ref_at(a, "refs/heads/bolt/x").unwrap();
+        let b = without_the_branch(world);
+        let to = commit_over(a, &main, &[("work", "done")]);
+        world.push(a, &to, "refs/heads/bolt/x");
+        run(a, &|s, _| {
+            assert!(s.keeps("bolt/x").unwrap());
+            let state = s.seams().state;
+            let read = state.read("bolt/x").unwrap().version;
+            let head = to.to_string();
+            let events = [
+                (
+                    "SubmissionNumberingStarted",
+                    serde_json::json!({ "first_submission_number": 1 }),
+                ),
+                (
+                    "BranchMoved",
+                    serde_json::json!({ "from_revision": null, "to_revision": main.to_string() }),
+                ),
+                (
+                    "WorkSubmitted",
+                    serde_json::json!({ "submission_id": "s1", "head_revision": head }),
+                ),
+                (
+                    "LandingStarted",
+                    serde_json::json!({
+                        "landing_id": "l1", "from_revision": main.to_string(), "to_revision": head,
+                        "commits": [{
+                            "submission_id": "s1", "landed_revision": head, "combination_id": null,
+                        }],
+                    }),
+                ),
+            ];
+            let term = state.own("bolt/x").unwrap().term.unwrap();
+            let events = events.into_iter().zip(1..);
+            let commit = sluice_seams::StoreCommit {
+                read_at: read,
+                events: events
+                    .map(|((name, with), n)| said(n, name, term, with))
+                    .collect(),
+                ..Default::default()
+            };
+            let written = state.commit("bolt/x", commit).unwrap();
+            assert!(matches!(written, sluice_seams::Written::Written(_)));
+            assert!(as_read(s, "bolt/x").1.landing.is_some());
+        });
+        run(&b, &|s, stores| {
+            let step = s.step("bolt/x");
+            let told = told_on_a_remote(stores);
+            let has = |name: &str| told.iter().any(|told| told == name);
+            assert!(!has("v8.LandingCancelled"), "{told:?} {step:?}");
+            assert!(has("v8.LandingCompleted"), "{told:?} {step:?}");
+        });
+    });
+}
+
+/// The published example of the event `name`, the `n`th of a test and of
+/// `bolt/x`, in `term`, with the fields of `with` in place of its own.
+fn said(n: u32, name: &str, term: u64, with: serde_json::Value) -> sluice_events::Event {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../sluice-events/schemas/v8");
+    let schema = std::fs::read(format!("{folder}/{name}.schema.json")).unwrap();
+    let schema: serde_json::Value = serde_json::from_slice(&schema).unwrap();
+    let mut args = schema["examples"][0].clone();
+    let fields = args.as_object_mut().unwrap();
+    let every = serde_json::json!({
+        "event_id": format!("0190b1c2-{n:04}-7c3e-9e21-4f0d6b7c8a91"),
+        "repository": "o/r", "branch": "bolt/x", "branch_has_remote": true,
+        "host": "one", "cause": null,
+    });
+    fields.extend(every.as_object().unwrap().clone());
+    if fields.contains_key("lead_term") {
+        fields.insert("lead_term".into(), term.into());
+    }
+    fields.extend(with.as_object().unwrap().clone());
+    sluice_events::Event::read(&format!("v8.{name}"), args).unwrap()
+}
+
+/// The same clone asked to delete the branch finds it, and deletes it on its
+/// remote, where nothing says that it is gone before that.
+#[test]
+fn a_clone_without_the_branch_does_not_tell_that_it_is_gone() {
+    over_a_store("bg-second-delete", |world, a, run| {
+        let main = ref_at(a, "refs/heads/bolt/x").unwrap();
+        let b = without_the_branch(world);
+        let more = commit_over(a, &main, &[("work", "more")]);
+        world.push(a, &more, "refs/heads/bolt/x");
+        world.fetch(a, &["+refs/heads/*:refs/remotes/origin/*"]);
+        run(a, &|s, _| {
+            assert!(s.keeps("bolt/x").unwrap());
+            let state = s.seams().state;
+            let moved = said(
+                1,
+                "BranchMoved",
+                state.own("bolt/x").unwrap().term.unwrap(),
+                serde_json::json!({ "from_revision": null, "to_revision": more.to_string() }),
+            );
+            let commit = sluice_seams::StoreCommit {
+                read_at: state.read("bolt/x").unwrap().version,
+                events: vec![moved],
+                ..Default::default()
+            };
+            state.commit("bolt/x", commit).unwrap();
+        });
+        run(&b, &|s, stores| {
+            let removed = s.remove_branch("bolt/x", "main").unwrap();
+            assert_eq!(
+                removed,
+                Err(sluice_core::branches::RemoveRefusal::NotLanded(
+                    more.clone()
+                ))
+            );
+            let told = told_on_a_remote(stores);
+            assert!(!told.contains(&"v8.BranchDeleted".to_string()), "{told:?}");
+        });
+        assert_eq!(world.on_origin("refs/heads/bolt/x"), Some(more));
+    });
+}
+
+/// Two branches of one name, one clone's own and one on the remote, stay two
+/// once the clone deletes its own: nothing is told of the other.
+#[test]
+fn a_clones_own_branch_that_goes_is_not_the_remotes() {
+    over_a_store("bg-own-goes", |world, a, run| {
+        let b = without_the_branch(world);
+        // Its own `bolt/x` holds a policy that keeps it here.
+        let here = b.commit(
+            &[],
+            &[(POLICY, "[tests]\nrunner = \"fake\"\n\n[branches.\"*\"]\n")],
+        );
+        b.set_ref("refs/heads/bolt/x", &here);
+        run(a, &|s, _| assert!(s.keeps("bolt/x").unwrap()));
+        run(&b, &|s, _| {
+            let state = s.seams().state;
+            assert!(!state.own("bolt/x").unwrap().on_remote);
+            std::fs::remove_file(b.git_dir().join("refs/heads/bolt/x")).unwrap();
+            assert!(!state.own("bolt/x").unwrap().on_remote);
+            assert_eq!(as_read(s, "bolt/x").1.lead, None);
+        });
+        run(a, &|s, _| {
+            assert_eq!(as_read(s, "bolt/x").1.lead.as_deref(), Some("one"))
+        });
     });
 }

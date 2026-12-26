@@ -810,7 +810,14 @@ impl Sluice<'_> {
         // decided, wherever its home is, so a policy refused there refuses
         // the round before it levels this host's copy, lands or
         // runs anything.
-        let Some(tip) = self.seams.branch.held(branch)? else {
+        let mut held = self.seams.branch.held(branch)?;
+        let waits = || line.doc.landing.is_some() || self.has_open(&line);
+        if held.is_none() && line.own.on_remote && waits() {
+            // This clone may never have had a ref of it.
+            self.seams.branch.ask_every_remote()?;
+            held = self.seams.branch.held(branch)?;
+        }
+        let Some(tip) = held else {
             return Ok(true);
         };
         if !self.may_lead(&line, &tip, self.signs()?.as_ref())? {
@@ -1876,13 +1883,18 @@ impl Sluice<'_> {
         Ok(handed)
     }
 
+    /// Whether a submission of `line` is open, or a combination under test.
+    fn has_open(&self, line: &Line) -> bool {
+        line.subs.values().any(|s| !s.state.is_out())
+            || line.doc.candidates.iter().any(|c| c.state.under_test())
+    }
+
     /// Whether a branch has anything a lead would do: a submission in the
     /// queue, a run under test, a landing, an outcome to deliver, a place to
     /// release or a landing of its base to take in.
     fn has_work(&self, line: &Line) -> Result<bool> {
         let doc = &line.doc;
-        Ok(line.subs.values().any(|s| !s.state.is_out())
-            || doc.candidates.iter().any(|c| c.state.under_test())
+        Ok(self.has_open(line)
             || doc.asked.iter().any(|a| !a.ended())
             || doc.landing.is_some()
             // One that names no drive is in the store of one computer alone,

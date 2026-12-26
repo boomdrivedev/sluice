@@ -258,8 +258,15 @@ impl Sluice<'_> {
         let Some(_lock) = self.seams.state.lock(branch)? else {
             return Ok(Err(RemoveRefusal::Busy));
         };
-        let line = self.read_line(branch)?;
-        let Some(tip) = self.seams.branch.fetch(branch)? else {
+        let mut line = self.read_line(branch)?;
+        let mut found = self.seams.branch.fetch(branch)?;
+        if found.is_none() && line.own.on_remote {
+            // This clone may never have had a ref of it.
+            self.seams.branch.ask_every_remote()?;
+            found = self.seams.branch.fetch(branch)?;
+            line = self.read_line(branch)?;
+        }
+        let Some(tip) = found else {
             // It went, and whoever removed it stopped before that was said.
             let Some(tip) = line
                 .doc

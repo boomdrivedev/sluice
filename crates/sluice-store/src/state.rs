@@ -127,8 +127,8 @@ pub(crate) struct Memory {
     shown: Mutex<BTreeMap<(String, String), (u64, Alive)>>,
     /// The branches whose locks are held, and the wait for one to be let go.
     locks: Arc<(Mutex<BTreeSet<Of>>, Condvar)>,
-    /// Whether each branch that a person makes is to be on a remote, by the
-    /// clone's folder and its name, until a ref of it says so.
+    /// Whether each branch is on a remote, by the clone's folder and its name,
+    /// as its last ref there said, or its maker where it had none yet.
     made: Mutex<BTreeMap<(String, String), bool>>,
     /// When a delivery last could not be recorded, by the drive and its key.
     deliveries: Mutex<BTreeMap<(String, String), String>>,
@@ -330,8 +330,8 @@ impl StoreState {
 
     /// `branch` in `held`: a branch with no remote is its store's own. One
     /// with no ref here, which was removed, moved aside or not made yet, has
-    /// no policy that says where it is: it is where its maker puts it, and
-    /// else where the store's events have it.
+    /// no policy that says where it is: it is where its last ref or its maker
+    /// had it, and else where the store's events have it.
     fn key(&self, held: &Held, branch: &str) -> Result<BranchKey> {
         let on_remote = BranchKey::with_remote(&held.repository, branch);
         let here = (self.clone_name(), branch.to_string());
@@ -340,7 +340,7 @@ impl StoreState {
         let made = {
             let mut made = locked(&self.stores.memory.made);
             if !gone {
-                made.remove(&here);
+                made.insert(here.clone(), named);
             }
             made.get(&here).copied()
         };
