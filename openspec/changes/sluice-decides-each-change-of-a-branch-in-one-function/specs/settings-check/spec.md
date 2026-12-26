@@ -111,7 +111,7 @@ lines SHALL not count.
 - **WHEN** a submission has `sluice.yml` name sluice's action at a
   commit, and `[pools.forge]` names no `action`
 - **THEN** its combination fails the settings check, naming the line,
-  that commit and `boomdrivedev/sluice-action@v1`
+  that commit and `boomdrivedev/sluice-action@v3`
 
 #### Scenario: Steps of the repository's own
 

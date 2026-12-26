@@ -14293,7 +14293,7 @@ fn init_actions_writes_from_a_sluice_of_no_version() {
                     .unwrap();
             assert_eq!(written, wants, "{name}");
             assert!(
-                written.contains("uses: boomdrivedev/sluice-action@v1"),
+                written.contains("uses: boomdrivedev/sluice-action@v3"),
                 "{written}"
             );
         }

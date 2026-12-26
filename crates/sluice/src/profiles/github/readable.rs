@@ -628,7 +628,7 @@ mod tests {
             &changed(title, "run-name: sluice ${{ inputs.runner }}"),
             "run-name",
         );
-        let step = "- uses: boomdrivedev/sluice-action@v1";
+        let step = "- uses: boomdrivedev/sluice-action@v3";
         refused_for(&changed(step, "- run: 'true'"), workflows::ACTION);
         refused_for(&changed("  sign:\n", "  signs:\n"), "sign");
         let named = changed("  sign:\n", "  signs:\n    name: sign\n");
@@ -723,7 +723,7 @@ mod tests {
         const HASH: &str = "1d8f0b597d684172bf3a7cf15592889d1210b481";
         let at_hash = workflows::sluice_at(Some(HASH));
         let line = line_of(&at_hash, HASH);
-        let words = [HASH, "boomdrivedev/sluice-action@v1"];
+        let words = [HASH, "boomdrivedev/sluice-action@v3"];
         one(of(&policy, &at_hash, &pr), AT, Some(line), &words);
         // A commit the command refuses, in the command's words, of each file.
         let short = super::tests::policy(", action = \"1d8f0b5\"");

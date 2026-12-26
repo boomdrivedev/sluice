@@ -112,8 +112,8 @@ document's `outcome` under `--json`. Nothing the step prints SHALL say
 
 #### Scenario: Host B steps a branch whose queue host A runs
 
-- **WHEN** host A leads `main`, which is on `origin`, and wrote an event
-  of its lead within the lease, and host B runs `sluice step main`, then
+- **WHEN** host A leads `main`, which is on `origin`, and is connected,
+  and host B runs `sluice step main`, then
   `sluice step main --json`
 - **THEN** B prints `main: elsewhere: another host runs the branch's
   queue, and its lease has not passed`, the document's `outcome` is
@@ -133,8 +133,8 @@ lead" and "A ref on the remote names the lead" state it.
 
 ### Requirement: Another host takes a branch after the lease
 
-**Reason**: A host measures the lease from the lead's newest event, and
-not from a version of a state on the remote.
+**Reason**: A host measures the lease from when it last saw the lead
+connected, and not from a version of a state on the remote.
 
 **Migration**: `branch-lead`'s "How another host takes the lead" states
 it.
@@ -149,7 +149,8 @@ it.
 
 ### Requirement: The lead writes at least once a lease while a run is live
 
-**Reason**: The lead keeps its branch by an event of its lead alone.
+**Reason**: The lead keeps its branch by its live connection, and writes
+nothing for it.
 
-**Migration**: `branch-lead`'s "The lead keeps its branch by an event of
-its own" states it.
+**Migration**: `branch-lead`'s "The lead keeps its branch by its live
+connection" states it.

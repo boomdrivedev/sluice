@@ -74,7 +74,7 @@ Each kind of act has its limit and its way to be looked at. That an act begins i
 
 `sluice-core/src/machine/signed.rs` says it for a run's end and for the landing, on what `verdict::read` says of the check's key. A check that fails or is in quarantine is said as that alone. Of the others, one with an unproven pass comes before one whose result does not count. A bundle that cannot be read holds the branch, and blames nobody.
 
-A signed result of a pool lies in the registry, and the event names its bundle by the digest. The lead verifies the whole bundle before it records the result, and keeps the bytes. A landing reads its own disk first, then the registry. A registry that does not answer makes the landing wait, with why. The sign job signs each attempt, since it reads no store, and the lead leaves out a result whose run no longer holds its claim.
+A signed result of a pool is an artifact of its workflow run, `sluice-signed`. The lead verifies the whole bundle before it records the result, and the events keep the bundle whole. A landing verifies it from the events alone, on any computer. The sign job signs each attempt, since it reads no store, and the lead leaves out a result whose run no longer holds its claim.
 
 ### D9. A pass that nothing bears out: the accepted claim stands
 
@@ -176,7 +176,7 @@ sluice host leaves a mark that an earlier sluice refuses, and names the record t
 | Asks at a settle, counted | on sluice's side alone; Flume's half is Flume's change |
 | Withdrawn work can land: open, mended with the new events (D13) | A refused landing that is pushed again, and a landing that a stopped process left, are pushed though a withdrawal was ordered first. The event that starts the push again rests on each submission of the landing, stands before the push, and keeps the words of the refusal. A round first waits, for a limited time, until the store has ordered what this computer wrote; `move_lead` waits so too. The restart gets a test |
 | An old number can be given again: open, mended with the new events (D13) | The first number of a new store also follows each submission and outcome that a store on this computer names, read after the first pull. Until then it follows the landings on every branch of the remote |
-| Events of a day | Twenty submissions landed one after another on a remote: 283 events, 41 of them signs of life, so 12 for each landing and one or two for the rest. A quiet day with a round each five minutes: 288 events, each a sign of life |
+| Events of a day | A quiet day with a round each five minutes: no event after the take of the lead (`a_quiet_day_writes_no_event`) |
 | Counts of the old form, by `rebuild.py` | The queue in Git refs: 6 lines. Two in `earlier.rs` find the record of an earlier sluice, which is named and never read (D20). Four name the copies that a fetch brings of the refs that stay: heads, combinations and the lead. Signs of life and signed runs in Git refs: 0. The queue in files: 3 lines. Two are in `earlier.rs`, and one is the text of the published schema of version 6. Writes of a whole state file: 12, all in `runs.rs`, the small files by which a run and its supervisor speak on one computer, which hold no state of a branch. The two old homes of the queue: 0. The branch that this change starts from has 10, 6, 11, 23 and 58. |
 
 ## The points and their tests
@@ -236,12 +236,11 @@ Points PRF-25, DEC-10 and DEC-13 and three points of the fourth reader are out o
 | A run in a pool that starts jobs is two jobs | POOL-14, POOL-15, POOL-24 | sluice-conformance: `a_run_job_gets_its_inputs_in_its_start`, `a_run_job_reads_and_writes_no_record` |
 | The run job hands over an artifact of its run | the brief | sluice: `a_run_job_leaves_its_report_and_files_as_one_artifact` |
 | The sign job runs nothing of the combination | POOL-16, POOL-18 | sluice: `a_sign_job_runs_no_file_of_the_tree`, `a_sign_job_drops_what_the_run_cannot_bear` |
-| The registry holds the signed result | POOL-17 | sluice-conformance: `the_lead_records_a_signed_result_from_the_registry`, `each_attempt_leaves_a_result_of_its_own` |
-| A drive with no account names a registry | the brief | sluice-core: `a_pool_with_no_account_and_no_registry_is_refused` |
+| The workflow run holds the signed result | POOL-17 | sluice: `a_signed_result_is_read_from_the_runs_artifact_and_verified` |
 | Only a whole run is signed | POOL-19, POOL-20 | sluice-conformance: `a_failed_step_voids_the_run`, `a_failed_check_is_signed_as_a_fail` |
 | A late signed result is left out by the lead | the brief | sluice-conformance: `s20_a_lapsed_claim_runs_again_elsewhere_and_its_late_report_is_not_written` |
 | The lead keeps only a bundle that it verified | the brief | sluice: `a_github_signers_run_counts_only_with_its_own_bundle`, `a_bundle_from_the_signers_workflow_counts` |
-| A landing reads the bundle by its digest | the brief | sluice: `a_bundle_is_read_by_its_digest_from_the_policys_registries`, `a_bundle_that_cannot_be_read_is_read_again_at_the_next` |
+| A landing reads the signed result from the events | the brief | sluice: `a_workflows_signature_is_verified_again_from_the_events_alone` |
 | A pull request's own run is never signed | POOL-21 | sluice: `init_actions_writes_nothing_that_signs_a_pull_requests_run`, `the_sign_command_takes_a_claimed_run_alone` |
 | The repository's own steps are the run job's | POOL-22, POOL-23 | sluice-core: `a_run_job_that_asks_to_write_is_refused`; sluice: `a_repositorys_own_steps_are_the_run_jobs` |
 | **pool-choice** | | |
@@ -279,7 +278,7 @@ Points PRF-25, DEC-10 and DEC-13 and three points of the fourth reader are out o
 | What one host alone needs stays there | REC-07, REC-10 | sluice-store: `what_one_host_needs_never_reaches_the_drives_store` |
 | Where commits and long texts are | REC-09, REC-11 | sluice-store: `a_long_text_is_named_by_digest_and_place` |
 | Every list of an event has a bound | DEC-08, DEC-09 | sluice-store: `the_largest_decision_fits_the_stores_limit`, `a_version_it_does_not_know_stops_sluice` |
-| A quiet store gains no event | the brief | sluice-store: `a_quiet_day_writes_signs_of_life_alone`, which the switch turns into a day with no event |
+| A quiet store gains no event | the brief | sluice-store: `a_quiet_day_writes_no_event`, which the switch turns into a day with no event |
 | **run-records** | | |
 | A run's end is one event | DEC-04, POOL-07 | sluice-conformance: `a_change_of_lead_keeps_a_live_claim`, `s20_a_lapsed_claim_runs_again_elsewhere_and_its_late_report_is_not_written` |
 | No check starts before its claim stands | POOL-04, POOL-05 | sluice-store: `a_lead_that_slept_before_its_push_acts_on_nothing`; sluice-conformance: `a_claim_holder_writes_its_own_runs_states` |
@@ -294,7 +293,7 @@ Points PRF-25, DEC-10 and DEC-13 and three points of the fourth reader are out o
 | A failure is read through sluice | READ-18 | sluice-conformance: `a_failed_runs_output_is_kept_beside_each_failed_tests`; sluice-store: `a_long_text_is_named_by_digest_and_place` |
 | **branch-lead** | | |
 | Each decision of the lead reads the lead | LEAD-02 | sluice-store: `a_lead_that_slept_before_its_push_acts_on_nothing` |
-| The lead keeps its branch by an event of its own | LEAD-03 | sluice-conformance: `a_lead_keeps_its_branch_through_a_run_longer_than_the_lease` |
+| The lead keeps its branch by its live connection | LEAD-03 | sluice-conformance: `a_lead_keeps_its_branch_through_a_run_longer_than_the_lease` |
 | How another host takes the lead | LEAD-04, LEAD-05 | sluice-conformance: `the_lease_is_measured_on_the_takers_clock`, `a_host_the_branch_does_not_accept_never_leads` |
 | A ref on the remote names the lead | LEAD-06, LEAD-07 | sluice-conformance: `a_change_of_lead_goes_event_ref_read_act`, `a_removed_branch_leaves_no_lead_ref` |
 | A landing moves the branch and the lead ref together | LEAD-08, LEAD-09 | sluice-conformance: `a_late_push_of_a_former_lead_is_refused_whole`, `a_push_refused_at_the_lead_ref_blames_nobody` |

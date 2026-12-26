@@ -300,7 +300,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: boomdrivedev/sluice-action@v1
+      - uses: boomdrivedev/sluice-action@v3
         id: sluice
       # sluice: your own steps, after the checks, in $SLUICE_CHECKOUT
       # sluice: end of your own steps
@@ -314,7 +314,7 @@ jobs:
       attestations: write
       packages: write
     steps:
-      - uses: boomdrivedev/sluice-action/sign@v1
+      - uses: boomdrivedev/sluice-action/sign@v3
 ```
 
 - **checks**, on the system's runner. The action installs sluice, then
@@ -452,7 +452,7 @@ such as pushing what the checks built to a shared cache. Write them
 between its two `# sluice:` lines, after the action's step:
 
 ```yaml
-      - uses: boomdrivedev/sluice-action@v1
+      - uses: boomdrivedev/sluice-action@v3
         id: sluice
       # sluice: your own steps, after the checks, in $SLUICE_CHECKOUT
       - name: Push what the checks built
@@ -510,7 +510,7 @@ each system on its runner, its one step the same action, naming the
 system:
 
 ```yaml
-      - uses: boomdrivedev/sluice-action@v1
+      - uses: boomdrivedev/sluice-action@v3
         id: sluice
         with:
           system: ${{ matrix.system }}

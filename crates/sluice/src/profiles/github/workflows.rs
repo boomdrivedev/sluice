@@ -184,7 +184,7 @@ pub fn carry(had: &str, wants: &str) -> Result<Carry> {
 
 /// sluice's action as the templates name it, at its released major.
 pub const ACTION: &str = "boomdrivedev/sluice-action";
-const RELEASED: &str = "@v1";
+const RELEASED: &str = "@v3";
 
 /// `sluice.yml` as this sluice writes it.
 pub fn sluice() -> String {
@@ -514,14 +514,14 @@ mod tests {
             let named = format!("boomdrivedev/{step}@{AT}");
             assert_eq!(w.matches(&named).count(), 1, "{named}: {w}");
         }
-        assert!(!w.contains("@v1"), "{w}");
-        assert_eq!(w.replace(AT, "v1"), sluice());
+        assert!(!w.contains("@v3"), "{w}");
+        assert_eq!(w.replace(AT, "v3"), sluice());
         let pr = sluice_pr_at(&runners(), Some(AT));
         assert!(
             pr.contains(&format!("boomdrivedev/sluice-action@{AT}")),
             "{pr}"
         );
-        assert_eq!(pr.replace(AT, "v1"), sluice_pr(&runners()));
+        assert_eq!(pr.replace(AT, "v3"), sluice_pr(&runners()));
         assert!(is_full_hash(AT));
         assert!(!is_full_hash("1d8f0b5"));
         assert!(!is_full_hash(&AT.to_uppercase()));
@@ -529,9 +529,9 @@ mod tests {
 
     /// Each job of both workflows is one step of sluice's own action: the
     /// `checks` job of `sluice.yml` runs on the runner its input names,
-    /// `boomdrivedev/sluice-action@v1` then its room; the `sign` job needs
+    /// `boomdrivedev/sluice-action@v3` then its room; the `sign` job needs
     /// it, and runs only once it succeeded,
-    /// `boomdrivedev/sluice-action/sign@v1`; `sluice-pr.yml`'s `checks` job
+    /// `boomdrivedev/sluice-action/sign@v3`; `sluice-pr.yml`'s `checks` job
     /// runs once for each of the pool's runners, the action naming its
     /// system. Neither workflow installs anything, runs a command of
     /// sluice's, or names a version of sluice's
@@ -553,7 +553,7 @@ mod tests {
         );
         assert_eq!(
             steps(checks),
-            ["- uses: boomdrivedev/sluice-action@v1\nid: sluice\n"],
+            ["- uses: boomdrivedev/sluice-action@v3\nid: sluice\n"],
             "{checks}"
         );
         let sign = &j["sign"];
@@ -563,7 +563,7 @@ mod tests {
         assert!(!w.contains("    if:"), "{w}");
         assert_eq!(
             steps(sign),
-            ["- uses: boomdrivedev/sluice-action/sign@v1\n"],
+            ["- uses: boomdrivedev/sluice-action/sign@v3\n"],
             "{sign}"
         );
 
@@ -585,7 +585,7 @@ mod tests {
         );
         assert_eq!(
             steps(checks),
-            ["- uses: boomdrivedev/sluice-action@v1\nid: sluice\nwith:\nsystem: ${{ matrix.system }}\n"],
+            ["- uses: boomdrivedev/sluice-action@v3\nid: sluice\nwith:\nsystem: ${{ matrix.system }}\n"],
             "{checks}"
         );
 
@@ -738,7 +738,7 @@ mod tests {
                 .position(|l| l.starts_with("      - "))
                 .unwrap_or_else(|| panic!("{name}: no step: {checks}"));
             assert_eq!(
-                lines[step], "      - uses: boomdrivedev/sluice-action@v1",
+                lines[step], "      - uses: boomdrivedev/sluice-action@v3",
                 "{name}"
             );
             assert!(

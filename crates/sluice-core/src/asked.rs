@@ -62,6 +62,8 @@ pub enum AskRefusal {
         branch: String,
         held_by: Vec<String>,
     },
+    /// The forms can not hold a check's name: which, and why.
+    Unfit(String),
     /// No run would run anything of these checks.
     NoTasks { revision: Rev, checks: Vec<NoTasks> },
 }
@@ -79,6 +81,7 @@ impl std::fmt::Display for AskRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AskRefusal::NoBranch(b) => write!(f, "there is no branch {b}"),
+            AskRefusal::Unfit(why) => f.write_str(why),
             AskRefusal::NotManaged(b) => write!(
                 f,
                 "no [branches] table of .config/sluice.toml names {b}, so sluice runs no check \
@@ -880,6 +883,11 @@ impl Sluice<'_> {
         revision: &str,
         checks: &[String],
     ) -> Result<Result<Asked, AskRefusal>> {
+        for check in checks {
+            if let Err(why) = crate::told::asked("the check's name", check) {
+                return Ok(Err(AskRefusal::Unfit(why)));
+            }
+        }
         let (rev, policy) = match self.read_revision(branch, revision)? {
             Ok(read) => read,
             Err(refusal) => return Ok(Err(refusal)),

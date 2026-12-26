@@ -2232,8 +2232,8 @@ Sets up a pool on GitHub Actions in the working copy it runs in, or
 `.github/workflows/sluice.yml`, a pool's run in two jobs, and
 `sluice-pr.yml`, which runs a pull request's head on each of the pool's
 systems. Each job is one step of sluice's own action,
-`boomdrivedev/sluice-action@v1` in each `checks` job, followed by the
-room for your own steps, and `boomdrivedev/sluice-action/sign@v1` in the
+`boomdrivedev/sluice-action@v3` in each `checks` job, followed by the
+room for your own steps, and `boomdrivedev/sluice-action/sign@v3` in the
 `sign` job. No workflow installs Nix or sluice, runs a command of
 sluice's, names a release of sluice's or names an environment: each
 release of the action names the sluice it installs.

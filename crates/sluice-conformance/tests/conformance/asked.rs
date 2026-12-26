@@ -1235,6 +1235,35 @@ fn a_check_no_machine_may_run_waits_and_never_passes() {
     assert!(h.w().started().is_empty() && h.w().launches().is_empty());
 }
 
+/// A tag of many tasks that is asked for again finds the run that holds them,
+/// and a name that the forms can not hold is refused at its ask.
+#[test]
+fn a_tag_of_many_tasks_asked_for_again_opens_no_second_run() {
+    let h = asking(&policy(false, "fail", 4));
+    for n in 1..=51 {
+        h.w().tagged_task(&format!("a:many-{n:02}"), "a/", "many");
+    }
+    h.w().hold_runs(true);
+    let tip = h.tip();
+    ask(&h, &tip, &["#many"]);
+    h.sluice().step(BRANCH).unwrap();
+    let started = h.w().started().len();
+    assert!(started > 0);
+    let runs = asked(&h)[0].runs.len();
+    assert_eq!(asked(&h)[0].checks[0].tasks.len(), 51);
+    ask(&h, &tip, &["#many"]);
+    h.sluice().step(BRANCH).unwrap();
+    assert_eq!(asked(&h).len(), 1);
+    assert_eq!(asked(&h)[0].runs.len(), runs);
+    assert_eq!(h.w().started().len(), started);
+
+    let refused = read(&h, tip.as_str(), &["data/sk-learn-regression-of-the-model"]);
+    let Err(AskRefusal::Unfit(why)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(why, "the check's name holds a secret");
+}
+
 /// satisfies: `sluice-runs-named-checks-at-a-landed-revision-when-asked`,
 /// `one-lead-advances-a-branch-at-a-time`: an ask made on one host is taken
 /// up by the host that leads, and run by any that may, after the queue's

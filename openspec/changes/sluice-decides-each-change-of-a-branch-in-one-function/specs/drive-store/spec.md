@@ -87,8 +87,7 @@ The events of a drive's store SHALL be the one place of a branch's
 state, and its tables SHALL be worked out from them. sluice SHALL keep no
 file and no ref beside the store that says what was decided of a branch.
 An event SHALL name what a run printed by its SHA-256 and the host that
-has the file, or none where the registry has it, and a forge's signed
-bundle by its SHA-256.
+has the file, and SHALL hold a forge's signed bundle whole.
 
 #### Scenario: The tables are gone
 

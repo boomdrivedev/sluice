@@ -31,7 +31,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: boomdrivedev/sluice-action@v1
+      - uses: boomdrivedev/sluice-action@v3
         id: sluice
       # sluice: your own steps, after the checks, in $SLUICE_CHECKOUT
       # sluice: end of your own steps
@@ -45,4 +45,4 @@ jobs:
       attestations: write
       packages: write
     steps:
-      - uses: boomdrivedev/sluice-action/sign@v1
+      - uses: boomdrivedev/sluice-action/sign@v3

@@ -34,6 +34,17 @@ fn a_blamed_head_submitted_again_is_a_new_submission() {
 /// The submission `number` of the launch's work in `unit/a`, by its caller's
 /// own numbers.
 fn launched(h: &Harness, lease: Option<u64>, event: Option<u64>, number: u64) -> Accepted {
+    launched_as(h, "launch-1", lease, event, number)
+}
+
+/// [`launched`], under a launch of this id.
+fn launched_as(
+    h: &Harness,
+    id: &str,
+    lease: Option<u64>,
+    event: Option<u64>,
+    number: u64,
+) -> Accepted {
     let request = SubmitRequest {
         head: SubmitHead::Worktree(h.place("unit/a")),
         branch: BRANCH.into(),
@@ -44,7 +55,7 @@ fn launched(h: &Harness, lease: Option<u64>, event: Option<u64>, number: u64) ->
         drive: Some("d1".into()),
     };
     let launch = Launched {
-        launch: lease.map(|_| "launch-1".into()),
+        launch: lease.map(|_| id.into()),
         place: "place-1".into(),
         lease,
         launch_event: event,
@@ -107,6 +118,28 @@ fn the_same_numbered_submit_is_one_submission_after_its_landing_too() {
         assert_eq!(again.head, h.sub(id).head);
     }
     assert_eq!(h.w().events().len(), written, "it wrote nothing");
+}
+
+/// Work of an older launch leaves the queue, whatever the newer one's id reads
+/// as.
+#[test]
+fn work_of_an_older_launch_leaves_whatever_the_newer_ones_id() {
+    let newer = "Kq3vXz8RtB1mWp6LsY0dHc5NfJ2gUa9E";
+    let h = Harness::bolt();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    launched_as(&h, newer, Some(1), Some(9), 1);
+    h.settle();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a3"))]);
+    let older = launched_as(&h, "launch-1", Some(1), Some(3), 1);
+    h.settle();
+    assert_eq!(h.sub(older.id).state, State::Withdrawn);
+    let left = h.w().events().into_iter().find_map(|e| match e {
+        Said::SubmissionWithdrawn(e) => e.error_message,
+        _ => None,
+    });
+    let left = left.expect("why it left");
+    assert!(left.ends_with("is newer, and its work came"), "{left}");
+    assert!(!left.contains(newer), "{left}");
 }
 
 /// Work with no launch is one submission by its place and its number.

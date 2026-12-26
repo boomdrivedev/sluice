@@ -1,7 +1,7 @@
 ## Purpose
 
 Brings the signed result of a pool's run to the host that leads the
-branch through a registry, with no job that both runs code of the branch
+branch as an artifact of its workflow run, with no job that both runs code of the branch
 and holds a credential that writes.
 
 ## ADDED Requirements
@@ -57,32 +57,19 @@ naming each with why.
 - **WHEN** the artifact holds a file that no key of the run names
 - **THEN** the file is not pushed
 
-### Requirement: The registry holds the signed result
+### Requirement: The workflow run holds the signed result
 
-The sign job SHALL leave the signed result in the drive's registry,
-once, under the workflow run's id, its attempt and the run's system. The
-host that leads the branch SHALL take it from there and record it. A run
-that is started again SHALL leave a result of its own
+The sign job SHALL leave the signed result as the artifact
+`sluice-signed` of its workflow run. The host that leads the branch
+SHALL take it from there and record it whole. A run that is started
+again SHALL leave a result of its own
 (`the-leading-host-records-a-pools-signed-result@493f8781b50e`).
 
 #### Scenario: A second attempt
 
 - **WHEN** the workflow run is started again and passes
-- **THEN** the registry holds one result for each attempt, and the lead
-  reads the one of the attempt that ended
-
-### Requirement: A drive with no account names a registry
-
-A drive with no account SHALL name an OCI registry in the pool's policy.
-Where none is named and the drive has no account, sluice SHALL refuse
-the pool, and say which key to add.
-
-#### Scenario: No registry
-
-- **WHEN** a drive has no account, and its `github` pool names no
-  registry
-- **THEN** the policy is refused for that pool, and the refusal names
-  the key
+- **THEN** the lead reads the newest `sluice-signed` whose bundle the
+  pool's signer signed of that very run
 
 ### Requirement: Only a whole run is signed
 
@@ -165,13 +152,13 @@ permission.
 
 Before the lead records a pool's signed result, it SHALL verify the
 whole bundle against the workflow that the pool's signer names. It SHALL
-then keep the bundle's bytes on its own disk, and record their digest.
-What the event says of the run SHALL equal what the bundle signed. Where
-the two differ, the result SHALL not count.
+then record the bundle whole in the branch's events. What the event says
+of the run SHALL equal what the bundle signed. Where the two differ, the
+result SHALL not count.
 
 #### Scenario: A bundle of another workflow
 
-- **WHEN** a signed result in the registry was signed by a workflow that
+- **WHEN** a workflow run's signed result was signed by a workflow that
   the policy does not name
 - **THEN** the lead records no result from it
 
@@ -180,28 +167,14 @@ the two differ, the result SHALL not count.
 - **WHEN** an event names a pass that its bundle did not sign
 - **THEN** the result counts as missing
 
-### Requirement: A landing reads the bundle by its digest
+### Requirement: A landing reads the signed result from the events
 
-A landing SHALL read a signed result's bundle from the host's own disk
-first, and from the registry where the disk does not hold it. It SHALL
-ask the registry by digest, and never by tag. Where the registry does
-not answer, the landing SHALL wait and say why, and SHALL blame nobody.
-Only a registry that says that the bundle is not there SHALL leave the
-pass unsigned.
+A landing SHALL verify a pool's signed result from the branch's events
+alone, on any computer. It SHALL ask no registry and no forge for it.
 
-#### Scenario: The registry does not answer
+#### Scenario: A new lead
 
-- **WHEN** a new lead has no copy of the bundle, and the registry does
-  not answer
-- **THEN** the landing waits, the status says why, and nobody is blamed
-
-#### Scenario: The bundle is not there
-
-- **WHEN** the registry says that it holds nothing of that digest
-- **THEN** the pass counts as unsigned
-
-#### Scenario: On the host that recorded it
-
-- **WHEN** the host that recorded the result lands the combination
-- **THEN** it reads the bundle from its own disk, and asks the registry
-  nothing
+- **WHEN** a host that never saw the artifact leads the branch and lands
+  the combination
+- **THEN** it verifies the signature from the events, and asks nobody
+  for the bundle

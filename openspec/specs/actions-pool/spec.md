@@ -238,27 +238,6 @@ with no environment and no secret. `sluice job sign` SHALL keep of the
 run job's report only the keys the combination's tree bears out (78,
 109; `a-launched-run-runs-in-one-job-and-is-signed-in-another@f2ca38c4e15a`).
 
-What a sign job runs, what it installs and where its credentials go SHALL
-come from the commit that its workflow runs from, `GITHUB_SHA`, and from the
-policy there, whichever branch the run is of: the push that `[cache]` names,
-the checkout that it runs in and that checkout's settings, and the setup with
-its versions, which `sluice job setup --event <e> --sign` answers. The policy
-at the run's base SHALL say what the gate asks of the run. Where that commit
-has no policy, or one that does not name the run's pool, the sign job SHALL
-answer no setup, push nothing and sign the run
-(`a_sign_job_of_a_pool_that_its_own_commit_does_not_name_signs` in
-`crates/sluice/tests/in_process/pool_hand_over.rs`).
-
-#### Scenario: A run of another branch
-
-- **WHEN** `sluice.yml` runs on `main` for a run of the branch `x`, and the
-  policies of `main` and `x` each name a push and a setup of their own
-- **THEN** the sign job runs the push of `main` in a checkout of `main`'s
-  commit and installs the setup of `main`, at the version pinned there
-  (`a_sign_job_pushes_by_the_commit_its_workflow_runs_from` and
-  `a_sign_job_installs_the_setup_of_the_commit_its_workflow_runs_from` in
-  `crates/sluice/tests/in_process/pool_hand_over.rs`)
-
 #### Scenario: The sign job in the template
 
 - **WHEN** `sluice init actions` writes `sluice.yml`
@@ -285,87 +264,30 @@ answer no setup, push nothing and sign the run
 
 Before a branch's round, the host that leads it SHALL record each run
 of a pool on GitHub whose workflow run completed with its sign job done,
-from the newest artifact `sluice-signed` of that workflow run whose bundle
-the pool's signer signed of that very run. It SHALL record the signed result
-whole with the run's end: the parts of the envelope, and beside them the
-bundle without its `dsseEnvelope`, as JSON in base64. A landing SHALL verify
-it again from that record alone, on any computer. Where no bundle counts, the
-run SHALL end with no outcome, saying why
+from the artifacts `sluice-run` and `sluice-signed`, its bundle verified
+against the pool's signer, as `sluice job record` writes it. A bundle
+that does not verify SHALL end the run with no outcome, saying why
 (`the-leading-host-records-a-pools-signed-result`).
-
-A bundle whose rest has more than 64,000 characters SHALL be refused by the
-sign job, which fails with the number, and by the host, which ends the run as
-`RunLost` with the reason `result_refused`. It SHALL never be cleaned or cut.
-
-What GitHub answers in place of an artifact SHALL be in the branch's status
-with its words from the first time. An artifact that is gone, 404 or 410,
-also when it is asked for again a minute later, SHALL end the run as `RunLost`
-with the reason `result_refused`, counting among the three runs in a row with
-no outcome. An answer that refuses the app, 401 or a 403 that is no rate limit,
-SHALL leave the run waiting, with nobody blamed, until the right is there or
-the work is withdrawn. No answer, a 5xx and a rate limit SHALL be waited out.
-
-The statement SHALL name
-the checks that the run was given and the revision that the affected ones
-were taken against. A result SHALL count only where those checks hold each
-one that the host gives the run, and that revision is none or the host's own
-(`a_result_of_a_run_given_less_counts_for_nothing` in
-`crates/sluice/tests/in_process/pool_hand_over.rs`). Each job SHALL refuse a
-runner that the policy at the run's base does not name for the run's system.
-Where `GITHUB_SHA` has a policy, the sign job SHALL sign only if one of that
-policy's pools on GitHub, by whatever name, names the runner for that system
-(`a_sign_job_signs_no_run_of_another_runner` in
-`crates/sluice/tests/in_process/pool_hand_over.rs`).
 
 #### Scenario: A run that ended signed
 
 - **WHEN** `pool/forge/10`'s workflow run completed, its sign job done,
-  and it keeps `sluice-signed`
-- **THEN** its bundle is read from that artifact, the archive asked with the
-  token and then at its signed address with none; a run still going, and one
+  and it keeps `sluice-run` and `sluice-signed`
+- **THEN** the pool hands over the report and the bundle, verified
+  against the signer's workflow, each archive asked with the token and
+  then at its signed address with none; a run still going, and one
   whose sign job failed, hand over nothing
-  (`a_signed_result_is_read_from_the_runs_artifact_and_verified` in
-  `crates/sluice/src/profiles/github/actions.rs`)
+  (`a_run_that_ended_signed_hands_over_its_report_and_its_signed_result`
+  in `crates/sluice/src/profiles/github/actions.rs`)
 
 #### Scenario: A bundle another identity signed
 
 - **WHEN** the bundle the run keeps was signed by a workflow other than
   the pool's signer's
-- **THEN** its signed result counts for nothing, and the run ends with no
-  outcome (`a_signed_result_is_read_from_the_runs_artifact_and_verified` in
-  `crates/sluice/src/profiles/github/actions.rs`)
-
-#### Scenario: A landing on another computer
-
-- **WHEN** a computer that never saw the artifact reads a signed result from
-  the store's events, and then the same with one character of its proof changed
-- **THEN** the first verifies as the bundle itself does, and the second counts
-  for nothing
-  (`a_workflows_signature_is_verified_again_from_the_events_alone` in
-  `crates/sluice/src/profiles/branch_git/tests.rs`)
-
-#### Scenario: A signed result that is not to be had
-
-- **WHEN** GitHub answers for its artifact with 403, then with nothing, and
-  then twice with 410, more than a minute apart
-- **THEN** the run waits through the first two, and is lost as refused at the
-  last (`a_run_whose_signed_result_is_gone_is_lost_and_any_other_waits` in
-  `crates/sluice/tests/in_process/pool_hand_over.rs`)
-
-### Requirement: A host that cannot ask a pool gives it no run
-
-A host that leads a branch and can ask no pool of a kind, such as one with no
-app for GitHub, SHALL choose no such pool for a run, SHALL write no run as sent
-to it, and SHALL say why in the branch's status. A read of a job that such a
-host cannot make SHALL be an error, and SHALL lapse no claim.
-
-#### Scenario: A lead with no app
-
-- **WHEN** the lead can ask no pool, and a run waits that only the pool can take
-- **THEN** no job starts, the run stays open, and the status says that the host
-  cannot ask the pool; once it can, the run goes there
-  (`a_lead_that_cannot_ask_a_pool_sends_it_no_run` in
-  `crates/sluice-conformance/tests/conformance/run_life.rs`)
+- **THEN** it is handed over as refused, saying its signed result counts
+  for nothing, and the run ends with no outcome
+  (`a_run_that_ended_signed_hands_over_its_report_and_its_signed_result`
+  in `crates/sluice/src/profiles/github/actions.rs`)
 
 ### Requirement: sluice job run records nothing
 

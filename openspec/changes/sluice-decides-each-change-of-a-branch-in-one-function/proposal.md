@@ -9,7 +9,7 @@ Today a round of sluice locks a branch, reads its record, decides, and calls Git
 The brief is `sluice-fixes/rebuild/one-agent-brief.md`, and the design is `sluice-fixes/whole-design/`, both under the trackers folder that design.md names. The parts keep the brief's letters.
 
 - **A. One function decides.** Each request to a branch, and each result that comes back, goes through one queue of that branch and one function, which gives a change or a refusal. Merges, tests, pushes and posts run beside it as acts, each with a limit, a begin and an end. The part also answers three cases of a fault in a branch's own settings, and says a signal of telemetry that cannot be sent.
-- **B. A pool's signed result comes through the registry.** **BREAKING**: a pool's jobs no longer read or write a branch's record, and each repository runs `sluice init actions` again.
+- **B. A pool's signed result comes as its workflow run's artifact.** **BREAKING**: a pool's jobs no longer read or write a branch's record, and each repository runs `sluice init actions` again.
 - **C2. Listeners are told of every change**, so Flume asks nothing at a settle.
 - **E. Each decision is an event in the store.** **BREAKING**: the record leaves the files and refs that hold it today.
 - **L. A ref on the remote stops a late push** of a host that lost the lead.
@@ -49,7 +49,7 @@ This change waits on the published set of the store's new version before its mer
 - `submission-end`: says when a submission is finished and what its submitter can still do with it, so that finished work leaves the queue and unfinished work never gets lost there.
 - `gate-mend`: lets a branch whose own settings hold a fault get its mend, and says the way out where no queue can land one.
 - `signer-trust`: says whose results a branch's gate trusts, with a remote and without one, so that a name or a row in a store never stands for a signature.
-- `pool-hand-over`: brings the signed result of a pool's run to the host that leads the branch through a registry, with no job that both runs code of the branch and holds a credential that writes.
+- `pool-hand-over`: brings the signed result of a pool's run to the host that leads the branch as an artifact of its workflow run, with no job that both runs code of the branch and holds a credential that writes.
 - `pool-choice`: chooses which host or pool takes each run, so that a team's own hosts are used first and a pool costs only what they cannot take.
 - `owed-deliveries`: keeps each outcome owed to the work that it is about until its reader confirms it, through a stopped host and a failed commit.
 - `listener-feed`: tells each listener the whole state of what it names and then every change, so that no listener asks again on a clock.

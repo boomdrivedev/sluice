@@ -4,7 +4,7 @@
 
 While the remote's refusal of the last ask stands, a round of a branch
 with a remote SHALL form and land nothing, and one that would SHALL fail
-saying the read failed, once it has kept its lead where that is due. A
+saying the read failed, and SHALL keep its lead. A
 round that does not act SHALL read its copy and keep its lead, as it
 does while the remote answers. Every read SHALL still show the branch's
 records.
@@ -22,7 +22,7 @@ records.
 #### Scenario: A round that would act keeps its lead
 
 - **WHEN** this host leads `main` with a combination under test in a run
-  it holds, its lead is due to be kept, and a round that would form a
+  it holds, and a round that would form a
   combination behind it has its ask of `origin` refused
 - **THEN** the round keeps the lead and does nothing else, and fails
   saying the read failed (`a_refused_act_still_keeps_the_lead` in

@@ -347,9 +347,9 @@ impl Says<'_> {
                     RESUBMISSION => {
                         let newer = self.newer_launch(*submission);
                         let why = newer.map(|launch| {
-                            format!(
+                            told(&format!(
                                 "the launch {launch} of this branch is newer, and its work came"
-                            )
+                            ))
                         });
                         (Why::Replaced, why)
                     }
@@ -1050,7 +1050,11 @@ impl Says<'_> {
                             check_request_id: ask.clone(),
                             revision: revision.0.clone(),
                             check: Some(c.check.clone()),
-                            matching_checks: named(&c.tasks),
+                            // Whole: what a later ask finds its run by.
+                            matching_checks: {
+                                let each = c.tasks.iter();
+                                each.map(|t| crate::told::name(t)).collect()
+                            },
                             source_branch: None,
                             launch_id: None,
                             requested_by: c.by.clone(),

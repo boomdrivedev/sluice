@@ -13,7 +13,7 @@ nothing between them and name no tool there (timber 135).
 - **THEN** each `checks` job holds `# sluice: your own steps, after the
   checks, in $SLUICE_CHECKOUT` and `# sluice: end of your own steps`,
   with nothing between, after its one step,
-  `boomdrivedev/sluice-action@v1`, whose post step frees the checkout
+  `boomdrivedev/sluice-action@v3`, whose post step frees the checkout
   after them, and as the job's last lines
   (`each_run_job_leaves_room_for_the_repositorys_own_steps` in
   `crates/sluice/src/profiles/github/workflows.rs`)
