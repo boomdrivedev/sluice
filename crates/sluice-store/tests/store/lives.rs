@@ -758,11 +758,12 @@ fn old_output_is_dropped_past_the_last_twenty_combinations() {
     });
 }
 
-/// What no event says is this process's memory of one clone: another clone
-/// of the same branch has none of it, and the same clone has all of it.
+/// What no event says of a branch with no remote is this process's memory of
+/// one clone: another clone of the same name has none of it, and the same clone
+/// has all of it.
 #[test]
 fn what_memory_keeps_is_of_one_clone() {
-    in_life_on(FakeGit::on_a_remote(), POLICY, |life| {
+    in_life_on(FakeGit::alone(), POLICY, |life| {
         let (same, another) = (life.clone_of("one"), life.clone_of("two"));
         let running = TaskProgress {
             target: "a:test".into(),
