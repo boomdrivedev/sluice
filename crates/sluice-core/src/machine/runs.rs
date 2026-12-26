@@ -936,7 +936,7 @@ pub(super) fn judge(draft: &mut Draft, judge: &Judge) -> Result<(), Refusal> {
 
 /// Each check that the end of `run` left with no result, read failed with
 /// why.
-fn no_result(run: &SystemRun) -> Vec<FailedTask> {
+pub(crate) fn no_result(run: &SystemRun) -> Vec<FailedTask> {
     let ended = run.ended.iter().flat_map(|e| &e.outcomes);
     let none = ended.filter_map(|(task, outcome)| match outcome {
         CheckOutcome::None { why } => Some(NotRun {

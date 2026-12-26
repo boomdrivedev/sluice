@@ -10,7 +10,9 @@ use serde::Serialize;
 use sluice_seams::{Named, Outcome, ResultAsk, Rev, TasksOf};
 
 use crate::line::Line;
+use crate::machine::checks::{in_a_row, NOT_RUN_BOUND};
 use crate::machine::forming::Gate;
+use crate::machine::runs::no_result;
 use crate::machine::{asks, Request};
 use crate::policy::{CheckPlace, Flaky, Policy, Pool, Rules};
 use crate::records::{
@@ -351,11 +353,15 @@ pub(crate) fn chains(runs: &[SystemRun]) -> Vec<Vec<usize>> {
 impl AskedChecks {
     /// What a chain still holds: the checks of its last run while that has
     /// not ended, else those it left with no outcome, to be run again.
-    /// Empty once each has one, or its time limit ended it.
+    /// Empty once each has one, its time limit ended it, or its runs in a row
+    /// gave no result as often as sluice tries one again.
     pub(crate) fn left(&self, chain: &[usize]) -> Vec<String> {
         let last = &self.runs[*chain.last().expect("a chain holds a run")];
         if !last.state.done() {
             return last.checks.clone();
+        }
+        if self.at_bound(chain) {
+            return Vec::new();
         }
         let mut outcomes: BTreeMap<&String, &CheckOutcome> = BTreeMap::new();
         for run in chain.iter().map(|n| &self.runs[*n]) {
@@ -385,6 +391,14 @@ impl AskedChecks {
             true => self.runs[chain[0]].checks.clone(),
             false => left,
         }
+    }
+
+    /// Whether the runs of `chain` left a check with no result as often in a
+    /// row as sluice tries one again, as a combination's may
+    /// (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`).
+    fn at_bound(&self, chain: &[usize]) -> bool {
+        let last = *chain.last().expect("a chain holds a run");
+        in_a_row(&self.runs, last) >= NOT_RUN_BOUND
     }
 
     /// The last chain on `system` whose first run holds every one of
@@ -628,7 +642,11 @@ impl ReadFrom<'_> {
         };
         let of = |f: &FailedTask| tasks.contains(&f.task);
         let failed_in = |n: &usize| -> Vec<FailedTask> {
-            let failed = e.failed.get(n).map(Vec::as_slice).unwrap_or_default();
+            let mut failed = e.failed.get(n).cloned().unwrap_or_default();
+            // At the bound, what its last run left with no result is failed.
+            if chain.last() == Some(n) && e.at_bound(chain) {
+                failed.extend(no_result(&e.runs[*n]));
+            }
             let each = |f: &FailedTask| {
                 let f = f.clone();
                 move |task| FailedTask { task, ..f.clone() }
