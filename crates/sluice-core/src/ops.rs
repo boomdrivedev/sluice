@@ -1869,6 +1869,16 @@ impl Sluice<'_> {
         Ok(all.into_values().collect())
     }
 
+    /// [`Sluice::history`], with what the results say of each check that a
+    /// submission failed, as `sluice status <n>` says it.
+    pub fn explained_history(&self, branch: &str) -> Result<Vec<Submission>> {
+        let mut all = self.history(branch)?;
+        for sub in all.iter_mut().filter(|s| !s.failed.is_empty()) {
+            self.explain(branch, sub);
+        }
+        Ok(all)
+    }
+
     /// Whether sluice guards `branch` at its revision `at`: the policy read
     /// from that revision names it. An update to it by anything but sluice
     /// is refused (`the-protection-refuses-a-change-of-a-guarded-refs-value`).

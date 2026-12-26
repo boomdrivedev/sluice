@@ -2791,7 +2791,7 @@ fn dispatch(
                 // records too, only when asked
                 // (`live-reads-take-the-live-records-and-the-index-alone`).
                 let shown: Vec<Submission> = if all {
-                    s.history(&target)?
+                    s.explained_history(&target)?
                 } else {
                     in_queue(&status.submissions).cloned().collect()
                 };

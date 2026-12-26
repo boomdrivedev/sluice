@@ -323,9 +323,9 @@ fn a_hold_on_a_key_is_given_by_the_inbox() {
     f.world.not_delivering("agent-a");
     let head = f.world.work(&f.world.tip("main"), &[("a/lib", Some("a2"))]);
     f.world.session("unit/a", "agent-a", &head);
+    f.world.be_host("a");
     let (code, out) = sluice(&f, &["submit", "main", "--worktree", "unit/a", "--no-wait"]);
     assert_eq!(code, 0, "{out}");
-    f.world.be_host("a");
     for _ in 0..4 {
         pool_lead(&f).step("main").unwrap();
     }
