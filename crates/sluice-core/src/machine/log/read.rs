@@ -758,7 +758,7 @@ impl Reads<'_> {
         let revision = Rev::new(&e.revision);
         let asked = line.doc.asked.iter().find(|a| a.id == e.check_request_id);
         let held = asked.is_some_and(|a| {
-            let runs = a.runs.iter().filter(|r| r.checks.contains(check));
+            let mut runs = a.runs.iter().filter(|r| r.checks.contains(check));
             let gave = |r: &SystemRun| match &r.ended {
                 Some(end) if r.state.done() => end
                     .outcomes
@@ -766,7 +766,7 @@ impl Reads<'_> {
                     .all(|o| matches!(o, CheckOutcome::Passed | CheckOutcome::Failed)),
                 _ => true,
             };
-            runs.last().is_some_and(gave)
+            runs.next_back().is_some_and(gave)
         });
         if held {
             return None;

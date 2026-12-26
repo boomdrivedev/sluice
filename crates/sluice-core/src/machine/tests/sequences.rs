@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sluice_events::{v8, Event};
 use sluice_seams::{
-    Brought, CheckFigures, Enforced, Outcome as Outcomes, Rev, RunReport, Source, TaskResult,
+    Brought, CheckFigures, Contested, Enforced, Outcome as Outcomes, Rev, RunReport, Source,
+    TaskResult,
 };
 use weir_decide::{Act, Decide, End as Ends, Message};
 
@@ -29,6 +30,11 @@ use crate::verdict;
 const POLICY: &str = r#"
 [tests]
 runner = "fake"
+
+[systems]
+linux-x64 = { os = "linux", arch = "x86_64" }
+linux-arm64 = { os = "linux", arch = "aarch64" }
+macos-arm64 = { os = "macos", arch = "aarch64" }
 
 [branches.main]
 require = ["CHECKS"]
@@ -1015,6 +1021,44 @@ fn a_stop_inside_a_decision_is_gone_on_from() {
     }
 }
 
+/// A lead decides nothing before the branch's lead ref names its term: until
+/// then a push of the lead before it can still move the branch.
+#[test]
+fn a_lead_waits_until_its_lead_ref_is_moved() {
+    let mut w = passed(&["a", "b"], &["x"]);
+    w.take_term(B);
+    w.order(B);
+    assert_eq!(w.ask(B, Request::Answer).unwrap_err(), Refusal::NotMoved);
+    w.goes_on(B);
+    w.land(B).unwrap();
+}
+
+/// A request that has its place just before a conflict goes first, and the
+/// submission is not sent back for the conflict.
+#[test]
+fn a_request_just_before_a_conflict_goes_first() {
+    for leaves in [1, 2] {
+        let mut w = passed(&["a", "b"], &["x"]);
+        w.submit(A, "y", 2);
+        w.order(A);
+        let acts = w.ask(A, Request::Arrange(w.arrange(A))).unwrap();
+        let from = w.line().subs[&1].from.clone();
+        let end = Ends::Done(Outcome::Conflict {
+            paths: vec!["src/lib.rs".into()],
+            with: vec![Contested { id: 1, from }],
+        });
+        let act = acts.into_iter().next().unwrap();
+        w.hear(A, &Message::Ended { act, end }).unwrap();
+        w.withdraw(B, leaves);
+        w.order(B);
+        w.order(A);
+        assert!(!w.last_counted(), "the request for {leaves} came first");
+        w.make(A, Request::Answer);
+        assert_eq!(w.state(leaves), State::Withdrawn);
+        assert!(!w.state(3 - leaves).is_out());
+    }
+}
+
 /// Work of a lower lease never replaces that of a higher one.
 #[test]
 fn a_lower_lease_replaces_nothing() {
@@ -1202,7 +1246,10 @@ fn a_planned_check_that_an_end_leaves_out_has_not_passed() {
     for e in ends {
         e.check_results.retain(|c| c.check == "a:test");
         e.check_result_count = 1;
+        e.counts_toward_retry_limit = false;
     }
+    // It counts toward the bound, whatever it says of that.
+    assert!(w.line().doc.candidates[0].runs[0].counted);
     assert_eq!(w.state(1), State::Testing);
 }
 

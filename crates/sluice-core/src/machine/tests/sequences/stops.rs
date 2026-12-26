@@ -3,7 +3,12 @@
 //! leads decides each step from the branch alone, as a round does, and knows
 //! nothing of what the host before it did.
 
+use std::time::Duration;
+
+use sluice_seams::SignedRun;
+
 use super::super::super::forming::{lacking, OpenLacking};
+use super::super::super::lead::{Barred, Cloud, Lead, Next, Sight};
 use super::*;
 
 /// What becomes of a run.
@@ -17,6 +22,13 @@ enum Fate {
     LeavesOut,
     /// The store does not take its result.
     Refused,
+    /// Its results are more than one event holds.
+    Many,
+    /// Its results are signed in two statements.
+    Signs,
+    /// Another host has it, and its report is on its way while the lead says
+    /// that the host went silent.
+    Silent,
 }
 
 /// What becomes of a run of these submissions, which this many runs came
@@ -29,6 +41,22 @@ fn all_pass(_: &[u64], _: usize) -> Fate {
 
 /// Who asks from outside: it never leads.
 const ASKS: usize = 2;
+
+/// The hosts that can lead.
+const LEADS: [usize; 3] = [A, B, 3];
+
+/// How long a lead may be away.
+const LEASE: Duration = Duration::from_secs(20);
+
+/// How the remote takes what a host pushes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Remote {
+    Takes,
+    /// It is not reached, or it refuses the host's credential.
+    Unreached,
+    /// It answers a push that changes nothing, and refuses the lead ref.
+    RefusesRef,
+}
 
 /// A branch that its hosts bring to its end by rounds.
 struct Rounds {
@@ -43,11 +71,19 @@ struct Rounds {
     unknown: Vec<bool>,
     /// A host that stopped had pushed what it began.
     late: bool,
+    /// How the remote takes what each host pushes.
+    remote: [Remote; 4],
+    /// What each host can not push to.
+    barred: [Barred; 4],
+    /// Since when each host is not there, and since when it says that it can
+    /// not push.
+    unseen: [Option<Duration>; 4],
+    says: [Option<Duration>; 4],
 }
 
 impl Rounds {
     fn new(late: bool, stop: Option<usize>) -> Rounds {
-        let mut w = World::new(&["a", "b", "asks"]);
+        let mut w = World::new(&["a", "b", "asks", "c"]);
         w.stop = stop;
         w.folds = true;
         Rounds {
@@ -57,7 +93,31 @@ impl Rounds {
             refuses: false,
             unknown: Vec::new(),
             late,
+            remote: [Remote::Takes; 4],
+            barred: Default::default(),
+            unseen: [None; 4],
+            says: [None; 4],
         }
+    }
+
+    /// One computer alone, whose processes follow each other.
+    fn alone(&mut self) {
+        self.w.alone = true;
+        for host in &mut self.w.hosts {
+            host.name = "a";
+        }
+    }
+
+    fn now(&self) -> Duration {
+        Duration::from_secs(self.w.turns)
+    }
+
+    /// A host that can lead, and does not.
+    fn other(&self) -> Option<usize> {
+        let line = self.w.line();
+        let leads = |h: &Host| h.term.is_some_and(|t| line.doc.named.leads(h.name, t));
+        let is = |n: &usize| !self.w.hosts[*n].stopped && !leads(&self.w.hosts[*n]);
+        LEADS.into_iter().find(is)
     }
 
     /// Asks `host` for something. What it may not decide now, it refuses, and
@@ -71,27 +131,85 @@ impl Rounds {
         self.w.order(host);
     }
 
-    /// The host that leads, once its lead ref is moved and the branch read.
-    /// Where the lead stopped, the next host takes a term.
-    fn lead(&mut self) -> usize {
+    /// What `host` sees of the lead.
+    fn sight(&self, host: usize) -> Sight {
         let line = self.w.line();
-        let leads = |h: &Host| {
-            let of = h.term.filter(|_| !h.stopped);
-            of.is_some_and(|term| line.doc.named.leads(h.name, term))
+        let named = &line.doc.named;
+        let leads = |h: &Host| h.term.is_some_and(|term| named.leads(h.name, term));
+        let since = |at: Option<Duration>| at.map(|at| self.now().saturating_sub(at));
+        let lead = match self.w.hosts.iter().position(leads) {
+            _ if named.lead.is_none() => Lead::Nobody,
+            Some(lead) if lead == host => Lead::This,
+            Some(lead) => Lead::Other {
+                unseen: since(self.unseen[lead]),
+                barred: since(self.says[lead]),
+            },
+            None => Lead::Nobody,
         };
-        let found = self.w.hosts.iter().position(leads);
-        let lead = found.unwrap_or_else(|| {
-            let next = self.w.hosts.iter().position(|h| !h.stopped).unwrap();
-            assert_ne!(next, ASKS, "two hosts can lead");
-            self.w.take_term(next);
-            self.w.order(next);
-            next
-        });
-        let own = &self.w.hosts[lead];
-        if !own.moved && !own.stopped {
-            self.w.goes_on(lead);
+        Sight {
+            cloud: match self.w.alone {
+                true => Cloud::None,
+                false => Cloud::Here,
+            },
+            lead,
+            refused: self.barred[host].of_ref("o/r", "main", LEASE, self.now()),
+            lease: LEASE,
         }
-        lead
+    }
+
+    /// The host that leads, once its lead ref is moved and the branch read;
+    /// none while nobody can.
+    fn lead(&mut self) -> Option<usize> {
+        for host in 0..self.w.hosts.len() {
+            let (stopped, now) = (self.w.hosts[host].stopped, self.now());
+            let unseen = &mut self.unseen[host];
+            *unseen = unseen.or(Some(now)).filter(|_| stopped);
+            let barred = !self.barred[host].repositories().is_empty();
+            let says = &mut self.says[host];
+            *says = says.or(Some(now)).filter(|_| barred);
+        }
+        for host in LEADS {
+            if self.w.hosts[host].stopped {
+                continue;
+            }
+            match self.sight(host).next() {
+                Next::Leads => {}
+                Next::Takes => {
+                    if !self.barred[host].may_ask("o/r", LEASE, self.now()) {
+                        continue;
+                    }
+                    // A push that changes nothing.
+                    if self.remote[host] == Remote::Unreached {
+                        self.barred[host].unreached("o/r", self.now());
+                        continue;
+                    }
+                    self.barred[host].answered("o/r");
+                    self.w.take_term(host);
+                    self.w.order(host);
+                }
+                Next::Waits | Next::LedBy(_) => continue,
+            }
+            let own = &self.w.hosts[host];
+            // A computer alone has no lead ref, and reads the branch all the
+            // same.
+            let read = !self.w.alone || own.push != Pushing::Unread;
+            if own.stopped || own.moved && read {
+                return Some(host);
+            }
+            // The lead ref is moved, with a growing wait after a refusal.
+            let waits = self.barred[host].of_ref("o/r", "main", LEASE, self.now());
+            if waits == Some(super::super::super::lead::Waited::NotYet) {
+                continue;
+            }
+            if self.remote[host] != Remote::Takes {
+                self.barred[host].refused("o/r", "main", self.now());
+                continue;
+            }
+            self.barred[host].moved("o/r", "main");
+            self.w.goes_on(host);
+            return Some(host);
+        }
+        None
     }
 
     /// What the remote makes of the push that the lead has out.
@@ -114,12 +232,22 @@ impl Rounds {
             covering: None,
             refused: None,
         };
+        if self.remote[lead] == Remote::RefusesRef {
+            self.barred[lead].refused("o/r", "main", self.now());
+            let why = Came::LeadRefused("no".into());
+            self.w.pushed(lead, &landing, why);
+            return;
+        }
         if self.refuses {
             let why = "the branch is protected".into();
             self.w.pushed(lead, &landing, Came::Refused(why));
             return;
         }
-        if let Some(moved) = self.unknown.pop() {
+        let away = self.remote[lead] == Remote::Unreached;
+        if away {
+            self.barred[lead].unreached("o/r", self.now());
+        }
+        if let Some(moved) = self.unknown.pop().or(away.then_some(false)) {
             if moved {
                 self.w.push(lead, &landing);
             }
@@ -140,7 +268,12 @@ impl Rounds {
 
     /// One round of the lead, in the order of rule 12.
     fn round(&mut self) {
-        let lead = self.lead();
+        self.w.turns += 1;
+        // What a host said before arrives.
+        self.w.order(3);
+        let Some(lead) = self.lead() else {
+            return;
+        };
         if self.w.hosts[lead].stopped {
             return;
         }
@@ -210,15 +343,17 @@ impl Rounds {
         }
     }
 
-    /// The lead says that each run of a host that stopped is lost.
+    /// The lead says that each run of a host that stopped is lost. One that
+    /// starts again says it of its own.
     fn lost(&mut self, lead: usize) {
         let line = self.w.seen(lead);
-        let stopped = |name: &str| {
+        let own = self.w.hosts[lead].name;
+        let gone = |name: &str| {
             let mut of = self.w.hosts.iter().filter(|h| h.name == name);
-            of.all(|h| h.stopped)
+            name == own || of.all(|h| h.stopped)
         };
         let held = line.runs().filter_map(|(owner, run, r)| {
-            let holder = r.holder().filter(|h| r.state.held() && stopped(h))?;
+            let holder = r.holder().filter(|h| r.state.held() && gone(h))?;
             let run = RunRef {
                 owner: owner.to_string(),
                 run,
@@ -227,7 +362,14 @@ impl Rounds {
         });
         for (run, holder) in held.collect::<Vec<_>>() {
             let why = format!("{holder} shows no sign of life");
-            self.end(lead, run, &holder, How::Lapsed { system: None, why });
+            let how = match holder == own {
+                true => How::Stopped {
+                    system: None,
+                    kept: None,
+                },
+                false => How::Lapsed { system: None, why },
+            };
+            self.end(lead, run, &holder, how);
         }
     }
 
@@ -243,8 +385,9 @@ impl Rounds {
     }
 
     /// `host` takes each open run and ends it.
-    fn runs(&mut self, host: usize) {
+    fn runs(&mut self, lead: usize) {
         loop {
+            let host = lead;
             let line = self.w.seen(host);
             let mut all = line.runs();
             let open = all.find(|(_, _, r)| r.state == RunState::Open && r.claim.is_none());
@@ -263,6 +406,9 @@ impl Rounds {
                 owner: owner.to_string(),
                 run,
             };
+            let other = Some(3).filter(|n| *n != host && !self.w.hosts[*n].stopped);
+            let silent = other.filter(|_| fate == Fate::Silent);
+            let host = silent.unwrap_or(host);
             let name = self.w.hosts[host].name;
             let systems = r.system.iter().cloned().collect();
             let claim = Claim {
@@ -282,17 +428,39 @@ impl Rounds {
                 return;
             }
             let how = match fate {
-                Fate::Passes => reported(&checks, &revision, Outcomes::Pass),
+                Fate::Passes | Fate::Silent => reported(&checks, &revision, Outcomes::Pass),
                 Fate::Fails => reported(&checks, &revision, Outcomes::Fail),
                 Fate::LeavesOut => reported(&checks[..checks.len() - 1], &revision, Outcomes::Pass),
+                Fate::Many => {
+                    let more = (0..450).map(|n| format!("more:{n}"));
+                    let all: Vec<String> = checks.iter().cloned().chain(more).collect();
+                    reported(&all, &revision, Outcomes::Pass)
+                }
+                Fate::Signs => signed(reported(&checks, &revision, Outcomes::Pass)),
                 Fate::Refused => How::ResultRefused,
                 Fate::Stops => How::Stopped {
                     system: None,
                     kept: None,
                 },
             };
-            self.end(host, run, name, how);
-            if self.w.hosts[host].stopped {
+            if silent.is_some() {
+                // Its report has its place just before the lead's word.
+                let end = End {
+                    run: run.clone(),
+                    hold: Hold::Held(name.into()),
+                    rules: rules(self.w.require),
+                    left: true,
+                    how,
+                };
+                self.w.ask(host, Request::End(Box::new(end))).unwrap();
+                let is = |e: &Event| matches!(e, Event::RunLost(_));
+                self.w.before.push((is, Box::new(|w| w.order(3))));
+                let why = format!("{name} shows no sign of life");
+                self.end(lead, run, name, How::Lapsed { system: None, why });
+            } else {
+                self.end(host, run, name, how);
+            }
+            if self.w.hosts[lead].stopped {
                 return;
             }
         }
@@ -300,7 +468,7 @@ impl Rounds {
 
     /// Rounds go on until `is` holds.
     fn until(&mut self, what: &str, is: impl Fn(&World) -> bool) {
-        for _ in 0..40 {
+        for _ in 0..200 {
             if is(&self.w) {
                 return;
             }
@@ -336,6 +504,15 @@ impl Rounds {
         self.w.order(ASKS);
     }
 
+    /// Work at `head`, whatever its number.
+    fn submit_head(&mut self, work: &str, n: u64, head: &str) {
+        let mut request = submit(work, n);
+        request.read.tip = Some(self.w.tip.clone());
+        request.read.recorded = self.w.seen(ASKS).doc.base;
+        request.heads[0].submitted.head = commit(head);
+        self.tell(ASKS, Request::Submit(request));
+    }
+
     fn submit_under(&mut self, work: &str, n: u64, lease: u64) {
         let mut request = submit(work, n);
         request.read.tip = Some(self.w.tip.clone());
@@ -367,6 +544,23 @@ fn withdraw(w: &mut World, submission: u64) {
 fn states(w: &World) -> Vec<(u64, State)> {
     let line = w.line();
     line.subs.values().map(|s| (s.id, s.state)).collect()
+}
+
+/// `how` with its results signed in two statements.
+fn signed(how: How) -> How {
+    let How::Reported(mut report) = how else {
+        panic!("only a report is signed");
+    };
+    let statement = |n: u8| SignedRun {
+        signer: "one".into(),
+        payload_type: "application/vnd.in-toto+json".into(),
+        payload: format!("cGFydA{n}="),
+        signatures: vec![(None, format!("c2ln{n}Q=="))],
+        system: None,
+        bundle: None,
+    };
+    report.signed = vec![statement(1), statement(2)];
+    How::Reported(report)
 }
 
 /// The report of a run whose `checks` each came to `outcome`.
@@ -432,6 +626,9 @@ struct Sequence {
     ends: &'static [&'static [State]],
 }
 
+/// A gate whose one check runs on three systems, a run for each.
+const THREE_SYSTEMS: &str = "a:test\"]\nsystems = [\"linux-x64\", \"linux-arm64\", \"macos-arm64";
+
 const LANDED: &[State] = &[State::Landed];
 const FAILED: &[State] = &[State::Failed];
 const LEFT: &[State] = &[State::Withdrawn];
@@ -468,11 +665,7 @@ sequences! {
         r.until_out();
         // Another host takes the lead while the push is on its way.
         let from = r.w.hosts.iter().position(|h| h.out.is_some());
-        let next =
-            r.w.hosts
-                .iter()
-                .take(ASKS)
-                .position(|h| !h.stopped && h.out.is_none());
+        let next = r.other();
         if let (Some(from), Some(next)) = (from, next) {
             r.w.take_lead(next);
             r.held = false;
@@ -500,13 +693,7 @@ sequences! {
         r.until("passed", |w| {
             w.state(1) == State::Passed || w.state(1).is_out()
         });
-        let lead = r.lead();
-        let next =
-            r.w.hosts
-                .iter()
-                .take(ASKS)
-                .position(|h| !h.stopped && h.term.is_none());
-        if let Some(next) = next {
+        if let (Some(lead), Some(next)) = (r.lead(), r.other()) {
             let _ = r.w.land(lead);
             r.w.take_lead(next);
             r.w.order(lead);
@@ -640,6 +827,101 @@ sequences! {
         r.w.push_by_hand("theirs");
         r.submit("y", 2);
     } => &[LANDED, LANDED];
+
+    three_runs_of_one_combination_lost_in_one_crash: |r| {
+        r.w.require = THREE_SYSTEMS;
+        r.fates = |_, row| match row {
+            0 => Fate::Stops,
+            _ => Fate::Passes,
+        };
+        r.submit("x", 1);
+    } => &[LANDED];
+
+    a_runs_end_just_before_its_loss: |r| {
+        r.fates = |_, row| match row {
+            0 => Fate::Silent,
+            _ => Fate::Passes,
+        };
+        r.submit("x", 1);
+    } => &[LANDED];
+
+    one_computer_with_no_cloud: |r| {
+        r.alone();
+        r.submit("x", 1);
+        r.submit("y", 2);
+    } => &[LANDED, LANDED];
+
+    a_lead_with_the_cloud_but_not_the_remote: |r| {
+        r.submit("x", 1);
+        r.until("passed", |w| w.state(1) == State::Passed || w.state(1).is_out());
+        r.remote[A] = Remote::Unreached;
+        r.submit("y", 2);
+    } => &[LANDED, LANDED];
+
+    a_lead_whose_credential_the_remote_refuses: |r| {
+        r.remote[A] = Remote::Unreached;
+        r.submit("x", 1);
+    } => &[LANDED];
+
+    a_lead_ref_whose_move_the_remote_refuses: |r| {
+        r.remote[A] = Remote::RefusesRef;
+        r.submit("x", 1);
+    } => &[LANDED];
+
+    a_lead_ref_that_the_remote_moves_for_nobody_for_a_while: |r| {
+        r.submit("x", 1);
+        r.until("passed", |w| w.state(1) == State::Passed || w.state(1).is_out());
+        r.remote = [Remote::RefusesRef; 4];
+        for _ in 0..60 {
+            r.round();
+        }
+        let took = |e: &(Event, &str)| matches!(e.0, Event::LeadAcquired(_));
+        let terms = r.w.log.iter().filter(|e| took(e)).count();
+        assert!(terms <= 8, "the hosts took {terms} terms from each other");
+        r.remote = [Remote::Takes; 4];
+    } => &[LANDED];
+
+    a_run_whose_results_fill_several_events: |r| {
+        r.fates = |_, _| Fate::Many;
+        r.submit("x", 1);
+    } => &[LANDED];
+
+    results_that_are_signed_in_two_statements: |r| {
+        r.fates = |_, _| Fate::Signs;
+        r.submit("x", 1);
+    } => &[LANDED];
+
+    the_same_ask_again_while_its_withdrawal_is_unanswered: |r| {
+        r.submit("x", 1);
+        r.until_out();
+        let waits = !r.w.state(1).is_out();
+        r.withdraw(1);
+        r.submit_head("x", 2, "x-1");
+        if waits {
+            assert_eq!(r.w.line().subs.len(), 2, "it is a submission of its own");
+            // Again, now that nothing asks the new one out, it writes nothing.
+            r.submit_head("x", 3, "x-1");
+            assert_eq!(r.w.line().subs.len(), 2);
+        }
+    } => &[EITHER, LANDED];
+}
+
+/// While a push is out, the lead goes on with the queue: the work behind the
+/// landing is formed on it and tested, and lands with no further run.
+#[test]
+fn the_queue_goes_on_beside_a_push() {
+    let mut r = Rounds::new(false, None);
+    r.submit("x", 1);
+    r.until_out();
+    r.submit("y", 2);
+    r.until("tested", |w| w.state(2) == State::Passed);
+    assert_eq!(r.w.state(1), State::Landing);
+    r.held = false;
+    r.finish();
+    assert_eq!(states(&r.w), [(1, State::Landed), (2, State::Landed)]);
+    let count = |is: fn(&Event) -> bool| r.w.log.iter().filter(|(e, _)| is(e)).count();
+    assert_eq!(count(|e| matches!(e, Event::RunPlanned(_))), 2);
+    assert_eq!(count(|e| matches!(e, Event::CombinationDiscarded(_))), 0);
 }
 
 /// Plays `sequence` to its end, with the lead stopped once the order holds

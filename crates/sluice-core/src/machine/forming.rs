@@ -139,7 +139,10 @@ fn stands(c: &Candidate, now: &str, unfit: &BTreeSet<String>) -> bool {
 /// submission after one of those, so that work which ends the hold can land.
 /// A branch has one take of its base under test and one that waits.
 fn standing(line: &Line, read: &Arrange) -> Vec<u64> {
-    let order = line.order(Some(&read.gate.at), false, &read.awaiting);
+    // Where the events are named, a landing's push runs beside the queue: what
+    // comes behind it is formed on what lands.
+    let beside = !line.doc.named.is_empty();
+    let order = line.order(Some(&read.gate.at), beside, &read.awaiting);
     let mut left_out = line.kept_by_hold();
     left_out.extend(line.doc.named.incomplete());
     if let Some(h) = &line.doc.gate_held {

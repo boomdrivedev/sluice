@@ -1,7 +1,7 @@
 //! Submissions: taking them into the queue, changing them and taking them
 //! out of it.
 
-use sluice_seams::Session;
+use sluice_seams::{Session, Submitter};
 
 use super::reading::ReadAt;
 use super::{Change, Draft, NewSubmission, Refusal, WhyDropped};
@@ -158,7 +158,7 @@ pub fn given_back(line: &Line, submit: &Submit) -> Option<Vec<u64>> {
         .iter()
         .map(|head| {
             line.subs.values().find(|s| {
-                s.from == head.session.from
+                same_submitter(line, &s.from, &head.session.from)
                     && s.head == head.submitted.head
                     && !s.state.is_out()
                     && s.after == submit.after
@@ -177,6 +177,15 @@ pub fn given_back(line: &Line, submit: &Submit) -> Option<Vec<u64>> {
         }
     }
     Some(live.into_iter().map(|s| s.id).collect())
+}
+
+/// Where the branch's events are named, they say of a submitter its work and
+/// its agent, and nothing of the place on its own computer.
+fn same_submitter(line: &Line, one: &Submitter, other: &Submitter) -> bool {
+    match line.doc.named.lead.is_some() || !line.doc.named.waiting.is_empty() {
+        true => one.worktree == other.worktree && one.agent == other.agent,
+        false => one == other,
+    }
 }
 
 /// Where the branch's events are named, an ask of another launch or lease is a
