@@ -531,12 +531,16 @@ fn end_job(h: &Harness, id: u64, check: &str, signed: &[SignedResult]) {
 /// On a branch a verdict covers, `#1`, which changes `b/lib`, landed ahead
 /// of `#2`, which changes `a/lib`, with each job of `#2`'s combination,
 /// formed on `#1`'s, still to end.
+/// What `#2` changes since `#1` could not be read before that, so a job
+/// started for each of its checks.
 /// Returns `#2` and the jobs started by then.
 fn work_ahead_landed(h: &Harness) -> (u64, usize) {
     covered(h);
+    h.w().reads_only_from(Some(&h.tip()));
     let one = submit(h, "unit/b", &[("b/lib", Some("b2"))]);
     let two = submit(h, "unit/a", &[("a/lib", Some("a2"))]);
     round(h);
+    h.w().reads_only_from(None);
     run_jobs(h, one);
     for _ in 0..3 {
         round(h);
@@ -582,6 +586,148 @@ fn a_follow_up_its_combination_cannot_change_starts_no_job() {
     assert_eq!(h.sub(two).state, State::Landed, "{:?}", h.sub(two));
     assert_eq!(jobs_since(&h, before).len(), 1);
     assert!(signed_result(&h, two, "a:test") && signed_result(&h, two, "b:test"));
+}
+
+/// `a:test` and `b:test` on macOS, and on Linux `docs:lint`, which reads
+/// `docs/` alone, on a branch that a verdict covers. `batch` tests the
+/// deepest combination first.
+fn with_docs(batch: bool) -> Harness {
+    let h = pooled(&[("a:test", MACOS), ("b:test", MACOS), ("docs:lint", LINUX)]);
+    h.w().task("docs:lint", "docs/");
+    if batch {
+        let policy = h.file(&h.tip(), POLICY_PATH).expect("its policy");
+        let batch = policy.replace("batch = false", "batch = true");
+        assert_ne!(batch, policy);
+        h.elsewhere(&[(POLICY_PATH, Some(&batch))]);
+    }
+    covered(&h);
+    h
+}
+
+/// Each run of `id`'s combination that is open, by its checks.
+fn open_runs(h: &Harness, id: u64) -> Vec<Vec<String>> {
+    let runs = holding(h, id).runs.into_iter();
+    runs.filter(|r| r.state == RunState::Open)
+        .map(|r| r.checks)
+        .collect()
+}
+
+/// satisfies: `a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`,
+/// `nothing-lands-untested-in-the-combination-it-lands-in@e21fee43160f`: of
+/// two submissions in a row, the second a text file alone, a job starts for
+/// the check that the text is read by, and none for the check that only the
+/// first one changes. That run waits, passed by nothing, until the first one
+/// has landed, and the second then lands with no other job.
+#[test]
+fn work_behind_another_starts_no_job_for_a_check_that_only_the_other_changes() {
+    let h = with_docs(false);
+    let before = h.w().launches().len();
+    let one = submit(&h, "unit/a", &[("a/lib", Some("a2"))]);
+    let two = submit(&h, "unit/docs", &[("docs/page", Some("words"))]);
+    round(&h);
+    assert_eq!(holding(&h, two).submissions, [one, two]);
+    assert_eq!(systems(&jobs_since(&h, before)), [LINUX, MACOS]);
+    assert_eq!(waiting(&h, one)[0].checks, ["a:test"]);
+    assert_eq!(waiting(&h, two)[0].checks, ["docs:lint"]);
+
+    run_jobs(&h, two);
+    for _ in 0..4 {
+        round(&h);
+    }
+    assert_eq!(open_runs(&h, two), [["a:test"]], "it waits");
+    assert_eq!(h.sub(two).state, State::Testing, "nothing passed it");
+    assert_eq!(jobs_since(&h, before).len(), 2);
+
+    see_through(&h, one);
+    see_through(&h, two);
+    for id in [one, two] {
+        assert_eq!(h.sub(id).state, State::Landed, "{:?}", h.sub(id));
+    }
+    assert_eq!(jobs_since(&h, before).len(), 2, "no third job");
+    assert!(signed_result(&h, one, "a:test") && signed_result(&h, two, "docs:lint"));
+    assert!(!signed_result(&h, two, "a:test"), "nothing of it is signed");
+    assert_eq!(unsigned_reads(&h), 0, "{:?}", h.events());
+}
+
+/// satisfies: `a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`,
+/// `every-required-check-has-a-verdict-before-the-branch-moves@0db17da10d2f`:
+/// where the submission ahead fails, or leaves the queue, the ones behind it
+/// are read again against what then stands before them. Each check that the
+/// third one changes runs in its new combination, and the second lands with
+/// no job for the check that only the first one changed.
+#[test]
+fn work_behind_one_that_fails_is_read_again() {
+    for leaves in [false, true] {
+        let h = with_docs(false);
+        h.w().fails_with("a:test", "a/lib", "broken");
+        let one = submit(&h, "unit/a", &[("a/lib", Some("broken"))]);
+        let two = submit(&h, "unit/docs", &[("docs/page", Some("words"))]);
+        let more = [("a/more", Some("1")), ("docs/more", Some("1"))];
+        let three = submit(&h, "unit/more", &more);
+        round(&h);
+        assert_eq!(open_runs(&h, two), [["a:test"]]);
+        assert_eq!(waiting(&h, three).len(), 2, "it changes both itself");
+        let before = h.w().launches().len();
+        if leaves {
+            let by = sluice_core::ops::Requester::Operator;
+            h.sluice().withdraw(one, &by).unwrap().unwrap();
+        }
+        see_through(&h, one);
+        assert_ne!(h.sub(one).state, State::Landed);
+        see_through(&h, two);
+        see_through(&h, three);
+        for id in [two, three] {
+            assert_eq!(h.sub(id).state, State::Landed, "{:?}", h.sub(id));
+        }
+        assert_eq!(
+            systems(&jobs_since(&h, before)),
+            [LINUX, LINUX, MACOS],
+            "no a:test of the second"
+        );
+        assert!(signed_result(&h, two, "docs:lint") && !signed_result(&h, two, "a:test"));
+        assert!(signed_result(&h, three, "docs:lint") && signed_result(&h, three, "a:test"));
+        assert_eq!(unsigned_reads(&h), 0, "{:?}", h.events());
+    }
+}
+
+/// satisfies: `a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`: a
+/// job starts at once for work behind another where what it changes since the
+/// other cannot be read.
+#[test]
+fn work_behind_another_that_cannot_be_read_starts_its_jobs() {
+    let h = with_docs(false);
+    h.w().reads_only_from(Some(&h.tip()));
+    let one = submit(&h, "unit/a", &[("a/lib", Some("a2"))]);
+    let two = submit(&h, "unit/docs", &[("docs/page", Some("words"))]);
+    round(&h);
+    h.w().reads_only_from(None);
+    let mut held: Vec<_> = waiting(&h, two).into_iter().map(|r| r.checks).collect();
+    held.sort_unstable();
+    assert_eq!(held, [["a:test"], ["docs:lint"]]);
+    run_jobs(&h, two);
+    see_through(&h, one);
+    see_through(&h, two);
+    assert_eq!(h.sub(two).state, State::Landed, "{:?}", h.sub(two));
+    assert!(signed_result(&h, two, "a:test"));
+}
+
+/// satisfies: `deepest-first-blames-only-after-the-skipped-candidates-have-verdicts@74b9f341039e`:
+/// where the deepest combination is tested first, nothing tests the one ahead
+/// of it, so a job starts for each check that the two change, and both land.
+#[test]
+fn the_deepest_combination_runs_what_the_one_ahead_of_it_changes() {
+    let h = with_docs(true);
+    let before = h.w().launches().len();
+    let one = submit(&h, "unit/a", &[("a/lib", Some("a2"))]);
+    let two = submit(&h, "unit/docs", &[("docs/page", Some("words"))]);
+    round(&h);
+    assert_eq!(systems(&jobs_since(&h, before)), [LINUX, MACOS]);
+    assert_eq!(waiting(&h, two).len(), 2, "both are of the deepest");
+    see_through(&h, two);
+    for id in [one, two] {
+        assert_eq!(h.sub(id).state, State::Landed, "{:?}", h.sub(id));
+    }
+    assert!(signed_result(&h, two, "a:test") && signed_result(&h, two, "docs:lint"));
 }
 
 /// satisfies: `a-run-whose-gate-never-started-blames-no-one@37faf01a03a0`,

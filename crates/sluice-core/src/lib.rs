@@ -247,6 +247,10 @@ pub struct Policies {
     /// the runner's own list there. A list refused, or a runner that could
     /// not be started, is asked again.
     missing: Used<(Rev, Vec<String>), Vec<String>>,
+    /// The checks that a change cannot alter, as a pool's start reads them
+    /// round after round while the work ahead has not landed. A reading that
+    /// failed is asked again.
+    unaffected: Used<ChangeKey, machine::checks::Unaffected>,
     /// The outcomes whose delivery is known to be done with.
     delivered: Delivered,
 }
@@ -285,6 +289,10 @@ impl Delivered {
 /// revision, at a submit the one the head was cut from, and that of the
 /// branch it follows.
 type SettingsKey = (Rev, String, Option<Rev>, Option<Rev>, Option<Rev>);
+
+/// What a reading of a change is a function of: the branch's revision, whose
+/// policy names the tests, the two revisions, and the required checks.
+type ChangeKey = (Rev, Rev, Rev, Vec<String>);
 
 /// What a reader keeps, by key, with the keys it used since the last pass.
 struct Used<K, V>(std::sync::Mutex<(BTreeMap<K, V>, BTreeSet<K>)>);
@@ -339,6 +347,7 @@ impl Policies {
         self.policies.next_pass();
         self.settings.next_pass();
         self.missing.next_pass();
+        self.unaffected.next_pass();
     }
 }
 
