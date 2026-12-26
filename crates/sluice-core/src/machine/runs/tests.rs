@@ -693,6 +693,7 @@ fn a_tag_of_a_pools_run_never_passes_for_a_check_that_did_not_finish() {
             task: "a:test".into(),
             reason: "its tool could not start".into(),
             key: None,
+            file: None,
         }];
     };
     let why = none("its tool could not start");

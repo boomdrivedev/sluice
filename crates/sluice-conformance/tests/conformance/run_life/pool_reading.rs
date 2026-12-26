@@ -9,7 +9,7 @@ use sluice_core::line::Line;
 use sluice_core::policy::POLICY_PATH;
 use sluice_core::records::{Candidate, CheckOutcome, Ended, Event, RunState, State, SystemRun};
 use sluice_core::{JobRead, JobStart, SignedResult, Unsigned};
-use sluice_seams::{Launch, Outcome, RunReport, RunRequest, StartFailed};
+use sluice_seams::{Launch, NotRun, Outcome, RunReport, RunRequest, StartFailed};
 
 use super::{candidates, forge_job, lead};
 
@@ -810,4 +810,86 @@ fn a_tag_with_a_check_that_its_job_never_finished_lands_nothing() {
         assert_eq!(follow[0].follows, Some(0));
         assert_eq!(follow[0].checks, held);
     }
+}
+
+/// Ends the job that holds `id`'s one waiting run by a report that says
+/// `a:test` has no result, with `left` of what its sign job left out.
+fn end_without_result(h: &Harness, id: u64, left: &[NotRun]) {
+    let report: RunReport = serde_json::from_value(serde_json::json!({
+        "tasks": [], "missing": ["a:test"], "not_run": [], "dependencies": [],
+        "failed_by": [], "timed_out": false, "detail": null, "kept_out": [],
+        "refusals_unread": null,
+        "executor": {
+            "kind": "open", "confined": false, "processors": null, "memory": null,
+            "network": null, "docker": false, "grant": null,
+        },
+    }))
+    .unwrap();
+    let read = JobRead {
+        report: Some(&report),
+        at: None,
+        start: JobStart::Started,
+        signature: None,
+    };
+    let job = claim(&waiting(h, id)[0]);
+    let why = "its job signed nothing of it";
+    assert!(lead(h)
+        .end_read(BRANCH, &job, &[], left, why, Unsigned::Uncounted, read)
+        .unwrap());
+}
+
+/// satisfies:
+/// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed@639a26718cf8`:
+/// a check that each job of a pool leaves with no result is sent to it three
+/// times and no more, and its submission is then sent back.
+#[test]
+fn a_check_that_three_jobs_leave_with_no_result_starts_no_fourth() {
+    let h = pooled(&[("a:test", MACOS)]);
+    covered(&h);
+    let (tip, before) = (h.tip(), h.w().launches().len());
+    let two = submit(&h, "unit/a", &[("a/lib", Some("a2"))]);
+    for jobs in 1..=3 {
+        round(&h);
+        round(&h);
+        assert_eq!(jobs_since(&h, before).len(), jobs);
+        end_without_result(&h, two, &[]);
+    }
+    for _ in 0..4 {
+        round(&h);
+    }
+    assert_eq!(jobs_since(&h, before).len(), 3, "no fourth job");
+    assert_eq!(h.sub(two).state, State::Failed, "{:?}", h.sub(two));
+    assert_eq!(h.tip(), tip, "nothing lands");
+}
+
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch@d74300f9b9c3`:
+/// where a pool's sign job says that the key of a check names a file that the
+/// combination does not hold, the branch waits and names the file, the
+/// submission is not blamed, and no other job starts for it.
+#[test]
+fn a_file_that_a_pools_job_finds_missing_holds_the_branch() {
+    let h = pooled(&[("a:test", MACOS)]);
+    covered(&h);
+    let (tip, before) = (h.tip(), h.w().launches().len());
+    let two = submit(&h, "unit/a", &[("a/lib", Some("a2"))]);
+    round(&h);
+    let left = NotRun {
+        task: "a:test".into(),
+        reason: "its key names a/gen.txt, which the tree does not hold".into(),
+        key: Some("9f86d081".into()),
+        file: Some("a/gen.txt".into()),
+    };
+    end_without_result(&h, two, &[left]);
+    for _ in 0..4 {
+        round(&h);
+    }
+    let hold = h.doc().key_held.expect("the branch holds");
+    assert_eq!(
+        (hold.check.as_str(), hold.file.as_str()),
+        ("a:test", "a/gen.txt")
+    );
+    assert_eq!(hold.ids, [two]);
+    assert!(!h.sub(two).state.is_out(), "{:?}", h.sub(two));
+    assert_eq!(jobs_since(&h, before).len(), 1, "one job alone");
+    assert_eq!(h.tip(), tip, "nothing lands");
 }

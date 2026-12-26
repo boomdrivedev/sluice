@@ -366,6 +366,7 @@ fn an_asked_check_goes_where_runs_on_says() {
         task: "b:e2e".into(),
         reason: "its machine stopped".into(),
         key: None,
+        file: None,
     };
     assert!(on(&h, "a")
         .end_claimed(

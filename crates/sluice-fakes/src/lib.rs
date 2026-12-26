@@ -2673,6 +2673,7 @@ impl World {
                     task: t.name.clone(),
                     reason: reason.clone(),
                     key: None,
+                    file: None,
                 });
                 continue;
             }
@@ -2712,6 +2713,7 @@ impl World {
                     task: t.name.clone(),
                     reason: format!("its dependency {d} could not run: {why}"),
                     key: None,
+                    file: None,
                 });
                 continue;
             }
@@ -2721,6 +2723,7 @@ impl World {
                     task: t.name.clone(),
                     reason,
                     key: None,
+                    file: None,
                 }),
                 Seen::Skipped => report.missing.push(t.name.clone()),
             }
@@ -5013,6 +5016,7 @@ impl Tests for FakeTests {
                          the record of {whose} is gone"
                     ),
                     key: Some(t.hash.clone()),
+                    file: None,
                 });
                 continue;
             }
@@ -5024,6 +5028,7 @@ impl Tests for FakeTests {
                          its record is not in {store}"
                     ),
                     key: Some(t.hash.clone()),
+                    file: None,
                 }),
                 None => proof.proven.push(t.task.clone()),
             }
@@ -5086,6 +5091,7 @@ impl Tests for FakeTests {
                     task: t.task.clone(),
                     reason: "it passed, but nothing the run job handed over proves it ran".into(),
                     key: Some(t.hash.clone()),
+                    file: None,
                 });
             }
         }
@@ -7246,6 +7252,7 @@ mod tests {
                 task: "root:integration".into(),
                 reason: "its dependency api:integration could not run: exited 77".into(),
                 key: None,
+                file: None,
             }]
         );
 
@@ -7337,6 +7344,7 @@ mod tests {
                          its record is not in /the/store"
                     .into(),
                 key: Some(b.hash.clone()),
+                file: None,
             }]
         );
         f.world.keeps_no_proof(None);

@@ -3079,6 +3079,7 @@ mod tests {
                 task: "a:test".into(),
                 reason: why.into(),
                 key: None,
+                file: None,
             }],
         });
         let v = serde_json::to_value(&lost).unwrap();

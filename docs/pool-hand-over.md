@@ -296,7 +296,9 @@ Beside the results, the predicate holds what the leading host needs of the
 run, so that it reads no report:
 
 - `left`: each check without a result, with why. Its words are cut at 200
-  characters.
+  characters. A check whose key names a file that the combination does not
+  hold has that file as `file`: the branch then waits, and no submission is
+  blamed.
 - `missing`: the checks that the run left without a result.
 - `failed_by`: which tasks failed a check that depends on them.
 - `never_cached`: the tasks that the runner never caches.

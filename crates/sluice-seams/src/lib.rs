@@ -1154,6 +1154,11 @@ pub struct NotRun {
     /// and reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// The file that the check's key names and that the combination's tree
+    /// does not hold, where that is why. It holds the branch and blames no
+    /// one (`a-key-the-tree-does-not-bear-out-holds-the-branch`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 /// What a finished run's place proves of it. `proven` holds the tasks
@@ -4095,6 +4100,7 @@ mod tests {
                 task: "root:all".into(),
                 reason: "exited 77".into(),
                 key: None,
+                file: None,
             }],
             ..report()
         };

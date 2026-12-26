@@ -2241,6 +2241,18 @@ impl Sluice<'_> {
             .filter(|s| of_run(&s.check) || (failed_by.is_none() && s.outcome == Outcome::Fail))
             .collect();
         let left: Vec<&NotRun> = left.iter().filter(|n| of_run(&n.task)).collect();
+        // The branch holds on the first, a check of the run's where one is.
+        let mut lacking: Vec<sluice_seams::Refused> = left
+            .iter()
+            .filter(|n| n.file.is_some())
+            .map(|n| sluice_seams::Refused {
+                task: n.task.clone(),
+                key: n.key.clone().unwrap_or_default(),
+                why: n.reason.clone(),
+                file: n.file.clone(),
+            })
+            .collect();
+        lacking.sort_by_key(|r| !named.holds(&r.task));
         let report = read.report.cloned().map(|mut r| {
             r.missing.retain(|t| named.holds(t));
             r.not_run.retain(|n| of_run(&n.task));
@@ -2283,7 +2295,16 @@ impl Sluice<'_> {
                 left: false,
                 how: How::Job(Box::new(job.clone())),
             };
-            let (changes, begun) = self.end_in(l, &self.now(), end)?;
+            let place = end.run.run;
+            let now = self.now();
+            let (changes, begun) = self.end_in(l, &now, end)?;
+            if !lacking.is_empty() && !c.asked() {
+                let lacks = holds::Lacks {
+                    combination: c.id.clone(),
+                    lacking: vec![(place, lacking.clone())],
+                };
+                self.settle(l, &now, Request::Lacks(lacks))?;
+            }
             Ok((!changes.is_empty(), begun))
         })?;
         if let (true, Some(pool), Some(failed)) = (begun, &pool, &unstarted) {
@@ -3558,6 +3579,7 @@ impl Sluice<'_> {
                     task,
                     reason: reason.clone(),
                     key: None,
+                    file: None,
                 }),
         );
         Ok(report)
@@ -6451,6 +6473,7 @@ fn unstarted(checks: &[String], kind: &str, reason: String) -> RunReport {
                 task: task.clone(),
                 reason: reason.clone(),
                 key: None,
+                file: None,
             })
             .collect(),
         dependencies: Vec::new(),

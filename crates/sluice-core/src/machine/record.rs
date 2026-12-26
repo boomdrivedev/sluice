@@ -1152,6 +1152,7 @@ fn left_not_run(ended: &Ended) -> Vec<NotRun> {
             task: task.clone(),
             reason: why.clone(),
             key: None,
+            file: None,
         }),
         _ => None,
     });
@@ -1406,6 +1407,7 @@ fn not_run_of(n: &v8::NotRun) -> NotRun {
         task: n.task.0.clone(),
         reason: n.reason.0.clone(),
         key: n.key.0.clone(),
+        file: None,
     }
 }
 

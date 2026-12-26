@@ -177,6 +177,7 @@ pub(super) fn reported(
                 task: check.clone(),
                 reason: verdict::NO_OUTCOME.into(),
                 key: None,
+                file: None,
             });
         }
     }
@@ -244,6 +245,7 @@ fn not_run_of(r: &Refused) -> NotRun {
         task: r.task.clone(),
         reason: r.why.clone(),
         key: Some(r.key.clone()),
+        file: None,
     }
 }
 
@@ -356,6 +358,7 @@ fn not_borne_out(
                 task: t.task.clone(),
                 reason: why,
                 key,
+                file: None,
             });
         }
     }
@@ -520,6 +523,7 @@ pub(super) fn job_ended(
                 task: check.clone(),
                 reason: job.why.clone(),
                 key: None,
+                file: None,
             });
             CheckOutcome::None {
                 why: job.why.clone(),
@@ -545,6 +549,9 @@ pub(super) fn job_ended(
     let reported = job.report.is_some() && !judged;
     if reported {
         none = unjudged_in(&outcomes);
+        // One whose key names a file that the tree does not hold holds the
+        // branch instead ([`super::holds::lacks`]). An ask holds none.
+        none.retain(|n| c.asked() || !lacks_a_file(job, &n.task));
     }
     let mut failed = Vec::new();
     if (job.unsigned == Unsigned::Lost || reported) && !none.is_empty() {
@@ -585,6 +592,12 @@ pub(super) fn job_ended(
         read: None,
         page: job.at.clone(),
     }
+}
+
+/// Whether `job` left `check` out for a file that its key names and that the
+/// combination's tree does not hold.
+fn lacks_a_file(job: &JobEnd, check: &str) -> bool {
+    job.left.iter().any(|n| n.task == check && n.file.is_some())
 }
 
 /// Records each result that the sign job of `job` signed, and its
@@ -694,6 +707,7 @@ fn leave_unfinished(
         task: task.clone(),
         reason: job.why.clone(),
         key: None,
+        file: None,
     }));
     if report.timed_out {
         left.extend(lost(given, &job.why));

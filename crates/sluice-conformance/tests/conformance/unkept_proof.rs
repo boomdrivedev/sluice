@@ -169,6 +169,7 @@ fn a_pass_nothing_proves_has_no_outcome_and_runs_again() {
                     task: t.to_string(),
                     reason: WHY.into(),
                     key: Some(key_of(&h, t)),
+                    file: None,
                 })
                 .collect(),
         }]

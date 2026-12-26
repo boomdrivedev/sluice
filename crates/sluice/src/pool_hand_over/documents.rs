@@ -417,12 +417,20 @@ pub fn results_of(
                 task: t.task.clone(),
                 reason,
                 key: Some(t.hash.clone()),
+                file: lacking(proof, &t.task),
             }),
             None => results.push(result(t)),
         }
     }
     left.extend(report.not_run.iter().filter(|n| holds(&n.task)).cloned());
     (results, left)
+}
+
+/// The file that the key of `task` names and that the combination's tree does
+/// not hold, where `proof` was refused for one.
+fn lacking(proof: &Proof, task: &str) -> Option<String> {
+    let refused = proof.refused.iter().find(|r| r.task == task);
+    refused.and_then(|r| r.file.clone())
 }
 
 /// Why `proof` does not bear out the key of `task`.
@@ -1133,7 +1141,7 @@ mod tests {
                     task: "c:test".into(),
                     key: "cc33".into(),
                     why: "the tree gives another key".into(),
-                    file: None,
+                    file: Some("c/in.txt".into()),
                 }],
                 ..proven(&["a:test", "b:test", "d:test"])
             };
@@ -1151,6 +1159,8 @@ mod tests {
                     ("d:test", "its run did not hold it"),
                 ]
             );
+            let files: Vec<Option<&str>> = left.iter().map(|n| n.file.as_deref()).collect();
+            assert_eq!(files, [Some("c/in.txt"), None]);
 
             let files = kit.state().join("files");
             fs::create_dir_all(files.join("aa11.d")).unwrap();
@@ -1212,6 +1222,7 @@ mod tests {
             task: "d:test".into(),
             reason: "w".repeat(REASON_MOST + 1),
             key: None,
+            file: None,
         }];
         let signed = SignedRun::reported(run(results), left, &report);
         let to_sign = signed.to_sign().unwrap();

@@ -1376,6 +1376,7 @@ fn read_report(
                         task: a.target.to_string(),
                         reason: not_run_reason(code),
                         key: None,
+                        file: None,
                     });
                     continue;
                 }
@@ -1432,6 +1433,7 @@ fn read_report(
                     not_run_reason(code)
                 ),
                 key: None,
+                file: None,
             });
         }
     }
@@ -3599,6 +3601,7 @@ mod tests {
                          which [tests] not_run names: it could not run here"
                     .into(),
                 key: None,
+                file: None,
             }]
         );
     }
@@ -4935,6 +4938,7 @@ mod tests {
                             r.own().display()
                         ),
                         key: Some(r.alpha.clone()),
+                        file: None,
                     }]
                 );
             })
@@ -4966,6 +4970,7 @@ mod tests {
                             r.own().display()
                         ),
                         key: Some(r.alpha.clone()),
+                        file: None,
                     }]
                 );
             })

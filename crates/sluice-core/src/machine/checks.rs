@@ -22,6 +22,7 @@ pub(crate) fn unjudged_in(outcomes: &BTreeMap<String, CheckOutcome>) -> Vec<NotR
             task: task.clone(),
             reason: why.clone(),
             key: None,
+            file: None,
         }),
         _ => None,
     };
@@ -229,6 +230,7 @@ pub(crate) fn lost(checks: &[String], why: &str) -> Vec<NotRun> {
             task: task.clone(),
             reason: why.into(),
             key: None,
+            file: None,
         })
         .collect()
 }

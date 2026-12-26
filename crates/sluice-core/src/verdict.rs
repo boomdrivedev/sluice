@@ -460,6 +460,7 @@ pub fn read(
                     )
                 },
                 key: None,
+                file: None,
             });
         } else {
             // A task the check was failed by that the run gave no
@@ -479,6 +480,7 @@ pub fn read(
                 task: task.clone(),
                 reason: NO_OUTCOME.into(),
                 key: None,
+                file: None,
             });
         }
     }
@@ -498,6 +500,7 @@ pub fn read(
                 task: check.clone(),
                 reason: NO_OUTCOME.into(),
                 key: None,
+                file: None,
             });
         }
     }
@@ -1828,6 +1831,7 @@ mod tests {
                          as flaky = \"pass\" reads a key with a pass and a fail"
                     .into(),
                 key: None,
+                file: None,
             }]
         );
     }

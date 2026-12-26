@@ -2983,6 +2983,7 @@ impl Tests for Checks {
                         store.display()
                     ),
                     key: Some(missing.key.clone()),
+                    file: None,
                 });
                 continue;
             }
@@ -3109,6 +3110,7 @@ impl Tests for Checks {
                              moon's manifest of {whose} is not among what it kept"
                         ),
                         key: Some(missing.key.clone()),
+                        file: None,
                     });
                 }
                 continue;
@@ -3544,6 +3546,7 @@ fn killed_for_memory(mut report: RunReport, kill: &crate::cgroups::MemoryKill) -
                 task,
                 reason: reason.clone(),
                 key: None,
+                file: None,
             }),
     );
     report
@@ -3565,6 +3568,7 @@ fn command_result(meta: &Meta, ended: &Ended) -> (Vec<TaskResult>, Vec<NotRun>) 
                 task: t.clone(),
                 reason: not_run_reason(code),
                 key: None,
+                file: None,
             })
             .collect();
         return (Vec::new(), not_run);
@@ -3607,6 +3611,7 @@ fn could_not_start(meta: &Meta, why: &str) -> Vec<NotRun> {
             task: t.clone(),
             reason: why.to_string(),
             key: None,
+            file: None,
         })
         .collect()
 }
