@@ -70,7 +70,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use chrono::{DateTime, Utc};
 use sluice_core::preview::AskRelease;
 use sluice_core::Sluice;
-use sluice_seams::{Asked, PreviewPlace};
+use sluice_seams::{Asked, PreviewEnd, PreviewPlace};
 use sluice_store::drive::{Drive, PreviewAsk, Served};
 use tokio_util::sync::CancellationToken;
 use weir_resident::tasks::Tasks as Resident;
@@ -314,8 +314,7 @@ impl Asks {
                         "no repository named {} is held with sluice on this host",
                         ask.repository
                     );
-                    self.stores
-                        .decline(drive, &ask.repository, &ask.preview, &lacks);
+                    self.stores.decline(drive, &ask, &lacks);
                 }
             }
         }
@@ -501,11 +500,7 @@ impl Asks {
                         Some(name) => self.release(s, repository, &open, &name),
                         None => true,
                     };
-                    if let_go
-                        && self
-                            .stores
-                            .end_unstarted(&open.drive, &open.ask.repository, &id)
-                    {
+                    if let_go && self.stores.end_unstarted(&open.drive, &open.ask) {
                         self.settle(&id);
                     }
                 }
@@ -531,7 +526,12 @@ impl Asks {
     /// Releases the preview `name` made for `open`, as `sluice release`
     /// does: whether it is released. A release that fails is said once.
     fn release(&self, s: &Sluice<'_>, repository: &Path, open: &Open, name: &str) -> bool {
-        match s.release_asked(name) {
+        // Its stop is why it ends, though its lease ended meanwhile.
+        let end = match open.stopped() {
+            true => PreviewEnd::Stopped,
+            false => PreviewEnd::Expired,
+        };
+        match s.release_asked(name, end) {
             Ok(AskRelease::Released) => true,
             Ok(AskRelease::Left | AskRelease::NotAsked) => false,
             Err(e) => {
@@ -561,10 +561,7 @@ impl Asks {
                 refused: Some((_, words)),
                 ..
             }) => {
-                if self
-                    .stores
-                    .decline(&open.drive, &open.ask.repository, id, &words)
-                {
+                if self.stores.decline(&open.drive, &open.ask, &words) {
                     log(&format!(
                         "{}: declined the preview asked as {id}: {words}",
                         repository.display()
@@ -688,7 +685,7 @@ async fn follow(
 mod tests {
     use std::time::Duration;
 
-    use sluice_events::{v2, v3};
+    use sluice_events::v8;
     use sluice_store::Event;
     use weir_resident::kit::Kit;
 
@@ -701,15 +698,19 @@ mod tests {
     /// An ask of `repository`'s `main` at a revision, naming `host`, its
     /// lease ending at `lease`.
     fn asked(repository: &str, host: &str, lease: DateTime<Utc>) -> Event {
-        Event::PreviewAsked(v3::PreviewAsked {
-            preview: v3::Preview(ASKED.into()),
-            repository: v3::Repository(repository.into()),
-            branch: v3::Branch("main".into()),
-            revision: v3::Revision("9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into()),
-            host: v3::Host(host.into()),
-            member: v3::Member("mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into()),
-            asked_at: "2026-12-08T10:00:00Z".into(),
+        Event::PreviewRequested(v8::PreviewRequested {
+            at: "2026-12-08T10:00:00Z".into(),
+            branch: "main".into(),
+            branch_has_remote: true,
+            cause: "the cloud's request".into(),
+            event_id: "0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91".into(),
             expires_at: lease.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            host: "the cloud".into(),
+            preview_id: ASKED.into(),
+            repository: repository.into(),
+            requested_by_member: "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into(),
+            requested_host: host.into(),
+            revision: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into(),
         })
     }
 
@@ -829,7 +830,7 @@ mod tests {
             f.commit(&kit, vec![asked("o/r", other, f.later(2))]).await;
             assert_eq!(f.woken(), Vec::<PathBuf>::new());
             assert!(f.asks.of(Path::new("/r")).is_empty());
-            assert_eq!(names(&f.events(&kit).await), ["v3.PreviewAsked"]);
+            assert_eq!(names(&f.events(&kit).await), ["v8.PreviewRequested"]);
             f.shut(&kit).await;
         });
     }
@@ -846,9 +847,12 @@ mod tests {
                 .await;
             assert_eq!(f.woken(), Vec::<PathBuf>::new());
             let events = f.events(&kit).await;
-            assert_eq!(names(&events), ["v3.PreviewAsked", "v3.PreviewDeclined"]);
-            let lacks = events[1].1["lacks"].as_str().unwrap();
-            assert!(lacks.contains("o/studio"), "{lacks}");
+            assert_eq!(
+                names(&events),
+                ["v8.PreviewRequested", "v8.PreviewDeclined"]
+            );
+            let reason = events[1].1["reason"].as_str().unwrap();
+            assert!(reason.contains("o/studio"), "{reason}");
             f.shut(&kit).await;
         });
     }
@@ -858,13 +862,16 @@ mod tests {
     fn row(preview: &str, started: bool) -> PreviewAsk {
         PreviewAsk {
             preview: preview.into(),
+            event_id: "0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91".into(),
             repository: "atlas".into(),
             branch: "main".into(),
+            branch_has_remote: true,
             revision: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into(),
             host: HOST.into(),
             asked_at: "2026-12-08T10:00:00Z".into(),
             expires_at: "2099-12-08T12:00:00Z".into(),
             stop_asked_at: None,
+            stop_event_id: None,
             started_at: started.then(|| "2026-12-08T10:00:05Z".into()),
         }
     }
@@ -930,8 +937,8 @@ mod tests {
             assert!(asks.left(&atlas));
             assert_eq!(of(&asks), [ASKED]);
             let events = stores.events(&d1).unwrap();
-            assert_eq!(names(&events), ["v3.PreviewDeclined"]);
-            assert_eq!(events[0].1["preview"], new);
+            assert_eq!(names(&events), ["v8.PreviewDeclined"]);
+            assert_eq!(events[0].1["preview_id"], new);
 
             host.registers("acct-1", "[\"acme/atlas\"]");
             assert_eq!(asks.read(&d1, vec![row(ASKED, true)], &find), served);
@@ -983,13 +990,17 @@ mod tests {
     fn a_lease_timer_wakes_its_repository() {
         weir_resident::kit::run(crate::kit_setup(), |kit| async move {
             let f = following(&kit);
-            let started = Event::PreviewStarted(v2::PreviewStarted {
-                repository: v2::Repository("o/r".into()),
-                branch: v2::Branch("main".into()),
-                preview: v2::Preview(ASKED.into()),
-                revision: v2::Revision("9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into()),
-                addresses: Default::default(),
-                started_at: "2026-12-08T10:00:05Z".into(),
+            let started = Event::V8PreviewStarted(v8::PreviewStarted {
+                addresses: Vec::new(),
+                at: "2026-12-08T10:00:05Z".into(),
+                branch: "main".into(),
+                branch_has_remote: true,
+                cause: "0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91".into(),
+                event_id: "0190b1c2-0064-7c3e-9e21-4f0d6b7c8a91".into(),
+                host: "studio".into(),
+                preview_id: ASKED.into(),
+                repository: "o/r".into(),
+                revision: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into(),
             });
             // Before the watch's minute, which wakes it too.
             let lease = (f.clock)() + chrono::TimeDelta::seconds(30);

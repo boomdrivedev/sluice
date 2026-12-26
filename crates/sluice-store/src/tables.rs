@@ -1,10 +1,11 @@
 //! The store's tables, sluice's own: one for each event of a branch's
 //! records, each keyed by what names its record, and a materializer for
 //! each event that writes its row by its key, replacing the row it finds,
-//! so an event read twice leaves one row; one of previews, whose start
-//! writes its row and whose up and end set their columns of it; and one of
-//! the asks of a preview, `preview_asks`, keyed by the preview's id. An
-//! ask's row is written by its `v3.PreviewAsked` and holds what became of
+//! so an event read twice leaves one row; one of previews, whose
+//! `v8.PreviewStarted` writes its row and whose `v8.PreviewReady` and
+//! `v8.PreviewEnded` set their columns of it; and one of the asks of a
+//! preview, `preview_asks`, keyed by the preview's id. An ask's row is
+//! written by its `v8.PreviewRequested` and holds what became of
 //! the ask: its stop's time, its decline's time and words, and its
 //! preview's start and end, each fact keeping its first write, as the
 //! cloud's tables do. An event of a preview that no ask named writes no
@@ -44,7 +45,7 @@ use livestore_schema::{
 };
 use serde_json::{json, Value};
 
-use sluice_events::{v1, v2, v3, v4, v5, v7};
+use sluice_events::{v1, v4, v5, v7, v8};
 
 /// Each submission, by its repository, branch and number.
 pub static SUBMISSIONS: LazyLock<Table> = LazyLock::new(|| {
@@ -106,39 +107,43 @@ pub static LANDINGS: LazyLock<Table> = LazyLock::new(|| {
         .column(Column::text("landed_at"))
 });
 
-/// Each preview, by its id: where it started, when it came up and how it
-/// ended, the last three empty until its up and its end.
+/// Each preview, by its id: where it started, when it was ready and why it
+/// ended, the last three empty until it is ready and its end.
 pub static PREVIEWS: LazyLock<Table> = LazyLock::new(|| {
     Table::new("previews")
         .column(Column::text("preview").primary_key())
         .column(Column::text("repository"))
         .column(Column::text("branch"))
+        .column(Column::integer("branch_has_remote"))
         .column(Column::text("revision"))
         .column(Column::json("addresses"))
         .column(Column::text("started_at"))
-        .column(Column::text("up_at").nullable())
+        .column(Column::text("ready_at").nullable())
         .column(Column::text("ended_at").nullable())
-        .column(Column::text("how").nullable())
+        .column(Column::text("reason").nullable())
 });
 
 /// Each ask of a preview that a drive's store holds, by the preview's id:
-/// what it asks for, and once their events come, when it was stopped, when
-/// it was declined and for what, and when its preview started and ended,
-/// those last five empty until then. An ask is open while it holds no
+/// its event's id and what it asks for, and once their events come, when it
+/// was stopped and by which event, when it was declined and why, and when
+/// its preview started and ended, those last six empty until then. An ask is open while it holds no
 /// decline and no end.
 pub static PREVIEW_ASKS: LazyLock<Table> = LazyLock::new(|| {
     Table::new("preview_asks")
         .column(Column::text("preview").primary_key())
+        .column(Column::text("event_id"))
         .column(Column::text("repository"))
         .column(Column::text("branch"))
+        .column(Column::integer("branch_has_remote"))
         .column(Column::text("revision"))
         .column(Column::text("host"))
         .column(Column::text("member"))
         .column(Column::text("asked_at"))
         .column(Column::text("expires_at"))
         .column(Column::text("stop_asked_at").nullable())
+        .column(Column::text("stop_event_id").nullable())
         .column(Column::text("declined_at").nullable())
-        .column(Column::text("lacks").nullable())
+        .column(Column::text("reason").nullable())
         .column(Column::text("started_at").nullable())
         .column(Column::text("ended_at").nullable())
 });
@@ -179,8 +184,8 @@ pub static QUARANTINE: LazyLock<Table> = LazyLock::new(|| {
 });
 
 /// The store's LiveStore schema: its nine tables, the materializer of
-/// each event of versions 1 to 3, 5 and 6, and the four events of version 4,
-/// which write no row. It is not yet built: weir adds its table of the
+/// each event of version 1, of a preview and of versions 5 and 7, and the
+/// four events of version 4, which write no row. It is not yet built: weir adds its table of the
 /// build to it, and builds it, at the opening
 /// (`a-copy-names-its-build-by-the-default-of-an-empty-build-table`).
 pub fn schema() -> SchemaBuilder {
@@ -218,7 +223,7 @@ pub(crate) fn schema_of_version_3() -> SchemaBuilder {
     asks(previews(records(Schema::builder()), Some(&PREVIEW_ASKS)))
 }
 
-/// The schema of a store that sluice made before version 3: the tables of
+/// The schema of a store that sluice made before asks: the tables of
 /// a branch's records and of previews, and their materializers.
 #[cfg(test)]
 pub(crate) fn schema_of_version_2() -> SchemaBuilder {
@@ -323,22 +328,23 @@ fn records(builder: SchemaBuilder) -> SchemaBuilder {
         })
 }
 
-/// The table of previews, and the materializer of each event of version 2,
-/// whose start and end also set their columns of the row of an ask in
+/// The table of previews, and the materializer of each event of a preview
+/// that a host makes, whose start and end also set their columns of the row of an ask in
 /// `asks`, where it is given.
 fn previews(builder: SchemaBuilder, asks: Option<&'static Table>) -> SchemaBuilder {
     let previews = &*PREVIEWS;
     builder
         .table(previews.clone())
         // A start writes its row by its key, and a start read again keeps
-        // the row's up and end.
-        .materialize::<v2::PreviewStarted, _>(move |e, _| {
+        // when it was ready and its end.
+        .materialize::<v8::PreviewStarted, _>(move |e, _| {
             let started = [
-                ("repository", json!(e.repository.0)),
-                ("branch", json!(e.branch.0)),
-                ("revision", json!(e.revision.0)),
+                ("repository", json!(e.repository)),
+                ("branch", json!(e.branch)),
+                ("branch_has_remote", json!(i64::from(e.branch_has_remote))),
+                ("revision", json!(e.revision)),
                 ("addresses", json!(e.addresses)),
-                ("started_at", json!(e.started_at)),
+                ("started_at", json!(e.at)),
             ];
             let update = started
                 .iter()
@@ -346,27 +352,27 @@ fn previews(builder: SchemaBuilder, asks: Option<&'static Table>) -> SchemaBuild
                 .collect();
             let row = sql(previews
                 .query()
-                .insert(std::iter::once(("preview", json!(e.preview.0))).chain(started))
+                .insert(std::iter::once(("preview", json!(e.preview_id))).chain(started))
                 .on_conflict(&["preview"], OnConflict::Update(update))
                 .as_sql())?;
-            statements(row, asks, &e.preview.0, "started_at", &e.started_at)
+            statements(row, asks, &e.preview_id, "started_at", &e.at)
         })
-        // An up and an end set their columns of the row of their preview,
+        // A preview that is ready and an end set their columns of the row of their preview,
         // and write nothing where no start wrote one.
-        .materialize::<v2::PreviewUp, _>(move |e, _| {
+        .materialize::<v8::PreviewReady, _>(move |e, _| {
             sql(previews
                 .query()
-                .update([("up_at", json!(e.up_at))])
-                .where_eq("preview", json!(e.preview.0))
+                .update([("ready_at", json!(e.at))])
+                .where_eq("preview", json!(e.preview_id))
                 .as_sql())
         })
-        .materialize::<v2::PreviewEnded, _>(move |e, _| {
+        .materialize::<v8::PreviewEnded, _>(move |e, _| {
             let row = sql(previews
                 .query()
-                .update([("ended_at", json!(e.ended_at)), ("how", json!(e.how))])
-                .where_eq("preview", json!(e.preview.0))
+                .update([("ended_at", json!(e.at)), ("reason", json!(e.reason))])
+                .where_eq("preview", json!(e.preview_id))
                 .as_sql())?;
-            statements(row, asks, &e.preview.0, "ended_at", &e.ended_at)
+            statements(row, asks, &e.preview_id, "ended_at", &e.at)
         })
 }
 
@@ -387,41 +393,47 @@ fn statements(
     Ok(statements)
 }
 
-/// The table of the asks of a preview, and the materializer of each event
-/// of version 3. An ask writes its row where none has its key, and a stop
+/// The table of the asks of a preview, and the materializer of an ask, its
+/// stop and its decline. An ask writes its row where none has its key, and a stop
 /// and a decline set their columns of it where they hold nothing, so each
 /// fact keeps its first write.
 fn asks(builder: SchemaBuilder) -> SchemaBuilder {
     let asks = &*PREVIEW_ASKS;
     builder
         .table(asks.clone())
-        .materialize::<v3::PreviewAsked, _>(move |e, _| {
+        .materialize::<v8::PreviewRequested, _>(move |e, _| {
             sql(asks
                 .query()
                 .insert([
-                    ("preview", json!(e.preview.0)),
-                    ("repository", json!(e.repository.0)),
-                    ("branch", json!(e.branch.0)),
-                    ("revision", json!(e.revision.0)),
-                    ("host", json!(e.host.0)),
-                    ("member", json!(e.member.0)),
-                    ("asked_at", json!(e.asked_at)),
+                    ("preview", json!(e.preview_id)),
+                    ("event_id", json!(e.event_id)),
+                    ("repository", json!(e.repository)),
+                    ("branch", json!(e.branch)),
+                    ("branch_has_remote", json!(i64::from(e.branch_has_remote))),
+                    ("revision", json!(e.revision)),
+                    ("host", json!(e.requested_host)),
+                    ("member", json!(e.requested_by_member)),
+                    ("asked_at", json!(e.at)),
                     ("expires_at", json!(e.expires_at)),
                 ])
                 .on_conflict(&["preview"], OnConflict::Ignore)
                 .as_sql())
         })
-        .materialize::<v3::PreviewStopAsked, _>(move |e, _| {
-            first(asks, &e.preview.0, [("stop_asked_at", json!(e.asked_at))])
-        })
-        .materialize::<v3::PreviewDeclined, _>(move |e, _| {
+        .materialize::<v8::PreviewStopRequested, _>(move |e, _| {
             first(
                 asks,
-                &e.preview.0,
+                &e.preview_id,
                 [
-                    ("declined_at", json!(e.declined_at)),
-                    ("lacks", json!(e.lacks)),
+                    ("stop_asked_at", json!(e.at)),
+                    ("stop_event_id", json!(e.event_id)),
                 ],
+            )
+        })
+        .materialize::<v8::PreviewDeclined, _>(move |e, _| {
+            first(
+                asks,
+                &e.preview_id,
+                [("declined_at", json!(e.at)), ("reason", json!(e.reason))],
             )
         })
 }
@@ -633,7 +645,7 @@ mod tests {
     use weir_resident::store::OpenStore;
 
     use sluice_events::Event;
-    use sluice_events::{v1, v2, v3, v5};
+    use sluice_events::{v1, v5, v8};
 
     /// `events` committed to `store`, once its leader holds them.
     async fn commit(store: &OpenStore, events: Vec<Event>) {
@@ -648,6 +660,37 @@ mod tests {
     fn example_of<T: serde::de::DeserializeOwned>(version: u32, event: &str, n: usize) -> T {
         let file = crate::published::file(version, event);
         serde_json::from_value(file["examples"][n].clone()).unwrap()
+    }
+
+    /// The example of the preview event `event`, at `at`.
+    fn of_preview<T: serde::de::DeserializeOwned>(event: &str, at: &str) -> T {
+        let mut example = crate::published::file(8, event)["examples"][0].clone();
+        example["at"] = json!(at);
+        serde_json::from_value(example).unwrap()
+    }
+
+    fn started(at: &str) -> v8::PreviewStarted {
+        of_preview("PreviewStarted", at)
+    }
+
+    fn ready(at: &str) -> Event {
+        Event::PreviewReady(of_preview("PreviewReady", at))
+    }
+
+    fn ended(at: &str) -> Event {
+        Event::V8PreviewEnded(of_preview("PreviewEnded", at))
+    }
+
+    fn asked() -> v8::PreviewRequested {
+        of_preview("PreviewRequested", "2026-12-25T10:00:00Z")
+    }
+
+    fn stop(at: &str) -> v8::PreviewStopRequested {
+        of_preview("PreviewStopRequested", at)
+    }
+
+    fn declined(at: &str) -> v8::PreviewDeclined {
+        of_preview("PreviewDeclined", at)
     }
 
     fn each_event() -> Vec<Event> {
@@ -761,79 +804,71 @@ mod tests {
         });
     }
 
-    /// A preview's start, up and end make one row, which the up and the
-    /// end fill in.
+    /// A preview's start, its being ready and its end make one row, which the
+    /// last two fill in.
     #[test]
     fn a_previews_events_make_one_row() {
         crate::drive::tests::run(|kit| async move {
             let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
-            let started: v2::PreviewStarted = example_of(2, "PreviewStarted", 0);
-            commit(&store, vec![Event::PreviewStarted(started.clone())]).await;
+            let started = started("2026-12-25T10:00:05Z");
+            commit(&store, vec![Event::V8PreviewStarted(started.clone())]).await;
             let row = json!({
-                "preview": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
-                "repository": "o/r",
+                "preview": "pv4",
+                "repository": "acme/shop",
                 "branch": "main",
-                "revision": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
-                "addresses": "{\"api\":\"http://localhost:20001/docs\",\"web\":\"https://web-9e8d7c6--main--r.localhost\"}",
-                "started_at": "2026-11-30T09:26:10Z",
-                "up_at": null,
+                "branch_has_remote": 1,
+                "revision": "9b2d7c1e0f3a4b5c6d7e8f901a2b3c4d5e6f7a8b",
+                "addresses": "[\"http://localhost:20001\"]",
+                "started_at": "2026-12-25T10:00:05Z",
+                "ready_at": null,
                 "ended_at": null,
-                "how": null,
+                "reason": null,
             });
             assert_eq!(rows(&store, "previews"), std::slice::from_ref(&row));
-            commit(
-                &store,
-                vec![Event::PreviewUp(example_of(2, "PreviewUp", 0))],
-            )
-            .await;
-            commit(
-                &store,
-                vec![Event::PreviewEnded(example_of(2, "PreviewEnded", 0))],
-            )
-            .await;
-            let mut ended = row;
-            ended["up_at"] = json!("2026-11-30T09:26:48Z");
-            ended["ended_at"] = json!("2026-11-30T11:40:02Z");
-            ended["how"] = json!("released");
-            assert_eq!(rows(&store, "previews"), [ended.clone()]);
-            // A start read again keeps the row's up and end.
-            commit(&store, vec![Event::PreviewStarted(started)]).await;
-            assert_eq!(rows(&store, "previews"), [ended]);
+            commit(&store, vec![ready("2026-12-25T10:00:48Z")]).await;
+            commit(&store, vec![ended("2026-12-25T11:40:02Z")]).await;
+            let mut whole = row;
+            whole["ready_at"] = json!("2026-12-25T10:00:48Z");
+            whole["ended_at"] = json!("2026-12-25T11:40:02Z");
+            whole["reason"] = json!("stopped");
+            assert_eq!(rows(&store, "previews"), [whole.clone()]);
+            // A start read again keeps when the row was ready and its end.
+            commit(&store, vec![Event::V8PreviewStarted(started)]).await;
+            assert_eq!(rows(&store, "previews"), [whole]);
         });
     }
 
-    /// An up or an end of a preview with no start writes no row.
+    /// A preview ready or ended with no start writes no row.
     #[test]
-    fn an_up_or_an_end_with_no_start_writes_no_row() {
+    fn a_ready_or_an_end_with_no_start_writes_no_row() {
         crate::drive::tests::run(|kit| async move {
             let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             commit(
                 &store,
-                vec![
-                    Event::PreviewUp(example_of(2, "PreviewUp", 1)),
-                    Event::PreviewEnded(example_of(2, "PreviewEnded", 1)),
-                ],
+                vec![ready("2026-12-25T10:00:48Z"), ended("2026-12-25T11:40:02Z")],
             )
             .await;
             assert_eq!(rows(&store, "previews"), Vec::<Value>::new());
         });
     }
 
-    /// The row of the ask of version 3's first examples, as its ask alone
-    /// writes it.
+    /// The row of [`asked`], as its ask alone writes it.
     fn asked_row() -> Value {
         json!({
-            "preview": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
-            "repository": "o/r",
+            "preview": "pv4",
+            "event_id": "0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91",
+            "repository": "acme/shop",
             "branch": "main",
-            "revision": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
-            "host": "hst-0123456789abcdef0123456789abcdef",
-            "member": "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f",
-            "asked_at": "2026-12-08T10:00:00Z",
-            "expires_at": "2026-12-08T12:00:00Z",
+            "branch_has_remote": 1,
+            "revision": "4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f",
+            "host": "studio",
+            "member": "mbr-3f2b",
+            "asked_at": "2026-12-25T10:00:00Z",
+            "expires_at": "2026-12-25T09:20:04Z",
             "stop_asked_at": null,
+            "stop_event_id": null,
             "declined_at": null,
-            "lacks": null,
+            "reason": null,
             "started_at": null,
             "ended_at": null,
         })
@@ -845,22 +880,22 @@ mod tests {
     fn an_asks_events_make_one_row() {
         crate::drive::tests::run(|kit| async move {
             let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
-            let asked: v3::PreviewAsked = example_of(3, "PreviewAsked", 0);
-            commit(&store, vec![Event::PreviewAsked(asked)]).await;
+            commit(&store, vec![Event::PreviewRequested(asked())]).await;
             assert_eq!(rows(&store, "preview_asks"), [asked_row()]);
             commit(
                 &store,
                 vec![
-                    Event::PreviewStarted(example_of(2, "PreviewStarted", 0)),
-                    Event::PreviewStopAsked(example_of(3, "PreviewStopAsked", 0)),
-                    Event::PreviewEnded(example_of(2, "PreviewEnded", 0)),
+                    Event::V8PreviewStarted(started("2026-12-25T10:00:05Z")),
+                    Event::PreviewStopRequested(stop("2026-12-25T10:30:00Z")),
+                    ended("2026-12-25T11:40:02Z"),
                 ],
             )
             .await;
             let mut row = asked_row();
-            row["started_at"] = json!("2026-11-30T09:26:10Z");
-            row["stop_asked_at"] = json!("2026-12-08T10:30:00Z");
-            row["ended_at"] = json!("2026-11-30T11:40:02Z");
+            row["started_at"] = json!("2026-12-25T10:00:05Z");
+            row["stop_asked_at"] = json!("2026-12-25T10:30:00Z");
+            row["stop_event_id"] = json!("0190b1c2-0068-7c3e-9e21-4f0d6b7c8a91");
+            row["ended_at"] = json!("2026-12-25T11:40:02Z");
             assert_eq!(rows(&store, "preview_asks"), [row]);
             assert_eq!(rows(&store, "previews").len(), 1);
         });
@@ -872,44 +907,36 @@ mod tests {
     fn each_fact_of_an_ask_keeps_its_first_write() {
         crate::drive::tests::run(|kit| async move {
             let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
-            let asked: v3::PreviewAsked = example_of(3, "PreviewAsked", 0);
-            let mut again = asked.clone();
-            again.expires_at = "2026-12-08T13:00:00Z".into();
-            let stop: v3::PreviewStopAsked = example_of(3, "PreviewStopAsked", 0);
-            let mut later = stop.clone();
-            later.asked_at = "2026-12-08T10:40:00Z".into();
-            let declined: v3::PreviewDeclined = example_of(3, "PreviewDeclined", 0);
-            let mut declined_again = declined.clone();
-            declined_again.declined_at = "2026-12-08T10:41:00Z".into();
-            declined_again.lacks = "another thing".into();
-            let started: v2::PreviewStarted = example_of(2, "PreviewStarted", 0);
-            let mut started_again = started.clone();
-            started_again.started_at = "2026-12-08T10:42:00Z".into();
-            let ended: v2::PreviewEnded = example_of(2, "PreviewEnded", 0);
-            let mut ended_again = ended.clone();
-            ended_again.ended_at = "2026-12-08T10:43:00Z".into();
+            let mut again = asked();
+            again.expires_at = "2026-12-25T13:00:00Z".into();
+            again.event_id = "0190b1c2-0160-7c3e-9e21-4f0d6b7c8a91".into();
+            let mut later = stop("2026-12-25T10:40:00Z");
+            later.event_id = "0190b1c2-0168-7c3e-9e21-4f0d6b7c8a91".into();
+            let mut declined_again = declined("2026-12-25T10:41:00Z");
+            declined_again.reason = "another thing".into();
             commit(
                 &store,
                 vec![
-                    Event::PreviewAsked(asked),
-                    Event::PreviewAsked(again),
-                    Event::PreviewStopAsked(stop),
-                    Event::PreviewStopAsked(later),
-                    Event::PreviewDeclined(declined),
-                    Event::PreviewDeclined(declined_again),
-                    Event::PreviewStarted(started),
-                    Event::PreviewStarted(started_again),
-                    Event::PreviewEnded(ended),
-                    Event::PreviewEnded(ended_again),
+                    Event::PreviewRequested(asked()),
+                    Event::PreviewRequested(again),
+                    Event::PreviewStopRequested(stop("2026-12-25T10:30:00Z")),
+                    Event::PreviewStopRequested(later),
+                    Event::V8PreviewDeclined(declined("2026-12-25T10:00:02Z")),
+                    Event::V8PreviewDeclined(declined_again),
+                    Event::V8PreviewStarted(started("2026-12-25T10:00:05Z")),
+                    Event::V8PreviewStarted(started("2026-12-25T10:42:00Z")),
+                    ended("2026-12-25T11:40:02Z"),
+                    ended("2026-12-25T11:43:00Z"),
                 ],
             )
             .await;
             let mut row = asked_row();
-            row["stop_asked_at"] = json!("2026-12-08T10:30:00Z");
-            row["declined_at"] = json!("2026-12-08T10:00:02Z");
-            row["lacks"] = json!("no repository named o/studio is held with sluice on this host");
-            row["started_at"] = json!("2026-11-30T09:26:10Z");
-            row["ended_at"] = json!("2026-11-30T11:40:02Z");
+            row["stop_asked_at"] = json!("2026-12-25T10:30:00Z");
+            row["stop_event_id"] = json!("0190b1c2-0068-7c3e-9e21-4f0d6b7c8a91");
+            row["declined_at"] = json!("2026-12-25T10:00:02Z");
+            row["reason"] = json!("The host does not have this repository.");
+            row["started_at"] = json!("2026-12-25T10:00:05Z");
+            row["ended_at"] = json!("2026-12-25T11:40:02Z");
             assert_eq!(rows(&store, "preview_asks"), [row]);
         });
     }
@@ -923,11 +950,11 @@ mod tests {
             commit(
                 &store,
                 vec![
-                    Event::PreviewStarted(example_of(2, "PreviewStarted", 1)),
-                    Event::PreviewUp(example_of(2, "PreviewUp", 1)),
-                    Event::PreviewEnded(example_of(2, "PreviewEnded", 1)),
-                    Event::PreviewStopAsked(example_of(3, "PreviewStopAsked", 1)),
-                    Event::PreviewDeclined(example_of(3, "PreviewDeclined", 1)),
+                    Event::V8PreviewStarted(started("2026-12-25T10:00:05Z")),
+                    ready("2026-12-25T10:00:48Z"),
+                    ended("2026-12-25T11:40:02Z"),
+                    Event::PreviewStopRequested(stop("2026-12-25T10:30:00Z")),
+                    Event::V8PreviewDeclined(declined("2026-12-25T10:00:02Z")),
                 ],
             )
             .await;

@@ -13,7 +13,8 @@
 
 use anyhow::Result;
 use sluice_seams::{
-    Asked, GoneRelease, Limits, Part, Place, PreviewPlace, Progress, Rev, RunHandle, RunRequest,
+    Asked, GoneRelease, Limits, Part, Place, PreviewEnd, PreviewPlace, Progress, Rev, RunHandle,
+    RunRequest,
 };
 
 use crate::policy::{Policy, Preview};
@@ -222,14 +223,14 @@ impl Sluice<'_> {
         }
     }
 
-    /// Release the preview `name` made for the cloud's ask, at its stop or
-    /// its lease's end, as `sluice release` releases a preview: only one
-    /// whose record holds a lease, so no stop ends a caller's preview
+    /// Release the preview `name` made for the cloud's ask, at `end`, its
+    /// stop or its lease's end, as `sluice release` releases a preview: only
+    /// one whose record holds a lease, so no stop ends a caller's preview
     /// (`sluice-starts-a-preview-only-at-the-clouds-asking`). It takes its
     /// branch's lock, never waiting for it, and leaves a preview whose
     /// branch a round holds to a later pass. A release that fails is an
     /// error, and the profile keeps the preview held with its failure.
-    pub fn release_asked(&self, name: &str) -> Result<AskRelease> {
+    pub fn release_asked(&self, name: &str, end: PreviewEnd<'_>) -> Result<AskRelease> {
         let Some(p) = self
             .seams
             .checkout
@@ -243,7 +244,7 @@ impl Sluice<'_> {
             return Ok(AskRelease::Left);
         };
         let retries = self.release_retries(&p.branch);
-        match self.seams.checkout.release_preview(name, None, retries)? {
+        match self.seams.checkout.release_preview(name, end, retries)? {
             true => Ok(AskRelease::Released),
             false => Ok(AskRelease::NotAsked),
         }
@@ -358,7 +359,9 @@ impl Sluice<'_> {
             Some(b) => self.release_retries(&b),
             None => crate::step::RELEASE_RETRIES,
         };
-        self.seams.checkout.release_preview(name, None, retries)
+        self.seams
+            .checkout
+            .release_preview(name, PreviewEnd::Stopped, retries)
     }
 
     /// Free the preview `name` at its caller's accepting that its
@@ -476,6 +479,10 @@ impl Sluice<'_> {
                     _ => continue,
                 },
             };
+            let lost = match &p.run {
+                Some(run) if !p.gone => self.seams.tests.progress(run)? == Progress::Lost,
+                _ => false,
+            };
             // Where its branch keeps a log, as its release is logged.
             let logged = self.seams.state.branches()?.contains(&p.branch);
             let _lock = match self.release_lock(&p.branch, logged) {
@@ -490,7 +497,11 @@ impl Sluice<'_> {
                 }),
                 Some(output) => {
                     let retries = self.release_retries(&p.branch);
-                    checkout.release_preview(&p.name, Some(output), retries)
+                    let end = match lost {
+                        true => PreviewEnd::HostRestarted(output),
+                        false => PreviewEnd::CommandFailed(output),
+                    };
+                    checkout.release_preview(&p.name, end, retries)
                 }
             };
             let (released, error) = match done {
@@ -590,7 +601,7 @@ pub fn shell_line(argv: &[String]) -> String {
 mod tests {
     use chrono::{DateTime, TimeZone, Utc};
     use sluice_fakes::Fakes;
-    use sluice_seams::{Asked, Checkout, PreviewPlace, RunKind, State as _, Tests};
+    use sluice_seams::{Asked, Checkout, PreviewEnd, PreviewPlace, RunKind, State as _, Tests};
 
     use super::{AskRelease, PreviewRefusal};
     use crate::policy::POLICY_PATH;
@@ -803,14 +814,23 @@ mod tests {
         let f = Fakes::new();
         let name = asked_and_started(&f);
         let s = sluice(&f);
-        assert_eq!(s.release_asked(&name).unwrap(), AskRelease::Released);
+        assert_eq!(
+            s.release_asked(&name, PreviewEnd::Stopped).unwrap(),
+            AskRelease::Released
+        );
         assert!(f.checkout.previews().unwrap().is_empty());
-        assert_eq!(s.release_asked(&name).unwrap(), AskRelease::NotAsked);
+        assert_eq!(
+            s.release_asked(&name, PreviewEnd::Stopped).unwrap(),
+            AskRelease::NotAsked
+        );
 
         let f = Fakes::new();
         let name = started(&f);
         let s = sluice(&f);
-        assert_eq!(s.release_asked(&name).unwrap(), AskRelease::NotAsked);
+        assert_eq!(
+            s.release_asked(&name, PreviewEnd::Stopped).unwrap(),
+            AskRelease::NotAsked
+        );
         assert_eq!(f.checkout.previews().unwrap().len(), 1);
     }
 
@@ -822,9 +842,15 @@ mod tests {
         let name = asked_and_started(&f);
         let s = sluice(&f);
         let lock = f.state.lock("main").unwrap().expect("the branch is free");
-        assert_eq!(s.release_asked(&name).unwrap(), AskRelease::Left);
+        assert_eq!(
+            s.release_asked(&name, PreviewEnd::Stopped).unwrap(),
+            AskRelease::Left
+        );
         assert_eq!(f.checkout.previews().unwrap().len(), 1);
         drop(lock);
-        assert_eq!(s.release_asked(&name).unwrap(), AskRelease::Released);
+        assert_eq!(
+            s.release_asked(&name, PreviewEnd::Stopped).unwrap(),
+            AskRelease::Released
+        );
     }
 }

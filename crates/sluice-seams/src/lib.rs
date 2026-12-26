@@ -655,6 +655,31 @@ pub struct Asked {
     pub lease: String,
 }
 
+/// Why a preview is released.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewEnd<'a> {
+    /// Its caller, or a member who asked for its stop, lets it go.
+    Stopped,
+    /// Its lease ended.
+    Expired,
+    /// Its command stopped with the host before it reported: what is said
+    /// of it.
+    HostRestarted(&'a str),
+    /// Its command failed: what it printed.
+    CommandFailed(&'a str),
+}
+
+impl<'a> PreviewEnd<'a> {
+    /// What the record of a preview that nobody can use keeps; none for one
+    /// that is let go whole.
+    pub fn failed(self) -> Option<&'a str> {
+        match self {
+            PreviewEnd::Stopped | PreviewEnd::Expired => None,
+            PreviewEnd::HostRestarted(output) | PreviewEnd::CommandFailed(output) => Some(output),
+        }
+    }
+}
+
 /// How the release of a place whose working copy was gone went.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GoneRelease {
@@ -822,13 +847,13 @@ pub trait Checkout {
     fn previews(&self) -> Result<Vec<PreviewPlace>>;
 
     /// Release the preview `name`: its command's run ended, the release
-    /// command run, its checkout removed, its ports and names let go. With
-    /// `failed`, a record of it is kept, holding nothing, with what its
-    /// command printed. `false` when there is no such preview. A release
+    /// command run, its checkout removed, its ports and names let go. Where
+    /// `end` says that its command failed, a record of it is kept, holding
+    /// nothing, with what its command printed. `false` when there is no such preview. A release
     /// that fails keeps the preview with what failed, and holds it once it
     /// has been tried more than `retries` times, the bound the core read
     /// for its branch.
-    fn release_preview(&self, name: &str, failed: Option<&str>, retries: u32) -> Result<bool>;
+    fn release_preview(&self, name: &str, end: PreviewEnd<'_>, retries: u32) -> Result<bool>;
 }
 
 // ---------------------------------------------------------------------------

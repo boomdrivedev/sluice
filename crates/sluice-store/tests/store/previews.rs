@@ -1,6 +1,6 @@
 //! Whole lives of previews through sluice's core over the fakes, its
 //! checkout `Previewed` with the stores of a host folder in the kit's state
-//! folder, on the kit's tasks: each preview's start, up and end in the
+//! folder, on the kit's tasks: each preview's start, its being ready and its end in the
 //! store of the drive its caller named, or of `local`, once each, and a
 //! store that fails holds up no preview
 //! (`sluices-store-records-a-preview-by-its-start-its-up-and-its-end`).
@@ -9,10 +9,13 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use sluice_core::{Seams, Sluice};
+use sluice_events::v8;
 use sluice_fakes::{FakeCheckout, Fakes};
-use sluice_seams::{Checkout, RunKind, Tests};
+use sluice_seams::{Checkout, PreviewEnd, RunKind, Tests};
 use sluice_store::drive::{Drive, Stores};
-use sluice_store::Previewed;
+use sluice_store::{Event, Previewed};
+
+use crate::git::FakeGit;
 
 const BRANCH: &str = "main";
 
@@ -29,6 +32,7 @@ struct Life {
     fakes: Fakes,
     previewed: Previewed<FakeCheckout>,
     stores: Arc<Stores>,
+    git: FakeGit,
     /// What the stores said of their failures.
     said: Arc<Mutex<Vec<String>>>,
 }
@@ -54,6 +58,7 @@ fn in_life_with(
                 sluice_store::drive::SPOKEN,
                 weir_resident::store::Build::new("a test", "a test"),
             )
+            .named("studio".into())
             .saying(move |line| saying.lock().unwrap().push(line.to_owned())),
         );
         let fakes = Fakes::new();
@@ -61,8 +66,10 @@ fn in_life_with(
             .world
             .init(BRANCH, &[(".config/sluice.toml", POLICY), ("a/lib", "a1")]);
         let checkout = Fakes::of(fakes.world.clone()).checkout;
+        let git = FakeGit::on_a_remote();
         let life = Life {
-            previewed: Previewed::new(checkout, "o/r", stores.clone()),
+            previewed: Previewed::new(checkout, "o/r", stores.clone(), Arc::new(git.clone())),
+            git,
             fakes,
             stores: stores.clone(),
             said,
@@ -151,21 +158,21 @@ impl Life {
             .collect()
     }
 
-    /// The `how` of each `v2.PreviewEnded` of `drive`'s store.
+    /// The reason of each `v8.PreviewEnded` of `drive`'s store.
     fn ends(&self, drive: &str) -> Vec<String> {
         self.events(drive)
             .into_iter()
-            .filter(|(name, _)| name == "v2.PreviewEnded")
-            .map(|(_, args)| args["how"].as_str().unwrap().to_owned())
+            .filter(|(name, _)| name == "v8.PreviewEnded")
+            .map(|(_, args)| args["reason"].as_str().unwrap().to_owned())
             .collect()
     }
 }
 
 /// A preview that names the drive `d1`, up and released at its caller's
-/// asking, puts its start, its up and its end naming `released`, in that
+/// asking, puts its start, its being ready and its end, `stopped`, in that
 /// order, in `sluice_d1`, and nothing in `sluice_local`; each names the
-/// repository and the preview's id, and the start its branch, revision and
-/// addresses.
+/// repository, the branch, the preview's id, this computer and its cause,
+/// which is the caller's request, and the start its revision and addresses.
 #[test]
 fn a_previews_life_is_three_events_in_its_drives_store() {
     in_life(|life| {
@@ -176,21 +183,24 @@ fn a_previews_life_is_three_events_in_its_drives_store() {
         let names: Vec<&str> = events.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(
             names,
-            ["v2.PreviewStarted", "v2.PreviewUp", "v2.PreviewEnded"]
+            ["v8.PreviewStarted", "v8.PreviewReady", "v8.PreviewEnded"]
         );
+        for (event, args) in &events {
+            assert_eq!(args["repository"], "o/r", "{event}");
+            assert_eq!(args["branch"], BRANCH, "{event}");
+            assert_eq!(args["branch_has_remote"], true, "{event}");
+            assert_eq!(args["host"], "studio", "{event}");
+            assert_eq!(args["preview_id"], ID, "{event}");
+            assert_eq!(args["cause"], ID, "{event}");
+        }
         let started = &events[0].1;
         let web = life.fakes.world.tip(BRANCH);
-        assert_eq!(started["repository"], "o/r");
-        assert_eq!(started["branch"], BRANCH);
-        assert_eq!(started["preview"], ID);
         assert_eq!(started["revision"], web.as_str());
         assert_eq!(
             started["addresses"],
-            json!({ "web": format!("https://web-{}--main.localhost", web.short()) })
+            json!([format!("https://web-{}--main.localhost", web.short())])
         );
-        assert_eq!(events[1].1["preview"], ID);
-        assert_eq!(events[2].1["preview"], ID);
-        assert_eq!(life.ends("d1"), ["released"]);
+        assert_eq!(life.ends("d1"), ["stopped"]);
         assert_eq!(life.names("local"), Vec::<String>::new());
     });
 }
@@ -200,7 +210,7 @@ fn a_previews_life_is_three_events_in_its_drives_store() {
 fn a_preview_with_no_drive_goes_to_local() {
     in_life(|life| {
         life.started(None);
-        assert_eq!(life.names("local"), ["v2.PreviewStarted"]);
+        assert_eq!(life.names("local"), ["v8.PreviewStarted"]);
     });
 }
 
@@ -212,13 +222,13 @@ fn asked_again_starts_once() {
         life.made(Some("d2"));
         let run = life.previewed.previews().unwrap()[0].run.clone().unwrap();
         life.previewed.preview_run(&name, &run).unwrap();
-        assert_eq!(life.names("d1"), ["v2.PreviewStarted"]);
+        assert_eq!(life.names("d1"), ["v8.PreviewStarted"]);
         assert_eq!(life.names("d2"), Vec::<String>::new());
     });
 }
 
 /// A preview whose command fails is never up, and its release for that
-/// ends it `failed`.
+/// ends it `command_failed`.
 #[test]
 fn a_failed_command_ends_failed_and_is_never_up() {
     in_life(|life| {
@@ -228,9 +238,85 @@ fn a_failed_command_ends_failed_and_is_never_up() {
         life.sluice().release_unusable_previews().unwrap();
         assert_eq!(
             life.names("local"),
-            ["v2.PreviewStarted", "v2.PreviewEnded"]
+            ["v8.PreviewStarted", "v8.PreviewEnded"]
         );
-        assert_eq!(life.ends("local"), ["failed"]);
+        assert_eq!(life.ends("local"), ["command_failed"]);
+    });
+}
+
+/// A preview whose command stopped with the host before it reported ends
+/// `host_restarted`, and is kept as a failed one is.
+#[test]
+fn a_command_lost_with_the_host_ends_host_restarted() {
+    in_life(|life| {
+        life.started(None);
+        life.fakes.world.lose(&life.fakes.world.tip(BRANCH));
+        life.sluice().release_unusable_previews().unwrap();
+        assert_eq!(life.ends("local"), ["host_restarted"]);
+        assert!(life.previewed.previews().unwrap()[0].failed.is_some());
+    });
+}
+
+/// A member's preview says at its start that the ask made it, and at its
+/// end that the ask for its stop did, or the ask where its lease ended.
+#[test]
+fn a_members_preview_names_what_made_each_event() {
+    const REQUEST: &str = "0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91";
+    const STOP: &str = "0190b1c2-0068-7c3e-9e21-4f0d6b7c8a91";
+    for (end, reason, cause) in [
+        (PreviewEnd::Stopped, "stopped", STOP),
+        (PreviewEnd::Expired, "expired", REQUEST),
+    ] {
+        in_life(move |life| {
+            let asks = vec![
+                Event::PreviewRequested(v8::PreviewRequested {
+                    at: "2026-12-08T10:00:00Z".into(),
+                    branch: BRANCH.into(),
+                    branch_has_remote: true,
+                    cause: "the cloud's request".into(),
+                    event_id: REQUEST.into(),
+                    expires_at: "2026-12-08T12:00:00Z".into(),
+                    host: "the cloud".into(),
+                    preview_id: ID.into(),
+                    repository: "o/r".into(),
+                    requested_by_member: "mbr-3f2b".into(),
+                    requested_host: "studio".into(),
+                    revision: life.fakes.world.tip(BRANCH).to_string(),
+                }),
+                Event::PreviewStopRequested(v8::PreviewStopRequested {
+                    at: "2026-12-08T10:30:00Z".into(),
+                    branch: BRANCH.into(),
+                    branch_has_remote: true,
+                    cause: "the cloud's request".into(),
+                    event_id: STOP.into(),
+                    host: "the cloud".into(),
+                    preview_id: ID.into(),
+                    repository: "o/r".into(),
+                    requested_by_member: "mbr-3f2b".into(),
+                }),
+            ];
+            life.stores.commit(&Drive::named("d1"), asks).unwrap();
+            let name = life.started(Some("d1"));
+            assert!(life.previewed.release_preview(&name, end, 0).unwrap());
+            let events = life.events("d1");
+            assert_eq!(events[2].1["cause"], REQUEST);
+            assert_eq!(life.ends("d1"), [reason]);
+            assert_eq!(events[3].1["cause"], cause);
+        });
+    }
+}
+
+/// The end of a preview whose branch was deleted meanwhile says of its
+/// remote what its start said.
+#[test]
+fn a_deleted_branchs_preview_ends_as_it_started() {
+    in_life(|life| {
+        let name = life.started(None);
+        life.git.forget_remote();
+        assert!(life.sluice().release_preview(&name).unwrap());
+        let events = life.events("local");
+        assert_eq!(events[1].0, "v8.PreviewEnded");
+        assert_eq!(events[1].1["branch_has_remote"], true);
     });
 }
 
@@ -243,12 +329,12 @@ fn a_failed_preview_released_by_its_caller_ends_once() {
         life.fakes.world.complete_all();
         life.sluice().release_unusable_previews().unwrap();
         assert!(life.sluice().release_preview(&name).unwrap());
-        assert_eq!(life.ends("local"), ["failed"]);
+        assert_eq!(life.ends("local"), ["command_failed"]);
     });
 }
 
-/// A preview whose checkout is removed by hand ends `gone` once it is
-/// freed.
+/// A preview whose checkout is removed by hand ends `checkout_missing`
+/// once it is freed.
 #[test]
 fn a_gone_checkout_ends_gone() {
     in_life(|life| {
@@ -258,13 +344,13 @@ fn a_gone_checkout_ends_gone() {
         life.sluice().release_unusable_previews().unwrap();
         assert_eq!(
             life.names("local"),
-            ["v2.PreviewStarted", "v2.PreviewUp", "v2.PreviewEnded"]
+            ["v8.PreviewStarted", "v8.PreviewReady", "v8.PreviewEnded"]
         );
-        assert_eq!(life.ends("local"), ["gone"]);
+        assert_eq!(life.ends("local"), ["checkout_missing"]);
     });
 }
 
-/// A release that fails ends nothing; the preview ends `accepted` once its
+/// A release that fails ends nothing; the preview ends `cleanup_waived` once its
 /// failure is accepted and it is freed.
 #[test]
 fn a_failed_release_ends_nothing_until_accepted() {
@@ -273,10 +359,13 @@ fn a_failed_release_ends_nothing_until_accepted() {
         life.up();
         life.fakes.world.release_fails(Some("boom"));
         assert!(life.sluice().release_preview(&name).is_err());
-        assert_eq!(life.names("local"), ["v2.PreviewStarted", "v2.PreviewUp"]);
+        assert_eq!(
+            life.names("local"),
+            ["v8.PreviewStarted", "v8.PreviewReady"]
+        );
         life.fakes.world.release_fails(None);
         assert!(life.sluice().accept_preview(&name).unwrap());
-        assert_eq!(life.ends("local"), ["accepted"]);
+        assert_eq!(life.ends("local"), ["cleanup_waived"]);
     });
 }
 
@@ -293,7 +382,7 @@ fn a_preview_that_never_started_has_no_event() {
 }
 
 /// A preview whose record an earlier sluice made, with no id, has no event
-/// for its start, its up or its end.
+/// for its start, its being ready or its end.
 #[test]
 fn a_preview_with_no_id_has_no_event() {
     in_life(|life| {

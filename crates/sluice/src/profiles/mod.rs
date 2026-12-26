@@ -368,7 +368,9 @@ impl Bound {
                         None => places,
                     };
                 match stores {
-                    Some(stores) => Previewed::new(places, &repository, stores.clone()),
+                    Some(stores) => {
+                        Previewed::new(places, &repository, stores.clone(), git.clone())
+                    }
                     None => Previewed::alone(places),
                 }
             },

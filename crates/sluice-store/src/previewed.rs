@@ -10,22 +10,22 @@
 //!
 //! | The seam's call | Event |
 //! |---|---|
-//! | `preview_run`, which keeps the command's run on the record | `v2.PreviewStarted` |
-//! | `preview_up` that recorded the preview up | `v2.PreviewUp` |
-//! | `release_preview` that released it, given no output | `v2.PreviewEnded`, `released` |
-//! | `release_preview` that released it, given the command's output | `v2.PreviewEnded`, `failed` |
-//! | `release` of a preview, which the profile releases as `release_preview` with no output | `v2.PreviewEnded`, `released` |
-//! | `release_gone` of a preview, which frees it | `v2.PreviewEnded`, `gone` |
-//! | `free` of a preview | `v2.PreviewEnded`, `accepted` |
+//! | `preview_run`, which keeps the command's run on the record | `v8.PreviewStarted` |
+//! | `preview_up` that recorded the preview up | `v8.PreviewReady` |
+//! | `release_preview` that released it | `v8.PreviewEnded`, for the reason that it was given |
+//! | `release` of a preview, which its caller lets go | `v8.PreviewEnded`, `stopped` |
+//! | `release_gone` of a preview, which frees it | `v8.PreviewEnded`, `checkout_missing` |
+//! | `free` of a preview | `v8.PreviewEnded`, `cleanup_waived` |
 //!
 //! It reads the preview's record before the call, since a release removes
 //! it, and commits only for a record that holds an id: one an earlier
 //! sluice made has none. A start is committed only for a record that held
 //! no run, and an end only for one that held a run and no failed command's
 //! output, so a preview starts once and ends once. A call that fails
-//! commits nothing. Each time is the binding's clock when it commits. A
+//! commits nothing. Each time is the stores' clock when it commits. A
 //! commit that fails is said once on the host's log, naming the store and
-//! the preview, and the call's answer stands.
+//! the preview, and the call's answer stands. No event of a preview needs
+//! the lead of its branch.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -34,12 +34,44 @@ use std::sync::Arc;
 use anyhow::Result;
 use sluice_core::preview::PREVIEW;
 use sluice_seams::{
-    Adopted, Asked, CheckedOut, Checkout, GoneRelease, LastResult, Place, PreviewPlace,
+    Adopted, Asked, CheckedOut, Checkout, GoneRelease, LastResult, Place, PreviewEnd, PreviewPlace,
     ReleasePolicy, Released, Rev, RunHandle, SessionPlace, Settings,
 };
 
 use crate::drive::{Drive, Stores};
-use sluice_events::{v2, Event};
+use crate::state::Git;
+use sluice_events::v8::PreviewEndedReason as Reason;
+use sluice_events::Event;
+
+/// What every event of a preview says beside its own fields and its id.
+pub(crate) struct Says {
+    pub at: String,
+    pub branch: String,
+    pub branch_has_remote: bool,
+    pub cause: String,
+    pub host: String,
+    pub preview_id: String,
+    pub repository: String,
+}
+
+/// `$name` of version 8, with what `$says` says and these fields.
+macro_rules! say {
+    ($says:expr, $name:ident { $($field:ident $(: $value:expr)?),* $(,)? }) => {{
+        let says = $says;
+        sluice_events::v8::$name {
+            $($field $(: $value)?,)*
+            event_id: sluice_core::machine::new_id(&says.host, &says.branch),
+            at: says.at,
+            branch: says.branch,
+            branch_has_remote: says.branch_has_remote,
+            cause: says.cause,
+            host: says.host,
+            preview_id: says.preview_id,
+            repository: says.repository,
+        }
+    }};
+}
+pub(crate) use say;
 
 /// A checkout seam, `checkout`, whose previews' acts are committed to the
 /// store of each preview's drive; or, with no store, the seam alone.
@@ -52,18 +84,26 @@ pub struct Previewed<C> {
 struct Store {
     repository: String,
     stores: Arc<Stores>,
+    /// Which of the repository's branches are on a remote.
+    git: Arc<dyn Git>,
 }
 
 impl<C: Checkout> Previewed<C> {
     /// `checkout`, of the repository `repository` as sluice names it, each
     /// of its previews' acts committed to the store among `stores` of the
-    /// preview's drive.
-    pub fn new(checkout: C, repository: &str, stores: Arc<Stores>) -> Previewed<C> {
+    /// preview's drive; `git` says which of its branches are on a remote.
+    pub fn new(
+        checkout: C,
+        repository: &str,
+        stores: Arc<Stores>,
+        git: Arc<dyn Git>,
+    ) -> Previewed<C> {
         Previewed {
             checkout,
             store: Some(Store {
                 repository: repository.to_owned(),
                 stores,
+                git,
             }),
         }
     }
@@ -107,37 +147,53 @@ impl<C: Checkout> Previewed<C> {
         }
     }
 
-    /// The end of the preview `before` held, `how`, once a call that let it
-    /// go has, where its record held a run and no failed command's output.
-    fn ended(&self, before: Option<(&Store, PreviewPlace)>, how: v2::PreviewEndedHow) {
+    /// The end of the preview `before` held, for `reason`, once a call that
+    /// let it go has, where its record held a run and no failed command's output.
+    fn ended(&self, before: Option<(&Store, PreviewPlace)>, reason: Reason) {
         let Some((store, p)) = before else {
             return;
         };
         if p.run.is_none() || p.failed.is_some() {
             return;
         }
-        commit(store, &p, |id, at| {
-            Event::PreviewEnded(v2::PreviewEnded {
-                repository: v2::Repository(store.repository.clone()),
-                preview: v2::Preview(id),
-                how,
-                ended_at: at,
-            })
+        let stopped = matches!(reason, Reason::Stopped);
+        commit(store, &p, stopped, |says| {
+            Event::V8PreviewEnded(say!(says, PreviewEnded { reason }))
         });
     }
 }
 
-/// Commits the event `event` makes of the preview `p`'s id and the time
-/// now to the store of its drive, where its record holds an id; or says
-/// once why it could not, naming the store and the preview.
-fn commit(store: &Store, p: &PreviewPlace, event: impl FnOnce(String, String) -> Event) {
+/// Commits the event `event` makes of the preview `p` to the store of its
+/// drive, where its record holds an id; or says once why it could not,
+/// naming the store and the preview. Its cause is the member's ask, or for an
+/// end by a stop, `stopped`, the ask for that stop. A preview that no member
+/// asked for is its caller's, whose request no event holds and has the
+/// preview's own id.
+fn commit(store: &Store, p: &PreviewPlace, stopped: bool, event: impl FnOnce(Says) -> Event) {
     let Some(id) = p.id.clone() else {
         return;
     };
+    let (stores, branch) = (&store.stores, p.branch.clone());
     let drive = p.drive.as_deref().map_or_else(Drive::local, Drive::named);
-    let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    if let Err(error) = store.stores.commit(&drive, vec![event(id, at)]) {
-        store.stores.say(&format!(
+    let committed = || {
+        let known = stores.known(&drive, &id)?;
+        let stop = known.stop.filter(|_| stopped);
+        let says = Says {
+            at: stores.now(),
+            branch_has_remote: match known.has_remote {
+                Some(said) => said != 0,
+                None => store.git.remote(&branch)?.is_some(),
+            },
+            branch,
+            cause: stop.or(known.request).unwrap_or_else(|| id.clone()),
+            host: stores.name().to_owned(),
+            preview_id: id,
+            repository: store.repository.clone(),
+        };
+        stores.commit(&drive, vec![event(says)])
+    };
+    if let Err(error) = committed() {
+        stores.say(&format!(
             "the store {} holds no event of {}'s preview {}, which stands: {error:#}",
             drive.store(),
             store.repository,
@@ -160,11 +216,11 @@ impl<C: Checkout> Checkout for Previewed<C> {
     }
 
     /// A preview released through it, as the places profile releases one,
-    /// ends `released`.
+    /// ends `stopped`.
     fn release(&self, name: &str) -> Result<()> {
         let before = self.before(name);
         self.checkout.release(name)?;
-        self.ended(before, v2::PreviewEndedHow::Released);
+        self.ended(before, Reason::Stopped);
         Ok(())
     }
 
@@ -179,14 +235,14 @@ impl<C: Checkout> Checkout for Previewed<C> {
     fn free(&self, name: &str) -> Result<()> {
         let before = self.before(name);
         self.checkout.free(name)?;
-        self.ended(before, v2::PreviewEndedHow::Accepted);
+        self.ended(before, Reason::CleanupWaived);
         Ok(())
     }
 
     fn release_gone(&self, name: &str) -> Result<GoneRelease> {
         let before = self.before(name);
         let gone = self.checkout.release_gone(name)?;
-        self.ended(before, v2::PreviewEndedHow::Gone);
+        self.ended(before, Reason::CheckoutMissing);
         Ok(gone)
     }
 
@@ -241,7 +297,7 @@ impl<C: Checkout> Checkout for Previewed<C> {
             .preview(name, rev, branch, drive, asked, checkout, addresses, at)
     }
 
-    /// The preview's command started: `v2.PreviewStarted`, where its record
+    /// The preview's command started: `v8.PreviewStarted`, where its record
     /// held no run before.
     fn preview_run(&self, name: &str, run: &RunHandle) -> Result<()> {
         let before = self.before(name);
@@ -249,30 +305,25 @@ impl<C: Checkout> Checkout for Previewed<C> {
         let Some((store, p)) = before.filter(|(_, p)| p.run.is_none()) else {
             return Ok(());
         };
-        commit(store, &p, |id, at| {
-            Event::PreviewStarted(v2::PreviewStarted {
-                repository: v2::Repository(store.repository.clone()),
-                branch: v2::Branch(p.branch.clone()),
-                preview: v2::Preview(id),
-                revision: v2::Revision(p.revision.0.clone()),
-                addresses: p.addresses.clone(),
-                started_at: at,
-            })
+        commit(store, &p, false, |says| {
+            Event::V8PreviewStarted(say!(
+                says,
+                PreviewStarted {
+                    revision: p.revision.0.clone(),
+                    addresses: p.addresses.values().cloned().collect(),
+                }
+            ))
         });
         Ok(())
     }
 
-    /// The preview read up and recorded so: `v2.PreviewUp`.
+    /// The preview read up and recorded so: `v8.PreviewReady`.
     fn preview_up(&self, name: &str, at: &str) -> Result<bool> {
         let before = self.before(name);
         let recorded = self.checkout.preview_up(name, at)?;
         if let Some((store, p)) = before.filter(|_| recorded) {
-            commit(store, &p, |id, at| {
-                Event::PreviewUp(v2::PreviewUp {
-                    repository: v2::Repository(store.repository.clone()),
-                    preview: v2::Preview(id),
-                    up_at: at,
-                })
+            commit(store, &p, false, |says| {
+                Event::PreviewReady(say!(says, PreviewReady {}))
             });
         }
         Ok(recorded)
@@ -282,17 +333,21 @@ impl<C: Checkout> Checkout for Previewed<C> {
         self.checkout.previews()
     }
 
-    /// The preview released: `v2.PreviewEnded`, `failed` where its
-    /// command's output is given and `released` where none is.
-    fn release_preview(&self, name: &str, failed: Option<&str>, retries: u32) -> Result<bool> {
+    /// The preview released: `v8.PreviewEnded`, for the reason that `end`
+    /// gives.
+    fn release_preview(&self, name: &str, end: PreviewEnd<'_>, retries: u32) -> Result<bool> {
         let before = self.before(name);
-        let released = self.checkout.release_preview(name, failed, retries)?;
+        let released = self.checkout.release_preview(name, end, retries)?;
         if released {
-            let how = match failed {
-                Some(_) => v2::PreviewEndedHow::Failed,
-                None => v2::PreviewEndedHow::Released,
-            };
-            self.ended(before, how);
+            self.ended(
+                before,
+                match end {
+                    PreviewEnd::Stopped => Reason::Stopped,
+                    PreviewEnd::Expired => Reason::Expired,
+                    PreviewEnd::HostRestarted(_) => Reason::HostRestarted,
+                    PreviewEnd::CommandFailed(_) => Reason::CommandFailed,
+                },
+            );
         }
         Ok(released)
     }

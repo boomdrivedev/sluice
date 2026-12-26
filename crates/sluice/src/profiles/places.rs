@@ -128,8 +128,8 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use serde::{Deserialize, Serialize};
 use sluice_seams::{
     Adopted, Asked, BaseCheck, CheckedOut, Checkout, GoneRelease, LastResult, Limits, Place,
-    PreviewPlace, ReleaseFailure, ReleasePolicy, Released, Rev, RunHandle, SessionPlace, Setting,
-    Settings,
+    PreviewEnd, PreviewPlace, ReleaseFailure, ReleasePolicy, Released, Rev, RunHandle,
+    SessionPlace, Setting, Settings,
 };
 
 use crate::runs::{dir_name, flat_name, ReleaseWith, Request, Runs, SESSION};
@@ -1713,7 +1713,7 @@ impl Checkout for Places {
             return Ok(());
         }
         if name.starts_with(PREVIEW) {
-            self.release_preview(name, None, 0)?;
+            self.release_preview(name, PreviewEnd::Stopped, 0)?;
             return Ok(());
         }
         // Everything started in it ends first, its release command
@@ -2070,7 +2070,7 @@ impl Checkout for Places {
             .collect()
     }
 
-    fn release_preview(&self, name: &str, failed: Option<&str>, retries: u32) -> Result<bool> {
+    fn release_preview(&self, name: &str, end: PreviewEnd<'_>, retries: u32) -> Result<bool> {
         let Some(made) = self.read_record(name)? else {
             // A stop part way may have left its run: end it all the same.
             self.runs.remove(name)?;
@@ -2097,7 +2097,7 @@ impl Checkout for Places {
         let tmp = made.scratch.clone();
         remove_scratch(name, &tmp)?;
         free_ports(&self.ports()?, &made.ports, &self.record(name))?;
-        match failed {
+        match end.failed() {
             // Kept, holding nothing, with what its command printed.
             Some(output) if made.failed.is_none() => self.write_record(
                 name,

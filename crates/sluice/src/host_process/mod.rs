@@ -1360,6 +1360,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     // The host's clock decides the times its stores commit and when an
     // ask's lease ends.
     let host_clock = clock::TokioClock::new();
+    let peer = instance.peers.name.clone();
+    let peer = peer.unwrap_or_else(crate::profiles::checks::hostname);
     let stores = {
         let _entered = runtime.enter();
         crate::profiles::Stores::new(
@@ -1373,6 +1375,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             tracing::warn!("{line}");
         })
         .clocked(move || sluice_core::Clock::now(&host_clock))
+        .named(peer)
     };
     let accounts = crate::instance::flume_accounts_in(|name| {
         successor

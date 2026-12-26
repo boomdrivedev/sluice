@@ -71,11 +71,11 @@ use weir_resident::wait::{Ended, Watch};
 use crate::{host_events, identifiers, tables};
 use weir_resident::queues::Tables;
 
-use crate::files::HostFiles;
+use crate::decided::HostFiles;
+use crate::previewed::{say, Says};
 use crate::queues::{BranchQueues, Clock};
 use crate::state::{locked, Memory};
-use sluice_events::Event;
-use sluice_events::{v2, v3};
+use sluice_events::{v8, Event};
 
 /// The name of sluice's store, which each drive's store is named by.
 pub const STORE: &str = "sluice";
@@ -116,8 +116,6 @@ const OLDER: &[(&str, &str)] = &[
     ("v1.Judged", "/branch"),
     ("v1.Landed", "/branch"),
     ("v1.Submitted", "/branch"),
-    ("v2.PreviewStarted", "/branch"),
-    ("v3.PreviewAsked", "/branch"),
     ("v4.Confirmation", "/key"),
     ("v4.Confirmation", "/reader"),
     ("v4.Delivery", "/key"),
@@ -141,6 +139,107 @@ const OLDER: &[(&str, &str)] = &[
     ("v7.TestQuarantined", "/test"),
     ("v7.TestReleased", "/task"),
     ("v7.TestReleased", "/test"),
+    ("v8.Decided", "/branch"),
+    ("v8.Decided", "/changes/*/act"),
+    ("v8.Decided", "/changes/*/agent"),
+    ("v8.Decided", "/changes/*/ask"),
+    ("v8.Decided", "/changes/*/bundle/host"),
+    ("v8.Decided", "/changes/*/by"),
+    ("v8.Decided", "/changes/*/check"),
+    ("v8.Decided", "/changes/*/checks/*"),
+    ("v8.Decided", "/changes/*/checks/*/by"),
+    ("v8.Decided", "/changes/*/checks/*/check"),
+    ("v8.Decided", "/changes/*/checks/*/tasks/*"),
+    ("v8.Decided", "/changes/*/client"),
+    ("v8.Decided", "/changes/*/combination"),
+    ("v8.Decided", "/changes/*/commits/*/tested"),
+    ("v8.Decided", "/changes/*/detail/changed/*"),
+    ("v8.Decided", "/changes/*/drive"),
+    ("v8.Decided", "/changes/*/executor/grant"),
+    ("v8.Decided", "/changes/*/failed/*/failed_by/*"),
+    ("v8.Decided", "/changes/*/failed/*/flaky/host"),
+    ("v8.Decided", "/changes/*/failed/*/flaky/other/branch"),
+    ("v8.Decided", "/changes/*/failed/*/flaky/other/host"),
+    ("v8.Decided", "/changes/*/failed/*/hash"),
+    ("v8.Decided", "/changes/*/failed/*/system"),
+    ("v8.Decided", "/changes/*/failed/*/task"),
+    ("v8.Decided", "/changes/*/file"),
+    ("v8.Decided", "/changes/*/follows"),
+    ("v8.Decided", "/changes/*/forge_id"),
+    ("v8.Decided", "/changes/*/from"),
+    ("v8.Decided", "/changes/*/from_head"),
+    ("v8.Decided", "/changes/*/group"),
+    ("v8.Decided", "/changes/*/handed_over_to"),
+    ("v8.Decided", "/changes/*/handle"),
+    ("v8.Decided", "/changes/*/host"),
+    ("v8.Decided", "/changes/*/kept_out/*"),
+    ("v8.Decided", "/changes/*/key"),
+    ("v8.Decided", "/changes/*/made_from"),
+    ("v8.Decided", "/changes/*/never_cached/*"),
+    ("v8.Decided", "/changes/*/not_run/*/key"),
+    ("v8.Decided", "/changes/*/not_run/*/task"),
+    ("v8.Decided", "/changes/*/outcomes/*/check"),
+    ("v8.Decided", "/changes/*/outcomes/*/failed_by"),
+    ("v8.Decided", "/changes/*/output/host"),
+    ("v8.Decided", "/changes/*/paths/*"),
+    ("v8.Decided", "/changes/*/payload"),
+    ("v8.Decided", "/changes/*/payload_type"),
+    ("v8.Decided", "/changes/*/place"),
+    ("v8.Decided", "/changes/*/places/*"),
+    ("v8.Decided", "/changes/*/pool"),
+    ("v8.Decided", "/changes/*/quarantined/*/check"),
+    ("v8.Decided", "/changes/*/quarantined/*/tests/host"),
+    ("v8.Decided", "/changes/*/ref"),
+    ("v8.Decided", "/changes/*/remote"),
+    ("v8.Decided", "/changes/*/results/*/check"),
+    ("v8.Decided", "/changes/*/results/*/key"),
+    ("v8.Decided", "/changes/*/results/*/tests/host"),
+    ("v8.Decided", "/changes/*/run"),
+    ("v8.Decided", "/changes/*/runs/*/checks/*"),
+    ("v8.Decided", "/changes/*/runs/*/follows"),
+    ("v8.Decided", "/changes/*/runs/*/run"),
+    ("v8.Decided", "/changes/*/runs/*/system"),
+    ("v8.Decided", "/changes/*/signatures/*/keyid"),
+    ("v8.Decided", "/changes/*/signatures/*/sig"),
+    ("v8.Decided", "/changes/*/signer"),
+    ("v8.Decided", "/changes/*/step"),
+    ("v8.Decided", "/changes/*/system"),
+    ("v8.Decided", "/changes/*/systems/*"),
+    ("v8.Decided", "/changes/*/takes/branch"),
+    ("v8.Decided", "/changes/*/target"),
+    ("v8.Decided", "/changes/*/tests/host"),
+    ("v8.Decided", "/changes/*/uncounted/*/check"),
+    ("v8.Decided", "/changes/*/uncounted/*/host"),
+    ("v8.Decided", "/changes/*/unproven/*/check"),
+    ("v8.Decided", "/changes/*/unproven/*/key"),
+    ("v8.Decided", "/changes/*/unsigned/*"),
+    ("v8.Decided", "/changes/*/work"),
+    ("v8.Decided", "/changes/*/worktree"),
+    ("v8.Decided", "/computer"),
+    ("v8.Decided", "/owner"),
+    ("v8.Decided", "/read/*/act"),
+    ("v8.Decided", "/read/*/combination"),
+    ("v8.Decided", "/read/*/run"),
+    ("v8.Decided", "/read/*/work"),
+    ("v8.Decided", "/repository"),
+    ("v8.PreviewDeclined", "/branch"),
+    ("v8.PreviewDeclined", "/host"),
+    ("v8.PreviewDeclined", "/repository"),
+    ("v8.PreviewEnded", "/branch"),
+    ("v8.PreviewEnded", "/host"),
+    ("v8.PreviewEnded", "/repository"),
+    ("v8.PreviewReady", "/branch"),
+    ("v8.PreviewReady", "/host"),
+    ("v8.PreviewReady", "/repository"),
+    ("v8.PreviewRequested", "/branch"),
+    ("v8.PreviewRequested", "/host"),
+    ("v8.PreviewRequested", "/repository"),
+    ("v8.PreviewStarted", "/branch"),
+    ("v8.PreviewStarted", "/host"),
+    ("v8.PreviewStarted", "/repository"),
+    ("v8.PreviewStopRequested", "/branch"),
+    ("v8.PreviewStopRequested", "/host"),
+    ("v8.PreviewStopRequested", "/repository"),
     ("v8.SubmitterKept", "/branch"),
     ("v8.SubmitterKept", "/session"),
     ("v8.SubmitterKept", "/span"),
@@ -562,8 +661,8 @@ pub struct Served {
     pub host: String,
 }
 
-/// The most characters a decline's words hold, as version 3 gives them.
-pub const LACKS: usize = 500;
+/// The most characters that the reason of a decline holds.
+pub const REASON: usize = 500;
 
 /// An open ask of a preview, as the store's row of it holds it: one with
 /// no decline and no end.
@@ -571,8 +670,13 @@ pub const LACKS: usize = 500;
 pub struct PreviewAsk {
     /// The id the preview is made under.
     pub preview: String,
+    /// The id of its `v8.PreviewRequested`.
+    pub event_id: String,
     pub repository: String,
     pub branch: String,
+    /// Whether the branch is on a remote, as the ask says.
+    #[serde(deserialize_with = "flag")]
+    pub branch_has_remote: bool,
     pub revision: String,
     pub host: String,
     pub asked_at: String,
@@ -580,14 +684,41 @@ pub struct PreviewAsk {
     pub expires_at: String,
     /// When its stop was asked, where it was.
     pub stop_asked_at: Option<String>,
+    /// The id of its `v8.PreviewStopRequested`, where there is one.
+    pub stop_event_id: Option<String>,
     /// When its preview started, where it did.
     pub started_at: Option<String>,
 }
 
+/// What a drive's store holds of a preview before its next event, each empty
+/// where no event said it.
+#[derive(Deserialize)]
+pub(crate) struct Known {
+    /// The id of the member's ask.
+    pub request: Option<String>,
+    /// The id of the member's ask for its stop.
+    pub stop: Option<String>,
+    /// 1 where its branch is on a remote, as its ask or its start said. The
+    /// branch can be deleted before the preview ends.
+    pub has_remote: Option<i64>,
+}
+
+/// The query of [`Known`], one row for any preview.
+const KNOWN: &str = "select a.event_id as request, a.stop_event_id as stop, \
+     coalesce(a.branch_has_remote, p.branch_has_remote) as has_remote \
+     from (select ? as preview) as one left join \"preview_asks\" as a using (preview) \
+     left join \"previews\" as p on p.preview = one.preview";
+
+/// A row's 0 or 1, which SQLite holds a boolean as.
+fn flag<'de, D: serde::Deserializer<'de>>(held: D) -> std::result::Result<bool, D::Error> {
+    Ok(i64::deserialize(held)? != 0)
+}
+
 /// The query of the open asks naming a host, in the order they were
 /// asked.
-const OPEN_ASKS: &str = "select preview, repository, branch, revision, host, asked_at, \
-     expires_at, stop_asked_at, started_at from \"preview_asks\" where host = ? and \
+const OPEN_ASKS: &str = "select preview, event_id, repository, branch, branch_has_remote, \
+     revision, host, asked_at, expires_at, stop_asked_at, stop_event_id, started_at \
+     from \"preview_asks\" where host = ? and \
      declined_at is null and ended_at is null order by asked_at, preview";
 
 /// A watch of the open asks of a served drive's store that name one host:
@@ -660,6 +791,8 @@ pub struct Stores {
     /// (`every-copy-of-a-stores-tables-names-the-build-that-filled-them`).
     build: Build,
     say: Box<dyn Fn(&str) + Send + Sync>,
+    /// This computer, by the name that its peers know it by.
+    name: String,
     /// The time a decline or an ask's end names when it is committed.
     clock: Clock,
     /// The drives whose deliveries are held for one act, and the wait for a
@@ -692,6 +825,7 @@ impl Stores {
             spoken,
             build,
             say: Box::new(|line| tracing::warn!("{line}")),
+            name: String::new(),
             clock: Arc::new(chrono::Utc::now),
             holds: Arc::default(),
             memory: Memory::default(),
@@ -705,6 +839,13 @@ impl Stores {
         clock: impl Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync + 'static,
     ) -> Stores {
         self.clock = Arc::new(clock);
+        self
+    }
+
+    /// The same stores, on the computer that its peers know as `name`, which
+    /// each event of a preview names as its writer.
+    pub fn named(mut self, name: String) -> Stores {
+        self.name = name;
         self
     }
 
@@ -874,39 +1015,58 @@ impl Stores {
         Ok(AsksWatch { watch })
     }
 
-    /// Commits the decline of the ask of the preview `preview` of
-    /// `repository` to `drive`'s store: `v3.PreviewDeclined`, its words
-    /// `lacks` cut to [`LACKS`] characters at a character's end, at the
-    /// stores' clock. A commit that fails is said once, naming the store
-    /// and the ask's id; it gives whether the store holds it.
-    pub fn decline(&self, drive: &Drive, repository: &str, preview: &str, lacks: &str) -> bool {
-        let lacks: String = match lacks.trim() {
+    /// Commits the decline of `ask` to `drive`'s store, `v8.PreviewDeclined`:
+    /// its reason is `reason`, cut to [`REASON`] characters at a character's
+    /// end. A commit that fails is said once, naming the store and the ask's
+    /// id; it gives whether the store holds it.
+    pub fn decline(&self, drive: &Drive, ask: &PreviewAsk, reason: &str) -> bool {
+        let reason: String = match reason.trim() {
             "" => "the host cannot make this preview".to_owned(),
-            words => words.chars().take(LACKS).collect(),
+            words => words.chars().take(REASON).collect(),
         };
-        let event = Event::PreviewDeclined(v3::PreviewDeclined {
-            preview: v3::Preview(preview.to_owned()),
-            repository: v3::Repository(repository.to_owned()),
-            lacks,
-            declined_at: self.now(),
-        });
-        self.commit_ask(drive, preview, "decline", event)
+        let says = self.says_of(ask, &ask.event_id);
+        let event = Event::V8PreviewDeclined(say!(says, PreviewDeclined { reason }));
+        self.commit_ask(drive, &ask.preview, "decline", event)
     }
 
-    /// Commits the end of the ask of the preview `preview` of
-    /// `repository`, whose preview never started, to `drive`'s store:
-    /// `v2.PreviewEnded` naming `released`, at the stores' clock, so the
-    /// ask stopped before its start has an end. A commit that fails is said
-    /// once, naming the store and the ask's id; it gives whether the store
-    /// holds it.
-    pub fn end_unstarted(&self, drive: &Drive, repository: &str, preview: &str) -> bool {
-        let event = Event::PreviewEnded(v2::PreviewEnded {
-            repository: v2::Repository(repository.to_owned()),
-            preview: v2::Preview(preview.to_owned()),
-            how: v2::PreviewEndedHow::Released,
-            ended_at: self.now(),
-        });
-        self.commit_ask(drive, preview, "end", event)
+    /// Commits the end of `ask`, which was stopped before its preview
+    /// started, to `drive`'s store: `v8.PreviewEnded`, `stopped`, so that the
+    /// ask has an end. A commit that fails is said once, naming the store and
+    /// the ask's id; it gives whether the store holds it.
+    pub fn end_unstarted(&self, drive: &Drive, ask: &PreviewAsk) -> bool {
+        let says = self.says_of(ask, ask.stop_event_id.as_ref().unwrap_or(&ask.event_id));
+        let reason = v8::PreviewEndedReason::Stopped;
+        let event = Event::V8PreviewEnded(say!(says, PreviewEnded { reason }));
+        self.commit_ask(drive, &ask.preview, "end", event)
+    }
+
+    /// What an answer to `ask` says beside its own fields, `cause` the event
+    /// that it answers.
+    fn says_of(&self, ask: &PreviewAsk, cause: &str) -> Says {
+        Says {
+            at: self.now(),
+            branch: ask.branch.clone(),
+            branch_has_remote: ask.branch_has_remote,
+            cause: cause.to_owned(),
+            host: self.name.clone(),
+            preview_id: ask.preview.clone(),
+            repository: ask.repository.clone(),
+        }
+    }
+
+    /// What `drive`'s store holds already of the preview `preview`.
+    pub(crate) fn known(&self, drive: &Drive, preview: &str) -> Result<Known> {
+        let store = self.open(drive)?;
+        let tables = store.tables();
+        let tables = tables.ok_or_else(|| anyhow!("the store {} is shut", drive.store()))?;
+        let rows = tables.rows(KNOWN, &[SqlValue::Text(preview.to_owned())]);
+        let row = rows.map_err(|why| anyhow!("{why}"))?.pop();
+        Ok(serde_json::from_value(row.unwrap_or_default().into())?)
+    }
+
+    /// The name of this computer ([`Stores::named`]).
+    pub(crate) fn name(&self) -> &str {
+        &self.name
     }
 
     /// Commits `event`, the `what` of the ask of `preview`, to `drive`'s
@@ -1288,7 +1448,7 @@ pub(crate) mod tests {
     use weir_resident::kit::{self, Kit, Setup};
 
     use super::*;
-    use sluice_events::{v1, v2, v3, v4, v5};
+    use sluice_events::{v1, v4, v5};
 
     /// A store of hosts' keys in memory, so no test reads the host's
     /// credential store.
@@ -1892,14 +2052,9 @@ pub(crate) mod tests {
     fn a_store_of_versions_1_and_2_opens_with_the_asks_table() {
         run(|kit| async move {
             let (host, _) = folders(&kit);
-            let started = Event::PreviewStarted(v2::PreviewStarted {
-                repository: v2::Repository("o/r".into()),
-                branch: v2::Branch("main".into()),
-                preview: v2::Preview("7c9e6679-7425-40de-944b-e07fc1f90ae7".into()),
-                revision: v2::Revision("9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into()),
-                addresses: Default::default(),
-                started_at: "2026-11-30T09:26:10Z".into(),
-            });
+            let example = &crate::published::file(8, "PreviewStarted")["examples"][0];
+            let started = serde_json::from_value(example.clone()).unwrap();
+            let started = Event::V8PreviewStarted(started);
             let scope = kit.tasks().scope();
             let earlier = weir_resident::store::open(
                 Opening::new(
@@ -2032,16 +2187,16 @@ pub(crate) mod tests {
             .unwrap();
             let example =
                 |version, event| crate::published::file(version, event)["examples"][0].clone();
-            let started: v2::PreviewStarted =
-                serde_json::from_value(example(2, "PreviewStarted")).unwrap();
-            let asked: v3::PreviewAsked =
-                serde_json::from_value(example(3, "PreviewAsked")).unwrap();
+            let started: v8::PreviewStarted =
+                serde_json::from_value(example(8, "PreviewStarted")).unwrap();
+            let asked: v8::PreviewRequested =
+                serde_json::from_value(example(8, "PreviewRequested")).unwrap();
             let delivery: v4::Delivery = serde_json::from_value(example(4, "Delivery")).unwrap();
             earlier
                 .commit(vec![
                     landed("o/r").input().unwrap(),
-                    Event::PreviewStarted(started).input().unwrap(),
-                    Event::PreviewAsked(asked).input().unwrap(),
+                    Event::V8PreviewStarted(started).input().unwrap(),
+                    Event::PreviewRequested(asked).input().unwrap(),
                     Event::Delivery(delivery).input().unwrap(),
                 ])
                 .await
@@ -2079,8 +2234,8 @@ pub(crate) mod tests {
                 names,
                 [
                     "v1.Landed",
-                    "v2.PreviewStarted",
-                    "v3.PreviewAsked",
+                    "v8.PreviewStarted",
+                    "v8.PreviewRequested",
                     "v4.Delivery"
                 ]
             );
@@ -2112,18 +2267,18 @@ pub(crate) mod tests {
                     .unwrap();
             let example =
                 |version, event| crate::published::file(version, event)["examples"][0].clone();
-            let started: v2::PreviewStarted =
-                serde_json::from_value(example(2, "PreviewStarted")).unwrap();
-            let asked: v3::PreviewAsked =
-                serde_json::from_value(example(3, "PreviewAsked")).unwrap();
+            let started: v8::PreviewStarted =
+                serde_json::from_value(example(8, "PreviewStarted")).unwrap();
+            let asked: v8::PreviewRequested =
+                serde_json::from_value(example(8, "PreviewRequested")).unwrap();
             let delivery: v4::Delivery = serde_json::from_value(example(4, "Delivery")).unwrap();
             let claimed: v5::WorktreeClaimed =
                 serde_json::from_value(example(5, "WorktreeClaimed")).unwrap();
             earlier
                 .commit(vec![
                     landed("o/r").input().unwrap(),
-                    Event::PreviewStarted(started).input().unwrap(),
-                    Event::PreviewAsked(asked).input().unwrap(),
+                    Event::V8PreviewStarted(started).input().unwrap(),
+                    Event::PreviewRequested(asked).input().unwrap(),
                     Event::Delivery(delivery).input().unwrap(),
                     Event::WorktreeClaimed(claimed).input().unwrap(),
                 ])
@@ -2169,8 +2324,8 @@ pub(crate) mod tests {
                 names,
                 [
                     "v1.Landed",
-                    "v2.PreviewStarted",
-                    "v3.PreviewAsked",
+                    "v8.PreviewStarted",
+                    "v8.PreviewRequested",
                     "v4.Delivery",
                     "v5.WorktreeClaimed"
                 ]
@@ -2336,18 +2491,32 @@ pub(crate) mod tests {
     /// The preview id of the asks the tests commit.
     const ASKED: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 
+    /// The id of the event of each ask the tests commit.
+    const REQUEST: &str = "0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91";
+
     /// An ask of the preview `preview` naming the host `host`.
     fn asked(preview: &str, host: &str) -> Event {
-        Event::PreviewAsked(v3::PreviewAsked {
-            preview: v3::Preview(preview.into()),
-            repository: v3::Repository("o/r".into()),
-            branch: v3::Branch("main".into()),
-            revision: v3::Revision("9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into()),
-            host: v3::Host(host.into()),
-            member: v3::Member("mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into()),
-            asked_at: "2026-12-08T10:00:00Z".into(),
+        Event::PreviewRequested(v8::PreviewRequested {
+            at: "2026-12-08T10:00:00Z".into(),
+            branch: "main".into(),
+            branch_has_remote: true,
+            cause: "the cloud's request".into(),
+            event_id: REQUEST.into(),
             expires_at: "2026-12-08T12:00:00Z".into(),
+            host: "the cloud".into(),
+            preview_id: preview.into(),
+            repository: "o/r".into(),
+            requested_by_member: "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into(),
+            requested_host: host.into(),
+            revision: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into(),
         })
+    }
+
+    /// The open ask of [`ASKED`] in `d1`'s store, as the watch reads it.
+    fn open_ask(stores: &Stores, preview: &str) -> PreviewAsk {
+        let mut watch = stores.open_asks(&Drive::named("d1"), HOST_ID).unwrap();
+        let open = watch.seen().into_iter().find(|ask| ask.preview == preview);
+        open.expect("the ask is open")
     }
 
     /// The stores of the kit's host folder, `d1`'s watch of its open asks
@@ -2444,7 +2613,10 @@ pub(crate) mod tests {
             assert_eq!(watch.seen().len(), 2);
             let s = stores.clone();
             kit.tasks()
-                .core(move |_| assert!(s.decline(&Drive::named("d1"), "o/r", ASKED, "no table")))
+                .core(move |_| {
+                    let ask = open_ask(&s, ASKED);
+                    assert!(s.decline(&Drive::named("d1"), &ask, "no table"));
+                })
                 .await;
             assert!(wakes(&mut watch).await);
             assert_eq!(
@@ -2457,7 +2629,10 @@ pub(crate) mod tests {
             );
             let s = stores.clone();
             kit.tasks()
-                .core(move |_| assert!(s.end_unstarted(&Drive::named("d1"), "o/r", OTHER)))
+                .core(move |_| {
+                    let ask = open_ask(&s, OTHER);
+                    assert!(s.end_unstarted(&Drive::named("d1"), &ask));
+                })
                 .await;
             assert!(wakes(&mut watch).await);
             assert_eq!(watch.seen(), []);
@@ -2473,21 +2648,27 @@ pub(crate) mod tests {
         run(|kit| async move {
             let (host, _) = folders(&kit);
             let at: chrono::DateTime<chrono::Utc> = "2026-12-08T10:00:02Z".parse().unwrap();
-            let stores =
-                Arc::new(Stores::new(&host, kit.tasks(), SPOKEN, build()).clocked(move || at));
+            let stores = Arc::new(
+                Stores::new(&host, kit.tasks(), SPOKEN, build())
+                    .clocked(move || at)
+                    .named("studio".into()),
+            );
             let s = stores.clone();
             kit.tasks()
                 .core(move |_| {
                     let d1 = Drive::named("d1");
                     s.commit(&d1, vec![asked(ASKED, HOST_ID)]).unwrap();
                     let words = "é".repeat(600);
-                    assert!(s.decline(&d1, "o/r", ASKED, &words));
+                    assert!(s.decline(&d1, &open_ask(&s, ASKED), &words));
                     let events = s.events(&d1).unwrap();
                     let (name, args) = events.last().unwrap();
-                    assert_eq!(name, "v3.PreviewDeclined");
-                    assert_eq!(args["lacks"].as_str().unwrap(), "é".repeat(500));
-                    assert_eq!(args["declined_at"], "2026-12-08T10:00:02Z");
-                    assert_eq!(args["preview"], ASKED);
+                    assert_eq!(name, "v8.PreviewDeclined");
+                    assert_eq!(args["reason"].as_str().unwrap(), "é".repeat(500));
+                    assert_eq!(args["at"], "2026-12-08T10:00:02Z");
+                    assert_eq!(args["preview_id"], ASKED);
+                    assert_eq!(args["cause"], REQUEST);
+                    assert_eq!(args["host"], "studio");
+                    assert_eq!(args["branch_has_remote"], true);
                     let rows = s.rows(&d1, "select declined_at from preview_asks").unwrap();
                     assert_eq!(rows[0]["declined_at"], "2026-12-08T10:00:02Z");
                 })
@@ -2496,8 +2677,9 @@ pub(crate) mod tests {
         });
     }
 
-    /// The end of an ask whose preview never started is `v2.PreviewEnded`
-    /// naming `released`, which closes its row and writes no preview.
+    /// The end of an ask whose preview never started is `v8.PreviewEnded`,
+    /// `stopped`, whose cause is the ask's stop. It closes the ask's row and
+    /// writes no preview.
     #[test]
     fn an_unstarted_asks_end_closes_its_row() {
         run(|kit| async move {
@@ -2509,13 +2691,20 @@ pub(crate) mod tests {
             kit.tasks()
                 .core(move |_| {
                     let d1 = Drive::named("d1");
-                    s.commit(&d1, vec![asked(ASKED, HOST_ID)]).unwrap();
-                    assert!(s.end_unstarted(&d1, "o/r", ASKED));
+                    let stop = &crate::published::file(8, "PreviewStopRequested")["examples"][0];
+                    let mut stop: v8::PreviewStopRequested =
+                        serde_json::from_value(stop.clone()).unwrap();
+                    stop.preview_id = ASKED.into();
+                    let stopped = stop.event_id.clone();
+                    let events = vec![asked(ASKED, HOST_ID), Event::PreviewStopRequested(stop)];
+                    s.commit(&d1, events).unwrap();
+                    assert!(s.end_unstarted(&d1, &open_ask(&s, ASKED)));
                     let events = s.events(&d1).unwrap();
                     let (name, args) = events.last().unwrap();
-                    assert_eq!(name, "v2.PreviewEnded");
-                    assert_eq!(args["how"], "released");
-                    assert_eq!(args["ended_at"], "2026-12-08T10:30:01Z");
+                    assert_eq!(name, "v8.PreviewEnded");
+                    assert_eq!(args["reason"], "stopped");
+                    assert_eq!(args["cause"], stopped);
+                    assert_eq!(args["at"], "2026-12-08T10:30:01Z");
                     let rows = s
                         .rows(&d1, "select started_at, ended_at from preview_asks")
                         .unwrap();

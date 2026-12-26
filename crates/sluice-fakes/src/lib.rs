@@ -36,13 +36,13 @@ use sluice_seams::{
     CheckFigures, CheckedOut, Checkout, ContestingCommit, Cost, DeclaredCost, Deliveries, Delivery,
     Driver, Enforced, Equip, EquipStep, Equipped, Formed, GoneRelease, Guard, Hand, Holder,
     HostCopy, HostRun, KeptHere, KeptOutTask, Landed, LandingCommit, LastResult, Listed, Listing,
-    Looked, Merges, Moved, Network, NextNumber, NotRun, Notification, OpenAct, Outcome, Over, Own,
-    Part, Place, PreviewPlace, Progress, Proof, Pushing, ReadRefused, Reading, Reads,
-    ReleaseFailure, ReleasePolicy, Released, RemoteSaid, RemoteWaits, ResultAsk, Rev, RunHandle,
-    RunKind, RunLogs, RunReport, RunRequest, Running, Session, SessionPlace, Setting, Settings,
-    SettingsRefusal, Signed, SignedRun, Snapshot, Source, StartFailed, State, Stopped, StoreCommit,
-    StoreEvent, Submitter, Taken, TaskLog, TaskProgress, TaskResult, TaskState, Tests,
-    Tree as SettingsTree, TreeRead, Unanswered, WorkflowsOf, Written,
+    Looked, Merges, Moved, Network, NotRun, Notification, OpenAct, Outcome, Over, Part, Place,
+    PreviewEnd, PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure,
+    ReleasePolicy, Released, ResultAsk, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest,
+    Running, Session, SessionPlace, Setting, Settings, SettingsRefusal, Signed, SignedRun,
+    Snapshot, Source, StartFailed, State, Stopped, StoreCommit, StoreEvent, Submitter, Taken,
+    TaskLog, TaskProgress, TaskResult, TaskState, Tests, Tree as SettingsTree, TreeRead,
+    Unanswered, WorkflowsOf, Written,
 };
 
 thread_local! {
@@ -6103,7 +6103,8 @@ impl Checkout for FakeCheckout {
         Ok(self.0 .0.locked().previews.values().cloned().collect())
     }
 
-    fn release_preview(&self, name: &str, failed: Option<&str>, retries: u32) -> Result<bool> {
+    fn release_preview(&self, name: &str, end: PreviewEnd<'_>, retries: u32) -> Result<bool> {
+        let failed = end.failed();
         let Some(p) = self.0 .0.locked().previews.get(name).cloned() else {
             return Ok(false);
         };

@@ -2452,8 +2452,8 @@ mod tests {
     use sluice_seams::{
         Adopted, Branch, Brought, CheckedOut, Checkout, Delivery, Driver, GoneRelease, Guard,
         Holder, HostRun, Landed, LandingCommit, LastResult, Moved, Notification, Over, Place,
-        Platform, PreviewPlace, Progress, Proof, ReleasePolicy, Released, RunHandle, RunLogs,
-        RunReport, RunRequest, Running, SessionPlace, Settings, Signed, State as Records,
+        Platform, PreviewEnd, PreviewPlace, Progress, Proof, ReleasePolicy, Released, RunHandle,
+        RunLogs, RunReport, RunRequest, Running, SessionPlace, Settings, Signed, State as Records,
         Submitter, Taken, TaskProgress, Tests, Written, FINISHED,
     };
 
@@ -2946,7 +2946,7 @@ mod tests {
             unreachable!("a submit previews nothing")
         }
 
-        fn release_preview(&self, _: &str, _: Option<&str>, _: u32) -> Result<bool> {
+        fn release_preview(&self, _: &str, _: PreviewEnd<'_>, _: u32) -> Result<bool> {
             unreachable!("a submit previews nothing")
         }
     }

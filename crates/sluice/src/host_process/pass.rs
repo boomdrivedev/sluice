@@ -645,6 +645,8 @@ mod tests {
         use crate::profiles::Stores;
 
         const ASKED: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+        /// The id of the event of its stop.
+        const STOP: &str = "0190b1c2-0068-7c3e-9e21-4f0d6b7c8a91";
 
         fn repository() -> PathBuf {
             PathBuf::from("/r")
@@ -715,13 +717,16 @@ mod tests {
             fn asked(&self, stop: Option<&str>, started: bool) -> Open {
                 let row = PreviewAsk {
                     preview: ASKED.into(),
+                    event_id: "0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91".into(),
                     repository: "o/r".into(),
                     branch: "main".into(),
+                    branch_has_remote: true,
                     revision: self.f.world.tip("main").to_string(),
                     host: "hst-21fe31dfa154a261626bf854046fd227".into(),
                     asked_at: "2026-12-08T10:00:00Z".into(),
                     expires_at: "2026-12-08T12:00:00Z".into(),
                     stop_asked_at: stop.map(str::to_owned),
+                    stop_event_id: stop.map(|_| STOP.to_owned()),
                     started_at: started.then(|| "2026-12-08T10:00:05Z".to_owned()),
                 };
                 self.asks.read(&Drive::named("d1"), vec![row], &serving());
@@ -871,9 +876,9 @@ mod tests {
                 );
                 let events = a.events();
                 assert_eq!(events.len(), 1);
-                assert_eq!(events[0].0, "v3.PreviewDeclined");
-                assert_eq!(events[0].1["lacks"], words);
-                assert_eq!(events[0].1["preview"], ASKED);
+                assert_eq!(events[0].0, "v8.PreviewDeclined");
+                assert_eq!(events[0].1["reason"], words);
+                assert_eq!(events[0].1["preview_id"], ASKED);
                 assert!(a.asks.of(&repository()).is_empty());
                 a.release(true);
                 assert_eq!(a.taken(), 1, "a declined ask is taken no more");
@@ -923,7 +928,7 @@ mod tests {
         }
 
         /// A stop of an ask whose preview never started ends the ask,
-        /// `released`, and lets go a record made for it; nothing is taken.
+        /// `stopped`, and lets go a record made for it; nothing is taken.
         #[test]
         fn the_release_ends_a_stop_of_a_preview_never_started() {
             in_kit(|a| {
@@ -932,9 +937,10 @@ mod tests {
                 assert_eq!(a.taken(), 0);
                 let events = a.events();
                 assert_eq!(events.len(), 1);
-                assert_eq!(events[0].0, "v2.PreviewEnded");
-                assert_eq!(events[0].1["how"], "released");
-                assert_eq!(events[0].1["preview"], ASKED);
+                assert_eq!(events[0].0, "v8.PreviewEnded");
+                assert_eq!(events[0].1["reason"], "stopped");
+                assert_eq!(events[0].1["cause"], STOP);
+                assert_eq!(events[0].1["preview_id"], ASKED);
                 assert!(!a.in_play());
             });
             in_kit(|a| {
@@ -942,7 +948,7 @@ mod tests {
                 a.asked(Some("2026-12-08T10:30:00Z"), false);
                 a.release(true);
                 assert_eq!(a.previews(), 0, "the waiting preview is let go");
-                assert_eq!(a.names(), ["v2.PreviewEnded"]);
+                assert_eq!(a.names(), ["v8.PreviewEnded"]);
             })
         }
 
@@ -1051,13 +1057,16 @@ mod tests {
                 s.start_preview(&plan, place, part).unwrap();
                 let row = PreviewAsk {
                     preview: made.id.clone().unwrap(),
+                    event_id: "0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91".into(),
                     repository: "o/r".into(),
                     branch: "main".into(),
+                    branch_has_remote: true,
                     revision: made.revision.to_string(),
                     host: "hst-21fe31dfa154a261626bf854046fd227".into(),
                     asked_at: "2026-12-08T10:00:00Z".into(),
                     expires_at: "2026-12-08T12:00:00Z".into(),
                     stop_asked_at: Some("2026-12-08T10:30:00Z".into()),
+                    stop_event_id: Some(STOP.into()),
                     started_at: None,
                 };
                 a.asks.read(&Drive::named("d1"), vec![row], &serving());
