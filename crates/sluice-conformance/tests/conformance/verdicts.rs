@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use sluice_conformance::{policy, shared, Harness, Rig, BRANCH};
 use sluice_core::records::{Beside, Event, ResultKind, ResultLine, State};
-use sluice_core::{KeptOut, SubmitRefusal};
+use sluice_core::{KeptOut, Step, SubmitRefusal};
 use sluice_seams::{Decided, Outcome};
 
 fn results(h: &Harness) -> Vec<ResultLine> {
@@ -598,6 +598,47 @@ fn a_passed_combination_behind_a_landing_that_adds_a_check_runs_it_before_it_lan
     let doc = h.doc();
     assert!(doc.verified);
     assert_eq!(doc.covered_by.map(|c| c.at), s.landed_as);
+}
+
+/// The store refuses the run of the check that a landing added: the passed
+/// combination does not land without it, and each round goes on to its end.
+/// It lands once the store takes the run.
+#[test]
+fn a_refused_run_of_an_added_check_lands_nothing_and_ends_no_round() {
+    let h = Harness::new(&requiring_a(3));
+    let wide = requiring_a(3).replace("[\"a:test\"]", "[\"a:test\", \"b:test\"]");
+    h.w().hold_runs(true);
+    h.work(
+        "unit/gate",
+        "agent-g",
+        &[(".config/sluice.toml", Some(&h.policy_text(&wide)))],
+    );
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let (one, two) = (h.submit("unit/gate"), h.submit("unit/a"));
+    h.step();
+    // The one that adds the check lands alone.
+    h.w().complete(&h.sub(one).tested.unwrap().combination);
+    h.w().refuses_events(Some(
+        |e| matches!(e, sluice_events::Event::RunPlanned(e) if e.checks == ["b:test"]),
+    ));
+    h.step();
+    assert_eq!(h.sub(one).state, State::Landed);
+    h.w().complete_all();
+    // The round that is refused is read again; the next one goes to its end.
+    let steps: Vec<Step> = (0..3).map(|_| h.sluice().step(BRANCH).unwrap()).collect();
+    assert!(steps.contains(&Step::Stepped), "{steps:?}");
+    assert_eq!(h.sub(two).state, State::Passed);
+    // Work that comes meanwhile is formed and tested.
+    h.work("unit/c", "agent-c", &[("c/lib", Some("c2"))]);
+    let three = h.submit("unit/c");
+    h.step();
+    assert_eq!(h.sub(three).state, State::Testing);
+    h.w().refuses_events(None);
+    h.w().hold_runs(false);
+    h.w().complete_all();
+    h.w().advance(chrono::Duration::minutes(11));
+    h.settle();
+    assert_eq!(h.sub(two).state, State::Landed);
 }
 
 /// satisfies: `every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`,

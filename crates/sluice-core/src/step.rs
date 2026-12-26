@@ -4828,6 +4828,12 @@ impl Sluice<'_> {
             Ready::Waits { .. } => return Ok(Chose::Nothing),
             Ready::Lands(combinations) => combinations,
         };
+        // One whose run of a check that the gate got since waits, since the
+        // store refused to plan it, lands nothing and stops nothing else.
+        let lacks = forming::lacking(line, gate);
+        if combinations.iter().any(|c| lacks.contains(&c.id)) {
+            return Ok(Chose::Nothing);
+        }
         // On a branch whose records any host may write, a landing reads its
         // verdict again from the signed results
         // (`a-landing-reads-its-verdict-again-from-the-signed-runs`).
