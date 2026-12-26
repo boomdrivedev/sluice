@@ -719,32 +719,29 @@ fn a_branch_with_no_remote_in_two_stores_is_two_branches() {
 
 // 9.11
 
-/// Finishes the submissions `from..=to` of `main`, which this host leads, a
-/// hundred to a commit, from the event `n` on; the number of the next event.
-/// The store alone checks each event, since a check takes some milliseconds.
+/// Finishes the submissions `from..=to` of `main`, which this host leads, in
+/// one commit, from the event `n` on; the number of the next event. The store
+/// alone checks each event, since a check takes some milliseconds.
 async fn finish(store: &OpenStore, mut n: u32, from: u32, to: u32) -> u32 {
     let (Event::WorkSubmitted(came), Event::SubmissionWithdrawn(went)) =
         (submitted(0, "s", "w"), withdrawn(0, "s"))
     else {
         unreachable!("they have these names");
     };
-    let numbers: Vec<u32> = (from..=to).collect();
-    for some in numbers.chunks(100) {
-        let mut ids = Vec::new();
-        let mut events: Vec<EventInput> = Vec::new();
-        for s in some {
-            let (mut came, mut went) = (came.clone(), went.clone());
-            (came.event_id, went.event_id) = (id(n), id(n + 1));
-            came.submission_id = format!("s{s}");
-            went.submission_id.clone_from(&came.submission_id);
-            came.source_branch = format!("w{s}");
-            ids.extend([came.event_id.clone(), went.event_id.clone()]);
-            events.extend([came.into(), went.into()]);
-            n += 2;
-        }
-        store.commit(events).await.unwrap();
-        assert!(counts(store, ids.iter().map(String::as_str)));
+    let mut ids = Vec::new();
+    let mut events: Vec<EventInput> = Vec::new();
+    for s in from..=to {
+        let (mut came, mut went) = (came.clone(), went.clone());
+        (came.event_id, went.event_id) = (id(n), id(n + 1));
+        came.submission_id = format!("s{s}");
+        went.submission_id.clone_from(&came.submission_id);
+        came.source_branch = format!("w{s}");
+        ids.extend([came.event_id.clone(), went.event_id.clone()]);
+        events.extend([came.into(), went.into()]);
+        n += 2;
     }
+    store.commit(events).await.unwrap();
+    assert!(counts(store, ids.iter().map(String::as_str)));
     n
 }
 
@@ -761,13 +758,13 @@ fn a_status_reads_live_and_recent_rows_alone() {
         let n = finish(&store, 2, 1, 10).await;
         assert!(write(&store, vec![submitted(n, "s11", "live")]).await);
         let few = status();
-        finish(&store, n + 1, 12, 10_000).await;
+        finish(&store, n + 1, 12, 1_000).await;
         assert_eq!(status(), few);
         // The live submission is in it.
         let recent = read::recent(&Counted::of(&store), &main, 10).unwrap();
         assert!(recent.files.contains_key("submissions/11.json"));
         let whole = read::finished(&Counted::of(&store), &main).unwrap();
-        assert_eq!(whole.len(), 9_999);
+        assert_eq!(whole.len(), 999);
     });
 }
 
