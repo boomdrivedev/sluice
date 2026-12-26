@@ -550,12 +550,13 @@ pub(super) fn job_ended(
         }
         (_, None) => false,
     };
-    // A tag that was given is read by the checks it names; a check that the
-    // job signed nothing of has no outcome.
+    // A tag that was given is read by the checks it names, which the report
+    // tells of; a check that the job signed nothing of has no outcome, nor has
+    // a tag that no report tells of.
     let mut none: Vec<NotRun> = Vec::new();
     for check in given {
         outcomes.entry(check.clone()).or_insert_with(|| {
-            if check.starts_with('#') && !job.signed.is_empty() {
+            if check.starts_with('#') && !job.signed.is_empty() && job.report.is_some() {
                 return CheckOutcome::Passed;
             }
             none.push(NotRun {

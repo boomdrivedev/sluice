@@ -806,6 +806,34 @@ fn a_tag_with_a_check_that_its_job_never_finished_lands_nothing() {
     }
 }
 
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`: a pool's job
+/// that signed a check of one tag and handed over no report says nothing of
+/// the other tag that it was given: nothing lands, nobody is blamed, and a
+/// follow-up holds that tag.
+#[test]
+fn a_tag_that_no_report_tells_of_has_no_outcome() {
+    let h = pooled(&[("#gate", MACOS), ("#e2e", MACOS)]);
+    h.w().tagged_task("a:e2e", "a/", "e2e");
+    covered(&h);
+    let tip = h.tip();
+    let two = submit(&h, "unit/a", &[("a/lib", Some("a2"))]);
+    round(&h);
+    let signed = [SignedResult {
+        check: "a:test".into(),
+        outcome: Outcome::Pass,
+        replayed: false,
+    }];
+    end_job(&h, two, "#e2e", &signed);
+    for _ in 0..2 {
+        round(&h);
+    }
+    assert_eq!(h.tip(), tip, "nothing lands");
+    assert_eq!(blames(&h, two), 0, "{:?}", h.events());
+    let follow = waiting(&h, two);
+    assert_eq!(follow.len(), 1, "{follow:?}");
+    assert!(follow[0].checks.contains(&"#e2e".to_string()), "{follow:?}");
+}
+
 /// Ends the job that holds `id`'s one waiting run by a report that says
 /// `a:test` has no result, with `left` of what its sign job left out.
 fn end_without_result(h: &Harness, id: u64, left: &[NotRun]) {
