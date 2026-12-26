@@ -18,6 +18,7 @@ pub mod costs;
 pub mod earlier;
 pub mod equip;
 pub mod exec;
+pub mod failed_output;
 pub mod guard;
 pub mod hand_over;
 pub mod home;
@@ -1054,12 +1055,13 @@ pub enum Command {
     /// A step of the upgrade from a sluice that kept its queue in files or
     /// refs: https://sluice.boomdrive.dev/guides/upgrade-to-the-store/. Run
     /// it once every host's older sluice has stopped, in each clone. It marks
-    /// the records in the clone, and those on each remote that a policy here
-    /// names or that this clone fetched a record from. It names every other
-    /// remote and leaves it, goes on past one that refuses, and names that.
+    /// the records in the clone, and those on each remote that the default
+    /// branch's policy names or that this clone fetched a record from. It names
+    /// every other remote and leaves it, goes on past one that refuses, and
+    /// names that.
     #[command(after_help = "Examples:\n  $ sluice mark-earlier\n  $ sluice mark-earlier upstream")]
     MarkEarlier {
-        /// A remote to mark though no policy here names it.
+        /// A remote to mark though the policy does not name it.
         #[arg(value_name = "REMOTE")]
         remotes: Vec<String>,
     },
@@ -1880,8 +1882,8 @@ pub enum JobCommand {
     /// of the run's revision bears out, running nothing of it, push the
     /// files of the checks that passed by the `[cache]` push that the policy
     /// names at the commit the workflow runs from, `GITHUB_SHA`, in a checkout
-    /// of that commit, and write the subjects and the predicate that `actions/attest`
-    /// signs to --out. A run that could not start is signed too, with why.
+    /// of that commit, and write the subjects and the predicate that sluice's
+    /// action signs to --out. A run that could not start is signed too, with why.
     /// It fails, writing nothing to sign, where the artifact is not in its
     /// form, the run's base is no revision of the branch, or the push fails.
     #[command(
@@ -1899,7 +1901,7 @@ pub enum JobCommand {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Say whether the bundle that `actions/attest` made of the run's result is
+    /// Say whether the bundle that sluice's action made of the run's result is
     /// one that the host that leads the branch can record, before the job
     /// leaves it as the artifact `sluice-signed`. It fails where the bundle is
     /// of another run than the one that the inputs state, and where the proof of
@@ -1912,7 +1914,7 @@ pub enum JobCommand {
         /// run: the file at `GITHUB_EVENT_PATH`.
         #[arg(long)]
         event: PathBuf,
-        /// The bundle `actions/attest` made of the run's statement.
+        /// The bundle that sluice's action made of the run's statement.
         #[arg(long)]
         bundle: PathBuf,
     },
@@ -5455,6 +5457,15 @@ fn document(
     Ok(doc)
 }
 
+/// `doc`, a submission's document as it is handed over: its `notice` ends
+/// with what each failed check of `decided` printed last, where this
+/// computer keeps it.
+fn with_printed(doc: &mut serde_json::Value, decided: Option<&Decided>) {
+    if let (Some(notice), Some(decided)) = (doc["notice"].as_str(), decided) {
+        doc["notice"] = failed_output::after(notice.to_string(), decided).into();
+    }
+}
+
 /// `doc`, `sub`'s record, with `checks`, a row for
 /// each required check of the combination it was last tested in, as its
 /// report gives them, read from the results of that combination alone. It
@@ -6007,6 +6018,7 @@ fn report(
         // its notice and its refusal among it.
         let doc = document(sub, None, refusal.as_ref())?;
         let mut doc = with_carried(with_copy(doc, copy)?, by);
+        with_printed(&mut doc, sub.decided().as_ref());
         // A decided submission's delivery, where it has one.
         if let Some(delivery) = delivery {
             doc["delivery"] = delivery;
@@ -6212,6 +6224,9 @@ fn report(
             }
             for w in ways_on(s, sub, branch)? {
                 writeln!(out, "{w}")?;
+            }
+            if let Some(printed) = sub.decided().as_ref().and_then(failed_output::of) {
+                writeln!(out, "{printed}")?;
             }
         }
         State::Conflict => {
@@ -6564,6 +6579,7 @@ fn inbox(
             .iter()
             .map(|o| {
                 let mut doc = decided_document(s, &o.submission, Some(&o.decided))?;
+                with_printed(&mut doc, Some(&o.decided));
                 doc["delivery"] = o.left("inbox", &owed.at, confirms).to_json();
                 Ok(doc)
             })

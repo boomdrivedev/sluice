@@ -99,7 +99,7 @@ sluice's host process on a host with `[signing]` claims the runs its
 signer counts for, while it runs. A host with no `[signing]` records nothing
 on a branch with signers, and says so.
 
-Each host's sign of life gives its allocation, the cores and memory its
+Each host's connection to the drive's store gives its allocation, the cores and memory its
 runs hold, and its even share: `cores` divided by `[runs] max`, the cost
 of a check whose repository declares none. The lead reads each host's
 room against a run's cost on that host, in cores and in memory.

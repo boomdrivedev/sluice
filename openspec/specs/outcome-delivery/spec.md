@@ -34,7 +34,7 @@ session SHALL be shown in the submission's record in `sluice wait
 
 When a round decides a submission landed, failed or conflicted, and the
 submission recorded a session on this host, the round SHALL push a
-notice into that pane as a prompt to the agent there: one line opening
+notice into that pane as a prompt to the agent there, a line opening
 `[sluice]`, naming the submission's number, its branch and its outcome,
 and for a landing the revision it landed as, for a failure the failed
 checks or that the time limit ended it, for a conflict the submissions
@@ -70,7 +70,7 @@ it conflicts with. No other session SHALL be sent the notice.
 
 ### Requirement: The notice names the key that confirms its outcome
 
-The notice the round pushes SHALL end with `sluice confirm <key>` for
+The line the round pushes SHALL end by naming `sluice confirm <key>` for
 the outcome's key (51; record 0102).
 
 #### Scenario: A landing's notice names its key
@@ -79,6 +79,58 @@ the outcome's key (51; record 0102).
   host, lands on `main`
 - **THEN** the line pushed into pane `w1:p2` names `sluice confirm
   12:landed` after its outcome
+
+### Requirement: A failure is handed over with what its checks printed last
+
+Where a submission failed on a check whose output this computer keeps,
+the notice the round pushes, the `notice` of `sluice inbox --json` and
+of `sluice wait --json`, and the words a wait or a waiting submit
+reports the failure with SHALL end with the newest lines of each failed
+check's output, under the check's name. Where this computer keeps no
+output of the check, the words SHALL be the notice alone.
+
+#### Scenario: A failure ends with its check's output
+
+- **WHEN** submission 13 from `unit-a` failed on `cli:test`, whose kept
+  output ends with the line `greeting: no name given`, and `sluice inbox
+  --json` runs in that worktree
+- **THEN** its element's `notice` opens with the line naming `#13` and
+  `cli:test` and ends with `greeting: no name given`
+
+#### Scenario: A pool's run
+
+- **WHEN** the check failed in a run of a pool, whose output is not on
+  this computer
+- **THEN** the words are the notice alone
+
+### Requirement: The output handed over is short and holds no secret
+
+The output handed over with a failure SHALL be at most 20 lines and 2 KB
+for all of its failed checks together, and SHALL be cleaned of secrets
+before it is cut.
+
+#### Scenario: A secret in the output
+
+- **WHEN** the last lines of the kept output hold a GitHub token
+- **THEN** the words hold `[redacted]` in its place
+
+#### Scenario: A long output
+
+- **WHEN** the kept output of the failed check has 5 MB
+- **THEN** the words hold at most its last 20 lines, and at most 2 KB of
+  it
+
+### Requirement: No event holds the output handed over
+
+The output SHALL be read as the outcome is handed over, and no event of
+sluice's store SHALL hold it: the delivery's message, `sluice outcomes`
+and `sluice status` keep the one line.
+
+#### Scenario: The status keeps one line
+
+- **WHEN** `sluice inbox --json` handed submission 13's failure over with
+  its check's output, and `sluice status 13 --json` runs
+- **THEN** its `notice` is the one line
 
 ### Requirement: An outcome is pushed once
 

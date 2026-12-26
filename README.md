@@ -304,7 +304,7 @@ sets it up.
 | `sluice daemon` | Keep sluice's host process running, on a machine that chooses to; nothing needs it. It never ends for being idle; `SIGTERM` stops it, and the tests it runs end with it. |
 | `sluice hand-over` | Have sluice's host process start afresh as this sluice, keeping the tests it runs, where it runs another sluice; it starts none. For a service manager's activation after it installs a new sluice. |
 | `sluice amend <id>` | Reorder a queued submission (`--after`, `--priority`) until it is under test. `--json` for scripts. |
-| `sluice withdraw <id>` | Take a submission out of the queue; one already withdrawn exits `0` and says so. `--json` for scripts. |
+| `sluice withdraw <id>` | Take a submission out of the queue; one already withdrawn exits `0` and says so. Where another host leads the branch, or it is landing, it is only asked for: `sluice wait <id>` tells its end. `--json` for scripts. |
 | `sluice protect` | Install the branch-protection hook; `--remove` takes it out. Warns of a worktree that has checked out a protected branch. `--json` for scripts. |
 | `sluice exec <branch>` | Run the tests the worktree's own changes affect since it left the branch, its uncommitted and untracked files included, in the worktree, within the host's allocation of cores and memory; `-- <command>` runs a command instead. |
 | `sluice equip <branch>` | Make this worktree ready for the branch's runner, as sluice makes every checkout ready before it runs anything there: the toolchain, then under moon the tool versions `.prototools` lists, moon's version check and `moon setup`. It holds nothing. `--json` for scripts. |

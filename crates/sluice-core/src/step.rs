@@ -1663,8 +1663,8 @@ impl Sluice<'_> {
         );
         if !takes {
             self.seams.branch.ask(branch)?;
-            // The ask brings what another host wrote, as a withdrawal: only
-            // the landing that still stands, whole, is pushed.
+            // Another host can have written while the remote was asked, as a
+            // withdrawal: only the landing that still stands, whole, is pushed.
             line = self.read_line(branch)?;
             let same = |l: &LandingIntent| l.from == intent.from && l.to == intent.to;
             if !line.doc.landing.as_ref().is_some_and(same) {
@@ -1761,11 +1761,7 @@ impl Sluice<'_> {
         };
         match moved {
             Landed::Moved => {
-                let from = self.rules_left(branch, &intent.from)?;
-                let gate = self.rules_left(branch, &intent.to)?;
                 let confirmed = write(Came::Holds {
-                    same_gate: from == gate,
-                    gate: gate.map(Box::new),
                     changed: self.gates_changed(&line, &intent.to),
                 })?;
                 span.record("sluice.outcome", "landed");
@@ -2759,9 +2755,8 @@ impl Sluice<'_> {
     /// theirs; the rest run on a combination of the branch, as any check
     /// does (`a-policy-lists-where-a-check-may-run@840893b4924b`,
     /// `a-pass-on-one-system-never-stands-for-another@d3e870c68add`).
-    /// Nothing is written: a head's run is no combination's, and its keys
-    /// count by key alone once signed
-    /// (`a-pull-requests-head-run-counts-by-its-key`). A checkout that
+    /// Nothing is written: a head's run is no combination's, and counts for
+    /// no merge (`a-pull-requests-head-run-counts-for-no-merge@44a73a522223`). A checkout that
     /// cannot be made is [`Started::Unmade`], and a start that fails, or
     /// a gate that has no check for `pool` on `system`,
     /// [`Started::NotRun`], and keeps no fault of the pool's.
@@ -5262,11 +5257,23 @@ impl Sluice<'_> {
         let Some(tests) = tests.filter(|_| line.doc.verified && c.on == *base) else {
             return Ok(Unaffected::default());
         };
-        let rules = &gate_of(c, rules);
+        self.unaffected_since(c, base, &gate_of(c, rules), tests)
+    }
+
+    /// The checks of `rules`, the gate as `c` is asked for it, that `c`'s
+    /// combination cannot change from `since`, by the reading that
+    /// [`Sluice::unaffected`] describes.
+    fn unaffected_since(
+        &self,
+        c: &Candidate,
+        since: &Rev,
+        rules: &Rules,
+        tests: &sluice_seams::Settings,
+    ) -> Result<Unaffected> {
         let reads = self.seams.tests.reads(&Reading {
             required: rules.require.clone(),
             tests: tests.clone(),
-            pairs: vec![(base.clone(), c.revision.clone())],
+            pairs: vec![(since.clone(), c.revision.clone())],
             listing: None,
         })?;
         let [Reads::Checks(affected)] = reads.as_slice() else {
@@ -5291,6 +5298,73 @@ impl Sluice<'_> {
             checks: rules.require.iter().filter(|c| given(c)).cloned().collect(),
             nothing_read: affected.is_empty(),
         })
+    }
+
+    /// [`Sluice::unaffected_since`] under the gate `rules` and the `tests` of
+    /// the branch's revision `base`, each reading made once while the reader
+    /// keeps it, since each makes a checkout. For a pool's start alone: a
+    /// landing makes its own.
+    fn unaffected_kept(
+        &self,
+        c: &Candidate,
+        since: &Rev,
+        base: &Rev,
+        rules: &Rules,
+        tests: &sluice_seams::Settings,
+    ) -> Result<Unaffected> {
+        let rules = gate_of(c, rules);
+        let (from, to) = (since.clone(), c.revision.clone());
+        let key = (base.clone(), from, to, rules.require.clone());
+        if let Some(unaffected) = self.policies.unaffected.get(&key) {
+            return Ok(unaffected);
+        }
+        let unaffected = self.unaffected_since(c, since, &rules, tests)?;
+        self.policies.unaffected.keep(key, unaffected.clone());
+        Ok(unaffected)
+    }
+
+    /// Whether run `i` of `id`, bound for a pool, waits with no job for the
+    /// combination ahead of it to land: that one is tested or passed, and
+    /// what `id`'s adds to it changes no check of the run
+    /// (`a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`). Nothing
+    /// passes the run here. Once the one ahead has landed,
+    /// [`Sluice::spared`] reads it against the branch, and where that one
+    /// fails or leaves, this combination goes with it and the next is read
+    /// anew. A run that would keep its job then waits for nothing, and
+    /// neither does any where the combinations ahead can wait for this one's
+    /// verdict, on a branch with a hold, or where the reading fails.
+    fn waits_behind(
+        &self,
+        line: &Line,
+        base: &Rev,
+        rules: &Rules,
+        tests: &sluice_seams::Settings,
+        id: &str,
+        i: usize,
+    ) -> bool {
+        let Some(c) = line.candidate(id).filter(|c| c.on == *base) else {
+            return false;
+        };
+        let run = &c.runs[i];
+        let keeps_its_job = c.every_check || run.checks.is_empty() || run.no_replay;
+        if keeps_its_job || rules.hold.is_some() {
+            return false;
+        }
+        let Some(ahead) = line.ahead_of(c) else {
+            return false;
+        };
+        match self.unaffected_kept(c, &ahead.revision, base, rules, tests) {
+            Ok(read) => run.checks.iter().all(|check| read.checks.contains(check)),
+            Err(e) => {
+                warn!(
+                    sluice.branch = %line.branch,
+                    sluice.candidate = %c.revision,
+                    "what it adds to the combination ahead could not be read; its pool's job \
+                     starts: {e:#}"
+                );
+                false
+            }
+        }
     }
 
     /// How `sub`'s work is read on the branch's revision as it would be
@@ -5833,6 +5907,8 @@ impl Sluice<'_> {
     /// change ([`Sluice::spared`]); where there are none the run is ended
     /// with no claim, which is no start of the pool and leaves its fault as
     /// it stands (`a-run-runs-the-checks-its-candidate-affects@e25bf2350d01`).
+    /// A run whose checks only the work ahead changes stays open until that
+    /// work has landed ([`Sluice::waits_behind`]).
     #[allow(clippy::too_many_arguments)]
     fn launch_on_pools(
         &self,
@@ -5901,8 +5977,6 @@ impl Sluice<'_> {
         let mut waits = self.seams.state.pool_waits(branch)?;
         let kept = waits.clone();
         let mut seen = BTreeSet::new();
-        // What each combination cannot change, read once for the call.
-        let mut read: BTreeMap<String, Unaffected> = BTreeMap::new();
         for (c, i) in open {
             // Placed and costed by the names an asked run was asked by.
             let (id, run) = (&c.id, &c.placed(i));
@@ -6011,8 +6085,8 @@ impl Sluice<'_> {
                     continue;
                 }
             }
-            waits.remove(&key);
-            let spared = self.spared(line, &base, rules, &policy.tests, id, i, &mut read, now)?;
+            let waited = waits.remove(&key);
+            let spared = self.spared(line, &base, rules, &policy.tests, id, i, now)?;
             let every_check = spared.is_none();
             let spared = spared.unwrap_or_default();
             if !spared.is_empty() {
@@ -6034,6 +6108,12 @@ impl Sluice<'_> {
                 {
                     continue;
                 }
+            }
+            // It keeps how long it waited for room, so nothing holds it back
+            // once the one ahead of it has landed.
+            if !every_check && self.waits_behind(line, &base, rules, &policy.tests, id, i) {
+                waits.extend(waited.map(|since| (key, since)));
+                continue;
             }
             // The job's `sluice job run` fetches the combination by its own
             // ref, so it is on the remote before the claim is written.
@@ -6087,7 +6167,6 @@ impl Sluice<'_> {
             .map(RunOwner::from)
             .flat_map(unclaimed)
             .collect();
-        let mut read = BTreeMap::new();
         for (c, i) in open {
             let places = rules.run_places(&placed_checks(&c, &c.runs[i], rules));
             // Or its tree was refused as a run of it before this one was read.
@@ -6095,8 +6174,7 @@ impl Sluice<'_> {
             if gone || !places.is_some_and(|p| p.is_empty()) {
                 continue;
             }
-            let spared =
-                self.spared(line, &base, rules, &policy.tests, &c.id, i, &mut read, now)?;
+            let spared = self.spared(line, &base, rules, &policy.tests, &c.id, i, now)?;
             let spared = spared.unwrap_or_default();
             let whole = spared.len() == c.runs[i].checks.len();
             let gate = self.gate_at(line, rules, None)?;
@@ -6144,8 +6222,8 @@ impl Sluice<'_> {
     /// The checks of run `i` of `id`, bound for a pool, that no job need
     /// start for, since its combination cannot change them: what the reading
     /// of [`Sluice::unaffected`] rules out, asked once for each combination
-    /// and kept in `read`. A follow-up is spared whole or not at all, since
-    /// it runs every check it holds. None, asking nothing, for an asked
+    /// ([`Sluice::unaffected_kept`]). A follow-up is spared whole or not at
+    /// all, since it runs every check it holds. None, asking nothing, for an asked
     /// run, a run given no check by name, one that a replay nothing proved
     /// left to run again, and one of a candidate whose runs run every check.
     /// Where the reading fails, or the gate in force asks for more than the
@@ -6161,7 +6239,6 @@ impl Sluice<'_> {
         tests: &sluice_seams::Settings,
         id: &str,
         i: usize,
-        read: &mut BTreeMap<String, Unaffected>,
         now: &str,
     ) -> Result<Option<Vec<String>>> {
         let Some(c) = line.candidate(id) else {
@@ -6177,30 +6254,30 @@ impl Sluice<'_> {
             return Ok(None);
         }
         let c = line.candidate(id).expect("read above");
-        if !read.contains_key(id) {
-            match self.unaffected(line, c, base, rules, Some(tests)) {
-                Ok(unaffected) => {
-                    read.insert(id.to_string(), unaffected);
-                }
-                Err(e) => {
-                    warn!(
-                        sluice.branch = %line.branch,
-                        sluice.candidate = %c.revision,
-                        "the affected reading failed; a pool's job runs every check: {e:#}"
-                    );
-                    let spare = runs::Spare {
-                        gate: self.gate_at(line, rules, None)?,
-                        run: run_ref(id, i),
-                        checks: None,
-                    };
-                    self.settle(line, now, Request::Spare(spare)).or_waits()?;
-                    return Ok(None);
-                }
-            }
+        // One formed on another revision is read against none.
+        if c.on != *base {
+            return Ok(Some(Vec::new()));
         }
+        let read = match self.unaffected_kept(c, base, base, rules, tests) {
+            Ok(read) => read,
+            Err(e) => {
+                warn!(
+                    sluice.branch = %line.branch,
+                    sluice.candidate = %c.revision,
+                    "the affected reading failed; a pool's job runs every check: {e:#}"
+                );
+                let spare = runs::Spare {
+                    gate: self.gate_at(line, rules, None)?,
+                    run: run_ref(id, i),
+                    checks: None,
+                };
+                self.settle(line, now, Request::Spare(spare)).or_waits()?;
+                return Ok(None);
+            }
+        };
         let checks = run.checks.iter();
         let spared: Vec<String> = checks
-            .filter(|check| read[id].checks.contains(*check))
+            .filter(|check| read.checks.contains(*check))
             .cloned()
             .collect();
         Ok(Some(
@@ -6276,7 +6353,7 @@ impl Sluice<'_> {
                 rules.remote.as_deref(),
             ) {
                 Ok(job) => {
-                    self.note_pool_read(branch);
+                    self.note_read_of_pool(branch, &pool.name);
                     job
                 }
                 Err(e) => {
@@ -6473,7 +6550,7 @@ impl Sluice<'_> {
         Ok(
             match tests.job(&pool.kind, &pool.runners, &claim, remote.as_deref()) {
                 Ok(job) => {
-                    self.note_pool_read(branch);
+                    self.note_read_of_pool(branch, &pool.name);
                     !matches!(job, Job::None)
                 }
                 Err(e) => {
@@ -6505,11 +6582,11 @@ impl Sluice<'_> {
         Ok(
             match self.seams.tests.job(&p.kind, &p.runners, claim, remote) {
                 Ok(Job::Running { since }) => {
-                    self.note_pool_read(branch);
+                    self.note_read_of_pool(branch, &p.name);
                     Some(since)
                 }
                 Ok(_) => {
-                    self.note_pool_read(branch);
+                    self.note_read_of_pool(branch, &p.name);
                     None
                 }
                 Err(e) => {
@@ -6687,7 +6764,7 @@ impl Sluice<'_> {
             // lapses nothing.
             let job = match self.seams.tests.job(&p.kind, &p.runners, host, remote) {
                 Ok(job) => {
-                    self.note_pool_read(branch);
+                    self.note_read_of_pool(branch, &p.name);
                     job
                 }
                 Err(e) => {
@@ -7645,11 +7722,10 @@ mod tests {
     use sluice_fakes::Fakes;
 
     use super::*;
-    use crate::machine::checks::{judged_under, lacking_runs, read_runs, with_none, LOST};
+    use crate::machine::checks::{lacking_runs, read_runs, with_none, LOST};
     use crate::machine::signed::unsigned_checks;
     use crate::records::{
-        Beside, CandidateState, CheckOutcome, DecidedRecord, LandingCommitRecord, LandingIntent,
-        ResultKind, SentBack, State, WayBack,
+        Beside, CandidateState, CheckOutcome, DecidedRecord, ResultKind, SentBack, State, WayBack,
     };
     use crate::{Clock, Requester, Seams, SubmitHead, SubmitRequest};
 
@@ -8037,28 +8113,6 @@ mod tests {
             shape(lacking_runs(&c, &new, None)),
             [(Some("macos-arm64".into()), vec!["cli:build".to_string()])]
         );
-
-        // The landing's verdict is that of the candidate its last commit
-        // names.
-        let intent = LandingIntent {
-            ids: vec![1],
-            from: Rev::new("base"),
-            to: Rev::new("landed"),
-            commits: vec![LandingCommitRecord {
-                id: 1,
-                commit: Rev::new("landed"),
-                tested: Rev::new("combination"),
-            }],
-            beside: false,
-            covering: None,
-            refused: None,
-        };
-        let under_old = [candidate(open_runs(&old, None))];
-        let under_new = [candidate(open_runs(&new, None))];
-        assert!(judged_under(&under_old, &intent, Some(&old)));
-        assert!(!judged_under(&under_old, &intent, Some(&new)));
-        assert!(judged_under(&under_new, &intent, Some(&new)));
-        assert!(!judged_under(&[], &intent, Some(&new)));
     }
 
     /// `main` requiring `required`, with `a:test`, tagged `gate`, reading
@@ -8165,11 +8219,24 @@ mod tests {
         assert_eq!(f.world.read_pairs().len(), asked, "nothing asked");
         line.doc.verified = true;
 
+        // A pool's start reads one change once, and another anew.
+        let kept = |since: &Rev| s.unaffected_kept(&a, since, &base, &rules, &tests);
+        let first = kept(&base).unwrap();
+        assert_eq!(first, read(&line, &a).unwrap());
+        assert_eq!(f.world.read_pairs().len(), asked + 2);
+        assert_eq!(kept(&base).unwrap(), first);
+        assert_eq!(f.world.read_pairs().len(), asked + 2, "kept");
+        assert_eq!(kept(&b.revision).unwrap().checks, BTreeSet::new());
+        assert_eq!(f.world.read_pairs().len(), asked + 3);
+
         f.world.reads_every(true);
         assert_eq!(read(&line, &a).unwrap(), Unaffected::default());
         f.world.reads_every(false);
         f.world.reads_fail(Some("moon could not be equipped"));
-        assert!(read(&line, &a).is_err());
+        assert!(read(&line, &a).is_err(), "a landing's reading is its own");
+        assert!(kept(&none.revision).is_err());
+        f.world.reads_fail(None);
+        assert!(kept(&none.revision).is_ok(), "a failed one is asked again");
     }
 
     /// `a-gate-never-passes-on-a-check-that-nothing-gives@a785fedf622d`,
@@ -9906,18 +9973,8 @@ mod tests {
             line.doc.candidates.push(c);
             let policy = s.policy_at(&base).unwrap().unwrap();
             let rules = policy.rules_for("main").unwrap().unwrap().clone();
-            let mut read = BTreeMap::new();
             let spared = s
-                .spared(
-                    &mut line,
-                    &base,
-                    &rules,
-                    &policy.tests,
-                    "2",
-                    0,
-                    &mut read,
-                    "t",
-                )
+                .spared(&mut line, &base, &rules, &policy.tests, "2", 0, "t")
                 .unwrap();
             let whole = (!changes).then(|| vec!["a:test".to_string()]);
             assert_eq!(spared, whole);

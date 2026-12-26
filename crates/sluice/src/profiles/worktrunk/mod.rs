@@ -202,15 +202,8 @@ impl Driver for Worktrunk {
         let Some((pane, socket)) = herdr::pane_of(session) else {
             return undelivered(format!("{session} is no herdr pane"));
         };
-        // The notice, then the key the agent confirms it by, so the agent
-        // in the pane knows the key.
-        let notice = format!(
-            "{} sluice confirm {} once you have read it.",
-            sluice_core::notice(n.submission, &n.branch, &n.decided),
-            n.id
-        );
         Ok(
-            match herdr::prompt(pane, socket, &notice, herdr::BOUND, &self.programs)? {
+            match herdr::prompt(pane, socket, &words(n), herdr::BOUND, &self.programs)? {
                 herdr::Answer::Took => Delivery::Handed {
                     way: "notice".into(),
                     to: session.clone(),
@@ -220,6 +213,17 @@ impl Driver for Worktrunk {
             },
         )
     }
+}
+
+/// What is typed into the pane for `n`: the notice, the key the agent
+/// there confirms it by, then the end of what each failed check printed.
+fn words(n: &Notification) -> String {
+    let notice = format!(
+        "{} sluice confirm {} once you have read it.",
+        sluice_core::notice(n.submission, &n.branch, &n.decided),
+        n.id
+    );
+    crate::failed_output::after(notice, &n.decided)
 }
 
 /// The `sluice` command line a `wt submit` stands for.
@@ -1074,6 +1078,36 @@ mod tests {
             assert_eq!(
                 why(submitter(Some("box-2"), Some("tmux:%1"))),
                 "tmux:%1 is no herdr pane"
+            );
+        })
+    }
+
+    /// The words typed for a failure end with what the failed check printed
+    /// last, and are one line where this computer keeps no output of it, as
+    /// for a pool's run.
+    #[test]
+    fn a_failures_words_end_with_what_its_check_printed() {
+        crate::in_kit(|kit, _| {
+            let at = kit.state().join("check.log");
+            let mut n = landing(submitter(None, None));
+            n.id = "1:failed".into();
+            n.decided = sluice_seams::Decided::Failed {
+                failed: vec!["make check".into()],
+                combination: Rev::new("c1"),
+                submissions: vec![1],
+                timed_out: false,
+                logs: vec![sluice_seams::TaskLog {
+                    task: "make check".into(),
+                    text: at.display().to_string(),
+                }],
+            };
+            let line = "[sluice] #1 failed on bolt/x: make check. sluice wait 1 shows why. \
+                        sluice confirm 1:failed once you have read it.";
+            assert_eq!(words(&n), line);
+            std::fs::write(&at, "greeting: no name given\n").unwrap();
+            assert_eq!(
+                words(&n),
+                format!("{line}\nThe end of what make check printed:\ngreeting: no name given")
             );
         })
     }

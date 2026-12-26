@@ -140,11 +140,7 @@ fn pushed(kept: &mut Kept, to: &str, came: Came) -> Vec<Change> {
 }
 
 fn holds_it() -> Came {
-    Came::Holds {
-        gate: None,
-        same_gate: true,
-        changed: None,
-    }
+    Came::Holds { changed: None }
 }
 
 fn state(kept: &Kept, id: u64) -> State {
@@ -191,11 +187,7 @@ fn nothing_lands_that_has_no_pass() {
 fn a_landing_keeps_the_gate_before_it_to_compare_with_its_own() {
     let (mut kept, chain) = passed(&["a"], 1);
     land(&mut kept, &chain, &[(1, "l1")]).unwrap();
-    let came = Came::Holds {
-        gate: None,
-        same_gate: false,
-        changed: None,
-    };
+    let came = Came::Holds { changed: None };
     pushed(&mut kept, "l1", came);
     assert_eq!(kept.line.doc.named.before.as_deref(), Some("b0"));
 }

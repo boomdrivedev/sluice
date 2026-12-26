@@ -8,14 +8,10 @@ use std::collections::BTreeSet;
 
 use sluice_seams::{Refused, Rev, SettingsRefusal, StartFailed};
 
-use super::checks::{
-    failed_on_its_files, failure_ahead, given_checks, key_held_why, lost, with_none,
-};
+use super::checks::{failed_on_its_files, failure_ahead, key_held_why};
 use super::forming::Gate;
-use super::runs::refused_end;
 use super::{Change, Draft, Judged, Refusal, RunRef};
 use crate::line::RunOwner;
-use crate::policy::Rules;
 use crate::records::{
     CandidateState, CheckOutcome, Ended, FailedTask, HeldEntry, RunState, SETTINGS_CHECK,
 };
@@ -162,59 +158,9 @@ impl Draft {
     }
 }
 
-/// A pool's job refused a run's tree. Its word is unsigned, so this host
-/// read the tree itself.
-#[derive(Clone, Debug)]
-pub struct Confirm {
-    /// The run.
-    pub run: RunRef,
-    /// The gate in force.
-    pub rules: Rules,
-    /// What this host refuses in the tree; empty where it has no fault.
-    pub refused: Vec<SettingsRefusal>,
-    /// What the job's refusal is read as where the tree has no fault: a
-    /// start that failed for something outside the tree, as an older sluice
-    /// in the job that does not know a setup
-    /// (`a-run-whose-gate-never-started-blames-no-one@37faf01a03a0`).
-    pub outside: StartFailed,
-    /// The host that held the run, or `pool/<pool>`.
-    pub host: String,
-}
-
 /// Whether `ended` holds a refusal that a pool's job read and no host has.
 pub fn unconfirmed(ended: &Ended) -> bool {
     !ended.settings.is_empty() && !ended.outcomes.contains_key(SETTINGS_CHECK)
-}
-
-pub(super) fn confirm(draft: &mut Draft, confirm: &Confirm) {
-    let Some(owner) = draft.line.owner(&confirm.run.owner) else {
-        return;
-    };
-    let Some(r) = owner.runs.get(confirm.run.run) else {
-        return;
-    };
-    // Where the events are named, a refusal that stands is the end of its
-    // combination, and the next run says that none did.
-    if draft.named() || !r.ended.as_ref().is_some_and(unconfirmed) {
-        return;
-    }
-    let at = draft.turn.at.clone();
-    let ended = if confirm.refused.is_empty() {
-        let why = format!("could not start: {}", confirm.outside.words);
-        let ended = with_none(&lost(&given_checks(&owner, r, &confirm.rules), &why), &at);
-        draft.change(Change::StartFailed {
-            run: confirm.run.clone(),
-            host: confirm.host.clone(),
-            failed: confirm.outside.clone(),
-        });
-        ended
-    } else {
-        refused_end(confirm.refused.clone(), &at)
-    };
-    draft.change(Change::EndReadAgain {
-        run: confirm.run.clone(),
-        ended: Box::new(ended),
-    });
 }
 
 /// A host listed a tree's tasks, or could not start the runner that does.

@@ -401,6 +401,9 @@ struct Inner {
     one_command: Option<String>,
     /// Asking the runner's affected reading fails, with why.
     reads_fail: Option<String>,
+    /// The one revision from which the affected reading still answers, where
+    /// it answers of no change from another.
+    reads_only_from: Option<Rev>,
     /// Why the branch seam cannot say where two revisions part.
     merge_base_fails: Option<String>,
     /// The head that no merge can be made of, and why: onto any revision, or
@@ -688,6 +691,9 @@ struct Inner {
     session_release_failed: BTreeMap<String, ReleaseFailure>,
     // the records' kept logs, by where
     logs: BTreeMap<String, String>,
+    /// The folder the records seam names each kept log in; `outputs` for
+    /// none.
+    outputs: Option<String>,
     // the driver
     worktrees: BTreeMap<String, Session>,
     /// The agent the session's harness names for a submit by name,
@@ -1735,6 +1741,12 @@ impl World {
     /// `why`; `None` lets it answer again.
     pub fn reads_fail(&self, why: Option<&str>) {
         self.0.locked().reads_fail = why.map(String::from);
+    }
+
+    /// The runner's affected reading answers from now only of a change from
+    /// `rev`, and fails of any other; `None` lets it answer of each again.
+    pub fn reads_only_from(&self, rev: Option<&Rev>) {
+        self.0.locked().reads_only_from = rev.cloned();
     }
 
     /// Asking the branch seam where two revisions part fails from now, for
@@ -3486,6 +3498,12 @@ impl World {
             _ => {}
         }
         true
+    }
+
+    /// Each log kept from here on is named in `folder`, where a test writes
+    /// the file a reader opens.
+    pub fn keeps_outputs_in(&self, folder: &str) {
+        self.0.locked().outputs = Some(folder.into());
     }
 
     /// A kept log's text, by where the records seam said it is.
@@ -5865,6 +5883,11 @@ impl Tests for FakeTests {
         if let Some(why) = &inner.reads_fail {
             bail!("{why}");
         }
+        if let Some(only) = &inner.reads_only_from {
+            if let Some((from, _)) = reading.pairs.iter().find(|(from, _)| from != only) {
+                bail!("no change from {from} can be read");
+            }
+        }
         if let (Some(listing), Some((_, at))) = (&reading.listing, reading.pairs.first()) {
             let listed = World::list_at(&mut inner, at, listing)?;
             if let Some(refused) = listed.refused() {
@@ -7431,7 +7454,8 @@ impl State for FakeState {
     }
 
     fn outputs(&self) -> String {
-        "outputs".into()
+        let folder = self.0 .0.locked().outputs.clone();
+        folder.unwrap_or_else(|| "outputs".into())
     }
 
     fn progress(&self, branch: &str) -> Result<BTreeMap<String, Vec<TaskProgress>>> {

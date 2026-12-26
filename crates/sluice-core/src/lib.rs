@@ -247,6 +247,10 @@ pub struct Policies {
     /// the runner's own list there. A list refused, or a runner that could
     /// not be started, is asked again.
     missing: Used<(Rev, Vec<String>), Vec<String>>,
+    /// The checks that a change cannot alter, as a pool's start reads them
+    /// round after round while the work ahead has not landed. A reading that
+    /// failed is asked again.
+    unaffected: Used<ChangeKey, machine::checks::Unaffected>,
     /// The outcomes whose delivery is known to be done with.
     delivered: Delivered,
 }
@@ -285,6 +289,10 @@ impl Delivered {
 /// revision, at a submit the one the head was cut from, and that of the
 /// branch it follows.
 type SettingsKey = (Rev, String, Option<Rev>, Option<Rev>, Option<Rev>);
+
+/// What a reading of a change is a function of: the branch's revision, whose
+/// policy names the tests, the two revisions, and the required checks.
+type ChangeKey = (Rev, Rev, Rev, Vec<String>);
 
 /// What a reader keeps, by key, with the keys it used since the last pass.
 struct Used<K, V>(std::sync::Mutex<(BTreeMap<K, V>, BTreeSet<K>)>);
@@ -339,6 +347,7 @@ impl Policies {
         self.policies.next_pass();
         self.settings.next_pass();
         self.missing.next_pass();
+        self.unaffected.next_pass();
     }
 }
 
@@ -797,12 +806,16 @@ impl<'a> Sluice<'a> {
 
     /// End each open problem that nothing tries any more, since the branch,
     /// its remote or the pool that was asked is gone: at a start, and once
-    /// that is seen (rule 44c).
+    /// that is seen (rule 44c). A policy that is refused says nothing of what
+    /// is gone, and keeps no other branch's from ending.
     pub fn end_untried(&self) -> Result<()> {
         for branch in self.seams.state.with_problems()? {
             let tip = self.seams.branch.held(&branch)?;
             let policy = match &tip {
-                Some(tip) => self.policy_at(tip)?,
+                Some(tip) => self.policy_at(tip).unwrap_or_else(|e| {
+                    tracing::warn!(sluice.branch = %branch, "its policy was not read: {e:#}");
+                    None
+                }),
                 None => None,
             };
             let remote = policy.as_ref().map(|p| p.remote_of(&branch)).transpose()?;
@@ -949,15 +962,10 @@ impl<'a> Sluice<'a> {
         }
     }
 
-    /// A round read a pool's job of `branch`: this host's refusal of its
-    /// pools' reads, where one stands, ends, its `read-again` line marked
-    /// `pool` owed as the refusal's are.
-    pub(crate) fn note_pool_read(&self, branch: &str) {
-        self.pool_read(branch, |c| !c.remote.starts_with(CLAIM));
-    }
-
-    /// [`Sluice::note_pool_read`] of `pool` alone: what stands of another pool
-    /// goes on, since each pool is a problem of its own.
+    /// A round read a job of `pool` for `branch`: this host's refusal of that
+    /// pool's reads, where one stands, ends, its `read-again` line marked
+    /// `pool` owed as the refusal's are. What stands of another pool goes on,
+    /// since each pool is a problem of its own.
     pub fn note_read_of_pool(&self, branch: &str, pool: &str) {
         self.pool_read(branch, |c| c.remote == pool);
     }

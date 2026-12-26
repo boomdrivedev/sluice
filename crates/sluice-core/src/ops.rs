@@ -926,8 +926,9 @@ impl Sluice<'_> {
                 let base = self.seams.branch.merge_base(&session.head, &tip);
                 base.ok()?.is_none().then(|| {
                     format!(
-                        "its head {} shares no commit with {}, so git can not merge it: make the \
-                         work again on a branch cut from it",
+                        "its head {} shares no commit with {}, so git can not merge it: run git \
+                         fetch --unshallow where its clone is shallow, or else make the work again \
+                         on a branch cut from it",
                         session.head.short(),
                         req.branch
                     )

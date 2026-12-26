@@ -218,9 +218,9 @@ sluice takes it apart.
 3. Where the policy at `GITHUB_SHA` names a push of the files, it runs that
    command in a checkout of that commit. A push that fails fails the job. Where the policy names none,
    the result names no file.
-4. `actions/attest` signs the statement below, from the files `subjects`,
+4. The action signs the statement below, from the files `subjects`,
    `predicate.json` and `predicate-type` that sluice writes.
-5. sluice reads the bundle that `actions/attest` made, and fails the job where
+5. sluice reads the bundle that the action made, and fails the job where
    it is of another run, or too large for a record of the store.
 6. The action leaves the bundle as the artifact `sluice-signed`.
 
@@ -372,7 +372,7 @@ claim's text:
 
 ## 5. The artifact of the sign job
 
-The sign job leaves the bundle that `actions/attest` made, as it made it, in
+The sign job leaves the bundle that the action made, as it made it, in
 the one file `bundle.json` of the artifact `sluice-signed` of the same
 workflow run. The action names no retention, so the artifact stays for as long
 as the repository keeps its artifacts. An attempt that was started again
@@ -426,7 +426,7 @@ sluice's action runs these, each with the file at `GITHUB_EVENT_PATH`:
 | run | `sluice job run --event <file> --out <folder> --checkout <file>` | runs the checks, and leaves in the folder what the artifact holds |
 | run | `sluice job release --checkout <file>` | releases the checkout, after the repository's own steps |
 | sign | `sluice job setup --event <file> --sign --json` | names the setup that the action installs in this job, from the commit at `GITHUB_SHA` |
-| sign | `sluice job sign --event <file> --from <zip> --out <folder>` | steps 1 to 3, and the files that `actions/attest` reads |
+| sign | `sluice job sign --event <file> --from <zip> --out <folder>` | steps 1 to 3, and the files that the action signs |
 | sign | `sluice job bundle --event <file> --bundle <file>` | step 5 |
 
 `sluice job run` exits 0 where a check failed and where the run could not

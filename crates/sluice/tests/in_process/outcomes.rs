@@ -280,6 +280,46 @@ fn inbox_delivers_a_blame_as_sluice_wait_reports_it() {
     assert_eq!(handed(&f, n), ["inbox"]);
 }
 
+/// What a failed check printed last is handed over with its blame: the
+/// `notice` of `sluice inbox --json` and of `sluice wait --json` ends with
+/// it, and a wait's words do. The status, the read past a position and the
+/// stored delivery keep the one line, and so do all of them where the
+/// output is not on this computer.
+#[test]
+fn a_blame_is_handed_over_with_what_its_check_printed() {
+    support::in_kit(|kit| {
+        let f = setup();
+        f.world
+            .keeps_outputs_in(&kit.state().join("outputs").display().to_string());
+        let b = session(&f, "b", "broken");
+        let n = submit(&f, &b);
+        let failed = decide(&f, n);
+        let line =
+            format!("[sluice] #{n} failed on {BRANCH}: src:test. sluice wait {n} shows why.");
+        assert_eq!(failed["notice"], line.as_str(), "{failed}");
+        let elsewhere = collected_one(&f, &b, &["--json"]);
+        assert_eq!(elsewhere["notice"], line.as_str(), "{elsewhere}");
+
+        let at = std::path::PathBuf::from(failed["failed"][0]["log"].as_str().unwrap());
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, "checking\ngreeting: no name given\n").unwrap();
+        let printed = "The end of what src:test printed:\nchecking\ngreeting: no name given";
+        let told = format!("{line}\n{printed}");
+        let (_, out) = inbox(&f, &b, &["--json"]);
+        assert_eq!(json(&out)["outcomes"][0]["notice"], told.as_str(), "{out}");
+        let (code, out) = sluice(&f, &["wait", &n.to_string(), "--json"]);
+        assert_eq!(code, FAILED, "{out}");
+        assert_eq!(json(&out)["notice"], told.as_str(), "{out}");
+        let (code, out) = sluice(&f, &["wait", &n.to_string()]);
+        assert_eq!(code, FAILED, "{out}");
+        assert!(out.ends_with(&format!("{printed}\n")), "{out}");
+
+        assert_eq!(status(&f, n)["notice"], line.as_str());
+        let (_, out) = sluice(&f, &["outcomes", "--json"]);
+        assert_eq!(json(&out)["outcomes"][0]["notice"], line.as_str(), "{out}");
+    });
+}
+
 /// Another worktree's outcomes are not delivered: another
 /// worktree's outcome is not this session's to collect, and stays
 /// owed with no hand-over.

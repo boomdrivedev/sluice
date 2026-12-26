@@ -31,8 +31,8 @@ One host at a time leads a branch on a remote, and another takes it over
 once the lead has said nothing for
 [`[peers] lease`](/reference/configuration/#peers) with work to do. Runs
 are claimed: a host with room takes the earliest open run of a system it
-runs, and a claim lapses once its host has shown no sign of life for
-`[peers] alive`. The remote holds the branch, the commits that the hosts
+runs, and a claim lapses once its host has not been connected to the
+drive's store for `[peers] alive`. The remote holds the branch, the commits that the hosts
 exchange under `refs/sluice/`, and a ref that names the lead.
 
 A branch in a policy with signers counts a result only when a signer the
@@ -192,10 +192,10 @@ starts one workflow run for each:
 
 ## Watching it
 
-`sluice overview` lists the hosts serving a remote, by their last sign
-of life: the signer, the system, the runs held, the cores and memory
-those runs hold of the host's allocation, and a host whose sign of life
-has stood still past `alive`: `host box  box-signer  linux-x64  1 held ·
+`sluice overview` lists the hosts serving a remote, by what each last
+said over its connection to the drive's store: the signer, the system, the runs held, the cores and memory
+those runs hold of the host's allocation, and a host that has not
+been connected for longer than `alive`: `host box  box-signer  linux-x64  1 held ·
 8 of 12 cores and 12G of 48G held`. `sluice step <branch>` says
 `elsewhere` on a host that does not lead the branch, and still takes its
 runs. `sluice status <branch>` shows the same queue on every host of the

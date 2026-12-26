@@ -10,9 +10,10 @@
 //!   (`a-pools-job-releases-its-checkout-before-it-ends`).
 //! - `sign`, in the sign job, keeps of that report only what the tree of the
 //!   combination bears out, running nothing of it, pushes the files of the
-//!   checks that passed by the push of its workflow's own commit, and writes what `actions/attest` signs
+//!   checks that passed by the push of its workflow's own commit, and writes
+//!   what sluice's action signs
 //!   (`a-launched-run-runs-in-one-job-and-is-signed-in-another@021fb0b865e3`).
-//! - `bundle` says whether the bundle that `actions/attest` made is one that
+//! - `bundle` says whether the bundle that sluice's action made is one that
 //!   the host that leads the branch can record, before the job leaves it.
 //!
 //! The host that leads the branch records it from there, [`record_ended`].
@@ -62,11 +63,11 @@ const UNSIGNED: &str = "the sign job signed no outcome for it";
 /// lost: it is asked again once this is over.
 const GONE_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// The most bytes read of a bundle that `actions/attest` made: more than a
+/// The most bytes read of a bundle that sluice's action made: more than a
 /// record holds of one.
 const BUNDLE_MOST: u64 = 4 * 1024 * 1024;
 
-/// The files of a sign job's directory `actions/attest` reads: the
+/// The files of a sign job's directory that sluice's action reads: the
 /// subjects, as `sha256sum` writes them, the predicate, and its type.
 pub const SUBJECTS: &str = "subjects";
 pub const PREDICATE: &str = "predicate.json";
@@ -637,7 +638,7 @@ fn run_of(ran: Ran<'_>, results: Vec<RunResult>, pushed: Option<bool>, clock: &d
 /// `sluice job sign --event <file> --from <artifact> --out <dir>`: what the
 /// run job left in `from`, the artifact as GitHub gives it, read as data and
 /// none of it run. The results that the tree of the run's revision bears out
-/// are written in `dir` as `actions/attest` signs them, with what the host
+/// are written in `dir` as sluice's action signs them, with what the host
 /// that leads the branch needs beside them, or with why the run started
 /// nothing (`a-launched-run-runs-in-one-job-and-is-signed-in-another@021fb0b865e3`).
 ///
@@ -782,7 +783,7 @@ fn shell_word(path: &Path) -> String {
 }
 
 /// `sluice job bundle --event <file> --bundle <file>`: whether the bundle that
-/// `actions/attest` made is one that the host that leads the branch can record.
+/// sluice's action made is one that the host that leads the branch can record.
 /// Refused where it is of another run than the one this job was given, and
 /// where its proof is larger than a record holds, with its size.
 fn check_bundle(given: &Given, bundle: &Path, out: &mut dyn Write) -> Result<i32> {

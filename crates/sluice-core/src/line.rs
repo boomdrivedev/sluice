@@ -337,6 +337,17 @@ impl Line {
         chain.into_iter().map(|c| c.id.clone()).collect()
     }
 
+    /// The combination that `c` adds its newest submission to, while it is
+    /// under test or passed: `c` lands only after it has.
+    pub(crate) fn ahead_of(&self, c: &Candidate) -> Option<&Candidate> {
+        let (_, ahead) = c.submissions.split_last()?;
+        let judged = |state| matches!(state, CandidateState::Testing | CandidateState::Passed);
+        self.doc
+            .candidates
+            .iter()
+            .find(|a| a.on == c.on && a.submissions == ahead && judged(a.state))
+    }
+
     /// Read each queued submission's state from the combinations and the
     /// holds. One whose own combination passed is passed, though a deeper
     /// one that holds it is under test. One that no combination holds waits

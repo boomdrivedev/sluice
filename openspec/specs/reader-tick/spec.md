@@ -792,7 +792,7 @@ the cloud when who is connected changes, without waiting for the
 minute's look
 (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@3d0e00e2473a`).
 Events that come together SHALL make one reading. This host's own events
-SHALL wake no reading, and a reading SHALL ask no remote.
+SHALL wake no reading, and a look SHALL ask no remote.
 
 #### Scenario: Work submitted on another host
 

@@ -9,7 +9,7 @@ use sluice_seams::{ActKind, CoveringVerdict, Rev};
 use weir_decide::{Act, End};
 
 use super::act::{within, LandingPush};
-use super::checks::{held, judged_under, landable, Unaffected};
+use super::checks::{held, landable, Unaffected};
 use super::forming::Gate;
 use super::signed::unsigned_checks;
 use super::{
@@ -625,10 +625,6 @@ pub struct Pushed {
 pub enum Came {
     /// The branch holds it.
     Holds {
-        /// The gate at the revision that landed.
-        gate: Option<Box<Rules>>,
-        /// It is the gate of the revision that it landed on.
-        same_gate: bool,
         /// The gates of the repository's branches, where this is its default
         /// branch and they are others than at its landing before, or it had
         /// none.
@@ -719,30 +715,16 @@ pub(super) fn pushed(draft: &mut Draft, pushed: &Pushed) {
         return;
     };
     match &pushed.came {
-        Came::Holds {
-            gate,
-            same_gate,
-            changed,
-        } => {
+        Came::Holds { changed } => {
             // One that the store refused holds back no landing.
             if let Some(changed) = changed.clone() {
                 draft.apart(|draft| draft.change(Change::GatesChanged(changed)));
             }
-            // The branch is covered by the landing's verdict only where that
-            // was judged under the gate that the landed revision carries: the
-            // revision it landed onto carries the same gate, and the
-            // verdict's runs hold a result for every check on every system
-            // it requires
-            // (`every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`).
-            // A landing beside keeps the policy and runs nothing: the
-            // verdict it names covered the revision it landed on.
-            let judged = || judged_under(&draft.line.doc.candidates, &landing, gate.as_deref());
-            // Where the events are named, whoever reads the branch next
-            // reads both gates, and judges that itself.
-            let covered = draft.named() || *same_gate && (landing.beside || judged());
+            // Whoever reads the branch next reads the gate before the landing
+            // and the one after it, and judges by them whether its verdict
+            // covers the branch.
             draft.change(Change::Landed(Box::new(Landed {
-                covering: landing.covering.filter(|_| covered),
-                covered,
+                covering: landing.covering,
                 commits: landing.commits,
                 from: landing.from,
                 to: landing.to,

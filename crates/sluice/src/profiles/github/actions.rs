@@ -92,7 +92,7 @@ impl Actions {
 /// The artifact that the sign job leaves its signed result in.
 pub const SIGNED_ARTIFACT: &str = "sluice-signed";
 
-/// The one file of that artifact: the bundle that `actions/attest` made.
+/// The one file of that artifact: the bundle that sluice's action made.
 pub const BUNDLE: &str = "bundle.json";
 
 /// The most bytes read of a bundle, and of the archive that holds it.
@@ -426,7 +426,7 @@ mod tests {
         assert!(inputs.values().all(|v| !v.is_empty()), "{inputs:?}");
     }
 
-    /// satisfies: `a-pools-run-hands-over-through-the-drives-registry@002bfd75f72e`:
+    /// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another@89dc85db267d`:
     /// the call that starts a run job holds the run whole, its combination,
     /// its checks, its system and its claim, so the job reads no record; a
     /// landed revision names no combination.

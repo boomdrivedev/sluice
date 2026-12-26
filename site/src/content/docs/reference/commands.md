@@ -21,10 +21,10 @@ sidebar:
 | `sluice hand-over` | Have sluice's host process start afresh as this sluice, keeping the tests it runs, where it runs another sluice; it starts none ([below](#sluice-hand-over)). |
 | `sluice drain` | Close this host to new tests before a restart of the machine or of the service, name each test that still runs, and exit once none is left. `--no-wait` exits at once; `--json` prints one document ([below](#sluice-drain)). |
 | `sluice undrain` | Open a drained host again, where no restart follows. `--json` prints one document ([below](#sluice-undrain)). |
-| `sluice mark-earlier [<remote>…]` | Mark each record that an earlier sluice left of a branch, so that sluice refuses the branch there: in this clone, and on each remote that a policy here names or that this clone fetched a record from. It names every other remote and leaves it, since that can be another team's; give its name to mark it too. It names each remote that refuses, and then exits other than `0`. A step of [the upgrade to the drive's store](/guides/upgrade-to-the-store/). |
+| `sluice mark-earlier [<remote>…]` | Mark each record that an earlier sluice left of a branch, so that sluice refuses the branch there: in this clone, and on each remote that the default branch's policy names or that this clone fetched a record from. It names every other remote and leaves it, since that can be another team's; give its name to mark it too. It names each remote that refuses, and then exits other than `0`. A step of [the upgrade to the drive's store](/guides/upgrade-to-the-store/). |
 | `sluice host --stop` | Stop sluice's host process for this state folder, which ends its runs, and return once the process has exited. Where none runs, it returns at once and starts none. |
 | `sluice amend <id>` | Reorder a queued submission (`--after`, `--priority`) until it is under test. `--branch <branch>` names the branch its number is on, where more than one branch holds it ([below](#sluice-wait)). `--json` for scripts. |
-| `sluice withdraw <id>` | Take a submission out of the queue. One already withdrawn is said so, and exits `0`; one landed is refused. `--branch <branch>` names the branch its number is on, where more than one branch holds it ([below](#sluice-wait)). `--json` for scripts. |
+| `sluice withdraw <id>` | Take a submission out of the queue. One already withdrawn is said so, and exits `0`; one landed is refused. Where another host leads the branch, or the submission is landing, the withdrawal is only asked for, and it can still land: `sluice wait <id>` tells its end. `--branch <branch>` names the branch its number is on, where more than one branch holds it ([below](#sluice-wait)). `--json` for scripts. |
 | `sluice protect` | Install the branch-protection hook; `--remove` takes it out. Warns of a worktree that has checked out a protected branch. `--list` installs nothing and prints the patterns of the branches the policy committed at this folder's head protects, each on its own line, which the Claude Code plugin's session note reads. `--json` for scripts. |
 | `sluice exec <branch>` | Run the tests the worktree's own changes affect since it left the branch, its uncommitted and untracked files included, in the worktree, counting its cost against the host's allocation, with the worktree's ports and the branch's limits. `-- <command>` runs a command instead. `--json` for scripts. |
 | `sluice equip <branch>` | Make this worktree ready for the branch's runner, as sluice makes every checkout ready before it runs anything there: the toolchain, then under moon the tool versions `.prototools` lists installed, moon's version checked and `moon setup`. It holds nothing. `--at <revision>` reads the policy at that revision; `--json` for scripts ([below](#sluice-equip)). |
@@ -1164,7 +1164,7 @@ line or a script. Fields are only ever added to it.
 | `previews[]` | the previews on the host, as `sluice previews --json` lists them |
 | `set_up` | `false` on a watch's last line, where the repository has no sluice: no branch has a queue, and no branch here or a remote's as last fetched holds `.config/sluice.toml`. Left out otherwise |
 | `room` | the host's room: `bound` (`[runs] max`), `queue` (the combinations under test, and those about to start), `sessions` (every `sluice exec` and preview command running on the host) and `reserve` (the even shares of cores `[runs] reserved` keeps from `sluice exec` and previews). `cores` gives the host's cores: `allocation` (the cores sluice may use), `queue` and `sessions` (the cores those runs hold, each at its cost), `reserve` (the cores kept from `sluice exec` and previews) and `share` (the even share, the cores a check with no cost takes). `memory` gives its memory in bytes: `allocation`, `queue` and `sessions`. A host process older than costs gives neither. `waiting` gives the runs waiting for room by kind, as sluice's host process holds them: `queue`, the repositories with a combination that asked for room and has not started, until a pass of its repository no longer asks for it, and `sessions`, every `sluice exec` and preview command waiting. `turn` is whose the next run a combination and an agent's check both want is: `queue` or `sessions`. `repositories` gives each repository on the host with a run under test or waiting, by its git directory: `under_test`, its runs holding room of any kind, and `waiting`, its runs waiting. `in_line` lists every `sluice exec` and preview command that waits, the first to start first, each with its `repository`, by its git directory, its `worktree`, or its preview's name, and its `branch`. A run that frees goes to the repository with a combination waiting and the fewest under test. Among equals it goes to the one that has waited longest, and so it does among the branches of one repository. `drained` is when the host was [drained](#sluice-drain), left out while it's not. Where no host process answers, nothing waits, `turn` is `queue`, and `repositories` and `in_line` are empty |
-| `hosts[]` | for a repository with a branch on a remote, each host of the drive serving it, by its last sign of life: `host`, `signer`, `system`, `held` (the runs it holds), `room` (the runs of its `[runs] max` it has room for), `allocation` and `holds` (its gate's allocation and what its runs hold of it, each `{cores, memory}`, memory in bytes), `drained` (`true` while it's [drained](#sluice-drain), when it gives no `allocation` or `holds` and has room for no run; left out otherwise), `lapsed` (its sign of life has stood still past `alive`, so none of its room is free) and `at` (when it wrote its sign of life). |
+| `hosts[]` | for a repository with a branch on a remote, each host of the drive serving it, by what it last said over its connection to the drive's store: `host`, `signer`, `system`, `held` (the runs it holds), `room` (the runs of its `[runs] max` it has room for), `allocation` and `holds` (its gate's allocation and what its runs hold of it, each `{cores, memory}`, memory in bytes), `drained` (`true` while it's [drained](#sluice-drain), when it gives no `allocation` or `holds` and has room for no run; left out otherwise), `lapsed` (it has not been connected for longer than `alive`, so none of its room is free) and `at` (when it was last seen connected). |
 | `copies[]` | this host's copy of each of the repository's remotes, which sluice host fetches only when an act needs it: `remote`, and `began` and `ended`, when its last answered fetch began and ended, `null` where none is kept. The copy's age is the time since `began`. `refused` holds the remote's words while a later fetch's refusal stands, and is `null` otherwise. sluice host keeps them in its own state, so a restart keeps them |
 | `host_process` | sluice's host process that answers, which runs the rounds and holds the room: its `version`, `null` where its package names none; the `revision` and the `build` it names in [`--version`](#sluice---version); its `pid` and `since`, when it started; and `daemon`, `true` where it is [`sluice daemon`](#sluice-daemon). `null` where none answers. `host` stays the host's name |
 
@@ -2422,12 +2422,12 @@ the fetch fails the command, with exit `3`.
   combination's tree bears out, and names each it drops and why. It runs
   nothing of the combination. Where `[cache]` names a push at the commit
   that the workflow runs from, `GITHUB_SHA`, it pushes the files of the
-  passed checks by it, in a checkout of that commit. It then writes what `actions/attest` signs. A run
+  passed checks by it, in a checkout of that commit. It then writes what sluice's action signs. A run
   that could not start is signed too, with why. A push that fails, a
   hand-over it can't read, or a revision that isn't on the branch fails
   the job, and nothing is signed.
 - `sluice job bundle --event <event> --bundle <file>`, in the sign job, reads
-  the bundle that `actions/attest` made before the job leaves it as the
+  the bundle that sluice's action made before the job leaves it as the
   artifact `sluice-signed`. It fails where the bundle is of another run, or
   where the proof of its signature has more than 64,000 characters, the most
   that the store records.
@@ -2818,12 +2818,18 @@ failed: cli:test
   log of cli:test: ~/.local/state/sluice/host/files/5c0e97aa…d1.d/cli:test.log
   log of the run: ~/.local/state/sluice/host/files/5c0e97aa…d1.d/run.out
 the agent working in cards fixes it there and submits again
+The end of what cli:test printed:
+greeting: no name given
 Confirm it once you have acted on it: sluice confirm 13:failed
 ```
 
-Each outcome opens with its notice, the one line a round types into the
+Each outcome opens with its notice, the line a round types into the
 pane, then what `sluice wait <id>` prints for it, then a last sentence
-naming its key. An outcome nobody confirmed within the host's
+naming its key. Where a check failed on this computer, the words hold
+the newest lines it printed, at most 20 lines and 2 KB for all of the
+submission's failed checks, with each secret sluice knows replaced by
+`[redacted]`. The round types them into the pane after its notice too.
+A check that ran elsewhere, as in a pool, adds none. An outcome nobody confirmed within the host's
 [`[deliveries] expire_after`](/reference/configuration/#deliveries),
 a week where unset, has expired, and is still owed: its last line opens
 `Expired at 2026-11-15T10:02:00Z, still owed.` A blank line comes
@@ -2845,8 +2851,9 @@ it over again in the same words.
 
 Under `--json`, it prints one document. `outcomes` holds each outcome
 as the submission's record that `sluice wait <id> --json` prints, with
-`delivery` as this run leaves it, and `notice`, the one line. It is `[]`
-when nothing is owed:
+`delivery` as this run leaves it, and `notice`, the one line, followed
+for a failure by what its checks printed last. It is `[]` when nothing
+is owed:
 
 ```json
 {

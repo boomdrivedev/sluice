@@ -170,7 +170,8 @@ A session that starts again, after a restart or on another host, runs
 of keeping a `sluice wait` for each. It hands over every outcome still
 owed to this worktree, on any branch, a landing, a blame or a conflict,
 each printed as its notice, the line a round types into the session's
-pane, then what `sluice wait <id>` prints, then the line naming its key,
+pane, then what `sluice wait <id>` prints, which for a check that failed
+on this computer ends with its last lines, then the line naming its key,
 `12:landed`, `13:failed` or `14:conflict`. Act on each outcome, then
 confirm it with `sluice confirm <key>`. An outcome stays owed until it
 is confirmed: the notice typed into the pane, a wait that reported it
@@ -497,3 +498,7 @@ sluice withdraw 14 --as "$me"
 `--as` must match the agent recorded on the submission (`from.agent`):
 `SLUICE_AGENT` when it was set at submit, else the branch name. A
 submission's order is fixed once it is under test.
+
+A withdrawal that answers `asked to withdraw #14` is not done yet: the
+submission is landing, or another host leads the branch. It can still land,
+so run `sluice wait 14`, which tells its end.

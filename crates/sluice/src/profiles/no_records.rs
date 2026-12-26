@@ -1,7 +1,7 @@
 //! The state of a process that keeps no store, as a pool's job is: it holds
 //! no record of any branch, says so where one is to be written, and reaches
 //! a combination through Git alone
-//! (`a-pools-run-hands-over-through-the-drives-registry@002bfd75f72e`).
+//! (`a-launched-run-runs-in-one-job-and-is-signed-in-another@89dc85db267d`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

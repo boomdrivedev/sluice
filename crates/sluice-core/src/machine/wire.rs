@@ -986,14 +986,6 @@ impl Said {
                         false => form::LandedHow::Tested,
                     },
                 });
-                // Under another gate, or with a check of it unread, the
-                // branch stands there with no verdict that covers it.
-                if !landed.covered {
-                    self.changes.push(form::Change::BranchMoved {
-                        from: revision(&landed.to),
-                        to: revision(&landed.to),
-                    });
-                }
             }
             Change::FoundLanded {
                 submissions: ids,

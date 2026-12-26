@@ -60,13 +60,17 @@ pub struct Problem {
     pub tries: u64,
 }
 
+/// How many different words of one problem are told apart. Words that change
+/// at each try, as one with a time in them, would grow the facts without end.
+const MOST_MET: usize = 50;
+
 /// A kind of problem that goes on while its words change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Standing {
     reason: String,
     asked_of: Option<String>,
     since: String,
-    /// What was asked and answered since, each once.
+    /// What was asked and answered since, each once, the newest [`MOST_MET`].
     met: Vec<(Option<String>, String)>,
 }
 
@@ -551,6 +555,8 @@ impl HostFacts {
         };
         if new {
             standing.met.push(met);
+            let past = standing.met.len().saturating_sub(MOST_MET);
+            standing.met.drain(..past);
         }
         self.problems.push(Problem {
             id: e.problem_id.clone(),
@@ -829,6 +835,28 @@ mod tests {
             said: said.into(),
             note: None,
         }
+    }
+
+    /// A problem whose words change at each try keeps the newest of them alone.
+    #[test]
+    fn the_words_of_one_problem_have_a_bound() {
+        let mut facts = HostFacts::default();
+        let r = Refusal::refused(None, &unread("forge", "502"), AT);
+        let (_, request) = r.unwritten(Of::Pool).remove(0);
+        let crate::machine::Request::ReadRefused(read) = request else {
+            panic!("{request:?}");
+        };
+        let mut says = says(&mut facts, &Change::ReadRefused(read));
+        let Some(HostEvent::HostProblemFound(mut found)) = says.pop() else {
+            panic!("no problem was found");
+        };
+        for n in 0..2 * MOST_MET {
+            found.error_message = format!("502 after {n} ms");
+            facts.read(&HostEvent::HostProblemFound(found.clone()));
+        }
+        let met = &facts.standing[0].met;
+        assert_eq!(met.len(), MOST_MET);
+        assert_eq!(met.last().unwrap().1, found.error_message);
     }
 
     /// Each pool is a problem of its own, by its own name, and the read of one
