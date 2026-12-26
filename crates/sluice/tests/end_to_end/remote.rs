@@ -1032,8 +1032,10 @@ fn refs_of(repo: &Repo, bare: &Path) -> Vec<String> {
 }
 
 /// The states of `branch`'s submissions, every one, as `sluice status`
-/// gives them.
+/// gives them, from a `sluice host` held while it reads: one that has landed
+/// its last ends once nothing asks it.
 fn states(od: &OnDisk, branch: &str) -> Vec<String> {
+    let _held = od.client(od.repo.dir()).reach().expect("the host process");
     let out = ran(od, &["status", branch, "--json", "--all"]);
     let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     doc["submissions"]

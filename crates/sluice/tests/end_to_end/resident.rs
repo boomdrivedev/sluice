@@ -1512,6 +1512,16 @@ fn the_drives_store_beside_the_host_process() {
     });
 }
 
+/// A `sluice daemon` of `d`, once it listens: a read starts no host, and a
+/// `sluice host` ends a moment after its last work, so a test that reads
+/// after a landing keeps one running.
+fn kept(kit: &Kit, d: &OnDisk) -> Resident {
+    let socket = d.client(d.repo.dir()).paths().socket.clone();
+    let daemon = Resident::start(d, d.repo.dir(), "daemon");
+    support::until_path(kit, &socket, true);
+    daemon
+}
+
 /// Submission `id`'s delivery number, as its status in `dir` gives it.
 fn delivery_number(d: &OnDisk, dir: &Path, id: u64) -> u64 {
     let out = sluice_in(d, dir, &["status", &id.to_string(), "--json"]);
@@ -1532,15 +1542,16 @@ fn delivery_number(d: &OnDisk, dir: &Path, id: u64) -> u64 {
 fn a_landing_is_a_delivery_in_its_drives_store() {
     support::in_kit(|kit| {
         let d = OnDisk::new(&kit, "delivery-store", POLICY);
+        let mut daemon = kept(&kit, &d);
         let dir = d.session("a");
         let id = queued_live(&d, &dir);
         lands(&d, d.repo.dir(), id);
         let before = delivery_number(&d, &dir, id);
-        stopped(&d);
-        let mut host = Resident::start(&d, d.repo.dir(), "host");
+        daemon.stop();
+        let mut daemon = kept(&kit, &d);
         let again = delivery_number(&d, &dir, id);
         assert_eq!(again, before, "the number stands across a restart");
-        host.stop();
+        daemon.stop();
         ends(&d);
         let events = drive_store_events(&d, "local");
         let repository = decided_repository(&events);
@@ -1570,7 +1581,7 @@ fn a_drives_deliveries_are_read_after_the_host_starts_again() {
         ));
         lands(&d, d.repo.dir(), id);
         stopped(&d);
-        let mut host = Resident::start(&d, d.repo.dir(), "host");
+        let mut daemon = kept(&kit, &d);
         let out = sluice_in(&d, &dir, &["inbox", "--json"]);
         assert!(out.status.success(), "{}\n{}", text(&out), host_logs(&d));
         let doc: serde_json::Value =
@@ -1586,7 +1597,7 @@ fn a_drives_deliveries_are_read_after_the_host_starts_again() {
             doc["outcomes"][0]["delivery"]["key"],
             format!("{id}:landed").as_str()
         );
-        host.stop();
+        daemon.stop();
     });
 }
 
@@ -1608,6 +1619,7 @@ fn a_drives_deliveries_are_read_after_the_host_starts_again() {
 fn a_landing_is_read_handed_over_and_confirmed_through_the_host() {
     support::in_kit(|kit| {
         let d = OnDisk::new(&kit, "delivery-read", POLICY);
+        let mut daemon = kept(&kit, &d);
         let dir = d.session("a");
         let id = queued_live(&d, &dir);
         lands(&d, d.repo.dir(), id);
@@ -1665,7 +1677,7 @@ fn a_landing_is_read_handed_over_and_confirmed_through_the_host() {
             "{again}"
         );
 
-        stopped(&d);
+        daemon.stop();
         let events = drive_store_events(&d, "local");
         let repository = decided_repository(&events);
         let full = format!("{repository}:main:{key}");

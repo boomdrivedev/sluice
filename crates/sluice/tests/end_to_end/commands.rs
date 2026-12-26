@@ -721,6 +721,7 @@ mod release {
             assert!(canon.as_os_str().len() > 255, "{}", canon.display());
             // What `sluice status` lists of the worktree, by its whole path.
             let listed = || {
+                let _held = d.client(d.repo.dir()).reach().expect("the host process");
                 let mut c = d.command(&w);
                 c.args(["status", "--json"]);
                 let out = d.output(c);
