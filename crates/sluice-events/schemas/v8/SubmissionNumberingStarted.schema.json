@@ -45,8 +45,8 @@
     "first_submission_number": {
       "type": "integer",
       "description": "The first of these events counts, and later ones are ignored.",
-      "minimum": 0,
-      "maximum": 9007199254740991
+      "maximum": 9007199254740991,
+      "minimum": 0
     }
   },
   "examples": [

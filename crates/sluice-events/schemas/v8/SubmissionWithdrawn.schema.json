@@ -15,6 +15,7 @@
     "at",
     "submission_id",
     "reason",
+    "error_message",
     "lead_term"
   ],
   "properties": {
@@ -51,15 +52,25 @@
       "type": "string",
       "enum": [
         "requested",
-        "replaced"
+        "replaced",
+        "invalid_order",
+        "group_incomplete",
+        "no_longer_needed"
       ],
       "description": "Replaced: a newer submission came from the same branch."
+    },
+    "error_message": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Why the order is not possible, or what the group lacks."
     },
     "lead_term": {
       "type": "integer",
       "description": "How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.",
-      "minimum": 0,
-      "maximum": 9007199254740991
+      "maximum": 9007199254740991,
+      "minimum": 0
     }
   },
   "examples": [
@@ -73,6 +84,7 @@
       "at": "2026-12-25T09:20:00Z",
       "submission_id": "s8f3k",
       "reason": "requested",
+      "error_message": null,
       "lead_term": 7
     }
   ]

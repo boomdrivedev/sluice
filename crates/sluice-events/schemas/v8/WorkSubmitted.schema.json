@@ -19,7 +19,12 @@
     "head_revision",
     "title",
     "submitted_by",
-    "lease"
+    "lease",
+    "land_after_submission_ids",
+    "priority",
+    "merges_base_branch",
+    "group_id",
+    "group_size"
   ],
   "properties": {
     "event_id": {
@@ -62,8 +67,8 @@
         "null"
       ],
       "description": "Its number.",
-      "minimum": 0,
-      "maximum": 9007199254740991
+      "maximum": 9007199254740991,
+      "minimum": 0
     },
     "head_revision": {
       "type": "string",
@@ -86,8 +91,41 @@
         "null"
       ],
       "description": "The lease under which Flume submits; a lower lease never replaces work of a higher one, and null is work without a launch.",
-      "minimum": 0,
-      "maximum": 9007199254740991
+      "maximum": 9007199254740991,
+      "minimum": 0
+    },
+    "land_after_submission_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Submissions that must land first."
+    },
+    "priority": {
+      "type": "integer",
+      "description": "Higher lands sooner.",
+      "maximum": 9007199254740991,
+      "minimum": -9007199254740991
+    },
+    "merges_base_branch": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Set when the work only merges the base branch in."
+    },
+    "group_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Submissions of one group enter the queue together or not at all, and replace nothing until then."
+    },
+    "group_size": {
+      "type": "integer",
+      "description": "The group is complete once this many are here.",
+      "maximum": 9007199254740991,
+      "minimum": 0
     }
   },
   "examples": [
@@ -105,7 +143,12 @@
       "head_revision": "4e1f0a2c9d8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f",
       "title": "Wrap long lines",
       "submitted_by": "flume",
-      "lease": 2
+      "lease": 2,
+      "land_after_submission_ids": [],
+      "priority": 0,
+      "merges_base_branch": null,
+      "group_id": null,
+      "group_size": 1
     }
   ]
 }

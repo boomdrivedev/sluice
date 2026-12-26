@@ -230,6 +230,7 @@ impl Reads<'_> {
         let by = match e.reason {
             v8::SubmissionWithdrawnReason::Requested => asked.map(|a| a.by.clone()),
             v8::SubmissionWithdrawnReason::Replaced => None,
+            _ => e.error_message.clone(),
         };
         let change = Change::Withdrawn {
             submission,
@@ -289,7 +290,7 @@ impl Reads<'_> {
 
     fn planned(&mut self, line: &mut Line, e: &v8::RunPlanned) -> Option<()> {
         self.leads(line, e.lead_term)?;
-        let owner = &e.combination_id;
+        let owner = e.combination_id.as_ref()?;
         let run = line.candidate(owner)?.runs.len();
         if line.doc.named.runs.contains_key(&e.run_id) {
             return None;
@@ -340,7 +341,8 @@ impl Reads<'_> {
         let change = Change::RunClaimed {
             run,
             by: e.host.clone(),
-            place: e.workspace.clone(),
+            // The folder is a fact of the computer that made it.
+            place: None,
         };
         self.make(line, &change);
         let planned = line.doc.named.runs.get_mut(&e.run_id)?;
@@ -520,7 +522,7 @@ impl Reads<'_> {
             combination: e.combination_id.clone(),
             result,
             failed,
-            window: line.doc.window,
+            window: usize::try_from(e.max_parallel_combinations).unwrap_or(usize::MAX),
         }));
         self.make(line, &change);
         Some(())
@@ -560,7 +562,7 @@ impl Reads<'_> {
             if line.doc.named.waiting.get(&id)?.owed() {
                 return None;
             }
-            let tested = line.candidate(&c.combination_id)?;
+            let tested = line.candidate(c.combination_id.as_ref()?)?;
             if tested.on != from || tested.state.failed() {
                 return None;
             }
@@ -572,7 +574,7 @@ impl Reads<'_> {
             });
         }
         // What lands last is what was tested whole.
-        let last = line.candidate(&e.commits.last()?.combination_id)?;
+        let last = line.candidate(e.commits.last()?.combination_id.as_ref()?)?;
         if last.state != CandidateState::Passed {
             return None;
         }

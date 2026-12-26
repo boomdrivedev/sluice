@@ -49,18 +49,18 @@
     "lead_term": {
       "type": "integer",
       "description": "How often the branch's lead had changed when this was decided. If another host has led since, this event is ignored.",
-      "minimum": 0,
-      "maximum": 9007199254740991
+      "maximum": 9007199254740991,
+      "minimum": 0
     }
   },
   "examples": [
     {
-      "event_id": "0190b1c2-0024-7c3e-9e21-4f0d6b7c8a91",
+      "event_id": "0190b1c2-003e-7c3e-9e21-4f0d6b7c8a91",
       "repository": "acme/shop",
       "branch": "main",
       "branch_has_remote": true,
       "host": "studio",
-      "cause": "0190b1c2-0025-7c3e-9e21-4f0d6b7c8a91",
+      "cause": "0190b1c2-003f-7c3e-9e21-4f0d6b7c8a91",
       "at": "2026-12-25T09:20:00Z",
       "landing_id": "l9",
       "lead_term": 7

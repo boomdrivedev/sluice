@@ -92,12 +92,12 @@
   },
   "examples": [
     {
-      "event_id": "0190b1c2-0011-7c3e-9e21-4f0d6b7c8a91",
+      "event_id": "0190b1c2-0033-7c3e-9e21-4f0d6b7c8a91",
       "repository": "acme/shop",
       "branch": "main",
       "branch_has_remote": true,
       "host": "studio",
-      "cause": "0190b1c2-0012-7c3e-9e21-4f0d6b7c8a91",
+      "cause": "0190b1c2-0034-7c3e-9e21-4f0d6b7c8a91",
       "at": "2026-12-25T09:20:00Z",
       "run_id": "c17/0",
       "signer": "studio",
@@ -106,7 +106,7 @@
       "key_id": "studio",
       "signature": "c2ln",
       "bundle_sha256": null,
-      "claim_event_id": "0190b1c2-0013-7c3e-9e21-4f0d6b7c8a91"
+      "claim_event_id": "0190b1c2-0035-7c3e-9e21-4f0d6b7c8a91"
     }
   ]
 }

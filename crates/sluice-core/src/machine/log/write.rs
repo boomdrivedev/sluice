@@ -126,6 +126,11 @@ impl Says<'_> {
                         title: new.subject.clone(),
                         submitted_by: new.from.agent.clone(),
                         lease: new.lease.map(number),
+                        land_after_submission_ids: Vec::new(),
+                        priority: 0,
+                        merges_base_branch: None,
+                        group_id: None,
+                        group_size: 1,
                     }
                 );
             }
@@ -150,6 +155,7 @@ impl Says<'_> {
                     SubmissionWithdrawn {
                         submission_id,
                         reason,
+                        error_message: None,
                         lead_term: self.term(),
                     }
                 );
@@ -207,11 +213,11 @@ impl Says<'_> {
                         owner: combination.clone(),
                         run: taken.run,
                     };
-                    self.claimed(&run, Some(&taken.place));
+                    self.claimed(&run);
                 }
             }
             Change::RunOpened { owner, opened } => self.plan(owner, opened),
-            Change::RunClaimed { run, place, .. } => self.claimed(run, place.as_deref()),
+            Change::RunClaimed { run, .. } => self.claimed(run),
             Change::RunEnded { run, ended, .. } => self.ended(run, ended),
             Change::Judged(judged) => self.judged(judged),
             Change::PassUnsigned {
@@ -220,7 +226,8 @@ impl Says<'_> {
             } => {
                 let unsigned = failed.iter().map(|f| f.task.clone()).collect();
                 let reason = v8::CombinationFailedReason::ChecksFailed;
-                self.failed(combination, reason, Vec::new(), unsigned, true);
+                let most = self.line.doc.window;
+                self.failed(combination, reason, Vec::new(), unsigned, true, most);
             }
             Change::Blamed {
                 submission,
@@ -301,7 +308,8 @@ impl Says<'_> {
             self,
             RunPlanned {
                 run_id,
-                combination_id: combination.into(),
+                combination_id: Some(combination.into()),
+                check_request_id: None,
                 planned_run_count: number(before + more),
                 checks: planned.checks.clone(),
                 platform: planned.system.clone(),
@@ -312,7 +320,7 @@ impl Says<'_> {
         );
     }
 
-    fn claimed(&mut self, run: &RunRef, place: Option<&str>) {
+    fn claimed(&mut self, run: &RunRef) {
         let Some(run_id) = self.run(run) else {
             return;
         };
@@ -320,7 +328,8 @@ impl Says<'_> {
             self,
             RunClaimed {
                 run_id,
-                workspace: place.map(str::to_string),
+                pool: None,
+                pool_job_number: None,
             }
         );
     }
@@ -350,6 +359,7 @@ impl Says<'_> {
                     reason: end.lost,
                     error_message: end.words.or(why),
                     output_sha256: None,
+                    pool_job_url: None,
                     lead_term: (!own).then(|| self.term()),
                 }
             );
@@ -404,6 +414,8 @@ impl Says<'_> {
                 }),
                 docker_access: executor.is_some_and(|e| e.docker),
                 duration_ms: None,
+                estimated_duration_ms: None,
+                pool_job_url: None,
                 output_sha256: printed.map(wire::output_digest),
                 signature_event_ids: signatures,
                 counts_toward_retry_limit: end.counts,
@@ -436,7 +448,15 @@ impl Says<'_> {
                 checks.push(f.task.clone());
             }
         }
-        self.failed(&judged.combination, reason, checks, Vec::new(), blames);
+        let most = judged.window;
+        self.failed(
+            &judged.combination,
+            reason,
+            checks,
+            Vec::new(),
+            blames,
+            most,
+        );
     }
 
     fn failed(
@@ -446,6 +466,7 @@ impl Says<'_> {
         failed_checks: Vec<String>,
         unsigned_checks: Vec<String>,
         blames_submission: bool,
+        most_at_once: usize,
     ) {
         say!(
             self,
@@ -455,6 +476,7 @@ impl Says<'_> {
                 failed_checks,
                 unsigned_checks,
                 blames_submission,
+                max_parallel_combinations: number(most_at_once),
                 lead_term: self.term(),
             }
         );
@@ -473,7 +495,7 @@ impl Says<'_> {
             .map(|c| v8::LandingStartedCommitsItem {
                 submission_id: self.submission(c.id),
                 landed_revision: c.commit.0.clone(),
-                combination_id: tested(c).unwrap_or_default(),
+                combination_id: tested(c),
             });
         let commits = commits.collect();
         say!(
