@@ -92,7 +92,7 @@ impl Actions {
 /// The artifact that the sign job leaves its signed result in.
 pub const SIGNED_ARTIFACT: &str = "sluice-signed";
 
-/// The one file of that artifact: the bundle that `actions/attest` made.
+/// The one file of that artifact: the bundle that sluice's action made.
 pub const BUNDLE: &str = "bundle.json";
 
 /// The most bytes read of a bundle, and of the archive that holds it.

@@ -2422,12 +2422,12 @@ the fetch fails the command, with exit `3`.
   combination's tree bears out, and names each it drops and why. It runs
   nothing of the combination. Where `[cache]` names a push at the commit
   that the workflow runs from, `GITHUB_SHA`, it pushes the files of the
-  passed checks by it, in a checkout of that commit. It then writes what `actions/attest` signs. A run
+  passed checks by it, in a checkout of that commit. It then writes what sluice's action signs. A run
   that could not start is signed too, with why. A push that fails, a
   hand-over it can't read, or a revision that isn't on the branch fails
   the job, and nothing is signed.
 - `sluice job bundle --event <event> --bundle <file>`, in the sign job, reads
-  the bundle that `actions/attest` made before the job leaves it as the
+  the bundle that sluice's action made before the job leaves it as the
   artifact `sluice-signed`. It fails where the bundle is of another run, or
   where the proof of its signature has more than 64,000 characters, the most
   that the store records.

@@ -1881,8 +1881,8 @@ pub enum JobCommand {
     /// of the run's revision bears out, running nothing of it, push the
     /// files of the checks that passed by the `[cache]` push that the policy
     /// names at the commit the workflow runs from, `GITHUB_SHA`, in a checkout
-    /// of that commit, and write the subjects and the predicate that `actions/attest`
-    /// signs to --out. A run that could not start is signed too, with why.
+    /// of that commit, and write the subjects and the predicate that sluice's
+    /// action signs to --out. A run that could not start is signed too, with why.
     /// It fails, writing nothing to sign, where the artifact is not in its
     /// form, the run's base is no revision of the branch, or the push fails.
     #[command(
@@ -1900,7 +1900,7 @@ pub enum JobCommand {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Say whether the bundle that `actions/attest` made of the run's result is
+    /// Say whether the bundle that sluice's action made of the run's result is
     /// one that the host that leads the branch can record, before the job
     /// leaves it as the artifact `sluice-signed`. It fails where the bundle is
     /// of another run than the one that the inputs state, and where the proof of
@@ -1913,7 +1913,7 @@ pub enum JobCommand {
         /// run: the file at `GITHUB_EVENT_PATH`.
         #[arg(long)]
         event: PathBuf,
-        /// The bundle `actions/attest` made of the run's statement.
+        /// The bundle that sluice's action made of the run's statement.
         #[arg(long)]
         bundle: PathBuf,
     },
