@@ -860,8 +860,12 @@ impl Exec<'_> {
                 )?;
                 false
             }
-            Recorded::Refused(why) => {
-                let text = format!("not recorded: {why}");
+            Recorded::Refused { kept, why } => {
+                let text = match kept {
+                    0 => format!("not recorded: {why}"),
+                    1 => format!("not all recorded, 1 result stands: {why}"),
+                    n => format!("not all recorded, {n} results stand: {why}"),
+                };
                 say(out, json, &text)?;
                 false
             }

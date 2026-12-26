@@ -501,6 +501,25 @@ fn a_replay_that_the_store_cannot_prove_is_no_pass() {
     assert_eq!(code, FAILED, "{out}");
 }
 
+/// One event holds 200 checks at most. Where the store takes the first event
+/// of a longer run and refuses the next, the command says how much stands.
+#[test]
+fn a_run_recorded_in_part_says_so() {
+    let f = setup(POLICY);
+    for n in 0..201 {
+        f.world.task(&format!("a:{n:03}"), "a/");
+    }
+    work(&f, &[("a/lib", Some("2"))]);
+    f.world.refuses_events(Some(
+        |e| matches!(e, sluice_events::Event::AgentRunFinished(e) if e.check_results.len() < 200),
+    ));
+    let (code, out) = exec(&f, &[]);
+    assert_eq!(code, LANDED, "{out}");
+    let told = "not all recorded, 200 results stand: the store refused an event: it is too large\n";
+    assert!(out.contains(told), "{out}");
+    assert_eq!(recorded(&f).len(), 200);
+}
+
 /// Ctrl-C on a session's checks, or a client killed while its checks run,
 /// exec's part: a run stopped while it goes, as `sluice host` stops it when
 /// its client's side closes or its client is gone, is ended, its slot given

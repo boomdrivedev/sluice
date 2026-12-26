@@ -6427,6 +6427,10 @@ impl State for FakeState {
             bail!("{words}");
         }
         for fact in facts {
+            if inner.refused_events.is_some_and(|is| is(&fact)) {
+                let words = "it is too large".into();
+                return Err(EventRefused { at: 0, words }.into());
+            }
             let mut none = BranchLine::load("", Snapshot::default())?;
             World::stands(&mut inner, &mut none, &fact, &files);
             inner.events.push(fact);

@@ -200,7 +200,11 @@ pub enum Recorded {
     /// Not all of them, for these words: the store could not be read or
     /// refused an event, or nothing could be signed. What the checks found
     /// stands all the same.
-    Refused(String),
+    Refused {
+        /// How many stand, written before the one that could not be.
+        kept: usize,
+        why: String,
+    },
 }
 
 /// A finished session run: what it recorded, the report as it was read,
@@ -804,14 +808,24 @@ impl Sluice<'_> {
     /// many were written, or why not all could be: the checks ended before
     /// it, so nothing here takes their outcome away.
     pub fn record_session(&self, plan: &SessionPlan, head: &Rev, report: &RunReport) -> Recorded {
-        match self.record_results(plan, head, report) {
-            Ok(written) => Recorded::Written(written),
-            Err(why) => Recorded::Refused(format!("{why:#}")),
+        let mut kept = 0;
+        match self.record_results(plan, head, report, &mut kept) {
+            Ok(()) => Recorded::Written(kept),
+            Err(why) => Recorded::Refused {
+                kept,
+                why: format!("{why:#}"),
+            },
         }
     }
 
-    /// Writes the results of `report`, and says how many.
-    fn record_results(&self, plan: &SessionPlan, head: &Rev, report: &RunReport) -> Result<usize> {
+    /// Writes the results of `report`, and counts in `kept` those that stand.
+    fn record_results(
+        &self,
+        plan: &SessionPlan,
+        head: &Rev,
+        report: &RunReport,
+        kept: &mut usize,
+    ) -> Result<()> {
         let now = self.now();
         // Ask for the results of the keys this run observed alone, never
         // the whole log.
@@ -854,11 +868,8 @@ impl Sluice<'_> {
                 lines.push(r);
             }
         }
-        if lines.is_empty() {
-            return Ok(0);
-        }
         // One event for each part of them that one holds, with its signature.
-        let (mut facts, mut files) = (Vec::new(), sluice_seams::Brought::default());
+        // Each is a run of its own, which stands where a later one does not.
         for lines in results::agent_parts(&lines) {
             let mut signed = Vec::new();
             if plan.rules.signed {
@@ -875,11 +886,10 @@ impl Sluice<'_> {
                 never_cached: &report.never_cached,
             };
             let (events, brought) = results::agent_run(of, &lines, &signed);
-            facts.extend(events);
-            files.small.extend(brought.small);
+            self.seams.state.note(events, brought)?;
+            *kept += lines.len();
         }
-        self.seams.state.note(facts, files)?;
-        Ok(lines.len())
+        Ok(())
     }
 }
 
@@ -1446,7 +1456,10 @@ mod tests {
         f.world.task("a:test", "a/");
         f.world.refuse_facts(Some("the disk is full"));
         let (finished, last) = exec(&f);
-        let refused = super::Recorded::Refused("the disk is full".into());
+        let refused = super::Recorded::Refused {
+            kept: 0,
+            why: "the disk is full".into(),
+        };
         assert_eq!(finished.recorded, refused);
         assert!(super::passed(&finished.report));
         assert_eq!(last.outcome, sluice_seams::RunOutcome::Pass);
@@ -1470,7 +1483,10 @@ mod tests {
         f.world.session("/w/a", "agent-a", &head);
         f.world.too_large(Some("a:test"));
         let (finished, last) = exec(&f);
-        let refused = super::Recorded::Refused("the result of a:test is too large".into());
+        let refused = super::Recorded::Refused {
+            kept: 0,
+            why: "the result of a:test is too large".into(),
+        };
         assert_eq!(finished.recorded, refused);
         assert!(super::passed(&finished.report));
         assert!(!last.recorded);
