@@ -3088,3 +3088,67 @@ fn sluice_check_runs_a_check_at_a_landed_revision() {
         assert!(text(&out).starts_with("refused: "), "{}", text(&out));
     });
 }
+
+/// A gate that requires a tag, with real moon, in a queue that tests its
+/// submissions together. `alpha:test`, one of the two tasks under the tag,
+/// fails with one submission: that one does not land, its submitter is told
+/// the check and the file with what it printed, and the good work beside it lands. The
+/// same work, mended, passes and lands.
+#[test]
+fn a_failing_check_under_a_tag_does_not_land() {
+    support::in_kit(|kit| {
+        let repo = support::moon_workspace(&kit, "resident-tag");
+        repo.write(
+            ".config/sluice.toml",
+            "[tests]\nrunner = \"moon\"\n\n[branches.main]\n\
+             require = [\"#check-fast\"]\nbatch = true\ntimeout = \"2m\"\n",
+        );
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", "policy"]);
+        let d = OnDisk::with_repo(&kit, "resident-tag", repo);
+        let main = |path: &str| d.repo.git(&["show", &format!("main:{path}")]);
+        let before = d.repo.git(&["rev-parse", "main"]);
+        // What the check printed, in the file that its submitter is told.
+        let printed = |said: &str| {
+            let log = said
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("log of alpha:test: "));
+            std::fs::read_to_string(log.unwrap_or_else(|| panic!("no log: {said}"))).unwrap()
+        };
+
+        // Alone, it fails and the branch does not move.
+        let bad = d.session_with("bad", &[("alpha/value.txt", "broken\n")]);
+        let out = sluice_in(&d, &bad, &["submit", "main"]);
+        let said = text(&out);
+        assert!(!out.status.success(), "{said}\n{}", host_logs(&d));
+        assert!(
+            said.contains("failed: alpha:test"),
+            "{said}\n{}",
+            host_logs(&d)
+        );
+        assert!(printed(&said).contains("alpha: broken"), "{said}");
+        assert_eq!(d.repo.git(&["rev-parse", "main"]), before, "{said}");
+
+        // Beside work that passes, it is sent back alone.
+        let worse = d.session_with("worse", &[("alpha/value.txt", "worse\n")]);
+        let good = d.session_with("good", &[("beta/notes.md", "more\n")]);
+        let worse_id = queued_live(&d, &worse);
+        let good_id = queued_live(&d, &good);
+        lands(&d, &good, good_id);
+        let out = sluice_in(&d, &worse, &["wait", &worse_id.to_string()]);
+        let said = text(&out);
+        assert!(!out.status.success(), "{said}\n{}", host_logs(&d));
+        assert!(said.contains("failed: alpha:test"), "{said}");
+        assert!(printed(&said).contains("alpha: worse"), "{said}");
+        assert_eq!(main("alpha/value.txt"), "ok");
+        assert_eq!(main("beta/notes.md"), "more");
+
+        // Mended, it passes under the tag and lands.
+        std::fs::write(bad.join("alpha/value.txt"), "ok\n").unwrap();
+        d.repo
+            .git(&["-C", bad.to_str().unwrap(), "commit", "-qam", "mended"]);
+        let id = queued_live(&d, &bad);
+        lands(&d, &bad, id);
+        assert_eq!(main("bad.txt"), "bad");
+    });
+}
