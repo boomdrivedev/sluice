@@ -6272,7 +6272,7 @@ impl Sluice<'_> {
                 rules.remote.as_deref(),
             ) {
                 Ok(job) => {
-                    self.note_pool_read(branch);
+                    self.note_read_of_pool(branch, &pool.name);
                     job
                 }
                 Err(e) => {
@@ -6469,7 +6469,7 @@ impl Sluice<'_> {
         Ok(
             match tests.job(&pool.kind, &pool.runners, &claim, remote.as_deref()) {
                 Ok(job) => {
-                    self.note_pool_read(branch);
+                    self.note_read_of_pool(branch, &pool.name);
                     !matches!(job, Job::None)
                 }
                 Err(e) => {
@@ -6501,11 +6501,11 @@ impl Sluice<'_> {
         Ok(
             match self.seams.tests.job(&p.kind, &p.runners, claim, remote) {
                 Ok(Job::Running { since }) => {
-                    self.note_pool_read(branch);
+                    self.note_read_of_pool(branch, &p.name);
                     Some(since)
                 }
                 Ok(_) => {
-                    self.note_pool_read(branch);
+                    self.note_read_of_pool(branch, &p.name);
                     None
                 }
                 Err(e) => {
@@ -6683,7 +6683,7 @@ impl Sluice<'_> {
             // lapses nothing.
             let job = match self.seams.tests.job(&p.kind, &p.runners, host, remote) {
                 Ok(job) => {
-                    self.note_pool_read(branch);
+                    self.note_read_of_pool(branch, &p.name);
                     job
                 }
                 Err(e) => {

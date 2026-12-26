@@ -949,15 +949,10 @@ impl<'a> Sluice<'a> {
         }
     }
 
-    /// A round read a pool's job of `branch`: this host's refusal of its
-    /// pools' reads, where one stands, ends, its `read-again` line marked
-    /// `pool` owed as the refusal's are.
-    pub(crate) fn note_pool_read(&self, branch: &str) {
-        self.pool_read(branch, |c| !c.remote.starts_with(CLAIM));
-    }
-
-    /// [`Sluice::note_pool_read`] of `pool` alone: what stands of another pool
-    /// goes on, since each pool is a problem of its own.
+    /// A round read a job of `pool` for `branch`: this host's refusal of that
+    /// pool's reads, where one stands, ends, its `read-again` line marked
+    /// `pool` owed as the refusal's are. What stands of another pool goes on,
+    /// since each pool is a problem of its own.
     pub fn note_read_of_pool(&self, branch: &str, pool: &str) {
         self.pool_read(branch, |c| c.remote == pool);
     }

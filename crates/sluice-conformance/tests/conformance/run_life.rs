@@ -1700,6 +1700,25 @@ fn a_pools_read_refused_is_logged_once_and_lapses_nothing() {
     assert_eq!(run.claim.unwrap().by, claim);
 }
 
+/// A read of one pool's job ends no problem of another pool, which stands
+/// until that pool is read.
+#[test]
+fn a_read_of_one_pool_leaves_what_stands_of_another() {
+    let h = with_pool();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    lead(&h).step(BRANCH).unwrap();
+    let hour = std::time::Duration::from_secs(3600);
+    let other = "503 from the other pool";
+    lead(&h)
+        .note_result_unread(BRANCH, "other", other, false, hour)
+        .unwrap();
+    lead(&h).step(BRANCH).unwrap();
+    let stands = lead(&h).pool_refusal(BRANCH).unwrap().unwrap();
+    assert_eq!(stands.ended, None);
+    assert_eq!(stands.latest().unwrap().said, other);
+}
+
 /// A branch whose records are on its remote, its gate trusting `lead`, the
 /// signer its leading host signs as, which may claim no system, and
 /// `fleet`, the signer of the pool `fleet` that
