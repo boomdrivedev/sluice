@@ -174,27 +174,27 @@ Points PRF-25, DEC-10 and DEC-13 and three points of the fourth reader are out o
 | Each act has a begin, an end and a time limit | DEC-14 | sluice-conformance: `an_act_past_its_limit_ends_as_timed_out`, `an_acts_begin_is_recorded_before_it_runs` |
 | A merge has no place in the record | the brief | sluice-store: `the_restart_cases_hold_on_sluices_function_and_acts` |
 | Each try of an act has an id of its own | the brief | sluice-conformance: `a_push_made_again_has_a_new_id_with_its_own_begin_and_end`, `a_restart_keeps_the_id_of_an_act_with_no_end` |
-| An act with no end is looked at before anything is done again | DEC-14, LEAD-13 | sluice-conformance: `a_new_lead_finishes_an_act_with_no_end`, `a_landing_is_never_done_twice` |
-| What is owed is read from the record | DEC-15 | sluice-core: `what_is_owed_is_worked_out_from_the_record`, `a_submission_with_an_owed_act_can_be_withdrawn` |
+| An act with no end is looked at before anything is done again | DEC-14, LEAD-13 | sluice-conformance: `a_change_of_lead_goes_event_ref_read_act`, `a_landing_is_never_done_twice` |
+| What is owed is read from the record | DEC-15 | sluice-core: `no_owed_outcome_is_dropped_for_a_newer_one`; sluice-conformance: `a_submission_with_an_owed_act_can_be_withdrawn` |
 | A push names what it was decided on | RC-01, RC-02 | sluice-conformance: `a_push_carries_the_lease_it_was_decided_on`, `a_push_is_sent_again_only_where_the_remote_never_judged_it` |
 | A push with no read answer is settled by the branch | RC-03 | sluice-conformance: `a_push_with_no_read_answer_is_settled_by_reading_the_branch` |
 | A landing that the forge refused waits for its submitters | OUT-09 | sluice-conformance: `a_landing_the_forge_refused_waits_with_its_words` |
 | A read of the remote that failed is recorded once | RC-04, RC-05 | sluice-conformance: `a_refused_read_is_recorded_once_for_its_cause_and_host`, `a_refused_read_never_records_a_token` |
 | **landing-proof** | | |
 | The gate is the current revision's | PRF-01 | sluice-core: `a_landing_reads_the_gate_of_the_current_revision` |
-| Two things prove a check | PRF-02, PRF-09 | sluice-core: `a_recorded_verdict_alone_proves_no_check` |
-| The reading counts only from a proven revision | PRF-03, PRF-04 | sluice-core: `a_reading_counts_only_from_a_covered_revision`, `a_reading_proves_a_tag_only_where_it_names_no_check` |
-| A check that no task gives does not pass | PRF-05 | sluice-core: `a_check_that_no_task_gives_never_passes_with_no_result` |
-| A result proves what it names | PRF-06, PRF-07 | sluice-core: `a_tag_needs_a_trusted_result_for_each_task_its_runs_named`, `a_task_the_runs_never_named_weighs_nothing` |
-| The reading clears no fail and no unproven replay | PRF-08 | sluice-core: `a_reading_clears_no_signed_fail`, `a_reading_clears_no_unproven_replay` |
-| A landing verifies each signature again | PRF-10, PRF-11 | sluice-conformance: `a_landing_verifies_each_signature_again`, `a_signature_is_verified_with_no_service` |
-| A result that the gate does not trust is missing | PRF-12, PRF-13 | sluice-core: `an_untrusted_result_is_missing_and_never_a_fail`, `a_run_nobody_takes_blames_nobody` |
+| Two things prove a check | PRF-02, PRF-09 | sluice-conformance: `a_verdict_the_state_alone_holds_lands_nothing` |
+| The reading counts only from a proven revision | PRF-03, PRF-04 | sluice-core: `the_checks_a_combination_cannot_change_are_read_by_name_and_by_tag`, `a_landing_says_why_each_pass_is_not_signed`; sluice-conformance: `an_uncovered_revision_runs_every_check` |
+| A check that no task gives does not pass | PRF-05 | sluice-core: `a_check_no_task_gives_is_never_unaffected` |
+| A result proves what it names | PRF-06, PRF-07 | sluice-core: `a_landing_says_why_each_pass_is_not_signed` |
+| The reading clears no fail and no unproven replay | PRF-08 | sluice-core: `a_landing_says_why_each_pass_is_not_signed` |
+| A landing verifies each signature again | PRF-10, PRF-11 | sluice-store: `a_landing_verifies_each_signature_again`; sluice: `reads_call_no_remote` |
+| A result that the gate does not trust is missing | PRF-12, PRF-13 | sluice-core: `an_untrusted_result_is_missing_and_never_a_fail`; sluice-conformance: `a_run_no_listed_host_takes_is_not_passed_at_the_time_limit` |
 | Of the results, only a trusted fail blames work | PRF-14 | sluice-core: `only_a_trusted_fail_of_an_affected_check_blames` |
-| A result outlives its branch | PRF-15, PRF-16 | sluice-conformance: `a_result_outlives_its_branch`, `two_signers_record_at_once` |
-| [runs_on] narrows who counts for a check | PRF-20 | sluice-core: `runs_on_narrows_which_signer_counts` |
+| A result outlives its branch | PRF-15, PRF-16 | sluice-conformance: `a_removed_branchs_results_still_count`; sluice-store: `two_signers_record_at_once` |
+| [runs_on] narrows who counts for a check | PRF-20 | sluice-core: `a_landing_counts_no_pass_from_outside_a_checks_places` |
 | **submission-end** | | |
 | A landed or withdrawn submission is finished | OUT-06 | sluice-core: `a_finished_submission_takes_no_amend_or_withdrawal` |
-| A finished submission leaves the live rows | OUT-07 | sluice-core: `a_finished_submission_leaves_the_live_rows_once_nothing_names_it` |
+| A finished submission leaves the live rows | OUT-07 | sluice-store: `a_status_reads_live_and_recent_rows_alone`; sluice-core: `a_finished_submission_keeps_its_subject_in_the_index` |
 | A blamed or conflicting submission stays its submitter's | OUT-08 | sluice-core: `a_blamed_submission_can_be_withdrawn_or_replaced` |
 | **gate-mend** | | |
 | A list that names a pool that is not there blames nobody and stops only its checks | a case to answer | sluice-core: `a_list_reads_without_a_pool_that_is_not_there`, `a_check_with_no_place_left_runs_nowhere_and_blames_nobody` |
@@ -203,10 +203,10 @@ Points PRF-25, DEC-10 and DEC-13 and three points of the fourth reader are out o
 | **telemetry** | | |
 | A signal that cannot be sent is said once | a case to answer | sluice: `a_signal_that_cannot_be_sent_is_said_in_one_line` |
 | **signer-trust** | | |
-| A trust list names whose results count | PRF-17, PRF-18 | sluice-core: `a_trust_list_names_whose_results_count`, `signers_with_no_trust_list_trust_nothing` |
-| The policy lists each key of a signer | PRF-19 | sluice-core: `a_signers_name_proves_nothing`, `a_pools_key_is_read_from_the_ledgers_copy` |
-| Another host's unsigned result counts for nothing | PRF-21 | sluice-core: `another_hosts_unsigned_result_counts_for_nothing` |
-| Pools that start jobs, and pull requests, need signers and a remote | PRF-22, PRF-23 | sluice-conformance: `pull_requests_and_a_pool_need_no_account`, `a_pull_request_table_with_no_signers_is_refused_alone` |
+| A trust list names whose results count | PRF-17, PRF-18 | sluice-core: `a_landing_says_why_each_pass_is_not_signed`, `signers_with_no_trust_list_trust_nothing` |
+| The policy lists each key of a signer | PRF-19 | sluice: `signed_runs_are_read_verified_by_the_listed_key`, `a_statement_verified_with_one_key_is_unverified_with_another` |
+| Another host's unsigned result counts for nothing | PRF-21 | sluice-store: `an_unsigned_pass_of_another_computer_counts_for_nothing` |
+| Pools that start jobs, and pull requests, need signers and a remote | PRF-22, PRF-23 | sluice-conformance: `pull_requests_and_a_pool_need_no_account`; sluice-core: `a_pull_request_table_on_records_each_host_keeps_refuses_its_branch_alone` |
 | A laptop needs no key | PRF-24, the fourth reader | sluice-core: `a_branch_with_no_remote_asks_no_key` |
 | **pool-hand-over** | | |
 | A run in a pool that starts jobs is two jobs | POOL-14, POOL-15, POOL-24 | sluice-conformance: `a_run_job_gets_its_inputs_in_its_start`, `a_run_job_reads_and_writes_no_record` |
@@ -215,17 +215,17 @@ Points PRF-25, DEC-10 and DEC-13 and three points of the fourth reader are out o
 | The registry holds the signed result | POOL-17 | sluice-conformance: `the_lead_records_a_signed_result_from_the_registry`, `each_attempt_leaves_a_result_of_its_own` |
 | A drive with no account names a registry | the brief | sluice-core: `a_pool_with_no_account_and_no_registry_is_refused` |
 | Only a whole run is signed | POOL-19, POOL-20 | sluice-conformance: `a_failed_step_voids_the_run`, `a_failed_check_is_signed_as_a_fail` |
-| A late signed result is left out by the lead | the brief | sluice-store: `no_result_stands_under_a_lapsed_claim` |
+| A late signed result is left out by the lead | the brief | sluice-conformance: `s20_a_lapsed_claim_runs_again_elsewhere_and_its_late_report_is_not_written` |
 | The lead keeps only a bundle that it verified | the brief | sluice: `a_github_signers_run_counts_only_with_its_own_bundle`, `a_bundle_from_the_signers_workflow_counts` |
 | A landing reads the bundle by its digest | the brief | sluice: `a_bundle_is_read_by_its_digest_from_the_policys_registries`, `a_bundle_that_cannot_be_read_is_read_again_at_the_next` |
 | A pull request's own run is never signed | POOL-21 | sluice: `init_actions_writes_nothing_that_signs_a_pull_requests_run`, `the_sign_command_takes_a_claimed_run_alone` |
 | The repository's own steps are the run job's | POOL-22, POOL-23 | sluice-core: `a_run_job_that_asks_to_write_is_refused`; sluice: `a_repositorys_own_steps_are_the_run_jobs` |
 | **pool-choice** | | |
-| A host with room comes before a pool | POOL-01, POOL-02, POOL-13 | sluice-core: `a_run_waits_a_pools_usual_start_for_a_host`, `the_pool_takes_what_no_host_can` |
+| A host with room comes before a pool | POOL-01, POOL-02, POOL-13 | sluice-conformance: `a_run_waits_the_pools_usual_start_while_the_box_is_full`, `a_run_goes_to_the_pool_at_once_with_no_host_or_no_start` |
 | Which run a host may take | POOL-03 | sluice-core: `a_host_takes_only_a_run_that_its_gate_would_count` |
-| The start of a pool's job is its claim | POOL-06 | sluice-core: `a_pools_job_start_is_its_claim` |
-| How the lead counts room | POOL-09, POOL-10 | sluice-core: `a_host_that_declined_counts_for_nothing`, `a_pool_that_can_grow_counts_as_room_for_its_usual_start` |
-| Which pool the lead takes | POOL-11, POOL-12 | sluice-core: `the_first_pool_that_can_take_the_run_takes_it`, `a_run_for_pools_alone_waits_for_no_host` |
+| The start of a pool's job is its claim | POOL-06 | sluice-conformance: `a_pools_run_is_claimed_before_its_job_is_dispatched` |
+| How the lead counts room | POOL-09, POOL-10 | sluice-conformance: `a_host_that_declined_counts_for_nothing`, `another_repositorys_runs_leave_less_room_in_a_hosts_sign_of_life` |
+| Which pool the lead takes | POOL-11, POOL-12 | sluice-conformance: `the_first_pool_that_can_take_the_run_takes_it`, `a_run_kept_to_pools_goes_to_its_pool_at_once` |
 | **owed-deliveries** | | |
 | An outcome is owed to its work | OUT-01, OUT-02 | sluice-conformance: `the_next_lead_records_an_owed_delivery` |
 | A delivery that fails is tried again | OUT-03 | sluice-conformance: `a_delivery_whose_commit_fails_is_tried_each_minute` |
@@ -233,17 +233,17 @@ Points PRF-25, DEC-10 and DEC-13 and three points of the fourth reader are out o
 | What an old store owes stays owed there | OUT-05 | sluice-conformance: `a_moved_branch_leaves_what_is_owed_in_its_old_store` |
 | **listener-feed** | | |
 | Each connection gives the whole, then each change | READ-13 | sluice-conformance: `a_connection_gives_the_whole_then_each_change`, `an_outcome_comes_after_the_position_given` |
-| The subscriber keeps its own position | READ-14, READ-15 | sluice-conformance: `sluice_host_keeps_no_position_of_a_subscriber`, `a_quiet_subscriber_asks_nothing` |
+| The subscriber keeps its own position | READ-14, READ-15 | sluice: `sluice_host_keeps_no_position_of_a_subscriber`, `a_quiet_subscription_gives_a_line_every_ten_seconds` |
 | **branch-reads** | | |
-| A read shows every change before it | READ-01, READ-03 | sluice-conformance: `a_read_holds_the_askers_own_last_change` |
-| A read waits for no pass, run or remote | READ-02, READ-10, READ-12 | sluice-conformance: `a_read_waits_for_no_pass_run_or_remote`, `a_wait_fetches_nothing`; sluice: `a_read_that_finds_no_sluice_host_starts_none` |
-| A fact from outside comes with its age | READ-04 | sluice-conformance: `a_fact_from_outside_comes_with_its_age` |
-| A host answers from its copy while others are away | READ-05, READ-06, READ-07 | sluice-conformance: `a_host_answers_from_its_copy_with_the_cloud_away` |
+| A read shows every change before it | READ-01, READ-03 | sluice: `reads_during_a_held_pass_hold_the_change_before_them` |
+| A read waits for no pass, run or remote | READ-02, READ-10, READ-12 | sluice: `reads_during_a_held_pass_hold_the_change_before_them`, `a_changes_state_read_asks_no_remote_and_no_forge`, `under_load_a_repository_asks_its_remote_only_for_an_act`, `a_read_with_no_host_starts_none_and_changes_nothing` |
+| A fact from outside comes with its age | READ-04 | sluice: `a_read_that_finds_nothing_gives_its_copys_age_and_the_refresh` |
+| A host answers from its copy while others are away | READ-05, READ-06, READ-07 | sluice-store: `a_branch_with_a_remote_waits_for_the_cloud_and_says_so_once` |
 | A decision not yet ordered reads as waiting | the fourth reader | sluice-conformance: `a_decision_not_yet_ordered_reads_as_waiting` |
 | A read that finds no submission gives the age of its copy | a case to answer | sluice: `a_read_that_finds_no_submission_gives_the_age_and_the_refresh` |
 | Something that lasts says so every ten seconds | READ-11 | sluice: `a_wait_that_lasts_gives_a_line_every_ten_seconds`, `a_client_bounds_the_wait_for_a_line` |
-| A branch that is gone still answers | READ-16 | sluice-conformance: `a_branch_that_is_gone_still_answers` |
-| An ask joins a read in flight | READ-17 | sluice-conformance: `an_ask_after_a_change_waits_for_a_later_read` |
+| A branch that is gone still answers | READ-16 | sluice-conformance: `a_branch_is_removed_only_once_its_work_has_landed_into_another` |
+| An ask joins a read in flight | READ-17 | sluice: `an_ask_after_a_change_makes_one_more_call` |
 | History is read only when asked for | READ-08, READ-09 | sluice-store: `a_status_reads_live_and_recent_rows_alone`, `only_an_ask_for_history_reads_history` |
 | **decision-events** | | |
 | The store's events are the one record | REC-01, REC-13 | sluice-store: `one_host_and_several_write_one_form_of_record` |
@@ -255,22 +255,22 @@ Points PRF-25, DEC-10 and DEC-13 and three points of the fourth reader are out o
 | What one host alone needs stays there | REC-07, REC-10 | sluice-store: `what_one_host_needs_never_reaches_the_drives_store` |
 | Where commits and long texts are | REC-09, REC-11 | sluice-store: `a_long_text_is_named_by_digest_and_place` |
 | Every list of an event has a bound | DEC-08, DEC-09 | sluice-store: `the_largest_decision_fits_the_stores_limit`, `a_version_it_does_not_know_stops_sluice` |
-| A quiet store gains signs of life alone | the brief | sluice-store: `a_quiet_day_writes_signs_of_life_alone` |
+| A quiet store gains signs of life alone | the brief | sluice-conformance: `a_lead_with_no_live_run_writes_nothing_to_keep_it` |
 | **run-records** | | |
-| A run's end is one event | DEC-04, POOL-07 | sluice-store: `a_runs_end_reads_its_claim_alone`, `no_result_stands_under_a_lapsed_claim` |
-| No check starts before its claim stands | POOL-04, POOL-05 | sluice-conformance: `no_check_starts_before_its_claim_stands`, `a_claiming_host_writes_its_runs_state` |
-| Each host that can take runs shows that it is alive | POOL-08 | sluice-conformance: `an_idle_host_writes_its_sign_of_life_with_its_room` |
+| A run's end is one event | DEC-04, POOL-07 | sluice-conformance: `a_change_of_lead_keeps_a_live_claim`, `s20_a_lapsed_claim_runs_again_elsewhere_and_its_late_report_is_not_written` |
+| No check starts before its claim stands | POOL-04, POOL-05 | sluice-store: `a_lead_that_slept_before_its_push_acts_on_nothing`; sluice-conformance: `a_claim_holder_writes_its_own_runs_states` |
+| Each host that can take runs shows that it is alive | POOL-08 | sluice-conformance: `a_long_run_keeps_its_claim_while_its_host_shows_it_is_alive`, `a_lead_shows_its_sign_of_life_as_any_claim_holder`; sluice: `a_long_pass_keeps_the_hosts_sign_of_life_on_its_own_clock` |
 | **submission-numbers** | | |
 | One count for the branches with a remote | NUM-02, NUM-03 | sluice-store: `a_first_number_follows_the_highest_landing`, `two_hosts_never_give_one_number` |
 | A branch with no remote counts apart | NUM-04 | sluice-store: `a_branch_with_no_remote_counts_apart` |
-| A number is read in the drive that the command names | NUM-05 | sluice-conformance: `a_number_is_read_in_the_named_drive_alone` |
-| A number on two branches names neither alone | NUM-06, NUM-07, NUM-08 | sluice-conformance: `a_number_on_two_branches_is_refused_with_both`, `a_submits_answer_gives_the_wait_with_its_branch` |
+| A number is read in the drive that the command names | NUM-05 | sluice-store: `a_repository_moves_only_with_empty_queues` |
+| A number on two branches names neither alone | NUM-06, NUM-07, NUM-08 | sluice: `a_number_two_branches_hold_is_refused_naming_both`, `a_submits_answer_gives_the_wait_that_names_its_branch` |
 | **failed-check-output** | | |
-| The last twenty failed combinations keep their output | NUM-11, NUM-12 | sluice-conformance: `the_last_twenty_failed_combinations_keep_their_output`, `a_failed_check_is_named_with_its_output` |
-| A failure is read through sluice | READ-18 | sluice-conformance: `a_failures_output_is_read_through_sluice` |
+| The last twenty failed combinations keep their output | NUM-11, NUM-12 | sluice-store: `old_output_is_dropped_past_the_last_twenty_combinations`; sluice-conformance: `a_failed_runs_output_is_kept_beside_each_failed_tests` |
+| A failure is read through sluice | READ-18 | sluice-conformance: `a_failed_runs_output_is_kept_beside_each_failed_tests`; sluice-store: `a_long_text_is_named_by_digest_and_place` |
 | **branch-lead** | | |
-| Each decision of the lead reads the lead | LEAD-02 | sluice-store: `a_former_leads_decision_does_not_stand` |
-| The lead keeps its branch by an event of its own | LEAD-03 | sluice-conformance: `a_lead_keeps_its_branch_once_a_lease` |
+| Each decision of the lead reads the lead | LEAD-02 | sluice-store: `a_lead_that_slept_before_its_push_acts_on_nothing` |
+| The lead keeps its branch by an event of its own | LEAD-03 | sluice-conformance: `a_lead_keeps_its_branch_through_a_run_longer_than_the_lease` |
 | How another host takes the lead | LEAD-04, LEAD-05 | sluice-conformance: `the_lease_is_measured_on_the_takers_clock`, `a_host_the_branch_does_not_accept_never_leads` |
 | A ref on the remote names the lead | LEAD-06, LEAD-07 | sluice-conformance: `a_change_of_lead_goes_event_ref_read_act`, `a_removed_branch_leaves_no_lead_ref` |
 | A landing moves the branch and the lead ref together | LEAD-08, LEAD-09 | sluice-conformance: `a_late_push_of_a_former_lead_is_refused_whole`, `a_push_refused_at_the_lead_ref_blames_nobody` |

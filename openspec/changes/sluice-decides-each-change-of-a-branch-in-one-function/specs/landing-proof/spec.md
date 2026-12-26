@@ -36,8 +36,8 @@ recorded result, nor the record's word that nothing had to run
 The landing's reading SHALL count only where a result covers the
 branch's revision and the combination was tested on that revision. It
 SHALL prove a check where it names no task of the check although the
-tree gives one. It SHALL prove a tag too where it names no required
-check at all.
+tree gives one. It SHALL prove a tag where it names none of the tasks
+that the tree gives the tag, or where it names no required check at all.
 
 #### Scenario: A revision that nothing covers
 
@@ -48,8 +48,15 @@ check at all.
 
 #### Scenario: A tag
 
-- **WHEN** the reading names one required check
-- **THEN** a tag that the reading does not name is not proven by it
+- **WHEN** the reading names one task of the tag `#gate`, and no task of
+  the tag `#lint`
+- **THEN** it proves `#lint`, and not `#gate`
+
+#### Scenario: A tag whose tasks are not known
+
+- **WHEN** the runner cannot say which tasks a tag holds, and the
+  reading names one required check
+- **THEN** the reading does not prove the tag
 
 ### Requirement: A check that no task gives does not pass
 
