@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 
 use sluice_seams::{
-    ActCame, ActKind, ActResult, Printed, Refused, RunDetail, SettingsRefusal, StartFailed,
-    TaskTests,
+    ActCame, ActKind, ActResult, FailedBy, Printed, Refused, RunDetail, SettingsRefusal,
+    StartFailed, TaskTests,
 };
 
 use super::super::super::act::{Begin, Outcome};
@@ -319,6 +319,14 @@ fn a_branch_made_again_knows_the_launches_and_the_groups_before_it() {
         e.launch_id = Some("l1".into());
         e.lease_number = Some(2);
     });
+    let launched = |id: &'static str, at| {
+        move |e: &mut v8::WorkSubmitted| {
+            e.drive_id = Some("d1".into());
+            e.launch_id = Some(id.into());
+            e.launch_event_number = Some(at);
+        }
+    };
+    submit(&mut w, "u", 4, &launched("l3", 7));
     w.make(A, Request::SetAside("refs/archive/main".into()));
     let made = Made {
         from: "trunk".into(),
@@ -326,18 +334,18 @@ fn a_branch_made_again_knows_the_launches_and_the_groups_before_it() {
     };
     w.make(A, Request::Made(made));
     w.read_branch(A);
-    submit(&mut w, "v", 4, &of_group);
-    submit(&mut w, "z", 5, &|e| {
+    submit(&mut w, "v", 5, &of_group);
+    submit(&mut w, "z", 6, &|e| {
         e.launch_id = Some("l1".into());
         e.lease_number = Some(1);
     });
+    submit(&mut w, "u", 7, &launched("l2", 3));
     w.make(A, Request::Answer);
-    assert_eq!(
-        (w.state(4), w.state(5)),
-        (State::Withdrawn, State::Withdrawn)
-    );
+    for late in [5, 6, 7] {
+        assert_eq!(w.state(late), State::Withdrawn, "#{late}");
+    }
     let reasons = w.reasons();
-    assert_eq!(reasons[&4], "GroupIncomplete");
+    assert_eq!(reasons[&5], "GroupIncomplete");
 }
 
 /// The settings that the branch itself has wrong hold the submissions that
@@ -631,6 +639,51 @@ fn a_runs_end_names_the_tests_that_failed() {
             }
         }
     }
+}
+
+/// A task that a check of the tag depends on fails with quarantined tests
+/// alone. The gate reads it as passed, so the check that was skipped for it
+/// has no result and runs again, and nobody is blamed.
+#[test]
+fn a_dependency_that_the_gate_excuses_blames_nobody_under_a_tag() {
+    let mut w = World {
+        require: "#fast",
+        ..World::new(&["a"])
+    };
+    w.take_lead(A);
+    w.submit(A, "x", 1);
+    w.order(A);
+    w.form(A);
+    w.claim(A, &[1]).unwrap();
+    w.order(A);
+    let How::Reported(mut read) = w.report(A, &[1], Outcomes::Fail) else {
+        panic!("a report");
+    };
+    let tests = TaskTests::Read {
+        failed: vec!["t::held".into()],
+        flaky: Vec::new(),
+        passed: Vec::new(),
+    };
+    let mut build = read.report.tasks.remove(0);
+    build.task = "a:build".into();
+    read.results[0].task = "a:build".into();
+    read.results[0].tests = Some(RecordedTests::of(&tests));
+    build.tests = Some(tests);
+    read.report.dependencies = vec![build];
+    read.report.failed_by = vec![FailedBy {
+        task: "a:test".into(),
+        by: vec!["a:build".into()],
+    }];
+    let held = BTreeSet::from(["t::held".to_string()]);
+    read.list = verdict::List::Read(BTreeMap::from([("a:build".into(), held)]));
+    w.end(A, &[1], "a", How::Reported(read));
+    w.order(A);
+    w.judge(A, &[1]).unwrap();
+    w.order(A);
+    w.make(A, Request::Answer);
+    assert_eq!(w.state(1), State::Testing);
+    let runs = &w.line().doc.candidates[0].runs;
+    assert_eq!(runs.len(), 2, "it runs again");
 }
 
 /// Two hosts ask for one check at one landed revision: one run answers both,

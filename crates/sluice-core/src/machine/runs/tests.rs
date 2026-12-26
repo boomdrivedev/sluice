@@ -506,6 +506,25 @@ fn a_run_that_no_live_executor_may_take_ends_at_its_time_limit_and_blames_nobody
             takeable: BTreeMap::from([(0, takeable)]),
         })
     };
+    // A clock that went back a little ends no wait early.
+    let opened = |kept: &mut Kept, at: &str| {
+        let run = &mut kept.line.doc.candidates[0].runs[0];
+        run.opened.replace(at.into())
+    };
+    let was = opened(&mut kept, "2026-12-25T12:59:00Z");
+    let now = kept.read().turn.at;
+    opened(&mut kept, &now.replace(":00Z", ":30Z"));
+    let fresh = kept.line.clone();
+    kept.make(look(false)).unwrap();
+    assert_eq!(state(&kept, &chain[0]), CandidateState::Testing);
+    // One that went back further than the limit prolongs none.
+    kept.line = fresh.clone();
+    opened(&mut kept, "2026-12-25T13:59:00Z");
+    kept.make(look(false)).unwrap();
+    judge(&mut kept, &chain[0]);
+    assert_eq!(state(&kept, &chain[0]), CandidateState::NotPassed);
+    kept.line = fresh;
+    kept.line.doc.candidates[0].runs[0].opened = was;
     let changes = kept.make(look(false)).unwrap();
     assert!(matches!(
         changes[0],
@@ -516,6 +535,21 @@ fn a_run_that_no_live_executor_may_take_ends_at_its_time_limit_and_blames_nobody
     judge(&mut kept, &chain[0]);
     assert_eq!(state(&kept, &chain[0]), CandidateState::NotPassed);
     assert_eq!(kept.line.subs[&1].sent_back, None);
+}
+
+/// A clock that went back ends the hold of a landing.
+#[test]
+fn a_hold_ends_when_the_clock_goes_back() {
+    let (kept, chain) = testing(&["a", "b"]);
+    assert_eq!(chain.len(), 2);
+    let mut combinations = kept.line.doc.candidates.clone();
+    combinations[0].passed_at = Some("2026-12-25T12:10:00Z".into());
+    let hold = Some(std::time::Duration::from_secs(300));
+    for (now, holds) in [("12:14:59", true), ("12:15:00", false), ("12:09:59", false)] {
+        let now = format!("2026-12-25T{now}Z");
+        let held = super::super::checks::held(&combinations, 1, hold, &now);
+        assert_eq!(held.is_some(), holds, "{now}");
+    }
 }
 
 #[test]

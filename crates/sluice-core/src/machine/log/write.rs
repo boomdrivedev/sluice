@@ -1401,7 +1401,10 @@ fn results(ended: &Ended, end: &End<'_>) -> Vec<v8::RunFinishedCheckResultsItem>
             }
             None => match gave {
                 Some(Outcome::Pass) => (Gate::Passed, None, None),
-                Some(Outcome::Fail) => (Gate::Failed, None, None),
+                // Each failure that the gate counts is an outcome of the run.
+                // One that is not was read as passed, such as that of a task
+                // that failed with quarantined tests alone.
+                Some(Outcome::Fail) => (Gate::Passed, None, None),
                 None => (Gate::NoResult, None, None),
             },
         };
