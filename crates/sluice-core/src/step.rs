@@ -9318,11 +9318,7 @@ mod tests {
             let mut line = s.read_line("main").unwrap();
             line.own.waiting = waiting
                 .map(|(kind, name)| {
-                    let folder = env!("CARGO_MANIFEST_DIR");
-                    let path = format!("{folder}/../sluice-events/schemas/v8/{name}.schema.json");
-                    let schema = std::fs::read(path).unwrap();
-                    let schema: serde_json::Value = serde_json::from_slice(&schema).unwrap();
-                    let event = schema["examples"][0].clone();
+                    let event = crate::published::file(8, name)["examples"][0].clone();
                     NamedEvent::read(kind, event).unwrap()
                 })
                 .into_iter()

@@ -13,8 +13,8 @@ mod generated;
 pub use generated::*;
 
 /// The events of the computer's own store, version 1 of
-/// `sluice-host-store`, as weir writes their Rust from `schemas-host/` of
-/// this crate until the published set holds them. They say what is so on
+/// `sluice-host-store`, as weir writes their Rust from
+/// `stores/sluice-host-store/` of the pinned set. They say what is so on
 /// this computer alone, and the store that holds them never syncs
 /// (`a-hosts-own-bookkeeping-stays-apart-from-every-drive@b134ed8b4a89`).
 #[rustfmt::skip]

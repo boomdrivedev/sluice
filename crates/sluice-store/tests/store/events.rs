@@ -28,12 +28,7 @@ pub fn main_branch() -> BranchKey {
 /// The published example of the event `name`, the `n`th of a test and of
 /// `main`, with the fields of `with` in place of its own.
 pub fn event(n: u32, name: &str, with: Value) -> Event {
-    let path = format!(
-        "{}/../sluice-events/schemas/v8/{name}.schema.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let schema: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let mut event = schema["examples"][0].clone();
+    let mut event = crate::published::file(8, name)["examples"][0].clone();
     let fields = event.as_object_mut().unwrap();
     let every = json!({
         "event_id": id(n), "repository": REPOSITORY, "branch": "main",

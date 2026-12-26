@@ -33,13 +33,13 @@ fn checked(schema: &Path) -> Vec<Difference> {
 #[test]
 fn outside_the_shell_the_read_names_the_variable() {
     for value in [None, Some("".into())] {
-        let lacks = published::store_in(value.clone()).unwrap_err();
+        let lacks = published::store_in(value.clone(), "sluice").unwrap_err();
         for named in ["SLUICE_PUBLISHED_SCHEMAS", "devenv shell"] {
             assert!(lacks.contains(named), "{value:?}: {lacks}");
         }
     }
     assert_eq!(
-        published::store_in(Some("/nix/store/schemas".into())),
+        published::store_in(Some("/nix/store/schemas".into()), "sluice"),
         Ok(PathBuf::from("/nix/store/schemas/stores/sluice"))
     );
 }
@@ -47,7 +47,7 @@ fn outside_the_shell_the_read_names_the_variable() {
 /// The committed Rust is what weir writes from the pinned set.
 #[test]
 fn the_generated_rust_is_what_weir_writes() {
-    let differences = checked(&published::store());
+    let differences = checked(&published::store("sluice"));
     assert!(
         differences.is_empty(),
         "the committed Rust is not what `weir schema gen \"$SLUICE_PUBLISHED_SCHEMAS/stores/sluice\" --rust crates/sluice-events/src/generated` writes:\n{}",
@@ -64,7 +64,7 @@ fn the_generated_rust_is_what_weir_writes() {
 #[test]
 fn sluice_speaks_each_event_of_the_pinned_set() {
     let mut names: Vec<String> = Vec::new();
-    for version in std::fs::read_dir(published::store()).unwrap() {
+    for version in std::fs::read_dir(published::store("sluice")).unwrap() {
         let version = version.unwrap();
         if !version.file_type().unwrap().is_dir() {
             continue;
@@ -92,7 +92,7 @@ fn sluice_speaks_each_event_of_the_pinned_set() {
 #[test]
 fn an_event_added_to_the_schema_alone_fails_the_check() {
     let copy = tempfile::tempdir().unwrap();
-    for version in std::fs::read_dir(published::store()).unwrap() {
+    for version in std::fs::read_dir(published::store("sluice")).unwrap() {
         let version = version.unwrap();
         let to = copy.path().join(version.file_name());
         if version.file_type().unwrap().is_file() {
@@ -144,7 +144,7 @@ fn file(event: &str) -> Value {
 
 /// The events of version 1, by the names of their files.
 fn files() -> Vec<String> {
-    let mut events: Vec<String> = std::fs::read_dir(published::store().join("v1"))
+    let mut events: Vec<String> = std::fs::read_dir(published::store("sluice").join("v1"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .filter_map(|name| name.strip_suffix(".schema.json").map(str::to_owned))

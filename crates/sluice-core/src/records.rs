@@ -1557,13 +1557,6 @@ pub struct BranchDoc {
     /// `a-run-whose-gate-never-started-blames-no-one`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub start_failures: Vec<StartFailure>,
-    /// The lead's own time of its last write of the branch, by its own
-    /// clock; set by every write the lead makes, and written alone every
-    /// half lease while a run of the branch is live, so no other
-    /// instance's lease passes under it
-    /// (`a-lead-keeps-a-branch-only-by-writing-its-records`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kept: Option<String>,
     /// Each pool's last [`POOL_STARTS`] times from a run's dispatch to its
     /// start, in whole seconds, oldest first, by the pool's name: written
     /// as the lead writes each pool's run running, and read for the pool's
@@ -1839,7 +1832,6 @@ impl BranchDoc {
             refused_writes: Vec::new(),
             proof_missing: Vec::new(),
             start_failures: Vec::new(),
-            kept: None,
             pool_starts: BTreeMap::new(),
             asked: Vec::new(),
             named: Named::default(),

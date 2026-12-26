@@ -2297,13 +2297,9 @@ pub(crate) mod tests {
             kit.tasks()
                 .core(move |_| {
                     let folder = "/w/fix--PROJ-1234-the-queue-forgets-a-branch";
-                    let example = |path: &str| {
-                        let schemas = concat!(env!("CARGO_MANIFEST_DIR"), "/../sluice-events/");
-                        let file = std::fs::read(format!("{schemas}{path}.schema.json")).unwrap();
-                        let file: serde_json::Value = serde_json::from_slice(&file).unwrap();
-                        file["examples"][0].clone()
-                    };
-                    let mut new = example("schemas-host/v1/SubmitterRecorded");
+                    let form =
+                        crate::published::file_of("sluice-host-store", 1, "SubmitterRecorded");
+                    let mut new = form["examples"][0].clone();
                     new["repository_path"] = folder.into();
                     new["worktree_path"] = folder.into();
                     let new = sluice_events::host::Event::write("v1.SubmitterRecorded", new);

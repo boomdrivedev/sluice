@@ -1551,10 +1551,7 @@ fn said_id(n: u32) -> String {
 /// The published example of the event `name`, the `n`th of a test and of
 /// `bolt/x`, in `term`, with the fields of `with` in place of its own.
 fn said(n: u32, name: &str, term: u64, with: serde_json::Value) -> sluice_events::Event {
-    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../sluice-events/schemas/v8");
-    let schema = std::fs::read(format!("{folder}/{name}.schema.json")).unwrap();
-    let schema: serde_json::Value = serde_json::from_slice(&schema).unwrap();
-    let mut args = schema["examples"][0].clone();
+    let mut args = crate::published::file(8, name)["examples"][0].clone();
     let fields = args.as_object_mut().unwrap();
     let every = serde_json::json!({
         "event_id": said_id(n),

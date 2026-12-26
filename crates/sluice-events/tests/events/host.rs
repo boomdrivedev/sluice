@@ -1,30 +1,28 @@
-//! The schema of the computer's own store, `schemas-host/` of this crate, and
-//! the Rust weir writes from it.
+//! The published schema of the computer's own store, and the Rust weir writes
+//! from it.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use serde_json::Value;
+use crate::published;
+
 use sluice_events::host;
 use weir_schema::{check, Form, Outputs};
 
-fn folder(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(name)
-}
-
-/// The committed Rust is what weir writes from the crate's own schema.
+/// The committed Rust is what weir writes from the pinned set.
 #[test]
 fn the_generated_rust_of_the_hosts_store_is_what_weir_writes() {
-    let rust = folder("src/generated-host");
+    let rust = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated-host");
     let outputs = Outputs {
         form: Form::Store,
         rust: Some(&rust),
         typescript: None,
     };
-    let differences = check(&folder("schemas-host"), &outputs)
+    let differences = check(&published::store("sluice-host-store"), &outputs)
         .unwrap_or_else(|failure| panic!("weir could not check the schema: {failure}"));
     assert!(
         differences.is_empty(),
-        "the committed Rust is not what `weir schema gen crates/sluice-events/schemas-host --rust \
+        "the committed Rust is not what `weir schema gen \
+         \"$SLUICE_PUBLISHED_SCHEMAS/stores/sluice-host-store\" --rust \
          crates/sluice-events/src/generated-host` writes: {differences:?}"
     );
 }
@@ -48,8 +46,8 @@ fn each_event_of_the_hosts_store_reads_back() {
     );
     for name in host::NAMES {
         assert!(!sluice_events::NAMES.contains(name), "{name}");
-        let file = format!("schemas-host/{}.schema.json", name.replace('.', "/"));
-        let file: Value = serde_json::from_slice(&std::fs::read(folder(&file)).unwrap()).unwrap();
+        let event = name.strip_prefix("v1.").unwrap();
+        let file = published::file_of("sluice-host-store", 1, event);
         let examples = file["examples"].as_array().unwrap();
         assert!(!examples.is_empty(), "{name}");
         for example in examples {

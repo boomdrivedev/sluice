@@ -38,6 +38,9 @@ pub mod profiles;
 pub mod programs;
 pub mod progress;
 pub mod protect;
+#[cfg(test)]
+#[path = "../../sluice-events/tests/published/mod.rs"]
+mod published;
 pub mod refresh;
 pub mod retry;
 pub mod runs;

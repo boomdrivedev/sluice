@@ -1,19 +1,16 @@
 //! What each named change of a decision does to the state of a branch: the
-//! one place that reads an event of the store into it. The function decides
-//! over the state as this reads it back, so what it changes is what any copy
-//! of the store reads from its event, and nothing is lost between the two.
+//! one place that changes it. The function decides over the state as this
+//! changes it, and the reader of the store's events makes the same changes.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sluice_events::v8;
 use sluice_seams::{
     Brought, CoveringVerdict, KeptHere, KeptSubmitter, NotRun, OpenAct, Printed, Rev, RunDetail,
     RunHandle, Submitter, TaskLog,
 };
 
 use super::checks::{seconds_between, NOT_RUN_BOUND};
-use super::wire;
-use super::RunRef;
+use super::{form, wire, RunRef};
 use crate::line::Line;
 use crate::policy::POLICY_PATH;
 use crate::records::{
@@ -115,8 +112,8 @@ pub(super) struct Reading {
 
 /// Whether `change` moves the queue, as the lead alone does once it has read
 /// what was submitted.
-fn moves_queue(change: &v8::Change) -> bool {
-    use v8::Change as C;
+fn moves_queue(change: &form::Change) -> bool {
+    use form::Change as C;
     matches!(
         change,
         C::Conflicted { .. }
@@ -132,31 +129,31 @@ fn moves_queue(change: &v8::Change) -> bool {
     )
 }
 
-fn rev(r: &v8::Revision) -> Rev {
+fn rev(r: &form::Revision) -> Rev {
     Rev(r.0.clone())
 }
 
-fn rev_or_none(r: &v8::RevisionOrNone) -> Option<Rev> {
+fn rev_or_none(r: &form::RevisionOrNone) -> Option<Rev> {
     r.0.clone().map(Rev)
 }
 
-fn number(n: &v8::Submission) -> u64 {
+fn number(n: &form::Submission) -> u64 {
     n.0.try_into().unwrap_or_default()
 }
 
-fn numbers(all: &[v8::Submission]) -> Vec<u64> {
+fn numbers(all: &[form::Submission]) -> Vec<u64> {
     all.iter().map(number).collect()
 }
 
-fn counted<T: TryFrom<i64> + Default>(n: &v8::Count) -> T {
+fn counted<T: TryFrom<i64> + Default>(n: &form::Count) -> T {
     T::try_from(n.0).unwrap_or_default()
 }
 
-fn counted_or_none(n: &v8::CountOrNone) -> Option<u64> {
+fn counted_or_none(n: &form::CountOrNone) -> Option<u64> {
     n.0.and_then(|n| n.try_into().ok())
 }
 
-fn names(checks: &[v8::Check]) -> Vec<String> {
+fn names(checks: &[form::Check]) -> Vec<String> {
     checks.iter().map(|c| c.0.clone()).collect()
 }
 
@@ -168,9 +165,9 @@ impl Reading {
         line: &mut Line,
         by: Writer<'_>,
         files: &dyn Files,
-        change: &v8::Change,
+        change: &form::Change,
     ) {
-        use v8::Change as C;
+        use form::Change as C;
         let now = by.at;
         self.took_in |= moves_queue(change);
         match change {
@@ -357,16 +354,13 @@ impl Reading {
                 self.results.push(Heard {
                     check: check.0.clone(),
                     key: key.0.clone(),
-                    failed: matches!(outcome, v8::Outcome::Fail),
-                    replayed: matches!(kind, v8::ResultKind::Replayed),
+                    failed: matches!(outcome, form::Outcome::Fail),
+                    replayed: matches!(kind, form::ResultKind::Replayed),
                     host: host.0.clone(),
                     system: system.0.clone(),
                     tests: tests.0.as_ref().map(|f| f.digest.0.clone()),
                 });
             }
-            // The signed results, and those of an agent's own run, are read
-            // with the results.
-            C::ResultSigned { .. } | C::SessionChecked { .. } => {}
             C::RunEnded {
                 run,
                 outcomes,
@@ -483,7 +477,7 @@ impl Reading {
                 from,
                 to,
             } => {
-                let tested = |c: &v8::Commit| {
+                let tested = |c: &form::Commit| {
                     let id = c.tested.0.as_deref();
                     let found = id.and_then(|id| line.candidate(id));
                     found.map_or_else(|| rev(&c.commit), |x| x.revision.clone())
@@ -523,8 +517,8 @@ impl Reading {
             C::LandingRefused { words, .. } => landing_refused(line, by, &words.0),
             C::LandingDropped { found, .. } => landing_dropped(line, now, rev_or_none(found)),
             C::Landed { commits, how } => match how {
-                v8::LandedHow::Elsewhere => found_landed(line, by, commits),
-                v8::LandedHow::Tested | v8::LandedHow::Beside => landed(line, by),
+                form::LandedHow::Elsewhere => found_landed(line, by, commits),
+                form::LandedHow::Tested | form::LandedHow::Beside => landed(line, by),
             },
             C::BranchMoved { from, to } => self.moved(line, now, rev(from), rev(to)),
             C::BranchCreated { made_from } => {
@@ -560,16 +554,16 @@ impl Reading {
                 );
             }
             C::KeyHeld { of, .. } => match of {
-                v8::HoldOf::Settings => self.gate_held(line, now, change),
-                v8::HoldOf::Key => key_held(line, now, change),
+                form::HoldOf::Settings => self.gate_held(line, now, change),
+                form::HoldOf::Key => key_held(line, now, change),
             },
             C::KeyHoldEnded {
                 check,
                 of,
                 revision,
             } => match of {
-                v8::HoldOf::Settings => self.gate_hold_ended(line, now, rev(revision)),
-                v8::HoldOf::Key => key_hold_ended(line, now, &check.0, rev(revision)),
+                form::HoldOf::Settings => self.gate_hold_ended(line, now, rev(revision)),
+                form::HoldOf::Key => key_hold_ended(line, now, &check.0, rev(revision)),
             },
             C::LeadTaken {
                 client, host, take, ..
@@ -586,9 +580,7 @@ impl Reading {
                 if !line.doc.clients.contains(&client.0) {
                     line.doc.clients.push(client.0.clone());
                 }
-                line.doc.kept = Some(now.into());
             }
-            C::LeadKept { .. } => line.doc.kept = Some(now.into()),
             C::ActStarted { act, kind, target } => line.doc.open_acts.push(OpenAct {
                 id: act.0.clone(),
                 kind: kind.into(),
@@ -665,11 +657,6 @@ impl Reading {
         line.keep_under_test(now);
         line.keep_steps(now);
         line.doc.prune_asked();
-        // Each decision that the lead makes keeps it the lead
-        // (`a-lead-keeps-a-branch-only-by-writing-its-records`).
-        if line.doc.lead.is_some() && leads && line.doc.kept.as_deref() < Some(now) {
-            line.doc.kept = Some(now.into());
-        }
         *self = Reading::default();
     }
 
@@ -885,9 +872,9 @@ impl Reading {
         by: Writer<'_>,
         files: &dyn Files,
         run: &RunRef,
-        change: &v8::Change,
+        change: &form::Change,
     ) {
-        let v8::Change::RunEnded {
+        let form::Change::RunEnded {
             detail,
             kept_out,
             never_cached,
@@ -1041,8 +1028,8 @@ impl Reading {
 
     /// The branch waits on what its own settings lack. Said anew in one
     /// decision, each such check takes the place of those before it.
-    fn gate_held(&mut self, line: &mut Line, now: &str, change: &v8::Change) {
-        let v8::Change::KeyHeld {
+    fn gate_held(&mut self, line: &mut Line, now: &str, change: &form::Change) {
+        let form::Change::KeyHeld {
             check,
             combination,
             revision,
@@ -1165,17 +1152,17 @@ fn refused_of(printed: Option<&Printed>, why: Option<&str>) -> Vec<sluice_seams:
 }
 
 /// What the end of a run says that it printed, where this computer holds it.
-fn printed_of(output: &v8::FileOrNone, files: &dyn Files) -> Option<Printed> {
+fn printed_of(output: &form::FileOrNone, files: &dyn Files) -> Option<Printed> {
     let file = output.0.as_ref()?;
     files.output(&file.digest.0, file.host.0.as_deref())
 }
 
-fn outcome_of(e: &v8::CheckEnd) -> CheckOutcome {
+fn outcome_of(e: &form::CheckEnd) -> CheckOutcome {
     match e.outcome {
-        v8::EndOutcome::Passed => CheckOutcome::Passed,
-        v8::EndOutcome::Failed => CheckOutcome::Failed,
-        v8::EndOutcome::Unproven => CheckOutcome::Unproven,
-        v8::EndOutcome::None => CheckOutcome::None {
+        form::EndOutcome::Passed => CheckOutcome::Passed,
+        form::EndOutcome::Failed => CheckOutcome::Failed,
+        form::EndOutcome::Unproven => CheckOutcome::Unproven,
+        form::EndOutcome::None => CheckOutcome::None {
             why: e.why.0.clone().unwrap_or_default(),
         },
     }
@@ -1185,7 +1172,7 @@ fn outcome_of(e: &v8::CheckEnd) -> CheckOutcome {
 /// result where it has one, or else with why it was not run or with the
 /// tasks that failed it. The verdict says each of them whole.
 fn failed_of(
-    ends: &[v8::CheckEnd],
+    ends: &[form::CheckEnd],
     ended: &Ended,
     results: &[Heard],
     system: Option<&str>,
@@ -1272,13 +1259,13 @@ fn say_results(line: &mut Line, now: &str, combination: &Rev, results: &[Heard])
 
 /// Each replay among `ends` that no counted pass proves, with the key that
 /// `results` gives it.
-fn unproven_of(ends: &[v8::CheckEnd], results: &[Heard]) -> Vec<UnprovenKey> {
-    let of = |e: &&v8::CheckEnd| matches!(e.outcome, v8::EndOutcome::Unproven);
+fn unproven_of(ends: &[form::CheckEnd], results: &[Heard]) -> Vec<UnprovenKey> {
+    let of = |e: &&form::CheckEnd| matches!(e.outcome, form::EndOutcome::Unproven);
     let key = |check: &str| {
         let r = results.iter().find(|r| r.check == check);
         r.map(|r| r.key.clone()).unwrap_or_default()
     };
-    let read = |e: &v8::CheckEnd| UnprovenKey {
+    let read = |e: &form::CheckEnd| UnprovenKey {
         task: e.check.0.clone(),
         key: key(&e.check),
         why: e.why.0.clone().unwrap_or_default(),
@@ -1388,7 +1375,7 @@ fn said_of(
     }
 }
 
-fn not_run_of(n: &v8::NotRun) -> NotRun {
+fn not_run_of(n: &form::NotRun) -> NotRun {
     NotRun {
         task: n.task.0.clone(),
         reason: n.reason.0.clone(),
@@ -1445,7 +1432,7 @@ fn tell_held(line: &mut Line) {
 
 /// The checks that a combination drops with their tasks: no result of them
 /// is asked for.
-fn not_asked(line: &mut Line, now: &str, combination: &str, outcomes: &[v8::CheckEnd]) {
+fn not_asked(line: &mut Line, now: &str, combination: &str, outcomes: &[form::CheckEnd]) {
     let Some(c) = line.candidate_mut(combination) else {
         return;
     };
@@ -1460,8 +1447,8 @@ fn not_asked(line: &mut Line, now: &str, combination: &str, outcomes: &[v8::Chec
     );
 }
 
-fn submitted(line: &mut Line, now: &str, change: &v8::Change) {
-    let v8::Change::Submitted {
+fn submitted(line: &mut Line, now: &str, change: &form::Change) {
+    let form::Change::Submitted {
         after,
         agent,
         attempt,
@@ -1541,7 +1528,7 @@ fn submitted(line: &mut Line, now: &str, change: &v8::Change) {
     );
 }
 
-fn conflicted(line: &mut Line, by: Writer<'_>, id: u64, paths: &[v8::Path], with: &[u64]) {
+fn conflicted(line: &mut Line, by: Writer<'_>, id: u64, paths: &[form::Path], with: &[u64]) {
     let now = by.at;
     let paths: Vec<String> = paths.iter().map(|p| p.0.clone()).collect();
     let met = with.iter().filter_map(|id| line.subs.get(id));
@@ -1644,8 +1631,8 @@ fn judged(
     line: &mut Line,
     now: &str,
     combination: &str,
-    failed: &[v8::FailedCheck],
-    result: &v8::CombinationResult,
+    failed: &[form::FailedCheck],
+    result: &form::CombinationResult,
     window: usize,
     refused: Option<Vec<sluice_seams::SettingsRefusal>>,
 ) {
@@ -1693,10 +1680,10 @@ fn judged(
     };
     c.failed = all;
     c.state = match result {
-        v8::CombinationResult::Passed => CandidateState::Passed,
-        v8::CombinationResult::Failed => CandidateState::Failed,
-        v8::CombinationResult::TimedOut => CandidateState::TimedOut,
-        v8::CombinationResult::NotPassed => CandidateState::NotPassed,
+        form::CombinationResult::Passed => CandidateState::Passed,
+        form::CombinationResult::Failed => CandidateState::Failed,
+        form::CombinationResult::TimedOut => CandidateState::TimedOut,
+        form::CombinationResult::NotPassed => CandidateState::NotPassed,
     };
     c.passed_at = (c.state == CandidateState::Passed).then(|| now.into());
     let event = match unsigned.is_empty() {
@@ -1731,7 +1718,7 @@ fn kept_log(line: &Line, own: &Candidate, task: &str, combination: &Rev) -> Opti
         .or_else(|| blamed.into_iter().find_map(|s| of(&s.failed)))
 }
 
-fn failed_task(f: &v8::FailedCheck) -> FailedTask {
+fn failed_task(f: &form::FailedCheck) -> FailedTask {
     FailedTask {
         task: f.task.0.clone(),
         hash: f.hash.0.clone().unwrap_or_default(),
@@ -1760,10 +1747,10 @@ fn failed_task(f: &v8::FailedCheck) -> FailedTask {
     }
 }
 
-fn outcome(o: &v8::Outcome) -> sluice_seams::Outcome {
+fn outcome(o: &form::Outcome) -> sluice_seams::Outcome {
     match o {
-        v8::Outcome::Pass => sluice_seams::Outcome::Pass,
-        v8::Outcome::Fail => sluice_seams::Outcome::Fail,
+        form::Outcome::Pass => sluice_seams::Outcome::Pass,
+        form::Outcome::Fail => sluice_seams::Outcome::Fail,
     }
 }
 
@@ -1798,7 +1785,7 @@ fn landing_dropped(line: &mut Line, now: &str, found: Option<Rev>) {
 }
 
 /// The branch held the work of `commits` already.
-fn found_landed(line: &mut Line, by: Writer<'_>, commits: &[v8::Commit]) {
+fn found_landed(line: &mut Line, by: Writer<'_>, commits: &[form::Commit]) {
     let now = by.at;
     let ids = commits.iter().map(|c| number(&c.submission)).collect();
     let Some(to) = commits.last().map(|c| rev(&c.commit)) else {
@@ -1843,8 +1830,8 @@ fn set_aside(line: &mut Line) {
     doc.asked.clear();
 }
 
-fn key_held(line: &mut Line, now: &str, change: &v8::Change) {
-    let v8::Change::KeyHeld {
+fn key_held(line: &mut Line, now: &str, change: &form::Change) {
+    let form::Change::KeyHeld {
         check,
         combination,
         file,
@@ -1888,7 +1875,7 @@ fn key_held(line: &mut Line, now: &str, change: &v8::Change) {
 
 /// Checks were asked for. Said with none, the ask has the runs that it
 /// wanted, and its last step went on.
-fn asked(line: &mut Line, now: &str, id: &str, checks: &[v8::AskedCheck], revision: Rev) {
+fn asked(line: &mut Line, now: &str, id: &str, checks: &[form::AskedCheck], revision: Rev) {
     let at = line.doc.asked.iter().position(|a| a.id == id);
     if checks.is_empty() {
         if let Some(a) = at.map(|at| &mut line.doc.asked[at]) {
@@ -1935,8 +1922,8 @@ fn asked(line: &mut Line, now: &str, id: &str, checks: &[v8::AskedCheck], revisi
 
 /// What a computer says of itself or of its own copy of the branch: no
 /// verdict reads it.
-fn told(line: &mut Line, now: &str, change: &v8::Change) {
-    use v8::Change as C;
+fn told(line: &mut Line, now: &str, change: &form::Change) {
+    use form::Change as C;
     match change {
         C::PlaceReleased {
             failed,
@@ -2145,8 +2132,8 @@ fn told(line: &mut Line, now: &str, change: &v8::Change) {
                 remote: remote.0.clone(),
                 asked: asked.0.clone(),
                 said: said.0.clone(),
-                intake: matches!(of, v8::ReadOf::Intake),
-                pool: matches!(of, v8::ReadOf::Pool),
+                intake: matches!(of, form::ReadOf::Intake),
+                pool: matches!(of, form::ReadOf::Pool),
             },
         ),
         C::ReadAgain {
@@ -2164,8 +2151,8 @@ fn told(line: &mut Line, now: &str, change: &v8::Change) {
                 since: since_at.0.clone(),
                 stood: proof::stood(&since_at.0, now),
                 rounds: counted(rounds),
-                intake: matches!(of, v8::ReadOf::Intake),
-                pool: matches!(of, v8::ReadOf::Pool),
+                intake: matches!(of, form::ReadOf::Intake),
+                pool: matches!(of, form::ReadOf::Pool),
             },
         ),
         C::OutcomeNotDelivered {

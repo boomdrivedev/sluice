@@ -252,8 +252,6 @@ pub(crate) fn with(others: &[(&'static str, &'static str)]) -> Vec<(&'static str
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use serde_json::Value;
 
     use super::*;
@@ -303,12 +301,11 @@ mod tests {
     /// is read from the schemas, so a new field fails here until it is one.
     #[test]
     fn each_field_of_the_newest_forms_is_words_or_an_identifier() {
-        let of_a_drive = ("schemas/v8", "v8", with(&[]));
-        let of_the_host = ("schemas-host/v1", "v1", host_events::IDENTIFIERS.to_vec());
-        for (folder, version, listed) in [of_a_drive, of_the_host] {
-            let events = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sluice-events");
+        let of_a_drive = ("sluice", "v8", with(&[]));
+        let of_the_host = ("sluice-host-store", "v1", host_events::IDENTIFIERS.to_vec());
+        for (store, version, listed) in [of_a_drive, of_the_host] {
             let mut read = 0;
-            for file in std::fs::read_dir(events.join(folder)).unwrap() {
+            for file in std::fs::read_dir(crate::published::store(store).join(version)).unwrap() {
                 let file = file.unwrap().path();
                 let name = file.file_name().unwrap().to_str().unwrap();
                 let name = name.strip_suffix(".schema.json").unwrap();
@@ -326,7 +323,7 @@ mod tests {
                     assert!(words != listed, "{of}{field}");
                 }
             }
-            assert!(read >= 6, "{folder} holds {read} events");
+            assert!(read >= 6, "{store} holds {read} events");
         }
     }
 }

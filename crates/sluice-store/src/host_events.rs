@@ -312,11 +312,7 @@ mod tests {
     /// The example of the event `name` with the fields of `more` and an id of
     /// its own.
     fn event(name: &str, more: Value) -> host::Event {
-        let file = format!(
-            "{}/../sluice-events/schemas-host/v1/{name}.schema.json",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let file: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let file = crate::published::file_of("sluice-host-store", 1, name);
         let mut args = file["examples"][0].clone();
         static EVENTS: AtomicU32 = AtomicU32::new(0);
         let n = EVENTS.fetch_add(1, Ordering::Relaxed);

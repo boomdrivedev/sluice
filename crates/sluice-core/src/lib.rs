@@ -26,6 +26,9 @@ pub mod owed;
 pub mod policy;
 pub mod preview;
 pub mod proof;
+#[cfg(test)]
+#[path = "../../sluice-events/tests/published/mod.rs"]
+mod published;
 mod pushes;
 pub mod quarantine;
 pub mod records;

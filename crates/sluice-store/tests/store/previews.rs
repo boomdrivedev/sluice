@@ -597,9 +597,9 @@ fn the_forms_of_the_previews_events_are_the_clouds() {
             "294a84e3f4b8d8348dddf88073d20dbcd073b89d3d1e1908e148936215b0dd80",
         ),
     ];
-    let schemas = concat!(env!("CARGO_MANIFEST_DIR"), "/../sluice-events/schemas/v8");
+    let forms = crate::published::store("sluice").join("v8");
     for (event, digest) in published {
-        let form = std::fs::read(format!("{schemas}/{event}.schema.json")).unwrap();
+        let form = std::fs::read(forms.join(format!("{event}.schema.json"))).unwrap();
         assert_eq!(format!("{:x}", Sha256::digest(form)), digest, "{event}");
     }
 }

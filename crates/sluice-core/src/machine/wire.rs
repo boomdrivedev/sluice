@@ -1,22 +1,17 @@
-//! What a decision says of the branch, in the form that the store keeps
-//! (`each-decision-of-a-branch-is-one-event@034eacc11e84`): each [`Change`]
-//! as the store's named changes.
+//! What a decision says of the branch: each [`Change`] in the [`form`] that
+//! the function keeps in memory.
 //!
 //! [`super::record::apply`] reads that form alone, so what a decision does
-//! to the branch it was made on is what each copy of the store makes of it.
+//! to the branch it was made on is what each reader of its events makes of it.
 //! Words that only a person reads are cut to their bound with the count of
 //! the characters left out. A name, a target and a list that a verdict
 //! rests on are never cut.
 
 use sha2::{Digest as _, Sha256};
-use sluice_events::v8;
-use sluice_seams::{
-    Brought, CheckFigures, Enforced, Network, NotRun, Outcome, Printed, Rev, Source, StartFailed,
-    TaskTests,
-};
+use sluice_seams::{Brought, NotRun, Outcome, Printed, Rev, Source, StartFailed, TaskTests};
 
 use super::record::Writer;
-use super::{Change, Judged, RunRead, RunRef, WhyDropped};
+use super::{form, Change, Judged, RunRead, RunRef, WhyDropped};
 use crate::line::Line;
 use crate::policy::POLICY_PATH;
 use crate::records::{
@@ -54,14 +49,14 @@ pub(super) const NOT_ASKED: &str = "the combination drops it with its tasks";
 #[derive(Clone, Debug, Default)]
 pub(super) struct Said {
     /// The named changes, in order.
-    pub changes: Vec<v8::Change>,
+    pub changes: Vec<form::Change>,
     /// The files.
     pub files: Brought,
 }
 
 /// The id of a run: what owns it, and its place among the owner's runs.
-pub(super) fn run_id(run: &RunRef) -> v8::Id {
-    v8::Id(format!("{}/{}", run.owner, run.run))
+pub(super) fn run_id(run: &RunRef) -> form::Id {
+    form::Id(format!("{}/{}", run.owner, run.run))
 }
 
 /// The run that `id` names, as [`run_id`] made it.
@@ -124,28 +119,28 @@ fn said(text: &str, most: usize) -> String {
     }
 }
 
-fn read_of(of: crate::refused::Of) -> v8::ReadOf {
+fn read_of(of: crate::refused::Of) -> form::ReadOf {
     match of {
-        crate::refused::Of::Remote => v8::ReadOf::Remote,
-        crate::refused::Of::Intake => v8::ReadOf::Intake,
-        crate::refused::Of::Pool => v8::ReadOf::Pool,
+        crate::refused::Of::Remote => form::ReadOf::Remote,
+        crate::refused::Of::Intake => form::ReadOf::Intake,
+        crate::refused::Of::Pool => form::ReadOf::Pool,
     }
 }
 
-fn words(text: &str) -> v8::Words {
-    v8::Words(said(text, WORDS))
+fn words(text: &str) -> form::Words {
+    form::Words(said(text, WORDS))
 }
 
-fn words_or_none(text: Option<&str>) -> v8::WordsOrNone {
-    v8::WordsOrNone(text.map(|t| said(t, WORDS)))
+fn words_or_none(text: Option<&str>) -> form::WordsOrNone {
+    form::WordsOrNone(text.map(|t| said(t, WORDS)))
 }
 
-fn short(text: &str) -> v8::ShortWords {
-    v8::ShortWords(said(text, SHORT_WORDS))
+fn short(text: &str) -> form::ShortWords {
+    form::ShortWords(said(text, SHORT_WORDS))
 }
 
-fn short_or_none(text: Option<&str>) -> v8::ShortWordsOrNone {
-    v8::ShortWordsOrNone(text.map(|t| said(t, SHORT_WORDS)))
+fn short_or_none(text: Option<&str>) -> form::ShortWordsOrNone {
+    form::ShortWordsOrNone(text.map(|t| said(t, SHORT_WORDS)))
 }
 
 /// The highest whole number that the store's schema has, the highest that
@@ -156,63 +151,63 @@ fn whole(n: impl TryInto<i64>) -> i64 {
     n.try_into().unwrap_or(MOST).min(MOST)
 }
 
-pub(super) fn count(n: impl TryInto<i64>) -> v8::Count {
-    v8::Count(whole(n))
+pub(super) fn count(n: impl TryInto<i64>) -> form::Count {
+    form::Count(whole(n))
 }
 
-pub(super) fn count_or_none(n: Option<impl TryInto<i64>>) -> v8::CountOrNone {
-    v8::CountOrNone(n.map(whole))
+pub(super) fn count_or_none(n: Option<impl TryInto<i64>>) -> form::CountOrNone {
+    form::CountOrNone(n.map(whole))
 }
 
-fn revision(at: &Rev) -> v8::Revision {
-    v8::Revision(at.0.clone())
+fn revision(at: &Rev) -> form::Revision {
+    form::Revision(at.0.clone())
 }
 
-fn revision_or_none(at: Option<&Rev>) -> v8::RevisionOrNone {
-    v8::RevisionOrNone(at.map(|r| r.0.clone()))
+fn revision_or_none(at: Option<&Rev>) -> form::RevisionOrNone {
+    form::RevisionOrNone(at.map(|r| r.0.clone()))
 }
 
-fn submission(id: u64) -> v8::Submission {
-    v8::Submission(whole(id))
+fn submission(id: u64) -> form::Submission {
+    form::Submission(whole(id))
 }
 
-fn submissions(ids: &[u64]) -> Vec<v8::Submission> {
+fn submissions(ids: &[u64]) -> Vec<form::Submission> {
     ids.iter().copied().map(submission).collect()
 }
 
-fn checks(names: &[String]) -> Vec<v8::Check> {
-    names.iter().cloned().map(v8::Check).collect()
+fn checks(names: &[String]) -> Vec<form::Check> {
+    names.iter().cloned().map(form::Check).collect()
 }
 
-fn agent(text: &str) -> v8::Agent {
-    v8::Agent(text.into())
+fn agent(text: &str) -> form::Agent {
+    form::Agent(text.into())
 }
 
 /// The page of a pool's job, where it is an address that the form takes.
-fn page(at: Option<&str>) -> v8::AddressOrNone {
+fn page(at: Option<&str>) -> form::AddressOrNone {
     let taken = |at: &&str| at.starts_with("https://") && at.chars().count() <= 300;
-    v8::AddressOrNone(at.filter(taken).map(str::to_string))
+    form::AddressOrNone(at.filter(taken).map(str::to_string))
 }
 
-fn name(text: &str) -> v8::Name {
-    v8::Name(text.into())
+fn name(text: &str) -> form::Name {
+    form::Name(text.into())
 }
 
-fn name_or_none(text: Option<&str>) -> v8::NameOrNone {
-    v8::NameOrNone(text.map(str::to_string))
+fn name_or_none(text: Option<&str>) -> form::NameOrNone {
+    form::NameOrNone(text.map(str::to_string))
 }
 
-fn time(at: &str) -> v8::Time {
-    v8::Time(at.into())
+fn time(at: &str) -> form::Time {
+    form::Time(at.into())
 }
 
-fn id(text: &str) -> v8::Id {
-    v8::Id(text.into())
+fn id(text: &str) -> form::Id {
+    form::Id(text.into())
 }
 
 /// The first [`PATHS`] of `paths`, and how many more there are.
-fn paths(paths: &[String]) -> (Vec<v8::Path>, v8::Count) {
-    let first = paths.iter().take(PATHS).cloned().map(v8::Path).collect();
+fn paths(paths: &[String]) -> (Vec<form::Path>, form::Count) {
+    let first = paths.iter().take(PATHS).cloned().map(form::Path).collect();
     (first, count(paths.len().saturating_sub(PATHS)))
 }
 
@@ -222,21 +217,21 @@ pub(crate) fn digest(bytes: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn verdict(state: CandidateState) -> v8::CombinationResult {
+fn verdict(state: CandidateState) -> form::CombinationResult {
     match state {
-        CandidateState::Passed => v8::CombinationResult::Passed,
-        CandidateState::TimedOut => v8::CombinationResult::TimedOut,
-        CandidateState::NotPassed => v8::CombinationResult::NotPassed,
+        CandidateState::Passed => form::CombinationResult::Passed,
+        CandidateState::TimedOut => form::CombinationResult::TimedOut,
+        CandidateState::NotPassed => form::CombinationResult::NotPassed,
         CandidateState::Failed | CandidateState::Formed | CandidateState::Testing => {
-            v8::CombinationResult::Failed
+            form::CombinationResult::Failed
         }
     }
 }
 
-pub(super) fn outcome(outcome: Outcome) -> v8::Outcome {
+pub(super) fn outcome(outcome: Outcome) -> form::Outcome {
     match outcome {
-        Outcome::Pass => v8::Outcome::Pass,
-        Outcome::Fail => v8::Outcome::Fail,
+        Outcome::Pass => form::Outcome::Pass,
+        Outcome::Fail => form::Outcome::Fail,
     }
 }
 
@@ -244,30 +239,30 @@ pub(super) fn outcome(outcome: Outcome) -> v8::Outcome {
 /// them: a check that its run left out within the bound says why it was left
 /// out, and one that the check profile refused says why its key is not borne
 /// out.
-fn failed_check(f: &FailedTask) -> v8::FailedCheck {
-    v8::FailedCheck {
+fn failed_check(f: &FailedTask) -> form::FailedCheck {
+    form::FailedCheck {
         failed_by: checks(&f.failed_by[..f.failed_by.len().min(FAILED_BY)]),
         failed_by_left_out: count(
             f.failed_by_left_out + f.failed_by.len().saturating_sub(FAILED_BY),
         ),
-        flaky: v8::FlakyOrNone(f.flaky.as_ref().map(flaky)),
-        hash: v8::KeyOrNone((!f.hash.is_empty()).then(|| f.hash.clone())),
+        flaky: form::FlakyOrNone(f.flaky.as_ref().map(flaky)),
+        hash: form::KeyOrNone((!f.hash.is_empty()).then(|| f.hash.clone())),
         not_run: short_or_none(f.not_run.as_deref()),
         system: name_or_none(f.system.as_deref()),
-        task: v8::Check(f.task.clone()),
+        task: form::Check(f.task.clone()),
         unsigned: short_or_none(f.unsigned.as_deref()),
         unsigned_pass: short_or_none(f.unsigned_pass.as_deref()),
     }
 }
 
-fn flaky(k: &FlakyKey) -> v8::FlakyOrNoneInner {
-    v8::FlakyOrNoneInner {
-        at: v8::TimeOrNone(k.at.clone()),
+fn flaky(k: &FlakyKey) -> form::FlakyOrNoneInner {
+    form::FlakyOrNoneInner {
+        at: form::TimeOrNone(k.at.clone()),
         here: outcome(k.here),
         host: name_or_none(k.host.as_deref()),
-        other: v8::OtherResult {
+        other: form::OtherResult {
             at: time(&k.other.at),
-            branch: v8::Branch(k.other.branch.clone()),
+            branch: form::Branch(k.other.branch.clone()),
             host: name_or_none(k.other.host.as_deref()),
             outcome: outcome(k.other.outcome),
             revision: revision(&k.other.combination),
@@ -275,19 +270,18 @@ fn flaky(k: &FlakyKey) -> v8::FlakyOrNoneInner {
     }
 }
 
-fn not_run(n: &NotRun) -> v8::NotRun {
-    v8::NotRun {
-        key: v8::KeyOrNone(n.key.clone()),
+fn not_run(n: &NotRun) -> form::NotRun {
+    form::NotRun {
+        key: form::KeyOrNone(n.key.clone()),
         reason: short(&n.reason),
-        task: v8::Check(n.task.clone()),
+        task: form::Check(n.task.clone()),
     }
 }
 
 /// The opening of `r`, the run that `run` names. Said again of a run that
 /// stands, it gives the run's checks anew, and that a computer that lives
 /// may take it.
-fn opened(line: &Line, run: &RunRef, r: &SystemRun) -> v8::Change {
-    let asked = line.doc.asked.iter().any(|a| a.id == run.owner);
+fn opened(run: &RunRef, r: &SystemRun) -> form::Change {
     let follows = r.follows.map(|n| {
         let before = RunRef {
             owner: run.owner.clone(),
@@ -295,11 +289,10 @@ fn opened(line: &Line, run: &RunRef, r: &SystemRun) -> v8::Change {
         };
         run_id(&before).0
     });
-    v8::Change::RunOpened {
+    form::Change::RunOpened {
         checks: checks(&r.checks),
-        combination: v8::IdOrNone((!asked).then(|| run.owner.clone())),
-        follows: v8::IdOrNone(follows),
-        no_replay: v8::Bool(r.no_replay),
+        follows: form::IdOrNone(follows),
+        no_replay: form::Bool(r.no_replay),
         run: run_id(run),
         system: name_or_none(r.system.as_deref()),
     }
@@ -311,16 +304,16 @@ fn check_end(
     end: &CheckOutcome,
     why: Option<&str>,
     (by, more): (&[String], usize),
-) -> v8::CheckEnd {
+) -> form::CheckEnd {
     let (outcome, own) = match end {
-        CheckOutcome::Passed => (v8::EndOutcome::Passed, None),
-        CheckOutcome::Failed => (v8::EndOutcome::Failed, None),
-        CheckOutcome::Unproven => (v8::EndOutcome::Unproven, None),
-        CheckOutcome::None { why } => (v8::EndOutcome::None, Some(why.as_str())),
+        CheckOutcome::Passed => (form::EndOutcome::Passed, None),
+        CheckOutcome::Failed => (form::EndOutcome::Failed, None),
+        CheckOutcome::Unproven => (form::EndOutcome::Unproven, None),
+        CheckOutcome::None { why } => (form::EndOutcome::None, Some(why.as_str())),
     };
-    v8::CheckEnd {
-        check: v8::Check(check.into()),
-        failed_by: v8::CheckOrNone(by.first().cloned()),
+    form::CheckEnd {
+        check: form::Check(check.into()),
+        failed_by: form::CheckOrNone(by.first().cloned()),
         failed_by_left_out: count(more + by.len().saturating_sub(1)),
         outcome,
         why: short_or_none(own.or(why)),
@@ -412,71 +405,6 @@ fn one_line(words: &str) -> String {
         .join(" ")
 }
 
-/// What the gate counts of a combination's checks, beside those that failed
-/// it.
-struct Gated<'c> {
-    /// The replays that no counted pass proves.
-    unproven: Vec<v8::Unproven>,
-    /// The checks whose results it does not count.
-    uncounted: Vec<v8::Uncounted>,
-    /// Why the list of tests in quarantine could not be read.
-    quarantine_unread: Option<&'c str>,
-}
-
-impl<'c> Gated<'c> {
-    /// Of `c`, by the last run that says anything of each check, with
-    /// `failed` and the checks in quarantine apart. A check that is not
-    /// proven on one system and not counted on another is named as not
-    /// proven, since a verdict names a check in one list alone.
-    fn of(c: &'c crate::records::Candidate, failed: &[v8::FailedCheck]) -> Self {
-        let mut gated = Self {
-            unproven: Vec::new(),
-            uncounted: Vec::new(),
-            quarantine_unread: None,
-        };
-        for chain in crate::asked::chains(&c.runs) {
-            let mut last = std::collections::BTreeMap::new();
-            for run in chain.iter().map(|n| &c.runs[*n]) {
-                let Some(ended) = &run.ended else {
-                    continue;
-                };
-                let unread = ended.quarantine_unread.as_deref();
-                gated.quarantine_unread = unread.or(gated.quarantine_unread);
-                last.extend(ended.outcomes.iter().map(|(check, o)| (check, (o, run))));
-            }
-            for (check, (outcome, run)) in last {
-                let elsewhere = failed.iter().any(|f| f.task.0 == *check)
-                    || c.quarantined.iter().any(|(q, _)| q == check);
-                if elsewhere {
-                    continue;
-                }
-                match outcome {
-                    CheckOutcome::Unproven => {
-                        let ended = run.ended.as_ref();
-                        let of = ended.and_then(|e| e.unproven.iter().find(|u| u.task == *check));
-                        gated.unproven.extend(of.map(|u| v8::Unproven {
-                            check: v8::Check(check.clone()),
-                            key: v8::Key(u.key.clone()),
-                            why: short(&u.why),
-                        }));
-                    }
-                    CheckOutcome::None { why } if why == super::checks::UNCOUNTED => {
-                        gated.uncounted.push(v8::Uncounted {
-                            check: v8::Check(check.clone()),
-                            host: name(run.holder().unwrap_or_default()),
-                        });
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let unproven = &gated.unproven;
-        let unproven_too = |u: &v8::Uncounted| unproven.iter().any(|p| p.check.0 == u.check.0);
-        gated.uncounted.retain(|u| !unproven_too(u));
-        gated
-    }
-}
-
 /// The id of an event, a UUID that its maker makes of `parts`, which no other
 /// event has together.
 pub(crate) fn event_id(parts: &[&[u8]]) -> String {
@@ -521,21 +449,21 @@ impl Said {
     }
 
     /// Keeps `bytes` under their digest, which this gives, on `host`'s disk.
-    pub(super) fn file(&mut self, bytes: Vec<u8>, host: &str) -> v8::File {
+    pub(super) fn file(&mut self, bytes: Vec<u8>, host: &str) -> form::File {
         let digest = digest(&bytes);
         self.files.small.insert(digest.clone(), bytes);
-        v8::File {
-            digest: v8::Digest(digest),
+        form::File {
+            digest: form::Digest(digest),
             host: name_or_none(Some(host)),
         }
     }
 
     /// Keeps what a run `printed`, one object, on `host`'s disk.
-    fn printed(&mut self, printed: Printed, host: &str) -> v8::FileOrNone {
+    fn printed(&mut self, printed: Printed, host: &str) -> form::FileOrNone {
         let digest = output_digest(&printed);
         self.files.outputs.insert(digest.clone(), printed);
-        v8::FileOrNone(Some(v8::FileOrNoneInner {
-            digest: v8::Digest(digest),
+        form::FileOrNone(Some(form::FileOrNoneInner {
+            digest: form::Digest(digest),
             host: name_or_none(Some(host)),
         }))
     }
@@ -543,33 +471,31 @@ impl Said {
     /// Says `change`, which `by` makes of `line`.
     pub(super) fn say(&mut self, line: &Line, by: Writer<'_>, change: &Change) {
         match change {
-            Change::Submitted(new) => self.changes.push(v8::Change::Submitted {
+            Change::Submitted(new) => self.changes.push(form::Change::Submitted {
                 after: submissions(&new.after),
                 agent: agent(&new.from.agent),
                 attempt: count(new.attempt),
-                drive: v8::IdOrNone(new.drive.clone()),
-                from_head: v8::BranchOrNone(new.from.head.clone()),
-                group: v8::IdOrNone(new.group.map(|g| g.to_string())),
+                drive: form::IdOrNone(new.drive.clone()),
+                from_head: form::BranchOrNone(new.from.head.clone()),
+                group: form::IdOrNone(new.group.map(|g| g.to_string())),
                 head: revision(&new.head),
                 host: name_or_none(new.from.host.as_deref()),
-                priority: v8::Priority(new.priority),
-                promotion_policy: v8::PromotionPolicy::Auto,
-                subject: v8::TitleOrNone(new.subject.as_deref().map(crate::told::title)),
+                priority: form::Priority(new.priority),
+                subject: form::TitleOrNone(new.subject.as_deref().map(crate::told::title)),
                 submission: submission(new.submission),
                 submitted_at: time(by.at),
-                takes: v8::BaseCommitOrNone(new.takes.as_ref().map(|base| {
-                    v8::BaseCommitOrNoneInner {
-                        branch: v8::Branch(base.clone()),
-                        revision: revision(&new.head),
+                takes: form::BaseCommitOrNone(new.takes.as_ref().map(|base| {
+                    form::BaseCommitOrNoneInner {
+                        branch: form::Branch(base.clone()),
                     }
                 })),
-                work: v8::Work(new.from.worktree.clone()),
+                work: form::Work(new.from.worktree.clone()),
             }),
             Change::Withdrawn {
                 submission: n,
                 by,
                 handed_over_to,
-            } => self.changes.push(v8::Change::Withdrawn {
+            } => self.changes.push(form::Change::Withdrawn {
                 by: agent(by),
                 handed_over_to: name_or_none(handed_over_to.as_deref()),
                 submission: submission(*n),
@@ -578,9 +504,9 @@ impl Said {
                 submission: n,
                 after,
                 priority,
-            } => self.changes.push(v8::Change::Amended {
+            } => self.changes.push(form::Change::Amended {
                 after: submissions(after),
-                priority: v8::Priority(*priority),
+                priority: form::Priority(*priority),
                 submission: submission(*n),
             }),
             Change::Conflicted {
@@ -588,11 +514,9 @@ impl Said {
                 paths: files,
                 with,
             } => {
-                let (paths, paths_left_out) = paths(files);
-                self.changes.push(v8::Change::Conflicted {
-                    on: revision(&line.doc.base.clone().unwrap_or_else(|| Rev::new(""))),
+                let (paths, _) = paths(files);
+                self.changes.push(form::Change::Conflicted {
                     paths,
-                    paths_left_out,
                     submission: submission(*n),
                     with: with.iter().map(|c| submission(c.id)).collect(),
                 });
@@ -601,14 +525,14 @@ impl Said {
                 submission: n,
                 combination,
                 ..
-            } => self.changes.push(v8::Change::Blamed {
+            } => self.changes.push(form::Change::Blamed {
                 combination: id(combination),
                 submission: submission(*n),
             }),
             _ => {
                 self.combinations(line, by, change);
                 self.runs(line, by, change);
-                self.landings(line, by, change);
+                self.landings(line, change);
                 self.facts(line, by, change);
             }
         }
@@ -623,12 +547,11 @@ impl Said {
                 revision: at,
                 submissions: ids,
                 every_check,
-            } => self.changes.push(v8::Change::Combined {
+            } => self.changes.push(form::Change::Combined {
                 combination: id(combination),
-                every_check: v8::Bool(*every_check),
+                every_check: form::Bool(*every_check),
                 on: revision(on),
                 revision: revision(at),
-                runs: Vec::new(),
                 submissions: submissions(ids),
             }),
             // Said again, a combination keeps its runs and is under test.
@@ -637,19 +560,17 @@ impl Said {
                 let Some(c) = line.candidate(combination) else {
                     return;
                 };
-                self.changes.push(v8::Change::Combined {
+                self.changes.push(form::Change::Combined {
                     combination: id(combination),
-                    every_check: v8::Bool(every || c.every_check),
+                    every_check: form::Bool(every || c.every_check),
                     on: revision(&c.on),
                     revision: revision(&c.revision),
-                    runs: Vec::new(),
                     submissions: submissions(&c.submissions),
                 });
             }
             Change::CombinationDropped { combination, .. } => {
-                self.changes.push(v8::Change::CombinationDropped {
+                self.changes.push(form::Change::CombinationDropped {
                     combination: id(combination),
-                    why: words("the queue does not hold it any more"),
                 });
             }
             Change::NotAsked {
@@ -659,20 +580,20 @@ impl Said {
                 let none = CheckOutcome::None {
                     why: NOT_ASKED.into(),
                 };
-                self.changes.push(v8::Change::RunEnded {
-                    detail: v8::DetailOrNone(None),
+                self.changes.push(form::Change::RunEnded {
+                    detail: form::DetailOrNone(None),
                     kept_out: Vec::new(),
                     never_cached: Vec::new(),
                     outcomes: dropped
                         .iter()
                         .map(|c| check_end(c, &none, None, (&[], 0)))
                         .collect(),
-                    output: v8::FileOrNone(None),
+                    output: form::FileOrNone(None),
                     page: page(None),
-                    run: v8::Id(format!("{combination}/{DROPPED}")),
-                    timed_out: v8::Bool(false),
-                    untaken: v8::Bool(false),
-                    why: v8::WordsOrNone(None),
+                    run: form::Id(format!("{combination}/{DROPPED}")),
+                    timed_out: form::Bool(false),
+                    untaken: form::Bool(false),
+                    why: form::WordsOrNone(None),
                 });
             }
             Change::Judged(judged) => {
@@ -691,7 +612,7 @@ impl Said {
                 };
                 self.refused(c, judged, by.host);
                 let failed = c.failed.iter().filter(said).chain(&judged.failed);
-                self.judged(line, c, judged.result, failed, judged.window);
+                self.judged(c, judged.result, failed, judged.window);
             }
             Change::PassUnsigned {
                 combination,
@@ -702,13 +623,7 @@ impl Said {
                     return;
                 };
                 let failed = c.failed.iter().chain(failed);
-                self.judged(
-                    line,
-                    c,
-                    CandidateState::Failed,
-                    failed,
-                    line.doc.window.max(1),
-                );
+                self.judged(c, CandidateState::Failed, failed, line.doc.window.max(1));
             }
             _ => {}
         }
@@ -733,8 +648,8 @@ impl Said {
             },
             host,
         );
-        self.changes.push(v8::Change::RunEnded {
-            detail: v8::DetailOrNone(None),
+        self.changes.push(form::Change::RunEnded {
+            detail: form::DetailOrNone(None),
             kept_out: Vec::new(),
             never_cached: Vec::new(),
             outcomes: vec![check_end(
@@ -745,55 +660,26 @@ impl Said {
             )],
             output,
             page: page(None),
-            run: v8::Id(format!("{}/{SETTINGS}", c.id)),
-            timed_out: v8::Bool(false),
-            untaken: v8::Bool(false),
-            why: v8::WordsOrNone(None),
+            run: form::Id(format!("{}/{SETTINGS}", c.id)),
+            timed_out: form::Bool(false),
+            untaken: form::Bool(false),
+            why: form::WordsOrNone(None),
         });
     }
 
     /// The verdict `result` of `c`, with each check that failed.
     fn judged<'f>(
         &mut self,
-        line: &Line,
         c: &crate::records::Candidate,
         result: CandidateState,
         failed: impl Iterator<Item = &'f FailedTask>,
         window: usize,
     ) {
-        let failed: Vec<v8::FailedCheck> = failed.map(failed_check).collect();
-        let unsigned = failed.iter().filter(|f| f.unsigned_pass.0.is_some());
-        let unsigned = unsigned.map(|f| f.task.clone()).collect();
-        // A check that passed by quarantine on one system and fails on another
-        // failed: a verdict names a check in one list alone.
-        let passed =
-            |(check, _): &&(String, Vec<String>)| failed.iter().all(|f| f.task.0 != *check);
-        let quarantined = c.quarantined.iter().filter(passed).map(|(check, tests)| {
-            let tests = RecordedTests::Read {
-                failed: tests.clone(),
-                flaky: Vec::new(),
-            };
-            (check.clone(), crate::records::to_document(&tests))
-        });
-        let quarantined: Vec<(String, Vec<u8>)> = quarantined.collect();
-        let host = line.doc.lead.clone().unwrap_or_default();
-        let quarantined = quarantined
-            .into_iter()
-            .map(|(check, tests)| v8::Quarantined {
-                check: v8::Check(check),
-                tests: self.file(tests, &host),
-            })
-            .collect();
-        let gate = Gated::of(c, &failed);
-        self.changes.push(v8::Change::Judged {
+        let failed: Vec<form::FailedCheck> = failed.map(failed_check).collect();
+        self.changes.push(form::Change::Judged {
             combination: id(&c.id),
             failed,
-            quarantine_unread: words_or_none(gate.quarantine_unread),
-            quarantined,
             result: verdict(result),
-            uncounted: gate.uncounted,
-            unproven: gate.unproven,
-            unsigned,
             window: count(window),
         });
     }
@@ -812,16 +698,16 @@ impl Said {
                         owner: combination.clone(),
                         run,
                     };
-                    self.changes.push(opened(line, &run, r));
+                    self.changes.push(opened(&run, r));
                 }
                 if let Some(taken) = taken {
                     let run = RunRef {
                         owner: combination.clone(),
                         run: taken.run,
                     };
-                    self.changes.push(v8::Change::RunClaimed {
+                    self.changes.push(form::Change::RunClaimed {
                         by: name(&taken.by),
-                        place: v8::RefOrNone(None),
+                        place: form::RefOrNone(None),
                         run: run_id(&run),
                     });
                 }
@@ -832,7 +718,7 @@ impl Said {
                     owner: owner.clone(),
                     run: runs,
                 };
-                self.changes.push(opened(line, &run, r));
+                self.changes.push(opened(&run, r));
             }
             Change::RunNarrowed { run, checks } => {
                 let Some(r) = run_in(line, run) else {
@@ -842,24 +728,26 @@ impl Said {
                     checks: checks.clone(),
                     ..r
                 };
-                self.changes.push(opened(line, run, &narrowed));
+                self.changes.push(opened(run, &narrowed));
             }
             Change::RunClaimed { run, by, place } => {
-                self.changes.push(v8::Change::RunClaimed {
+                self.changes.push(form::Change::RunClaimed {
                     by: name(by),
-                    place: v8::RefOrNone(place.clone()),
+                    place: form::RefOrNone(place.clone()),
                     run: run_id(run),
                 });
             }
             Change::RunDispatched { run, unanswered } => {
                 let holder = run_in(line, run).and_then(|r| r.claim).map(|c| c.by);
-                let pool = holder.as_deref().and_then(crate::start_failures::pool_of);
-                let Some(pool) = pool else {
+                if holder
+                    .as_deref()
+                    .and_then(crate::start_failures::pool_of)
+                    .is_none()
+                {
                     return;
-                };
-                self.changes.push(v8::Change::RunDispatched {
+                }
+                self.changes.push(form::Change::RunDispatched {
                     dispatched_at: time(by.at),
-                    pool: name(pool.trim_start_matches("pool/")),
                     run: run_id(run),
                     unanswered: words_or_none(unanswered.as_deref()),
                 });
@@ -868,8 +756,8 @@ impl Said {
                 // A pool's job is known by its claim.
                 let holder = || run_in(line, run).and_then(|r| r.claim).map(|c| c.by);
                 let handle = handle.as_ref().map(|h| h.0.clone()).or_else(holder);
-                self.changes.push(v8::Change::RunStarted {
-                    handle: v8::Ref(handle.unwrap_or_else(|| run_id(run).0)),
+                self.changes.push(form::Change::RunStarted {
+                    handle: form::Ref(handle.unwrap_or_else(|| run_id(run).0)),
                     run: run_id(run),
                     started_at: time(since),
                 });
@@ -893,82 +781,62 @@ impl Said {
                 );
                 if !left {
                     self.changes
-                        .push(v8::Change::RunClosed { run: run_id(run) });
+                        .push(form::Change::RunClosed { run: run_id(run) });
                 }
             }
             Change::EndReadAgain { run, ended } => {
                 self.ended(run, ended, &[], (None, None), None, by.host);
             }
             Change::ResultRecorded {
-                owner,
-                result: r,
-                executor,
-                system,
-                signer,
+                result: r, system, ..
             } => {
-                let asked = line.doc.asked.iter().any(|a| a.id == *owner);
                 let (kind, host) = match &r.source {
-                    Source::Ran { host } => (v8::ResultKind::Ran, Some(host.as_str())),
-                    Source::Replayed { .. } => (v8::ResultKind::Replayed, None),
+                    Source::Ran { host } => (form::ResultKind::Ran, Some(host.as_str())),
+                    Source::Replayed { .. } => (form::ResultKind::Replayed, None),
                 };
                 let ran = host.is_some();
                 let tests = r.tests.as_ref().filter(|_| ran).map(|tests: &TaskTests| {
                     let tests = document(&RecordedTests::of(tests));
-                    let v8::File { digest, host } = self.file(tests, by.host);
-                    v8::FileOrNone(Some(v8::FileOrNoneInner { digest, host }))
+                    let form::File { digest, host } = self.file(tests, by.host);
+                    form::FileOrNone(Some(form::FileOrNoneInner { digest, host }))
                 });
-                self.changes.push(v8::Change::ResultRecorded {
-                    attempts: count_or_none(r.attempts),
-                    check: v8::Check(r.task.clone()),
-                    combination: v8::IdOrNone((!asked).then(|| owner.clone())),
-                    executor: v8::ExecutorOrNone(ran.then(|| held_to(executor)).flatten()),
-                    figures: v8::FiguresOrNone(ran.then(|| figures(&r.figures))),
+                self.changes.push(form::Change::ResultRecorded {
+                    check: form::Check(r.task.clone()),
                     host: name_or_none(host),
-                    key: v8::Key(r.hash.clone()),
+                    key: form::Key(r.hash.clone()),
                     kind,
                     outcome: outcome(r.outcome),
-                    signer: name_or_none(signer.as_deref()),
                     system: name_or_none(system.as_deref()),
-                    tests: tests.unwrap_or(v8::FileOrNone(None)),
-                    took_ms: count_or_none(r.took_ms),
+                    tests: tests.unwrap_or(form::FileOrNone(None)),
                 });
             }
-            Change::ResultSigned { run, signed } => {
-                let asked = line.doc.asked.iter().any(|a| a.id == run.owner);
-                let combination = (!asked).then_some(run.owner.as_str());
-                let run = run_id(run);
-                let of = Some((&run, combination));
-                self.changes.push(result_signed(signed, of, None));
-            }
-            Change::RunLost { run, lost, counts } => self.changes.push(v8::Change::RunLost {
-                counts: v8::Bool(*counts),
+            Change::RunLost { run, lost, counts } => self.changes.push(form::Change::RunLost {
+                counts: form::Bool(*counts),
                 host: name(&lost.host),
                 not_run: lost.not_run.iter().map(not_run).collect(),
                 run: run_id(run),
                 system: name_or_none(lost.system.as_deref()),
             }),
-            Change::ClaimLapsed { run, host } => self.changes.push(v8::Change::ClaimLapsed {
+            Change::ClaimLapsed { run, host } => self.changes.push(form::Change::ClaimLapsed {
                 host: name(host),
                 run: run_id(run),
             }),
             Change::RunClosed { run } => {
                 self.changes
-                    .push(v8::Change::RunClosed { run: run_id(run) });
+                    .push(form::Change::RunClosed { run: run_id(run) });
             }
             Change::RunUnplaceable { run, none: true } => {
-                self.changes.push(v8::Change::RunUnplaceable {
-                    run: run_id(run),
-                    why: words("no computer and no pool that lives may take it"),
-                });
+                self.changes
+                    .push(form::Change::RunUnplaceable { run: run_id(run) });
             }
             // One that may be taken again is said to be opened again.
             Change::RunUnplaceable { run, none: false } => {
                 if let Some(r) = run_in(line, run) {
-                    self.changes.push(opened(line, run, &r));
+                    self.changes.push(opened(run, &r));
                 }
             }
             Change::RunDeclined { run, host, why } => {
-                self.changes.push(v8::Change::RunDeclined {
+                self.changes.push(form::Change::RunDeclined {
                     host: name(host),
                     run: run_id(run),
                     why: words(why),
@@ -1005,7 +873,7 @@ impl Said {
             Some(u.why.clone())
         };
         let outcomes = ended.outcomes.iter();
-        let mut outcomes: Vec<v8::CheckEnd> = outcomes
+        let mut outcomes: Vec<form::CheckEnd> = outcomes
             .map(|(c, o)| check_end(c, o, unproven(c).or(why_of(c)).as_deref(), by_of(c)))
             .collect();
         // A tag that failed names the tasks that failed it.
@@ -1035,14 +903,13 @@ impl Said {
                 },
                 host,
             ),
-            None => v8::FileOrNone(None),
+            None => form::FileOrNone(None),
         };
         let detail = read.and_then(|r| r.detail.as_deref());
         let of_runner = detail.filter(|d| !d.said.is_empty()).map(|d| {
-            let (changed, changed_left_out) = paths(&d.said.changed);
-            v8::DetailOrNoneInner {
+            let (changed, _) = paths(&d.said.changed);
+            form::DetailOrNoneInner {
                 changed,
-                changed_left_out,
                 estimate_ms: count_or_none(d.said.estimate_ms),
                 took_ms: count_or_none(d.said.took_ms),
             }
@@ -1050,86 +917,79 @@ impl Said {
         let beside = read
             .filter(|_| !failed.is_empty())
             .and_then(|r| Told::of(r).say());
-        self.changes.push(v8::Change::RunEnded {
-            detail: v8::DetailOrNone(of_runner),
+        self.changes.push(form::Change::RunEnded {
+            detail: form::DetailOrNone(of_runner),
             kept_out: detail.map_or(Vec::new(), |d| checks(&d.kept_out)),
             never_cached: checks(&ended.never_cached),
             outcomes,
             output,
             page: page(at),
             run: run_id(run),
-            timed_out: v8::Bool(ended.timed_out),
-            untaken: v8::Bool(ended.untaken),
+            timed_out: form::Bool(ended.timed_out),
+            untaken: form::Bool(ended.untaken),
             why: words_or_none(ended.why.as_deref().or(beside.as_deref())),
         });
     }
 
     /// What is said of the branch in Git, and of a landing.
-    fn landings(&mut self, line: &Line, by: Writer<'_>, change: &Change) {
+    fn landings(&mut self, line: &Line, change: &Change) {
         match change {
             Change::LandingStarted(intent) => {
                 let tested = |c: &crate::records::LandingCommitRecord| {
                     let mut all = line.doc.candidates.iter();
                     all.find(|x| x.revision == c.tested && !intent.beside)
                 };
-                let commits = intent.commits.iter().map(|c| v8::Commit {
+                let commits = intent.commits.iter().map(|c| form::Commit {
                     commit: revision(&c.commit),
                     submission: submission(c.id),
-                    tested: v8::IdOrNone(tested(c).map(|x| x.id.clone())),
+                    tested: form::IdOrNone(tested(c).map(|x| x.id.clone())),
                 });
-                let covering = intent.covering.as_ref().map(|v| v8::CoveringOrNoneInner {
+                let covering = intent.covering.as_ref().map(|v| form::CoveringOrNoneInner {
                     ran: count(v.ran),
                     replayed: count(v.replayed),
-                    result: v8::CombinationResult::Passed,
                     revision: revision(&v.at),
                 });
-                self.changes.push(v8::Change::LandingStarted {
-                    beside: v8::Bool(intent.beside),
+                self.changes.push(form::Change::LandingStarted {
+                    beside: form::Bool(intent.beside),
                     commits: commits.collect(),
-                    covering: v8::CoveringOrNone(covering),
+                    covering: form::CoveringOrNone(covering),
                     from: revision(&intent.from),
                     to: revision(&intent.to),
                 });
             }
             Change::LandingRefused { words: said } => {
-                self.changes.push(v8::Change::LandingRefused {
-                    at: time(by.at),
-                    words: words(said),
-                });
+                self.changes
+                    .push(form::Change::LandingRefused { words: words(said) });
             }
             Change::LandingDropped(why) => {
                 // One whose submission left was refused with the branch where
                 // it was expected.
                 let expected = line.doc.landing.as_ref().map(|l| &l.from);
-                let (found, why) = match why {
-                    WhyDropped::Left => (expected, "a submission of it left the queue"),
-                    WhyDropped::Lost => (expected, "its commit is on another computer"),
-                    WhyDropped::Moved { found } => {
-                        (found.as_ref(), "the branch is not where it was expected")
-                    }
+                let found = match why {
+                    WhyDropped::Left | WhyDropped::Lost => expected,
+                    WhyDropped::Moved { found } => found.as_ref(),
                 };
-                self.changes.push(v8::Change::LandingDropped {
+                self.changes.push(form::Change::LandingDropped {
                     found: revision_or_none(found),
-                    why: words(why),
                 });
             }
             Change::Landed(landed) => {
-                let commits = landed.commits.iter().map(|c| v8::Commit {
+                let commits = landed.commits.iter().map(|c| form::Commit {
                     commit: revision(&c.commit),
                     submission: submission(c.id),
-                    tested: v8::IdOrNone(None),
+                    tested: form::IdOrNone(None),
                 });
-                self.changes.push(v8::Change::Landed {
+                self.changes.push(form::Change::Landed {
                     commits: commits.collect(),
                     how: match landed.beside {
-                        true => v8::LandedHow::Beside,
-                        false => v8::LandedHow::Tested,
+                        true => form::LandedHow::Beside,
+                        false => form::LandedHow::Tested,
                     },
                 });
                 // Under another gate, or with a check of it unread, the
                 // branch stands there with no verdict that covers it.
                 if !landed.covered {
-                    self.changes.push(v8::Change::BranchMoved {
+                    self.changes.push(form::Change::BranchMoved {
                         from: revision(&landed.to),
                         to: revision(&landed.to),
                     });
@@ -1139,17 +999,17 @@ impl Said {
                 submissions: ids,
                 to,
             } => {
-                let commits = ids.iter().map(|n| v8::Commit {
+                let commits = ids.iter().map(|n| form::Commit {
                     commit: revision(to),
                     submission: submission(*n),
-                    tested: v8::IdOrNone(None),
+                    tested: form::IdOrNone(None),
                 });
-                self.changes.push(v8::Change::Landed {
+                self.changes.push(form::Change::Landed {
                     commits: commits.collect(),
-                    how: v8::LandedHow::Elsewhere,
+                    how: form::LandedHow::Elsewhere,
                 });
             }
-            Change::BranchMoved { from, to } => self.changes.push(v8::Change::BranchMoved {
+            Change::BranchMoved { from, to } => self.changes.push(form::Change::BranchMoved {
                 from: revision(from.as_ref().unwrap_or(to)),
                 to: revision(to),
             }),
@@ -1159,34 +1019,32 @@ impl Said {
                     return;
                 };
                 let to = line.doc.base.as_ref().unwrap_or(&hold.lacks);
-                self.changes.push(v8::Change::BranchMoved {
+                self.changes.push(form::Change::BranchMoved {
                     from: revision(&hold.read),
                     to: revision(to),
                 });
             }
-            Change::BranchHeld { read, lacks } => self.changes.push(v8::Change::BranchHeld {
+            Change::BranchHeld { read, lacks } => self.changes.push(form::Change::BranchHeld {
                 lacks: revision(lacks),
                 read: revision(read),
             }),
             Change::BranchAccepted {
                 revision: at,
                 lacked,
-            } => self.changes.push(v8::Change::BranchAccepted {
+            } => self.changes.push(form::Change::BranchAccepted {
                 lacked: revision(lacked),
                 revision: revision(at),
             }),
             Change::BranchCreated { from, at } => {
-                self.changes.push(v8::Change::BranchCreated {
-                    made_from: v8::Branch(from.clone()),
+                self.changes.push(form::Change::BranchCreated {
+                    made_from: form::Branch(from.clone()),
                 });
-                self.changes.push(v8::Change::BranchMoved {
+                self.changes.push(form::Change::BranchMoved {
                     from: revision(at),
                     to: revision(at),
                 });
             }
-            Change::BranchSetAside { to } => self.changes.push(v8::Change::BranchSetAside {
-                ref_: v8::Ref(to.clone()),
-            }),
+            Change::BranchSetAside { .. } => self.changes.push(form::Change::BranchSetAside {}),
             _ => self.holds(line, change),
         }
     }
@@ -1197,15 +1055,15 @@ impl Said {
         let base = || line.doc.base.clone().unwrap_or_else(|| Rev::new(""));
         let formed = |at: &Rev| {
             let c = line.doc.candidates.iter().find(|c| c.revision == *at);
-            v8::IdOrNone(c.map(|c| c.id.clone()))
+            form::IdOrNone(c.map(|c| c.id.clone()))
         };
-        let mut gate = |entries: &[HeldEntry], at: &Rev, found: v8::IdOrNone, ids: &[u64]| {
+        let mut gate = |entries: &[HeldEntry], at: &Rev, found: form::IdOrNone, ids: &[u64]| {
             for e in entries {
-                self.changes.push(v8::Change::KeyHeld {
-                    check: v8::Check(e.check.clone()),
+                self.changes.push(form::Change::KeyHeld {
+                    check: form::Check(e.check.clone()),
                     combination: found.clone(),
-                    file: v8::Path(POLICY_PATH.into()),
-                    of: v8::HoldOf::Settings,
+                    file: form::Path(POLICY_PATH.into()),
+                    of: form::HoldOf::Settings,
                     revision: revision(at),
                     submissions: submissions(ids),
                     why: words(&e.why),
@@ -1222,13 +1080,13 @@ impl Said {
                 at,
                 entries,
                 submissions,
-            } => gate(entries, at, v8::IdOrNone(None), submissions),
+            } => gate(entries, at, form::IdOrNone(None), submissions),
             Change::GateHoldEnded { entries, revision } => {
                 let at = revision.clone().unwrap_or_else(base);
                 for e in entries {
-                    self.changes.push(v8::Change::KeyHoldEnded {
-                        check: v8::Check(e.check.clone()),
-                        of: v8::HoldOf::Settings,
+                    self.changes.push(form::Change::KeyHoldEnded {
+                        check: form::Check(e.check.clone()),
+                        of: form::HoldOf::Settings,
                         revision: self::revision(&at),
                     });
                 }
@@ -1240,11 +1098,11 @@ impl Said {
                 combination,
                 on,
                 submissions: ids,
-            } => self.changes.push(v8::Change::KeyHeld {
-                check: v8::Check(check.clone()),
+            } => self.changes.push(form::Change::KeyHeld {
+                check: form::Check(check.clone()),
                 combination: formed(combination),
-                file: v8::Path(file.clone()),
-                of: v8::HoldOf::Key,
+                file: form::Path(file.clone()),
+                of: form::HoldOf::Key,
                 revision: revision(on),
                 submissions: submissions(ids),
                 why: words(why),
@@ -1254,11 +1112,11 @@ impl Said {
                     return;
                 };
                 let ids: Vec<u64> = hold.ids.iter().chain(more).copied().collect();
-                self.changes.push(v8::Change::KeyHeld {
-                    check: v8::Check(hold.check.clone()),
-                    combination: v8::IdOrNone(None),
-                    file: v8::Path(hold.file.clone()),
-                    of: v8::HoldOf::Key,
+                self.changes.push(form::Change::KeyHeld {
+                    check: form::Check(hold.check.clone()),
+                    combination: form::IdOrNone(None),
+                    file: form::Path(hold.file.clone()),
+                    of: form::HoldOf::Key,
                     revision: revision(&hold.at),
                     submissions: submissions(&ids),
                     why: words(&hold.why),
@@ -1267,9 +1125,9 @@ impl Said {
             Change::KeyHoldEnded {
                 check,
                 revision: at,
-            } => self.changes.push(v8::Change::KeyHoldEnded {
-                check: v8::Check(check.clone()),
-                of: v8::HoldOf::Key,
+            } => self.changes.push(form::Change::KeyHoldEnded {
+                check: form::Check(check.clone()),
+                of: form::HoldOf::Key,
                 revision: revision(&at.clone().unwrap_or_else(base)),
             }),
             _ => {}
@@ -1280,36 +1138,32 @@ impl Said {
     /// at a landed revision.
     fn facts(&mut self, line: &Line, by: Writer<'_>, change: &Change) {
         match change {
-            Change::LeadTaken { host, take } => self.changes.push(v8::Change::LeadTaken {
+            Change::LeadTaken { host, take } => self.changes.push(form::Change::LeadTaken {
                 client: id(by.client),
-                from: name_or_none(line.doc.lead.as_deref()),
                 host: name(host),
                 take: count(*take),
             }),
-            Change::ActStarted(act) => self.changes.push(v8::Change::ActStarted {
+            Change::ActStarted(act) => self.changes.push(form::Change::ActStarted {
                 act: id(&act.id),
                 kind: act.kind.into(),
-                target: v8::Target(act.target.clone()),
+                target: form::Target(act.target.clone()),
             }),
-            Change::ActEnded { act, came } => self.changes.push(v8::Change::ActEnded {
-                act: id(act),
-                forge_id: v8::IdOrNone(came.forge_id.clone()),
-                outcome: came.result.into(),
-                why: words_or_none(came.why.as_deref()),
-            }),
+            Change::ActEnded { act, .. } => {
+                self.changes.push(form::Change::ActEnded { act: id(act) })
+            }
             Change::CopyBehind {
                 host,
                 holds,
                 lacks,
                 why,
-            } => self.changes.push(v8::Change::CopyBehind {
+            } => self.changes.push(form::Change::CopyBehind {
                 holds: revision_or_none(holds.as_ref()),
                 host: name(host),
                 lacks: revision(lacks),
                 why: words(why),
             }),
             Change::CopyLevelled { host, holds } => {
-                self.changes.push(v8::Change::CopyLevelled {
+                self.changes.push(form::Change::CopyLevelled {
                     holds: revision_or_none(Some(holds)),
                     host: name(host),
                 });
@@ -1325,27 +1179,22 @@ impl Said {
                     from,
                     to,
                 } = cause;
-                self.changes.push(v8::Change::WriteRefused {
+                self.changes.push(form::Change::WriteRefused {
                     command: words(raw),
                     first_at: time(first),
                     from: revision(from),
                     host: name(host),
                     last_at: time(last),
-                    ref_: v8::Ref(reference.clone()),
+                    ref_: form::Ref(reference.clone()),
                     times: count(*times),
                     to: revision_or_none(to.as_ref()),
                 });
             }
             Change::WriteRefusalEnded { cause, .. } => {
-                self.changes.push(v8::Change::WriteRefusalEnded {
+                self.changes.push(form::Change::WriteRefusalEnded {
                     command: words(&cause.command),
-                    first_at: time(&cause.first),
-                    from: revision(&cause.from),
                     host: name(&cause.host),
-                    last_at: time(&cause.last),
-                    ref_: v8::Ref(cause.reference.clone()),
-                    times: count(cause.times),
-                    to: revision_or_none(cause.to.as_ref()),
+                    ref_: form::Ref(cause.reference.clone()),
                 });
             }
             Change::PlaceReleased {
@@ -1356,13 +1205,13 @@ impl Said {
                 forced,
                 gone,
                 by: _,
-            } => self.changes.push(v8::Change::PlaceReleased {
-                gone: v8::Bool(*gone),
+            } => self.changes.push(form::Change::PlaceReleased {
+                gone: form::Bool(*gone),
                 failed: words_or_none(failed.as_deref()),
                 forced: words_or_none(forced.as_deref()),
-                place: v8::Ref(place.clone()),
-                ran: v8::Bool(*ran),
-                worktree: v8::WorkOrNone(worktree.clone()),
+                place: form::Ref(place.clone()),
+                ran: form::Bool(*ran),
+                worktree: form::WorkOrNone(worktree.clone()),
             }),
             Change::ReleaseFailed {
                 host,
@@ -1371,17 +1220,17 @@ impl Said {
                 tries,
                 stopped,
                 ..
-            } => self.changes.push(v8::Change::ReleaseFailed {
+            } => self.changes.push(form::Change::ReleaseFailed {
                 failed: words(failed),
                 host: name(host),
-                place: v8::Ref(place.clone()),
-                stopped: v8::Bool(*stopped),
+                place: form::Ref(place.clone()),
+                stopped: form::Bool(*stopped),
                 tries: count(*tries),
             }),
             Change::ReleaseDecided { places } => {
                 for some in places.chunks(100) {
-                    self.changes.push(v8::Change::ReleaseDecided {
-                        places: some.iter().cloned().map(v8::Ref).collect(),
+                    self.changes.push(form::Change::ReleaseDecided {
+                        places: some.iter().cloned().map(form::Ref).collect(),
                     });
                 }
             }
@@ -1396,7 +1245,7 @@ impl Said {
                     p.host == *host && unkept.iter().any(|n| n.reason == p.why)
                 };
                 for p in standing.iter().filter(touched) {
-                    self.changes.push(v8::Change::ProofMissing {
+                    self.changes.push(form::Change::ProofMissing {
                         host: name(host),
                         runs: count(p.runs),
                         since_at: time(&p.since),
@@ -1407,7 +1256,7 @@ impl Said {
             Change::ProofKept { host } => {
                 let ended = line.doc.proof_missing.iter().filter(|p| p.host == *host);
                 for p in ended {
-                    self.changes.push(v8::Change::ProofKept {
+                    self.changes.push(form::Change::ProofKept {
                         host: name(host),
                         runs: count(p.runs),
                         since_at: time(&p.since),
@@ -1418,10 +1267,10 @@ impl Said {
             Change::StartFailed { run, host, failed } => {
                 let system = run_in(line, run).and_then(|r| r.system);
                 let asked = line.doc.asked.iter().any(|a| a.id == run.owner);
-                self.start_failed(line, by, host, (system.as_deref(), asked), failed);
+                self.start_failed(host, (system.as_deref(), asked), failed);
             }
             Change::TasksUnread { host, failed } => {
-                self.start_failed(line, by, host, (None, false), failed);
+                self.start_failed(host, (None, false), failed);
             }
             Change::StartedAgain { host, system } => {
                 let every = !host.starts_with("pool/");
@@ -1440,17 +1289,16 @@ impl Said {
                 checks: asked,
             } => {
                 let now = asked.iter().filter(|c| c.wanted && c.at == by.at);
-                self.changes.push(v8::Change::ChecksAsked {
+                self.changes.push(form::Change::ChecksAsked {
                     ask: id(ask),
                     checks: now
-                        .map(|c| v8::AskedCheck {
+                        .map(|c| form::AskedCheck {
                             by: name(&c.by),
-                            check: v8::Check(c.check.clone()),
+                            check: form::Check(c.check.clone()),
                             tasks: checks(&c.tasks),
                         })
                         .collect(),
                     revision: revision(at),
-                    runs: Vec::new(),
                 });
             }
             // An ask that is said again with no check has what it wanted.
@@ -1458,43 +1306,38 @@ impl Said {
                 let Some(a) = line.doc.asked.iter().find(|a| a.id == *ask) else {
                     return;
                 };
-                self.changes.push(v8::Change::ChecksAsked {
+                self.changes.push(form::Change::ChecksAsked {
                     ask: id(ask),
                     checks: Vec::new(),
                     revision: revision(&a.revision),
-                    runs: Vec::new(),
                 });
             }
             Change::AskFailed {
                 ask,
                 error: Some(why),
-            } => self.changes.push(v8::Change::AskFailed {
+            } => self.changes.push(form::Change::AskFailed {
                 ask: id(ask),
                 error: words(why),
             }),
-            Change::ReadRefused(read) => self.changes.push(v8::Change::ReadRefused {
+            Change::ReadRefused(read) => self.changes.push(form::Change::ReadRefused {
                 asked: words(&read.asked),
                 host: name(by.host),
                 of: read_of(read.of),
                 remote: name(&read.remote),
-                rounds: count(read.rounds),
                 said: words(&read.said),
-                since_at: time(&read.since),
             }),
-            Change::ReadAgain(read) => self.changes.push(v8::Change::ReadAgain {
-                asked: words(&read.asked),
+            Change::ReadAgain(read) => self.changes.push(form::Change::ReadAgain {
                 host: name(by.host),
                 of: read_of(read.of),
                 remote: name(&read.remote),
                 rounds: count(read.rounds),
-                said: words(&read.said),
                 since_at: time(&read.since),
             }),
             Change::OutcomeNotDelivered {
                 submission: n,
                 key,
                 why,
-            } => self.changes.push(v8::Change::OutcomeNotDelivered {
+            } => self.changes.push(form::Change::OutcomeNotDelivered {
                 key: id(key),
                 submission: submission(*n),
                 why: words(why),
@@ -1506,20 +1349,13 @@ impl Said {
     /// `host` could not start a run `on` that system, of an ask or not.
     fn start_failed(
         &mut self,
-        line: &Line,
-        by: Writer<'_>,
         host: &str,
         (system, asked): (Option<&str>, bool),
         failed: &StartFailed,
     ) {
-        let mut standing = line.doc.start_failures.iter();
-        let stands =
-            standing.find(|f| f.host == host && f.system.as_deref() == system && f.asked == asked);
-        self.changes.push(v8::Change::StartFailed {
-            asked: v8::Bool(asked),
+        self.changes.push(form::Change::StartFailed {
+            asked: form::Bool(asked),
             host: name(host),
-            runs: count(stands.map_or(1, |f| f.runs + 1)),
-            since_at: time(stands.map_or(by.at, |f| &f.since)),
             step: name(&failed.step),
             system: name_or_none(system),
             words: words(&failed.words),
@@ -1528,178 +1364,16 @@ impl Said {
 
     fn started_again<'f>(&mut self, ended: impl Iterator<Item = &'f crate::records::StartFailure>) {
         for f in ended {
-            self.changes.push(v8::Change::StartedAgain {
-                asked: v8::Bool(f.asked),
+            self.changes.push(form::Change::StartedAgain {
+                asked: form::Bool(f.asked),
                 host: name(&f.host),
-                runs: count(f.runs),
-                since_at: time(&f.since),
-                step: name(&f.step),
                 system: name_or_none(f.system.as_deref()),
-                words: words(&f.words),
             });
         }
-    }
-}
-
-/// The signed results `signed`: of a run, by its id and its combination's
-/// where it is one's, or of an agent's own run at `revision`.
-fn result_signed(
-    signed: &sluice_seams::SignedRun,
-    run: Option<(&v8::Id, Option<&str>)>,
-    revision: Option<&str>,
-) -> v8::Change {
-    let (run, combination) = match run {
-        Some((run, combination)) => (Some(run.0.clone()), combination.map(str::to_string)),
-        None => (None, None),
-    };
-    let signatures = signed.signatures.iter();
-    v8::Change::ResultSigned {
-        bundle: v8::FileOrNone(signed.bundle.as_ref().map(|digest| v8::FileOrNoneInner {
-            digest: v8::Digest(digest.clone()),
-            host: v8::NameOrNone(None),
-        })),
-        combination: v8::IdOrNone(combination),
-        payload: v8::Base64(signed.payload.clone()),
-        payload_type: v8::Name(signed.payload_type.clone()),
-        revision: v8::RevisionOrNone(revision.map(str::to_string)),
-        run: v8::IdOrNone(run),
-        signatures: signatures
-            .map(|(keyid, sig)| v8::Signature {
-                keyid: v8::NameOrNone(keyid.clone()),
-                sig: v8::Sig(sig.clone()),
-            })
-            .collect(),
-        signer: v8::Name(signed.signer.clone()),
-        system: v8::NameOrNone(None),
     }
 }
 
 /// The run that `run` names, as `line` holds it.
 fn run_in(line: &Line, run: &RunRef) -> Option<SystemRun> {
     line.owner(&run.owner)?.runs.get(run.run).cloned()
-}
-
-/// What an executor held a run to; none for a kind that the form does not
-/// know.
-/// What the processes of a check measured.
-pub(super) fn figures(f: &CheckFigures) -> v8::FiguresOrNoneInner {
-    v8::FiguresOrNoneInner {
-        cpu_ms: count_or_none(f.cpu_ms),
-        peak_memory_bytes: count_or_none(f.peak_memory),
-        run_cpu_ms: count_or_none(f.run_cpu_ms),
-        run_peak_memory_bytes: count_or_none(f.run_peak_memory),
-        unmeasured: short_or_none(f.unmeasured.as_deref()),
-    }
-}
-
-pub(super) fn held_to(e: &Enforced) -> Option<v8::ExecutorOrNoneInner> {
-    Some(v8::ExecutorOrNoneInner {
-        confined: v8::Bool(e.confined),
-        docker: v8::Bool(e.docker),
-        grant: name_or_none(e.grant.as_deref()),
-        kind: match e.kind.as_str() {
-            "open" => v8::ExecutorKind::Open,
-            "sandbox" => v8::ExecutorKind::Sandbox,
-            "container" => v8::ExecutorKind::Container,
-            _ => return None,
-        },
-        memory_bytes: count_or_none(e.memory),
-        network: v8::NetworkOrNone(e.network.map(|n| {
-            match n {
-                Network::Denied => "denied",
-                Network::Localhost => "localhost",
-                Network::Allowed => "allowed",
-            }
-            .to_string()
-        })),
-        processors: count_or_none(e.processors),
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// What an ended run left undecided is said by the verdict, by the last
-    /// run that says anything of each check, and a check that failed the
-    /// combination is said once.
-    #[test]
-    fn a_verdict_says_what_the_gate_does_not_count() {
-        let end = |outcomes: Vec<(&str, CheckOutcome)>| crate::records::Ended {
-            outcomes: outcomes
-                .into_iter()
-                .map(|(check, o)| (check.to_string(), o))
-                .collect(),
-            unproven: vec![crate::records::UnprovenKey {
-                task: "a:test".into(),
-                key: "k1".into(),
-                why: "no run of its key is recorded".into(),
-            }],
-            quarantine_unread: Some("the store is not open".into()),
-            ..super::super::checks::with_none(&[], "2026-12-25T12:00:00Z")
-        };
-        let uncounted = || CheckOutcome::None {
-            why: super::super::checks::UNCOUNTED.into(),
-        };
-        let run = |ended, follows| {
-            let mut run: crate::records::SystemRun = serde_json::from_value(serde_json::json!({
-                "checks": [],
-                "state": "closed",
-                "claim": { "by": "two", "at": "2026-12-25T12:00:00Z" },
-            }))
-            .unwrap();
-            run.ended = Some(ended);
-            run.follows = follows;
-            run
-        };
-        let mut c: crate::records::Candidate = serde_json::from_value(serde_json::json!({
-            "id": "c1",
-            "on": "b0",
-            "submissions": [1],
-            "revision": "r1",
-            "state": "testing",
-        }))
-        .unwrap();
-        c.runs = vec![run(
-            end(vec![
-                ("a:test", CheckOutcome::Unproven),
-                ("b:test", uncounted()),
-                ("c:test", CheckOutcome::Failed),
-            ]),
-            None,
-        )];
-        let said = Gated::of(&c, &[]);
-        let unproven: Vec<_> = said
-            .unproven
-            .iter()
-            .map(|u| (&*u.check.0, &*u.key.0))
-            .collect();
-        assert_eq!(unproven, [("a:test", "k1")]);
-        let of: Vec<_> = said
-            .uncounted
-            .iter()
-            .map(|u| (&*u.check.0, &*u.host.0))
-            .collect();
-        assert_eq!(of, [("b:test", "two")]);
-        assert_eq!(said.quarantine_unread, Some("the store is not open"));
-
-        // The run after it decided one of them, and the other failed.
-        c.runs
-            .push(run(end(vec![("a:test", CheckOutcome::Passed)]), Some(0)));
-        let failed = FailedTask {
-            task: "b:test".into(),
-            hash: String::new(),
-            log: None,
-            flaky: None,
-            system: None,
-            not_run: Some(super::super::checks::UNCOUNTED.into()),
-            failed_by: Vec::new(),
-            failed_by_left_out: 0,
-            unsigned: None,
-            unsigned_pass: None,
-            settings: Vec::new(),
-        };
-        let said = Gated::of(&c, &[failed_check(&failed)]);
-        assert!(said.unproven.is_empty() && said.uncounted.is_empty());
-    }
 }

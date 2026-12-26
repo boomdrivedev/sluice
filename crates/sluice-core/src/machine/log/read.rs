@@ -13,7 +13,7 @@ use sluice_seams::{
 use super::super::checks::read_runs;
 use super::super::record::{Files, Reading, Writer};
 use super::super::{
-    things, wire, Change, Detail, Discard, Judged, Landed, NewSubmission, RunRead, RunRef,
+    form, things, wire, Change, Detail, Discard, Judged, Landed, NewSubmission, RunRead, RunRef,
     WhyDropped,
 };
 use super::calls::Call;
@@ -179,13 +179,13 @@ impl Reads<'_> {
         &mut self,
         line: &mut Line,
         change: &Change,
-        printed: Option<v8::FileOrNoneInner>,
+        printed: Option<form::FileOrNoneInner>,
     ) {
         let from = self.said.changes.len();
         self.said.say(line, self.by, change);
         for said in &mut self.said.changes[from..] {
-            if let (v8::Change::RunEnded { output, .. }, true) = (&mut *said, printed.is_some()) {
-                *output = v8::FileOrNone(printed.clone());
+            if let (form::Change::RunEnded { output, .. }, true) = (&mut *said, printed.is_some()) {
+                *output = form::FileOrNone(printed.clone());
             }
             let files = Both(&self.said.files, self.place.files);
             self.reading.apply(line, self.by, &files, said);
@@ -1807,10 +1807,10 @@ fn tests_of(c: &v8::RunFinishedCheckResultsItem, files: &dyn Files) -> Option<Ta
 }
 
 /// The file of what a run printed, `digest`, which `host` keeps.
-fn printed(digest: &Option<String>, host: &Option<String>) -> Option<v8::FileOrNoneInner> {
-    digest.as_ref().map(|digest| v8::FileOrNoneInner {
-        digest: v8::Digest(digest.clone()),
-        host: v8::NameOrNone(host.clone()),
+fn printed(digest: &Option<String>, host: &Option<String>) -> Option<form::FileOrNoneInner> {
+    digest.as_ref().map(|digest| form::FileOrNoneInner {
+        digest: form::Digest(digest.clone()),
+        host: form::NameOrNone(host.clone()),
     })
 }
 

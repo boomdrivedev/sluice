@@ -309,7 +309,8 @@ in
   env.SLUICE_FLAKE_INPUTS = builtins.toJSON (import ./nix/inputs.nix { }).paths;
   env.SLUICE_GIT_TREES = builtins.toJSON (import ./nix/git-trees.nix { });
 
-  # sluice's store is its stores/sluice/, which sluice-store's tests read.
+  # sluice's stores are its stores/sluice/ and stores/sluice-host-store/, which
+  # the tests read.
   env.SLUICE_PUBLISHED_SCHEMAS = "${inputs.schemas}";
 
   env.PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers-chromium}";

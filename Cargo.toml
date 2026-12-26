@@ -155,8 +155,8 @@ backon = { version = "1.6", default-features = false, features = [
 # `sluices-outcomes-are-events-of-its-store`): weir's form, its calls
 # and its pack. A try of a call to a remote runs no longer than the
 # family's limit, and is ended with everything it started, through
-# weir's crate for it. Every weir crate is taken at one revision of
-# weir's main, 1cc2a9c5, by which a store's sync says what its host is and
+# weir's crate for it. Every weir crate is taken at one revision,
+# the one that flume takes, by which a store's sync says what its host is and
 # hears who else is connected, and a request may write to the store of its
 # host alone: weir-attach reads the `stores` that flume writes for each drive
 # of a `host.toml` from v0.60.1, and a drive's store syncs only where

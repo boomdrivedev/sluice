@@ -15,6 +15,8 @@ mod lives;
 mod moves;
 mod named;
 mod previews;
+#[path = "../../../sluice-events/tests/published/mod.rs"]
+mod published;
 mod two_hosts;
 
 use weir_resident::kit::{self, Kit, Setup};

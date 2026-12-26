@@ -34,9 +34,7 @@ static EXAMPLES: LazyLock<BTreeMap<&str, Value>> = LazyLock::new(|| {
         "WorkSubmitted",
     ];
     let example = |name| {
-        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../sluice-events/schemas/v8");
-        let schema = std::fs::read(format!("{folder}/{name}.schema.json")).unwrap();
-        let schema: Value = serde_json::from_slice(&schema).unwrap();
+        let schema = crate::published::file(8, name);
         (name, schema["examples"][0].clone())
     };
     names.into_iter().map(example).collect()

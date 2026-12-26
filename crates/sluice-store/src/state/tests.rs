@@ -179,10 +179,7 @@ impl Computer {
 /// The published example of the event `name`, of `repository`'s `main`, from
 /// vega, with the fields of `with` in place of its own.
 fn event(n: u32, name: &str, repository: &str, with: Value) -> Event {
-    let schemas = concat!(env!("CARGO_MANIFEST_DIR"), "/../sluice-events/schemas/v8");
-    let schema = std::fs::read(format!("{schemas}/{name}.schema.json")).unwrap();
-    let schema: Value = serde_json::from_slice(&schema).unwrap();
-    let mut event = schema["examples"][0].clone();
+    let mut event = crate::published::file(8, name)["examples"][0].clone();
     let every = json!({
         "event_id": format!("0190b1c2-{n:04}-7c3e-9e21-4f0d6b7c8a91"), "repository": repository,
         "branch": "main", "branch_has_remote": true, "host": "vega", "cause": null,

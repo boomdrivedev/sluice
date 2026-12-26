@@ -38,7 +38,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use sluice_events::{v8, Event};
+use sluice_events::Event;
 
 mod own;
 
@@ -3626,41 +3626,6 @@ pub enum ActResult {
     TimedOut,
     /// Nothing could tell whether it was done.
     Unknown,
-}
-
-impl From<ActKind> for v8::ActKind {
-    fn from(kind: ActKind) -> v8::ActKind {
-        match kind {
-            ActKind::PushRef => v8::ActKind::PushRef,
-            ActKind::Dispatch => v8::ActKind::Dispatch,
-            ActKind::CheckRun => v8::ActKind::CheckRun,
-            ActKind::Comment => v8::ActKind::Comment,
-            ActKind::Report => v8::ActKind::Report,
-        }
-    }
-}
-
-impl From<&v8::ActKind> for ActKind {
-    fn from(kind: &v8::ActKind) -> ActKind {
-        match kind {
-            v8::ActKind::PushRef => ActKind::PushRef,
-            v8::ActKind::Dispatch => ActKind::Dispatch,
-            v8::ActKind::CheckRun => ActKind::CheckRun,
-            v8::ActKind::Comment => ActKind::Comment,
-            v8::ActKind::Report => ActKind::Report,
-        }
-    }
-}
-
-impl From<ActResult> for v8::ActResult {
-    fn from(result: ActResult) -> v8::ActResult {
-        match result {
-            ActResult::Done => v8::ActResult::Done,
-            ActResult::Failed => v8::ActResult::Failed,
-            ActResult::TimedOut => v8::ActResult::TimedOut,
-            ActResult::Unknown => v8::ActResult::Unknown,
-        }
-    }
 }
 
 /// An act outside the branch's queue that began and has no recorded end

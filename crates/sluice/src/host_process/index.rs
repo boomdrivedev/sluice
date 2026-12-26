@@ -660,13 +660,7 @@ mod tests {
     /// The published example of the event `name`, the `n`th of a test and of
     /// `main`, with the fields of `with` in place of its own.
     fn event(n: u32, name: &str, with: serde_json::Value) -> sluice_events::Event {
-        let path = format!(
-            "{}/../sluice-events/schemas/v8/{name}.schema.json",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let schema: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        let mut args = schema["examples"][0].clone();
+        let mut args = crate::published::file(8, name)["examples"][0].clone();
         let every = serde_json::json!({
             "event_id": format!("0190b1c2-{n:04}-7c3e-9e21-4f0d6b7c8a91"),
             "repository": "scratch", "branch": "main", "branch_has_remote": false,
