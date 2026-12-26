@@ -6,9 +6,8 @@
 //!
 //! - for each repository the host process holds: the git common folder,
 //!   for `packed-refs`, and its own `HEAD` and `config`, which a followed
-//!   worktree's line reads; its `refs`; each worktree's `HEAD` under its
-//!   `worktrees`; and sluice's records in the host's files, `sluice/` and
-//!   each branch's folder in it;
+//!   worktree's line reads; its `refs`; and each worktree's `HEAD` under
+//!   its `worktrees`. A change of a branch's records is news of the store;
 //! - the run folder of each run the host's registry counts, and the
 //!   registry itself, so the end of a run frees its part of the bound;
 //! - the host process's own folder and the state folder that holds it;
@@ -95,7 +94,7 @@ impl Bursts {
 /// What a burst of events touched.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seen {
-    /// The repositories whose refs or records changed.
+    /// The repositories whose refs changed.
     pub repositories: BTreeSet<PathBuf>,
     /// The repositories whose refs, `packed-refs`, `config`, own `HEAD`
     /// or a linked worktree's `HEAD` changed: what a followed worktree's
@@ -138,47 +137,12 @@ fn repository_paths(common: &Path) -> Vec<(PathBuf, RecursiveMode)> {
     if worktrees.is_dir() {
         paths.push((worktrees, RecursiveMode::Recursive));
     }
-    let records = common.join("sluice");
-    if records.is_dir() {
-        paths.push((records.clone(), RecursiveMode::NonRecursive));
-        for branch in branch_folders(&records) {
-            paths.push((branch.join("submissions"), RecursiveMode::NonRecursive));
-            paths.push((branch, RecursiveMode::NonRecursive));
-        }
-    }
     paths.retain(|(p, _)| p.exists());
     paths
 }
 
-/// The folders of the branches in the records at `records`: each folder
-/// that holds a `branch.json` or a `version`, at any depth, as a branch's
-/// name may hold `/`. A folder whose name starts with `.` is no branch's.
-fn branch_folders(records: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![records.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with('.') || name == "submissions" || !path.is_dir() {
-                continue;
-            }
-            if path.join("branch.json").exists() || path.join("version").exists() {
-                out.push(path.clone());
-            }
-            stack.push(path);
-        }
-    }
-    out
-}
-
 /// Whether an event at `path` under the repository `common` tells of a
-/// change to its refs or records: a ref, `packed-refs`, a worktree's
-/// `HEAD`, or a file of the records that is no lock and no run's.
+/// change to its refs: a ref, `packed-refs` or a worktree's `HEAD`.
 fn tells(common: &Path, path: &Path) -> bool {
     let Ok(rest) = path.strip_prefix(common) else {
         return false;
@@ -189,14 +153,6 @@ fn tells(common: &Path, path: &Path) -> bool {
         Some("refs") => !name.ends_with(".lock"),
         Some("packed-refs") => rest.components().count() == 1,
         Some("worktrees") => name == "HEAD",
-        Some("sluice") => {
-            !name.ends_with(".lock")
-                && name != "lock"
-                && !name.ends_with(".tmp")
-                && !rest
-                    .components()
-                    .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
-        }
         _ => false,
     }
 }
@@ -256,7 +212,7 @@ fn stalls(e: &notify_debouncer_full::notify::Error) -> bool {
 /// Whether an event of `kind` only says that a file was opened, read or
 /// closed after a read, which changes nothing. On Linux, inotify reports
 /// each open and read, and `sluice host`'s own read of a repository opens
-/// its refs and records: such an event read as a change has the host read
+/// its refs: such an event read as a change has the host read
 /// the repository again, which opens them again, with no end (macOS's
 /// FSEvents reports no read). A close after a write is a change.
 fn reads_only(kind: &notify_debouncer_full::notify::EventKind) -> bool {
@@ -368,7 +324,7 @@ impl Stream {
 /// change of one's paths starts none of the others afresh: the state
 /// folder and the settings in one; the run folders, which change as runs
 /// begin and end, in another; and on macOS each repository in one of its
-/// own, so a repository a command names, or a branch's folder made, starts
+/// own, so a repository that a command names, or its first worktree, starts
 /// afresh no stream of another repository.
 pub struct Watch {
     seen: mpsc::UnboundedSender<DebounceEventResult>,
@@ -614,8 +570,8 @@ impl Watch {
 
     /// Watch each of `repositories`, and no other: a repository the index
     /// adds is watched at once, and one it drops is watched no longer. A
-    /// repository already watched is watched again where its branches'
-    /// folders changed. Each repository it watched afresh.
+    /// repository already watched is watched again where its first worktree
+    /// was made. Each repository it watched afresh.
     pub fn repositories(&mut self, repositories: &[PathBuf]) -> Vec<PathBuf> {
         let keep: BTreeSet<&PathBuf> = repositories.iter().collect();
         let gone: Vec<PathBuf> = self
@@ -640,8 +596,8 @@ impl Watch {
             .collect()
     }
 
-    /// Watch `common`'s refs and records, its branches' folders as they
-    /// stand now: whether it was watched by none of them before.
+    /// Watch `common`'s refs, and its worktrees where it has any now:
+    /// whether it was watched by none of them before.
     pub fn repository(&mut self, common: &Path) -> bool {
         let new = !self.repositories.contains_key(common);
         let wanted = repository_paths(common);
@@ -671,7 +627,7 @@ impl Watch {
         new
     }
 
-    /// Whether the watch sees `common`'s refs and records: it watches the
+    /// Whether the watch sees `common`'s refs: it watches the
     /// repository, and the system refused none of its paths.
     pub fn sees(&self, common: &Path) -> bool {
         self.repositories.contains_key(common)
@@ -822,10 +778,9 @@ mod tests {
             assert!(!missed.runs);
             assert!(watch.missed().is_empty(), "read as missed once");
 
-            // A branch's folder made: the repository is watched again, by its
+            // Its first worktree made: the repository is watched again, by its
             // own stream on macOS, which misses nothing of the state folder.
-            std::fs::create_dir_all(common.join("sluice/main")).unwrap();
-            std::fs::write(common.join("sluice/main/branch.json"), "{}").unwrap();
+            std::fs::create_dir_all(common.join("worktrees/a")).unwrap();
             assert!(!watch.repository(&common), "watched already");
             running(&mut watch);
             let missed = watch.missed();
@@ -840,27 +795,24 @@ mod tests {
         })
     }
 
-    /// A write to a repository's records that another process makes, with
+    /// A write to a repository's refs that another process makes, with
     /// no command telling the host process, comes as a burst of the
     /// system's file events that the watch reads as that repository's
     /// change. The wait is on the burst, on the paused clock, with no bound
     /// of its own. The host process learns of change from such events
     /// (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop`).
     #[test]
-    fn a_write_to_a_repositorys_records_is_read_as_its_change() {
+    fn a_write_to_a_repositorys_refs_is_read_as_its_change() {
         weir_resident::kit::run(crate::kit_setup(), |kit| async move {
-            let scratch = Scratch::new(kit.state(), "records-write");
+            let scratch = Scratch::new(kit.state(), "refs-write");
             let common = scratch.0.join("repo.git");
-            for p in [common.join("refs"), common.join("sluice/main/submissions")] {
-                std::fs::create_dir_all(p).unwrap();
-            }
-            std::fs::write(common.join("sluice/main/branch.json"), "{}").unwrap();
+            std::fs::create_dir_all(common.join("refs/heads")).unwrap();
             let (mut watch, mut bursts) = Watch::new().unwrap();
             watch.repositories(std::slice::from_ref(&common));
             while watch.stalled() {
                 watch.revive();
             }
-            std::fs::write(common.join("sluice/main/submissions/3.json"), "{}").unwrap();
+            std::fs::write(common.join("refs/heads/main"), "b0\n").unwrap();
             loop {
                 let burst = bursts.next().await.expect("the watch lives");
                 let Ok(events) = burst else { continue };
@@ -876,19 +828,16 @@ mod tests {
         });
     }
 
-    /// An event tells of a change to a repository's refs and records, and
-    /// not of a lock, a run's file or another file of git's.
+    /// An event tells of a change to a repository's refs, and not of a lock,
+    /// another file of git's or a file of sluice's.
     #[test]
-    fn an_event_tells_of_refs_and_records_alone() {
+    fn an_event_tells_of_refs_alone() {
         let common = Path::new("/r/repo.git");
         for told in [
             "refs/heads/main",
             "refs/sluice-fetched/origin/main",
             "packed-refs",
             "worktrees/a/HEAD",
-            "sluice/main/branch.json",
-            "sluice/bolt/x/submissions/3.json",
-            "sluice/results.jsonl",
         ] {
             assert!(tells(common, &common.join(told)), "{told}");
         }
@@ -899,10 +848,7 @@ mod tests {
             "objects/ab/cdef",
             "worktrees/a/index",
             "sluice/main/lock",
-            "sluice/.lock",
-            "sluice/.progress/main/c.json",
             "sluice/.runs/p/out.log",
-            "sluice/main/.pending.json",
         ] {
             assert!(!tells(common, &common.join(not)), "{not}");
         }

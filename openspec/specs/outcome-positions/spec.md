@@ -1,7 +1,7 @@
 # outcome-positions Specification
 
 ## Purpose
-Numbers each branch's deliveries in one feed of weir's form, so a reader
+Numbers the deliveries in one feed of weir's form, so a reader
 of sluice's outcomes asks for those past the position it saved and keeps
 its own place, and sluice holds a position only for a reader with no
 storage of its own (`a-reader-keeps-its-own-position@d51065348f25`).
@@ -124,11 +124,13 @@ SHALL give nothing, SHALL say that no sluice host runs, and SHALL exit 3.
 ### Requirement: sluice holds one position in each store for a reader with no storage of its own
 
 For a worktree's branch and a pull request's `pull/<n>`, readers with no
-storage of their own, sluice SHALL hold one position in each store: the
-number of the last delivery the reader confirmed there, moved forward
-only, whatever that delivery's branch. Each delivery naming the reader
-past its position in its store, or every one where none is held, SHALL
-be owed to it. sluice SHALL keep no list of what a reader still owes.
+storage of their own, sluice SHALL hold one position in each store for
+the deliveries that each host made: the number of the last one that the
+reader confirmed, moved forward only, whatever its branch. Each delivery
+to the reader past its position for that host, or every one where none
+is held, SHALL be owed to it
+(`a-reader-keeps-its-own-position@a8917cf2f18c`). sluice SHALL keep no
+list of what a reader still owes.
 
 #### Scenario: A later confirmation passes an earlier delivery
 
@@ -160,9 +162,16 @@ be owed to it. sluice SHALL keep no list of what a reader still owes.
 
 #### Scenario: A reader that never confirmed
 
-- **WHEN** worktree branch `unit-b` has confirmed nothing, and was blamed
-  for submission 20 on `main`
+- **WHEN** worktree branch `unit-b` has confirmed nothing, and was
+  blamed for submission 20 on `main`
 - **THEN** `sluice inbox` in that worktree hands over 20's blame
+
+#### Scenario: An earlier delivery of another host
+
+- **WHEN** `unit-a` is owed `12:landed`, which host `box` made, and
+  after it `15:landed`, which host `studio` made, and confirms
+  `15:landed`
+- **THEN** `sluice inbox` in its worktree still hands 12's landing over
 
 ### Requirement: A position that is not a number is refused
 
@@ -217,3 +226,19 @@ say the store and why, give `position` as it was given, and exit 3.
   outcomes --drive d9 --after 4 --json` runs
 - **THEN** it prints a document whose `outcomes` is `[]` and whose
   `position` is 4, and exits 0
+
+### Requirement: A read past a position gives settled numbers alone
+
+`sluice outcomes` SHALL give a delivery only once its store has settled
+its number, so that no delivery comes later under a number that a reader
+has passed.
+
+#### Scenario: A delivery the cloud has not ordered yet
+
+- **WHEN** a delivery of `d1`, whose store syncs, is committed on this
+  host and the cloud has not ordered it yet, and `sluice outcomes
+  --drive d1 --json` runs
+- **THEN** the delivery is not in `outcomes`, `position` is before it,
+  and a read from that `position` gives it once the cloud ordered it
+  (`an_outcome_is_given_after_a_position_once_its_number_is_settled` in
+  `crates/sluice-conformance/tests/conformance/deliveries.rs`)

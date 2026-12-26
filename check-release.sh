@@ -27,8 +27,6 @@
 #   (`a-bolts-merge-builds-the-same-files-as-a-merge-into-main@5ae057099787`);
 #   main's requires no dist task of cli whose archive the release does not
 #   publish;
-#   main's gate requires nix:build, on its hosts alone, on a system the
-#   pool has no runner for;
 # - the pool's checks job pushes each build's cache entry as the
 #   repository's own step, timber's action's push given the checkout that
 #   sluice's action names
@@ -242,16 +240,6 @@ printf '%s\n' "$archives" | while read -r component output task system; do
   esac
 done >"$scratch/gates"
 said "$scratch/gates"
-# The flake's package, on main's hosts alone: no pool's setup installs
-# Nix, so main runs nix:build on its own systems, none of which the pool
-# has a runner for.
-[ "$(of "$sluice" '.branches.main.require // [] | index("nix:build") != null')" = true ] ||
-  fail "main: requires no nix:build, the flake's package"
-on=$(of "$sluice" '.branches.main.systems_for["nix:build"] // .branches.main.systems // [] | join(" ")')
-for system in $on; do
-  [ -z "$(of "$sluice" '.pools.forge.runners[$v] // ""' "$system")" ] ||
-    fail "pools.forge: has a runner for $system, which main runs nix:build on, where it runs on the hosts alone"
-done
 
 # The signers and the acceptance.
 forge_workflow=$(of "$sluice" '.signers.forge.github.workflow // ""')

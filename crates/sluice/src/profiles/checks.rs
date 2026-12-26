@@ -35,8 +35,8 @@
 //! (`a-branchs-gate-is-read-from-its-current-revision`):
 //!
 //! - `"moon"`: the affected tasks the gate requires ([`super::moon`]);
-//! - `"command"`: `sh -c <command>`, one check named by the command,
-//!   never replayed.
+//! - `"command"`: `sh -c <command>`, one check named by the command
+//!   ([`sluice_core::policy::command_check`]), never replayed.
 //!
 //! A run's own command, a session's or a preview's, runs as the command
 //! runner runs its command, in a working copy equipped by the runner
@@ -73,9 +73,10 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use serde::{Deserialize, Serialize};
 use sluice_seams::{
     log_tail, AtBound, Enforced, Equip, EquipStep, Equipped, Found, HostRun, KeptOutTask, Limits,
-    Network, NotRun, Outcome, Part, Place, Progress, Proof, Reading, Reads, Refusals, Rev,
-    RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Setting, Settings, Source,
-    StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, TasksHeld, TasksOf, Tests, Through,
+    Listed, Listing, Network, NotRun, Outcome, Part, Place, Progress, Proof, Reading, Reads,
+    Refusals, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Setting, Settings,
+    Source, StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, TasksHeld, TasksOf, Tests,
+    Through,
 };
 
 use super::moon::{self, Moon};
@@ -252,21 +253,47 @@ struct Meta {
     mark: Option<String>,
 }
 
-/// What a pool's job left once its run ended and its sign job signed, as
-/// the sign job hands it to its own record, or downloaded for the host
-/// that leads the branch to record
-/// (`the-leading-host-records-a-pools-signed-result`): the run job's
-/// directory, holding its report and proof or why it holds none, where
-/// the run kept one; the sign job's signed result, a Sigstore bundle
-/// verified against the pool's signer, where it signed any key; why its
-/// signed result counts for nothing, where it does not verify; and where
-/// the pool keeps the run's log.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What a pool's sign job left, for the host that leads the branch to record
+/// (`the-leading-host-records-a-pools-signed-result@493f8781b50e`).
+#[derive(Clone, Debug, PartialEq)]
 pub struct Handed {
-    pub report: Option<PathBuf>,
-    pub bundle: Option<PathBuf>,
-    pub refused: Option<String>,
+    /// The run's signed result, or why it counts for nothing: its workflow run
+    /// keeps none, or what it keeps is not one that the pool's signer signed
+    /// of this run.
+    pub signed: std::result::Result<Box<Signed>, String>,
+    /// Where the pool keeps the log of the run.
     pub at: Option<String>,
+}
+
+/// The pool has what the sign job left no more, in its words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gone(pub String);
+
+impl std::fmt::Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Gone {}
+
+/// A signed result whose signature is verified.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Signed {
+    pub run: crate::pool_hand_over::SignedRun,
+    /// The bundle, as the sign job left it.
+    pub bundle: Vec<u8>,
+}
+
+/// The run whose result the leading host asks a pool for.
+#[derive(Clone, Copy, Debug)]
+pub struct Asked<'a> {
+    pub kind: &'a (String, Setting),
+    /// The identity of the pool's signer, which alone may have signed it.
+    pub signer: &'a (String, Setting),
+    pub remote: Option<&'a str>,
+    /// The run, as the branch's records hold it.
+    pub of: crate::pool_hand_over::Of<'a>,
 }
 
 /// A pool the binding hands this profile, to start runs on.
@@ -280,20 +307,11 @@ pub trait Launcher: Send + Sync {
         remote: Option<&str>,
     ) -> Result<sluice_seams::Job>;
     fn wake(&self, kind: &(String, Setting), branch: &str, remote: Option<&str>) -> Result<()>;
-    /// What the job `claim` holds handed over, once its run ended and its
-    /// sign job signed, downloaded into `into` for the host that leads the
-    /// branch to record, its signed result verified against `signer`, the
-    /// pool's signer's identity; `None` while it runs, where its sign job
-    /// did not end done, and for a pool whose own jobs record their runs,
-    /// as a CodeBuild sign build does.
-    fn handed(
-        &self,
-        _kind: &(String, Setting),
-        _signer: &(String, Setting),
-        _claim: &str,
-        _remote: Option<&str>,
-        _into: &Path,
-    ) -> Result<Option<Handed>> {
+    /// What the sign job of the run `asked` left, once that job ended with
+    /// success; `None` while the run goes, and where its sign job did not end
+    /// so. A pool that could not be read is an error, and is asked again; one that
+    /// has it no more is [`Gone`].
+    fn handed(&self, _asked: &Asked<'_>) -> Result<Option<Handed>> {
         Ok(None)
     }
 }
@@ -324,20 +342,24 @@ pub struct Checks {
 }
 
 impl Checks {
-    /// What the job `claim` holds of the pool of `kind` handed over, as
-    /// its pool's [`Launcher::handed`] gives it; `None` from a pool this
-    /// host cannot ask.
-    pub fn handed(
-        &self,
-        kind: &(String, Setting),
-        signer: &(String, Setting),
-        claim: &str,
-        remote: Option<&str>,
-        into: &Path,
-    ) -> Result<Option<Handed>> {
-        match self.pools.get(&kind.0) {
-            Some(p) => p.handed(kind, signer, claim, remote, into),
-            None => Ok(None),
+    /// What the sign job of the run `asked` left, as its pool's
+    /// [`Launcher::handed`] gives it; an error from a pool that this host
+    /// cannot ask.
+    pub fn handed(&self, asked: &Asked<'_>) -> Result<Option<Handed>> {
+        match self.pools.get(&asked.kind.0) {
+            Some(p) => p.handed(asked),
+            None => Err(self.cannot_ask_of(&asked.kind.0)),
+        }
+    }
+
+    /// Why no pool of `kind` can be asked anything here.
+    fn cannot_ask_of(&self, kind: &str) -> anyhow::Error {
+        match kind {
+            "github" => anyhow!(
+                "this host cannot ask a pool of kind github: name the app it reaches GitHub as \
+                 under [forge]"
+            ),
+            _ => anyhow!("this host cannot ask a pool of kind {kind}"),
         }
     }
 
@@ -1094,9 +1116,9 @@ impl<'a> Equipping<'a> {
             Some("moon") => Moon.steps(&request.place.path),
             Some("command") => Vec::new(),
             Some(other) => {
-                bail!("[tests] runner = {other:?} names no runner: \"moon\" or \"command\"")
+                bail!(unknown_runner(other))
             }
-            None => bail!("[tests] names no runner: \"moon\" or \"command\""),
+            None => bail!(NO_RUNNER),
         };
         let top = &request.place.path;
         let fetch = held(request.limits.network)
@@ -2106,6 +2128,7 @@ pub fn release_request(
         tests: tests.clone(),
         command: None,
         replay: false,
+        listing: None,
         system: None,
     };
     let mut env = environment(&request, jobs, caches);
@@ -2303,6 +2326,42 @@ pub fn hostname() -> String {
         .unwrap_or_else(|_| "localhost".into())
 }
 
+impl Checks {
+    /// What `run` printed, and each of `tasks` of its own, each as `text_of`
+    /// reads it.
+    fn logs_by(
+        &self,
+        run: &RunHandle,
+        tasks: &[String],
+        text_of: impl Fn(&[u8]) -> String,
+    ) -> Result<RunLogs> {
+        let request = match self.runs.request(&run.0) {
+            Ok(request) => request,
+            Err(e) if gone(&e) => return Ok(RunLogs::default()),
+            Err(e) => return Err(e),
+        };
+        let meta: Meta = serde_json::from_value(request.meta)
+            .with_context(|| format!("reading run {}", run.0))?;
+        let out = std::fs::read(self.runs.dir(&run.0).join("out.log")).unwrap_or_default();
+        Ok(RunLogs {
+            run: Some(text_of(&out)),
+            tasks: tasks
+                .iter()
+                .filter_map(|task| {
+                    let own = match meta.runner.as_str() {
+                        "moon" => Moon.log(&meta.place, task),
+                        _ => None,
+                    }?;
+                    Some(TaskLog {
+                        task: task.clone(),
+                        text: text_of(&own),
+                    })
+                })
+                .collect(),
+        })
+    }
+}
+
 impl Tests for Checks {
     fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle> {
         // The run is given the cores of the cost its part holds
@@ -2313,7 +2372,7 @@ impl Tests for Checks {
             return Err(AtBound.into());
         };
         let runner = text(&request.tests, "runner")?
-            .ok_or_else(|| anyhow!("[tests] names no runner: \"moon\" or \"command\""))?
+            .ok_or_else(|| anyhow!(NO_RUNNER))?
             .to_string();
         toolchain_argv(&request.tests)?;
         // Refuse before anything runs.
@@ -2345,11 +2404,42 @@ impl Tests for Checks {
         let script = dir.join("toolchain.sh");
         // Equipped up to the version check before the runner is asked
         // anything, and through the setup only where it runs a check.
+        // A tree whose own `[tests]` differ from the branch's is listed
+        // under them first, and the run goes on under the branch's.
+        let asked = request.listing.as_ref();
+        if let Some(own) = asked.filter(|l| l.tests != request.tests) {
+            let of_tree = RunRequest {
+                tests: own.tests.clone(),
+                ..request.clone()
+            };
+            let env = run_environment(
+                &of_tree,
+                jobs,
+                &self.instance.caches,
+                kind,
+                telemetry.clone(),
+            );
+            let script = dir.join("settings-toolchain.sh");
+            passes(listed_under(own, |ask| {
+                let mut own = Equipping::new(&of_tree, &env, jobs, &script, self.runs.programs())?;
+                own.ready(Through::Reading)
+                    .map_err(|e| StartFailed::at(StartFailed::EQUIP, e))?;
+                ask(&moon::InPlace(&own.context()))
+                    .map_err(|e| StartFailed::at(StartFailed::RUNNER, e))
+            })?)?;
+        }
         let mut equipping = Equipping::new(request, &env, jobs, &script, self.runs.programs())?;
         equipping
             .ready(Through::Reading)
             .map_err(|e| StartFailed::at(StartFailed::EQUIP, e))?;
         let cx = equipping.context();
+        let place = moon::InPlace(&cx);
+        let asks = moon::ListedOnce::new(&place);
+        if let Some(own) = asked.filter(|l| l.tests == request.tests) {
+            passes(listed_under(own, |ask| {
+                ask(&asks).map_err(|e| StartFailed::at(StartFailed::RUNNER, e))
+            })?)?;
+        }
         let not_run = not_run_exits(&request.tests)?;
         // A request's command runs in place of the runner's checks, in a
         // working copy equipped by the runner `[tests]` names, and plans as
@@ -2364,20 +2454,29 @@ impl Tests for Checks {
         };
         let plan = match (command, runner.as_str()) {
             (None, "moon") => Moon
-                .plan(&cx)
+                .plan_by(&cx, &asks)
                 .map_err(|e| StartFailed::at(StartFailed::RUNNER, e))?,
             (Some(command), _) => {
+                // The suite's results go to the store, which takes no name
+                // that a command of any length would be; those of a run's
+                // own command stay here.
+                let check = match request.command {
+                    None => sluice_core::policy::command_check(command),
+                    Some(_) => command.to_string(),
+                };
                 Plan {
                     argv: Some(cx.argv(&["/bin/sh", "-c", command])),
-                    targets: vec![command.to_string()],
+                    targets: vec![check.clone()],
                     holds_processors: false,
                     kept_out: Vec::new(),
                     // Its key is the commit, and it is never replayed.
-                    never_cached: vec![command.to_string()],
+                    never_cached: vec![check.clone()],
                     deps: BTreeMap::new(),
                     reports: BTreeMap::new(),
                     // The command is the runner's one test.
-                    cold: cold_tests(&request.tests)?.iter().any(|c| c == command),
+                    cold: cold_tests(&request.tests)?
+                        .iter()
+                        .any(|c| c == command || *c == check),
                     // A command in a checkout that lists proto's tools may
                     // run them, moon among them, and proto stamps each
                     // toolchain it runs as used, as a moon run's does.
@@ -2389,7 +2488,7 @@ impl Tests for Checks {
                 }
             }
             (None, other) => {
-                bail!("[tests] runner = {other:?} names no runner: \"moon\" or \"command\"")
+                bail!(unknown_runner(other))
             }
         };
         if plan.argv.is_some() {
@@ -2652,6 +2751,22 @@ impl Tests for Checks {
         }))
     }
 
+    fn held_in(&self, place: &str, clones: &[PathBuf]) -> Result<bool> {
+        Ok(clones.iter().any(|c| crate::runs::held_in(c, place)))
+    }
+
+    fn lost_with_its_host(&self, run: &RunHandle) -> Result<bool> {
+        let ours = i32::try_from(std::process::id())
+            .ok()
+            .and_then(crate::protect::started)
+            .and_then(|at| i64::try_from(at).ok());
+        let began = self
+            .runs
+            .found(&run.0)?
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok());
+        Ok(matches!((began, ours), (Some(began), Some(ours)) if began.timestamp() < ours))
+    }
+
     fn progress(&self, run: &RunHandle) -> Result<Progress> {
         let ended = match self.runs.state(&run.0)? {
             // A run whose supervisor's start is not yet heard reads as
@@ -2760,6 +2875,11 @@ impl Tests for Checks {
         Ok(self.instance.bound)
     }
 
+    fn cannot_ask(&self, kind: &str) -> Option<String> {
+        let asks = self.pools.contains_key(kind);
+        (!asks).then(|| self.cannot_ask_of(kind).to_string())
+    }
+
     /// To the launcher of the pool's kind; a kind no launcher is bound for
     /// starts nothing, naming the kind.
     fn launch(&self, launch: &sluice_seams::Launch) -> Result<()> {
@@ -2787,10 +2907,10 @@ impl Tests for Checks {
     ) -> Result<sluice_seams::Job> {
         match self.pools.get(&kind.0) {
             Some(p) => p.job(kind, runners, claim, remote),
-            // A host that cannot ask the pool reads its jobs as waiting: a
-            // claim lapses only by what is known of it
+            // Its jobs are not read, so nothing of them is known: no claim
+            // lapses by it, and no run is taken for sent
             // (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`).
-            None => Ok(sluice_seams::Job::Queued),
+            None => Err(self.cannot_ask_of(&kind.0)),
         }
     }
 
@@ -2799,6 +2919,15 @@ impl Tests for Checks {
             Some(p) => p.wake(kind, branch, remote),
             None => Ok(()),
         }
+    }
+
+    /// Read from the tree's files alone, on any host: one bound to no app of
+    /// GitHub's reads a pool's workflow as one bound to it does.
+    fn workflows(
+        &self,
+        of: &sluice_seams::WorkflowsOf,
+    ) -> Result<Vec<sluice_seams::SettingsRefusal>> {
+        super::github::readable::refusals(of)
     }
 
     fn platform(&self) -> Result<sluice_seams::Platform> {
@@ -2930,6 +3059,7 @@ impl Tests for Checks {
                         store.display()
                     ),
                     key: Some(missing.key.clone()),
+                    file: None,
                 });
                 continue;
             }
@@ -2991,6 +3121,17 @@ impl Tests for Checks {
         Ok(())
     }
 
+    /// moon's archive of each check that ran and passed, which moon names
+    /// by the check's key. A check with no outputs has none.
+    fn keep_files(&self, run: &RunHandle, report: &RunReport, dir: &Path) -> Result<()> {
+        let meta: Meta = serde_json::from_value(self.runs.request(&run.0)?.meta)
+            .with_context(|| format!("reading run {}", run.0))?;
+        if meta.runner != "moon" {
+            return Ok(());
+        }
+        archives_of(&report.tasks, &super::moon::archives(&meta.place), dir)
+    }
+
     /// Each key of a run job's `report` checked against the tree of
     /// `revision`, which this repository holds, by the manifests the job
     /// kept in `dir`, as [`proven`] checks a run's own: a command runner's
@@ -3045,6 +3186,7 @@ impl Tests for Checks {
                              moon's manifest of {whose} is not among what it kept"
                         ),
                         key: Some(missing.key.clone()),
+                        file: None,
                     });
                 }
                 continue;
@@ -3084,30 +3226,11 @@ impl Tests for Checks {
     /// their own. A run whose folder or request is gone, as a lost run's
     /// may be, answers nothing.
     fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
-        let request = match self.runs.request(&run.0) {
-            Ok(request) => request,
-            Err(e) if gone(&e) => return Ok(RunLogs::default()),
-            Err(e) => return Err(e),
-        };
-        let meta: Meta = serde_json::from_value(request.meta)
-            .with_context(|| format!("reading run {}", run.0))?;
-        let out = std::fs::read(self.runs.dir(&run.0).join("out.log")).unwrap_or_default();
-        Ok(RunLogs {
-            run: Some(log_tail(&out)),
-            tasks: tasks
-                .iter()
-                .filter_map(|task| {
-                    let own = match meta.runner.as_str() {
-                        "moon" => Moon.log(&meta.place, task),
-                        _ => None,
-                    }?;
-                    Some(TaskLog {
-                        task: task.clone(),
-                        text: log_tail(&own),
-                    })
-                })
-                .collect(),
-        })
+        self.logs_by(run, tasks, log_tail)
+    }
+
+    fn whole_logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
+        self.logs_by(run, tasks, |all| String::from_utf8_lossy(all).into_owned())
     }
 
     /// Moon asked in the worktree as a run's place is set up, the run's
@@ -3125,31 +3248,10 @@ impl Tests for Checks {
             return Ok(Vec::new());
         }
         let scratch = Scratch::make(&self.runs, "kept-out")?;
-        let tmp = scratch.tmp();
-        let request = RunRequest {
-            place: Place {
-                name: "kept-out".into(),
-                path: worktree.to_path_buf(),
-                tmp,
-                env: BTreeMap::new(),
-            },
-            revision: sluice_seams::Rev::new(""),
-            required: required.to_vec(),
-            since: None,
-            beyond: Vec::new(),
-            limit: None,
-            limits: Limits::default(),
-            tests: tests.clone(),
-            command: None,
-            replay: false,
-            system: None,
-        };
-        let jobs = self.instance.jobs();
-        let env = environment(&request, jobs, &self.instance.caches);
-        let script = scratch.0.join("toolchain.sh");
-        let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.programs())?;
-        equipping.ready(Through::Reading)?;
-        Moon.kept_out(&equipping.context())
+        let at = sluice_seams::Rev::new("");
+        self.asked_in(&scratch, worktree, &at, tests, required, |cx| {
+            Moon.kept_out(cx)
+        })
     }
 
     /// The moon runner's affected reading, in a worktree of the first
@@ -3161,41 +3263,31 @@ impl Tests for Checks {
     /// reads everything.
     fn reads(&self, reading: &Reading) -> Result<Vec<Reads>> {
         if text(&reading.tests, "runner")? != Some("moon") || reading.pairs.is_empty() {
+            // The tree's own runner may name checks where the branch's
+            // does not.
+            if let (Some(own), Some((_, at))) = (&reading.listing, reading.pairs.first()) {
+                passes(self.listed(at, own)?)?;
+            }
             return Ok(vec![Reads::Every; reading.pairs.len()]);
         }
         let scratch = Scratch::make(&self.runs, "reading")?;
-        let tmp = scratch.tmp();
-        let at = reading.pairs[0].1.clone();
-        let tree = ReadingTree::make(
-            &self.common,
-            &scratch.0.join("tree"),
-            &at,
-            self.runs.programs(),
-        )?;
-        let request = RunRequest {
-            place: Place {
-                name: "reading".into(),
-                path: tree.path.clone(),
-                tmp,
-                env: BTreeMap::new(),
-            },
-            revision: at,
-            required: reading.required.clone(),
-            since: None,
-            beyond: Vec::new(),
-            limit: None,
-            limits: Limits::default(),
-            tests: reading.tests.clone(),
-            command: None,
-            replay: false,
-            system: None,
-        };
-        let jobs = self.instance.jobs();
-        let env = environment(&request, jobs, &self.instance.caches);
-        let script = scratch.0.join("toolchain.sh");
-        let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.programs())?;
-        equipping.ready(Through::Reading)?;
-        Moon.reads(&equipping.context(), &reading.pairs)
+        let at = &reading.pairs[0].1;
+        let tree = self.tree_at(&scratch, at)?;
+        // A tree whose own `[tests]` differ is listed under them, in the
+        // same checkout.
+        let asked = reading.listing.as_ref();
+        if let Some(own) = asked.filter(|l| l.tests != reading.tests) {
+            passes(self.listed_at(&scratch, &tree.path, at, own)?)?;
+        }
+        let tests = &reading.tests;
+        self.asked_in(&scratch, &tree.path, at, tests, &reading.required, |cx| {
+            let place = moon::InPlace(cx);
+            let asks = moon::ListedOnce::new(&place);
+            if let Some(own) = asked.filter(|l| l.tests == reading.tests) {
+                passes(listed_under(own, |ask| ask(&asks))?)?;
+            }
+            Moon.reads_by(cx, &asks, &reading.pairs)
+        })
     }
 
     fn one_command(&self, tests: &Settings) -> Result<bool> {
@@ -3214,37 +3306,33 @@ impl Tests for Checks {
                 .collect());
         }
         let scratch = Scratch::make(&self.runs, "reading")?;
-        let tmp = scratch.tmp();
-        let tree = ReadingTree::make(
-            &self.common,
-            &scratch.0.join("tree"),
+        let tree = self.tree_at(&scratch, &of.at)?;
+        self.asked_in(
+            &scratch,
+            &tree.path,
             &of.at,
-            self.runs.programs(),
-        )?;
-        let request = RunRequest {
-            place: Place {
-                name: "reading".into(),
-                path: tree.path.clone(),
-                tmp,
-                env: BTreeMap::new(),
-            },
-            revision: of.at.clone(),
-            required: of.required.clone(),
-            since: None,
-            beyond: Vec::new(),
-            limit: None,
-            limits: Limits::default(),
-            tests: of.tests.clone(),
-            command: None,
-            replay: false,
-            system: None,
-        };
-        let jobs = self.instance.jobs();
-        let env = environment(&request, jobs, &self.instance.caches);
-        let script = scratch.0.join("toolchain.sh");
-        let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.programs())?;
-        equipping.ready(Through::Reading)?;
-        Moon.tasks_of(&equipping.context(), &of.required, of.run_alone)
+            &of.tests,
+            &of.required,
+            |cx| Moon.tasks_of(cx, &of.required, of.run_alone),
+        )
+    }
+
+    /// moon's own list in a tree of `at` made as the affected reading makes
+    /// one; a runner that names no checks is asked nothing, and no tree is
+    /// made.
+    fn listed(&self, at: &sluice_seams::Rev, listing: &Listing) -> Result<Listed> {
+        if text(&listing.tests, "runner")? != Some("moon") {
+            return listed_under(listing, |_| unreachable!("asked of no moon"));
+        }
+        let scratch = Scratch::make(&self.runs, "reading")?;
+        let tree = self.tree_at(&scratch, at)?;
+        self.listed_at(&scratch, &tree.path, at, listing)
+    }
+
+    /// moon's own list in the worktree, asked as [`Tests::kept_out`] asks.
+    fn listed_in(&self, worktree: &Path, listing: &Listing) -> Result<Listed> {
+        let scratch = Scratch::make(&self.runs, "kept-out")?;
+        self.listed_at(&scratch, worktree, &sluice_seams::Rev::new(""), listing)
     }
 
     /// `equip.working_copy` equipped through `equip.through` in a scratch
@@ -3274,6 +3362,7 @@ impl Tests for Checks {
             tests: equip.tests.clone(),
             command: None,
             replay: false,
+            listing: None,
             system: None,
         };
         let jobs = self.instance.jobs();
@@ -3310,6 +3399,131 @@ impl Tests for Checks {
             _ => command_timed(&meta, &ended),
         })
     }
+}
+
+/// What a tree's list says of `listing`, moon asked through what `ask`
+/// gives where its `[tests]` name moon. One command names no checks, so
+/// nothing is asked; and a runner sluice does not know lists nothing, in a
+/// round's own words, which each round would refuse the tree with.
+fn listed_under(
+    listing: &Listing,
+    ask: impl FnOnce(&dyn Fn(&dyn moon::Asks) -> Result<Listed>) -> Result<Listed>,
+) -> Result<Listed> {
+    match text(&listing.tests, "runner")? {
+        Some("moon") => ask(&|asks| Moon.listed_by(asks, &listing.entries)),
+        Some("command") => Ok(Listed::NotAsked),
+        None => Ok(Listed::Refused(NO_RUNNER.into())),
+        Some(other) => Ok(Listed::Refused(unknown_runner(other))),
+    }
+}
+
+/// `listed`, an error where the tree does not pass.
+fn passes(listed: Listed) -> Result<()> {
+    match listed.refused() {
+        Some(refused) => Err(refused.into()),
+        None => Ok(()),
+    }
+}
+
+/// Why `[tests]` with no runner start nothing.
+const NO_RUNNER: &str = "[tests] names no runner: \"moon\" or \"command\"";
+
+/// Why `[tests]` whose runner is `other` start nothing.
+fn unknown_runner(other: &str) -> String {
+    format!("[tests] runner = {other:?} names no runner: \"moon\" or \"command\"")
+}
+
+impl Checks {
+    /// A worktree of `at` made in `scratch` for the runner to be asked in,
+    /// gone as it is dropped.
+    fn tree_at(&self, scratch: &Scratch, at: &sluice_seams::Rev) -> Result<ReadingTree> {
+        ReadingTree::make(
+            &self.common,
+            &scratch.0.join("tree"),
+            at,
+            self.runs.programs(),
+        )
+    }
+
+    /// `ask` of the runner in the working copy `path` at `at`, equipped for
+    /// reading by `tests` as a run's place is, the run's environment
+    /// included, with the toolchain's script in `scratch`: outside any
+    /// executor, taking no place and admitted against no bound.
+    fn asked_in<T>(
+        &self,
+        scratch: &Scratch,
+        path: &Path,
+        at: &sluice_seams::Rev,
+        tests: &Settings,
+        required: &[String],
+        ask: impl FnOnce(&Context) -> Result<T>,
+    ) -> Result<T> {
+        let request = RunRequest {
+            place: Place {
+                name: "reading".into(),
+                path: path.to_path_buf(),
+                tmp: scratch.tmp(),
+                env: BTreeMap::new(),
+            },
+            revision: at.clone(),
+            required: required.to_vec(),
+            since: None,
+            beyond: Vec::new(),
+            limit: None,
+            limits: Limits::default(),
+            tests: tests.clone(),
+            command: None,
+            replay: false,
+            listing: None,
+            system: None,
+        };
+        let jobs = self.instance.jobs();
+        let env = environment(&request, jobs, &self.instance.caches);
+        let script = scratch.0.join("toolchain.sh");
+        let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.programs())?;
+        equipping.ready(Through::Reading)?;
+        ask(&equipping.context())
+    }
+
+    /// What the working copy `path` at `at` lists of `listing`, equipped by
+    /// the listing's own `[tests]`.
+    fn listed_at(
+        &self,
+        scratch: &Scratch,
+        path: &Path,
+        at: &sluice_seams::Rev,
+        listing: &Listing,
+    ) -> Result<Listed> {
+        listed_under(listing, |ask| {
+            self.asked_in(scratch, path, at, &listing.tests, &[], |cx| {
+                ask(&moon::InPlace(cx))
+            })
+        })
+    }
+}
+
+/// Copy into `dir` the archive in `from` of each check of `tasks` that ran
+/// and passed, `<key>.tar.gz`. A key that is no plain name, an archive that
+/// is no regular file, such as a link that a check left, and a check with no
+/// archive are passed over.
+fn archives_of(tasks: &[sluice_seams::TaskResult], from: &Path, dir: &Path) -> Result<()> {
+    let passed = tasks.iter().filter(|t| {
+        t.outcome == sluice_seams::Outcome::Pass
+            && matches!(t.source, sluice_seams::Source::Ran { .. })
+            && !t.hash.is_empty()
+            && t.hash.bytes().all(|b| b.is_ascii_alphanumeric())
+    });
+    for t in passed {
+        let name = format!("{}.tar.gz", t.hash);
+        let archive = from.join(&name);
+        if !std::fs::symlink_metadata(&archive).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
+        std::fs::copy(&archive, dir.join(&name))
+            .with_context(|| format!("keeping {}", archive.display()))?;
+    }
+    Ok(())
 }
 
 /// Where the moon run `run`, recorded as `meta`, keeps its manifests, which
@@ -3389,6 +3603,7 @@ fn killed_for_memory(mut report: RunReport, kill: &crate::cgroups::MemoryKill) -
                 task,
                 reason: reason.clone(),
                 key: None,
+                file: None,
             }),
     );
     report
@@ -3410,6 +3625,7 @@ fn command_result(meta: &Meta, ended: &Ended) -> (Vec<TaskResult>, Vec<NotRun>) 
                 task: t.clone(),
                 reason: not_run_reason(code),
                 key: None,
+                file: None,
             })
             .collect();
         return (Vec::new(), not_run);
@@ -3452,6 +3668,7 @@ fn could_not_start(meta: &Meta, why: &str) -> Vec<NotRun> {
             task: t.clone(),
             reason: why.to_string(),
             key: None,
+            file: None,
         })
         .collect()
 }
@@ -4039,6 +4256,40 @@ mod tests {
         })
     }
 
+    /// A log longer than what is kept of it is given by its end, and whole
+    /// where it is asked for so.
+    #[test]
+    fn a_long_log_is_whole_where_it_is_asked_for_so() {
+        crate::in_kit(|kit, programs| {
+            use sluice_seams::Tests as _;
+            let (host, checks) = checks_of(&kit, &programs, "run-logs-whole");
+            let long = format!("first{}last", "x".repeat(sluice_seams::LOG_LIMIT));
+            let place = host.dir("place");
+            let run = left_run(&checks, "p1", "command", &place, &[("out.log", &long)]);
+            let end = checks.logs(&run, &[]).unwrap().run.unwrap();
+            assert!(end.len() == sluice_seams::LOG_LIMIT && end.ends_with("last"));
+            let whole = checks.whole_logs(&run, &[]).unwrap().run.unwrap();
+            assert!(whole == long);
+        })
+    }
+
+    /// A lost run that began before this host process did was lost with the
+    /// one that ran it; one that this process ran was lost alone.
+    #[test]
+    fn a_run_from_before_this_process_is_lost_with_its_host() {
+        crate::in_kit(|kit, programs| {
+            use sluice_seams::Tests as _;
+            let (host, checks) = checks_of(&kit, &programs, "run-host-ended");
+            let run = left_run(&checks, "p1", "moon", &host.dir("place"), &[]);
+            let started = checks.runs().dir("p1").join("started");
+            let now = (chrono::Utc::now() + chrono::TimeDelta::seconds(1)).to_rfc3339();
+            for (at, with_its_host) in [(now.as_str(), false), ("2026-01-01T00:00:00.000Z", true)] {
+                std::fs::write(&started, at).unwrap();
+                assert_eq!(checks.lost_with_its_host(&run).unwrap(), with_its_host);
+            }
+        })
+    }
+
     /// A run whose folder, or its request, is gone answers no output, and
     /// never fails the round that asks.
     #[test]
@@ -4188,6 +4439,84 @@ mod tests {
         }
     }
 
+    /// A host with no pool of a kind bound reads none of that kind's jobs as
+    /// waiting: it says that it cannot ask the pool, and what to do.
+    #[test]
+    fn a_host_that_cannot_ask_a_pool_says_so_of_each_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let checks = Checks::new(
+            dir.path(),
+            "sluice".into(),
+            Instance::from_file(None, 4).unwrap(),
+            crate::programs::Programs::of_command().unwrap(),
+        );
+        let kind = ("github".to_string(), Setting::Text(String::new()));
+        let words = checks.cannot_ask("github").expect("no pool is bound");
+        assert!(words.contains("under [forge]"), "{words}");
+        let job = checks.job(&kind, &BTreeMap::new(), "pool/forge/1", None);
+        assert_eq!(job.unwrap_err().to_string(), words);
+        let revision = sluice_seams::Rev::new("b".repeat(40));
+        let handed = checks.handed(&Asked {
+            kind: &kind,
+            signer: &kind,
+            remote: None,
+            of: crate::pool_hand_over::Of {
+                claim: "pool/forge/1",
+                branch: "main",
+                revision: &revision,
+                system: None,
+                checks: &[],
+                bases: &[],
+                sinces: &[],
+            },
+        });
+        assert_eq!(handed.unwrap_err().to_string(), words);
+        let named = Named("forge", Default::default());
+        let checks = checks.with_pool("github", Box::new(named));
+        assert_eq!(checks.cannot_ask("github"), None);
+    }
+
+    /// A run keeps the archive of each check that ran and passed, by its
+    /// key, and no other file of moon's folder.
+    #[test]
+    fn a_run_keeps_the_archives_of_its_passed_checks() {
+        use sluice_seams::{Outcome, Source, TaskResult};
+        let from = tempfile::tempdir().unwrap();
+        let task = |hash: &str, outcome: Outcome, source: Source| TaskResult {
+            task: format!("a:{hash}"),
+            hash: hash.into(),
+            outcome,
+            source,
+            took_ms: None,
+            attempts: None,
+            tests: None,
+            figures: Default::default(),
+        };
+        let ran = || Source::Ran { host: "h".into() };
+        let replayed = Source::Replayed { from_run_at: None };
+        let tasks = [
+            task("aa11", Outcome::Pass, ran()),
+            task("bb22", Outcome::Fail, ran()),
+            task("cc33", Outcome::Pass, replayed),
+            task("dd44", Outcome::Pass, ran()),
+            task("ee55", Outcome::Pass, ran()),
+            task("../aa11", Outcome::Pass, ran()),
+        ];
+        for key in ["aa11", "bb22", "cc33", "ff66"] {
+            std::fs::write(from.path().join(format!("{key}.tar.gz")), key).unwrap();
+        }
+        // ee55's is a link, and dd44 has none.
+        std::os::unix::fs::symlink("/etc/hosts", from.path().join("ee55.tar.gz")).unwrap();
+        let into = tempfile::tempdir().unwrap();
+        let dir = into.path().join("files");
+        archives_of(&tasks, from.path(), &dir).unwrap();
+        let kept: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(kept, ["aa11.tar.gz"]);
+    }
+
     /// The command runner's one check reads every change, asked of nothing.
     #[test]
     fn the_command_runner_reads_every_check() {
@@ -4208,6 +4537,7 @@ mod tests {
                     required: vec!["true".into()],
                     tests,
                     pairs: vec![(Rev::new("a"), Rev::new("b"))],
+                    listing: None,
                 })
                 .unwrap();
             assert_eq!(reads, [Reads::Every]);
@@ -4215,8 +4545,8 @@ mod tests {
     }
 
     /// A pool's launch, job and wake go to the launcher bound for its kind,
-    /// a job with the pool's runners; a kind no launcher is bound for reads
-    /// its jobs as waiting and refuses a launch naming the kind.
+    /// a job with the pool's runners; a kind no launcher is bound for
+    /// reads none of its jobs and refuses a launch, each naming the kind.
     #[test]
     fn a_pool_is_reached_by_its_kind() {
         crate::in_kit(|_kit, programs| {
@@ -4229,49 +4559,47 @@ mod tests {
                 programs.clone(),
             )
             .with_pool("github", Box::new(Named("actions", calls.clone())))
-            .with_pool("codebuild", Box::new(Named("fleet", calls.clone())));
+            .with_pool("another", Box::new(Named("fleet", calls.clone())));
             let kind = |k: &str| (k.to_string(), Setting::Text(String::new()));
-            let runners =
-                BTreeMap::from([("linux-x64".to_string(), "sluice-run-linux-x64".to_string())]);
+            let runners = BTreeMap::from([("linux-x64".to_string(), "ubuntu-24.04".to_string())]);
             let launch = |k: &str, claim: &str| sluice_seams::Launch {
                 pool: k.into(),
                 kind: kind(k),
-                signer: kind("kms"),
-                runner: "sluice-run-linux-x64".into(),
+                signer: kind("ssh"),
+                runner: "ubuntu-24.04".into(),
                 remote: Some("origin".into()),
                 branch: "main".into(),
-                candidate: "c3".into(),
+                base: sluice_seams::Rev::new("ba5e"),
+                candidate: Some("c3".into()),
                 combination: sluice_seams::Rev::new("c0ffee"),
+                checks: vec!["#gate".into()],
+                since: None,
                 system: Some("linux-x64".into()),
+                no_replay: false,
                 claim: claim.into(),
             };
-            checks
-                .launch(&launch("codebuild", "pool/codebuild/4"))
-                .unwrap();
+            checks.launch(&launch("another", "pool/another/4")).unwrap();
             checks.launch(&launch("github", "pool/forge/5")).unwrap();
             checks
-                .job(&kind("codebuild"), &runners, "pool/codebuild/4", None)
+                .job(&kind("another"), &runners, "pool/another/4", None)
                 .unwrap();
             checks
                 .job(&kind("github"), &runners, "pool/forge/5", None)
                 .unwrap();
-            checks.wake(&kind("codebuild"), "main", None).unwrap();
+            checks.wake(&kind("another"), "main", None).unwrap();
             assert_eq!(
                 *calls.locked(),
                 [
-                    "fleet launch pool/codebuild/4",
+                    "fleet launch pool/another/4",
                     "actions launch pool/forge/5",
-                    "fleet job pool/codebuild/4 [\"sluice-run-linux-x64\"]",
-                    "actions job pool/forge/5 [\"sluice-run-linux-x64\"]",
+                    "fleet job pool/another/4 [\"ubuntu-24.04\"]",
+                    "actions job pool/forge/5 [\"ubuntu-24.04\"]",
                     "fleet wake main",
                 ]
             );
-            assert_eq!(
-                checks
-                    .job(&kind("gitlab"), &runners, "pool/gl/1", None)
-                    .unwrap(),
-                sluice_seams::Job::Queued
-            );
+            let e = checks.job(&kind("gitlab"), &runners, "pool/gl/1", None);
+            let e = format!("{:#}", e.unwrap_err());
+            assert!(e.contains("cannot ask a pool of kind gitlab"), "{e}");
             let e = format!(
                 "{:#}",
                 checks.launch(&launch("gitlab", "pool/gl/1")).unwrap_err()
@@ -4952,6 +5280,7 @@ mod tests {
             tests,
             command: None,
             replay: false,
+            listing: None,
             system: None,
         }
     }
@@ -5442,7 +5771,6 @@ mod tests {
             caches,
             expire_after: sluice_core::EXPIRE_AFTER,
             telemetry: None,
-            aws: Default::default(),
             managed: false,
             clones: Default::default(),
             early_check: None,
@@ -6378,6 +6706,145 @@ mod tests {
         })
     }
 
+    /// A run is refused by its tree's own list once its checkout is equipped
+    /// for reading, before anything is planned, set up or started: an entry
+    /// no task gives, and moon refusing to list, in its words. A list that
+    /// passes is read once for the check and the plan. A tree whose own
+    /// `[tests]` differ is listed under them first. The other three
+    /// questions answer the same, and one command is asked for no list.
+    #[test]
+    fn a_refused_list_starts_no_task() {
+        crate::in_kit(|kit, _| {
+            use std::os::unix::process::ExitStatusExt as _;
+            let host = Host::new(kit.state(), "settings-list");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            // moon lists its tasks, or refuses to where `refuses` is set.
+            let refuses = std::sync::Arc::new(std::sync::Mutex::new(false));
+            let (mut answer, refuse) = (moon_answers(asked.clone()), refuses.clone());
+            fake.running(move |c, input| {
+                let mut out = answer(c, input)?;
+                if said(c) == "moon query tasks" && *refuse.lock().unwrap() {
+                    out.status = std::process::ExitStatus::from_raw(1 << 8);
+                    out.stderr = b"app/moon.yml: unknown field\n".to_vec();
+                }
+                Ok(out)
+            });
+            // What was asked of the host since the last look, git's own
+            // calls for a reading's checkout left out.
+            let asks = || {
+                let mut asked = asked.lock().unwrap();
+                asked.retain(|a| !a.starts_with("git"));
+                std::mem::take(&mut *asked)
+            };
+            let start = |name: &str, entries: &[&str], own: Option<Settings>| {
+                let mut request = moon_run(&host, name);
+                request.listing = Some(Listing {
+                    entries: entries.iter().map(|e| e.to_string()).collect(),
+                    tests: own.unwrap_or_else(|| request.tests.clone()),
+                });
+                let part = checks
+                    .hold(
+                        RunKind::Queue,
+                        "main",
+                        &sluice_seams::DeclaredCost::EVEN_SHARE,
+                    )
+                    .unwrap()
+                    .expect("a part of the room");
+                let started = checks.start(&request, part).map_err(|e| {
+                    sluice_seams::settings_refused(&e)
+                        .unwrap_or_else(|| panic!("{e:#}"))
+                        .clone()
+                });
+                (started, checks.runs().dir(name).join("request.json"))
+            };
+            use sluice_seams::SettingsRefused::{Missing, Refused};
+            let mut listed_once = TOOLCHAIN_AND_VERSION.to_vec();
+            listed_once.push("moon query tasks");
+
+            let (run, made) = start("missing", &["app:test", "#nope", "app:gone"], None);
+            assert_eq!(
+                run.unwrap_err(),
+                Missing(vec!["#nope".into(), "app:gone".into()])
+            );
+            assert!(!made.exists(), "a refused list starts nothing");
+            assert_eq!(asks(), listed_once);
+
+            *refuses.lock().unwrap() = true;
+            let words = "app/moon.yml: unknown field";
+            let (run, made) = start("refused", &["app:test"], None);
+            assert_eq!(run.unwrap_err(), Refused(words.into()));
+            assert!(!made.exists());
+            assert_eq!(asks(), listed_once);
+            *refuses.lock().unwrap() = false;
+
+            // It passes: one list for the check and the plan.
+            let (run, made) = start("passes", &["app:test"], None);
+            run.unwrap();
+            assert!(made.exists());
+            let once = asks();
+            assert_eq!(
+                once.iter().filter(|a| *a == "moon query tasks").count(),
+                1,
+                "{once:?}"
+            );
+
+            // The tree's own `[tests]`, with no toolchain, are entered first;
+            // a runner sluice does not know is refused, asking nothing.
+            let own = || Some(equipped_by("moon", false));
+            let (run, made) = start("own", &["app:gone"], own());
+            assert_eq!(run.unwrap_err(), Missing(vec!["app:gone".into()]));
+            assert!(!made.exists());
+            assert_eq!(asks(), listed_once[1..]);
+            start("own-passes", &["app:test"], own()).0.unwrap();
+            let both = asks();
+            assert_eq!(both[..3], listed_once[1..]);
+            assert_eq!(both[3..7], listed_once[..]);
+            let (run, _) = start("unknown", &[], Some(equipped_by("make", false)));
+            assert!(matches!(run.unwrap_err(), Refused(w) if w.contains("\"make\"")));
+            assert_eq!(asks(), [""; 0]);
+
+            // In a scratch checkout, a worktree, and with a reading.
+            let listing = |runner: &str| Listing {
+                entries: vec!["app:gone".into()],
+                tests: equipped_by(runner, false),
+            };
+            let gone = Listed::Given {
+                missing: vec!["app:gone".into()],
+            };
+            let at = Rev::new("head");
+            let worktree = moon_run(&host, "worktree").place.path;
+            assert_eq!(checks.listed(&at, &listing("moon")).unwrap(), gone);
+            assert_eq!(checks.listed_in(&worktree, &listing("moon")).unwrap(), gone);
+            asks();
+            let reading = |branch: &str, tree: &str| {
+                checks.reads(&Reading {
+                    required: vec!["app:test".into()],
+                    tests: equipped_by(branch, false),
+                    pairs: vec![(Rev::new("base"), at.clone())],
+                    listing: Some(listing(tree)),
+                })
+            };
+            for branch in ["moon", "command"] {
+                let e = reading(branch, "moon").unwrap_err();
+                assert_eq!(
+                    sluice_seams::settings_refused(&e),
+                    Some(&Missing(vec!["app:gone".into()]))
+                );
+                let asked = asks();
+                assert_eq!(asked.last().unwrap(), "moon query tasks", "{asked:?}");
+            }
+
+            let command = listing("command");
+            assert_eq!(checks.listed(&at, &command).unwrap(), Listed::NotAsked);
+            let in_it = checks.listed_in(&worktree, &command).unwrap();
+            assert_eq!(in_it, Listed::NotAsked);
+            reading("command", "command").unwrap();
+            assert_eq!(asks(), [""; 0]);
+        })
+    }
+
     /// An equip keeps nothing once it answers: the scratch directory its
     /// toolchain ran in, among the check seam's runs, is gone, and nothing
     /// of its own is left there.
@@ -6431,7 +6898,7 @@ mod tests {
     #[test]
     fn two_equips_at_once_in_one_process_each_have_their_own_scratch() {
         use std::sync::{Arc, Condvar, Mutex};
-        use weir_resident::children::{Call, Ended, Run};
+        use weir_resident::children::{Call, Ended, Halt, Run};
         /// Answers as [`moon_answers`] does, but holds each toolchain until
         /// both are running, and keeps where each ran. Unlike the fake
         /// host's, its calls run side by side.
@@ -6440,7 +6907,7 @@ mod tests {
             met: Condvar,
         }
         impl Run for Meeting {
-            fn output(&self, call: Call) -> std::io::Result<Ended> {
+            fn output(&self, call: Call, _: &Halt) -> std::io::Result<Ended> {
                 let command = call.command();
                 if said(command).starts_with("devenv") {
                     let tmp = command

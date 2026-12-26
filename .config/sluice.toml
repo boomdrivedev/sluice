@@ -30,7 +30,7 @@ github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }
 [pools.forge]
 github = { workflow = ".github/workflows/sluice.yml", action = "75d2ebbfb17e05ddce3367d74c13dc93c9114bbe" } # v2.0.0
 signer = "forge"
-# proto installs no Nix, so nix:build runs on the hosts alone.
+# proto installs no Nix, so the nix checks run on the hosts alone.
 setup = "proto"
 runners = { pool-macos-arm64 = "macos-15", linux-x64 = "ubuntu-24.04", linux-arm64 = "ubuntu-24.04-arm" }
 
@@ -65,7 +65,6 @@ require = [
   "cli:dist-aarch64-linux",
   "cli:dist-aarch64-darwin",
   "site:archive",
-  "nix:build",
 ]
 systems = ["macos-arm64"]
 batch = true

@@ -25,18 +25,19 @@ one cause exactly when all three are the same (148; record 0082).
 - **THEN** both are one cause, whose command is `git -C /home/me/app
   update-ref refs/heads/main <revision> <revision>`
   (`the_same_command_with_other_revisions_is_one_cause` in
-  `crates/sluice-conformance/tests/refused_writes.rs`)
+  `crates/sluice-conformance/tests/conformance/refused_writes.rs`)
 
 #### Scenario: An abbreviated revision is kept as written
 
 - **WHEN** the command is `git branch -f main 8079db3`
 - **THEN** its cause's command is `git branch -f main 8079db3`
-  (`command_of` unit tests in `crates/sluice-core/src/refused_writes.rs`)
+  (`command_of` unit tests in
+  `crates/sluice-core/src/refused_writes.rs`)
 
 #### Scenario: Two hosts
 
 - **WHEN** the same command is refused on `build-1` and on `build-2`,
-  whose state is the same branch's on its remote
+  for the same branch of one remote
 - **THEN** they are two causes, one per host
   (`two_hosts_are_two_causes`)
 
@@ -57,38 +58,14 @@ cause's `times`, set its `last` to when it was refused, and set its
   third's, and the third's `from` and `to`
   (`one_line_for_a_cause_refused_three_times`)
 
-### Requirement: The count is kept in the branch's state
-
-Each standing cause SHALL be kept in the branch's `branch.json`, under
-`refused_writes`, with `host`, `ref`, `command`, `times`, `first`,
-`last`, `from` and `to`, `to` being `null` for a deletion. Nothing SHALL
-count a cause from the log's lines. A part of the log closing, or the
-log's lines being anywhere but the live state, SHALL change no cause and
-nothing status or the overview shows of it (131, 132; rule core.41).
-
-#### Scenario: The log moved aside
-
-- **WHEN** a command has been refused twice on `bolt/x` and its
-  `log.jsonl` is then moved to `log/1.jsonl`, as a part's close moves it
-- **THEN** `sluice status bolt/x --json` still gives its cause with
-  `times` 2 (`a_refused_writes_count_is_in_the_state_not_the_log` in
-  `crates/sluice/tests/protect.rs`)
-
-#### Scenario: Records written before
-
-- **WHEN** a branch's `branch.json` has no `refused_writes` and its log
-  holds `protected` lines with no `host`
-- **THEN** it reads with no cause standing, and the lines read as before
-  (`records_written_before_refused_writes_still_read`)
-
 ### Requirement: A cause stands until a day passes with none of its writes refused
 
-A cause SHALL stand while less than a day has passed since its `last`.
-A cause that no longer stands SHALL be shown nowhere. The first write
-of the branch's state that changes something after its day SHALL take
-it out and log `protected-ended` with its `host`, `ref`, `command`,
-`times`, `first` and `last`, at its `last` and a day. A write of it
-refused later SHALL open it anew, logged as its first was (148).
+A cause SHALL stand while less than a day has passed since its `last`. A
+cause that no longer stands SHALL be shown nowhere. The first change of
+the branch's records after its day SHALL take it out and log
+`protected-ended` with its `host`, `ref`, `command`, `times`, `first`
+and `last`, at its `last` and a day. A write of it refused later SHALL
+open it anew, logged as its first was (148).
 
 #### Scenario: Refused again within the day
 
@@ -148,7 +125,7 @@ the host, `times`, `first`, `last` and the last write's revisions, or
   host's main to each landing itself: stop what runs these`; and
   `--json` carries `refused_writes` with that cause
   (`status_shows_the_writes_its_protection_refused` in
-  `crates/sluice/tests/cli.rs`)
+  `crates/sluice/tests/in_process/cli.rs`)
 
 #### Scenario: None standing
 
@@ -196,7 +173,7 @@ more: sluice status <branch>` (26, 148).
 ### Requirement: The overview's document carries them
 
 `sluice overview --json` SHALL give each branch `refused_writes`, as
-status lists them, read from the live state alone, so every host's
+status lists them, read from the branch's records, so every host's
 reader, watch and follower gives them, and `[]` where none stand (26,
 129, 131).
 
@@ -211,8 +188,6 @@ reader, watch and follower gives them, and `[]` where none stand (26,
 - **WHEN** `sluice run` reads the queue on the host and a watch follows
   its document
 - **THEN** the watch's document gives `main` the same `refused_writes`
-  (`a_followers_overview_carries_refused_writes` in
-  `crates/sluice/tests/overview_watch.rs`)
 
 ### Requirement: Nothing is decided from a refused write
 
@@ -231,9 +206,9 @@ core.14).
 The site's commands page and the setup skill SHALL tell an operator, and
 a tool that watches the host, to read refused writes from `sluice
 overview --json`'s `branches[].refused_writes`, or `sluice status
-<branch> --json`'s `refused_writes`, and never from `log.jsonl` or
-`branch.json` (148; the user, 2026-11-05). What the pages say is kept by
-their writers and reviewers; no task reads them (principle 16; core.21).
+<branch> --json`'s `refused_writes` (148; the user, 2026-11-05). What
+the pages say is kept by their writers and reviewers; no task reads them
+(principle 16; core.21).
 
 #### Scenario: The pages say where
 
@@ -241,3 +216,18 @@ their writers and reviewers; no task reads them (principle 16; core.21).
   and the traps of the remote branches profile
 - **THEN** each names `refused_writes` and says not to read the log for
   them
+
+### Requirement: The count is kept in the branch's records
+
+Each standing cause SHALL be kept in the branch's records with its
+`host`, `ref`, `command`, `times`, `first`, `last`, `from` and `to`,
+`to` being `null` for a deletion. Nothing SHALL count a cause from the
+log's lines, and the age of a log line SHALL change no cause and nothing
+that status or the overview shows of it (131, 132; rule core.41).
+
+#### Scenario: The line is far back in the log
+
+- **WHEN** a command has been refused twice on `bolt/x`, and more log
+  lines than a status reads came after its `protected` line
+- **THEN** `sluice status bolt/x --json` still gives its cause with
+  `times` 2

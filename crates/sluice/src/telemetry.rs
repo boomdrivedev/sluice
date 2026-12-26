@@ -5,8 +5,9 @@
 //! `OTEL_EXPORTER_OTLP_*` variables say
 //! (`sluices-telemetry-is-the-hosts-own-setting`). A command's own choice
 //! is for that command alone, over the table ([`Settings::choose`]).
-//! Telemetry decides nothing: an exporter that fails is silent, and nothing
-//! reads it back.
+//! Telemetry decides nothing, and nothing reads it back. An exporter that
+//! cannot be built is said once on stderr, with its signal and why
+//! ([`Exporters::build`]), and one that fails to send is silent.
 //!
 //! OpenTelemetry's own settings turn it, or one signal, off again, as its
 //! SDK environment variables specification reads them: `OTEL_SDK_DISABLED`
@@ -44,7 +45,9 @@ use opentelemetry::propagation::{Extractor, TextMapPropagator};
 use opentelemetry::trace::{SpanContext, SpanId, TraceContextExt, TraceId, TracerProvider as _};
 use opentelemetry::InstrumentationScope;
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
-use opentelemetry_otlp::{LogExporter, MetricExporter, Protocol, SpanExporter, WithExportConfig};
+use opentelemetry_otlp::{
+    ExporterBuildError, LogExporter, MetricExporter, Protocol, SpanExporter, WithExportConfig,
+};
 use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::logs::{self, LogProcessor, SdkLogRecord, SdkLoggerProvider};
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
@@ -802,6 +805,62 @@ fn tls() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
+/// The exporter of each signal, for a command and for `sluice host` alike:
+/// none for a signal that is off, or whose exporter could not be built.
+struct Exporters {
+    traces: Option<SpanExporter>,
+    metrics: Option<MetricExporter>,
+    logs: Option<LogExporter>,
+}
+
+impl Exporters {
+    /// The exporters of the signals `on`, each sending where `settings`
+    /// say. The one place that builds any, so no signal's fault can go
+    /// unsaid: those that could not be built are said in one line on
+    /// stderr, each signal with why, and whoever asked goes on without
+    /// them.
+    fn build(settings: &Settings, on: Signals) -> Exporters {
+        tls();
+        let mut unbuilt: Vec<String> = Vec::new();
+        let mut failed = |signal: &str, e: ExporterBuildError| {
+            unbuilt.push(format!("{signal} ({e})"));
+        };
+        let traces = on.traces.then(|| {
+            settings
+                .to(SpanExporter::builder().with_http(), "traces")
+                .build()
+        });
+        let traces = traces.and_then(|b| b.map_err(|e| failed("traces", e)).ok());
+        let metrics = on.metrics.then(|| {
+            settings
+                .to(MetricExporter::builder().with_http(), "metrics")
+                .build()
+        });
+        let metrics = metrics.and_then(|b| b.map_err(|e| failed("metrics", e)).ok());
+        let logs = on.logs.then(|| {
+            settings
+                .to(LogExporter::builder().with_http(), "logs")
+                .build()
+        });
+        let logs = logs.and_then(|b| b.map_err(|e| failed("logs", e)).ok());
+        if !unbuilt.is_empty() {
+            // An address can hold a credential, and a value a line's end.
+            let secrets = crate::scrub::Scrub::new(settings.env.iter().cloned());
+            let why = secrets.scrub(&unbuilt.join(", "));
+            let why: Vec<&str> = why.lines().map(str::trim).collect();
+            say(&format!(
+                "sluice: warning: telemetry cannot send {}",
+                why.join(" ")
+            ));
+        }
+        Exporters {
+            traces,
+            metrics,
+            logs,
+        }
+    }
+}
+
 impl Telemetry {
     /// Export from here on as `settings` say: each signal only while they
     /// leave it on, as the service they name, with the resource they give
@@ -818,29 +877,18 @@ impl Telemetry {
         for name in settings.callers_otlp(std::env::vars_os().map(|(name, _)| name)) {
             std::env::remove_var(name);
         }
-        let spans = match settings.signals.traces {
-            true => Some(
-                settings
-                    .to(SpanExporter::builder().with_http(), "traces")
-                    .build()?,
-            ),
-            false => None,
-        };
-        let exporter = match settings.signals.logs {
-            true => Some(
-                settings
-                    .to(LogExporter::builder().with_http(), "logs")
-                    .build()?,
-            ),
-            false => None,
-        };
-        Telemetry::start_with(settings, spans, exporter)
+        let Exporters {
+            traces,
+            metrics,
+            logs,
+        } = Exporters::build(settings, settings.signals);
+        Telemetry::begin(settings, traces, metrics, logs)
     }
 
     /// Telemetry that sends its spans to `spans` and its logs to
     /// `exporter`, each dropped where its signal is off, and its metrics as
-    /// `settings` say: what [`Telemetry::start`] starts with the exporters
-    /// it builds.
+    /// `settings` say: [`Telemetry::start`] with those two exporters in
+    /// place of its own.
     pub fn start_with<S, E>(
         settings: &Settings,
         spans: Option<S>,
@@ -850,25 +898,21 @@ impl Telemetry {
         S: opentelemetry_sdk::trace::SpanExporter + 'static,
         E: logs::LogExporter + 'static,
     {
-        tls();
-        let metrics = match settings.signals.metrics {
-            true => Some(
-                settings
-                    .to(MetricExporter::builder().with_http(), "metrics")
-                    .build()?,
-            ),
-            false => None,
+        let metrics = Signals {
+            traces: false,
+            logs: false,
+            ..settings.signals
         };
-        Telemetry::begin(settings, spans, metrics, exporter)
+        let built = Exporters::build(settings, metrics);
+        Telemetry::begin(settings, spans, built.metrics, exporter)
     }
 
     /// The providers of the signals `settings` leave on, and a subscriber
     /// that layers only theirs: a signal turned off is never built, so
-    /// nothing of it is made or sent. With traces off no span has a
-    /// trace, so a run gets no `TRACEPARENT` and a failure's record names
-    /// no span. With none left on, telemetry is off as if never asked
-    /// for: no subscriber, [`on`] false and nothing said, since the host
-    /// turned it off itself.
+    /// nothing of it is made or sent, and one whose exporter could not be
+    /// built is off from here on. With traces off no span has a trace, so
+    /// a run gets no `TRACEPARENT` and a failure's record names no span. With none left on, telemetry is off as if never asked
+    /// for: no subscriber and [`on`] false.
     fn begin<S, E>(
         settings: &Settings,
         spans: Option<S>,
@@ -951,7 +995,14 @@ impl Telemetry {
             sluice_core::life::set_step(send_step);
             let _ = TRACER.set(t.tracer("sluice"));
         }
-        let _ = SENT.set(settings.clone());
+        let _ = SENT.set(Settings {
+            signals: Signals {
+                traces: traces.is_some(),
+                metrics: metrics.is_some(),
+                logs: logs.is_some(),
+            },
+            ..settings.clone()
+        });
         ON.store(true, Ordering::SeqCst);
         Ok(Telemetry {
             traces,
@@ -1188,11 +1239,23 @@ pub fn scoped<T>(settings: &Settings, f: impl FnOnce() -> T) -> T {
         settings: None,
         tracer: None,
     };
-    let on = settings.signals;
-    if !settings.send || !(on.traces || on.logs) {
+    let built = settings.send.then(|| {
+        let own = Signals {
+            metrics: false,
+            ..settings.signals
+        };
+        Exporters::build(settings, own)
+    });
+    let built = built.filter(|b| b.traces.is_some() || b.logs.is_some());
+    let Some(Exporters {
+        traces: spans,
+        logs: exporter,
+        ..
+    }) = built
+    else {
         let none = tracing::subscriber::NoSubscriber::default();
         return tracing::subscriber::with_default(none, || run(off, Box::new(f)));
-    }
+    };
     let named = settings.resource();
     let resource = match named.reads_environment {
         true => Resource::builder(),
@@ -1205,41 +1268,23 @@ pub fn scoped<T>(settings: &Settings, f: impl FnOnce() -> T) -> T {
             .map(|(k, v)| opentelemetry::KeyValue::new(k, v)),
     )
     .build();
-    let traces = on
-        .traces
-        .then(|| {
-            settings
-                .to(SpanExporter::builder().with_http(), "traces")
-                .build()
-                .ok()
-        })
-        .flatten()
-        .map(|spans| {
-            SdkTracerProvider::builder()
-                .with_batch_exporter(spans)
-                .with_resource(resource.clone())
-                .build()
-        });
-    let logs = on
-        .logs
-        .then(|| {
-            settings
-                .to(LogExporter::builder().with_http(), "logs")
-                .build()
-                .ok()
-        })
-        .flatten()
-        .map(|e| {
-            SdkLoggerProvider::builder()
-                .with_log_processor(Scrub::new(
-                    settings.logs,
-                    settings.limit,
-                    settings.env.iter().cloned(),
-                ))
-                .with_batch_exporter(e)
-                .with_resource(resource)
-                .build()
-        });
+    let traces = spans.map(|spans| {
+        SdkTracerProvider::builder()
+            .with_batch_exporter(spans)
+            .with_resource(resource.clone())
+            .build()
+    });
+    let logs = exporter.map(|e| {
+        SdkLoggerProvider::builder()
+            .with_log_processor(Scrub::new(
+                settings.logs,
+                settings.limit,
+                settings.env.iter().cloned(),
+            ))
+            .with_batch_exporter(e)
+            .with_resource(resource)
+            .build()
+    });
     let bridge = logs.as_ref().map(|l| {
         OpenTelemetryTracingBridge::new(l).with_filter(filter_fn(|m| {
             m.is_event() && (m.target() == OUTPUT || *m.level() <= tracing::Level::WARN)
@@ -1254,7 +1299,14 @@ pub fn scoped<T>(settings: &Settings, f: impl FnOnce() -> T) -> T {
         )
         .with(bridge);
     let scoped = Scoped {
-        settings: Some(settings.clone()),
+        settings: Some(Settings {
+            signals: Signals {
+                traces: traces.is_some(),
+                logs: logs.is_some(),
+                ..settings.signals
+            },
+            ..settings.clone()
+        }),
         tracer,
     };
     let ran = tracing::subscriber::with_default(subscriber, || run(scoped, Box::new(f)));
@@ -1976,6 +2028,67 @@ mod tests {
             assert_eq!(chosen.collector(), None, "{table:?}");
             assert!(chosen.callers_otlp(names()).is_empty(), "{table:?}");
         }
+    }
+
+    /// telemetry's "An address that no exporter takes": a command under
+    /// telemetry of its own, and a process that starts its own, each say in
+    /// one line every signal that could not be built with why, and go on as
+    /// with no telemetry. A signal that is off is not named.
+    #[test]
+    fn a_signal_that_cannot_be_sent_is_said_in_one_line() {
+        let sends = |traces, logs| {
+            let table = HostTelemetry {
+                send: Some(true),
+                collector: Some("http://no such host:4318".into()),
+                traces: Some(traces),
+                logs: Some(logs),
+                ..HostTelemetry::default()
+            };
+            choose(Choices::default(), Some(&table), &[])
+        };
+        let names = |line: &str| {
+            let named = ["traces (", "metrics (", "logs ("];
+            named.map(|signal| line.matches(signal).count())
+        };
+        for (traces, logs, named) in [
+            (true, Logs::Tail, [1, 0, 1]),
+            (true, Logs::Off, [1, 0, 0]),
+            (false, Logs::Tail, [0, 0, 1]),
+        ] {
+            let ((ran, sent), said) =
+                capturing(|| scoped(&sends(traces, logs), || (7, run_env(&[("a", "b")]))));
+            assert_eq!(ran, 7, "the command does its work");
+            assert!(sent.is_empty(), "its checks are given none: {sent:?}");
+            let [line] = &said[..] else {
+                panic!("one line: {said:?}");
+            };
+            assert_eq!(names(line), named, "{line}");
+            assert!(
+                line.contains("no such host") && !line.contains('\n'),
+                "{line}"
+            );
+        }
+        // What a process that starts its own builds, `sluice host` too.
+        let settings = sends(true, Logs::Tail);
+        let (built, said) = capturing(|| Exporters::build(&settings, settings.signals));
+        let (traces, metrics, logs) = (built.traces, built.metrics, built.logs);
+        assert!(traces.is_none() && metrics.is_none() && logs.is_none());
+        let telemetry = Telemetry::begin(&settings, traces, metrics, logs);
+        assert!(!telemetry.expect("sluice host goes on").sends_metrics());
+        let [line] = &said[..] else {
+            panic!("one line: {said:?}");
+        };
+        assert_eq!(names(line), [1, 1, 1], "{line}");
+        // Telemetry that is off builds nothing, and nothing is said.
+        let quiet = choose(
+            Choices {
+                otel: Some(false),
+                ..Choices::default()
+            },
+            None,
+            &[],
+        );
+        assert_eq!(capturing(|| scoped(&quiet, || 7)), (7, Vec::new()));
     }
 
     fn choose(choices: Choices, table: Option<&HostTelemetry>, env: &[(&str, &str)]) -> Settings {

@@ -1,9 +1,9 @@
-//! The way to a remote: the three calls the `pushed refs` profile makes to
-//! it, a fetch, a push and a listing, one try each. The real way is git,
-//! [`Git`]; a unit test's fake moves refs and objects between repositories
-//! built in its own process, so the logic around the calls, sluice's retries
-//! and credentials, how records are laid out as refs and how a refusal is
-//! read, is proven with no process
+//! The way to a remote: the calls the `pushed refs` profile makes to it, a
+//! fetch, a push of one ref or of several together, and a listing, one try
+//! each. The real way is git, [`Git`]; a unit test's fake moves refs and
+//! objects between repositories built in its own process, so the logic around
+//! the calls, sluice's retries and credentials, how records are laid out as
+//! refs and how a refusal is read, is proven with no process
 //! (`logic-is-tested-as-units-and-few-tests-run-the-binary@aaa03cb1719c`).
 //! Each call answers as git does, with its exit, what it printed and whether
 //! its limit came first, so the profile reads every way's answer the same.
@@ -19,6 +19,7 @@ use gix::bstr::ByteSlice as _;
 
 use super::{command, FETCH_HELD_VAR};
 use crate::identity::{Credentials, ASKED_VAR, PASSWORD_VAR, USERNAME_VAR};
+use crate::profiles::lead_ref;
 
 /// One call to a remote, as git makes it after its own flags.
 #[derive(Clone, Copy, Debug)]
@@ -39,6 +40,11 @@ pub enum Call<'a> {
         refspec: &'a str,
         lease: Option<(&'a str, &'a str)>,
     },
+    /// `git push --porcelain --no-verify --atomic
+    /// --force-with-lease=<ref>:<expected>... <remote> <refspecs>`: each
+    /// step moves its ref from what its lease names, and all move or none
+    /// does ([`lead_ref::line`]).
+    Together { steps: &'a [lead_ref::Step] },
     /// `git ls-remote --refs <remote> <patterns>`: each ref whose whole
     /// name a pattern matches, `*` matching any run of characters.
     List { patterns: &'a [&'a str] },
@@ -70,6 +76,7 @@ impl Call<'_> {
                 line.push(remote.into());
                 line.push(refspec.to_string());
             }
+            Call::Together { steps } => line = lead_ref::line(remote, steps),
             Call::List { patterns } => {
                 line.extend(["ls-remote", "--refs"].map(String::from));
                 line.push(remote.into());
@@ -190,7 +197,7 @@ impl Transport for Git {
         // command and has an exit.
         let ended = self
             .0
-            .ended(weir_resident::children::Call::new("git", cmd).with_limit(reach.limit))
+            .ended(weir_resident::children::Call::new("git", cmd, reach.limit))
             .with_context(|| format!("running git {}", args.join(" ")))?;
         let status = ended
             .status

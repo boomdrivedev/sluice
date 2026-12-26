@@ -685,10 +685,10 @@ impl Resident {
         let mut stop = d.command(dir);
         stop.args(["host", "--stop"]);
         let child = tokio::runtime::Handle::current()
-            .block_on(
-                d.kit()
-                    .serve(Call::new("sluice", c), Call::new("sluice", stop)),
-            )
+            .block_on(d.kit().serve(
+                Call::new("sluice", c, sluice::programs::LONGEST),
+                Call::new("sluice", stop, sluice::programs::LONGEST),
+            ))
             .expect("the resident starts");
         Resident { child, err }
     }
@@ -1023,7 +1023,10 @@ fn daemon_of(kit: &Kit, d: &OnDisk, copy: &Path) -> weir_resident::children::Chi
     let mut stop = Command::new(copy);
     stop.args(["host", "--stop"]).env_clear().envs(env);
     let child = tokio::runtime::Handle::current()
-        .block_on(kit.serve(Call::new("sluice", c), Call::new("sluice", stop)))
+        .block_on(kit.serve(
+            Call::new("sluice", c, sluice::programs::LONGEST),
+            Call::new("sluice", stop, sluice::programs::LONGEST),
+        ))
         .expect("the daemon starts");
     let paths = d.client(d.repo.dir()).paths().clone();
     support::Watched::new(kit).until_holds(&paths.version(), &format!("\"pid\":{}", child.pid()));
@@ -1197,6 +1200,9 @@ fn an_attached_host_process_outlives_its_queue() {
             },
         )
         .unwrap();
+        let mut text = std::fs::read_to_string(&file).unwrap();
+        text.push_str("\n[registered_repositories]\nd1 = []\n");
+        std::fs::write(&file, text).unwrap();
         let a = d.session("a");
         let id = queued_live(&d, &a);
         held.began();
@@ -1357,6 +1363,62 @@ pub(crate) fn drive_store_events(d: &OnDisk, drive: &str) -> Vec<(String, serde_
     events
 }
 
+/// The line of each check result that `sluice_local` holds, in the order
+/// they were recorded, read as [`drive_store_events`] reads its events.
+pub(crate) fn recorded_results(d: &OnDisk) -> Vec<serde_json::Value> {
+    let stores = sluice_store::drive::Stores::new(
+        &d.state.join("sluice/host"),
+        d.kit().tasks(),
+        sluice_store::drive::SPOKEN,
+        sluice::store_build(),
+    );
+    let rows = stores
+        .rows(
+            &sluice_store::drive::Drive::local(),
+            r#"select "line" from "check_results" order by "n", "place""#,
+        )
+        .expect("the drive's store opens and its results read");
+    tokio::runtime::Handle::current().block_on(stores.shut());
+    rows.iter()
+        .map(|row| {
+            let line = row["line"].as_str().expect("a result's line");
+            serde_json::from_str(line).unwrap_or_else(|e| panic!("{line}: {e}"))
+        })
+        .collect()
+}
+
+/// The events that say a submission's life, in their order. None says that a
+/// combination passed: the ends of its runs do.
+const LIFE: [&str; 5] = [
+    "v8.WorkSubmitted",
+    "v8.CombinationFormed",
+    "v8.RunFinished",
+    "v8.LandingStarted",
+    "v8.LandingCompleted",
+];
+
+/// The repository that the first submission among `events` is of.
+fn submitted_repository(events: &[(String, serde_json::Value)]) -> String {
+    events
+        .iter()
+        .find(|(name, _)| name == "v8.WorkSubmitted")
+        .and_then(|(_, args)| args["repository"].as_str())
+        .expect("a submission names its repository")
+        .to_owned()
+}
+
+/// The submissions among `events`, by their numbers: the store's
+/// order gives those, from the first number on.
+fn numbered(events: &[(String, serde_json::Value)]) -> Vec<(u64, &serde_json::Value)> {
+    let first = events
+        .iter()
+        .find(|(name, _)| name == "v8.SubmissionNumberingStarted")
+        .and_then(|(_, args)| args["first_submission_number"].as_u64())
+        .expect("the first number");
+    let came = events.iter().filter(|(name, _)| name == "v8.WorkSubmitted");
+    (first..).zip(came.map(|(_, args)| args)).collect()
+}
+
 /// The events of sluice's store of the host of `d`'s host,
 /// `host/stores/sluice_host/`, which belongs to no drive, opened as
 /// `sluice host` opens it, read once no host process holds it.
@@ -1389,8 +1451,10 @@ pub(crate) fn host_store_events(d: &OnDisk) -> Vec<(String, serde_json::Value)> 
 /// and then one that names none. While the first's check runs, a second
 /// `sluice host` on the same state folder ends at once, and the first
 /// holds the store. Once the host stops, `host/stores/sluice_d1/` holds
-/// the first's events and `host/stores/sluice_local/` the second's, each
-/// with its outcome's delivery and none of the other's.
+/// the delivery of the first's outcome and `host/stores/sluice_local/` the
+/// second's, and neither holds the other's. The branch's own drive, `local`
+/// for a repository that no drive registers, holds what was decided of
+/// both, the first with the drive that it names.
 #[test]
 fn the_drives_store_beside_the_host_process() {
     support::in_kit(|kit| {
@@ -1420,35 +1484,63 @@ fn the_drives_store_beside_the_host_process() {
         held.go();
         lands(&d, d.repo.dir(), unnamed);
         stopped(&d);
-        for (drive, id) in [("d1", named_id), ("local", unnamed)] {
-            let all = drive_store_events(&d, drive);
-            assert!(
-                all.iter().any(|(name, _)| name == "v4.Delivery"),
-                "{drive}: its outcome's delivery: {all:?}"
-            );
-            let events: Vec<_> = all
-                .into_iter()
-                .filter(|(name, _)| name.starts_with("v1."))
+        let local = drive_store_events(&d, "local");
+        let named = drive_store_events(&d, "d1");
+        let repository = submitted_repository(&local);
+        for (events, drive, id) in [(&named, "d1", named_id), (&local, "local", unnamed)] {
+            let keys: Vec<&str> = events
+                .iter()
+                .filter(|(name, _)| name == "v4.Delivery")
+                .filter_map(|(_, args)| args["key"].as_str())
                 .collect();
-            let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+            let landed = format!("{repository}:main:{id}:landed");
+            assert_eq!(keys, [landed.as_str()], "{drive}: {events:?}");
+        }
+        assert!(
+            !named.iter().any(|(name, _)| name.starts_with("v8.")),
+            "d1 decides nothing: {named:?}"
+        );
+        let said: Vec<&(String, serde_json::Value)> = local
+            .iter()
+            .filter(|(name, _)| LIFE.contains(&name.as_str()))
+            .collect();
+        let names: Vec<&str> = said.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, [LIFE, LIFE].concat(), "{said:?}");
+        let numbered = numbered(&local);
+        for (of, id, drive) in [
+            (&said[..5], named_id, serde_json::json!("d1")),
+            (&said[5..], unnamed, serde_json::Value::Null),
+        ] {
+            let [submitted, formed, finished, landing, landed] = [0, 1, 2, 3, 4].map(|n| &of[n].1);
+            assert!(numbered.contains(&(id, submitted)), "{of:?}");
+            assert_eq!(submitted["drive_id"], drive, "{of:?}");
+            let submission = &submitted["submission_id"];
             assert_eq!(
-                names,
-                ["v1.Submitted", "v1.Combined", "v1.Judged", "v1.Landed"],
-                "{drive}: {events:?}"
+                formed["submission_ids"],
+                serde_json::json!([submission]),
+                "{of:?}"
             );
-            assert_eq!(events[0].1["submission"], id, "{drive}");
-            assert_eq!(
-                events[1].1["submissions"],
-                serde_json::json!([id]),
-                "{drive}"
-            );
-            assert_eq!(
-                events[3].1["submissions"],
-                serde_json::json!([id]),
-                "{drive}"
-            );
+            let run = local.iter().find(|(name, args)| {
+                name == "v8.RunPlanned" && args["run_id"] == finished["run_id"]
+            });
+            let (_, run) = run.expect("the run was planned");
+            assert_eq!(run["combination_id"], formed["combination_id"], "{of:?}");
+            let commits = landing["commits"].as_array().unwrap();
+            assert_eq!(commits.len(), 1, "{of:?}");
+            assert_eq!(commits[0]["submission_id"], *submission, "{of:?}");
+            assert_eq!(landed["landing_id"], landing["landing_id"], "{of:?}");
         }
     });
+}
+
+/// A `sluice daemon` of `d`, once it listens: a read starts no host, and a
+/// `sluice host` ends a moment after its last work, so a test that reads
+/// after a landing keeps one running.
+fn kept(kit: &Kit, d: &OnDisk) -> Resident {
+    let socket = d.client(d.repo.dir()).paths().socket.clone();
+    let daemon = Resident::start(d, d.repo.dir(), "daemon");
+    support::until_path(kit, &socket, true);
+    daemon
 }
 
 /// Submission `id`'s delivery number, as its status in `dir` gives it.
@@ -1471,23 +1563,19 @@ fn delivery_number(d: &OnDisk, dir: &Path, id: u64) -> u64 {
 fn a_landing_is_a_delivery_in_its_drives_store() {
     support::in_kit(|kit| {
         let d = OnDisk::new(&kit, "delivery-store", POLICY);
+        let mut daemon = kept(&kit, &d);
         let dir = d.session("a");
         let id = queued_live(&d, &dir);
         lands(&d, d.repo.dir(), id);
         let before = delivery_number(&d, &dir, id);
-        stopped(&d);
-        let mut host = Resident::start(&d, d.repo.dir(), "host");
+        daemon.stop();
+        let mut daemon = kept(&kit, &d);
         let again = delivery_number(&d, &dir, id);
         assert_eq!(again, before, "the number stands across a restart");
-        host.stop();
+        daemon.stop();
         ends(&d);
         let events = drive_store_events(&d, "local");
-        let repository = events
-            .iter()
-            .find(|(name, _)| name == "v1.Submitted")
-            .and_then(|(_, args)| args["repository"].as_str())
-            .expect("the submission's event names its repository")
-            .to_owned();
+        let repository = submitted_repository(&events);
         let key = format!("{repository}:main:{id}:landed");
         let deliveries: Vec<_> = events
             .iter()
@@ -1514,7 +1602,7 @@ fn a_drives_deliveries_are_read_after_the_host_starts_again() {
         ));
         lands(&d, d.repo.dir(), id);
         stopped(&d);
-        let mut host = Resident::start(&d, d.repo.dir(), "host");
+        let mut daemon = kept(&kit, &d);
         let out = sluice_in(&d, &dir, &["inbox", "--json"]);
         assert!(out.status.success(), "{}\n{}", text(&out), host_logs(&d));
         let doc: serde_json::Value =
@@ -1530,7 +1618,7 @@ fn a_drives_deliveries_are_read_after_the_host_starts_again() {
             doc["outcomes"][0]["delivery"]["key"],
             format!("{id}:landed").as_str()
         );
-        host.stop();
+        daemon.stop();
     });
 }
 
@@ -1552,6 +1640,7 @@ fn a_drives_deliveries_are_read_after_the_host_starts_again() {
 fn a_landing_is_read_handed_over_and_confirmed_through_the_host() {
     support::in_kit(|kit| {
         let d = OnDisk::new(&kit, "delivery-read", POLICY);
+        let mut daemon = kept(&kit, &d);
         let dir = d.session("a");
         let id = queued_live(&d, &dir);
         lands(&d, d.repo.dir(), id);
@@ -1609,14 +1698,9 @@ fn a_landing_is_read_handed_over_and_confirmed_through_the_host() {
             "{again}"
         );
 
-        stopped(&d);
+        daemon.stop();
         let events = drive_store_events(&d, "local");
-        let repository = events
-            .iter()
-            .find(|(name, _)| name == "v1.Submitted")
-            .and_then(|(_, args)| args["repository"].as_str())
-            .expect("the submission's event names its repository")
-            .to_owned();
+        let repository = submitted_repository(&events);
         let full = format!("{repository}:main:{key}");
         let reader = format!("{repository}:unit/a");
         let under: Vec<_> = events
@@ -1644,12 +1728,15 @@ fn a_landing_is_read_handed_over_and_confirmed_through_the_host() {
 }
 
 /// The main path of `sluice status`, through the real `sluice host`: with no
-/// host process running and `main` on origin holding a submission another host
-/// queued, which this host has never fetched, `sluice status <id> --json`
-/// starts no host process, says that none runs and exits 3
-/// (`a-read-of-sluice-changes-nothing`). Once a wait holds the host process and
-/// its first reading settled, the status shows the submission as that reading
-/// found it; the status itself reads no record and asks origin nothing. A
+/// host process running, a submission landed on origin's `main`, and on origin
+/// a branch that another host pushed, which this host has never fetched,
+/// `sluice status <id> --json` starts no host process, says that none runs and
+/// exits 3 (`a-read-of-sluice-changes-nothing`). Once a wait holds the host
+/// process and its first reading settled, `sluice refresh` makes the one call
+/// to origin, which brings the other host's branch, and the status shows the
+/// submission from the store; neither the wait nor the status asks origin
+/// anything
+/// (`sluice-host-alone-fetches-and-only-when-an-act-asks@5d623c27eb02`). A
 /// client of another tool that speaks the protocol, starting no sluice command,
 /// gets on the socket what `sluice status main` prints
 /// (`flume-has-a-resident@49876bc5c73c`). In a folder in no repository, a
@@ -1658,18 +1745,29 @@ fn a_landing_is_read_handed_over_and_confirmed_through_the_host() {
 fn a_status_is_read_from_the_host_process() {
     support::in_kit(|kit| {
         let (origin, d) = on_origin(&kit, "status-first-reading");
-        let other = OnDisk::with_repo(
-            &kit,
-            "status-first-reading-other",
-            support::Repo::clone_of(&kit, &origin, "status-first-reading-other"),
-        );
-        std::fs::create_dir_all(other.config.join("sluice")).unwrap();
-        std::fs::copy(
-            d.config.join("sluice/config.toml"),
-            other.config.join("sluice/config.toml"),
-        )
-        .unwrap();
-        let id = queued(&other, "theirs");
+        // Landed, and a round after it that clears what it left on origin, so
+        // the next host process has nothing of its own to push.
+        let id = queued(&d, "ours");
+        let number = id.to_string();
+        for args in [["wait", number.as_str()], ["step", "main"]] {
+            let out = d.sluice(&args);
+            assert!(out.status.success(), "{}", text(&out));
+        }
+        stopped(&d);
+        // The floor of the round's own fetch, which a restart keeps, has
+        // passed.
+        std::fs::remove_dir_all(d.repo.dir().join(".git/sluice-fetched")).unwrap();
+        let other = support::Repo::clone_of(&kit, &origin, "status-first-reading-other");
+        let theirs = other.branch("side", "main", &[("side.txt", Some("side\n"))]);
+        other.git(&["push", "-q", "origin", "side"]);
+        // `side` on origin as this host last fetched it.
+        let side = || {
+            let name = "refs/remotes/origin/side";
+            let out = d
+                .repo
+                .git_raw(&["for-each-ref", "--format=%(objectname)", name]);
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
         assert_eq!(answering(&d), None, "this host's host process runs");
         let out = sluice_in(&d, d.repo.dir(), &["status", &id.to_string(), "--json"]);
         assert_eq!(out.status.code(), Some(3), "{}", text(&out));
@@ -1681,10 +1779,16 @@ fn a_status_is_read_from_the_host_process() {
         assert_eq!(answering(&d), None, "a read started a host process");
 
         // The host process held, its first reading settled, while the
-        // status and the client ask.
+        // refresh, the status and the client ask.
         let before = d.git.count();
         let mut held = subscribed(&d, FollowKind::Wait);
         document(&mut held);
+        let waited = d.git.count();
+        assert_eq!(side(), "", "fetched before the refresh");
+        let out = sluice_in(&d, d.repo.dir(), &["refresh"]);
+        assert!(out.status.success(), "{}", text(&out));
+        let refreshed = d.git.count();
+        assert_eq!(side(), theirs, "the refresh's call brought it");
         let mut c = d.command(d.repo.dir());
         c.args(["status", &id.to_string(), "--json"]);
         let (status, out) = support::run(&kit, "sluice", c);
@@ -1692,8 +1796,9 @@ fn a_status_is_read_from_the_host_process() {
         let doc: serde_json::Value =
             serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
         assert_eq!(doc["id"].as_u64(), Some(id), "{doc}");
-        assert!(doc["state"].is_string(), "{doc}");
-        let starts = d.git.parented()[before..].to_vec();
+        assert_eq!(doc["state"], "landed", "{doc}");
+        let all = d.git.parented();
+        let starts = &all[refreshed..];
         // The one git the status runs is the branch protection's look
         // at its hook.
         let own: Vec<&String> = starts
@@ -1704,12 +1809,16 @@ fn a_status_is_read_from_the_host_process() {
             .map(|(_, args)| args)
             .collect();
         assert!(own.is_empty(), "the status ran git: {own:?}");
-        assert!(
+        let asked = |starts: &[(u32, String)]| {
             starts
                 .iter()
-                .any(|(pid, args)| *pid != status && asks_a_remote(args)),
-            "no host process read origin: {starts:?}"
-        );
+                .filter(|(_, args)| asks_a_remote(args))
+                .count()
+        };
+        let (wait, refresh) = (&all[before..waited], &all[waited..refreshed]);
+        assert_eq!(asked(wait), 0, "the wait asked origin: {wait:?}");
+        assert_eq!(asked(refresh), 1, "the refresh's one call: {refresh:?}");
+        assert_eq!(asked(starts), 0, "the status asked origin: {starts:?}");
 
         let socket = d.client(d.repo.dir()).paths().socket.clone();
         let stream = UnixStream::connect(&socket).unwrap();
@@ -1752,7 +1861,7 @@ fn a_status_is_read_from_the_host_process() {
     });
 }
 
-/// `main`'s records on a bare origin, its runs signed by `a`, whose key
+/// A repository whose `main` is on a bare origin, its runs signed by `a`, whose key
 /// `d`'s host holds: the remote, and the host.
 fn on_origin(kit: &Kit, name: &str) -> (PathBuf, OnDisk) {
     use ssh_key::{Algorithm, PrivateKey};
@@ -2097,6 +2206,8 @@ fn a_daemon_keeps_running_and_lands_what_it_is_given() {
         let version = paths.named().expect("host/version");
         assert!(version.daemon, "{version:?}");
         assert_eq!(version.pid, daemon.pid(), "{}", daemon.said());
+        // The branch moves before the store holds the landing's end.
+        lands(&d, d.repo.dir(), first);
         let out = d.sluice(&["status", &first.to_string(), "--json"]);
         let status: serde_json::Value =
             serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
@@ -2135,83 +2246,83 @@ fn a_daemon_keeps_running_and_lands_what_it_is_given() {
 
 /// A machine set aside for checks, where no command of sluice's runs
 /// (`one-sluice-serves-every-repository-on-a-host@c122dfd48228`): `sluice
-/// daemon`, started in no repository, with `[clones] root` and the refresh
-/// on, takes up a `host.toml` written while it runs that registers a
-/// repository cloned under the root, runs the checks of what another host
-/// submitted to it, and lands it. The other host passes only when asked and
-/// holds no key the policy trusts, so the checks and the landing are the
-/// daemon's. It is one process throughout, and its index lists no
-/// repository at the end.
+/// daemon`, started in no repository, with `[clones] root`, takes up a
+/// `host.toml` written while it runs that registers a repository cloned
+/// under the root, runs the checks of what that drive's store holds
+/// submitted to it, and lands it. The submission was made under a host
+/// process that passed only when asked and has ended, while the drive
+/// registered the repository, so the checks and the landing are the
+/// daemon's. The index does not list the clone, so the daemon finds the work
+/// by the registered one alone, and does nothing with it before. It is one
+/// process throughout, and its index lists no repository at the end.
 #[test]
 fn a_daemon_takes_the_checks_of_a_repository_its_drive_registers() {
     support::in_kit(|kit| {
-        let (origin, d) = on_origin(&kit, "registered-elsewhere");
-        let gate = OnDisk::with_repo(
-            &kit,
-            "registered-box",
-            support::Repo::new(&kit, "registered-box"),
-        );
-        // The box's clone, made before the submission: its refresh brings
-        // what the other host submits.
+        let origin = OnDisk::new(&kit, "registered-origin", POLICY)
+            .repo
+            .bare_origin();
         let root = support::folder(&kit, "registered-box-clones");
-        support::Repo::bare_clone_of(&kit, &origin, &root.join("acme/atlas/atlas.git"));
-        // The key the policy trusts is the box's alone.
-        let theirs = d.config.join("sluice/config.toml");
-        let signing = std::fs::read_to_string(&theirs).unwrap();
-        std::fs::remove_file(&theirs).unwrap();
+        let clone = root.join("acme/atlas/atlas.git");
+        let atlas = support::Repo::bare_clone_of(&kit, &origin, &clone);
+        atlas.git(&["branch", "-q", "--no-track", "main", "origin/main"]);
+        let gate = OnDisk::with_repo(&kit, "registered-box", atlas);
         std::fs::create_dir_all(gate.config.join("sluice")).unwrap();
         std::fs::write(
             gate.config.join("sluice/config.toml"),
-            format!(
-                "{signing}\n[clones]\nroot = {:?}\nrefresh = true\nrefresh_interval = \"1m\"\n",
-                root.display().to_string()
-            ),
+            format!("[clones]\nroot = {:?}\n", root.display().to_string()),
         )
         .unwrap();
-        queued(&d, "a");
+
+        // Written whole beside its place, then moved there.
+        let file = gate.config.join("flume/accounts/acct-1/host.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let written = support::folder(&kit, "registered-box-written").join("host.toml");
+        let registers = || {
+            weir_attach::write_attachment(
+                &written,
+                &weir_attach::Attachment {
+                    host_id: "hst-21fe31dfa154a261626bf854046fd227".into(),
+                    account_id: "acct-1".into(),
+                    cloud_origin: weir_attach::Origin::of_address("http://127.0.0.1:9").unwrap(),
+                    drives: vec![weir_attach::Drive {
+                        id: "d1".into(),
+                        name: None,
+                        stores: vec![sluice_store::drive::STORE.into()],
+                    }],
+                    tools: Default::default(),
+                },
+            )
+            .unwrap();
+            let mut text = std::fs::read_to_string(&written).unwrap();
+            text.push_str("\n[registered_repositories]\nd1 = [\"acme/atlas\"]\n");
+            std::fs::write(&written, text).unwrap();
+            std::fs::rename(&written, &file).unwrap();
+        };
+        registers();
+        queued(&gate, "a");
+        stopped(&gate);
+        std::fs::remove_file(&file).unwrap();
 
         let nowhere = support::folder(&kit, "registered-box-nowhere");
         let paths = gate.client(&nowhere).paths().clone();
-        let main = origin.join("refs/heads/main");
-        let before = std::fs::read_to_string(&main).unwrap_or_default();
+        // The daemon's log is its own, and its index starts empty.
+        std::fs::remove_file(paths.dir.join("repositories")).unwrap();
+        std::fs::remove_file(paths.log()).unwrap();
+        let main = clone.join("refs/heads/main");
+        let before = std::fs::read_to_string(&main).unwrap();
         let watched = support::Watched::new(&kit);
         let daemon = Resident::start(&gate, &nowhere, "daemon");
-        watched.until_holds(&paths.log(), " started, pid ");
+        watched.until(&paths.socket, true);
         assert_eq!(answering(&gate), Some(daemon.pid()), "{}", daemon.said());
         assert_eq!(
-            std::fs::read_to_string(&main).unwrap_or_default(),
+            std::fs::read_to_string(&main).unwrap(),
             before,
             "landed before a drive registered it"
         );
 
-        // Written whole beside its place, then moved there.
-        let written = support::folder(&kit, "registered-box-written").join("host.toml");
-        weir_attach::write_attachment(
-            &written,
-            &weir_attach::Attachment {
-                host_id: "hst-21fe31dfa154a261626bf854046fd227".into(),
-                account_id: "acct-1".into(),
-                cloud_origin: weir_attach::Origin::of_address("http://127.0.0.1:9").unwrap(),
-                drives: vec![weir_attach::Drive {
-                    id: "d1".into(),
-                    name: None,
-                    stores: vec![sluice_store::drive::STORE.into()],
-                }],
-                tools: Default::default(),
-            },
-        )
-        .unwrap();
-        let mut text = std::fs::read_to_string(&written).unwrap();
-        text.push_str("\n[registered_repositories]\nd1 = [\"acme/atlas\"]\n");
-        std::fs::write(&written, text).unwrap();
-        let file = gate.config.join("flume/accounts/acct-1/host.toml");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::rename(&written, &file).unwrap();
-
+        registers();
         watched.until_other(&main, &before);
-        // Read in the origin itself, so the test calls no remote.
-        let git_dir = format!("--git-dir={}", origin.display());
-        let landed = d.repo.git(&[&git_dir, "ls-tree", "--name-only", "main"]);
+        let landed = gate.repo.git(&["ls-tree", "--name-only", "main"]);
         assert!(landed.lines().any(|f| f == "a.txt"), "{landed}");
         assert!(alive(daemon.pid()), "{}", daemon.said());
         assert_eq!(answering(&gate), Some(daemon.pid()));
@@ -2582,18 +2693,20 @@ fn a_connection_is_answered_with_no_poll_at_speed() {
     });
 }
 
-/// Another process writes the records, and its bound on speed: with a watch
-/// following a host process and nothing in play, a submission another
-/// process writes to `main`'s records, with no command telling this host
+/// Another process moves a branch, and its bound on speed: with a watch
+/// following a host process and nothing in play, a move of `main` that
+/// another process makes, with no command and no hook telling this host
 /// process, reaches the watch within two seconds of the file events'
 /// debounce. A host running other work cannot hold it: the `speed` task
 /// runs it on a quiet host, and no gate does.
 #[test]
-fn a_records_write_reaches_a_watch_by_its_file_event_at_speed() {
+fn a_moved_ref_reaches_a_watch_by_its_file_event_at_speed() {
     support::in_kit(|kit| {
-        let d = OnDisk::new(&kit, "host-records-speed", POLICY);
+        let d = OnDisk::new(&kit, "host-ref-speed", POLICY);
         d.land("a");
-        let dir = d.session("b");
+        // The commit that `main` moves to, made before the watch is quiet.
+        d.session("b");
+        let to = d.repo.rev("unit/b");
         ends(&d);
         // A watch is a read, which starts no host process
         // (`a-read-of-sluice-changes-nothing`).
@@ -2607,19 +2720,19 @@ fn a_records_write_reaches_a_watch_by_its_file_event_at_speed() {
                 "an idle repository: {more:?}"
             );
         }
-        // Another host's state folder: its submit tells another host process,
-        // which passes only when asked, and writes `main`'s records here.
-        let other = support::folder(&kit, "host-records-speed-other");
-        let mut c = d.command(&dir);
-        c.env("XDG_STATE_HOME", &other)
-            .env("SLUICE_ROUND_SLEEP", "record")
-            .args(["submit", "main", "--no-wait", "--json"]);
-        support::stops_host(&kit, &support::env_of(&c));
-        submitted(d.output(c));
+        // git runs no hook, which would ask the host process.
+        let unhooked = ["-c", "core.hooksPath=/dev/null"];
+        d.repo.git(
+            &[
+                &unhooked[..],
+                &["update-ref", "refs/heads/main", to.as_str()],
+            ]
+            .concat(),
+        );
         let written = Instant::now();
         let told = document(&mut watch);
         let took = written.elapsed();
-        assert_eq!(told["branches"][0]["depth"], 1, "{told}");
+        assert_eq!(told["branches"][0]["revision"], to.as_str(), "{told}");
         assert!(
             took < sluice::host_process::watch::DEBOUNCE + Duration::from_secs(2),
             "{took:?}"
@@ -2643,7 +2756,8 @@ fn a_records_write_reaches_a_watch_by_its_file_event_at_speed() {
 /// serving `S`, is queued, and `main` holds the session's submission and
 /// that one alone. Its release is taken, and once the host stops, sluice's
 /// store of the host, `sluice_host`, holds one `v5.WorktreeClaimed` and one
-/// `v5.WorktreeReleased` naming `released`, and `sluice_local`, which holds
+/// `v5.WorktreeReleased` naming `released`, with nothing else but the
+/// submitters it keeps, and `sluice_local`, which holds
 /// the session's submission, holds no event of a claim
 /// (`a-claim-is-an-event-of-sluices-store-of-the-host@f0ccd8ebd752`).
 #[test]
@@ -2770,7 +2884,13 @@ fn a_claimed_worktree_takes_only_its_submitters_submission() {
         assert_eq!(answer, Answer::Ok, "the release is taken");
 
         stopped(&d);
-        let claims = host_store_events(&d);
+        let (claims, others): (Vec<_>, Vec<_>) = host_store_events(&d)
+            .into_iter()
+            .partition(|(name, _)| name.starts_with("v5."));
+        assert!(
+            others.iter().all(|(name, _)| name.starts_with("v1.")),
+            "{others:?}"
+        );
         let names: Vec<&str> = claims.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(
             names,
@@ -2786,7 +2906,7 @@ fn a_claimed_worktree_takes_only_its_submitters_submission() {
         assert_eq!(released["why"], "released", "{released}");
         let local = drive_store_events(&d, "local");
         assert!(
-            local.iter().any(|(name, _)| name == "v1.Submitted"),
+            numbered(&local).iter().any(|(id, _)| *id == session),
             "sluice_local holds the session's submission: {local:?}"
         );
         assert!(
@@ -2985,5 +3105,126 @@ fn sluice_check_runs_a_check_at_a_landed_revision() {
         let out = sluice_in(&d, &head, &["check", "unit/w", "--check", "true"]);
         assert_eq!(out.status.code(), Some(2), "{}", text(&out));
         assert!(text(&out).starts_with("refused: "), "{}", text(&out));
+    });
+}
+
+/// A gate that requires a tag, with real moon, in a queue that tests its
+/// submissions together. `alpha:test`, one of the two tasks under the tag,
+/// fails with one submission: that one does not land, its submitter is told
+/// the check and the file with what it printed, and the good work beside it lands. The
+/// same work, mended, passes and lands.
+#[test]
+fn a_failing_check_under_a_tag_does_not_land() {
+    support::in_kit(|kit| {
+        let repo = support::moon_workspace(&kit, "resident-tag");
+        repo.write(
+            ".config/sluice.toml",
+            "[tests]\nrunner = \"moon\"\n\n[branches.main]\n\
+             require = [\"#check-fast\"]\nbatch = true\ntimeout = \"2m\"\n",
+        );
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", "policy"]);
+        let d = OnDisk::with_repo(&kit, "resident-tag", repo);
+        let main = |path: &str| d.repo.git(&["show", &format!("main:{path}")]);
+        let before = d.repo.git(&["rev-parse", "main"]);
+        // What the check printed, in the file that its submitter is told.
+        let printed = |said: &str| {
+            let log = said
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("log of alpha:test: "));
+            std::fs::read_to_string(log.unwrap_or_else(|| panic!("no log: {said}"))).unwrap()
+        };
+
+        // Alone, it fails and the branch does not move.
+        let bad = d.session_with("bad", &[("alpha/value.txt", "broken\n")]);
+        let out = sluice_in(&d, &bad, &["submit", "main"]);
+        let said = text(&out);
+        assert!(!out.status.success(), "{said}\n{}", host_logs(&d));
+        assert!(
+            said.contains("failed: alpha:test"),
+            "{said}\n{}",
+            host_logs(&d)
+        );
+        assert!(printed(&said).contains("alpha: broken"), "{said}");
+        assert_eq!(d.repo.git(&["rev-parse", "main"]), before, "{said}");
+
+        // Beside work that passes, it is sent back alone.
+        let worse = d.session_with("worse", &[("alpha/value.txt", "worse\n")]);
+        let good = d.session_with("good", &[("beta/notes.md", "more\n")]);
+        let worse_id = queued_live(&d, &worse);
+        let good_id = queued_live(&d, &good);
+        lands(&d, &good, good_id);
+        let out = sluice_in(&d, &worse, &["wait", &worse_id.to_string()]);
+        let said = text(&out);
+        assert!(!out.status.success(), "{said}\n{}", host_logs(&d));
+        assert!(said.contains("failed: alpha:test"), "{said}");
+        assert!(printed(&said).contains("alpha: worse"), "{said}");
+        assert_eq!(main("alpha/value.txt"), "ok");
+        assert_eq!(main("beta/notes.md"), "more");
+
+        // Mended, it passes under the tag and lands.
+        std::fs::write(bad.join("alpha/value.txt"), "ok\n").unwrap();
+        d.repo
+            .git(&["-C", bad.to_str().unwrap(), "commit", "-qam", "mended"]);
+        let id = queued_live(&d, &bad);
+        lands(&d, &bad, id);
+        assert_eq!(main("bad.txt"), "bad");
+    });
+}
+
+/// Two submissions are under test together, on a branch that a verdict covers.
+/// The first adds the tag `#check-tools` to the gate, with a task that reads
+/// more than it says it does. The second makes that task fail, which only a
+/// run of every check finds: it does not land.
+#[test]
+fn a_tag_that_a_landing_adds_is_run_whole_for_the_work_behind_it() {
+    support::in_kit(|kit| {
+        let repo = support::moon_workspace(&kit, "resident-added-tag");
+        let policy = |require: &str| {
+            format!(
+                "[tests]\nrunner = \"moon\"\n\n[branches.main]\n\
+                 require = [{require}]\nparallel = 2\ntimeout = \"2m\"\n"
+            )
+        };
+        repo.write(".config/sluice.toml", &policy("\"#check-fast\""));
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", "policy"]);
+        let d = OnDisk::with_repo(&kit, "resident-added-tag", repo);
+        let first = d.session_with("first", &[("alpha/notes.md", "first\n")]);
+        let id = queued_live(&d, &first);
+        lands(&d, &first, id);
+
+        // Its check of alpha lasts until both are under test.
+        let slow = "sleep 8\ngrep -qx ok value.txt\n";
+        let adds = d.session_with(
+            "adds",
+            &[
+                (
+                    ".config/sluice.toml",
+                    &policy("\"#check-fast\", \"#check-tools\""),
+                ),
+                ("alpha/test.sh", slow),
+                ("gamma/test.sh", "! grep -q broken ../beta/notes.md\n"),
+                (
+                    "gamma/moon.yml",
+                    "tasks:\n  test:\n    command: 'sh test.sh'\n    \
+                     inputs: ['test.sh', 'value.txt']\n    tags: [check-tools]\n",
+                ),
+            ],
+        );
+        // Its own check of beta lasts until the first has landed.
+        let behind = d.session_with(
+            "behind",
+            &[("beta/notes.md", "broken\n"), ("beta/test.sh", slow)],
+        );
+        let adds_id = queued_live(&d, &adds);
+        let behind_id = queued_live(&d, &behind);
+        lands(&d, &adds, adds_id);
+        let out = sluice_in(&d, &behind, &["wait", &behind_id.to_string()]);
+        let said = text(&out);
+        assert!(!out.status.success(), "{said}\n{}", host_logs(&d));
+        assert!(said.contains("failed: gamma:test"), "{said}");
+        let notes = d.repo.git(&["show", "main:beta/notes.md"]);
+        assert_eq!(notes, "notes");
     });
 }

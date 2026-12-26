@@ -10,11 +10,14 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sluice_seams::ReadRefused;
 
-use crate::records::{to_document, Event};
+use crate::host_facts::Problem;
+use crate::machine::facts::ReadFact;
+use crate::machine::Request;
+use crate::records::to_document;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refusal {
-    /// The remote its rounds could not read.
+    /// The remote its rounds could not read, or the first of the pools.
     pub remote: String,
     /// When its first round was refused.
     pub since: String,
@@ -45,6 +48,10 @@ pub enum Of {
 /// One ref asked for and what git said of its refusal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cause {
+    /// The remote or the pool that was asked.
+    pub remote: String,
+    /// How many reads met it.
+    pub times: u64,
     pub asked: String,
     pub said: String,
     /// When a round first met it.
@@ -90,18 +97,75 @@ impl Refusal {
         let met = r
             .causes
             .iter()
-            .position(|c| c.asked == read.asked && c.said == read.said);
-        let cause = match met {
+            .position(|c| c.remote == read.remote && c.asked == read.asked && c.said == read.said);
+        let mut cause = match met {
             Some(i) => r.causes.remove(i),
             None => Cause {
+                remote: read.remote.clone(),
+                times: 0,
                 asked: read.asked.clone(),
                 said: read.said.clone(),
                 at: now.into(),
                 logged: false,
             },
         };
+        cause.times += 1;
         r.causes.push(cause);
         r
+    }
+
+    /// The refusal that the problems `open`, left by a process before this
+    /// one, are: each said already, and met by no round of this one. None
+    /// where there are none.
+    pub fn left_open<'a>(open: impl Iterator<Item = &'a Problem>) -> Option<Refusal> {
+        let open: Vec<&Problem> = open.collect();
+        let first = open.first()?;
+        let cause = |p: &&Problem| Cause {
+            remote: p.asked_of.clone().unwrap_or_default(),
+            times: p.tries,
+            asked: p.asked_for.clone().unwrap_or_default(),
+            said: p.words.clone(),
+            at: p.since.clone(),
+            logged: true,
+        };
+        Some(Refusal {
+            remote: first.asked_of.clone().unwrap_or_default(),
+            since: first.since.clone(),
+            rounds: open.iter().map(|p| p.tries).max().unwrap_or_default(),
+            causes: open.iter().map(cause).collect(),
+            ended: None,
+            earlier: Vec::new(),
+        })
+    }
+
+    /// A round read `pool` again at `now`: its causes end there, and those of
+    /// another pool go on.
+    pub fn read_again_of(self, pool: &str, now: &str) -> Refusal {
+        self.ends(|c| c.remote == pool, now)
+    }
+
+    /// The causes that `which` picks end at `now`, and the others go on.
+    pub fn ends(mut self, which: impl Fn(&Cause) -> bool, now: &str) -> Refusal {
+        let (its, others): (Vec<Cause>, Vec<Cause>) = self.causes.into_iter().partition(which);
+        self.causes = others;
+        let Some(first) = its.first() else {
+            return self;
+        };
+        let ended = Refusal {
+            remote: first.remote.clone(),
+            since: its.iter().map(|c| c.at.clone()).min().unwrap_or_default(),
+            rounds: its.iter().map(|c| c.times).sum(),
+            causes: its,
+            ended: Some(now.into()),
+            earlier: std::mem::take(&mut self.earlier),
+        };
+        match self.causes.is_empty() {
+            true => ended,
+            false => Refusal {
+                earlier: vec![ended],
+                ..self
+            },
+        }
     }
 
     /// A round read the remote again at `now`: the refusal ends there.
@@ -121,52 +185,30 @@ impl Refusal {
         Some((ended - since).num_seconds().max(0) as u64)
     }
 
-    /// The lines of it not yet in the branch's log, each with when it
-    /// happened, `host`'s, in that order: the earlier refusals' first, then
-    /// a `read-refused` for each cause not logged, and a `read-again` once
-    /// it ended.
-    pub fn unwritten(&self, host: &str) -> Vec<(String, Event)> {
-        self.unwritten_as(host, Of::Remote)
-    }
-
-    /// [`Refusal::unwritten`], each line marked `intake` where this is a
-    /// refusal of the branch's intake of pull requests, and `pool` where it
-    /// is one of its pools' reads of their jobs.
-    pub fn unwritten_as(&self, host: &str, of: Of) -> Vec<(String, Event)> {
-        let (intake, pool) = (of == Of::Intake, of == Of::Pool);
-        let mut lines: Vec<(String, Event)> = self
-            .earlier
-            .iter()
-            .flat_map(|r| r.unwritten_as(host, of))
-            .collect();
+    /// What of it the branch's events do not say yet, a refusal of `of`,
+    /// each with when it happened, in that order: the earlier refusals'
+    /// first, then each cause not said, and that it is read again once it
+    /// ended.
+    pub fn unwritten(&self, of: Of) -> Vec<(String, Request)> {
+        let mut lines: Vec<(String, Request)> =
+            self.earlier.iter().flat_map(|r| r.unwritten(of)).collect();
+        let fact = |c: &Cause| ReadFact {
+            of,
+            remote: c.remote.clone(),
+            asked: c.asked.clone(),
+            said: c.said.clone(),
+            rounds: self.rounds,
+            since: self.since.clone(),
+        };
         let mut causes: Vec<&Cause> = self.causes.iter().filter(|c| !c.logged).collect();
         causes.sort_by(|a, b| a.at.cmp(&b.at));
-        lines.extend(causes.into_iter().map(|c| {
-            (
-                c.at.clone(),
-                Event::ReadRefused {
-                    host: host.into(),
-                    remote: self.remote.clone(),
-                    asked: c.asked.clone(),
-                    said: c.said.clone(),
-                    intake,
-                    pool,
-                },
-            )
-        }));
-        if let Some(ended) = &self.ended {
-            lines.push((
-                ended.clone(),
-                Event::ReadAgain {
-                    host: host.into(),
-                    remote: self.remote.clone(),
-                    since: self.since.clone(),
-                    stood: self.stood().unwrap_or(0),
-                    rounds: self.rounds,
-                    intake,
-                    pool,
-                },
-            ));
+        lines.extend(
+            causes
+                .into_iter()
+                .map(|c| (c.at.clone(), Request::ReadRefused(fact(c)))),
+        );
+        if let (Some(ended), Some(latest)) = (&self.ended, self.latest()) {
+            lines.push((ended.clone(), Request::ReadAgain(fact(latest))));
         }
         lines
     }
@@ -235,7 +277,7 @@ mod tests {
             ]
         );
         assert_eq!(r.latest().unwrap().asked, "refs/sluice/state/main");
-        let lines = r.unwritten("build-1");
+        let lines = r.unwritten(Of::Remote);
         assert_eq!(
             lines.iter().map(|(at, _)| at.as_str()).collect::<Vec<_>>(),
             [
@@ -260,7 +302,7 @@ mod tests {
             "2026-10-26T09:16:40Z",
         );
         let mut r = r.written().unwrap();
-        assert!(r.unwritten("build-1").is_empty());
+        assert!(r.unwritten(Of::Remote).is_empty());
         for _ in 0..11 {
             r = Refusal::refused(
                 Some(r),
@@ -268,24 +310,25 @@ mod tests {
                 "2026-10-26T09:17:00Z",
             );
         }
-        assert!(r.unwritten("build-1").is_empty());
+        assert!(r.unwritten(Of::Remote).is_empty());
         r.read_again("2026-10-26T09:46:40Z");
         r.read_again("2026-10-26T09:47:40Z");
         assert_eq!(r.stood(), Some(1800));
+        let lines = r.unwritten(Of::Remote);
+        let [(at, Request::ReadAgain(end))] = lines.as_slice() else {
+            panic!("{lines:?}");
+        };
+        assert_eq!(at, "2026-10-26T09:46:40Z");
         assert_eq!(
-            r.unwritten("build-1"),
-            [(
-                "2026-10-26T09:46:40Z".to_string(),
-                Event::ReadAgain {
-                    host: "build-1".into(),
-                    remote: "origin".into(),
-                    since: "2026-10-26T09:16:40Z".into(),
-                    stood: 1800,
-                    rounds: 12,
-                    intake: false,
-                    pool: false,
-                }
-            )]
+            end,
+            &ReadFact {
+                of: Of::Remote,
+                remote: "origin".into(),
+                asked: "refs/heads/main".into(),
+                said: NOT_FOUND.into(),
+                rounds: 12,
+                since: "2026-10-26T09:16:40Z".into(),
+            }
         );
         assert_eq!(r.written(), None);
         let again = Refusal::refused(
@@ -297,7 +340,7 @@ mod tests {
             (again.rounds, again.since.as_str()),
             (1, "2026-10-26T10:00:00Z")
         );
-        assert_eq!(again.unwritten("build-1").len(), 1);
+        assert_eq!(again.unwritten(Of::Remote).len(), 1);
     }
 
     /// `a-refused-remote-read-is-logged-once-per-cause-and-host`: a refusal
@@ -329,12 +372,12 @@ mod tests {
             (1, "2026-10-26T10:10:00Z", 2)
         );
         let lines: Vec<(String, &str)> = third
-            .unwritten("build-1")
+            .unwritten(Of::Remote)
             .into_iter()
             .map(|(at, e)| {
                 let kind = match e {
-                    Event::ReadRefused { .. } => "read-refused",
-                    Event::ReadAgain { .. } => "read-again",
+                    Request::ReadRefused(_) => "read-refused",
+                    Request::ReadAgain(_) => "read-again",
                     _ => "other",
                 };
                 (at[11..].to_string(), kind)
@@ -354,7 +397,7 @@ mod tests {
         assert_eq!(back, third);
         let kept = third.written().unwrap();
         assert!(kept.earlier.is_empty());
-        assert!(kept.unwritten("build-1").is_empty());
+        assert!(kept.unwritten(Of::Remote).is_empty());
     }
 
     /// The document round-trips as the records seam keeps it.
@@ -373,6 +416,8 @@ mod tests {
                 "since": "2026-10-26T09:16:40Z",
                 "rounds": 1,
                 "causes": [{
+                    "remote": "origin",
+                    "times": 1,
                     "asked": "refs/heads/main",
                     "said": NOT_FOUND,
                     "at": "2026-10-26T09:16:40Z",

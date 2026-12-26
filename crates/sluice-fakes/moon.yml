@@ -1,11 +1,11 @@
 $schema: 'https://moonrepo.dev/schemas/project.json'
 
-dependsOn: [seams, setup, core]
+dependsOn: [seams, setup, events, core]
 
 tasks:
   test:
     script: 'cargo nextest run -p sluice-fakes'
-    inputs: ['/crates/sluice-fakes/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    inputs: ['/crates/sluice-fakes/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-events/**/*', '/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [cargo-test, check-fast]
     options: {runFromWorkspaceRoot: true}
   # `moon run fakes:test-files -- <filter>`

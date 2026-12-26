@@ -146,7 +146,7 @@ whether or not the branch requires the task itself (149).
 #### Scenario: Failed by a task it depends on
 
 - **WHEN** `main` requires `root:integration`, and a combination's run fails `api:integration`, which it depends on, so moon skips `root:integration`
-- **THEN** the report lists `api:integration` failed, with its key and its log, and `root:integration` failed by `api:integration`, with no key, not as missing (`the_report_names_the_task_a_check_was_failed_by` in `crates/sluice-conformance/tests/reports.rs`)
+- **THEN** the report lists `api:integration` failed, with its key and its log, and `root:integration` failed by `api:integration`, with no key, not as missing (`the_report_names_the_task_a_check_was_failed_by` in `crates/sluice-conformance/tests/conformance/reports.rs`)
 
 #### Scenario: The pull request's check
 
@@ -163,7 +163,7 @@ them (C.6, 20). No other check SHALL carry such words.
 #### Scenario: A key the tree does not bear out
 
 - **WHEN** a submission is blamed on `a:test` under a key whose manifest does not hash to it
-- **THEN** the report lists `a:test` failed with its key, and with the check profile's words `a:test: the manifest under its key does not hash to it`, and no other check with words of its own (`the_report_says_why_the_tree_does_not_bear_a_key_out` in `crates/sluice-conformance/tests/unkept_proof.rs`)
+- **THEN** the report lists `a:test` failed with its key, and with the check profile's words `a:test: the manifest under its key does not hash to it`, and no other check with words of its own (`the_report_says_why_the_tree_does_not_bear_a_key_out` in `crates/sluice-conformance/tests/conformance/unkept_proof.rs`)
 
 ### Requirement: The report says why a check's pass is not signed
 
@@ -194,7 +194,7 @@ combination again.
 #### Scenario: A wait on a pass no signed result bears out
 
 - **WHEN** `#1` on `bolt/x` is blamed for a pass of `#gate` that no signer the policy trusts signed for its combination
-- **THEN** `sluice wait 1` exits 1 and prints `not signed: #gate`, then `#gate: no signed result the gate counts bears out its pass: no result of it on this combination is signed by a signer bolt/x's policy at <revision> trusts (box)`, never `not run:`, and ends with `sluice does not run the same combination again, which signs nothing new: once a host that signs as a signer the branch's policy trusts can run it, or the policy trusts the signer that ran it, the agent working in unit/a submits again` (`wait_says_why_a_pass_is_not_signed_and_what_to_do` in `crates/sluice/tests/cli.rs`)
+- **THEN** `sluice wait 1` exits 1 and prints `not signed: #gate`, then `#gate: no signed result the gate counts bears out its pass: no result of it on this combination is signed by a signer bolt/x's policy at <revision> trusts (box)`, never `not run:`, and ends with `sluice does not run the same combination again, which signs nothing new: once a host that signs as a signer the branch's policy trusts can run it, or the policy trusts the signer that ran it, the agent working in unit/a submits again` (`wait_says_why_a_pass_is_not_signed_and_what_to_do` in `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: A check that passed over quarantined failures says so
 
@@ -221,3 +221,29 @@ wait` and `sluice status <n>` SHALL say `quarantine list not read:
 
 - **WHEN** `app:test` fails on `main`, whose policy has `[quarantine]`, and the store that keeps the list cannot be read
 - **THEN** `sluice status <n>` says `failed: app:test` and `quarantine list not read:` with why
+
+### Requirement: The report names a failed settings check
+
+Where a submission's combination failed the settings check, its report
+SHALL name the settings check as what failed, with each file, line,
+gate, entry and why, and SHALL list no required check as failed for it.
+
+#### Scenario: A gate that names nothing
+
+- **WHEN** #412 failed since the gate of `main` requires
+  `#check-openspec` and no task of its tree has that tag
+- **THEN** its report gives one failure, the settings check, with
+  `.config/sluice.toml`, the entry's line, the gate `main`,
+  `#check-openspec` and why
+
+### Requirement: The report says a dropped check was not asked for
+
+Where a combination's tree dropped a required check together with its
+task, the report SHALL list that check as not asked for, saying that the
+tree's policy drops it and no task gives it.
+
+#### Scenario: A check removed with its task
+
+- **WHEN** a submission that removes `old:test` and its entry lands
+- **THEN** its report lists `old:test` as not asked for, and as neither
+  passed nor failed

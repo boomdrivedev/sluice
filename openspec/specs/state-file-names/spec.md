@@ -24,7 +24,7 @@ Linux, and every file name it writes for that worktree SHALL be at most
   `sluice status --json` under its whole path, and no file name under
   the repository's state is longer than 255 bytes
   (`exec_runs_from_a_worktree_at_a_long_path` in
-  `crates/sluice/tests/exec.rs`)
+  `crates/sluice/tests/in_process/exec.rs`)
 
 ### Requirement: A name that fits keeps its file name
 

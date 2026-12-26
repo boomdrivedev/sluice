@@ -128,8 +128,8 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use serde::{Deserialize, Serialize};
 use sluice_seams::{
     Adopted, Asked, BaseCheck, CheckedOut, Checkout, GoneRelease, LastResult, Limits, Place,
-    PreviewPlace, ReleaseFailure, ReleasePolicy, Released, Rev, RunHandle, SessionPlace, Setting,
-    Settings,
+    PreviewEnd, PreviewPlace, ReleaseFailure, ReleasePolicy, Released, Rev, RunHandle,
+    SessionPlace, Setting, Settings,
 };
 
 use crate::runs::{dir_name, flat_name, ReleaseWith, Request, Runs, SESSION};
@@ -171,6 +171,10 @@ pub trait PlaceRuns: Send + Sync {
     fn release_gone(&self, name: &str, cwd: &Path) -> Result<bool>;
     /// [`Runs::remove`].
     fn remove(&self, name: &str) -> Result<()>;
+    /// [`Runs::remove_ran`].
+    fn remove_ran(&self, name: &str) -> Result<bool> {
+        self.remove(name).map(|()| true)
+    }
     /// [`Runs::release_keeping`].
     fn release_keeping(&self, name: &str) -> Result<()>;
     /// [`Runs::remove_all_with`].
@@ -195,6 +199,9 @@ impl PlaceRuns for Runs {
     }
     fn remove(&self, name: &str) -> Result<()> {
         Runs::remove(self, name)
+    }
+    fn remove_ran(&self, name: &str) -> Result<bool> {
+        Runs::remove_ran(self, name)
     }
     fn release_keeping(&self, name: &str) -> Result<()> {
         Runs::release_keeping(self, name)
@@ -284,6 +291,9 @@ struct Made {
     /// for a caller's, and on a record an earlier sluice wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lease: Option<String>,
+    /// Why a preview ends, once its release began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end: Option<PreviewEnd>,
     /// Its scratch directory, named before it is made, under the user's own
     /// directory at a path that grows with neither the place's name nor
     /// where its checkout or the repository is.
@@ -313,6 +323,7 @@ impl Made {
             id: None,
             up: None,
             lease: None,
+            end: None,
             scratch,
         }
     }
@@ -883,6 +894,8 @@ impl Places {
             id: made.id.clone(),
             up: made.up.clone(),
             lease: made.lease.clone(),
+            end: made.end.clone(),
+            releasing: false,
         })
     }
 
@@ -951,6 +964,23 @@ impl Places {
         Ok(names)
     }
 
+    /// The checkout of the place `name`, its run's directory and what
+    /// [`Places::let_go`] lets go, removed with nothing run.
+    fn freed(&self, name: &str, made: Option<&Made>) -> Result<()> {
+        self.runs.discard(name)?;
+        if let Some(made) = made.filter(|m| m.kind != Kind::Session) {
+            match made.method.as_str() {
+                METHOD => self.remove_worktree(&self.worktree_path(name))?,
+                other => {
+                    bail!("place {name} was made by {other:?}, which this sluice cannot remove")
+                }
+            }
+        }
+        // A session's worktree stays
+        // (`a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`).
+        self.let_go(name, made)
+    }
+
     /// Let go of what a place held beyond its checkout: the scratch
     /// directory its record `made` names, the ports it names and its
     /// record. With no record, no scratch is removed: one no record names
@@ -968,6 +998,9 @@ impl Places {
             true => Some(self.lock_records()?),
             false => None,
         };
+        if let Some(made) = made {
+            self.keep_ended(made)?;
+        }
         match std::fs::remove_file(self.record(name)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
@@ -1362,12 +1395,22 @@ impl Places {
     }
 
     fn write_record(&self, name: &str, made: &Made) -> Result<()> {
-        let path = self.record(name);
-        std::fs::create_dir_all(path.parent().expect("a record has a directory"))?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(made)?)?;
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
+        write_made(&self.record(name), made)
+    }
+
+    /// Keeps the record `made` of a preview that is let go, where its end is
+    /// noted, until the store holds that end.
+    fn keep_ended(&self, made: &Made) -> Result<()> {
+        match (&made.id, &made.end) {
+            (Some(id), Some(_)) => write_made(&self.ended_record(id), made),
+            _ => Ok(()),
+        }
+    }
+
+    /// The record of the ended preview of the id `id`.
+    fn ended_record(&self, id: &str) -> PathBuf {
+        let folder = ended_dir(&self.root());
+        folder.join(format!("{}.json", flat_name(id)))
     }
 
     /// The place `name`, where its record names a checkout this host made
@@ -1567,11 +1610,30 @@ fn places_dir(name: &str) -> &'static str {
     }
 }
 
+/// Writes `made` to `path`, whole or not at all.
+fn write_made(path: &Path, made: &Made) -> Result<()> {
+    std::fs::create_dir_all(path.parent().expect("a record has a directory"))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(made)?)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Where the records of the previews that ended wait for the store to hold
+/// their ends, under `root`, a repository's `sluice` folder.
+fn ended_dir(root: &Path) -> PathBuf {
+    root.join(".previews/ended")
+}
+
 /// Every record in `.previews/` under `root`, a repository's `sluice`
 /// folder, by name.
 fn previews_under(root: &Path) -> Result<Vec<(String, Made)>> {
-    let dir = root.join(".previews");
-    let entries = match std::fs::read_dir(&dir) {
+    previews_in(&root.join(".previews"))
+}
+
+/// Every preview's record in the folder `dir`, by name.
+fn previews_in(dir: &Path) -> Result<Vec<(String, Made)>> {
+    let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e).with_context(|| format!("listing {}", dir.display())),
@@ -1602,14 +1664,18 @@ fn previews_under(root: &Path) -> Result<Vec<(String, Made)>> {
 }
 
 /// Whether a preview that this host made for the cloud's ask `asked` stands
-/// in the repository whose common directory is `common`: one of its records
+/// in the repository whose common directory is `common`, or ended there with
+/// its end still to be written: one of its records
 /// holds the ask's id and a lease, which a caller's preview has none of and
 /// one whose command failed keeps none of. Read from the records alone, with
 /// the repository bound to nothing and no process started.
 pub(crate) fn stands_for_ask(common: &Path, asked: &str) -> Result<bool> {
-    let made = previews_under(&common.join("sluice"))?;
+    let root = common.join("sluice");
+    let made = previews_under(&root)?;
+    let ended = previews_in(&ended_dir(&root))?;
     Ok(made
         .iter()
+        .chain(&ended)
         .any(|(_, m)| m.id.as_deref() == Some(asked) && m.lease.is_some()))
 }
 
@@ -1708,17 +1774,21 @@ impl Checkout for Places {
     }
 
     fn release(&self, name: &str) -> Result<()> {
+        self.release_ran(name).map(|_| ())
+    }
+
+    fn release_ran(&self, name: &str) -> Result<bool> {
         if crate::runs::is_session(name) {
             self.release_session(name, None)?;
-            return Ok(());
+            return Ok(true);
         }
         if name.starts_with(PREVIEW) {
-            self.release_preview(name, None, 0)?;
-            return Ok(());
+            self.release_preview(name, PreviewEnd::Released, 0)?;
+            return Ok(true);
         }
         // Everything started in it ends first, its release command
         // included (`a-release-ends-everything-started-in-its-place`).
-        self.runs.remove(name)?;
+        let ran = self.runs.remove_ran(name)?;
         let made = self.read_record(name)?;
         if let Some(made) = made.as_ref().filter(|m| m.kind == Kind::Made) {
             match made.method.as_str() {
@@ -1728,7 +1798,8 @@ impl Checkout for Places {
                 }
             }
         }
-        self.let_go(name, made.as_ref())
+        self.let_go(name, made.as_ref())?;
+        Ok(ran)
     }
 
     fn path(&self, name: &str) -> Result<Option<PathBuf>> {
@@ -1757,21 +1828,21 @@ impl Checkout for Places {
         // while it holds its ports; one left keeps the preview whole, its
         // run's directory with it.
         if let Some(made) = made.as_ref().filter(|m| m.kind == Kind::Preview) {
-            self.runs.end_keeping(name)?;
-            self.end_containers(name, made)?;
-        }
-        self.runs.discard(name)?;
-        if let Some(made) = made.as_ref().filter(|m| m.kind != Kind::Session) {
-            match made.method.as_str() {
-                METHOD => self.remove_worktree(&self.worktree_path(name))?,
-                other => {
-                    bail!("place {name} was made by {other:?}, which this sluice cannot remove")
-                }
+            if let Err(e) = self
+                .runs
+                .end_keeping(name)
+                .and_then(|()| self.end_containers(name, made))
+            {
+                self.keep_failure(name, &e, |_| true);
+                self.note_end(name, None)?;
+                return Err(e);
             }
         }
-        // A session's worktree stays
-        // (`a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`).
-        self.let_go(name, made.as_ref())
+        let done = self.freed(name, made.as_ref());
+        if let (Err(e), true) = (&done, name.starts_with(PREVIEW)) {
+            self.keep_failure(name, e, |tries| tries > sluice_core::step::RELEASE_RETRIES);
+        }
+        done
     }
 
     fn release_gone(&self, name: &str) -> Result<GoneRelease> {
@@ -2070,7 +2141,36 @@ impl Checkout for Places {
             .collect()
     }
 
-    fn release_preview(&self, name: &str, failed: Option<&str>, retries: u32) -> Result<bool> {
+    fn note_end(&self, name: &str, end: Option<PreviewEnd>) -> Result<()> {
+        let _lock = self.lock_records()?;
+        match self.read_record(name)? {
+            Some(mut made) if made.kind == Kind::Preview => {
+                let asked = end.as_ref().is_some_and(|end| !end.found());
+                if let Some(failure) = made.release_failed.as_mut().filter(|_| asked) {
+                    failure.stopped = false;
+                }
+                made.end = end;
+                self.write_record(name, &made)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn ended_previews(&self) -> Result<Vec<PreviewPlace>> {
+        previews_in(&ended_dir(&self.root()))?
+            .iter()
+            .map(|(name, made)| self.preview_place(name, made))
+            .collect()
+    }
+
+    fn forget_ended(&self, id: &str) -> Result<()> {
+        match std::fs::remove_file(self.ended_record(id)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn release_preview(&self, name: &str, end: PreviewEnd, retries: u32) -> Result<bool> {
         let Some(made) = self.read_record(name)? else {
             // A stop part way may have left its run: end it all the same.
             self.runs.remove(name)?;
@@ -2084,20 +2184,29 @@ impl Checkout for Places {
         // and its ports go; a release command that fails, or a container
         // left, keeps the preview, held once its tries are spent, and a
         // later try runs no release command that finished.
+        // Such a preview does not end, so its record says no more why it does;
+        // once those are done it does end, whatever of it can't go yet.
         if let Err(e) = self
             .runs
             .release_keeping(name)
             .and_then(|()| self.end_containers(name, &made))
-            .and_then(|()| self.runs.remove(name))
+        {
+            self.keep_failure(name, &e, |tries| tries > retries);
+            self.note_end(name, None)?;
+            return Err(e);
+        }
+        if let Err(e) = self
+            .runs
+            .remove(name)
+            .and_then(|()| self.remove_worktree(&self.worktree_path(name)))
+            .and_then(|()| remove_scratch(name, &made.scratch))
+            .and_then(|()| free_ports(&self.ports()?, &made.ports, &self.record(name)))
         {
             self.keep_failure(name, &e, |tries| tries > retries);
             return Err(e);
         }
-        self.remove_worktree(&self.worktree_path(name))?;
-        let tmp = made.scratch.clone();
-        remove_scratch(name, &tmp)?;
-        free_ports(&self.ports()?, &made.ports, &self.record(name))?;
-        match failed {
+        self.keep_ended(&made)?;
+        match end.failed() {
             // Kept, holding nothing, with what its command printed.
             Some(output) if made.failed.is_none() => self.write_record(
                 name,

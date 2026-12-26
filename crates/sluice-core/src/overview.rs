@@ -16,7 +16,8 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize, Serializer};
-use sluice_seams::{Rev, Snapshot, Submitter, TaskProgress};
+use sluice_seams::connected::{Connected, Presence};
+use sluice_seams::{Own, Rev, Snapshot, Submitter, TaskProgress};
 
 use crate::line::Line;
 use crate::policy::{Policy, Rules};
@@ -43,6 +44,8 @@ const RECENT_EVENTS: [&str; 3] = ["landed", "blamed", "conflict"];
 pub struct BranchRead {
     pub branch: String,
     pub snapshot: Snapshot,
+    /// What this process knows of its own lead of the branch.
+    pub own: Own,
     pub rules: Option<Rules>,
     /// The executor `[executor] kind` names; `None` names none.
     pub executor: Option<String>,
@@ -160,71 +163,43 @@ pub struct BranchView {
     /// (`each-host-reads-a-shared-branchs-records-while-another-is-unreachable`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale: Option<String>,
-    /// Where the branch's queue lives, and its move while one is written;
-    /// `None` for records with no home yet, and in a document from before it.
+    /// A decision of the branch that waits for the store's order, of which
+    /// nothing is shown yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<sluice_seams::Waits>,
+    /// Where the branch's queue is kept; `None` in a document from before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<HomeView>,
 }
 
-/// A branch's home as the overview and a status give it: `at`, `here` for
-/// this host's own files or a remote's name, and while a move is written,
-/// where to, since when, and how many combinations under test it waits for.
+/// Where a branch's queue is kept, as the overview and a status give it:
+/// `at` is the remote that the branch is on, or `here` for a branch in this
+/// host's own refs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HomeView {
     pub at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub moving: Option<MovingView>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MovingView {
-    pub to: String,
-    pub since: String,
-    /// How many combinations under test the move waits for.
-    pub waiting: usize,
 }
 
 impl HomeView {
-    /// `line`'s home, `None` where its records hold none.
-    pub fn of(line: &Line) -> Option<HomeView> {
-        let home = line.home.as_ref()?;
-        let moving = home
-            .moving
-            .as_ref()
-            .filter(|_| home.moving_to().is_some())
-            .map(|m| MovingView {
-                to: m.to.clone(),
-                since: m.since.clone(),
-                waiting: line
-                    .doc
-                    .candidates
-                    .iter()
-                    .filter(|c| c.state.under_test())
-                    .count(),
-            });
-        Some(HomeView {
-            at: home.at.clone(),
-            moving,
-        })
+    /// Of a branch on `remote`, or on none.
+    pub fn of(remote: Option<String>) -> HomeView {
+        HomeView {
+            at: remote.unwrap_or_else(|| HERE.into()),
+        }
     }
 
-    /// The line a status says it in: `on origin`,
-    /// `in this host's own files`, or
-    /// `moving to origin since <time>, waiting for <n> combinations under test`.
+    /// The line a status says it in: `on origin`, or
+    /// `in this host's own files`.
     pub fn line(&self) -> String {
-        match &self.moving {
-            Some(m) => format!(
-                "moving to {} since {}, waiting for {} combination{} under test",
-                crate::home::describe(&m.to),
-                m.since,
-                m.waiting,
-                if m.waiting == 1 { "" } else { "s" }
-            ),
-            None if self.at == crate::records::HERE => "in this host's own files".into(),
-            None => format!("on {}", self.at),
+        match self.at == HERE {
+            true => "in this host's own files".into(),
+            false => format!("on {}", self.at),
         }
     }
 }
+
+/// What [`HomeView::at`] says of a branch that is on no remote.
+const HERE: &str = "here";
 
 impl BranchView {
     /// `branch`, which could not be read, shown with the refusal `why` and
@@ -254,6 +229,7 @@ impl BranchView {
             start_failures: Vec::new(),
             unread: Some(format!("{why:#}")),
             stale: None,
+            waits: None,
             home: None,
         }
     }
@@ -418,7 +394,7 @@ impl RunView {
     /// Whether it ended passed with no job, since its combination changes
     /// nothing it reads.
     fn ran_nothing(&self) -> bool {
-        self.state.done() && self.why.as_deref() == Some(crate::step::NOTHING_READ)
+        self.state.done() && self.why.as_deref() == Some(crate::machine::checks::NOTHING_READ)
     }
 }
 
@@ -499,13 +475,14 @@ pub fn branch_view(read: BranchRead) -> Result<BranchView> {
     let BranchRead {
         branch,
         snapshot,
+        own,
         rules,
         executor,
         mut progress,
         now,
     } = read;
     let log = snapshot.files.get(LOG_FILE).cloned().unwrap_or_default();
-    let line = Line::load(&branch, snapshot)?;
+    let line = Line::load(&branch, snapshot)?.with_own(own);
     let events: Vec<LogLine> = parse_lines(&log)?;
     let started = |revision: &Rev| {
         events.iter().rev().find_map(|l| match &l.event {
@@ -595,7 +572,9 @@ pub fn branch_view(read: BranchRead) -> Result<BranchView> {
         revision: None,
         gone: false,
         version: line.version,
-        window: line.doc.window,
+        window: rules
+            .as_ref()
+            .map_or(line.doc.window, |r| line.window(r.parallel)),
         parallel: rules.as_ref().map(|r| r.parallel),
         remote: rules.as_ref().and_then(|r| r.remote.clone()),
         depth: submissions.len(),
@@ -613,7 +592,8 @@ pub fn branch_view(read: BranchRead) -> Result<BranchView> {
         start_failures: crate::start_failures::views(&line.doc, &now),
         unread: None,
         stale: None,
-        home: HomeView::of(&line),
+        waits: None,
+        home: None,
     })
 }
 
@@ -793,14 +773,30 @@ impl Sluice<'_> {
             Some(p) => p.rules_for(branch)?.cloned(),
             None => None,
         };
+        let line = Line::load(branch, snapshot.clone())?;
+        let shown = rules.clone();
         let mut view = branch_view(BranchRead {
             executor: policy.and_then(|p| p.limits.executor),
             progress: self.seams.state.progress(branch)?,
             branch: branch.to_string(),
             snapshot,
+            own: self.seams.state.own(branch)?,
             rules,
             now: self.now(),
         })?;
+        self.show_waits(&line, shown.as_ref(), &mut view.submissions);
+        for sub in view.submissions.iter_mut().filter(|s| !s.failed.is_empty()) {
+            self.explain(branch, sub);
+        }
+        for c in &mut view.candidates {
+            if let Err(e) = self.point_at_flakes(branch, &c.revision, &mut c.failed) {
+                tracing::warn!(
+                    sluice.branch = %branch,
+                    sluice.candidate = %c.revision,
+                    "reading the results of what it failed failed: {e:#}"
+                );
+            }
+        }
         let stale = self.seams.state.stale(branch);
         view.revision = match &stale {
             Some(_) => None,
@@ -809,7 +805,17 @@ impl Sluice<'_> {
         // A branch the host holds no revision of, read with no refusal, is
         // gone; its records are shown all the same.
         view.gone = stale.is_none() && view.revision.is_none();
+        if view.gone && view.at.is_none() {
+            view.at = line.doc.named.deleted_at.clone();
+        }
         view.stale = stale.map(|r| r.to_string());
+        view.waits = self.seams.state.waits(branch)?;
+        let remote = self.seams.branch.remote(branch)?;
+        if remote.is_none() {
+            // Every checkout of the branch is this host's.
+            view.held_checkouts.iter_mut().for_each(|f| f.host = None);
+        }
+        view.home = Some(HomeView::of(remote));
         view.refused_writes = crate::refused_writes::standing(&view.refused_writes, || self.now());
         Ok(view)
     }
@@ -852,35 +858,31 @@ pub struct HostView {
 }
 
 impl Sluice<'_> {
-    /// Every host serving a remote, by its last sign of life. A reader:
-    /// what this host has observed of each beat is read, never written.
-    /// The signs of life the last ask of each remote fetched.
+    /// Every host serving a remote, by its last sign of life, and whether it
+    /// is not connected for the bound.
     pub fn hosts(&self) -> Result<Vec<HostView>> {
-        let now = self.now();
+        let mut seen = Vec::new();
+        for branch in self.seams.state.branches()? {
+            seen.push(self.seams.state.connected(&branch)?);
+        }
         let mut out = Vec::new();
-        for (host, (marker, beat)) in self.seams.state.beats()? {
-            let v: serde_json::Value = serde_json::from_slice(&beat).unwrap_or_default();
-            let lapsed = match self.seams.state.observed_beat(&host)? {
-                Some((m, since)) if m == marker => crate::step::seconds_since(&since, &now)
-                    .is_some_and(|s| s >= self.peer.alive.as_secs_f64()),
-                _ => false,
-            };
-            let held = v["held"].as_u64().unwrap_or(0);
-            let bound = v["bound"].as_u64().unwrap_or(0);
+        for (host, (_, beat)) in self.seams.state.beats()? {
+            let gone = |c: &Connected| matches!(c.of(&host), Presence::NotConnected { unseen } if unseen >= self.peer.alive);
+            let lapsed = seen.iter().any(gone);
             out.push(HostView {
-                signer: v["signer"].as_str().map(str::to_string),
-                system: v["system"].as_str().map(str::to_string),
-                held,
+                signer: beat.signer,
+                system: beat.system,
+                held: beat.held,
                 room: if lapsed {
                     0
                 } else {
-                    bound.saturating_sub(held)
+                    beat.bound.saturating_sub(beat.held)
                 },
-                allocation: serde_json::from_value(v["allocation"].clone()).ok(),
-                holds: serde_json::from_value(v["holds"].clone()).ok(),
-                drained: v["drained"].as_bool() == Some(true),
+                allocation: beat.allocation,
+                holds: beat.holds,
+                drained: beat.drained,
                 lapsed,
-                at: v["at"].as_str().map(str::to_string),
+                at: beat.at,
                 host,
             });
         }
@@ -1223,6 +1225,7 @@ mod tests {
             start_failures: Vec::new(),
             unread: None,
             stale: None,
+            waits: None,
             home: None,
         }
     }
@@ -1236,6 +1239,7 @@ mod tests {
             .unwrap()
             .cloned();
         branch_view(BranchRead {
+            own: Own::default(),
             branch: "main".into(),
             snapshot: Snapshot {
                 version: 1,
@@ -1284,6 +1288,9 @@ mod tests {
                 why: none.then(|| "could not start".to_string()),
                 untaken: false,
                 never_cached: Vec::new(),
+                settings: Vec::new(),
+                unproven: Vec::new(),
+                quarantine_unread: None,
             }
         };
         let run = |state: RunState, end: Option<bool>| {
@@ -1355,7 +1362,7 @@ mod tests {
         // Its checks there passed with no job, which settles the system
         // alone, and not beside a run that still waits.
         let mut no_job = run(RunState::Closed, Some(false));
-        no_job.ended.as_mut().unwrap().why = Some(crate::step::NOTHING_READ.into());
+        no_job.ended.as_mut().unwrap().why = Some(crate::machine::checks::NOTHING_READ.into());
         let v = seen(vec![no_job.clone()]);
         assert_eq!(given(&v, 1), std::slice::from_ref(&arm64));
         for waits in [run(RunState::Closed, Some(true)), run(RunState::Open, None)] {

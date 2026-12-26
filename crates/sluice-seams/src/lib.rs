@@ -26,6 +26,11 @@
 //! [`StartFailed`], is a start that failed at a step before any check ran,
 //! which the core keeps as the queue's own fault, naming the step.
 
+pub mod connected;
+pub mod event_refused;
+mod remote;
+pub mod too_large;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -33,6 +38,12 @@ use std::time::Duration;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use sluice_events::Event;
+
+mod own;
+
+pub use own::{Own, Pushing, StoreRefused, Tries, Unfit};
+pub use remote::{RemoteSaid, RemoteWaits};
 
 /// A remote's or a forge's 5xx answer to a call, in the profile's words:
 /// its server could not answer just then, which says nothing of what it
@@ -158,7 +169,12 @@ impl StartFailed {
     /// `e` itself where the core reads it by its type, a start refused at
     /// the bound or an error it passes on.
     pub fn at(step: &str, e: anyhow::Error) -> anyhow::Error {
-        if e.is::<AtBound>() || unanswered(&e) || stopped(&e) || read_refused(&e).is_some() {
+        if e.is::<AtBound>()
+            || unanswered(&e)
+            || stopped(&e)
+            || read_refused(&e).is_some()
+            || settings_refused(&e).is_some()
+        {
             return e;
         }
         StartFailed {
@@ -181,6 +197,95 @@ impl std::error::Error for StartFailed {}
 /// The [`StartFailed`] `e` is, or that caused it.
 pub fn start_failed(e: &anyhow::Error) -> Option<&StartFailed> {
     e.chain().find_map(|c| c.downcast_ref::<StartFailed>())
+}
+
+/// One thing sluice cannot read of its own settings in a tree: the file and
+/// line it is written at, the gate and the entry it is of, and why. What a
+/// failed settings check is told by.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsRefusal {
+    /// The file's path in the tree; empty where the task runner refused to
+    /// list the tree's tasks, whose words name what it refused.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    /// The line of `file` it is written on, where one is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    /// The `[branches]` pattern whose gate it is of, where it is of one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<String>,
+    /// The required check, or the key, where it is of one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    pub why: String,
+    /// The rule of a release it breaks, by the name of the rule's claim,
+    /// where it breaks one that sluice owns. The name carries no version,
+    /// since a version changes with no change of the rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// The version of the sluice that judged it, where its package names
+    /// one: an older sluice refuses what a newer one knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sluice: Option<String>,
+}
+
+/// Where it is, then why, then its rule where it breaks one:
+/// `.config/sluice.toml line 12, the gate of main, #nope: no task of the
+/// tree has the tag nope`, with the version of the sluice that judged it,
+/// where one is known.
+impl fmt::Display for SettingsRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut at: Vec<String> = Vec::new();
+        match (self.file.is_empty(), self.line) {
+            (true, _) => {}
+            (false, Some(line)) => at.push(format!("{} line {line}", self.file)),
+            (false, None) => at.push(self.file.clone()),
+        }
+        at.extend(self.gate.iter().map(|gate| format!("the gate of {gate}")));
+        // A key of the policy, whose words begin with it, is said once.
+        at.extend(self.entry.clone().filter(|e| !self.why.starts_with(e)));
+        match at.is_empty() {
+            true => f.write_str(&self.why)?,
+            false => write!(f, "{}: {}", at.join(", "), self.why)?,
+        }
+        if let Some(version) = &self.sluice {
+            write!(f, " (judged by sluice {version})")?;
+        }
+        match &self.rule {
+            Some(rule) => write!(f, " ({rule})"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A run whose tree the settings check refused by the task runner's own
+/// list, before any task of it was planned or started
+/// ([`RunRequest::listing`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsRefused {
+    /// The entries asked about that no task of the tree gives.
+    Missing(Vec<String>),
+    /// The runner ran and refused to list the tree's tasks, in its words.
+    Refused(String),
+}
+
+impl fmt::Display for SettingsRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SettingsRefused::Missing(entries) => {
+                write!(f, "no task of the tree gives {}", entries.join(", "))
+            }
+            SettingsRefused::Refused(words) => f.write_str(words),
+        }
+    }
+}
+
+impl std::error::Error for SettingsRefused {}
+
+/// The [`SettingsRefused`] `e` is, or that caused it.
+pub fn settings_refused(e: &anyhow::Error) -> Option<&SettingsRefused> {
+    e.chain().find_map(|c| c.downcast_ref::<SettingsRefused>())
 }
 
 /// What a reader of the results log asks for: keys, a check's task and the
@@ -398,6 +503,10 @@ pub struct BaseCheck {
     pub more_commits: usize,
 }
 
+/// How long a merge in the clone, and git's own reading beside it, may take
+/// (`a-call-that-can-wait-never-holds-a-queue@86cf773b3995`).
+pub const MERGE_WITHIN: Duration = Duration::from_secs(300);
+
 /// The most commits a finding of the early check names:
 /// [`BaseCheck::commits`].
 pub const BASE_CHECK_COMMITS: usize = 10;
@@ -533,6 +642,11 @@ pub struct PreviewPlace {
     /// The end of its lease, for a preview made for the cloud's ask; none
     /// for one a caller asked for, and for a record an earlier sluice made.
     pub lease: Option<String>,
+    /// Why it ends, once its release began; none before, and none after its
+    /// release command or the end of its containers failed.
+    pub end: Option<PreviewEnd>,
+    /// This host process releases it now. A record never says so.
+    pub releasing: bool,
 }
 
 /// The cloud's ask of a preview, read from its drive's store: the id the
@@ -544,6 +658,53 @@ pub struct Asked {
     pub preview: String,
     /// The end of its lease, as the ask gives it.
     pub lease: String,
+}
+
+/// Why a preview ends, as its record keeps it until the store holds its end.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewEnd {
+    /// A person lets it go by name, whoever asked for it.
+    Released,
+    /// The member who asked for it, or another, asked for its stop.
+    StopRequested,
+    /// Its lease ended.
+    Expired,
+    /// Its command was lost with the host process that ran it: what is said
+    /// of it.
+    HostRestarted(String),
+    /// Its command failed, was lost while its host process went on, or did
+    /// not answer in time.
+    CommandFailed {
+        /// The end of what it printed, for the person of this computer.
+        output: String,
+        /// What it said last, as an event may hold it: all that it printed
+        /// cleaned of secrets and paths, and only then cut.
+        words: Option<String>,
+    },
+    /// Its checkout was gone.
+    CheckoutMissing,
+    /// A person accepted that its release failed.
+    CleanupWaived,
+}
+
+impl PreviewEnd {
+    /// What the record of a preview that nobody can use keeps; none for one
+    /// that is let go whole.
+    pub fn failed(&self) -> Option<&str> {
+        match self {
+            PreviewEnd::HostRestarted(output) | PreviewEnd::CommandFailed { output, .. } => {
+                Some(output)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the host found it so, and nobody asked for it. A release that
+    /// the host stopped in leaves what looks like one of these.
+    pub fn found(&self) -> bool {
+        self.failed().is_some() || *self == PreviewEnd::CheckoutMissing
+    }
 }
 
 /// How the release of a place whose working copy was gone went.
@@ -579,6 +740,12 @@ pub trait Checkout {
     /// names it chose; releasing a name that was chosen but never materialized
     /// does nothing (`a-release-ends-everything-started-in-its-place`).
     fn release(&self, name: &str) -> Result<()>;
+
+    /// [`Checkout::release`], and whether a release command ran: none does
+    /// where the branch's settings give none, or where it ran before.
+    fn release_ran(&self, name: &str) -> Result<bool> {
+        self.release(name).map(|()| true)
+    }
 
     /// Whether the working copy of the place `name` is gone: its record
     /// names one, and that path is no directory, or, for a place sluice
@@ -712,14 +879,40 @@ pub trait Checkout {
     /// Every preview the repository holds.
     fn previews(&self) -> Result<Vec<PreviewPlace>>;
 
+    /// Note on the record of the preview `name` why it ends, before anything
+    /// of it is let go; or with none, that it does not. A preview that is let
+    /// go with an end noted leaves its record among
+    /// [`Checkout::ended_previews`]. An end that somebody asks for lets a held
+    /// release go on. Nothing where there is no such preview.
+    fn note_end(&self, name: &str, end: Option<PreviewEnd>) -> Result<()>;
+
+    /// The record of each preview that ended, as it was with its end noted,
+    /// until [`Checkout::forget_ended`]. It holds nothing, and is no preview
+    /// of [`Checkout::previews`].
+    fn ended_previews(&self) -> Result<Vec<PreviewPlace>>;
+
+    /// Remove the record of the ended preview of the id `id`.
+    fn forget_ended(&self, id: &str) -> Result<()>;
+
+    /// Whether a record of a preview, standing or ended, says what no event
+    /// says yet. A seam that writes no events owes none.
+    fn owes_events(&self) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Write each event that [`Checkout::owes_events`] finds missing.
+    fn write_events(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// Release the preview `name`: its command's run ended, the release
-    /// command run, its checkout removed, its ports and names let go. With
-    /// `failed`, a record of it is kept, holding nothing, with what its
-    /// command printed. `false` when there is no such preview. A release
+    /// command run, its checkout removed, its ports and names let go. Where
+    /// `end` says that its command failed, a record of it is kept, holding
+    /// nothing, with what its command printed. `false` when there is no such preview. A release
     /// that fails keeps the preview with what failed, and holds it once it
     /// has been tried more than `retries` times, the bound the core read
     /// for its branch.
-    fn release_preview(&self, name: &str, failed: Option<&str>, retries: u32) -> Result<bool>;
+    fn release_preview(&self, name: &str, end: PreviewEnd, retries: u32) -> Result<bool>;
 }
 
 // ---------------------------------------------------------------------------
@@ -862,6 +1055,10 @@ pub struct RunRequest {
     /// a trusted pass recorded for its key, and a run whose replays none
     /// proved runs again without it.
     pub replay: bool,
+    /// What the settings check asks of the tree's own list of tasks, read in
+    /// the run's checkout before any task is planned or started; `None` for
+    /// a run that is no combination's.
+    pub listing: Option<Listing>,
     /// The system the run is for, by the policy's name; `None` when the
     /// gate names none, or the policy no systems.
     pub system: Option<String>,
@@ -881,9 +1078,21 @@ pub struct Launch {
     /// The git remote the branch lives on, which the pool's jobs fetch from.
     pub remote: Option<String>,
     pub branch: String,
-    pub candidate: String,
+    /// The branch's revision whose policy and gate decide the run.
+    pub base: Rev,
+    /// The combination, by its id, whose ref the pool's jobs fetch; `None`
+    /// for a revision that the branch holds already.
+    pub candidate: Option<String>,
+    /// The commit the checks run on.
     pub combination: Rev,
+    /// The run's checks, as the gate names them.
+    pub checks: Vec<String>,
+    /// The revision that the affected checks are taken against; `None` runs
+    /// every one.
+    pub since: Option<Rev>,
     pub system: Option<String>,
+    /// Whether every check runs, with no result replayed.
+    pub no_replay: bool,
     /// The claim the job runs under: the host its results are reported as.
     pub claim: String,
 }
@@ -1039,6 +1248,11 @@ pub struct NotRun {
     /// and reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// The file that the check's key names and that the combination's tree
+    /// does not hold, where that is why. It holds the branch and blames no
+    /// one (`a-key-the-tree-does-not-bear-out-holds-the-branch`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 /// What a finished run's place proves of it. `proven` holds the tasks
@@ -1184,11 +1398,10 @@ pub enum Job {
     Queued,
     /// Its run job runs, since its own start.
     Running { since: String },
-    /// Its run is over: `recorded` where its run's end is recorded, by its
-    /// sign job or, on GitHub, by the host that leads the branch from what
-    /// the sign job left, and otherwise not, a lapsed claim, with why
-    /// where the pool says, which the lapse writes in place of its own
-    /// words.
+    /// Its run is over: `recorded` where the host that leads the branch
+    /// records its end from the signed result that the sign job left in the
+    /// registry, and otherwise not, a lapsed claim, with why where the pool
+    /// says, which the lapse writes in place of its own words.
     Ended { recorded: bool, why: Option<String> },
 }
 
@@ -1247,7 +1460,9 @@ pub trait Tests {
     /// fails gives it back as the part is dropped. A part the host's room
     /// no longer honours is refused with [`AtBound`] and nothing runs. A
     /// start that failed at a step it can name, equipping the working
-    /// copy, the runner's plan or the executor, is a [`StartFailed`].
+    /// copy, the runner's plan or the executor, is a [`StartFailed`]. One
+    /// whose tree does not pass `request.listing` is a [`SettingsRefused`],
+    /// with nothing planned or started.
     fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle>;
 
     /// A run's room in the host's allocation, counted and held in one step
@@ -1276,6 +1491,19 @@ pub trait Tests {
     /// proof a reader checks before it starts one, so a start found done
     /// is not done again. `None` where none was.
     fn found(&self, place: &str) -> Result<Option<Found>>;
+
+    /// Whether one of `clones`, the other clones of the repository on this
+    /// computer, has the run or the checkout of `place` among its files. One
+    /// that can not be looked at has it, since its run may go on.
+    fn held_in(&self, _place: &str, _clones: &[std::path::PathBuf]) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Whether `run`, which reads as lost, started under a host process
+    /// before this one, and so was lost with it.
+    fn lost_with_its_host(&self, _: &RunHandle) -> Result<bool> {
+        Ok(false)
+    }
 
     /// What of `limits` this host cannot meet, in words. First what its
     /// executor cannot hold, the executor kind, memory or network, as
@@ -1335,6 +1563,12 @@ pub trait Tests {
         anyhow::bail!("no pool is bound for {}", launch.pool)
     }
 
+    /// Why this host can ask no pool of `kind` anything; none where it can.
+    /// Such a pool is given no run by this host, and none of its jobs is read.
+    fn cannot_ask(&self, _kind: &str) -> Option<String> {
+        None
+    }
+
     /// Where the job under `claim` that pool `kind`, running each system on
     /// `runners`, was given stands, read from the pool: none of its title,
     /// queued, its run job running since its own start, or ended, with whether
@@ -1388,6 +1622,16 @@ pub trait Tests {
         Ok(())
     }
 
+    /// Keep in `dir` the files that the checks of `report`, run `run`'s,
+    /// made, each check that ran and passed, each file named by its check's
+    /// key, alone or followed by `.` and an ending, as a pool's run job hands
+    /// them to its sign job, which pushes them
+    /// (`a-run-ends-with-the-push-of-its-cache-entries@62a8b66bb680`). A
+    /// profile whose runner makes no such file keeps nothing.
+    fn keep_files(&self, _run: &RunHandle, _report: &RunReport, _dir: &Path) -> Result<()> {
+        Ok(())
+    }
+
     /// Which keys of `report`, a pool's run job's, the tree of `revision`
     /// bears out by what the run job kept in `dir`
     /// ([`Tests::keep_proof`]), read as [`Tests::proven`] reads a run's
@@ -1418,6 +1662,10 @@ pub trait Tests {
     /// run printed names it. A run whose directory is gone answers nothing,
     /// never an error.
     fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs>;
+
+    /// [`Tests::logs`], each output whole: what is cleaned of secrets has to
+    /// be, since a cut can leave a part of one that nothing knows it by.
+    fn whole_logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs>;
 
     /// Where each task of a run still going has got, for a person to
     /// read; empty when the runner says nothing until the run ends.
@@ -1475,6 +1723,29 @@ pub trait Tests {
             .iter()
             .map(|c| (c.clone(), TasksHeld::itself(c)))
             .collect())
+    }
+
+    /// What sluice refuses of the workflows of the tree `of.tree`: what a
+    /// round relies on and cannot read, and each rule of a release they
+    /// break, but for what has landed already, as `of` gives it. It needs no checkout, runner, key or network. A profile that
+    /// relies on no file of the tree refuses nothing.
+    fn workflows(&self, _of: &WorkflowsOf) -> Result<Vec<SettingsRefusal>> {
+        Ok(Vec::new())
+    }
+
+    /// Which of `listing.entries` no task gives at the revision `at`, by the
+    /// runner's own list of the tasks there. A query, as [`Tests::tasks_of`]
+    /// is: it takes no place, runs no check and counts nothing against the
+    /// host's bound. An error is a runner that could not be started, which
+    /// says nothing of the tree.
+    fn listed(&self, _at: &Rev, _listing: &Listing) -> Result<Listed> {
+        Ok(Listed::NotAsked)
+    }
+
+    /// [`Tests::listed`], in `worktree` as it stands, as
+    /// [`Tests::kept_out`] asks there.
+    fn listed_in(&self, _worktree: &Path, _listing: &Listing) -> Result<Listed> {
+        Ok(Listed::NotAsked)
     }
 
     /// Equip `equip.working_copy` by the runner `equip.tests` names,
@@ -1555,6 +1826,96 @@ pub struct Reading {
     /// Each change asked of: from a revision to that revision extended
     /// by the work.
     pub pairs: Vec<(Rev, Rev)>,
+    /// What the settings check asks of the list of tasks at the first
+    /// pair's second revision, read in the same checkout; a tree that does
+    /// not pass fails the reading with [`SettingsRefused`].
+    pub listing: Option<Listing>,
+}
+
+/// What the settings check asks of a tree's own list of tasks: the entries
+/// each gate of its policy requires, and the policy's `[tests]` table, whose
+/// runner lists them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listing {
+    pub entries: Vec<String>,
+    pub tests: Settings,
+}
+
+/// What a tree's own list of tasks says of a [`Listing`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Listed {
+    /// The runner listed the tasks; these entries, in the order asked, no
+    /// task of them gives.
+    Given { missing: Vec<String> },
+    /// The runner ran and refused to list them, in its words.
+    Refused(String),
+    /// The runner names no checks, so it was not asked: one command.
+    NotAsked,
+}
+
+impl Listed {
+    /// Why the tree does not pass, or `None` where it does.
+    pub fn refused(self) -> Option<SettingsRefused> {
+        match self {
+            Listed::Given { missing } if !missing.is_empty() => {
+                Some(SettingsRefused::Missing(missing))
+            }
+            Listed::Refused(words) => Some(SettingsRefused::Refused(words)),
+            Listed::Given { .. } | Listed::NotAsked => None,
+        }
+    }
+}
+
+/// A pool of a tree's policy, as [`Tests::workflows`] is asked of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoolRead {
+    /// Its name, in `[pools.<name>]`.
+    pub name: String,
+    /// Its kind and settings, as [`Launch::kind`] gives them.
+    pub kind: (String, Setting),
+    /// The runner it names for each system, by the system's name.
+    pub runners: BTreeMap<String, String>,
+}
+
+/// What [`Tests::workflows`] is asked: the tree, beside what has landed
+/// where it is to land.
+#[derive(Clone)]
+pub struct WorkflowsOf<'a> {
+    pub tree: TreeRead<'a>,
+    /// The branch's own current revision, where it has one.
+    pub own: Option<TreeRead<'a>>,
+    /// The branch's own revision that a submitted head was cut from.
+    pub cut_from: Option<TreeRead<'a>>,
+    /// That of the branch it follows, where the host can read it.
+    pub followed: Option<TreeRead<'a>>,
+}
+
+impl<'a> WorkflowsOf<'a> {
+    /// The landed trees of the branch's own: its current one, then the one
+    /// a submitted head was cut from.
+    pub fn branchs_own(&self) -> impl Iterator<Item = &TreeRead<'a>> {
+        self.own.iter().chain(&self.cut_from)
+    }
+
+    /// What has landed: the branch's own trees, then the followed branch's.
+    pub fn landed(&self) -> impl Iterator<Item = &TreeRead<'a>> {
+        self.branchs_own().chain(&self.followed)
+    }
+}
+
+/// A tree and the pools of its policy: none where it holds no policy, or
+/// one sluice cannot read.
+#[derive(Clone)]
+pub struct TreeRead<'a> {
+    pub pools: Vec<PoolRead>,
+    pub tree: &'a dyn Tree,
+}
+
+/// A tree whose settings are read, by its files alone. An error is a tree
+/// that could not be read, which says nothing of what it holds.
+pub trait Tree {
+    /// The file at `path`, or `None` where the tree lacks it.
+    fn file(&self, path: &str) -> Result<Option<Vec<u8>>>;
 }
 
 /// What [`Tests::tasks_of`] is asked: checks, as a policy names them, and
@@ -1945,6 +2306,87 @@ pub enum Moved {
     Refused(String),
 }
 
+/// Who leads a branch, as its lead ref on the remote names it
+/// (`a-ref-on-the-remote-names-a-branchs-lead@0b2ac5d04332`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Holder {
+    /// The client id of the lead's own copy of the store.
+    pub client: String,
+    /// The lead's host, by the name that its peers know it by.
+    pub host: String,
+    /// How many times the lead of the branch was taken, this take counted.
+    pub take: u64,
+}
+
+/// Whose lead a change of lead may write over. A count that is not lower
+/// than the taker's own is never written over, whoever holds it.
+#[derive(Clone, Copy, Debug)]
+pub enum Over<'a> {
+    /// A lead of the taker's own store: one of these client ids, which the
+    /// store's events of the branch's lead name, or the taker's own. The
+    /// counts of two stores say nothing of each other.
+    Store(&'a [String]),
+    /// The one holder that a person was shown and moves the lead from,
+    /// whatever its store.
+    Shown(&'a Holder),
+}
+
+impl Over<'_> {
+    /// Whether `by` may write over `held`, its count apart.
+    pub fn allows(&self, held: &Holder, by: &Holder) -> bool {
+        match self {
+            Over::Store(clients) => held.client == by.client || clients.contains(&held.client),
+            Over::Shown(shown) => held == *shown,
+        }
+    }
+}
+
+/// How a change of lead came out at the lead ref.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// The ref names the taker.
+    Named,
+    /// The ref names another holder, which the taker may not write over or
+    /// which took it meanwhile.
+    Held(Holder),
+    /// The forge refused the write, in its words.
+    Refused(String),
+    /// The push's answer was not read, and the ref does not name the taker.
+    Unanswered(String),
+}
+
+/// How a move or a removal of a branch by its lead came out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Landed {
+    /// It moved, and its lead ref with it.
+    Moved,
+    /// Nothing moved: the branch was elsewhere, or absent.
+    Elsewhere(Option<Rev>),
+    /// Nothing moved: the lead is lost, to the holder that the lead ref
+    /// names, or to nobody where there is no such ref. It is no refusal of
+    /// the work.
+    Lost(Option<Holder>),
+    /// Nothing moved: the forge refused the branch's move, with the branch
+    /// where it was expected, in the forge's words whole: a refusal of the
+    /// move itself, never pushed again by itself.
+    Refused(String),
+    /// The push's answer was not read, and the refs do not show the move,
+    /// or could not be read either. The branch says at the next step which
+    /// it was, and nothing is pushed before it is read.
+    Unanswered(String),
+}
+
+impl From<Moved> for Landed {
+    /// The move of a branch in the host's own refs, which has no lead ref.
+    fn from(moved: Moved) -> Landed {
+        match moved {
+            Moved::Moved => Landed::Moved,
+            Moved::Elsewhere(at) => Landed::Elsewhere(at),
+            Moved::Refused(words) => Landed::Refused(words),
+        }
+    }
+}
+
 /// What a revision that a person named is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Named {
@@ -2001,7 +2443,8 @@ pub trait Branch {
     /// in the checkout its machine made, which reads the run its claim
     /// holds from what the ask brought
     /// (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them@31f5f6683fe2`).
-    /// One call for each remote; a refusal is a [`ReadRefused`]. A
+    /// One call for each remote, whatever another of them refuses; a refusal
+    /// is a [`ReadRefused`], told once each was asked. A
     /// repository with no remote needs no asking.
     fn ask_every_remote(&self) -> Result<()> {
         Ok(())
@@ -2097,16 +2540,52 @@ pub trait Branch {
         Ok(self.contains(tip, rev)?.then(|| tip.clone()))
     }
 
-    /// Move the branch from exactly `expected` to `to`, all or nothing
-    /// (`a-branch-moves-only-from-the-revision-it-expects`).
-    fn move_to(&self, branch: &str, expected: &Rev, to: &Rev) -> Result<Moved>;
+    /// The remote that the branch is kept on, read with no fetch; `None` for
+    /// a branch in the host's own refs.
+    fn remote(&self, branch: &str) -> Result<Option<String>>;
+
+    /// Who the branch's lead ref names, as the last ask of its remote left
+    /// it, with no fetch; `None` where it has none, and for a branch in the
+    /// host's own refs, which no other host can move
+    /// (`a-ref-on-the-remote-names-a-branchs-lead@0b2ac5d04332`).
+    fn lead(&self, branch: &str) -> Result<Option<Holder>>;
+
+    /// Name `by` the lead of the branch in its lead ref, once the event of
+    /// the take stands and before anything else is done on it: the ref is
+    /// read on the remote, and written only over a lower count of a holder
+    /// that `over` allows. The same take again is done, so one that stopped
+    /// is finished by asking again. A branch in the host's own refs has no
+    /// such ref, and answers [`Taken::Named`].
+    fn take_lead(&self, branch: &str, by: &Holder, over: Over<'_>) -> Result<Taken>;
+
+    /// Move the branch from exactly `expected` to `to` as `by`, its lead,
+    /// all or nothing, and its lead ref with it in one push
+    /// (`a-branch-moves-only-from-the-revision-it-expects`). A branch in the
+    /// host's own refs has no lead ref, and reads nothing of `by`.
+    fn move_to(&self, branch: &str, by: &Holder, expected: &Rev, to: &Rev) -> Result<Landed>;
 
     /// Make the branch at `at`, only while it is absent; refused with
     /// what it holds when present.
     fn make(&self, branch: &str, at: &Rev) -> Result<Moved>;
 
-    /// Remove the branch, only while it is at `expected`.
-    fn remove(&self, branch: &str, expected: &Rev) -> Result<Moved>;
+    /// Remove the branch as `by`, its lead, only while it is at `expected`,
+    /// and its lead ref with it in one push. A branch that nobody leads goes
+    /// for any host.
+    fn remove(&self, branch: &str, by: &Holder, expected: &Rev) -> Result<Landed>;
+
+    /// Each revision that a branch of this name is at in the host's own refs
+    /// and on each remote as last asked, with no fetch; none where the name
+    /// is free.
+    fn revisions_of(&self, name: &str) -> Result<Vec<Rev>> {
+        Ok(self.held(name)?.into_iter().collect())
+    }
+
+    /// Move the branch aside to the free name `to` as `by`, its lead, only
+    /// while it is at `expected`: one push makes `to` there and removes the
+    /// branch and its lead ref, all or nothing. The host's own copy moves
+    /// with it, at the commit that it holds. A branch that nobody leads
+    /// moves for any host.
+    fn set_aside(&self, branch: &str, to: &str, by: &Holder, expected: &Rev) -> Result<Landed>;
 }
 
 // ---------------------------------------------------------------------------
@@ -2327,6 +2806,10 @@ pub struct RunShown {
     pub detail: RunDetail,
 }
 
+fn none_more(n: &usize) -> bool {
+    *n == 0
+}
+
 /// One required check on one system.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Row {
@@ -2363,6 +2846,9 @@ pub struct Row {
     /// check that ran, or was left without a result, on its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed_by: Vec<String>,
+    /// How many more tasks failed it than `failed_by` names.
+    #[serde(default, skip_serializing_if = "none_more")]
+    pub failed_by_left_out: usize,
     /// For a check failed under a key the combination's tree does not
     /// bear out, the check profile's words for why, as its record
     /// keeps them under `unsigned`; `None` for any other row.
@@ -2373,6 +2859,10 @@ pub struct Row {
     /// other row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsigned_pass: Option<String>,
+    /// For the settings check, each thing it refused of the combination's
+    /// tree, as its record keeps them; empty for any other row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<SettingsRefusal>,
     /// Where what it printed is kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
@@ -2387,6 +2877,34 @@ pub struct Row {
     pub figures: CheckFigures,
 }
 
+impl Row {
+    /// The row of `task`, of which no result was asked for.
+    pub fn not_asked(task: &str) -> Row {
+        Row {
+            task: task.into(),
+            system: None,
+            key: None,
+            result: RowResult::NotAsked,
+            replayed: false,
+            host: None,
+            signer: None,
+            executor: None,
+            took_ms: None,
+            attempts: None,
+            flaky: None,
+            not_run: None,
+            failed_by: Vec::new(),
+            failed_by_left_out: 0,
+            unsigned: None,
+            unsigned_pass: None,
+            settings: Vec::new(),
+            log: None,
+            quarantined: Vec::new(),
+            figures: CheckFigures::default(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RowResult {
@@ -2396,6 +2914,9 @@ pub enum RowResult {
     Missing,
     TimedOut,
     Passed,
+    /// Required by the branch's gate, and dropped by the combination's own
+    /// policy with its task: no result of it was asked for.
+    NotAsked,
 }
 
 /// The recorded result a flaky reading contradicts.
@@ -2489,6 +3010,11 @@ pub struct StoreEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NumberedEvent {
     pub number: u64,
+    /// The computer's copy of the store that wrote it, by its client id.
+    pub client: String,
+    /// The store's order up to it is settled: no event of another computer
+    /// takes a place before it any more.
+    pub settled: bool,
     pub event: StoreEvent,
 }
 
@@ -2507,6 +3033,7 @@ pub trait Deliveries {
 
     /// The delivery events of `drive`'s store, in its order, each with its
     /// number there; none for a drive whose store the host does not keep.
+    /// Those that are not settled come last.
     /// It fails naming the store where the store cannot be read.
     fn read(&self, drive: &str) -> Result<Vec<NumberedEvent>>;
 
@@ -2527,6 +3054,15 @@ pub trait Deliveries {
     /// Say `line` on the host's log: where a hand-over reached, who
     /// confirmed, and a commit that failed.
     fn say(&self, line: &str);
+
+    /// When this host last tried to record the delivery `key` in `drive`'s
+    /// store and could not; none where it did not fail since the host's
+    /// process started, which alone keeps it.
+    fn failed_at(&self, drive: &str, key: &str) -> Option<String>;
+
+    /// Keep that a try of `key` failed at `at`, or, with none, that the
+    /// delivery stands.
+    fn note_failed(&self, drive: &str, key: &str, at: Option<&str>);
 }
 
 /// A reference to deliveries is deliveries, so the core's adapter of one
@@ -2550,6 +3086,14 @@ impl<T: Deliveries + ?Sized> Deliveries for &T {
 
     fn say(&self, line: &str) {
         (**self).say(line)
+    }
+
+    fn failed_at(&self, drive: &str, key: &str) -> Option<String> {
+        (**self).failed_at(drive, key)
+    }
+
+    fn note_failed(&self, drive: &str, key: &str, at: Option<&str>) {
+        (**self).note_failed(drive, key, at)
     }
 }
 
@@ -2587,6 +3131,12 @@ impl Deliveries for NoStores {
     fn say(&self, line: &str) {
         eprintln!("{line}");
     }
+
+    fn failed_at(&self, _drive: &str, _key: &str) -> Option<String> {
+        None
+    }
+
+    fn note_failed(&self, _drive: &str, _key: &str, _at: Option<&str>) {}
 }
 
 /// The approvals that the host reads of its drives' stores: who approved an
@@ -2667,9 +3217,11 @@ pub struct QuarantineRow {
     pub task: String,
     pub test: String,
     pub state: QuarantineState,
-    /// The branch and the combination whose run found it, and when.
-    pub branch: String,
-    pub combination: String,
+    /// The branch and the combination, by its id, whose run found it; `None`
+    /// where a person asked for its quarantine.
+    pub branch: Option<String>,
+    pub combination: Option<String>,
+    /// When it was found, or its quarantine asked for.
     pub found_at: String,
     /// When it was quarantined, and by which approvers, none under an auto
     /// gate; `None` until then, and again once it is found again.
@@ -2679,43 +3231,42 @@ pub struct QuarantineRow {
     /// branch.
     pub passes: u64,
     pub released_at: Option<String>,
+    /// It was quarantined under another default branch than today's, whose
+    /// runs give it no pass, so the lead of today's quarantines it anew.
+    #[serde(skip)]
+    pub moved: bool,
+    /// The event that the next decision on it follows: the one that put it on
+    /// the list, or the last end of a run that counted.
+    #[serde(skip)]
+    pub cause: Option<String>,
 }
 
-/// A quarantined test's result in a run, as its task's report gave it, or
-/// `Absent` where the report did not hold it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TestResult {
-    Passed,
-    Failed,
-    Flaky,
-    Absent,
-}
-
-impl TestResult {
-    /// Its name in the store's event, `passed`, `failed`, `flaky` or
-    /// `absent`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            TestResult::Passed => "passed",
-            TestResult::Failed => "failed",
-            TestResult::Flaky => "flaky",
-            TestResult::Absent => "absent",
-        }
-    }
-}
-
-/// One event of a repository's list, of version 7 of the store's schema,
-/// the repository the binding's; each names the task and the test.
+/// One event of a repository's list, the repository the binding's; each
+/// names the task and the test, and `cause`, the event that it follows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QuarantineEvent {
-    /// A counted run of `branch`'s `combination` gave the test as flaky.
+    /// A counted run of `branch`'s `combination`, by its id, gave the test
+    /// as flaky at `revision`.
     Flaky {
         task: String,
         test: String,
         branch: String,
+        revision: String,
         combination: String,
         found_at: String,
+        cause: Option<String>,
+    },
+    /// This host found the test flaky in a counted run of `branch`'s
+    /// `combination` at `revision` and does not lead the default branch, so it asks the
+    /// host that does for the test's quarantine.
+    Requested {
+        task: String,
+        test: String,
+        branch: String,
+        revision: String,
+        combination: String,
+        requested_at: String,
+        cause: Option<String>,
     },
     /// The test is quarantined on `approvals`, those of its entry that the
     /// list's gate counted, none under an auto gate.
@@ -2724,17 +3275,7 @@ pub enum QuarantineEvent {
         test: String,
         approvals: Vec<Approval>,
         quarantined_at: String,
-    },
-    /// The quarantined test's result in a counted run of `branch`'s
-    /// `combination`, `toward_release` where the branch is the default.
-    Ran {
-        task: String,
-        test: String,
-        branch: String,
-        combination: String,
-        result: TestResult,
-        toward_release: bool,
-        ran_at: String,
+        cause: Option<String>,
     },
     /// The test passed `passes` runs of the default branch in a row, and
     /// its entry closes.
@@ -2743,6 +3284,7 @@ pub enum QuarantineEvent {
         test: String,
         passes: u64,
         released_at: String,
+        cause: Option<String>,
     },
 }
 
@@ -2767,6 +3309,10 @@ pub trait Quarantine {
     /// list's gate; `None` where it has none.
     fn default_branch(&self) -> Option<String>;
 
+    /// Whether this host leads the default branch, whose lead alone decides
+    /// on the list. Fails, saying why, where the store cannot be read.
+    fn leads(&self) -> Result<bool>;
+
     /// Each row of the repository's list. Fails, saying why, where its store
     /// cannot be read: a gate that cannot read the list lets each failure
     /// count.
@@ -2790,6 +3336,10 @@ impl<T: Quarantine + ?Sized> Quarantine for &T {
 
     fn default_branch(&self) -> Option<String> {
         (**self).default_branch()
+    }
+
+    fn leads(&self) -> Result<bool> {
+        (**self).leads()
     }
 
     fn list(&self) -> Result<Vec<QuarantineRow>> {
@@ -2825,6 +3375,10 @@ impl Quarantine for NoQuarantine {
         None
     }
 
+    fn leads(&self) -> Result<bool> {
+        anyhow::bail!(NO_QUARANTINE)
+    }
+
     fn list(&self) -> Result<Vec<QuarantineRow>> {
         anyhow::bail!(NO_QUARANTINE)
     }
@@ -2851,6 +3405,327 @@ pub struct Snapshot {
 /// never in a `read` of them: a directory whose name no branch's can take,
 /// since a git branch's components never start with a dot.
 pub const FINISHED: &str = ".finished";
+
+/// What a run printed, as the one file of its end holds it; or, as
+/// [`Printed::located`] gives it, where each part of it is read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Printed {
+    /// What the run printed itself; none where nothing of it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    /// What each check printed of its own, by the check.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub checks: BTreeMap<String, String>,
+    /// What the settings check refused of the run's tree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<SettingsRefusal>,
+}
+
+impl Printed {
+    /// Whether the run printed nothing that is kept.
+    pub fn nothing(&self) -> bool {
+        self.run.is_none() && self.checks.is_empty()
+    }
+
+    /// Where what `check` printed is read: its own, or else the run's, which
+    /// names it.
+    pub fn of(&self, check: &str) -> Option<String> {
+        self.checks.get(check).or(self.run.as_ref()).cloned()
+    }
+
+    /// Where each part of it is read once `folder` keeps it under `digest`:
+    /// a file for the run and one for each check, in a folder of its own.
+    /// What the settings check refused stays in its words.
+    pub fn located(&self, folder: &str, digest: &str) -> Printed {
+        let at = |name: &str| format!("{folder}/{digest}.d/{name}");
+        Printed {
+            run: self.run.as_ref().map(|_| at(RUN_LOG)),
+            checks: (0..)
+                .zip(self.checks.keys())
+                .map(|(n, check)| (check.clone(), at(&log_name(n, check))))
+                .collect(),
+            settings: self.settings.clone(),
+        }
+    }
+
+    /// Each part of it by the name of its file, as [`Printed::located`]
+    /// names them.
+    pub fn parts(&self) -> Vec<(String, &str)> {
+        let run = self.run.as_deref().map(|text| (RUN_LOG.to_string(), text));
+        let checks = (0..).zip(&self.checks);
+        let checks = checks.map(|(n, (check, text))| (log_name(n, check), text.as_str()));
+        run.into_iter().chain(checks).collect()
+    }
+}
+
+/// The most characters of a check's name that its file's name holds: a file
+/// system takes 255 bytes.
+const LOG_NAME: usize = 60;
+
+/// The name of the file of what `check`, the `n`th of its run's, printed.
+/// One whose name does not fit is told from the others by its place.
+fn log_name(n: usize, check: &str) -> String {
+    let flat = check.replace('/', "_");
+    if flat == check && flat.chars().count() <= LOG_NAME {
+        return format!("{flat}.log");
+    }
+    let first: String = flat.chars().take(LOG_NAME).collect();
+    format!("{first}.{n}.log")
+}
+
+/// A host's sign of life: who it signs as, what it runs, and the room that it
+/// has.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Alive {
+    pub host: String,
+    pub signer: Option<String>,
+    /// The system that it is, where the policy names it.
+    pub system: Option<String>,
+    /// Each system that it can run.
+    pub systems: Vec<String>,
+    /// How many runs it holds, and how many it may.
+    pub held: u64,
+    pub bound: u64,
+    /// The gate's allocation, the cores and memory that its runs hold, and
+    /// its even share; none of them where it is drained.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allocation: Option<Cost>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds: Option<Cost>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share: Option<usize>,
+    /// It starts no run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drained: bool,
+    /// When it showed it.
+    pub at: Option<String>,
+}
+
+impl Alive {
+    /// Its room; none where it shows none.
+    pub fn room(&self) -> Option<HostRoom> {
+        Some(HostRoom {
+            allocation: self.allocation?,
+            holds: self.holds?,
+            share: self.share?,
+            ..HostRoom::default()
+        })
+    }
+}
+
+/// The files that decisions bring with them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Brought {
+    /// The bytes of each small file, by its digest.
+    pub small: BTreeMap<String, Vec<u8>>,
+    /// What each run printed, by its digest.
+    pub outputs: BTreeMap<String, Printed>,
+    /// The folder of this computer that keeps the outputs
+    /// ([`State::outputs`]).
+    pub folder: String,
+}
+
+/// The signed results of one run, as a DSSE envelope, for the event that
+/// records them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedRun {
+    /// The signer, by the name that the policy gives it.
+    pub signer: String,
+    pub payload_type: String,
+    /// The statement's bytes, as base64.
+    pub payload: String,
+    /// Each signature, with the key that made it where the signer names it.
+    pub signatures: Vec<(Option<String>, String)>,
+    /// The Sigstore bundle that proves the signature of a workflow, as base64
+    /// of its JSON without its envelope, whose parts are the fields here.
+    pub bundle: Option<String>,
+}
+
+/// A decision that waits for the order of its store, which the cloud gives.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waits {
+    /// When the first that waits was decided.
+    pub since: String,
+    /// What waits: `#4's landing`.
+    pub what: String,
+}
+
+/// What a branch's gate makes of results that this computer signed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Signed {
+    /// The signed results, for the event that records them.
+    pub runs: Vec<SignedRun>,
+    /// The results as the branch's gate reads them back, one JSON document
+    /// per line: each that verifies with a key that its policy lists.
+    pub counted: Vec<u8>,
+}
+
+/// Where one computer tells the outcome of a submission that was made on it,
+/// and what telemetry follows the submission by. No other computer reads it
+/// (`v1.SubmitterRecorded`), and it counts only for the submission's own head.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptSubmitter {
+    pub submission: u64,
+    /// The commit that was submitted.
+    pub head: Rev,
+    /// Whether a branch was submitted by its name, and no worktree's work.
+    pub by_name: bool,
+    /// The session to tell.
+    pub session: Option<String>,
+    /// The worktree that it was submitted from.
+    pub path: Option<String>,
+    pub trace: Option<String>,
+    pub span: Option<String>,
+}
+
+/// Why work no check reads at the branch's revision takes the chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BesideWhy {
+    /// A formed candidate's checks would read it.
+    Read,
+    /// It does not merge cleanly with the work of the entry ahead.
+    Conflict,
+}
+
+/// What one computer alone keeps of a branch, by the submission's number.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeptHere {
+    /// The submitter of each submission that was made on it.
+    pub submitters: BTreeMap<u64, KeptSubmitter>,
+    /// The submission that work which no check reads waits behind, and why.
+    /// It is read again where it is lost.
+    pub waits_behind: BTreeMap<u64, (u64, BesideWhy)>,
+}
+
+/// What an act outside the queue does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActKind {
+    /// Moves a branch on its remote.
+    PushRef,
+    /// Asks a pool for a job.
+    Dispatch,
+    /// Posts a check to a commit on the forge.
+    CheckRun,
+    /// Writes a comment on a pull request.
+    Comment,
+    /// Reports to another tool.
+    Report,
+}
+
+/// How an act ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActResult {
+    /// It was done.
+    Done,
+    /// It was not.
+    Failed,
+    /// It took longer than its limit, so it may have been done.
+    TimedOut,
+    /// Nothing could tell whether it was done.
+    Unknown,
+}
+
+/// An act outside the branch's queue that began and has no recorded end
+/// (`an-act-with-no-recorded-end-is-looked-at-before-it-is-repeated@a7a4a351f5bc`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenAct {
+    /// Its id. An act that is tried again has a new one.
+    pub id: String,
+    /// What it does.
+    pub kind: ActKind,
+    /// What it acts on, whole, so that it can be looked at and made again
+    /// from this alone.
+    pub target: String,
+}
+
+/// What an act came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActCame {
+    /// How it ended.
+    pub result: ActResult,
+    /// Why, where it was not done.
+    pub why: Option<String>,
+    /// The id that the forge gave it.
+    pub forge_id: Option<String>,
+}
+
+impl ActCame {
+    /// It was done.
+    pub fn done() -> ActCame {
+        ActCame {
+            result: ActResult::Done,
+            why: None,
+            forge_id: None,
+        }
+    }
+
+    /// It was not done, for `why`.
+    pub fn failed(why: impl Into<String>) -> ActCame {
+        ActCame {
+            result: ActResult::Failed,
+            why: Some(why.into()),
+            forge_id: None,
+        }
+    }
+
+    /// It may have been done, and nothing could tell, for `why`.
+    pub fn unknown(why: impl Into<String>) -> ActCame {
+        ActCame {
+            result: ActResult::Unknown,
+            why: Some(why.into()),
+            forge_id: None,
+        }
+    }
+}
+
+/// What a look at an act that may have happened found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Looked {
+    /// It happened, and came to this.
+    Happened(ActCame),
+    /// It did not.
+    NotDone,
+    /// Nothing can tell, for this reason.
+    Unknown(String),
+}
+
+/// What makes an act: whoever does the work that it belongs to
+/// ([`State::work`]).
+pub trait Hand {
+    /// Makes `act`. A failure is a call whose answer was not read, or a stop.
+    fn run(&self, act: &OpenAct) -> Result<ActCame>;
+
+    /// Looks, at what `act` changes, whether it happened. It changes nothing.
+    fn look(&self, act: &OpenAct) -> Result<Looked>;
+}
+
+/// The number that the next submission gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NextNumber {
+    pub number: u64,
+    /// The store holds no number of the repository, so its count starts with
+    /// this one.
+    pub starts: bool,
+}
+
+/// The decisions of one write, as the branch's one store takes them.
+#[derive(Clone, Debug, Default)]
+pub struct StoreCommit {
+    /// The version of the branch that they were made on.
+    pub read_at: u64,
+    /// The events that they give, in order.
+    pub events: Vec<Event>,
+    /// The files that the decisions name by their digest.
+    pub files: Brought,
+    /// The submitters that this computer alone keeps.
+    pub submitters: Vec<KeptSubmitter>,
+    /// They were decided while a push of the open landing was out. Any other
+    /// write that cancels the landing is refused while one is.
+    pub push_out: bool,
+}
 
 /// One write: whole files replaced, bytes appended to logs, and files
 /// removed, all or nothing.
@@ -2880,16 +3755,6 @@ pub enum Written {
 /// The branch's lock, held until dropped.
 pub trait Guard {}
 
-/// What a carry of a branch's queue moved: the home it carried to, `here`
-/// for the host's own files or a remote's name, and each live submission by
-/// the number it had and the number it has there; no home where it owed
-/// nothing and wrote nothing.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Carried {
-    pub to: Option<String>,
-    pub numbers: BTreeMap<u64, u64>,
-}
-
 pub trait State {
     /// The branch's lock, or `None` when another step holds it.
     fn lock<'a>(&'a self, branch: &str) -> Result<Option<Box<dyn Guard + 'a>>>;
@@ -2909,6 +3774,14 @@ pub trait State {
     /// last ask fetched them, with no fetch: what a reader's tick that
     /// decides nothing reads. A round reads with [`State::read`].
     fn read_held(&self, branch: &str) -> Result<Snapshot>;
+
+    /// Since when a decision of the branch waits for the order of the store
+    /// that it is in, and which; `None` where none waits. What a reader is
+    /// shown of the branch meanwhile holds nothing of it
+    /// ([`State::read_held`]).
+    fn waits(&self, _branch: &str) -> Result<Option<Waits>> {
+        Ok(None)
+    }
 
     /// Why the records the branch keeps elsewhere are read as last
     /// fetched: the refusal of the last ask of their remote, while it
@@ -2956,15 +3829,89 @@ pub trait State {
         Ok(())
     }
 
-    /// Rewrite this host's sign of life, `beat` its document: its signer,
-    /// its systems and the room it has. Only this host writes its own.
-    fn beat(&self, _host: &str, _beat: &[u8]) -> Result<()> {
+    /// The client id of this computer's copy of the store that holds the
+    /// repository's branches, by which each event and each lead ref that it
+    /// writes name it; empty where the store does not open, whose reads and
+    /// commits then fail.
+    fn client(&self) -> String;
+
+    /// Commit facts that rest on nothing, an agent's own run among them, with the files that they name. Nobody can have
+    /// changed what they read, so they stand at once, and no lock is held.
+    fn note(&self, facts: Vec<Event>, files: Brought) -> Result<()>;
+
+    /// What this process knows of its own lead of the branch, with those of
+    /// the branch's events that wait for their place in the store's order.
+    fn own(&self, branch: &str) -> Result<Own>;
+
+    /// Change what this process knows of its lead of the branch, whole: no
+    /// other change comes between. The events that wait are the store's to
+    /// know. Once this returns for a push that goes out, each write that was
+    /// decided before it stands or is refused, so whoever reads the branch
+    /// now sees all that the push can rest on.
+    fn change_own(&self, branch: &str, change: &mut dyn FnMut(&mut Own)) -> Result<()>;
+
+    /// The number of the submission of the branch's repository that has the
+    /// unique id `id`; none for one that the store does not hold.
+    fn number_of(&self, branch: &str, id: &str) -> Result<Option<u64>>;
+
+    /// Who is connected to the store that holds the branch's events. A
+    /// store that cannot be reached is an answer, never an error.
+    fn connected(&self, branch: &str) -> Result<connected::Connected>;
+
+    /// [`State::connected`], from what the store's cloud answers now: asked
+    /// right before this host takes a branch from another, or says that
+    /// another's run is lost. Where the cloud does not answer, nobody is known
+    /// to be gone, whatever its last answer said.
+    fn connected_anew(&self, branch: &str) -> Result<connected::Connected> {
+        self.connected(branch)
+    }
+
+    /// Whether `host` was not seen for `bound`, so that a run that it holds
+    /// is lost. It says so only where the host is still absent as the cloud
+    /// answers now. A host that is connected and can not lead is there: its
+    /// claims and its runs go on.
+    fn gone(&self, branch: &str, host: &str, bound: Duration) -> Result<bool> {
+        let absent = |now: connected::Connected| match now.of(host) {
+            connected::Presence::NotConnected { unseen } => unseen >= bound,
+            _ => false,
+        };
+        Ok(absent(self.connected(branch)?) && absent(self.connected_anew(branch)?))
+    }
+
+    /// A person makes `branch` at `at`, whose policy says where it is to be:
+    /// until it is there, no ref of it says that.
+    fn makes(&self, _branch: &str, _at: &Rev) -> Result<()> {
         Ok(())
     }
 
+    /// Something waits for a lead on the branch, which another host leads, or
+    /// nothing does any more. The outcomes that nobody told and the landing of
+    /// its base that the branch lacks are among it, which its events alone do
+    /// not say. While something waits, who is there is watched.
+    fn waits_for_a_lead(&self, _branch: &str, _waits: bool) -> Result<()> {
+        Ok(())
+    }
+
+    /// Note what the branch's remote said to a push of this host from this
+    /// clone, a push that changes nothing among them. The other hosts are
+    /// told of a repository to which no clone of it here can push.
+    fn remote_said(&self, _branch: &str, _said: RemoteSaid) -> Result<()> {
+        Ok(())
+    }
+
+    /// Whether this host's waits after what the branch's remote refused it
+    /// have ended. Each refusal in a row waits longer, up to `lease`.
+    fn remote_waits(&self, _branch: &str, _lease: Duration) -> Result<RemoteWaits> {
+        Ok(RemoteWaits::default())
+    }
+
+    /// Show `alive`, this host's sign of life, to every host of the
+    /// repository. No event says it.
+    fn shows(&self, alive: Alive) -> Result<()>;
+
     /// Every host's last sign of life, by host: something that changes
-    /// with every beat, and the beat's document.
-    fn beats(&self) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
+    /// with every one, and what it says.
+    fn beats(&self) -> Result<BTreeMap<String, (String, Alive)>> {
         Ok(BTreeMap::new())
     }
 
@@ -3013,32 +3960,47 @@ pub trait State {
     /// pool is measured from. Kept on this host alone, beside what it
     /// observed of the branch and never in its records, so a host process
     /// that starts again keeps the measure and a new lead measures afresh
-    /// (`a-taker-measures-the-lease-by-its-own-observation@03b43dc96d51`).
+    /// (`a-taker-measures-the-lease-by-its-own-observation@3553d3e332cd`).
     fn pool_waits(&self, branch: &str) -> Result<BTreeMap<String, String>>;
 
     /// Keep `waits` as `branch`'s [`State::pool_waits`], in place of what
     /// it kept.
     fn keep_pool_waits(&self, branch: &str, waits: &BTreeMap<String, String>) -> Result<()>;
 
-    /// Make a submitted head fetchable by every host that may run its checks or
-    /// keep its branch, before its submission is written
-    /// (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
-    fn publish_head(&self, _branch: &str, _head: &Rev) -> Result<()> {
-        Ok(())
+    /// Make a submitted head fetchable by another machine that forms its
+    /// combinations
+    /// (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`):
+    /// the core calls it only where another host leads the branch or this
+    /// host may not. A profile with a remote pushes the head only where its
+    /// copy of the remote's refs lacks it, and a push the remote took
+    /// writes that copy, so a call made again costs nothing. Whether the
+    /// remote took a push now.
+    fn publish_head(&self, _branch: &str, _head: &Rev) -> Result<bool> {
+        Ok(false)
     }
 
-    /// A head whose submission has left the queue.
+    /// A head whose submission has left the queue. A profile with a remote
+    /// calls it only where its copy of the remote's refs holds the head, by
+    /// this host's push or its last ask, and clears the copy after: a head
+    /// never pushed costs no call.
     fn unpublish_head(&self, _branch: &str, _head: &Rev) -> Result<()> {
         Ok(())
     }
 
-    /// Make a candidate open to claims fetchable by every host that may
-    /// claim it, before it is opened.
-    fn publish_candidate(&self, _branch: &str, _id: &str, _rev: &Rev) -> Result<()> {
-        Ok(())
+    /// Make a candidate fetchable by another machine that may run it: the
+    /// core calls it only before a run of it is open to another live
+    /// host's claim or is claimed for a pool. A profile with a remote
+    /// pushes the candidate only where its copy of the remote's refs lacks
+    /// it at `rev`, and a push the remote took writes that copy, so a call
+    /// made again costs nothing. Whether the remote took a push now.
+    fn publish_candidate(&self, _branch: &str, _id: &str, _rev: &Rev) -> Result<bool> {
+        Ok(false)
     }
 
-    /// A candidate no longer open to claims.
+    /// A candidate no longer open to claims. A profile with a remote calls
+    /// it only where its copy of the remote's refs holds the candidate, by
+    /// this host's push or its last ask, and clears the copy after: a
+    /// candidate never pushed costs no call.
     fn unpublish_candidate(&self, _branch: &str, _id: &str) -> Result<()> {
         Ok(())
     }
@@ -3058,44 +4020,6 @@ pub trait State {
         Ok(())
     }
 
-    /// Carry what of `branch`'s queue this host owes a move, the caller
-    /// holding the branch's lock. Where the home the branch is routed to is
-    /// moving, which only the round that keeps it asks, every live
-    /// submission goes to the home the move names, with its number and
-    /// state and the owed deliveries, the new home is opened naming where
-    /// it came from, and the old one is closed with its pointer; a branch
-    /// coming home from a remote carries only the submissions this host
-    /// made into its own files. Where the home is not moving, the
-    /// submissions this host made left in a remote home closed toward the
-    /// hosts' own files are carried into its own. Each write reads its
-    /// target first and writes only what is not there, so a carry already
-    /// made writes nothing more, and one stopped between its writes is
-    /// finished by the next.
-    fn carry(&self, _branch: &str) -> Result<Carried> {
-        Ok(Carried::default())
-    }
-
-    /// Each closed home of `branch` this host reaches it through, by name,
-    /// `here` for its own files or a remote's: where a submission carried
-    /// away, finished before the move, or left for its host is read. None
-    /// for a branch never moved.
-    fn closed_homes(&self, _branch: &str) -> Result<Vec<String>> {
-        Ok(Vec::new())
-    }
-
-    /// The branch's live records in its home `home`, as
-    /// [`State::closed_homes`] names it, as last read there with no fetch:
-    /// nothing under [`FINISHED`].
-    fn read_in(&self, _branch: &str, _home: &str) -> Result<Snapshot> {
-        Ok(Snapshot::default())
-    }
-
-    /// One file of the branch's finished records in its home `home`, by
-    /// its name under [`FINISHED`].
-    fn read_finished_in(&self, _branch: &str, _home: &str, _name: &str) -> Result<Option<Vec<u8>>> {
-        Ok(None)
-    }
-
     /// One file of the branch's finished records, by its name under
     /// [`FINISHED`], as last written.
     fn read_finished(&self, branch: &str, name: &str) -> Result<Option<Vec<u8>>>;
@@ -3111,16 +4035,72 @@ pub trait State {
     /// [`FINISHED`], for a reader that asks for the branch's history.
     fn read_all_finished(&self, branch: &str) -> Result<BTreeMap<String, Vec<u8>>>;
 
-    /// Write all or nothing, only from the version read
-    /// (`a-records-write-is-all-or-nothing-from-the-version-it-read`).
-    fn write(&self, branch: &str, read_at: u64, changes: Changes) -> Result<Written>;
+    /// Commit each decision of `commit`, all or none, only where nothing that
+    /// they read has changed since the version that they were made on
+    /// (`a-decision-stands-only-if-nothing-that-it-read-has-changed@9321e3199972`),
+    /// and only where each new submission has the number after the last. The
+    /// files that they name, and the submitters, are kept before them.
+    fn commit(&self, branch: &str, commit: StoreCommit) -> Result<Written>;
+
+    /// Has `hand` make `act` of `branch`, which began and has no recorded
+    /// end, on this thread, and gives back once its end is recorded. One
+    /// that this process did not begin is looked at first, and made only
+    /// where it did not happen. Another thread that works at it already goes
+    /// on alone. The branch's queue goes on meanwhile
+    /// (`a-call-that-can-wait-never-holds-a-queue@86cf773b3995`).
+    fn work(&self, branch: &str, act: &OpenAct, hand: &dyn Hand) -> Result<()>;
+
+    /// What this computer alone knows of `branch`, as the document that the
+    /// core reads it as; none where it keeps nothing of it.
+    fn facts(&self, _branch: &str) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    /// Keep `events` of `branch` in this computer's own store, in one commit,
+    /// and in memory how many tries met each problem that is open, by its id.
+    /// Nothing of a branch rests on them. Events that the store does not take
+    /// are kept in memory too, where [`State::facts`] and [`State::read`] have
+    /// them, and are written with the next ones.
+    fn keep_facts(
+        &self,
+        _branch: &str,
+        _events: Vec<sluice_events::host::Event>,
+        _tries: BTreeMap<String, u64>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    /// Each branch that this computer keeps an open problem of.
+    fn with_problems(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    /// Why this computer's own store took no event, while it takes none, for
+    /// `sluice status`.
+    fn facts_refused(&self) -> Option<String> {
+        None
+    }
+
+    /// Keep what the work of `submission`, of `branch`, waits behind. It is
+    /// kept on this computer alone, and [`State::read`] gives it back in the
+    /// submission's document.
+    fn keep_wait_behind(
+        &self,
+        _branch: &str,
+        _submission: u64,
+        _behind: u64,
+        _why: BesideWhy,
+    ) -> Result<()> {
+        Ok(())
+    }
 
     /// Every branch with records.
     fn branches(&self) -> Result<Vec<String>>;
 
-    /// The next submission number for `branch`, from the count of the records
-    /// that hold it, so it repeats no number the branch already holds.
-    fn allocate_id(&self, branch: &str) -> Result<u64>;
+    /// The number that the next submission to `branch` has: the one after
+    /// the last of the count that the branch is in, which is the
+    /// repository's. It is taken by the commit that uses it.
+    fn next_number(&self, branch: &str) -> Result<NextNumber>;
 
     /// The lines of the repository's results log that `ask` names, one
     /// JSON document per line, as `branch`'s gate reads them: the branch
@@ -3131,36 +4111,52 @@ pub trait State {
     /// is (`a-run-counts-only-through-a-signer-the-gate-trusts`).
     fn results_for(&self, branch: &str, ask: &ResultAsk) -> Result<Vec<u8>>;
 
-    /// Whether `branch`'s gate at `at`, the revision a round read it at,
-    /// would count a run this host signs: the host signs as a signer the
-    /// branch's own policy there names, with a key that policy lists for
-    /// it, as [`State::results_for`] verifies the branch's runs. The
-    /// signer's name alone, which another branch may give another key, is
-    /// not enough. A profile that verifies no signed run leaves the name to
-    /// the gate (`a-run-is-taken-only-by-its-system-and-a-listed-key`).
-    fn verifies_own(&self, _branch: &str, _at: &Rev) -> Result<bool> {
-        Ok(true)
+    /// Of the results that `ask` names, those that this computer recorded,
+    /// signed or not: what its own tasks measured is read from them.
+    fn own_results(&self, branch: &str, ask: &ResultAsk) -> Result<Vec<u8>> {
+        self.results_for(branch, ask)
     }
 
-    /// Append to the repository's results log.
-    fn record_results(&self, lines: &[u8]) -> Result<()>;
+    /// The open submissions of `branch` in the store whose copy has the
+    /// client id `client`, by number: what stays behind in it where the lead
+    /// moves to another store. None where this computer keeps no such store.
+    fn open_in(&self, branch: &str, client: &str) -> Result<Option<Vec<u64>>>;
 
-    /// Add `record`, signed elsewhere, at `path` among `signer`'s runs
-    /// where `branch`'s records are, as a pool's sign job adds its keyless
-    /// bundle; only added to. Records in one host's own files hold no
-    /// signer's runs (`a-signers-run-records-are-only-added-to`).
-    fn add_signed(&self, branch: &str, _signer: &str, _path: &str, _record: &[u8]) -> Result<()> {
-        anyhow::bail!("{branch}'s records hold no signer's runs, since its policy names no signer")
+    /// The fingerprint of the key that this host signs with; none where it
+    /// signs nothing.
+    fn own_key(&self) -> Result<Option<String>>;
+
+    /// Whether `branch`'s gate at `at` would count a run that `who` signs:
+    /// the branch's own policy there names the signer, with a key that it
+    /// lists for it, as [`State::results_for`] verifies the branch's runs.
+    /// The signer's name alone, which another branch may give another key,
+    /// is not enough (`a-run-is-taken-only-by-its-system-and-a-listed-key`).
+    fn lists(&self, branch: &str, at: &Rev, who: &connected::Signs) -> Result<bool>;
+
+    /// Whether this computer holds another clone of the repository, in which
+    /// the next step of a branch can run.
+    fn has_another_clone(&self) -> Result<bool>;
+
+    /// Each other clone of the repository that this computer still holds, by
+    /// its common git directory.
+    fn other_clones(&self) -> Result<Vec<std::path::PathBuf>> {
+        Ok(Vec::new())
     }
 
-    /// Keep what a failed candidate's run printed, its own output and each
-    /// task's, readable with no sluice running; the answer says where each
-    /// is, in the same shape, and keeps no `run` where `logs` had none. A
-    /// failed task with nothing of its own is named by the run's output.
-    /// Only the last `KEPT_LOGS` candidates of a branch, and as many
-    /// asked runs of it ([`log_kind`]), keep theirs
+    /// `lines`, results of `branch` that its gate reads only signed, one
+    /// JSON document per line, signed with this computer's key, a statement
+    /// for each run. Nothing is written: the event that records the results
+    /// holds what this gives. A computer with no key fails, and one result
+    /// that no statement can hold is a [`too_large::ResultTooLarge`].
+    fn signed(&self, branch: &str, lines: &[u8]) -> Result<Signed>;
+
+    /// The folder of this computer that keeps what failed runs printed, each
+    /// under its digest ([`Printed::located`]), readable with no sluice
+    /// running. A commit keeps them ([`StoreCommit::files`]), and only the
+    /// last `KEPT_LOGS` combinations of a branch, and as many asks of it
+    /// ([`log_kind`]), keep theirs
     /// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`).
-    fn keep_logs(&self, branch: &str, candidate: &str, logs: &RunLogs) -> Result<RunLogs>;
+    fn outputs(&self) -> String;
 
     /// The tasks of each of the branch's candidates under test, as last
     /// kept, by candidate. Beside the branch's records, never in a `read`
@@ -3210,13 +4206,16 @@ mod tests {
             task: "app:test".into(),
             test: "app::cli::a_refund_is_refused".into(),
             branch: "main".into(),
+            revision: "r1".into(),
             combination: "c1".into(),
             found_at: "2026-12-14T10:00:00Z".into(),
+            cause: None,
         };
         assert_eq!(
             NoQuarantine.add(&[flaky]).unwrap_err().to_string(),
             NO_QUARANTINE
         );
+        assert_eq!(NoQuarantine.leads().unwrap_err().to_string(), NO_QUARANTINE);
         assert_eq!(NoQuarantine.default_branch(), None);
     }
 
@@ -3313,6 +4312,7 @@ mod tests {
                 task: "root:all".into(),
                 reason: "exited 77".into(),
                 key: None,
+                file: None,
             }],
             ..report()
         };
@@ -3395,5 +4395,151 @@ mod tests {
         assert_eq!(lines(&any).lines().count(), 2, "{}", lines(&any));
         assert_eq!(ResultAsk::every().answer(log), log.to_vec());
         assert!(ResultAsk::default().is_empty() && !ResultAsk::every().is_empty());
+    }
+
+    /// A check seam that takes every default: what a profile with no list of
+    /// tasks and no workflow answers.
+    struct Silent;
+
+    impl Tests for Silent {
+        fn one_command(&self, _: &Settings) -> Result<bool> {
+            unreachable!()
+        }
+        fn start(&self, _: &RunRequest, _: Part) -> Result<RunHandle> {
+            unreachable!()
+        }
+        fn hold(&self, _: RunKind, _: &str, _: &DeclaredCost) -> Result<Option<Part>> {
+            unreachable!()
+        }
+        fn progress(&self, _: &RunHandle) -> Result<Progress> {
+            unreachable!()
+        }
+        fn found(&self, _: &str) -> Result<Option<Found>> {
+            unreachable!()
+        }
+        fn unmet(&self, _: &Limits) -> Result<Option<String>> {
+            unreachable!()
+        }
+        fn switched(&self, _: &RunHandle) -> Result<Option<String>> {
+            unreachable!()
+        }
+        fn refused(&self, _: &RunHandle) -> Result<Refusals> {
+            unreachable!()
+        }
+        fn bound(&self) -> Result<usize> {
+            unreachable!()
+        }
+        fn platform(&self) -> Result<Platform> {
+            unreachable!()
+        }
+        fn running(&self) -> Result<Running> {
+            unreachable!()
+        }
+        fn host_room(&self) -> Result<HostRoom> {
+            unreachable!()
+        }
+        fn proven(&self, _: &RunHandle, _: &RunReport) -> Result<Proof> {
+            unreachable!()
+        }
+        fn session_runs(&self) -> Result<Vec<HostRun>> {
+            unreachable!()
+        }
+        fn logs(&self, _: &RunHandle, _: &[String]) -> Result<RunLogs> {
+            unreachable!()
+        }
+        fn whole_logs(&self, _: &RunHandle, _: &[String]) -> Result<RunLogs> {
+            unreachable!()
+        }
+        fn tasks(&self, _: &RunHandle) -> Result<Vec<TaskProgress>> {
+            unreachable!()
+        }
+        fn timed(&self, _: &RunHandle) -> Result<Vec<TaskProgress>> {
+            unreachable!()
+        }
+    }
+
+    /// A check seam with no list of tasks refuses no workflow and is asked
+    /// for no list, so nothing it serves fails the settings check by one;
+    /// and a refused list is found by its type under a start's error.
+    #[test]
+    fn a_check_seam_with_no_list_refuses_nothing() {
+        let pools = [PoolRead {
+            name: "forge".into(),
+            kind: ("github".into(), Setting::Tables(vec![Settings::new()])),
+            runners: BTreeMap::new(),
+        }];
+        struct Unread;
+        impl Tree for Unread {
+            fn file(&self, _: &str) -> Result<Option<Vec<u8>>> {
+                panic!("a file was read")
+            }
+        }
+        let of = WorkflowsOf {
+            tree: TreeRead {
+                pools: pools.into(),
+                tree: &Unread,
+            },
+            own: None,
+            cut_from: None,
+            followed: None,
+        };
+        assert_eq!(Silent.workflows(&of).unwrap(), []);
+        let listing = Listing {
+            entries: vec!["#nope".into()],
+            tests: Settings::new(),
+        };
+        let at = Rev::new("abc");
+        assert_eq!(Silent.listed(&at, &listing).unwrap(), Listed::NotAsked);
+        let there = Silent.listed_in(Path::new("/w"), &listing).unwrap();
+        assert_eq!(there, Listed::NotAsked);
+        assert_eq!(there.refused(), None);
+
+        let given = |missing: &[&str]| {
+            Listed::Given {
+                missing: missing.iter().map(|m| m.to_string()).collect(),
+            }
+            .refused()
+        };
+        assert_eq!(given(&[]), None);
+        let refused = given(&["#nope"]).expect("a refusal");
+        let e = StartFailed::at(StartFailed::RUNNER, refused.clone().into()).context("starting");
+        assert_eq!(settings_refused(&e), Some(&refused));
+        assert_eq!(start_failed(&e), None);
+    }
+
+    /// A refusal of a rule of a release ends with the rule's name, in its
+    /// words and in its record; any other names none; and a record an older
+    /// sluice wrote, with no rule, reads as it did.
+    #[test]
+    fn a_refusal_ends_with_its_rule() {
+        let older = r#"{"file":"ci.yml","line":3,"why":"it is not YAML"}"#;
+        let mut refusal: SettingsRefusal = serde_json::from_str(older).unwrap();
+        assert_eq!(refusal.rule, None);
+        assert_eq!(refusal.to_string(), "ci.yml line 3: it is not YAML");
+        assert_eq!(serde_json::to_string(&refusal).unwrap(), older);
+
+        refusal.rule = Some("a-rule".into());
+        assert_eq!(
+            refusal.to_string(),
+            "ci.yml line 3: it is not YAML (a-rule)"
+        );
+        let written = serde_json::to_string(&refusal).unwrap();
+        assert!(written.ends_with(r#","rule":"a-rule"}"#), "{written}");
+        assert_eq!(
+            serde_json::from_str::<SettingsRefusal>(&written).unwrap(),
+            refusal
+        );
+        // The version that judged it stands before the rule.
+        refusal.sluice = Some("0.9.1".into());
+        assert_eq!(
+            refusal.to_string(),
+            "ci.yml line 3: it is not YAML (judged by sluice 0.9.1) (a-rule)"
+        );
+        let nowhere = SettingsRefusal {
+            why: "refused".into(),
+            rule: Some("a-rule".into()),
+            ..SettingsRefusal::default()
+        };
+        assert_eq!(nowhere.to_string(), "refused (a-rule)");
     }
 }

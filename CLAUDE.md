@@ -48,6 +48,20 @@ decision
 `boom-holds-an-invariant-or-a-decision-only-where-it-guides-other-work`).
 This repository keeps no decision records and no rule pages.
 
+## Builds are the scarce thing
+
+When to run tests:
+
+- Not after each edit. Finish a piece that can work, then test it once.
+- Commit the piece, then run `sluice exec <branch>`, the branch your
+  work lands on, and change nothing until it ends. It asks Moon for what
+  your change affects, saves each pass, and the merge reuses it. A
+  `moon run` by hand saves nothing, and the merge runs it again.
+- After a failure, run the failed test alone until it passes.
+- Then submit.
+- Start tests through Moon, not `cargo test`: a run past Moon reuses
+  nothing and saves nothing. One test while you debug is the exception.
+
 ## Running checks
 
 Run suites through sluice, so the agents on this host take turns under
@@ -67,7 +81,7 @@ container engine. With `<base>` that branch:
 - once your work is committed and before it is submitted to `<base>`,
   the gate's checks: `sluice exec <base>`;
 - while iterating, a crate's tests or a slow test:
-  `sluice exec <base> -- cargo test -p sluice --test moon a_key`.
+  `sluice exec <base> -- cargo nextest run -p sluice --test in_process a_key`.
 
 Every build, check or test you run, a quick, narrow one such as
 `cargo check` or one unit test among them, runs as

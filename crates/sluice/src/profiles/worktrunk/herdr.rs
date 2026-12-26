@@ -63,7 +63,7 @@ pub fn prompt(
         line,
         std::env::vars_os().map(|(k, _)| k),
     );
-    let call = weir_resident::children::Call::new("notify", c).with_limit(bound);
+    let call = weir_resident::children::Call::new("notify", c, bound);
     let ended = match programs.ended(call) {
         Ok(ended) => ended,
         Err(e) => return Ok(Answer::Refused(format!("running herdr: {e}"))),

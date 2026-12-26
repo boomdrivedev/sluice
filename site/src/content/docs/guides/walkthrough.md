@@ -233,8 +233,8 @@ testing feature/concurrent-units + #12 + #13 · 4 tasks to run, 29 replayed
 failed: tests:t-batch-cards
   on feature/concurrent-units + #12 + #13 (e20a6f9)
   #12 passed on its own, so the failure is from this submission
-  log of tests:t-batch-cards: .git/sluice/.logs/feature/concurrent-units/c7/tests:t-batch-cards.log
-  log of the run: .git/sluice/.logs/feature/concurrent-units/c7/run.out
+  log of tests:t-batch-cards: ~/.local/state/sluice/host/files/5c0e97aa…d1.d/tests:t-batch-cards.log
+  log of the run: ~/.local/state/sluice/host/files/5c0e97aa…d1.d/run.out
 the agent working in batch-review fixes it there and submits again
 ```
 
@@ -285,7 +285,7 @@ host, starting it if none is running. That process keeps the queue
 moving: every few seconds it runs one round of sluice's work for each
 branch with work, in every repository on the host, and ends once none
 has any. A round is: read the queue, start tests if there is room, read
-finished tests, blame a failure, land what passed, write the queue back.
+finished tests, blame a failure, land what passed.
 A waiting submit, or `sluice wait`, only follows it: ten agents waiting
 on one branch are ten readers of one queue, not ten rounds.
 
@@ -300,25 +300,25 @@ round it asks for is the one sluice's process runs.
 
 ## 7. Where sluice keeps its state
 
-In the repository's git directory, never committed and never pushed,
-readable with plain tools whether or not sluice is running:
+In a store on the host, never committed and never pushed to your
+repository. Each thing that sluice decides is an event there: a
+submission, a test run, a result, a blame, a landing. `sluice status` and
+`sluice overview` read it, with `--json` for a tool.
+
+What a failed run printed is in files beside it, for a branch's last 20
+failed combinations:
 
 ```
-.git/sluice/feature/concurrent-units/
-  version              57: bumped on every write, so two rounds never both write
-  submissions/14.json  a submission still in the queue
-  .finished/12.json    one that landed or was withdrawn, moved out of the way
-  log.jsonl            every submission, test run, result, blame and landing, in order
-.git/sluice/.logs/feature/concurrent-units/<candidate>/run.out
-                       what each failed run printed, for the last 20 failed combinations
-.git/sluice/.logs/feature/concurrent-units/<candidate>/<task>.log
+~/.local/state/sluice/host/
+  stores/              the queues, one store for each drive
+  files/<digest>.d/run.out
+                       what a failed run printed
+  files/<digest>.d/<task>.log
                        beside it, what each failed test printed of its own; a
                        failed test that printed nothing of its own is named by run.out
-.git/sluice/results.jsonl
-                       every test result of the repository, with its executor
 ```
 
-The files, the submission record and the log's events are in the
+The store, the submission record and the log's events are in the
 [state reference](/reference/state/).
 
 ## 8. What a landing looks like in history
@@ -326,7 +326,7 @@ The files, the submission record and the log's events are in the
 One merge commit per submission: first parent the branch, second parent
 the agent's head, so the agent's commits stay in history and git counts
 its branch as merged. What was tested rides along as trailers, which
-outlive the state files:
+outlive the store:
 
 ```console
 $ git log -1 feature/concurrent-units

@@ -71,7 +71,7 @@ fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
         | Request::Release { folder, .. }
         | Request::Check { folder, .. }
         | Request::Branch { folder, .. } => vec![(folder.clone(), Put::Back)],
-        Request::Subscribe { folders } => folders
+        Request::Subscribe { folders, .. } => folders
             .iter()
             .filter(|added| added.kind != FollowKind::Watch)
             .map(|added| (added.folder.clone(), Put::Install))
@@ -80,6 +80,7 @@ fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
         | Request::ForgeCheck { .. }
         | Request::Init { .. }
         | Request::PoolCheck { .. }
+        | Request::MarkEarlier { .. }
         | Request::Guard { .. }
         | Request::Protected { .. }
         | Request::ReferenceTransaction { .. }
@@ -145,7 +146,7 @@ pub(crate) async fn put(hosting: &Hosting, request: &Request) {
         let (writing, naming) = (hooks.clone(), program.clone());
         let written = hosting
             .connected
-            .core_caught(move || match put {
+            .core_caught(move |_| match put {
                 Put::Install => crate::protect::install_at(&writing, &naming),
                 Put::Back => crate::protect::reinstall_at(&writing, &naming),
             })
@@ -194,7 +195,7 @@ impl Hooks {
         }
         let finding = folder.to_path_buf();
         let hooks = tasks
-            .core_caught(move || find(finding))
+            .core_caught(move |_| find(finding))
             .await
             .unwrap_or_else(|panicked| {
                 Err(anyhow::anyhow!("finding the hooks folder: {panicked}"))
@@ -395,6 +396,7 @@ mod tests {
                     kind: FollowKind::Watch,
                 },
             ],
+            alive: true,
         };
         assert_eq!(asked(&run), vec![(folder, Put::Install)]);
     }

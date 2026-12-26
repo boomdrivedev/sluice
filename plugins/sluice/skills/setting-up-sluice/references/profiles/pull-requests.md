@@ -28,10 +28,9 @@ log_lines = 40               # optional: post the end of a failed test's output
 - They are read from the branch itself, so a pull request cannot loosen its
   own.
 - The table needs `remote`; sluice refuses it without one.
-- The policy needs `[signers]` ([peers](peers.md)): the branch's state is
-  then on its remote, and the host that keeps it there takes its pull
-  requests in. Without them each host keeps its own state, and sluice
-  refuses that branch alone, a submit to it exiting 2 before anything is
+- The policy needs `[signers]` ([peers](peers.md)): the host that leads the
+  branch takes its pull requests in, and signers say which hosts may.
+  Without them sluice refuses that branch alone, a submit to it exiting 2 before anything is
   pushed or opened: `main takes pull requests, which only the host that keeps it on origin takes in, and its state is each host's own: name [signers] in .config/sluice.toml so its state is kept on origin, as `sluice init actions` names a pool's signer (137)`.
 - `log_lines` posts that many last lines of a failed test's output in the
   pull request's report, scrubbed of what looks like a secret. Leave it out
@@ -54,11 +53,11 @@ log_lines = 40               # optional: post the end of a failed test's output
   back, or withdrawn by the operator or a planner, it is taken again on new
   commits, or once marked a draft and then ready for review. Withdrawn, its
   check names who withdrew it: `waiting: withdrawn by the operator`.
-- Where several hosts reach the branch, the host that keeps it on its
-  remote takes its pull requests in. Every other host asks GitHub nothing
+- Where several hosts reach the branch, the host that leads it takes its
+  pull requests in. Every other host asks GitHub nothing
   of them and withdraws nothing, and `sluice status` there shows the
-  requests it follows, with the host that keeps the branch.
-- What the host that keeps the branch couldn't ask GitHub is said:
+  requests it follows, with the host that leads the branch.
+- What the host that leads the branch couldn't ask GitHub is said:
   `sluice step` prints each on stderr, `sluice: warning: taking in main's
   pull requests: pull/41: …`, every step, and `sluice status` says it above
   the queue until a pass asks and meets nothing (`intake_refused` in

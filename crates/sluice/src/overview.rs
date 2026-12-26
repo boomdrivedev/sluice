@@ -18,7 +18,9 @@ use sluice_core::{Clock, Sluice};
 use crate::exec::Host;
 use crate::host_process::room::InLine;
 use crate::preview::preview_json;
-use crate::{hashes, held_line, progress, sessions_json, telemetry, Across, Names, PullRequests};
+use crate::{
+    hashes, held_line, progress, sessions_json, telemetry, waits_line, Across, Names, PullRequests,
+};
 
 /// How the overview reads the pull requests into each branch this host
 /// follows and another host takes in.
@@ -470,6 +472,9 @@ fn write_overview(
         if let Some(why) = &b.stale {
             writeln!(out, "  {why}: shown as last fetched")?;
         }
+        if let Some(waits) = &b.waits {
+            writeln!(out, "  {}", waits_line(waits))?;
+        }
         write_held_places(&places, out)?;
         write_refused_writes(&b.branch, &b.refused_writes, out)?;
         let names = branch_names(b);
@@ -555,8 +560,16 @@ fn write_overview(
     if let Some(line) = room_line(&doc["room"]) {
         writeln!(out, "{line}")?;
     }
-    for copy in doc["copies"].as_array().into_iter().flatten() {
+    let copies = doc["copies"].as_array().map_or(&[][..], Vec::as_slice);
+    for copy in copies {
         writeln!(out, "{}", copy_line(copy))?;
+    }
+    // Another host may have queued what these copies do not hold yet.
+    if !copies.is_empty() && branches.iter().all(|b| b.submissions.is_empty()) {
+        writeln!(
+            out,
+            "no submission in a queue in this host's copies; sluice refresh fetches them again"
+        )?;
     }
     let held = sessions.iter().filter(|w| w.get("ports").is_some()).count();
     let previews = doc["previews"].as_array().map_or(0, Vec::len);
@@ -620,6 +633,7 @@ fn nothing_to_watch(b: &BranchView, places: &[HeldPlace]) -> bool {
         && b.recent.is_empty()
         && b.held.is_none()
         && b.stale.is_none()
+        && b.waits.is_none()
         && b.refused_writes.is_empty()
         && places.is_empty()
 }

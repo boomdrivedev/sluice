@@ -45,7 +45,7 @@ by as a failed check, with its key and its log, and the check with
 #### Scenario: A check that runs nothing of its own
 
 - **WHEN** `main` requires `root:integration`, a task whose command is `noop` and which depends on `api:integration`, and a combination's run fails `api:integration`, so moon skips `root:integration`
-- **THEN** the newest submission of the combination is blamed, and its record's `failed` lists `api:integration` with its `hash` and `log`, and `root:integration` with `failed_by` `["api:integration"]` and no `hash` (`a_check_skipped_for_its_dependency_is_failed_by_it` in `crates/sluice-conformance/tests/failed_dependency.rs`)
+- **THEN** the newest submission of the combination is blamed, and its record's `failed` lists `api:integration` with its `hash` and `log`, and `root:integration` with `failed_by` `["api:integration"]` and no `hash` (`a_check_skipped_for_its_dependency_is_failed_by_it` in `crates/sluice-conformance/tests/conformance/failed_dependency.rs`)
 
 ### Requirement: A failure the runner allows fails no check
 
@@ -68,24 +68,30 @@ sluice SHALL record the run of a task a required check is failed by
 under the task's own key, before the verdict is read, as any check's run
 is: `ran` in the branch's log and a line in the results with its task,
 hash, outcome, executor, branch, combination and system. On a branch
-whose records are on its remote, the line SHALL be signed with the run's
-only where the task runner's own manifest bears its key out (16, 149;
-rule core.7). sluice SHALL NOT record a dependency's pass.
+with signers and a remote, the line SHALL be signed with the run's only
+where the task runner's own manifest bears its key out (16, 149; rule
+core.7). sluice SHALL NOT record a dependency's pass.
 
 #### Scenario: The fail in the results
 
-- **WHEN** `root:integration` is failed by `api:integration` on combination `c41`
-- **THEN** `results.jsonl` gains a fail of `api:integration` under its hash, on `c41`, with the run's executor and host, and no line for `root:integration`
+- **WHEN** `root:integration` is failed by `api:integration` on
+  combination `c41`
+- **THEN** a fail of `api:integration` under its hash, on `c41`, with
+  the run's executor and host, is recorded, and nothing for
+  `root:integration`
 
 #### Scenario: A pass of the dependency
 
 - **WHEN** a later run passes `api:integration` and `root:integration`
-- **THEN** `results.jsonl` gains a pass of `root:integration` and no line for `api:integration`
+- **THEN** a pass of `root:integration` is recorded, and nothing for
+  `api:integration`
 
 #### Scenario: A signed branch
 
-- **WHEN** `main`'s records are on its remote, its policy names this host's signer, and `root:integration` is failed by `api:integration`
-- **THEN** the run's signed record holds `api:integration`'s fail under its key, and the gate counts it through that signer
+- **WHEN** `main` has signers and a remote, its policy names this host's
+  signer, and `root:integration` is failed by `api:integration`
+- **THEN** the run's signed record holds `api:integration`'s fail under
+  its key, and the gate counts it through that signer
 
 ### Requirement: A failure through a dependency is weighed under the dependency's key
 
@@ -140,28 +146,39 @@ SHALL read as missing, as before (15).
 
 #### Scenario: The dependency's exit is a not-run exit
 
-- **WHEN** `[tests] not_run = [77]`, `api:integration` exits 77 and moon skips `root:integration`
-- **THEN** `results.jsonl` gains no line for either, `root:integration` is listed could not run with "its dependency api:integration could not run: exited 77", and no submission is blamed (`a_check_whose_dependency_could_not_run_is_tested_again` in `crates/sluice-conformance/tests/failed_dependency.rs`)
+- **WHEN** `[tests] not_run = [77]`, `api:integration` exits 77 and moon
+  skips `root:integration`
+- **THEN** no result is recorded for either, `root:integration` is
+  listed could not run with "its dependency api:integration could not
+  run: exited 77", and no submission is blamed
+  (`a_check_whose_dependency_could_not_run_is_tested_again` in
+  `crates/sluice-conformance/tests/conformance/failed_dependency.rs`)
 
 #### Scenario: Three runs in a row
 
-- **WHEN** `api:integration` exits 77 in three runs in a row of the same combination
-- **THEN** the combination's newest submission is blamed with `root:integration` could not run, and why
+- **WHEN** `api:integration` exits 77 in three runs in a row of the same
+  combination
+- **THEN** the combination's newest submission is blamed with
+  `root:integration` could not run, and why
 
 #### Scenario: One failed and one could not run
 
-- **WHEN** `root:integration` depends on `api:integration`, which fails, and `ui:integration`, which exits 77
+- **WHEN** `root:integration` depends on `api:integration`, which fails,
+  and `ui:integration`, which exits 77
 - **THEN** `root:integration` is failed by `api:integration`
 
 #### Scenario: Skipped for no dependency
 
-- **WHEN** moon skips a required check and no task it depends on failed or could not run
+- **WHEN** moon skips a required check and no task it depends on failed
+  or could not run
 - **THEN** the check reads missing, as before
 
 #### Scenario: The time limit ended the run
 
-- **WHEN** the time limit ended a run while `api:integration` ran, and moon reports it failed and `root:integration` skipped
-- **THEN** the run reads as timed out, and nothing is read through `api:integration`
+- **WHEN** the time limit ended a run while `api:integration` ran, and
+  moon reports it failed and `root:integration` skipped
+- **THEN** the run reads as timed out, and nothing is read through
+  `api:integration`
 
 ### Requirement: Every reader of a run reads a check failed by a dependency as failed
 
@@ -200,14 +217,3 @@ the record's `failed` as it is, `failed_by` included.
 
 - **WHEN** a tool reads `sluice wait 1305 --json`
 - **THEN** `failed` holds an entry for `api:integration` with a non-empty `hash`, so the record names a check that ran and failed, and an entry for `root:integration` with `failed_by`
-
-### Requirement: An older record reads as before
-
-A submission's record written before `failed_by` SHALL read as it did,
-and a run started by an older sluice, whose run names no dependencies,
-SHALL read a skipped required check as missing.
-
-#### Scenario: A record with no failed_by
-
-- **WHEN** `sluice status 1176` reads a record whose `failed` names `root:integration` with no `hash`, written by sluice 0.66.0
-- **THEN** it lists `root:integration` as not run, as before

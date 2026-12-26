@@ -190,4 +190,4 @@ for a claimed run (run-life).
   that host is live, and `waiting for a host of macos-arm64 since` that
   time once it is not
   (`a_waiting_run_reads_whether_a_live_executor_may_take_it` in
-  `crates/sluice-conformance/tests/run_life.rs`)
+  `crates/sluice-conformance/tests/conformance/run_life.rs`)

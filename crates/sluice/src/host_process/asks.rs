@@ -53,7 +53,8 @@
 //! turns with sessions' runs
 //! (`a-candidates-run-starts-first-and-takes-turns-with-sessions-runs`);
 //! declines one that `sluice preview` refuses; ends one at its stop or at
-//! its lease's end; and holds one whose release failed. A decline that
+//! its lease's end; writes the end of one whose preview is gone with no end in
+//! the store, and never takes it again; and holds one whose release failed. A decline that
 //! the cloud's object refuses waits on the store's copy
 //! (`a-refused-push-waits-on-its-copy-and-is-shown`). What runs is kept in
 //! memory alone: a host process that starts again finds each preview by
@@ -70,7 +71,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use chrono::{DateTime, Utc};
 use sluice_core::preview::AskRelease;
 use sluice_core::Sluice;
-use sluice_seams::{Asked, PreviewPlace};
+use sluice_seams::{Asked, PreviewEnd, PreviewPlace};
 use sluice_store::drive::{Drive, PreviewAsk, Served};
 use tokio_util::sync::CancellationToken;
 use weir_resident::tasks::Tasks as Resident;
@@ -124,6 +125,9 @@ pub enum Todo {
     /// Its stop is asked and its preview never started: let go any record
     /// made for it, and end the ask.
     End,
+    /// Its preview started and is not on this host any more, with nothing left
+    /// that says why: write the end.
+    WriteEnd,
     /// Its lease ended and its preview never started: let go the record
     /// made for it, with no event.
     LetGo,
@@ -133,21 +137,36 @@ pub enum Todo {
 }
 
 /// What an open ask asks now, `record` the preview's record that holds
-/// its id, where one does, at `now`, `taking` where its call runs.
-pub fn todo(open: &Open, record: Option<&PreviewPlace>, now: DateTime<Utc>, taking: bool) -> Todo {
+/// its id, where one does, at `now`, `taking` where its call runs, and
+/// `ended` where its preview ended and the pass writes that end.
+pub fn todo(
+    open: &Open,
+    record: Option<&PreviewPlace>,
+    now: DateTime<Utc>,
+    taking: bool,
+    ended: bool,
+) -> Todo {
+    if ended {
+        return Todo::Nothing;
+    }
     let ended = now >= open.lease();
     match record {
         None if taking => Todo::Nothing,
+        // A preview starts once, so one that started is never taken again.
+        None if open.ask.started_at.is_some() => Todo::WriteEnd,
         None if open.stopped() => Todo::End,
         None if ended => Todo::Nothing,
         None => Todo::Take,
+        // Its release goes on.
+        Some(p) if p.releasing => Todo::Nothing,
+        Some(p) if p.failed.is_some() => Todo::WriteEnd,
         // A stop ends only a preview made for an ask
         // (`sluice-starts-a-preview-only-at-the-clouds-asking`), and a
         // release that failed is never run again.
         Some(p) if p.lease.is_none() || p.release_failed.is_some() => Todo::Nothing,
         Some(_) if taking => Todo::Nothing,
         Some(p) if p.run.is_some() && (open.stopped() || ended) => Todo::Release,
-        Some(p) if p.run.is_some() || p.failed.is_some() => Todo::Nothing,
+        Some(p) if p.run.is_some() => Todo::Nothing,
         Some(_) if open.stopped() => Todo::End,
         Some(_) if ended => Todo::LetGo,
         // A preview whose call stopped while it waited is taken up.
@@ -309,13 +328,16 @@ impl Asks {
                         .or_default()
                         .insert(open.ask.preview.clone(), open);
                 }
+                // It started here, and holds nothing any more.
+                None if ask.started_at.is_some() => {
+                    self.stores.end_ask(drive, &ask, None);
+                }
                 None => {
                     let lacks = format!(
                         "no repository named {} is held with sluice on this host",
                         ask.repository
                     );
-                    self.stores
-                        .decline(drive, &ask.repository, &ask.preview, &lacks);
+                    self.stores.decline(drive, &ask, &lacks);
                 }
             }
         }
@@ -429,21 +451,30 @@ impl Asks {
             return Ok(Vec::new());
         }
         let records = s.seams().checkout.previews()?;
+        let ended = s.seams().checkout.ended_previews()?;
+        let of = |p: &PreviewPlace, open: &Open| p.id.as_ref() == Some(&open.ask.preview);
         let now = self.now();
         let taking = locked(&self.taking).clone();
         Ok(opens
             .into_iter()
             .map(|open| {
-                let record = records
-                    .iter()
-                    .find(|p| p.id.as_deref() == Some(open.ask.preview.as_str()))
-                    .cloned();
+                let record = records.iter().find(|p| of(p, &open)).cloned();
                 let todo = todo(
                     &open,
                     record.as_ref(),
                     now,
                     taking.contains(&open.ask.preview),
+                    ended.iter().any(|p| of(p, &open)),
                 );
+                // What only the store can answer waits while it refuses.
+                let todo = match todo {
+                    Todo::Take | Todo::End | Todo::WriteEnd
+                        if self.stores.waits(&open.ask.preview) =>
+                    {
+                        Todo::Nothing
+                    }
+                    todo => todo,
+                };
                 (open, record, todo)
             })
             .collect())
@@ -483,6 +514,8 @@ impl Asks {
             let id = open.ask.preview.clone();
             let name = record.as_ref().map(|p| p.name.clone());
             match (todo, name) {
+                // An ask can have started and ended since it was read.
+                (Todo::Take, _) if !self.may_start(&open) => self.settle(&id),
                 (Todo::Take, _) => {
                     let taker = locked(&self.taker).clone();
                     if let Some(taker) = taker {
@@ -501,11 +534,13 @@ impl Asks {
                         Some(name) => self.release(s, repository, &open, &name),
                         None => true,
                     };
-                    if let_go
-                        && self
-                            .stores
-                            .end_unstarted(&open.drive, &open.ask.repository, &id)
-                    {
+                    if let_go && self.stores.end_ask(&open.drive, &open.ask, None) {
+                        self.settle(&id);
+                    }
+                }
+                (Todo::WriteEnd, _) => {
+                    let ended = self.stores.end_ask(&open.drive, &open.ask, record.as_ref());
+                    if ended {
                         self.settle(&id);
                     }
                 }
@@ -528,10 +563,30 @@ impl Asks {
         }
     }
 
+    /// Whether a preview may start for `open` as the store holds it now. An
+    /// ask that cannot be read again starts nothing.
+    fn may_start(&self, open: &Open) -> bool {
+        let id = &open.ask.preview;
+        self.stores
+            .may_start(&open.drive, id)
+            .unwrap_or_else(|error| {
+                log(&format!(
+                    "sluice host: the ask {id} could not be read again, and is within a minute: \
+                     {error:#}"
+                ));
+                false
+            })
+    }
+
     /// Releases the preview `name` made for `open`, as `sluice release`
     /// does: whether it is released. A release that fails is said once.
     fn release(&self, s: &Sluice<'_>, repository: &Path, open: &Open, name: &str) -> bool {
-        match s.release_asked(name) {
+        // Its stop is why it ends, though its lease ended meanwhile.
+        let end = match open.stopped() {
+            true => PreviewEnd::StopRequested,
+            false => PreviewEnd::Expired,
+        };
+        match s.release_asked(name, end) {
             Ok(AskRelease::Released) => true,
             Ok(AskRelease::Left | AskRelease::NotAsked) => false,
             Err(e) => {
@@ -561,10 +616,7 @@ impl Asks {
                 refused: Some((_, words)),
                 ..
             }) => {
-                if self
-                    .stores
-                    .decline(&open.drive, &open.ask.repository, id, &words)
-                {
+                if self.stores.decline(&open.drive, &open.ask, &words) {
                     log(&format!(
                         "{}: declined the preview asked as {id}: {words}",
                         repository.display()
@@ -593,8 +645,9 @@ impl Asks {
 
     /// Follows the store of each drive of `served` that no task follows
     /// yet, on a task of `tasks` each: what `sluice host` does as it starts,
-    /// and again at each change of the accounts folder. A drive no longer
-    /// served is followed on.
+    /// at each change of the accounts folder, and each minute. A drive no
+    /// longer served is followed on, and one whose store shut is followed
+    /// again once it opened.
     pub fn serve(self: &Arc<Self>, served: Vec<Served>, find: Find, wake: Wake, tasks: &Resident) {
         let mut following = locked(&self.following);
         for served in served {
@@ -610,7 +663,11 @@ impl Asks {
             following.insert(served.drive.clone(), stop.clone());
             let (asks, find, wake, scope) =
                 (self.clone(), find.clone(), wake.clone(), tasks.clone());
-            tasks.spawn(move |_| follow(asks, served, find, wake, scope, stop));
+            tasks.spawn(move |_| async move {
+                let (of, drive) = (asks.clone(), served.drive.clone());
+                follow(asks, served, find, wake, scope, stop).await;
+                locked(&of.following).remove(&drive);
+            });
         }
     }
 }
@@ -632,7 +689,7 @@ async fn follow(
         served.drive.clone(),
         served.host.clone(),
     );
-    let watched = tasks.core(move || stores.open_asks(&drive, &host)).await;
+    let watched = tasks.core(move |_| stores.open_asks(&drive, &host)).await;
     let mut watch = match watched {
         Ok(watch) => watch,
         Err(e) => {
@@ -649,7 +706,7 @@ async fn follow(
             let rows = watch.seen();
             let (reading, drive, finding) = (asks.clone(), served.drive.clone(), find.clone());
             let woken = tasks
-                .core(move || reading.read(&drive, rows, &finding))
+                .core(move |_| reading.read(&drive, rows, &finding))
                 .await;
             for repository in &woken {
                 wake(repository);
@@ -681,15 +738,15 @@ async fn follow(
             }
         }
     }
-    let _ = tasks.core(move || drop(watch)).await;
+    let _ = tasks.core(move |_| drop(watch)).await;
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
-    use sluice_store::events::{v2, v3};
-    use sluice_store::written::Event;
+    use sluice_events::v8;
+    use sluice_store::Event;
     use weir_resident::kit::Kit;
 
     use super::super::registered::tests as registered;
@@ -701,15 +758,19 @@ mod tests {
     /// An ask of `repository`'s `main` at a revision, naming `host`, its
     /// lease ending at `lease`.
     fn asked(repository: &str, host: &str, lease: DateTime<Utc>) -> Event {
-        Event::PreviewAsked(v3::PreviewAsked {
-            preview: v3::Preview(ASKED.into()),
-            repository: v3::Repository(repository.into()),
-            branch: v3::Branch("main".into()),
-            revision: v3::Revision("9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into()),
-            host: v3::Host(host.into()),
-            member: v3::Member("mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into()),
-            asked_at: "2026-12-08T10:00:00Z".into(),
+        Event::PreviewRequested(v8::PreviewRequested {
+            at: "2026-12-08T10:00:00Z".into(),
+            branch: "main".into(),
+            branch_has_remote: true,
+            cause: Some("the cloud's request".into()),
+            event_id: "0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91".into(),
             expires_at: lease.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            host: None,
+            preview_id: ASKED.into(),
+            repository: repository.into(),
+            requested_by_member_id: "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into(),
+            requested_host_id: host.into(),
+            revision: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into(),
         })
     }
 
@@ -718,6 +779,8 @@ mod tests {
     struct Following {
         stores: Arc<Stores>,
         asks: Arc<Asks>,
+        /// As a minute serves the drive.
+        serve: Box<dyn Fn()>,
         woken: Arc<Mutex<Vec<PathBuf>>>,
         clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
     }
@@ -744,18 +807,19 @@ mod tests {
             served: Arc::new(move |name: &str| found(&named, name)),
             cloned: Arc::new(|_: &str| Vec::new()),
         };
-        asks.serve(
-            vec![Served {
+        let (of, tasks) = (asks.clone(), kit.tasks().clone());
+        let serve = move || {
+            let served = Served {
                 drive: Drive::named("d1"),
                 host: HOST.into(),
-            }],
-            find,
-            wake,
-            kit.tasks(),
-        );
+            };
+            of.serve(vec![served], find.clone(), wake.clone(), &tasks);
+        };
+        serve();
         Following {
             stores,
             asks,
+            serve: Box::new(serve),
             woken,
             clock: Arc::new(clock),
         }
@@ -765,7 +829,7 @@ mod tests {
         async fn commit(&self, kit: &Kit, events: Vec<Event>) {
             let stores = self.stores.clone();
             kit.tasks()
-                .core(move || stores.commit(&Drive::named("d1"), events))
+                .core(move |_| stores.commit(&Drive::named("d1"), events))
                 .await
                 .unwrap();
             // The watch reads the commit, and its task acts on it.
@@ -779,7 +843,7 @@ mod tests {
         async fn events(&self, kit: &Kit) -> Vec<(String, serde_json::Value)> {
             let stores = self.stores.clone();
             kit.tasks()
-                .core(move || stores.events(&Drive::named("d1")))
+                .core(move |_| stores.events(&Drive::named("d1")))
                 .await
                 .unwrap()
         }
@@ -817,6 +881,23 @@ mod tests {
         });
     }
 
+    /// A store that shut and is open again has its asks followed again.
+    #[test]
+    fn an_ask_is_heard_after_its_store_shut_and_opened_again() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let f = following(&kit);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            f.stores.shut().await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            f.woken();
+            (f.serve)();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            f.commit(&kit, vec![asked("o/r", HOST, f.later(2))]).await;
+            assert_eq!(f.woken(), [PathBuf::from("/r")]);
+            f.shut(&kit).await;
+        });
+    }
+
     /// An ask that names another host wakes nothing, is kept nowhere, and
     /// has nothing written after it.
     #[test]
@@ -829,7 +910,7 @@ mod tests {
             f.commit(&kit, vec![asked("o/r", other, f.later(2))]).await;
             assert_eq!(f.woken(), Vec::<PathBuf>::new());
             assert!(f.asks.of(Path::new("/r")).is_empty());
-            assert_eq!(names(&f.events(&kit).await), ["v3.PreviewAsked"]);
+            assert_eq!(names(&f.events(&kit).await), ["v8.PreviewRequested"]);
             f.shut(&kit).await;
         });
     }
@@ -846,9 +927,12 @@ mod tests {
                 .await;
             assert_eq!(f.woken(), Vec::<PathBuf>::new());
             let events = f.events(&kit).await;
-            assert_eq!(names(&events), ["v3.PreviewAsked", "v3.PreviewDeclined"]);
-            let lacks = events[1].1["lacks"].as_str().unwrap();
-            assert!(lacks.contains("o/studio"), "{lacks}");
+            assert_eq!(
+                names(&events),
+                ["v8.PreviewRequested", "v8.PreviewDeclined"]
+            );
+            let words = events[1].1["error_message"].as_str().unwrap();
+            assert!(words.contains("o/studio"), "{words}");
             f.shut(&kit).await;
         });
     }
@@ -858,13 +942,16 @@ mod tests {
     fn row(preview: &str, started: bool) -> PreviewAsk {
         PreviewAsk {
             preview: preview.into(),
+            event_id: "0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91".into(),
             repository: "atlas".into(),
             branch: "main".into(),
+            branch_has_remote: true,
             revision: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into(),
             host: HOST.into(),
             asked_at: "2026-12-08T10:00:00Z".into(),
             expires_at: "2099-12-08T12:00:00Z".into(),
             stop_asked_at: None,
+            stop_event_id: None,
             started_at: started.then(|| "2026-12-08T10:00:05Z".into()),
         }
     }
@@ -930,8 +1017,18 @@ mod tests {
             assert!(asks.left(&atlas));
             assert_eq!(of(&asks), [ASKED]);
             let events = stores.events(&d1).unwrap();
-            assert_eq!(names(&events), ["v3.PreviewDeclined"]);
-            assert_eq!(events[0].1["preview"], new);
+            assert_eq!(names(&events), ["v8.PreviewDeclined"]);
+            assert_eq!(events[0].1["preview_id"], new);
+
+            // One that started, and holds nothing any more, ends.
+            let gone = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+            assert_eq!(
+                asks.read(&d1, vec![row(gone, true)], &find),
+                [] as [PathBuf; 0]
+            );
+            let events = stores.events(&d1).unwrap();
+            assert_eq!(names(&events), ["v8.PreviewDeclined", "v8.PreviewEnded"]);
+            assert_eq!(events[1].1["preview_id"], gone);
 
             host.registers("acct-1", "[\"acme/atlas\"]");
             assert_eq!(asks.read(&d1, vec![row(ASKED, true)], &find), served);
@@ -983,13 +1080,17 @@ mod tests {
     fn a_lease_timer_wakes_its_repository() {
         weir_resident::kit::run(crate::kit_setup(), |kit| async move {
             let f = following(&kit);
-            let started = Event::PreviewStarted(v2::PreviewStarted {
-                repository: v2::Repository("o/r".into()),
-                branch: v2::Branch("main".into()),
-                preview: v2::Preview(ASKED.into()),
-                revision: v2::Revision("9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into()),
-                addresses: Default::default(),
-                started_at: "2026-12-08T10:00:05Z".into(),
+            let started = Event::V8PreviewStarted(v8::PreviewStarted {
+                addresses: Vec::new(),
+                at: "2026-12-08T10:00:05Z".into(),
+                branch: "main".into(),
+                branch_has_remote: true,
+                cause: Some("0190b1c2-0060-7c3e-9e21-4f0d6b7c8a91".into()),
+                event_id: "0190b1c2-0064-7c3e-9e21-4f0d6b7c8a91".into(),
+                host: "studio".into(),
+                preview_id: ASKED.into(),
+                repository: "o/r".into(),
+                revision: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into(),
             });
             // Before the watch's minute, which wakes it too.
             let lease = (f.clock)() + chrono::TimeDelta::seconds(30);

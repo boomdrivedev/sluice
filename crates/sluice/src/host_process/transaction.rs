@@ -79,7 +79,7 @@ async fn answered(
             let judging = dir.clone();
             let said = by.clone();
             tasks
-                .core_caught(move || judge(&judging, &said, &lines))
+                .core_caught(move |_| judge(&judging, &said, &lines))
                 .await
                 .unwrap_or_else(|panicked| Output {
                     stdout: String::new(),

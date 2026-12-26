@@ -63,7 +63,7 @@ the places profile (core.2).
   in their runner and `[checkout] method`, over the fakes
 - **THEN** the submission ends in the same state and the same
   combinations are tested (`the_core_gives_the_profiles_a_policy_names_no_meaning_of_its_own` in
-  `crates/sluice-conformance/tests/records.rs`)
+  `crates/sluice-conformance/tests/conformance/records.rs`)
 
 ### Requirement: A checkout starts with nothing but its revision
 
@@ -112,7 +112,7 @@ show the same refusal.
   `[[checkout.cache]]` entry
 - **THEN** it exits with an error and prints the refusal naming ADR
   0049 and the host's `[[caches]]`
-  (`status_refuses_a_checkout_cache` in `crates/sluice/tests/cli.rs`)
+  (`status_refuses_a_checkout_cache` in `crates/sluice/tests/in_process/cli.rs`)
 
 ### Requirement: The refusal names what replaces the checkout cache
 

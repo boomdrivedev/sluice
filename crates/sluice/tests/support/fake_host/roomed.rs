@@ -118,6 +118,10 @@ impl Tests for Roomed<'_> {
         self.inner.found(place)
     }
 
+    fn held_in(&self, place: &str, clones: &[std::path::PathBuf]) -> Result<bool> {
+        self.inner.held_in(place, clones)
+    }
+
     fn progress(&self, run: &RunHandle) -> Result<Progress> {
         self.inner.progress(run)
     }
@@ -136,6 +140,10 @@ impl Tests for Roomed<'_> {
 
     fn bound(&self) -> Result<usize> {
         self.inner.bound()
+    }
+
+    fn cannot_ask(&self, kind: &str) -> Option<String> {
+        self.inner.cannot_ask(kind)
     }
 
     fn platform(&self) -> Result<Platform> {
@@ -190,6 +198,10 @@ impl Tests for Roomed<'_> {
         self.inner.keep_proof(run, report, dir)
     }
 
+    fn keep_files(&self, run: &RunHandle, report: &RunReport, dir: &Path) -> Result<()> {
+        self.inner.keep_files(run, report, dir)
+    }
+
     fn proven_from(
         &self,
         dir: &Path,
@@ -206,6 +218,10 @@ impl Tests for Roomed<'_> {
 
     fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
         self.inner.logs(run, tasks)
+    }
+
+    fn whole_logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
+        self.inner.whole_logs(run, tasks)
     }
 
     fn tasks(&self, run: &RunHandle) -> Result<Vec<TaskProgress>> {
@@ -238,6 +254,29 @@ impl Tests for Roomed<'_> {
         of: &sluice_seams::TasksOf,
     ) -> Result<std::collections::BTreeMap<String, sluice_seams::TasksHeld>> {
         self.inner.tasks_of(of)
+    }
+
+    fn workflows(
+        &self,
+        of: &sluice_seams::WorkflowsOf,
+    ) -> Result<Vec<sluice_seams::SettingsRefusal>> {
+        self.inner.workflows(of)
+    }
+
+    fn listed(
+        &self,
+        at: &sluice_seams::Rev,
+        listing: &sluice_seams::Listing,
+    ) -> Result<sluice_seams::Listed> {
+        self.inner.listed(at, listing)
+    }
+
+    fn listed_in(
+        &self,
+        worktree: &Path,
+        listing: &sluice_seams::Listing,
+    ) -> Result<sluice_seams::Listed> {
+        self.inner.listed_in(worktree, listing)
     }
 
     fn equip(&self, equip: &Equip) -> Result<Equipped> {

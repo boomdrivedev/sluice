@@ -9,6 +9,7 @@
 //! token for the host ([`cloud`]).
 
 pub mod actions;
+mod acts;
 pub mod app;
 pub mod check;
 pub mod client;
@@ -18,6 +19,7 @@ pub mod fake;
 pub mod kept;
 pub mod keyless;
 pub mod pulls;
+pub mod readable;
 pub mod render;
 pub mod request_refs;
 mod rest;

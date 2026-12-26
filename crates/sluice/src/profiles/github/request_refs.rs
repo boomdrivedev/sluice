@@ -30,11 +30,11 @@ pub trait RequestRefs: Send + Sync {
     fn messages(&self, tip: &Rev, head: &Rev) -> Result<Vec<String>>;
     /// `remote` as the driver reaches it; refused where the repository has
     /// no remote of that name.
-    fn remote(&self, remote: &str) -> Result<Box<dyn RemoteRefs + '_>>;
+    fn remote(&self, remote: &str) -> Result<Box<dyn ForgeRefs + '_>>;
 }
 
 /// One remote as the pull request driver reaches it.
-pub trait RemoteRefs {
+pub trait ForgeRefs {
     /// The remote's name.
     fn name(&self) -> &str;
     /// The host's own ref `name`, `None` where it has none.
@@ -50,7 +50,7 @@ pub trait RemoteRefs {
     fn push_branch(&self, rev: &Rev, branch: &str) -> Result<()>;
 }
 
-impl RemoteRefs for PushedRefs {
+impl ForgeRefs for PushedRefs {
     fn name(&self) -> &str {
         self.remote()
     }
@@ -172,7 +172,7 @@ impl RequestRefs for GitRefs {
         Ok(messages)
     }
 
-    fn remote(&self, remote: &str) -> Result<Box<dyn RemoteRefs + '_>> {
+    fn remote(&self, remote: &str) -> Result<Box<dyn ForgeRefs + '_>> {
         Ok(Box::new(
             PushedRefs::over(
                 self.local()?.again().running(self.programs.clone()),

@@ -87,6 +87,7 @@ fn moon_runs_with_otel_while_telemetry_is_on() {
             tests: Settings::new(),
             command: None,
             replay: true,
+            listing: None,
             system: None,
         };
         let env = BTreeMap::new();

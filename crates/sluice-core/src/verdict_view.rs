@@ -32,7 +32,7 @@ impl Sluice<'_> {
         let snapshot = self.state_read(branch)?;
         let log = Line::read_log(&snapshot)?;
         let line = Line::load(branch, snapshot)?;
-        let sub = match line.subs.get(&id) {
+        let mut sub = match line.subs.get(&id) {
             Some(s) => s.clone(),
             None => match self.finished_sub(branch, id)? {
                 Some(s) => s,
@@ -55,6 +55,7 @@ impl Sluice<'_> {
             true => Vec::new(),
             false => parse_lines(&self.seams.state.results_for(branch, &ask)?)?,
         };
+        self.explain(branch, &mut sub);
         let mut view = verdict_view(&sub, &ahead, &results, &log);
         if view.standing == Standing::Testing {
             let candidate = line
@@ -167,6 +168,18 @@ pub fn verdict_view(
             }
             _ => {}
         }
+    }
+    // The checks the combination's own policy drops with their tasks, as
+    // the round last read them.
+    let left_out = log.iter().rev().find_map(|l| match &l.event {
+        Event::NotAsked {
+            combination,
+            checks,
+        } if *combination == t.combination => Some(checks),
+        _ => None,
+    });
+    for task in left_out.into_iter().flatten() {
+        view.rows.push(Row::not_asked(task));
     }
     view.rows
         .sort_by(|a, b| (a.result, &a.task, &a.system).cmp(&(b.result, &b.task, &b.system)));
@@ -302,8 +315,10 @@ fn rows(sub: &Submission, combination: &Rev, results: &[ResultLine]) -> Vec<Row>
                     .map(|k| contradicted(&k.other)),
                 not_run: None,
                 failed_by: Vec::new(),
+                failed_by_left_out: 0,
                 unsigned: failed.and_then(|f| f.unsigned.clone()),
                 unsigned_pass: failed.and_then(|f| f.unsigned_pass.clone()),
+                settings: Vec::new(),
                 log: failed.and_then(|f| f.log.clone()),
                 quarantined: Vec::new(),
                 figures: r.figures.clone(),
@@ -322,7 +337,7 @@ fn rows(sub: &Submission, combination: &Rev, results: &[ResultLine]) -> Vec<Row>
         }
         let result = if f.not_run.is_some() {
             RowResult::NotRun
-        } else if !f.failed_by.is_empty() {
+        } else if !f.failed_by.is_empty() || !f.settings.is_empty() {
             RowResult::Failed
         } else if timed_out {
             RowResult::TimedOut
@@ -345,8 +360,10 @@ fn rows(sub: &Submission, combination: &Rev, results: &[ResultLine]) -> Vec<Row>
             flaky: f.flaky.as_ref().map(|k| contradicted(&k.other)),
             not_run: f.not_run.clone(),
             failed_by: f.failed_by.clone(),
+            failed_by_left_out: f.failed_by_left_out,
             unsigned: f.unsigned.clone(),
             unsigned_pass: f.unsigned_pass.clone(),
+            settings: f.settings.clone(),
             log: f.log.clone(),
             quarantined: Vec::new(),
             figures: Default::default(),

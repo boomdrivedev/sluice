@@ -1,56 +1,55 @@
-//! A combination's one commit to the repository's list of quarantined
-//! tests, built after its verdict on a branch whose policy has a
+//! The repository's list of quarantined tests, on a branch whose policy has a
 //! `[quarantine]` table
 //! (`a-flaky-test-is-quarantined-by-the-gate-and-keeps-running@5fbb3f7f0039`):
 //!
-//! 1. a test found flaky for each flaky test of each counted ran result
-//!    that the list holds neither found flaky nor quarantined;
-//! 2. a quarantined test's result for each quarantined test of each ran
-//!    task, `absent` where its report does not hold it, toward its release
-//!    on the default branch alone;
-//! 3. a quarantine of each test the list holds found flaky, on no approval
-//!    under the list's auto gate, and under its manual gate only on the
-//!    approvals of its entry that the gate counts, each kept whole;
-//! 4. a release of each quarantined test whose passes, with this commit's
-//!    results counted, reach the gate's `passes_to_release`.
+//! 1. [`found`] puts on the list each flaky test of each counted ran result
+//!    that the list holds neither found flaky nor quarantined. Only the host
+//!    that leads the default branch decides on the list, so another one asks it
+//!    for the test's quarantine.
+//! 2. [`decided`] is what that lead decides from the list as it stands: a
+//!    quarantine of each test found flaky, on no approval under the list's auto
+//!    gate, and under its manual gate only on the approvals of its entry that
+//!    the gate counts, each kept whole; and a release of each quarantined test
+//!    whose passes in a row, as the ends of the default branch's runs give
+//!    them, reach the gate's `passes_to_release`.
 //!
 //! The list's gate is the `[quarantine]` table of the default branch; where
 //! that has none, a test found flaky waits, and nothing is quarantined or
 //! released. The branch's records decide the round, never the list: a
 //! commit that fails is said, and the round goes on.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 use sluice_seams::{
-    Approval, QuarantineEvent, QuarantineRow, QuarantineState, TaskResult, TaskTests, TestResult,
+    Approval, QuarantineEvent, QuarantineRow, QuarantineState, TaskResult, TaskTests,
 };
 
 use crate::policy::{Promotion, QuarantineGate};
+use crate::told;
 
-/// What a combination's commit to the list is built from.
+/// The end of a combination's run, for the list.
 pub struct Commit<'a> {
-    /// The repository, as sluice names it, whose list it is.
-    pub repository: &'a str,
-    /// The branch whose combination ran, and the combination.
+    /// The branch whose combination ran, the combination's revision, and its
+    /// id.
     pub branch: &'a str,
+    pub revision: &'a str,
     pub combination: &'a str,
-    /// Whether the branch is the repository's default branch, whose runs
-    /// count toward a quarantined test's release.
-    pub default: bool,
+    /// Whether this host leads the default branch, whose lead alone decides
+    /// on the list.
+    pub leads: bool,
     /// Whether the branch's own policy has a `[quarantine]` table; one with
     /// none puts nothing on the list.
     pub reads_list: bool,
-    /// The list's gate, the default branch's `[quarantine]` table; `None`
-    /// where it has none.
-    pub gate: Option<&'a QuarantineGate>,
     /// The list's rows as read before the verdict.
     pub rows: &'a [QuarantineRow],
     /// The run's ran results that the gate counts, each with its report.
     pub ran: &'a [TaskResult],
     /// When the commit is made.
     pub now: &'a str,
+    /// The event that the run's end follows, its claim.
+    pub cause: Option<String>,
 }
 
 /// The entry of `test` of `task` on `repository`'s list, the artifact a
@@ -61,146 +60,104 @@ pub fn entry(repository: &str, task: &str, test: &str) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A test's result in a task's report: failed, flaky or passed as it gives
-/// it, else absent, as for a report not read.
-fn result_of(tests: Option<&TaskTests>, test: &str) -> TestResult {
-    match tests {
-        Some(TaskTests::Read {
-            failed,
-            flaky,
-            passed,
-        }) => {
-            let holds = |list: &[String]| list.iter().any(|t| t == test);
-            if holds(failed) {
-                TestResult::Failed
-            } else if holds(flaky) {
-                TestResult::Flaky
-            } else if holds(passed) {
-                TestResult::Passed
-            } else {
-                TestResult::Absent
-            }
-        }
-        Some(TaskTests::Unread { .. }) | None => TestResult::Absent,
-    }
-}
-
-/// The events of the combination's one commit to the list, in order, with
-/// `approvals` reading the approvals of an entry in the list's drive; none
+/// The tests that the run found flaky and that are not on the list yet; none
 /// on a branch whose policy has no `[quarantine]` table.
-pub fn events(
-    commit: &Commit<'_>,
-    approvals: &dyn Fn(&str) -> Result<Vec<Approval>>,
-) -> Vec<QuarantineEvent> {
+pub fn found(commit: &Commit<'_>) -> Vec<QuarantineEvent> {
     if !commit.reads_list {
         return Vec::new();
     }
-    let state = |task: &str, test: &str| {
-        commit
-            .rows
-            .iter()
-            .find(|r| r.task == task && r.test == test)
-            .map(|r| r.state)
-    };
-    let mut events = Vec::new();
-    // The tests the list holds found flaky once this commit's are put on it.
-    let mut flaky: Vec<(String, String)> = commit
-        .rows
-        .iter()
-        .filter(|r| r.state == QuarantineState::Flaky)
-        .map(|r| (r.task.clone(), r.test.clone()))
+    let on_list = commit.rows.iter();
+    let on_list = on_list.filter(|r| r.state != QuarantineState::Released);
+    let mut held: BTreeSet<(String, String)> = on_list
+        .map(|r| (told::name(&r.task), told::name(&r.test)))
         .collect();
+    let mut events = Vec::new();
     for t in commit.ran {
-        let Some(TaskTests::Read { flaky: found, .. }) = &t.tests else {
+        let Some(TaskTests::Read { flaky, .. }) = &t.tests else {
             continue;
         };
-        for test in found {
-            let held = matches!(
-                state(&t.task, test),
-                Some(QuarantineState::Flaky | QuarantineState::Quarantined)
-            );
-            let pair = (t.task.clone(), test.clone());
-            if held || flaky.contains(&pair) {
+        for test in flaky {
+            let (task, test) = (told::name(&t.task), told::name(test));
+            if !held.insert((task.clone(), test.clone())) {
                 continue;
             }
-            events.push(QuarantineEvent::Flaky {
-                task: t.task.clone(),
-                test: test.clone(),
-                branch: commit.branch.into(),
-                combination: commit.combination.into(),
-                found_at: commit.now.into(),
-            });
-            flaky.push(pair);
-        }
-    }
-    // Each quarantined test's result in this run, and its passes toward
-    // release once this commit's are counted.
-    let mut passes: BTreeMap<(String, String), u64> = BTreeMap::new();
-    for row in commit
-        .rows
-        .iter()
-        .filter(|r| r.state == QuarantineState::Quarantined)
-    {
-        let mut count = row.passes;
-        for t in commit.ran.iter().filter(|t| t.task == row.task) {
-            let result = result_of(t.tests.as_ref(), &row.test);
-            events.push(QuarantineEvent::Ran {
-                task: row.task.clone(),
-                test: row.test.clone(),
-                branch: commit.branch.into(),
-                combination: commit.combination.into(),
-                result,
-                toward_release: commit.default,
-                ran_at: commit.now.into(),
-            });
-            if commit.default {
-                count = match result {
-                    TestResult::Passed => count + 1,
-                    TestResult::Failed | TestResult::Flaky => 0,
-                    TestResult::Absent => count,
-                };
-            }
-        }
-        passes.insert((row.task.clone(), row.test.clone()), count);
-    }
-    // Where the default branch has no table, the list has no gate: each
-    // test found flaky waits, and none is released.
-    let Some(gate) = commit.gate else {
-        return events;
-    };
-    for (task, test) in &flaky {
-        let by = match gate.policy {
-            Promotion::Auto => Some(Vec::new()),
-            Promotion::Manual => {
-                // A read that fails leaves the entry waiting.
-                let read = approvals(&entry(commit.repository, task, test)).unwrap_or_default();
-                let counted: Vec<Approval> = read
-                    .into_iter()
-                    .filter(|a| gate.approvers.is_empty() || gate.approvers.contains(&a.approver))
-                    .collect();
-                (!counted.is_empty()).then_some(counted)
-            }
-        };
-        if let Some(approvals) = by {
-            events.push(QuarantineEvent::Quarantined {
-                task: task.clone(),
-                test: test.clone(),
-                approvals,
-                quarantined_at: commit.now.into(),
-            });
-        }
-    }
-    for ((task, test), count) in passes {
-        if count >= gate.passes_to_release {
-            events.push(QuarantineEvent::Released {
-                task,
-                test,
-                passes: count,
-                released_at: commit.now.into(),
+            let branch = commit.branch.into();
+            let revision = commit.revision.into();
+            let combination = commit.combination.into();
+            events.push(match commit.leads {
+                true => QuarantineEvent::Flaky {
+                    task,
+                    test,
+                    branch,
+                    revision,
+                    combination,
+                    found_at: commit.now.into(),
+                    cause: commit.cause.clone(),
+                },
+                false => QuarantineEvent::Requested {
+                    task,
+                    test,
+                    branch,
+                    revision,
+                    combination,
+                    requested_at: commit.now.into(),
+                    cause: commit.cause.clone(),
+                },
             });
         }
     }
     events
+}
+
+/// What the lead of the default branch decides at `now` on the list of
+/// `repository`, whose rows stand as `rows` say, under its `gate`; `approvals`
+/// reads the approvals of an entry in the list's drive.
+pub fn decided(
+    repository: &str,
+    gate: &QuarantineGate,
+    rows: &[QuarantineRow],
+    approvals: &dyn Fn(&str) -> Result<Vec<Approval>>,
+    now: &str,
+) -> Vec<QuarantineEvent> {
+    let decide = |row: &QuarantineRow| match row.state {
+        QuarantineState::Flaky | QuarantineState::Quarantined
+            if row.moved || row.state == QuarantineState::Flaky =>
+        {
+            let approvals = match gate.policy {
+                Promotion::Auto => Vec::new(),
+                Promotion::Manual => {
+                    // A read that fails leaves the entry waiting.
+                    let read = approvals(&entry(repository, &row.task, &row.test));
+                    let mut counted = read.unwrap_or_default();
+                    counted.retain(|a| {
+                        gate.approvers.is_empty() || gate.approvers.contains(&a.approver)
+                    });
+                    if counted.is_empty() {
+                        return None;
+                    }
+                    counted
+                }
+            };
+            Some(QuarantineEvent::Quarantined {
+                task: row.task.clone(),
+                test: row.test.clone(),
+                approvals,
+                quarantined_at: now.into(),
+                cause: row.cause.clone(),
+            })
+        }
+        QuarantineState::Quarantined => {
+            (row.passes >= gate.passes_to_release).then(|| QuarantineEvent::Released {
+                task: row.task.clone(),
+                test: row.test.clone(),
+                passes: row.passes,
+                released_at: now.into(),
+                cause: row.cause.clone(),
+            })
+        }
+        QuarantineState::Flaky | QuarantineState::Released => None,
+    };
+    rows.iter().filter_map(decide).collect()
 }
 
 #[cfg(test)]
@@ -256,35 +213,40 @@ mod tests {
             task: "app:test".into(),
             test: REFUND.into(),
             state,
-            branch: "bolt/x".into(),
-            combination: "c0".into(),
+            branch: Some("bolt/x".into()),
+            combination: Some("c0".into()),
             found_at: NOW.into(),
             quarantined_at: None,
             approvers: Vec::new(),
             passes,
             released_at: None,
+            moved: false,
+            cause: None,
         }
     }
 
-    /// The commit of a run of `branch` on `acme/shop`, the default branch
-    /// `main`, whose list's gate is `gate` and rows `rows`.
-    fn commit<'a>(
-        branch: &'a str,
-        gate: Option<&'a QuarantineGate>,
-        rows: &'a [QuarantineRow],
-        ran: &'a [TaskResult],
-    ) -> Commit<'a> {
+    /// The end of a run of `branch`, on a host that leads the default branch.
+    fn commit<'a>(branch: &'a str, rows: &'a [QuarantineRow], ran: &'a [TaskResult]) -> Commit<'a> {
         Commit {
-            repository: "acme/shop",
             branch,
+            revision: "r1",
             combination: "c1",
-            default: branch == "main",
+            leads: true,
             reads_list: true,
-            gate,
             rows,
             ran,
             now: NOW,
+            cause: Some("e1".into()),
         }
+    }
+
+    /// What the lead decides on `acme/shop`'s list.
+    fn decide(
+        gate: &QuarantineGate,
+        rows: &[QuarantineRow],
+        approvals: &dyn Fn(&str) -> Result<Vec<Approval>>,
+    ) -> Vec<QuarantineEvent> {
+        decided("acme/shop", gate, rows, approvals, NOW)
     }
 
     fn none(_: &str) -> Result<Vec<Approval>> {
@@ -306,8 +268,10 @@ mod tests {
             task: "app:test".into(),
             test: REFUND.into(),
             branch: branch.into(),
+            revision: "r1".into(),
             combination: "c1".into(),
             found_at: NOW.into(),
+            cause: Some("e1".into()),
         }
     }
 
@@ -317,6 +281,7 @@ mod tests {
             test: REFUND.into(),
             approvals: approvers.iter().map(|a| approval(a)).collect(),
             quarantined_at: NOW.into(),
+            cause: None,
         }
     }
 
@@ -326,18 +291,11 @@ mod tests {
     #[test]
     fn a_flaky_test_found_on_a_bolt_is_put_on_the_list() {
         let run = [ran(&[], &[REFUND], &["it_starts"])];
-        let gate = manual(&[]);
-        let events = events(&commit("bolt/x", Some(&gate), &[], &run), &none);
+        let events = found(&commit("bolt/x", &[], &run));
         assert_eq!(events, [flaky_found("bolt/x")]);
         for state in [QuarantineState::Flaky, QuarantineState::Quarantined] {
             let rows = [row(state, 0)];
-            let again = super::events(&commit("bolt/x", Some(&gate), &rows, &run), &none);
-            assert!(
-                !again
-                    .iter()
-                    .any(|e| matches!(e, QuarantineEvent::Flaky { .. })),
-                "{again:?}"
-            );
+            assert_eq!(found(&commit("bolt/x", &rows, &run)), []);
         }
     }
 
@@ -346,26 +304,37 @@ mod tests {
     #[test]
     fn a_branch_with_no_quarantine_table_puts_nothing_on_the_list() {
         let run = [ran(&[REFUND], &[REFUND], &[])];
-        let gate = auto();
-        let rows = [row(QuarantineState::Quarantined, 0)];
         let off = Commit {
             reads_list: false,
-            ..commit("main", Some(&gate), &rows, &run)
+            ..commit("main", &[], &run)
         };
-        assert!(events(&off, &none).is_empty());
+        assert_eq!(found(&off), []);
     }
 
-    /// Under auto, a test found flaky is quarantined in the round that
-    /// found it, by no approver; where the default branch has no table, it
-    /// waits.
+    /// A test goes on the list by the name that the events keep, and one that
+    /// the list holds by that name is not put again.
     #[test]
-    fn under_auto_a_flaky_test_is_quarantined_in_the_round_that_found_it() {
-        let run = [ran(&[], &[REFUND], &[])];
-        let gate = auto();
-        let events = events(&commit("bolt/x", Some(&gate), &[], &run), &none);
-        assert_eq!(events, [flaky_found("bolt/x"), quarantined_by(&[])]);
-        let no_gate = super::events(&commit("bolt/x", None, &[], &run), &none);
-        assert_eq!(no_gate, [flaky_found("bolt/x")]);
+    fn a_test_with_a_path_in_its_name_goes_on_the_list_once() {
+        let raw = "reads[/Users/ann/x.csv]";
+        let run = [ran(&[], &[raw], &[]), ran(&[], &[raw], &[])];
+        let events = found(&commit("bolt/x", &[], &run));
+        let [QuarantineEvent::Flaky { test, .. }] = &events[..] else {
+            panic!("{events:?}");
+        };
+        assert_eq!(*test, told::name(raw));
+        assert!(!test.contains("ann"), "{test}");
+        let rows = [QuarantineRow {
+            test: test.clone(),
+            ..row(QuarantineState::Quarantined, 0)
+        }];
+        assert_eq!(found(&commit("bolt/x", &rows, &run)), []);
+    }
+
+    /// Under auto, a test found flaky is quarantined, by no approver.
+    #[test]
+    fn under_auto_a_flaky_test_is_quarantined() {
+        let rows = [row(QuarantineState::Flaky, 0)];
+        assert_eq!(decide(&auto(), &rows, &none), [quarantined_by(&[])]);
     }
 
     /// Under manual, an approval of the test's entry by one of the table's
@@ -374,17 +343,15 @@ mod tests {
     #[test]
     fn under_manual_an_approval_by_an_approver_quarantines_it() {
         let rows = [row(QuarantineState::Flaky, 0)];
-        let gate = manual(&["member-7f3a"]);
         let asked = std::cell::RefCell::new(Vec::new());
         let approvals = |e: &str| {
             asked.borrow_mut().push(e.to_string());
             Ok(vec![approval("member-91c2"), approval("member-7f3a")])
         };
-        let events = events(&commit("bolt/x", Some(&gate), &rows, &[]), &approvals);
+        let events = decide(&manual(&["member-7f3a"]), &rows, &approvals);
         assert_eq!(events, [quarantined_by(&["member-7f3a"])]);
         assert_eq!(*asked.borrow(), [entry("acme/shop", "app:test", REFUND)]);
-        let any = manual(&[]);
-        let events = super::events(&commit("bolt/x", Some(&any), &rows, &[]), &approvals);
+        let events = decide(&manual(&[]), &rows, &approvals);
         assert_eq!(events, [quarantined_by(&["member-91c2", "member-7f3a"])]);
     }
 
@@ -395,134 +362,86 @@ mod tests {
         let rows = [row(QuarantineState::Flaky, 0)];
         let gate = manual(&["member-7f3a"]);
         let approvals = |_: &str| Ok(vec![approval("member-91c2")]);
-        assert!(events(&commit("bolt/x", Some(&gate), &rows, &[]), &approvals).is_empty());
-        assert!(events(&commit("bolt/x", Some(&gate), &rows, &[]), &none).is_empty());
+        assert_eq!(decide(&gate, &rows, &approvals), []);
+        assert_eq!(decide(&gate, &rows, &none), []);
     }
 
     /// Approvals that cannot be read leave each manual entry waiting, and
-    /// the rest of the commit is made.
+    /// the rest is decided.
     #[test]
     fn approvals_not_read_leave_each_manual_entry_waiting() {
-        let run = [ran(&[], &["app::cli::totals_add_up"], &[])];
-        let rows = [row(QuarantineState::Flaky, 0)];
-        let gate = manual(&[]);
+        let rows = [
+            row(QuarantineState::Flaky, 0),
+            row(QuarantineState::Quarantined, 3),
+        ];
         let unread =
             |_: &str| -> Result<Vec<Approval>> { anyhow::bail!("this host reads no approvals") };
-        let events = events(&commit("bolt/x", Some(&gate), &rows, &run), &unread);
-        assert_eq!(events.len(), 1, "{events:?}");
+        let events = decide(&manual(&[]), &rows, &unread);
         assert!(
-            matches!(&events[0], QuarantineEvent::Flaky { test, .. } if test == "app::cli::totals_add_up")
+            matches!(&events[..], [QuarantineEvent::Released { .. }]),
+            "{events:?}"
         );
     }
 
-    /// Each run of a quarantined test's task records its result: passed,
-    /// failed or flaky as its report gives it, absent where it does not hold
-    /// it, toward its release on the default branch alone.
+    /// A host that does not lead the default branch asks for the quarantine of
+    /// a test that it finds flaky, and not again for one that the list holds.
     #[test]
-    fn a_quarantined_tests_result_is_recorded_in_each_run() {
-        let rows = [row(QuarantineState::Quarantined, 0)];
-        let gate = auto();
-        let result = |branch: &str, run: TaskResult| -> Vec<(TestResult, bool)> {
-            let run = [run];
-            events(&commit(branch, Some(&gate), &rows, &run), &none)
-                .into_iter()
-                .filter_map(|e| match e {
-                    QuarantineEvent::Ran {
-                        result,
-                        toward_release,
-                        ..
-                    } => Some((result, toward_release)),
-                    _ => None,
-                })
-                .collect()
+    fn a_host_that_does_not_lead_the_default_branch_only_asks() {
+        let run = [ran(&[], &["it_starts"], &[REFUND])];
+        let rows = [row(QuarantineState::Quarantined, 2)];
+        let asks = Commit {
+            leads: false,
+            ..commit("bolt/x", &rows, &run)
         };
-        assert_eq!(
-            result("main", ran(&[], &[], &[REFUND])),
-            [(TestResult::Passed, true)]
-        );
-        assert_eq!(
-            result("main", ran(&[REFUND], &[], &[])),
-            [(TestResult::Failed, true)]
-        );
-        assert_eq!(
-            result("bolt/x", ran(&[], &[REFUND], &[])),
-            [(TestResult::Flaky, false)]
-        );
-        assert_eq!(
-            result("main", ran(&[], &[], &["other"])),
-            [(TestResult::Absent, true)]
-        );
-        let mut unread = ran(&[], &[], &[]);
-        unread.tests = None;
-        assert_eq!(result("main", unread), [(TestResult::Absent, true)]);
-        // A run of another task records nothing of it.
-        let mut other = ran(&[], &[], &[REFUND]);
-        other.task = "api:test".into();
-        assert!(result("main", other).is_empty());
+        let asked = QuarantineEvent::Requested {
+            task: "app:test".into(),
+            test: "it_starts".into(),
+            branch: "bolt/x".into(),
+            revision: "r1".into(),
+            combination: "c1".into(),
+            requested_at: NOW.into(),
+            cause: Some("e1".into()),
+        };
+        assert_eq!(found(&asks), [asked]);
+        let run = [ran(&[], &[REFUND], &[])];
+        let waits = Commit {
+            leads: false,
+            ..commit("bolt/x", &rows, &run)
+        };
+        assert_eq!(found(&waits), []);
     }
 
-    /// A quarantined test that passes its third run of the default branch in
-    /// a row with `passes_to_release = 3` is released at it; a pass on a bolt
-    /// releases nothing.
+    /// A quarantined test is released once the ends of the default branch's
+    /// runs gave it `passes_to_release` passes in a row, and not before.
     #[test]
     fn released_after_its_passes_on_the_default_branch() {
-        let gate = auto();
-        let run = [ran(&[], &[], &[REFUND])];
-        let two = [row(QuarantineState::Quarantined, 2)];
-        let events = events(&commit("main", Some(&gate), &two, &run), &none);
-        assert_eq!(
-            events.last(),
-            Some(&QuarantineEvent::Released {
-                task: "app:test".into(),
-                test: REFUND.into(),
-                passes: 3,
-                released_at: NOW.into(),
-            })
-        );
-        let on_bolt = super::events(&commit("bolt/x", Some(&gate), &two, &run), &none);
-        assert!(!on_bolt
-            .iter()
-            .any(|e| matches!(e, QuarantineEvent::Released { .. })));
-        let one = [row(QuarantineState::Quarantined, 1)];
-        let short = super::events(&commit("main", Some(&gate), &one, &run), &none);
-        assert!(!short
-            .iter()
-            .any(|e| matches!(e, QuarantineEvent::Released { .. })));
+        let released = QuarantineEvent::Released {
+            task: "app:test".into(),
+            test: REFUND.into(),
+            passes: 3,
+            released_at: NOW.into(),
+            cause: Some("e9".into()),
+        };
+        let rows = [QuarantineRow {
+            cause: Some("e9".into()),
+            ..row(QuarantineState::Quarantined, 3)
+        }];
+        assert_eq!(decide(&auto(), &rows, &none), [released]);
+        let rows = [row(QuarantineState::Quarantined, 2)];
+        assert_eq!(decide(&auto(), &rows, &none), []);
     }
 
-    /// A failure on the default branch starts the count again: two passes,
-    /// a failure, then two passes leave the test quarantined.
+    /// A test that was quarantined under another default branch is quarantined
+    /// anew, on the approvals that its gate asks for, and is not released from
+    /// the passes of that branch.
     #[test]
-    fn a_failure_starts_the_count_again() {
-        let gate = auto();
-        let mut rows = vec![row(QuarantineState::Quarantined, 0)];
-        let runs = [
-            ran(&[], &[], &[REFUND]),
-            ran(&[], &[], &[REFUND]),
-            ran(&[REFUND], &[], &[]),
-            ran(&[], &[], &[REFUND]),
-            ran(&[], &[], &[REFUND]),
-        ];
-        for run in runs {
-            let run = [run];
-            let commit_events = events(&commit("main", Some(&gate), &rows, &run), &none);
-            assert!(
-                !commit_events
-                    .iter()
-                    .any(|e| matches!(e, QuarantineEvent::Released { .. })),
-                "{commit_events:?}"
-            );
-            for e in &commit_events {
-                if let QuarantineEvent::Ran { result, .. } = e {
-                    rows[0].passes = match result {
-                        TestResult::Passed => rows[0].passes + 1,
-                        TestResult::Absent => rows[0].passes,
-                        _ => 0,
-                    };
-                }
-            }
-        }
-        assert_eq!(rows[0].passes, 2);
+    fn a_test_quarantined_under_another_default_branch_is_quarantined_anew() {
+        let rows = [QuarantineRow {
+            moved: true,
+            ..row(QuarantineState::Quarantined, 3)
+        }];
+        assert_eq!(decide(&auto(), &rows, &none), [quarantined_by(&[])]);
+        assert_eq!(decide(&manual(&[]), &rows, &none), []);
     }
 
     /// A released test found flaky again is put back on the list.
@@ -530,9 +449,8 @@ mod tests {
     fn a_released_test_found_flaky_again_is_put_back() {
         let rows = [row(QuarantineState::Released, 3)];
         let run = [ran(&[], &[REFUND], &[])];
-        let gate = manual(&[]);
-        let events = events(&commit("main", Some(&gate), &rows, &run), &none);
-        assert_eq!(events, [flaky_found("main")]);
+        assert_eq!(found(&commit("main", &rows, &run)), [flaky_found("main")]);
+        assert_eq!(decide(&auto(), &rows, &none), []);
     }
 
     /// An entry is the lowercase hex SHA-256 of the repository, the task and

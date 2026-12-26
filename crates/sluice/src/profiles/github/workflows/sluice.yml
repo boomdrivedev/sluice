@@ -1,58 +1,47 @@
 # Written by `sluice init actions`: one run of a combination that no
 # standing host takes, on the runner its system names, then its
-# signature, each job one step of sluice's own action. The checks job
-# holds no key, no identity token and no secret of sluice's; after the
-# checks it leaves room, between its two `# sluice:` lines, for your own
-# steps, which run in the checkout the checks ran in, $SLUICE_CHECKOUT,
-# before the action's post step releases it. The sign job runs none of
-# the combination's code, and signs only the keys its tree bears out with
-# the job's own identity: a dispatch's claimed run, and each system's run
-# of `sluice-pr` on a pull request's head. `sluice init actions --force`
-# writes it again, keeping your own steps.
+# signature, each job one step of sluice's own action. The checks job is
+# given its whole run in the inputs. It holds no key, no identity token
+# and no permission that writes; after the checks it leaves room, between
+# its two `# sluice:` lines, for your own steps, which run in the checkout
+# the checks ran in, $SLUICE_CHECKOUT, before the action's post step
+# releases it. The sign job starts only once every step of the checks job
+# succeeded. It runs none of the combination's code, signs what its tree
+# bears out with the job's own identity, and leaves the signed result as
+# an artifact of this run, where the host that leads the branch takes it.
+# `sluice init actions --force` writes it again, keeping your own steps.
 name: sluice
-run-name: sluice ${{ inputs.claim || github.event.workflow_run.head_sha }}
+run-name: sluice ${{ inputs.claim }}
 on:
   workflow_dispatch:
     inputs:
       claim:
-        description: The run's claim, pool/<pool>/<n>
+        description: The run's claim, pool/<pool>/<n>-<revision>
         required: true
-      branch:
-        description: The branch the combination is of
-        required: true
-      combination:
-        description: The combination's revision
-        required: true
-      system:
-        description: The run's system, as the policy names it
-        required: false
-        default: ""
       runner:
-        description: The runner the pool names for the system
+        description: The runner the pool names for the run's system
         required: true
-  workflow_run:
-    workflows: [sluice-pr]
-    types: [completed]
+      run:
+        description: The run, as the host that leads the branch writes it
+        required: true
 permissions: {}
 jobs:
   checks:
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ inputs.runner }}
     permissions:
       contents: read
     steps:
-      - uses: boomdrivedev/sluice-action@v1
+      - uses: boomdrivedev/sluice-action@v3
         id: sluice
       # sluice: your own steps, after the checks, in $SLUICE_CHECKOUT
       # sluice: end of your own steps
   sign:
     needs: checks
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
-      contents: read
       actions: read
+      contents: read
       id-token: write
-      attestations: write
+      packages: write
     steps:
-      - uses: boomdrivedev/sluice-action/sign@v1
+      - uses: boomdrivedev/sluice-action/sign@v3

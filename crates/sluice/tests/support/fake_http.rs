@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
-use super::http::{Answer, Request, BYTES};
+use super::http::{Answer, Request};
 
 /// The status of an answer never sent: the connection is closed after the
 /// request, as one cut is.
@@ -57,28 +57,13 @@ fn answer(mut stream: TcpStream, kept: &Mutex<Vec<Request>>, handler: &dyn Fn(&R
     if status == CUT {
         return;
     }
-    // A body no string holds is sent as the bytes its base64 says.
-    let binary = headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(BYTES));
-    let body = match binary {
-        true => {
-            use base64::Engine as _;
-            base64::engine::general_purpose::STANDARD
-                .decode(body.trim())
-                .expect("a body of base64")
-        }
-        false => body.into_bytes(),
-    };
     let mut out = format!("HTTP/1.1 {status} X\r\nConnection: close\r\n");
-    for (k, v) in headers
-        .iter()
-        .filter(|(k, _)| !k.eq_ignore_ascii_case(BYTES))
-    {
+    for (k, v) in &headers {
         out.push_str(&format!("{k}: {v}\r\n"));
     }
     out.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
-    let mut out = out.into_bytes();
-    out.extend(body);
-    let _ = stream.write_all(&out);
+    out.push_str(&body);
+    let _ = stream.write_all(out.as_bytes());
 }
 
 fn read(r: &mut impl BufRead) -> Option<Request> {
@@ -144,7 +129,7 @@ pub fn pkt(s: &str) -> String {
 /// for a push.
 pub fn listing(service: &str, refs: &[(&str, &str)]) -> Answer {
     let caps = match service {
-        "git-receive-pack" => "report-status delete-refs side-band-64k ofs-delta",
+        "git-receive-pack" => "report-status delete-refs side-band-64k atomic ofs-delta",
         _ => "multi_ack ofs-delta",
     };
     let zero = "0".repeat(40);

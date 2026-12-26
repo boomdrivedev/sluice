@@ -25,7 +25,7 @@ core.30).
 - **THEN** the path printed is the user's directory, then `/` and 10
   hex digits twice, and holds no part of the worktree's path or the
   repository's (`exec_runs_from_a_worktree_at_a_long_path` in
-  `crates/sluice/tests/exec.rs`, under the directory
+  `crates/sluice/tests/in_process/exec.rs`, under the directory
   `SLUICE_USER_SCRATCH` names for the tests)
 
 #### Scenario: Two worktrees, and one worktree twice
@@ -73,7 +73,7 @@ record names.
   next `sluice exec` in another worktree releases its checkout
 - **THEN** the stored release ran in the scratch directory the checkout's
   record named, and that directory is gone afterwards
-  (`crates/sluice/tests/exec.rs`, the gone worktree's scenario)
+  (`crates/sluice/tests/in_process/exec.rs`, the gone worktree's scenario)
 
 ### Requirement: Scratch no record names is removed with the abandoned checkouts
 
@@ -220,7 +220,7 @@ C.4 sandbox row).
   path of `/tmp`, then `/sluice-` and the user's id, and shorter than 104
   bytes
   (`exec_under_the_sandbox_binds_a_socket_in_a_folder_under_its_scratch`
-  in `crates/sluice/tests/exec.rs`, its binary given no
+  in `crates/sluice/tests/in_process/exec.rs`, its binary given no
   `SLUICE_USER_SCRATCH`)
 
 ### Requirement: A checkout's scratch holding read-only directories is removed

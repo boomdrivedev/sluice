@@ -22,6 +22,7 @@ sluice-core = { path = "../sluice-core" }
 sluice-setup = { path = "../sluice-setup" }
 # The drive's store, which sluice host commits each write's events to (the
 # change `sluice-keeps-a-store-for-each-drive-its-host-serves`).
+sluice-events = { path = "../sluice-events" }
 sluice-store = { path = "../sluice-store" }
 # What the pull request driver asks of GitHub, a crate of its own so that
 # the fake GitHub, which only tests take, is one crate for the units and
@@ -74,14 +75,6 @@ ssh-key.workspace = true
 # The system's random source, which a preview's id is made from.
 rand_core.workspace = true
 sha2.workspace = true
-p256.workspace = true
-aws-config.workspace = true
-aws-sdk-codebuild.workspace = true
-aws-sdk-kms.workspace = true
-aws-sdk-s3.workspace = true
-aws-sdk-sts.workspace = true
-aws-runtime.workspace = true
-aws-smithy-http-client.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tokio-stream.workspace = true
@@ -122,13 +115,6 @@ sluice-conformance = { path = "../sluice-conformance" }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 rcgen.workspace = true
 rustls.workspace = true
-# The AWS calls' tests: an environment and files given in place of the
-# host's, and a client that replays what AWS answers.
-aws-config = { workspace = true, features = ["test-util"] }
-aws-types.workspace = true
-aws-smithy-types.workspace = true
-http.workspace = true
-aws-smithy-http-client = { workspace = true, features = ["test-util"] }
 
 [lib]
 doctest = false

@@ -108,11 +108,10 @@ one, so turn it on only where the tests' output is safe to show.
 
 A branch that takes pull requests names
 [`[signers]`](/reference/configuration/#signersname-who-may-sign-results),
-so its state is kept on its `remote` and the host that keeps it there
-takes its pull requests in. A policy with no `[signers]` keeps every
-branch's state on each host, where no host takes the pull requests in
-for the others, so sluice refuses that branch alone and every other goes
-on. `sluice submit main` exits 2, and pushes and opens nothing:
+and one host, the one that leads it, takes its pull requests in. A policy
+with no `[signers]` has no signature that says which host may, so sluice
+refuses that branch alone and every other goes on. `sluice submit main`
+exits 2, and pushes and opens nothing:
 
 ```console
 $ sluice submit main
@@ -151,28 +150,21 @@ submit sees its own pull request at once. `[forge] discovery` in the
 ### One host takes the pull requests in
 
 When several hosts reach `main`, one takes its pull requests in, so no
-pull request is tested on two hosts: the host that keeps `main` on its
-remote, which `main`'s state names. Whichever of that host's sluice
+pull request is tested on two hosts: the host that leads `main`, which
+`sluice branch lead main` names. Whichever of that host's sluice
 processes asks, a round, a `sluice step` or a submit, takes them in, one
-at a time. The first host to pass `main` keeps it. Another host takes it
-once `main`'s state has stood unchanged for `[peers] lease`, as that host
-has watched it, with work queued, as when the host that kept it stopped.
+at a time. The first host to pass `main` leads it. Another host of the same
+drive takes the lead once the lead has said nothing for `[peers] lease`,
+as that host has watched it, with work queued, as when the host that led
+it stopped.
 
-A host that doesn't keep `main` asks GitHub nothing about its pull
+A host that doesn't lead `main` asks GitHub nothing about its pull
 requests and withdraws nothing. A wait on that host follows its pull
 request on GitHub, as [`sluice wait`](/reference/commands/#sluice-wait)
 says. `sluice status main` and
 [`sluice overview`](/reference/commands/#sluice-overview) there
 list each pull request the host submitted or waited on, with the host
-that keeps `main` and where the request stands in that host's queue.
-
-An older sluice took the pull requests in by an intake mark, the ref
-`refs/sluice/intake/main` on the remote. Nothing reads it now. Once every
-host runs this sluice, delete it by hand:
-
-```sh
-git push origin :refs/sluice/intake/main
-```
+that leads `main` and where the request stands in that host's queue.
 
 ## An agent submits
 
@@ -454,7 +446,10 @@ Total time: 4m 12s | Comparison time: 9m 40s | Estimated savings: 5m 28s (56% fa
   trusts. It also says how long it took, how many times your task
   runner tried it, whether it is flaky, and why it could not run. A test
   that failed because the combination's tree doesn't bear out its key
-  says why not.
+  says why not. A combination that failed the settings check has one row,
+  `settings check`, with each file, line, gate and check it refused. A
+  check that the combination drops with its task reads `Not asked for`,
+  and its own check on the pull request is neutral.
 - **The runner's own figures.** The total time, the comparison time and
   the savings come from your task runner, moon today. They decide
   nothing: a test that passed on its second try is a pass, never flaky.
@@ -561,10 +556,9 @@ top of it:
 ## GitHub Actions as sluice's executor
 
 This guide runs sluice's tests on your machines. A pool on GitHub
-Actions takes the runs none of them takes, and runs each pull request's
-head on each of its systems; a combination that holds the same work
-reads those results by key, so a check that passed on the head runs
-nothing again ([Running checks on a
+Actions takes the runs none of them takes. It also runs each pull
+request's head on each of its systems, to show the result there; a
+combination still runs each required check itself ([Running checks on a
 pool](/guides/pools/#pull-requests)). It uses pull requests exactly
 as this guide does, and changes only where the work runs. Running
 sluice's rounds as jobs is [designed, not built](/roadmap/).

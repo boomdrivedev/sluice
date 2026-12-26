@@ -10,6 +10,7 @@ sluice-seams = { path = "../sluice-seams" }
 anyhow.workspace = true
 chrono.workspace = true
 sluice-core = { path = "../sluice-core" }
+sluice-events = { path = "../sluice-events" }
 
 [lib]
 doctest = false

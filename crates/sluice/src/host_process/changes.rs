@@ -54,6 +54,7 @@ pub fn is_change(request: &Request) -> bool {
             | Request::ForgeCheck { .. }
             | Request::Init { .. }
             | Request::PoolCheck { .. }
+            | Request::MarkEarlier { .. }
     )
 }
 
@@ -129,9 +130,9 @@ fn parts(request: &Request) -> (PathBuf, BTreeMap<String, String>, bool) {
             json,
             ..
         } => (folder.clone(), caller.clone(), *json),
-        Request::Init { folder, caller, .. } | Request::PoolCheck { folder, caller, .. } => {
-            (folder.clone(), caller.clone(), false)
-        }
+        Request::Init { folder, caller, .. }
+        | Request::PoolCheck { folder, caller, .. }
+        | Request::MarkEarlier { folder, caller, .. } => (folder.clone(), caller.clone(), false),
         _ => (PathBuf::new(), BTreeMap::new(), false),
     }
 }
@@ -140,7 +141,9 @@ fn branch_json(command: &crate::BranchCommand) -> bool {
     match command {
         crate::BranchCommand::Create { json, .. }
         | crate::BranchCommand::Delete { json, .. }
-        | crate::BranchCommand::Accept { json, .. } => *json,
+        | crate::BranchCommand::SetAside { json, .. }
+        | crate::BranchCommand::Accept { json, .. }
+        | crate::BranchCommand::Lead { json, .. } => *json,
     }
 }
 
@@ -208,6 +211,7 @@ fn called(request: &Request) -> &'static str {
         Request::ForgeCheck { .. } => "forge check",
         Request::Init { .. } => "init",
         Request::PoolCheck { .. } => "pool check",
+        Request::MarkEarlier { .. } => "marking of earlier records",
         _ => "change",
     }
 }
@@ -330,7 +334,7 @@ pub(crate) async fn answer(
         let runtime = tokio::runtime::Handle::current();
         let read = hosting
             .connected
-            .core_caught(move || read_check(&held, &read_in, folder, caller, &check, runtime))
+            .core_caught(move |_| read_check(&held, &read_in, folder, caller, &check, runtime))
             .await
             .unwrap_or_else(|panicked| Err(failed(&format!("the ask ended: {panicked}"), json)));
         match read {
@@ -345,7 +349,7 @@ pub(crate) async fn answer(
     let changing = hosting.tasks.changing(&repository);
     let made = hosting
         .connected
-        .core_caught(move || {
+        .core_caught(move |_| {
             // The repository's pass in flight ends first, and none begins
             // until the change is made.
             let _whole = changing.write().unwrap_or_else(|e| e.into_inner());
@@ -393,7 +397,7 @@ async fn claimed(
     let (claims, at, named) = (hosting.claims.clone(), folder.to_path_buf(), asked.clone());
     let gathered = hosting
         .connected
-        .core(move || {
+        .core(move |_| {
             claims
                 .standing_now()
                 .map(|standing| super::claims::gathered(&standing, &at, &named))
@@ -473,9 +477,6 @@ fn bind(
         &hosting.programs,
     )?;
     Ok(crate::profiles::Bound {
-        state: bound
-            .state
-            .map(|records| records.reading_results(crate::profiles::records::ResultsFrom::Indexed)),
         host_process: answering(hosting, repository, Reading::default(), runtime),
         ..bound
     })
@@ -665,6 +666,7 @@ fn cli_of(request: Request) -> Cli {
             json: submit.json,
             confirm: submit.confirm,
             confirm_landing: submit.confirm_landing,
+            launch: submit.launch,
         }),
         Request::Amend {
             id,
@@ -722,10 +724,8 @@ fn cli_of(request: Request) -> Cli {
             command: crate::ForgeCommand::Check { branch, json },
         }),
         Request::Init { init, .. } => Some(Command::Init { command: init }),
-        Request::PoolCheck {
-            branch, profile, ..
-        } => Some(Command::Pool {
-            command: crate::PoolCommand::Check { branch, profile },
+        Request::PoolCheck { branch, .. } => Some(Command::Pool {
+            command: crate::PoolCommand::Check { branch },
         }),
         Request::Protect { remove, json, .. } => Some(Command::Protect {
             remove,
@@ -733,6 +733,7 @@ fn cli_of(request: Request) -> Cli {
             list: false,
         }),
         Request::Previews { json, .. } => Some(Command::Previews { json }),
+        Request::MarkEarlier { remotes, .. } => Some(Command::MarkEarlier { remotes }),
         _ => None,
     };
     Cli {

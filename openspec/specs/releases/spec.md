@@ -124,7 +124,7 @@ words of timber's `dist.sh`, and pack nothing.
   compiler, `/usr/bin/c++` and `/usr/bin/ar`, and with no `SDKROOT`,
   `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET` or `NIX_LDFLAGS`
   ("a_macos_build_links_with_apples_toolchain_and_not_the_shells" in
-  `crates/sluice/tests/dist.rs`)
+  `crates/sluice/tests/in_process/dist.rs`)
 
 #### Scenario: A macOS binary that links a Nix library
 
@@ -193,27 +193,6 @@ require no dist task whose archive the release does not publish.
 - **WHEN** `main` requires `cli:dist-x86_64-darwin`
 - **THEN** `root:release` fails, naming it as a task whose archive the
   release does not publish
-
-### Requirement: Main's gate builds the flake's package on its hosts
-
-`main` SHALL require `nix:build`, which builds the flake's package for
-the host's system and runs its `sluice`, on its hosts alone, on a
-system the pool has no runner for: no pool's setup installs Nix
-(`nix-is-installed-on-a-github-hosted-runner-only-to-build-nix-packages@0d6f717edaec`).
-`root:release` SHALL fail where main requires no `nix:build`, or where
-the pool has a runner for its system.
-
-#### Scenario: The policy as it lands
-
-- **WHEN** `root:release` reads `.config/sluice.toml`
-- **THEN** `main` requires `nix:build` on `macos-arm64`, which
-  `[pools.forge]` has no runner for
-
-#### Scenario: The flake's package on the pool
-
-- **WHEN** `[pools.forge]` gives `macos-arm64` a runner
-- **THEN** `root:release` fails, naming the pool, `macos-arm64` and
-  `nix:build`
 
 ### Requirement: The pool's checks job pushes each archive's cache entry
 

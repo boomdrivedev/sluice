@@ -22,9 +22,10 @@ require = ["#check-fast", "#check-tools"]
 - A refused push (someone else pushed, a dropped connection) is logged as
   `refused` and the next round tests again on the new tip. Nothing in the
   queue is lost.
-- Only the branch is pushed; the queue, results and logs stay in
-  `$(git rev-parse --git-common-dir)/sluice/` on the host. A policy with
-  `[signers]` keeps them on the remote instead: see [peers](peers.md).
+- The queue, the results and the logs stay in sluice's store on the host.
+  Beside the branch, sluice pushes only the commits that hosts exchange and
+  a ref that names the host leading the branch, under `refs/sluice/`.
+  Several hosts share the queue through a drive: see [peers](peers.md).
 
 ## Turning it on
 
@@ -74,7 +75,6 @@ only by the git hook `sluice protect` installs.
   `sluice status <branch>` names its command, how many times it was
   refused, the first and the last, until a day passes with none. Stop
   what runs it. A host's checks read `refused_writes` from
-  `sluice overview --json` (`branches[].refused_writes`), never from the
-  branch's `log.jsonl` or `branch.json`: the log says each command once.
+  `sluice overview --json` (`branches[].refused_writes`).
 
 Reference: <https://agentplot.github.io/sluice/guides/github/>.

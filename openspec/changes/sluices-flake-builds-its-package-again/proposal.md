@@ -69,13 +69,13 @@ None.
 
 - `repository-gate`: `nix:typecheck` holds each git crate's hash to its
   tree. It reads the trees where the devenv shell fetched them.
-  `nix:build` builds the package, in main's gate alone, on its hosts.
+  `nix:build` builds the package, by hand, in no gate.
 
 ## Out of scope
 
-- **The build of each landing.** No workflow builds the flake: main's
-  gate requires `nix:build` on its hosts
-  (`.github/workflows` holds the pool's and timber's workflows alone).
+- **The build of each landing.** No workflow and no gate builds the
+  flake (`.github/workflows` holds the pool's and timber's workflows
+  alone).
   This change closes the gap of the hashes in the gate.
 - **Boomdrive's and Flume's tests.** Their tests compare each revision
   only, so a hash taken wrongly at the right revision passes there too.

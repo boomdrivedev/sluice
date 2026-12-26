@@ -61,7 +61,7 @@ preview is released.
   command prints its environment
 - **THEN** it prints the declared variables
   (`a_preview_gets_the_hosts_cache_environment` in
-  `crates/sluice/tests/previews.rs`)
+  `crates/sluice/tests/in_process/previews.rs`)
 
 ### Requirement: Each port has a name unique on the host
 

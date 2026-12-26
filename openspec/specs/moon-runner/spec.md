@@ -90,10 +90,11 @@ on a branch that takes pull requests nothing SHALL be pushed.
 
 ### Requirement: A submission whose required checks all run is taken as before
 
-A submission whose worktree lets every required task run in CI SHALL be
-taken as before, whatever the branch's own revision marks. When moon
-cannot be asked in the worktree, the submission SHALL be taken, with a
-warning saying why the check could not be made.
+A submission whose worktree lets every required task run in CI, and
+whose tree passes the settings check, SHALL be taken as before, whatever
+the branch's own revision marks. When moon cannot be asked in the
+worktree, the submission SHALL be taken, with a warning saying why the
+check could not be made.
 
 #### Scenario: The submission that lets the task run
 

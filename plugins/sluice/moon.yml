@@ -5,12 +5,12 @@ layer: 'application'
 
 tasks:
   hooks:
-    command: 'sh $workspaceRoot/tests/leaks.sh bash tests/hooks.sh'
+    command: 'sh ../../tests/leaks.sh bash tests/hooks.sh'
     inputs: ['scripts/**/*', 'tests/**/*', '/tests/leaks.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
   # The plain-clone conversion on scratch clones, with a stand-in lsof.
   lay-out:
-    command: 'sh $workspaceRoot/tests/leaks.sh bash tests/lay-out.sh'
+    command: 'sh ../../tests/leaks.sh bash tests/lay-out.sh'
     inputs: ['scripts/**/*', 'tests/**/*', '/tests/leaks.sh', '/tests/git-fence.sh', '/tests/git-fence.gitconfig', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
   validate:
