@@ -252,7 +252,9 @@ sluice's app, which needs Actions, read and write.
 
 The signer is the workflow itself, at the branch it runs from: a result
 counts only when that workflow on that branch signed it. The pool names
-the runner GitHub gives each system, and the
+the runner GitHub gives each system. Add a new runner on the default
+branch first: the sign job reads the policy there, and signs nothing for a
+runner that it doesn't name. The pool also names the
 [setup](/reference/configuration/#setup-the-tools-on-a-pools-machine)
 its machines install: `proto` where the repository's root holds
 `.prototools`, and none where it doesn't, so the checks run in the
