@@ -521,3 +521,22 @@ fn a_push_that_found_the_lead_lost_decides_nothing() {
     assert!(kept.line.doc.landing.is_some());
     assert!(kept.line.doc.outbox.is_empty(), "nobody is told");
 }
+
+/// More than one landing's event can hold land in as many landings as they
+/// need, in order.
+#[test]
+fn a_landing_past_its_bound_lands_what_fits() {
+    let most = crate::line::LANDS_AT_ONCE;
+    let works: Vec<String> = (0..=most).map(|n| format!("unit/{n}")).collect();
+    let works: Vec<&str> = works.iter().map(String::as_str).collect();
+    let (kept, chain) = passed(&works, most + 1);
+    let gate = gate(&kept);
+    let Ready::Lands(first) = ready(&kept.line, &gate.rules, &chain, "2026-12-25T12:00:00Z") else {
+        panic!("the front of the queue passed");
+    };
+    let ids: Vec<&String> = first.iter().map(|c| &c.id).collect();
+    assert_eq!(ids, chain[..most].iter().collect::<Vec<_>>());
+    let mut line = kept.line;
+    line.doc.window = 0;
+    assert_eq!(line.window(1_000), most, "no more than that is tested");
+}

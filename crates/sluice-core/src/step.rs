@@ -1655,7 +1655,9 @@ impl Sluice<'_> {
             || doc.asked.iter().any(|a| !a.ended())
             || doc.landing.is_some()
             || !doc.release.is_empty()
-            || !self.undelivered_as(line, true).is_empty()
+            // One that names no drive is in the store of one computer alone,
+            // so no other can tell whether it is owed still.
+            || self.undelivered_as(line, true).iter().any(|o| o.drive.is_some())
             || self.owed_take(line)?.is_some())
     }
 
@@ -5168,7 +5170,8 @@ impl Sluice<'_> {
                 let may = signer.as_deref().is_some_and(|s| {
                     trusted(s, run.system.as_deref()) && rules.may_run_on(&checks, Some(s))
                 }) && (run.system.is_none() || *system == run.system)
-                    && !waits_there(line, host, run, c.asked(), now);
+                    && !waits_there(line, host, run, c.asked(), now)
+                    && !run.declined.contains_key(host.as_str());
                 if !may {
                     continue;
                 }

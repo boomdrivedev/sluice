@@ -405,10 +405,10 @@ pub struct Submission {
     pub trace: Option<String>,
     /// The drive the submission's work belongs to, as its submit named it
     /// (`a-submissions-drive-is-the-one-its-caller-names`): the drive whose
-    /// store sluice host commits its events to. `None` for one submitted
-    /// naming none, a pull request's taken in from the forge, and records
-    /// written before it; such a submission's events go to the drive
-    /// `local`. A carry keeps it, as it copies the record whole.
+    /// store holds the delivery of its outcome. `None` for one submitted
+    /// naming none and for a pull request's taken in from the forge, whose
+    /// delivery goes to the drive `local`. The branch's own events are in
+    /// the store of the drive that registers its repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive: Option<String>,
     /// The branch whose landing it takes in; none where it brings work

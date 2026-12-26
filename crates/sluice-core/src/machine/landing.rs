@@ -310,7 +310,11 @@ pub fn ready(line: &Line, rules: &Rules, chain: &[String], now: &str) -> Ready {
         .iter()
         .filter_map(|id| line.candidate(id).cloned())
         .collect();
-    let n = landable(&combinations, rules.batch);
+    let n = match rules.batch {
+        true => landable(&combinations, true),
+        // What is past the bound of one landing goes with the next.
+        false => landable(&combinations, false).min(crate::line::LANDS_AT_ONCE),
+    };
     if n == 0 {
         return Ready::Nothing;
     }

@@ -5,9 +5,8 @@
 //!
 //! A refusal is recorded once per cause, the command that tried it on
 //! this host with each full revision in it read as `<revision>`: its
-//! first is a `protected` line in the branch's log, and every later
-//! one of a cause that stands is counted in the branch's state, with
-//! no line
+//! first is an event of the branch, and every later one of a cause that
+//! stands is counted
 //! (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
 //! What the caller is told of each refusal is the same, the first or
 //! the thousandth.
@@ -1104,9 +1103,8 @@ mod tests {
 
     /// `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
     /// `sluice host`'s judgment of a transaction says each refusal and
-    /// records it in the branch's log, one `protected` line with the ref,
-    /// both revisions, the command and the host that judged it, and
-    /// refuses; one that moves no protected branch is let go with nothing
+    /// records it for the branch, with the ref, both revisions, the command
+    /// and the host that judged it, and refuses; one that moves no protected branch is let go with nothing
     /// said or recorded; one it cannot read is let go, said once.
     #[test]
     fn a_refusal_is_said_and_recorded_in_the_branchs_log() {

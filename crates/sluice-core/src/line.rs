@@ -14,9 +14,8 @@ use crate::records::{
     FINISHED_INDEX, LOG_FILE,
 };
 
-/// How many of the last outcomes that it decided a branch's records hold,
-/// for its lead to deliver. One that a store holds stays delivered there.
-const OUTCOMES: usize = 200;
+/// The most combinations that land together, the bound of a landing's event.
+pub(crate) const LANDS_AT_ONCE: usize = 100;
 
 #[derive(Clone, Debug)]
 pub struct Line {
@@ -263,8 +262,10 @@ impl Line {
     }
 
     /// How many combinations are tested at once under a gate that allows
-    /// `parallel`. A branch that has judged none starts at its widest.
+    /// `parallel`, no more than one landing holds. A branch that has judged
+    /// none starts at its widest.
     pub fn window(&self, parallel: usize) -> usize {
+        let parallel = parallel.min(LANDS_AT_ONCE);
         match self.doc.window {
             0 => parallel,
             window => window.clamp(1, parallel),
@@ -622,7 +623,6 @@ impl Line {
         let outbox = &mut self.doc.outbox;
         if !outbox.iter().any(|o| o.id == item.id) {
             outbox.push(item);
-            outbox.drain(..outbox.len().saturating_sub(OUTCOMES));
         }
     }
 
@@ -1396,5 +1396,27 @@ mod tests {
             line.kept_by_hold().into_iter().collect::<Vec<_>>(),
             [1, 2, 3]
         );
+    }
+
+    /// `a-crash-a-restart-or-a-new-lead-drops-nothing-that-the-store-recorded@0526831bc14f`:
+    /// an outcome stays owed until its delivery stands, however many are.
+    #[test]
+    fn no_owed_outcome_is_dropped_for_a_newer_one() {
+        let mut line = Line::load("main", Snapshot::default()).unwrap();
+        for n in 1..=300 {
+            line.push_outcome(OutboxItem {
+                id: format!("{n}:landed"),
+                submission: n,
+                host: None,
+                drive: None,
+                refused: false,
+                outcome: crate::records::DecidedRecord::Landed {
+                    landed_as: sluice_seams::Rev::new("b1"),
+                    beside: false,
+                    covered_by: None,
+                },
+            });
+        }
+        assert_eq!(line.doc.outbox.len(), 300);
     }
 }

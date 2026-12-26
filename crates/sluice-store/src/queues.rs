@@ -441,7 +441,10 @@ impl BranchQueues {
         let mut stood = self.stood.clone();
         // Where a stopped process or another host began it, weir has it
         // looked at from now on. It passes over one that runs here.
-        self.queues.recover(branch.clone());
+        {
+            let _entered = self.runtime.enter();
+            self.queues.recover(branch.clone());
+        }
         // A look and a run have the act's limit each.
         let most = within(act.kind) * 2 + Duration::from_secs(60);
         let mut failed = None;
