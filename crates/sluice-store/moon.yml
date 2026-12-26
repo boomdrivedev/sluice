@@ -16,9 +16,9 @@ tasks:
   test-files:
     command: 'cargo nextest run -p sluice-store'
     options: {cache: false, runInCI: false, runFromWorkspaceRoot: true}
-  # By hand: it needs a checkout of a private repository, which
-  # SLUICE_STORE_CLOUD_TREE names, and serves a stage, which sluice's sandbox does
-  # not allow.
+  # By hand: it needs a checkout of a private repository and serves a stage,
+  # which sluice's sandbox does not allow (cloud.sh). It reads
+  # SLUICE_STORE_CLOUD_TREE, SLUICE_STORE_SERVE and SLUICE_STORE_STOP.
   cloud:
     command: 'sh crates/sluice-store/cloud.sh'
     options: {cache: false, runInCI: false, runFromWorkspaceRoot: true}

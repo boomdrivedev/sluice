@@ -1,33 +1,50 @@
 #!/bin/sh
 # The proof of sluice's store against the cloud, run locally: a landing
-# reaches the cloud and a second host. It serves the cloud's local stage from
-# the checkout of the cloud that SLUICE_STORE_CLOUD_TREE names, by the
-# checkout's control-plane:preview task on a port free on this machine,
-# runs the ignored test of tests/store/cloud.rs against it with the cloud's
-# origin in SLUICE_STORE_ORIGIN, and on exit, whether the test passed or
-# not, ends the preview by the stop script the preview wrote and removes
-# its scratch folder.
+# reaches the cloud and a second host. It serves the cloud's local stage
+# from a checkout of the cloud by the command that SLUICE_STORE_SERVE holds,
+# runs the ignored test of tests/store/cloud.rs against it, and on exit,
+# whether the test passed or not, ends the server by the command that
+# SLUICE_STORE_STOP holds and removes its scratch folder.
 #
-#   SLUICE_STORE_CLOUD_TREE=<a checkout of the cloud's main> \
+#   SLUICE_STORE_CLOUD_TREE=<checkout> \
+#     SLUICE_STORE_SERVE=<command> SLUICE_STORE_STOP=<command> \
 #     moon run store:cloud
 #
-# The checkout's own tools serve it: its moon, Node, pnpm and Alchemy, which
-# its devenv shell gives, as its control-plane:preview task takes them.
-# store:cloud runs this script.
+# Each command runs in the checkout, with SLUICE_STORE_PORT, a port free on
+# this machine that the stage serves on, and SLUICE_STORE_SCRATCH, a folder
+# the command may write in. The serve command returns once the stage
+# answers, and the stage it serves keeps nothing of an earlier run. weir's
+# packages/make-drives, of the revision that Cargo.lock pins, then makes the
+# test's drive on it, by the checkout's own signer. The test gets the
+# cloud's origin in SLUICE_STORE_ORIGIN and the drive in SLUICE_STORE_DRIVE.
+#
+# It runs by hand and not in `sluice exec`: the tools that serve a stage
+# write outside of what a run of sluice's may write.
 set -eu
 
 say() {
   echo "cloud: $*" >&2
 }
 
-if [ -z "${SLUICE_STORE_CLOUD_TREE:-}" ]; then
-  say "SLUICE_STORE_CLOUD_TREE not set: the script takes a checkout of the cloud's main"
+missing=
+[ -n "${SLUICE_STORE_CLOUD_TREE:-}" ] || missing="$missing SLUICE_STORE_CLOUD_TREE"
+[ -n "${SLUICE_STORE_SERVE:-}" ] || missing="$missing SLUICE_STORE_SERVE"
+[ -n "${SLUICE_STORE_STOP:-}" ] || missing="$missing SLUICE_STORE_STOP"
+if [ -n "$missing" ]; then
+  say "${missing# } not set: the script takes a checkout of the cloud, and the commands that serve and stop the cloud's local stage"
   exit 2
 fi
 tree=$(cd "$SLUICE_STORE_CLOUD_TREE" && pwd -P)
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 
-# A port free on this machine, which the preview serves on.
+# weir's checkout, as cargo holds it at the pinned revision.
+resident=$(cd "$root" && cargo metadata --locked --format-version 1 | node -e '
+const { packages } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+console.log(packages.find((found) => found.name === "weir-resident").manifest_path);
+')
+make_drives=$(dirname "$resident")/../../packages/make-drives/src/main.ts
+
+# A port free on this machine, which the stage holds strictly.
 port=$(node -e '
 const server = require("node:net").createServer();
 server.listen(0, "127.0.0.1", () => {
@@ -37,34 +54,36 @@ server.listen(0, "127.0.0.1", () => {
 ')
 
 scratch=$(mktemp -d)
+SLUICE_STORE_PORT=$port
+SLUICE_STORE_SCRATCH=$scratch
+export SLUICE_STORE_PORT SLUICE_STORE_SCRATCH
 
-# Runs the command `$1` in the checkout, as a sluice place runs a preview:
-# its scratch folder, its port, and Alchemy's telemetry off. The task that
-# runs this script sets moon's variables of sluice's workspace, which the
-# checkout's own moon would read as its own.
+# Runs the command `$1` in the checkout. The task that runs this script sets
+# moon's variables of sluice's workspace, which the checkout's own moon would
+# read as its own.
 in_tree() {
   (
     cd "$tree"
     for name in $(env | sed -n 's/^\(MOON_[A-Za-z0-9_]*\)=.*/\1/p'); do
       unset "$name"
     done
-    SLUICE_TMP=$scratch SLUICE_PORT_CONTROL_PLANE=$port ALCHEMY_TELEMETRY_DISABLED=1 \
-      sh -c "$1"
+    sh -c "$1"
   )
 }
 
 stop() {
-  if [ -f "$scratch/preview/stop" ]; then
-    sh "$scratch/preview/stop" || true
-  fi
+  in_tree "$SLUICE_STORE_STOP" || true
   rm -rf "$scratch"
 }
 trap stop EXIT
 trap 'exit 130' INT TERM
 
-say "serving the cloud of $tree at http://localhost:$port"
-in_tree 'devenv shell -- moon run control-plane:preview'
+origin=http://localhost:$port
+say "serving the cloud of $tree at $origin"
+in_tree "$SLUICE_STORE_SERVE"
+
+drive=$(node "$make_drives" "$tree" "$origin" 1)
 
 cd "$root"
-SLUICE_STORE_ORIGIN=http://localhost:$port \
+SLUICE_STORE_ORIGIN=$origin SLUICE_STORE_DRIVE=$drive \
   cargo test -p sluice-store --test store cloud:: -- --ignored
