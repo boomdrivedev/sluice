@@ -31,7 +31,7 @@ pub fn store() -> PathBuf {
         let pinned = store_in(std::env::var_os(VARIABLE)).unwrap_or_else(|lacks| panic!("{lacks}"));
         let store = tempfile::tempdir().unwrap();
         copy(&pinned, store.path());
-        let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas");
+        let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sluice-events/schemas");
         copy(&own, store.path());
         store
     });
