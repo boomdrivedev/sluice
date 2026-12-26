@@ -67,6 +67,8 @@ Each kind of act has its limit and its way to be looked at. That an act begins i
 
 `sluice-core/src/machine/signed.rs` says it for a run's end and for the landing, on what `verdict::read` says of the check's key. A check that fails or is in quarantine is said as that alone. Of the others, one with an unproven pass comes before one whose result does not count. A bundle that cannot be read holds the branch, and blames nobody.
 
+A signed result of a pool lies in the registry, and the event names its bundle by the digest. The lead verifies the whole bundle before it records the result, and keeps the bytes. A landing reads its own disk first, then the registry. A registry that does not answer makes the landing wait, with why. The sign job signs each attempt, since it reads no store, and the lead leaves out a result whose run no longer holds its claim.
+
 ### D9. A pass that nothing bears out: the accepted claim stands
 
 `a-pass-no-signed-result-bears-out-blames-its-entry-once-with-why@aab0aa9dc7fd` is accepted, and blames the newest submission for such a pass at its landing. PRF-14 speaks of the results of checks alone. boomdrive-design confirmed both.
@@ -205,7 +207,7 @@ Point PRF-25 and three points of the fourth reader are out of scope, as proposal
 | The registry holds the signed result | POOL-17 | sluice-conformance: `the_lead_records_a_signed_result_from_the_registry`, `each_attempt_leaves_a_result_of_its_own` |
 | A drive with no account names a registry | the brief | sluice-core: `a_pool_with_no_account_and_no_registry_is_refused` |
 | Only a whole run is signed | POOL-19, POOL-20 | sluice-conformance: `a_failed_step_voids_the_run`, `a_failed_check_is_signed_as_a_fail` |
-| A sign job whose combination is decided signs nothing | the brief | sluice: `a_sign_job_of_a_decided_combination_says_so_and_does_not_fail` |
+| A late signed result is left out by the lead | the brief | sluice-store: `no_result_stands_under_a_lapsed_claim` |
 | A pull request's own run is never signed | POOL-21 | sluice: `init_actions_writes_nothing_that_signs_a_pull_requests_run`, `the_sign_command_takes_a_claimed_run_alone` |
 | The repository's own steps are the run job's | POOL-22, POOL-23 | sluice-core: `a_run_job_that_asks_to_write_is_refused`; sluice: `a_repositorys_own_steps_are_the_run_jobs` |
 | **pool-choice** | | |
