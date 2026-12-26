@@ -20,6 +20,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use sluice_core::host_facts::HostFacts;
 use sluice_core::machine::{new_id, with_kept, BranchKey, Commit};
 use sluice_core::records::{parse_lines, submission_file, to_line, ResultLine, Submission};
+use sluice_core::told::Words;
 use sluice_events::host::v1::SubmitterRecorded;
 use sluice_events::host::Event as HostEvent;
 use sluice_events::Event;
@@ -877,6 +878,19 @@ fn refusal_of(store: &OpenStore) -> Option<String> {
         SyncHealth::Cloud(sync) => sync.push_refusal.map(|refusal| refusal.reason),
         SyncHealth::NoBackend => None,
     }
+    .or_else(|| facts_refusal_of(store).map(|(_, words)| words))
+}
+
+/// Since when the cloud refuses what this computer says of itself to `store`,
+/// and why; none where it does not.
+fn facts_refusal_of(store: &OpenStore) -> Option<(String, String)> {
+    let SyncHealth::Cloud(sync) = store.health() else {
+        return None;
+    };
+    let refusal = sync.facts_refusal?;
+    let since = chrono::DateTime::from_timestamp(refusal.since.unix_timestamp(), 0)?;
+    let since = since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    Some((since, Words::of(&refusal.words).to_string()))
 }
 
 /// The events of `branch` that wait for their place in the store's order; none
@@ -962,7 +976,11 @@ impl State for StoreState {
         let key = self.key(&held, branch)?;
         let of_branch = waiting(&held, &key);
         let Some(first) = of_branch.first() else {
-            return Ok(None);
+            // The cloud takes no connect of this computer, so all waits.
+            return Ok(facts_refusal_of(&held.store).map(|(since, words)| Waits {
+                since,
+                what: with_refusal("this computer's connection".into(), Some(&words)),
+            }));
         };
         Ok(Some(Waits {
             since: branch::written_at(first).unwrap_or_default().into(),

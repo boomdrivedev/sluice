@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,7 @@ use sluice_core::records::{parse_lines, ResultLine, State as Stage};
 use sluice_core::{Peer, Seams, Sluice, Step};
 use sluice_events::Event;
 use sluice_fakes::Fakes;
-use sluice_seams::connected::Presence;
+use sluice_seams::connected::{Connected, Presence};
 use sluice_seams::{
     Brought, Deliveries, Quarantine, QuarantineEvent, QuarantineState, ResultAsk, State,
     StoreEvent, Submitter, Written,
@@ -53,16 +54,18 @@ const STEP: Duration = Duration::from_secs(30);
 const HELD: Duration = Duration::from_millis(200);
 
 /// A door of a computer to the cloud at `cloud`, which gives it the sync
-/// token `token`; the door's origin. Its threads end with the test program.
-fn door(cloud: &str, token: &'static str) -> String {
+/// token `token`; the door's origin. While `mute`, no ask who is connected gets
+/// an answer. Its threads end with the test program.
+fn door(cloud: &str, token: &'static str, mute: &Arc<AtomicBool>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let cloud = cloud.strip_prefix("http://").unwrap().to_string();
+    let mute = mute.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().map_while(Result::ok) {
-            let cloud = cloud.clone();
+            let (cloud, mute) = (cloud.clone(), mute.clone());
             // A connection that breaks is the client's to make again.
-            std::thread::spawn(move || drop(pass(stream, &cloud, token)));
+            std::thread::spawn(move || drop(pass(stream, &cloud, token, &mute)));
         }
     });
     origin
@@ -70,7 +73,7 @@ fn door(cloud: &str, token: &'static str) -> String {
 
 /// Answers the ask for a sync token on `client`, or passes the whole
 /// connection on to `cloud`.
-fn pass(mut client: TcpStream, cloud: &str, token: &str) -> io::Result<()> {
+fn pass(mut client: TcpStream, cloud: &str, token: &str, mute: &AtomicBool) -> io::Result<()> {
     let mut read = Vec::new();
     let head = loop {
         if let Some(at) = read.windows(4).position(|four| four == b"\r\n\r\n") {
@@ -80,6 +83,9 @@ fn pass(mut client: TcpStream, cloud: &str, token: &str) -> io::Result<()> {
             return Ok(());
         }
     };
+    if read.starts_with(b"GET /sync/hosts") && mute.load(Ordering::SeqCst) {
+        return client.shutdown(Shutdown::Both);
+    }
     if !read.starts_with(b"POST /host/v7/sync-token") {
         let mut far = TcpStream::connect(cloud)?;
         far.write_all(&read)?;
@@ -156,6 +162,13 @@ impl Hosts {
     }
 }
 
+/// The computer of `facts` as the cloud lists it.
+fn seen(facts: &HostFacts) -> ConnectedHost {
+    let mut line = json!(facts);
+    line["last_seen_at"] = json!("2026-12-26T09:00:05.000Z");
+    serde_json::from_value(line).unwrap()
+}
+
 /// A computer's connection, which stands from the store's opening on.
 struct Wire {
     hosts: Hosts,
@@ -172,10 +185,7 @@ impl Link for Wire {
         let inside = self.hosts.0.lock().unwrap();
         let there = inside.there.iter();
         let there = there.filter(|(name, _)| !inside.left.contains(*name));
-        let hosts = there.map(|(_, facts)| ConnectedHost {
-            facts: facts.clone(),
-            last_seen_at: "2026-12-26T09:00:05.000Z".into(),
-        });
+        let hosts = there.map(|(_, facts)| seen(facts));
         Box::pin(std::future::ready(Ok(Heard {
             asked: tokio::time::Instant::now(),
             hosts: hosts.collect(),
@@ -204,12 +214,43 @@ struct Computer {
 /// often enough for a test on a real clock.
 fn links(hosts: Hosts) -> Links {
     Links {
-        of: Box::new(move |_, _| {
+        of: Some(Box::new(move |_, _| {
             let line = watch::channel(Line::Up(1)).0;
             let hosts = hosts.clone();
             Some(Arc::new(Wire { hosts, line }) as Arc<dyn Link>)
-        }),
+        })),
         every: Duration::from_millis(50),
+    }
+}
+
+/// How a computer knows who is connected.
+struct Knows {
+    links: Links,
+    /// Its stores have its name, and say its facts.
+    named: bool,
+    /// No ask who is connected gets an answer.
+    mute: Arc<AtomicBool>,
+}
+
+impl Knows {
+    fn over(hosts: &Hosts) -> Knows {
+        Knows {
+            links: links(hosts.clone()),
+            named: false,
+            mute: Arc::default(),
+        }
+    }
+
+    /// Over each store's own connection.
+    fn itself() -> Knows {
+        Knows {
+            links: Links {
+                of: None,
+                every: Duration::from_millis(50),
+            },
+            named: true,
+            mute: Arc::default(),
+        }
     }
 }
 
@@ -231,6 +272,18 @@ impl Computer {
         hosts: &Hosts,
         say: impl Fn(&str) + Send + Sync + 'static,
     ) -> Computer {
+        Computer::knowing(name, token, cloud, git, Knows::over(hosts), say)
+    }
+
+    /// [`Computer::saying`], which knows who is connected by `knows`.
+    fn knowing(
+        name: &'static str,
+        token: &'static str,
+        cloud: &Cloud,
+        git: FakeGit,
+        knows: Knows,
+        say: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Computer {
         let folder = tempfile::tempdir().unwrap();
         let accounts = folder.path().join("accounts");
         let host_toml = accounts.join(ACCOUNT).join(HOST_TOML);
@@ -239,7 +292,7 @@ impl Computer {
         let attachment = Attachment {
             host_id: key.id(),
             account_id: ACCOUNT.into(),
-            cloud_origin: Origin::of_address(&door(&cloud.origin, token)).unwrap(),
+            cloud_origin: Origin::of_address(&door(&cloud.origin, token, &knows.mute)).unwrap(),
             drives: vec![weir_attach::Drive {
                 id: DRIVE.into(),
                 name: None,
@@ -267,7 +320,8 @@ impl Computer {
                 keys,
                 words: host_calls(),
             })
-            .linked(links(hosts.clone()));
+            .named(knows.named.then(|| name.into()).unwrap_or_default())
+            .linked(knows.links);
         let stores = Arc::new(stores);
         Computer {
             name,
@@ -1141,6 +1195,209 @@ fn a_computer_with_no_remote_decides_on_its_own_list_alone() {
             });
             assert!(list(b, false).list().unwrap().is_empty());
             assert!(list(b, true).list().unwrap().is_empty());
+        },
+    );
+}
+
+/// Runs `test` with one computer, `a`, that knows who is connected by
+/// `knows`, in a drive whose events the cloud orders.
+fn over_its_own_line(
+    knows: Knows,
+    before: impl FnOnce(&Cloud),
+    test: impl FnOnce(&Cloud, &Computer, &Fakes),
+) {
+    with_cloud(|cloud, runtime| {
+        before(cloud);
+        let here = {
+            let _entered = runtime.enter();
+            let git = FakeGit::on_a_remote().signing_as("box");
+            Computer::knowing("a", "token-a", cloud, git, knows, |_| ())
+        };
+        let fakes = world(POLICY);
+        fakes.world.on_remote(BRANCH);
+        here.stores.backend(&Drive::named(DRIVE)).unwrap();
+        test(cloud, &here, &fakes);
+        runtime.block_on(here.stores.shut());
+    });
+}
+
+/// The facts of another computer, with 6 cores free.
+fn facts_of(name: &str) -> HostFacts {
+    HostFacts {
+        host: name.into(),
+        signer: Some("box".into()),
+        signer_key_fingerprint: Some("box".into()),
+        platforms: vec!["aarch64-darwin".into()],
+        free_cpu_cores: 6.0,
+        free_memory_bytes: 1 << 30,
+        is_draining: false,
+        unpushable_repositories: Vec::new(),
+    }
+}
+
+/// `b` leads `main` by its own event, which this computer's store has, so
+/// that who is there is the cloud's list alone.
+fn led_by_b(here: &Computer) {
+    let mut led = lead(0xffff, 1);
+    if let sluice_events::Event::LeadAcquired(lead) = &mut led {
+        lead.host = "b".into();
+    }
+    let took = put(&here.state, here.version(), vec![led], Brought::default());
+    assert!(matches!(took, Written::Written(_)));
+    // Work waits there, so the list is read.
+    let waits = here.state.waits_for_a_lead(BRANCH, true);
+    waits.unwrap();
+}
+
+/// Over the store's own connection: the first connect names the computer, what
+/// it says of itself later goes with no new connect, it takes a branch that
+/// nobody leads, and nothing that it says holds a key or a token.
+#[test]
+fn a_computer_says_what_it_is_and_leads_over_its_own_connection() {
+    over_its_own_line(
+        Knows::itself(),
+        |_| (),
+        |cloud, here, fakes| {
+            until("the connect", || {
+                !cloud.facts_carried_by("token-a").is_empty()
+            });
+            let first = cloud.facts_carried_by("token-a")[0].clone();
+            assert_eq!(first.expect("facts").host, "a");
+            here.takes_the_lead(fakes);
+            let alive = sluice_seams::Alive {
+                host: "a".into(),
+                signer: Some("box".into()),
+                system: Some("aarch64-darwin".into()),
+                ..Default::default()
+            };
+            here.state.shows(alive).unwrap();
+            let signs = |facts: &HostFacts| {
+                facts.signer.as_deref() == Some("box")
+                    && facts.signer_key_fingerprint.as_deref() == Some("box")
+            };
+            until("the change", || {
+                cloud.changes_of("token-a").iter().any(signs)
+            });
+            assert_eq!(cloud.facts_carried_by("token-a").len(), 1, "no new connect");
+            let said = format!("{:?}", cloud.changes_of("token-a"));
+            assert!(
+                !said.contains("token-a") && !said.contains("PRIVATE"),
+                "{said}"
+            );
+            assert_eq!(here.state.waits(BRANCH).unwrap(), None);
+        },
+    );
+}
+
+/// The lead of a branch is there by the cloud's list. While the line is down
+/// nobody knows, and the count of whom it misses begins again once it is up.
+#[test]
+fn a_line_that_goes_down_and_up_begins_every_count_again() {
+    over_its_own_line(
+        Knows::itself(),
+        |cloud| cloud.say_connected(vec![seen(&facts_of("b"))]),
+        |cloud, here, _| {
+            led_by_b(here);
+            until("b", || here.knows("b") == "there");
+            let beats = here.state.beats().unwrap();
+            assert_eq!(beats["b"].1.room().unwrap().free().cores, 6);
+            cloud.say_connected(Vec::new());
+            until("that b is missed", || here.knows("b") == "missed");
+            std::thread::sleep(Duration::from_secs(2));
+            let long = Duration::from_secs(1);
+            assert!(here.state.gone(BRANCH, "b", long).unwrap());
+
+            cloud.close_sockets_of("token-a");
+            until("the break", || here.knows("b") == "not known");
+            assert!(!here.state.gone(BRANCH, "b", Duration::ZERO).unwrap());
+            until("the next connect", || here.knows("b") == "missed");
+            let lately = Duration::from_secs(20);
+            assert!(!here.state.gone(BRANCH, "b", lately).unwrap());
+            cloud.say_connected(vec![seen(&facts_of("b"))]);
+            until("b again", || here.knows("b") == "there");
+        },
+    );
+}
+
+/// An ask that gets no answer says of nobody that it is gone, on a line that
+/// stands.
+#[test]
+fn an_ask_with_no_answer_is_never_read_as_nobody_there() {
+    let knows = Knows::itself();
+    knows.mute.store(true, Ordering::SeqCst);
+    let mute = knows.mute.clone();
+    over_its_own_line(
+        knows,
+        |_| (),
+        |cloud, here, _| {
+            until("the connect", || {
+                !cloud.facts_carried_by("token-a").is_empty()
+            });
+            led_by_b(here);
+            for _ in 0..3 {
+                std::thread::sleep(Duration::from_millis(500));
+                assert_eq!(here.knows("b"), "not known");
+                assert!(!here.state.gone(BRANCH, "b", Duration::ZERO).unwrap());
+            }
+            assert_eq!(here.state.connected(BRANCH).unwrap(), Connected::Unknown);
+            mute.store(false, Ordering::SeqCst);
+            until("an answer", || here.knows("b") == "missed");
+        },
+    );
+}
+
+/// The cloud refuses the name that this computer gives: nobody is known to be
+/// gone, and a status says why in the cloud's words. Once it takes the facts
+/// the store syncs by itself.
+#[test]
+fn a_refused_fact_is_told_in_the_clouds_words() {
+    let words = "these facts name the host a, and the cloud holds this host as vega";
+    let refusal = weir_attach::FactsRefusal {
+        refused: "host".into(),
+        words: words.into(),
+    };
+    over_its_own_line(
+        Knows::itself(),
+        move |cloud| cloud.refuse_facts_of("token-a", Some(refusal)),
+        |cloud, here, fakes| {
+            let refused = Connected::Refused(words.into());
+            until("the refusal", || {
+                here.state.connected(BRANCH).unwrap() == refused
+            });
+            assert!(!here.state.gone(BRANCH, "b", Duration::ZERO).unwrap());
+            let sluice = sluice(fakes, &here.state, here.peer());
+            let waits = sluice.status(BRANCH).unwrap().waits.expect("why it waits");
+            assert!(waits.what.contains(words), "{waits:?}");
+            assert!(waits.what.starts_with("this computer's connection"));
+            chrono::DateTime::parse_from_rfc3339(&waits.since).expect("a time");
+
+            cloud.refuse_facts_of("token-a", None);
+            here.takes_the_lead(fakes);
+            assert_eq!(here.state.waits(BRANCH).unwrap(), None);
+        },
+    );
+}
+
+/// A store of a computer with no name says no facts, connects as it did
+/// before, and takes none later.
+#[test]
+fn a_store_with_no_facts_connects_as_before() {
+    let knows = Knows {
+        named: false,
+        ..Knows::itself()
+    };
+    over_its_own_line(
+        knows,
+        |_| (),
+        |cloud, here, _| {
+            until("the connect", || {
+                !cloud.facts_carried_by("token-a").is_empty()
+            });
+            assert_eq!(here.state.connected(BRANCH).unwrap(), Connected::Unknown);
+            std::thread::sleep(HELD);
+            assert_eq!(cloud.facts_carried_by("token-a"), [None]);
+            assert!(cloud.changes_of("token-a").is_empty());
+            assert_eq!(cloud.asks_who_is_connected("token-a"), 0);
         },
     );
 }

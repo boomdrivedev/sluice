@@ -117,11 +117,11 @@ impl Computer {
                 words: host_calls(),
             })
             .linked(Links {
-                of: Box::new(move |drive, _| {
+                of: Some(Box::new(move |drive, _| {
                     let door = of[drive].door(HOST);
                     locked(&made).push((drive.to_string(), door.clone()));
                     Some(door as Arc<dyn Link>)
-                }),
+                })),
                 every: live::EVERY,
             });
         Computer {
@@ -701,5 +701,31 @@ fn an_event_that_this_computers_own_store_refuses_still_counts() {
         let branches: Vec<_> = events.iter().map(|(_, e)| e["branch"].clone()).collect();
         assert_eq!(branches, ["next"]);
         deneb.stores.shut().await;
+    });
+}
+
+/// A drive that no `host.toml` attaches has no cloud: this computer is alone,
+/// also where its stores have its name.
+#[test]
+fn a_drive_with_no_cloud_is_of_this_computer_alone() {
+    run(|kit| async move {
+        let host = kit.state().join("host");
+        std::fs::create_dir_all(&host).unwrap();
+        let stores = Stores::new(&host, kit.tasks(), SPOKEN, build()).named(HOST.into());
+        let stores = Arc::new(stores);
+        let state = StoreState::new(stores.clone(), Arc::new(FakeGit), OWN, &host, HOST);
+        let ask = move |_: &weir_bounded::Halt| {
+            state.shows(alive_of(HOST)).unwrap();
+            let beats: Vec<_> = state.beats().unwrap().into_keys().collect();
+            (
+                connected(&state).unwrap(),
+                beats,
+                state.waits("main").unwrap(),
+            )
+        };
+        let (now, beats, waits) = kit.tasks().core(ask).await;
+        assert_eq!((now, waits), (Connected::Alone, None));
+        assert_eq!(beats, [HOST]);
+        stores.shut().await;
     });
 }

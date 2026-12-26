@@ -784,7 +784,7 @@ pub struct Stores {
     releasing: Mutex<std::collections::BTreeSet<String>>,
     /// The time a decline or an ask's end names when it is committed.
     clock: Clock,
-    /// What gives each store's connection to its object in the cloud.
+    /// What a test has in place of each store's own connection.
     links: Option<Links>,
     /// Who is told of a change of who is connected to any of the stores.
     tells: Tells,
@@ -855,9 +855,9 @@ impl Stores {
         self
     }
 
-    /// The same stores, each that syncs reading who is connected to its
-    /// object in the cloud over what `links` gives. Without it nobody is
-    /// known to be there or gone.
+    /// The same stores, for a test, each that syncs reading who is connected
+    /// to its object in the cloud as `links` says, and not over its own
+    /// connection at the pace of a computer.
     pub fn linked(mut self, links: Links) -> Stores {
         self.links = Some(links);
         self
@@ -1466,6 +1466,11 @@ impl Stores {
             self.build.clone(),
         );
         opening.attached = attaching.map(|(attached, _)| attached);
+        // A computer with no name says nothing of itself, nor does one whose
+        // connection has a stand-in: its connects are as they were.
+        let stands_in = self.links.as_ref().is_some_and(|links| links.of.is_some());
+        let says = !stands_in && !self.name.is_empty() && matches!(of, Of::Drive(_));
+        opening.facts = says.then(|| live::wire::first(&self.name));
         opening.fields = match of {
             Of::Host => host_events::fields(host_fields()),
             Of::Drive(_) => fields(),
@@ -1497,10 +1502,13 @@ impl Stores {
         let synced = queues.as_ref().filter(|_| backend != Backend::None);
         let live = synced.map(|queues| {
             let links = self.links.as_ref();
-            let link = links.and_then(|links| (links.of)(of.id(), &store));
             let every = links.map_or(live::EVERY, |links| links.every);
             // What it spawns runs on the resident's runtime.
             let _entered = self.runtime.enter();
+            let link = match links.and_then(|links| links.of.as_ref()) {
+                Some(stand_in) => stand_in(of.id(), &store),
+                None => says.then(|| live::wire::over(&store, &scope)),
+            };
             let live = Arc::new(Live::new(link, every, self.tells.clone()));
             queues.follow(&live);
             live

@@ -3,8 +3,8 @@
 //! there. Nothing of it is an event or a file.
 //!
 //! Each open store has one [`Live`], whatever number of branches it holds. It
-//! reads the cloud's list through [`Link`], which weir's connection of the
-//! store is to give. Each read wakes the store's object in the cloud, so it
+//! reads the cloud's list through [`Link`], which the store's own connection
+//! gives ([`wire`]). Each read wakes the store's object in the cloud, so it
 //! reads only while something that this computer decides waits on who is there
 //! ([`Look::counts`]), and otherwise once for each connect, where this computer
 //! is asked for a branch that no other host leads.
@@ -16,11 +16,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
 use sluice_seams::connected::{Connected, Facts, Here, Host, OLDEST};
 use sluice_seams::{Alive, Cost};
 use tokio::sync::{watch, Notify};
 use tokio::time::{sleep_until, timeout, Instant};
+use weir_attach::HOST_FACTS_BYTES;
+pub use weir_attach::{ConnectedHost, HostFacts};
 use weir_resident::tasks::Tasks;
 
 use crate::state::locked;
@@ -36,34 +37,8 @@ const WITHIN: Duration = Duration::from_secs(10);
 /// is read of them again.
 const SETTLES: Duration = Duration::from_secs(1);
 
-/// The most bytes of JSON that the cloud takes as a host's facts.
-const FACTS_BYTES: usize = 2_048;
-
 /// The entry of a host's repositories that stands for every one of the drive.
 const EVERY_REPOSITORY: &str = "*";
-
-/// What a host says of itself, by the names of the cloud's `HostFacts`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct HostFacts {
-    pub host: String,
-    pub signer: Option<String>,
-    #[serde(default)]
-    pub signer_key_fingerprint: Option<String>,
-    pub platforms: Vec<String>,
-    pub free_cpu_cores: f64,
-    pub free_memory_bytes: u64,
-    pub is_draining: bool,
-    pub unpushable_repositories: Vec<String>,
-}
-
-/// One line of the cloud's answer: a connected host.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ConnectedHost {
-    #[serde(flatten)]
-    pub facts: HostFacts,
-    /// By the cloud's clock.
-    pub last_seen_at: String,
-}
 
 /// This computer's own connection to a store's object in the cloud.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -95,9 +70,7 @@ pub type Reading<'a> = Pin<Box<dyn Future<Output = Result<Heard, String>> + Send
 pub trait Link: Send + Sync {
     /// From here on this computer's facts are `facts`. Each connect carries
     /// them, and one that is open with other facts, or on its way with them,
-    /// has them by the cloud's call for a change. One that is open with none
-    /// connects again, since the cloud changes the facts only of a connect
-    /// that gave some. It returns at once.
+    /// has them by the cloud's call for a change. It returns at once.
     fn say(&self, facts: &HostFacts);
 
     /// Asks the cloud now, once, who is connected.
@@ -107,14 +80,16 @@ pub trait Link: Send + Sync {
     fn line(&self) -> watch::Receiver<Line>;
 }
 
-/// Gives the link of a drive's store at its opening, by the drive's id. None
-/// where nothing gives one: then nobody is known to be there or gone.
+/// Gives a test's stand-in for the link of a drive's store at its opening, by
+/// the drive's id. None where nobody is to be known to be there or gone.
 pub type LinkOf =
     Box<dyn Fn(&str, &weir_resident::store::OpenStore) -> Option<Arc<dyn Link>> + Send + Sync>;
 
-/// The links of the stores.
+/// The links of the stores, for a test.
 pub struct Links {
-    pub of: LinkOf,
+    /// The stand-in for each store's own connection; none where a test reads
+    /// over that.
+    pub of: Option<LinkOf>,
     /// How often each list is asked for while there is something to count:
     /// [`EVERY`], but for a test on a real clock.
     pub every: Duration,
@@ -223,7 +198,7 @@ impl Live {
         // It is connected itself, though the cloud may not have heard its
         // first ping yet.
         here.hosts.entry(host.into()).or_insert_with(|| Host {
-            facts: state.said.clone().map(Facts::from).unwrap_or_default(),
+            facts: state.said.clone().map(read).unwrap_or_default(),
             ..Host::default()
         });
         Connected::Here(here)
@@ -477,13 +452,10 @@ impl List {
         });
         list.asked = asked;
         let mut were = std::mem::take(&mut list.hosts);
-        for ConnectedHost {
-            facts,
-            last_seen_at,
-        } in hosts
-        {
-            let name = facts.host.clone();
-            let facts = Facts::from(facts);
+        for host in hosts {
+            let last_seen_at = seen(&host);
+            let name = host.facts.host.clone();
+            let facts = read(host.facts);
             let was = were.remove(&name);
             changed |= was.as_ref().is_none_or(|was| was.facts != facts);
             let (since, was) = was.map_or((now, BTreeMap::new()), |was| (was.since, was.barred));
@@ -552,8 +524,7 @@ pub(crate) fn barred_from(there: &Host, repository: &str) -> Option<Duration> {
 /// `facts` as the cloud takes them: where the names of the repositories make
 /// them too long, one entry stands for all.
 fn fitted(facts: HostFacts) -> HostFacts {
-    let bytes = serde_json::to_vec(&facts).map_or(0, |json| json.len());
-    if bytes <= FACTS_BYTES || facts.unpushable_repositories.is_empty() {
+    if facts.json().len() <= HOST_FACTS_BYTES || facts.unpushable_repositories.is_empty() {
         return facts;
     }
     HostFacts {
@@ -562,18 +533,25 @@ fn fitted(facts: HostFacts) -> HostFacts {
     }
 }
 
-impl From<HostFacts> for Facts {
-    fn from(facts: HostFacts) -> Facts {
-        Facts {
-            signer: facts.signer,
-            signer_key: facts.signer_key_fingerprint,
-            systems: facts.platforms.into_iter().collect(),
-            free_cores: facts.free_cpu_cores,
-            free_memory: facts.free_memory_bytes,
-            draining: facts.is_draining,
-            unpushable: facts.unpushable_repositories.into_iter().collect(),
-        }
+/// `facts` as the core reads them.
+fn read(facts: HostFacts) -> Facts {
+    Facts {
+        signer: facts.signer,
+        signer_key: facts.signer_key_fingerprint,
+        systems: facts.platforms.into_iter().collect(),
+        free_cores: facts.free_cpu_cores,
+        free_memory: facts.free_memory_bytes,
+        draining: facts.is_draining,
+        unpushable: facts.unpushable_repositories.into_iter().collect(),
     }
+}
+
+/// When the cloud last saw a host, as a store's time.
+fn seen(host: &ConnectedHost) -> String {
+    let at = host.last_seen_at;
+    let at = chrono::DateTime::from_timestamp(at.unix_timestamp(), at.nanosecond());
+    let at = at.unwrap_or_default();
+    at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 /// The sign of life of the connected host `name`, by its facts: its free cores
@@ -618,6 +596,8 @@ async fn settled(stood: &mut watch::Receiver<u64>) -> Result<()> {
     tokio::time::sleep(SETTLES).await;
     Ok(())
 }
+
+pub(crate) mod wire;
 
 #[cfg(test)]
 pub(crate) mod tests;
