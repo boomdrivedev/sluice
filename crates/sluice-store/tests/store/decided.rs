@@ -761,14 +761,13 @@ fn a_status_reads_live_and_recent_rows_alone() {
         let n = finish(&store, 2, 1, 10).await;
         assert!(write(&store, vec![submitted(n, "s11", "live")]).await);
         let few = status();
-        // Fifty times what a status reads: each costs some milliseconds.
-        finish(&store, n + 1, 12, 500).await;
+        finish(&store, n + 1, 12, 10_000).await;
         assert_eq!(status(), few);
         // The live submission is in it.
         let recent = read::recent(&Counted::of(&store), &main, 10).unwrap();
         assert!(recent.files.contains_key("submissions/11.json"));
         let whole = read::finished(&Counted::of(&store), &main).unwrap();
-        assert_eq!(whole.len(), 499);
+        assert_eq!(whole.len(), 9_999);
     });
 }
 
