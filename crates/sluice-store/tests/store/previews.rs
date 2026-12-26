@@ -9,10 +9,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
 use sluice_core::{Seams, Sluice};
 use sluice_events::v8;
 use sluice_fakes::{FakeCheckout, Fakes};
-use sluice_seams::{Checkout, PreviewEnd, RunKind, Tests};
+use sluice_seams::{Checkout, PreviewEnd, PreviewPlace, RunKind, Tests};
 use sluice_store::drive::{Drive, Stores};
 use sluice_store::{Event, Previewed};
 
@@ -282,7 +283,7 @@ fn asked_and_stopped(life: &Life) {
             host: None,
             preview_id: ID.into(),
             repository: "o/r".into(),
-            requested_by_member: "mbr-3f2b".into(),
+            requested_by_member_id: "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into(),
             requested_host_id: "hst-0123456789abcdef0123456789abcdef".into(),
             revision: life.fakes.world.tip(BRANCH).to_string(),
         }),
@@ -295,7 +296,7 @@ fn asked_and_stopped(life: &Life) {
             host: None,
             preview_id: ID.into(),
             repository: "o/r".into(),
-            requested_by_member: "mbr-3f2b".into(),
+            requested_by_member_id: "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into(),
         }),
     ];
     life.stores.commit(&Drive::named("d1"), asks).unwrap();
@@ -490,11 +491,29 @@ fn a_preview_with_no_id_has_no_event() {
     });
 }
 
-/// No event of a preview holds its checkout's path, its ports' variables
-/// or what its command printed.
+/// No event of a preview holds its checkout's path, though its command
+/// printed it, or its ports' variables; and what its command printed is in
+/// the end's own words alone.
 #[test]
 fn no_preview_event_holds_a_path_or_output() {
-    in_life(|life| {
+    let holds_none = |life: &Life, p: &PreviewPlace, words: &str| {
+        let events = life.events("local");
+        assert_eq!(events.len(), 2, "{events:?}");
+        for (event, mut args) in events {
+            let text = args.to_string();
+            let path = p.path.to_string_lossy();
+            assert!(!text.contains(path.as_ref()), "{event}: {text}");
+            assert!(!text.contains("SLUICE_PORT"), "{event}: {text}");
+            for port in p.ports.values() {
+                assert!(!text.contains(port.as_str()), "{event}: {text}");
+            }
+            let said = args.as_object_mut().unwrap().remove("error_message");
+            let said = said.unwrap_or_default().to_string();
+            assert_eq!(said.contains(words), event == "v8.PreviewEnded", "{said}");
+            assert!(!args.to_string().contains(words), "{event}: {args}");
+        }
+    };
+    in_life(move |life| {
         life.fakes.world.preview_fails(true);
         life.started(None);
         let p = life.previewed.previews().unwrap()[0].clone();
@@ -504,18 +523,15 @@ fn no_preview_event_holds_a_path_or_output() {
             .failed
             .clone()
             .expect("its output is kept");
-        let events = life.events("local");
-        assert_eq!(events.len(), 2, "{events:?}");
-        for (event, args) in events {
-            let text = args.to_string();
-            let path = p.path.to_string_lossy();
-            assert!(!text.contains(path.as_ref()), "{event}: {text}");
-            assert!(!text.contains("SLUICE_PORT"), "{event}: {text}");
-            for port in p.ports.values() {
-                assert!(!text.contains(port.as_str()), "{event}: {text}");
-            }
-            assert!(!text.contains(output.trim()), "{event}: {text}");
-        }
+        holds_none(life, &p, output.trim());
+    });
+    in_life(move |life| {
+        let name = life.started(None);
+        let p = life.previewed.previews().unwrap()[0].clone();
+        let output = format!("boom in {}/a.txt", p.path.display());
+        let end = PreviewEnd::CommandFailed(output);
+        assert!(life.previewed.release_preview(&name, end, 0).unwrap());
+        holds_none(life, &p, "boom in");
     });
 }
 
@@ -545,4 +561,76 @@ fn a_store_that_cannot_be_written_holds_up_no_preview() {
             }
         },
     );
+}
+
+/// The forms of the previews' events are those that the cloud publishes, byte
+/// for byte: its `workers/control-plane/stores/sluice/schema/v8/` at
+/// fab6240fa9, by the SHA-256 of each file. A form that changes there or here
+/// alone fails this.
+#[test]
+fn the_forms_of_the_previews_events_are_the_clouds() {
+    let published = [
+        (
+            "PreviewDeclined",
+            "5c443e1dcfc0c27b615951896ca6e5d26cbf9962f31110f171602bd9b8ac74d9",
+        ),
+        (
+            "PreviewEnded",
+            "7ac5714458451d93fbb660976a7cb0b214a7f061d2d5bfc5c9abfaa6accf960a",
+        ),
+        (
+            "PreviewReady",
+            "39f7faea8c87fc872d7820249c4aed18465f87fe06163752a822904d9e94670e",
+        ),
+        (
+            "PreviewRequested",
+            "cc9f45d7b35c13e366add77e91d2db09619b0022f05ce5850c0f928ba197e3fb",
+        ),
+        (
+            "PreviewStarted",
+            "99b96293bf83aeea39f9cd26983645db5f3b07dcf64ea01f245541d6bbe04c96",
+        ),
+        (
+            "PreviewStopRequested",
+            "294a84e3f4b8d8348dddf88073d20dbcd073b89d3d1e1908e148936215b0dd80",
+        ),
+    ];
+    let schemas = concat!(env!("CARGO_MANIFEST_DIR"), "/../sluice-events/schemas/v8");
+    for (event, digest) in published {
+        let form = std::fs::read(format!("{schemas}/{event}.schema.json")).unwrap();
+        assert_eq!(format!("{:x}", Sha256::digest(form)), digest, "{event}");
+    }
+}
+
+/// The end of a preview whose command failed holds what the command said
+/// last, with no path and no secret and cut, and how much was left out; any
+/// other end holds none.
+#[test]
+fn a_failed_commands_end_says_its_last_words() {
+    in_life(|life| {
+        let name = life.started(None);
+        let secret = format!("ghp_{}", "a1B2c3D4e5".repeat(4).split_at(36).0);
+        let output = format!(
+            "{}cannot open /Users/jo/work/shop/a.json with {secret}: no such file\n",
+            "waiting for the data\n".repeat(150)
+        );
+        let end = PreviewEnd::CommandFailed(output);
+        assert!(life.previewed.release_preview(&name, end, 0).unwrap());
+        let events = life.events("local");
+        let words = events[1].1["error_message"].as_str().unwrap();
+        assert!(words.contains("no such file"), "{words}");
+        assert!(words.contains("waiting for the data"), "{words}");
+        assert!(
+            !words.contains("/Users/jo") && !words.contains(&secret),
+            "{words}"
+        );
+        assert!(words.ends_with(" more)"), "{words}");
+        assert!(words.chars().count() <= 2000);
+    });
+    in_life(|life| {
+        let name = life.started(None);
+        assert!(life.sluice().release_preview(&name).unwrap());
+        let ended = &life.events("local")[1].1;
+        assert_eq!(ended.get("error_message"), Some(&Value::Null));
+    });
 }

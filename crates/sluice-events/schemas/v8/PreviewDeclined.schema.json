@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "PreviewDeclined",
   "description": "The host can't make the preview.",
   "x-permission": "boomdrive.host.report",
   "type": "object",

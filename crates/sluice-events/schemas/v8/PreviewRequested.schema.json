@@ -1,8 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "PreviewRequested",
   "description": "A member asked a host for a preview.",
-  "x-permission": "boomdrive.host.report",
+  "x-permission": "boomdrive.preview.ask",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -15,7 +14,7 @@
     "at",
     "preview_id",
     "revision",
-    "requested_by_member",
+    "requested_by_member_id",
     "requested_host_id",
     "expires_at"
   ],
@@ -59,8 +58,9 @@
       "type": "string",
       "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
     },
-    "requested_by_member": {
-      "type": "string"
+    "requested_by_member_id": {
+      "type": "string",
+      "pattern": "^mbr-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
     },
     "requested_host_id": {
       "type": "string",
@@ -84,7 +84,7 @@
       "at": "2026-12-25T09:20:00Z",
       "preview_id": "pv4",
       "revision": "9b2d7c1e0f3a4b5c6d7e8f901a2b3c4d5e6f7a8b",
-      "requested_by_member": "mbr-3f2b",
+      "requested_by_member_id": "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f",
       "requested_host_id": "hst-0123456789abcdef0123456789abcdef",
       "expires_at": "2026-12-25T11:20:04Z"
     }

@@ -752,7 +752,7 @@ mod tests {
             host: None,
             preview_id: ASKED.into(),
             repository: repository.into(),
-            requested_by_member: "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into(),
+            requested_by_member_id: "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into(),
             requested_host_id: host.into(),
             revision: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into(),
         })

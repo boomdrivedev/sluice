@@ -23,9 +23,13 @@ tracing.workspace = true
 weir-resident.workspace = true
 weir-attach.workspace = true
 weir-bounded.workspace = true
+# What a preview's command said last, with a stand-in for each secret and path.
+weir-words.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+# The digests of the forms that the cloud publishes.
+sha2.workspace = true
 sluice-fakes = { path = "../sluice-fakes" }
 # The proof against the cloud's local stage (tests/store/cloud.rs): the stand-in
 # member's routes and the ids of its messages.

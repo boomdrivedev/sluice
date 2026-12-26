@@ -113,23 +113,12 @@ const OWN: &[(&str, &[&str])] = &[
     ("v8.PreviewDeclined", &["/preview_id"]),
     ("v8.PreviewEnded", &["/preview_id"]),
     ("v8.PreviewReady", &["/preview_id"]),
-    (
-        "v8.PreviewRequested",
-        &["/preview_id", "/requested_by_member", "/requested_host"],
-    ),
+    ("v8.PreviewRequested", &["/preview_id"]),
     (
         "v8.PreviewStarted",
-        &[
-            "/preview_id",
-            "/addresses/*",
-            "/addresses/*/label",
-            "/addresses/*/url",
-        ],
+        &["/preview_id", "/addresses/*/label", "/addresses/*/url"],
     ),
-    (
-        "v8.PreviewStopRequested",
-        &["/preview_id", "/requested_by_member"],
-    ),
+    ("v8.PreviewStopRequested", &["/preview_id"]),
     ("v8.ReorderRefused", &["/submission_id"]),
     (
         "v8.ReorderRequested",

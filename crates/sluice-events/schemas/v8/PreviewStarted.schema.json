@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "PreviewStarted",
   "description": "The preview's command started.",
   "x-permission": "boomdrive.host.report",
   "type": "object",

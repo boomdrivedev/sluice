@@ -92,6 +92,37 @@ pub(crate) fn lacking<'a>(of: &OfPreview<'a>, known: &Known) -> Vec<Act<'a>> {
     acts.into_iter().flatten().collect()
 }
 
+/// Which part of words that are too long is kept.
+#[derive(Clone, Copy)]
+pub(crate) enum Keeps {
+    First,
+    Last,
+}
+
+/// `text` as an event shows it: with a stand-in for each secret and each path
+/// of this computer, and within `most` characters, how many were left out at
+/// the end. None for words that say nothing.
+pub(crate) fn shown(text: &str, most: usize, keeps: Keeps) -> Option<String> {
+    let words = weir_words::clean(text.trim(), &weir_words::Known::default()).words;
+    let all = words.chars().count();
+    if all <= most {
+        return Some(words).filter(|words| !words.is_empty());
+    }
+    // The count takes room itself, at most that of the whole length.
+    let room = most.saturating_sub(format!("… ({all} more)").chars().count());
+    let more = all - room;
+    Some(match keeps {
+        Keeps::First => format!(
+            "{}… ({more} more)",
+            words.chars().take(room).collect::<String>()
+        ),
+        Keeps::Last => format!(
+            "…{} ({more} more)",
+            words.chars().skip(more).collect::<String>()
+        ),
+    })
+}
+
 /// The reason that the event of `end` gives.
 pub(crate) fn reason(end: &PreviewEnd) -> Reason {
     match end {

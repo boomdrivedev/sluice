@@ -72,7 +72,7 @@ use crate::{host_events, identifiers, tables};
 use weir_resident::queues::Tables;
 
 use crate::decided::HostFiles;
-use crate::previewed::{lacking, reason, say, Act, OfPreview, Says};
+use crate::previewed::{lacking, reason, say, shown, Act, Keeps, OfPreview, Says};
 use crate::queues::{BranchQueues, Clock};
 use crate::state::{locked, Memory};
 use sluice_events::{v8, Event};
@@ -223,24 +223,6 @@ const OLDER: &[(&str, &str)] = &[
     ("v8.Decided", "/read/*/run"),
     ("v8.Decided", "/read/*/work"),
     ("v8.Decided", "/repository"),
-    ("v8.PreviewDeclined", "/branch"),
-    ("v8.PreviewDeclined", "/host"),
-    ("v8.PreviewDeclined", "/repository"),
-    ("v8.PreviewEnded", "/branch"),
-    ("v8.PreviewEnded", "/host"),
-    ("v8.PreviewEnded", "/repository"),
-    ("v8.PreviewReady", "/branch"),
-    ("v8.PreviewReady", "/host"),
-    ("v8.PreviewReady", "/repository"),
-    ("v8.PreviewRequested", "/branch"),
-    ("v8.PreviewRequested", "/host"),
-    ("v8.PreviewRequested", "/repository"),
-    ("v8.PreviewStarted", "/branch"),
-    ("v8.PreviewStarted", "/host"),
-    ("v8.PreviewStarted", "/repository"),
-    ("v8.PreviewStopRequested", "/branch"),
-    ("v8.PreviewStopRequested", "/host"),
-    ("v8.PreviewStopRequested", "/repository"),
     ("v8.SubmitterKept", "/branch"),
     ("v8.SubmitterKept", "/session"),
     ("v8.SubmitterKept", "/span"),
@@ -665,6 +647,9 @@ pub struct Served {
 /// The most characters that the words of a decline hold.
 pub const ERROR_MESSAGE: usize = 500;
 
+/// The most characters of what a failed preview's command said last.
+pub const LAST_WORDS: usize = 2000;
+
 /// An open ask of a preview, as the store's row of it holds it: one with
 /// no decline and no end.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
@@ -1027,14 +1012,12 @@ impl Stores {
     }
 
     /// Commits the decline of `ask` to `drive`'s store, `v8.PreviewDeclined`:
-    /// the host's own words are `words`, cut to [`ERROR_MESSAGE`] characters
-    /// at a character's end. A commit that fails is said once, naming the store and the ask's
+    /// the host's own words are `words`, cleaned and cut to [`ERROR_MESSAGE`]
+    /// characters. A commit that fails is said once, naming the store and the ask's
     /// id; it gives whether the store holds it.
     pub fn decline(&self, drive: &Drive, ask: &PreviewAsk, words: &str) -> bool {
-        let error_message: String = match words.trim() {
-            "" => "the host cannot make this preview".to_owned(),
-            words => words.chars().take(ERROR_MESSAGE).collect(),
-        };
+        let error_message = shown(words, ERROR_MESSAGE, Keeps::First)
+            .unwrap_or_else(|| "the host cannot make this preview".into());
         let says = Says {
             at: self.now(),
             branch: ask.branch.clone(),
@@ -1147,8 +1130,18 @@ impl Stores {
                     PreviewEnd::Expired => request,
                     _ => None,
                 };
+                let error_message = match end {
+                    PreviewEnd::CommandFailed(output) => shown(output, LAST_WORDS, Keeps::Last),
+                    _ => None,
+                };
                 let reason = reason(end);
-                Event::V8PreviewEnded(say!(says(cause), PreviewEnded { reason }))
+                Event::V8PreviewEnded(say!(
+                    says(cause),
+                    PreviewEnded {
+                        reason,
+                        error_message
+                    }
+                ))
             }
         });
         self.commit(of.drive, events.collect())
@@ -2594,7 +2587,7 @@ pub(crate) mod tests {
             host: None,
             preview_id: preview.into(),
             repository: "o/r".into(),
-            requested_by_member: "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into(),
+            requested_by_member_id: "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into(),
             requested_host_id: host.into(),
             revision: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into(),
         })
@@ -2729,8 +2722,8 @@ pub(crate) mod tests {
         });
     }
 
-    /// A decline's words are cut to 500 characters at a character's end,
-    /// and its time is the stores' clock.
+    /// A decline's words are cut to 500 characters at a character's end, with
+    /// how many were left out, and its time is the stores' clock.
     #[test]
     fn a_decline_is_cut_at_500_characters() {
         run(|kit| async move {
@@ -2751,7 +2744,9 @@ pub(crate) mod tests {
                     let events = s.events(&d1).unwrap();
                     let (name, args) = events.last().unwrap();
                     assert_eq!(name, "v8.PreviewDeclined");
-                    assert_eq!(args["error_message"].as_str().unwrap(), "é".repeat(500));
+                    let words = args["error_message"].as_str().unwrap();
+                    assert_eq!(words.chars().count(), 500);
+                    assert_eq!(words, format!("{}… (112 more)", "é".repeat(488)));
                     assert_eq!(args["at"], "2026-12-08T10:00:02Z");
                     assert_eq!(args["preview_id"], ASKED);
                     assert_eq!(args["cause"], REQUEST);

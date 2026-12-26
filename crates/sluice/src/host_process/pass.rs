@@ -783,7 +783,7 @@ mod tests {
                     host: None,
                     preview_id: ASKED.into(),
                     repository: row.repository.clone(),
-                    requested_by_member: "mbr-3f2b".into(),
+                    requested_by_member_id: "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into(),
                     requested_host_id: row.host.clone(),
                     revision: row.revision.clone(),
                 })];
@@ -797,7 +797,7 @@ mod tests {
                         host: None,
                         preview_id: ASKED.into(),
                         repository: row.repository.clone(),
-                        requested_by_member: "mbr-3f2b".into(),
+                        requested_by_member_id: "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into(),
                     })
                 }));
                 self.stores.commit(&Drive::named("d1"), events).unwrap();

@@ -108,7 +108,7 @@ pub static LANDINGS: LazyLock<Table> = LazyLock::new(|| {
 });
 
 /// Each preview, by its id: where it started, when it was ready and why it
-/// ended, the last three empty until it is ready and its end.
+/// ended, with what its command said last, the last three empty until it is ready and its end.
 pub static PREVIEWS: LazyLock<Table> = LazyLock::new(|| {
     Table::new("previews")
         .column(Column::text("preview").primary_key())
@@ -121,6 +121,7 @@ pub static PREVIEWS: LazyLock<Table> = LazyLock::new(|| {
         .column(Column::text("ready_at").nullable())
         .column(Column::text("ended_at").nullable())
         .column(Column::text("reason").nullable())
+        .column(Column::text("error_message").nullable())
 });
 
 /// Each ask of a preview that a drive's store holds, by the preview's id:
@@ -369,7 +370,11 @@ fn previews(builder: SchemaBuilder, asks: Option<&'static Table>) -> SchemaBuild
         .materialize::<v8::PreviewEnded, _>(move |e, _| {
             let row = sql(previews
                 .query()
-                .update([("ended_at", json!(e.at)), ("reason", json!(e.reason))])
+                .update([
+                    ("ended_at", json!(e.at)),
+                    ("reason", json!(e.reason)),
+                    ("error_message", json!(e.error_message)),
+                ])
                 .where_eq("preview", json!(e.preview_id))
                 .as_sql())?;
             statements(row, asks, &e.preview_id, "ended_at", &e.at)
@@ -412,7 +417,7 @@ fn asks(builder: SchemaBuilder) -> SchemaBuilder {
                     ("branch_has_remote", json!(i64::from(e.branch_has_remote))),
                     ("revision", json!(e.revision)),
                     ("host", json!(e.requested_host_id)),
-                    ("member", json!(e.requested_by_member)),
+                    ("member", json!(e.requested_by_member_id)),
                     ("asked_at", json!(e.at)),
                     ("expires_at", json!(e.expires_at)),
                 ])
@@ -826,6 +831,7 @@ mod tests {
                 "ready_at": null,
                 "ended_at": null,
                 "reason": null,
+                "error_message": null,
             });
             assert_eq!(rows(&store, "previews"), std::slice::from_ref(&row));
             commit(&store, vec![ready("2026-12-25T10:00:48Z")]).await;
@@ -865,7 +871,7 @@ mod tests {
             "branch_has_remote": 1,
             "revision": "9b2d7c1e0f3a4b5c6d7e8f901a2b3c4d5e6f7a8b",
             "host": "hst-0123456789abcdef0123456789abcdef",
-            "member": "mbr-3f2b",
+            "member": "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f",
             "asked_at": "2026-12-25T10:00:00Z",
             "expires_at": "2026-12-25T11:20:04Z",
             "stop_asked_at": null,
