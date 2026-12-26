@@ -422,8 +422,16 @@ pub(super) fn open_lacking(draft: &mut Draft, open: &OpenLacking) -> Result<(), 
     if runs.is_empty() && open.dropped.is_some() {
         return Ok(());
     }
+    let known = c.every_check;
     if !c.state.under_test() {
         draft.change(Change::TestedAgain {
+            combination: combination.clone(),
+        });
+    }
+    // The gate asks for more than the one before it, so no verdict covers
+    // what the runs would be narrowed by.
+    if !known && !runs.is_empty() && !open.gate.covered(&draft.line) {
+        draft.change(Change::EveryCheck {
             combination: combination.clone(),
         });
     }

@@ -520,6 +520,64 @@ fn a_combination_behind_a_landing_that_adds_a_check_runs_it_before_it_lands() {
     assert_eq!(sd.covered_by.map(|c| c.at), s.landed_as);
 }
 
+/// satisfies: `an-uncovered-revision-runs-every-required-check@77cc01a1885f`,
+/// `every-required-check-has-a-verdict-before-the-branch-moves@f2b8c5b43bf7`:
+/// on a branch that a verdict covers, a landing adds a tag to the gate while
+/// other work is under test behind it. That work runs every check of the tag,
+/// those that its own change does not reach too, and does not land where one
+/// fails.
+#[test]
+fn a_tag_that_a_landing_adds_runs_whole_for_the_work_behind_it() {
+    let h = Harness::new(&requiring_a(2));
+    h.w().tagged_task("z:lint", "z/", "lint");
+    h.w().fails_with("z:lint", "c/lib", "c2");
+    h.work("unit/first", "agent-f", &[("a/lib", Some("a1"))]);
+    let first = h.submit("unit/first");
+    h.settle();
+    assert_eq!(h.sub(first).state, State::Landed);
+
+    h.w().hold_runs(true);
+    let wide = requiring_a(2).replace("[\"a:test\"]", "[\"a:test\", \"#lint\"]");
+    h.work(
+        "unit/gate",
+        "agent-g",
+        &[
+            (".config/sluice.toml", Some(&h.policy_text(&wide))),
+            ("a/gate", Some("1")),
+        ],
+    );
+    h.work(
+        "unit/c",
+        "agent-c",
+        &[("a/lib", Some("a2")), ("c/lib", Some("c2"))],
+    );
+    let (one, two) = (h.submit("unit/gate"), h.submit("unit/c"));
+    h.step();
+    let c1 = h.sub(one).tested.unwrap().combination;
+    let c2 = h.sub(two).tested.unwrap().combination;
+    h.w().complete(&c1);
+    h.step();
+    assert_eq!(h.sub(one).state, State::Landed);
+    h.w().complete(&c2);
+    h.step();
+    let of_c2 = |r: &sluice_seams::RunRequest| r.revision == c2 && r.required == ["#lint"];
+    let requests = h.w().requests();
+    let lint = requests.iter().find(|r| of_c2(r)).expect("a run of #lint");
+    assert_eq!(lint.since, None, "narrowed by no change");
+
+    h.w().hold_runs(false);
+    h.w().complete_all();
+    h.settle();
+    let s = h.sub(two);
+    assert_eq!(s.state, State::Failed, "{s:?}");
+    assert!(
+        s.failed.iter().any(|f| f.task == "z:lint"),
+        "{:?}",
+        s.failed
+    );
+    assert_eq!(h.tip(), h.sub(one).landed_as.unwrap());
+}
+
 /// satisfies: `an-uncovered-revision-runs-every-required-check@77cc01a1885f`:
 /// a landing that changes the gate covers nothing, so work that no required
 /// check reads does not land beside on its verdict: it runs every check.

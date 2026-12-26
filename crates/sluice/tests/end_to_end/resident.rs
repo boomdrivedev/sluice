@@ -3171,3 +3171,60 @@ fn a_failing_check_under_a_tag_does_not_land() {
         assert_eq!(main("bad.txt"), "bad");
     });
 }
+
+/// Two submissions are under test together, on a branch that a verdict covers.
+/// The first adds the tag `#check-tools` to the gate, with a task that reads
+/// more than it says it does. The second makes that task fail, which only a
+/// run of every check finds: it does not land.
+#[test]
+fn a_tag_that_a_landing_adds_is_run_whole_for_the_work_behind_it() {
+    support::in_kit(|kit| {
+        let repo = support::moon_workspace(&kit, "resident-added-tag");
+        let policy = |require: &str| {
+            format!(
+                "[tests]\nrunner = \"moon\"\n\n[branches.main]\n\
+                 require = [{require}]\nparallel = 2\ntimeout = \"2m\"\n"
+            )
+        };
+        repo.write(".config/sluice.toml", &policy("\"#check-fast\""));
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", "policy"]);
+        let d = OnDisk::with_repo(&kit, "resident-added-tag", repo);
+        let first = d.session_with("first", &[("alpha/notes.md", "first\n")]);
+        let id = queued_live(&d, &first);
+        lands(&d, &first, id);
+
+        // Its check of alpha lasts until both are under test.
+        let slow = "sleep 8\ngrep -qx ok value.txt\n";
+        let adds = d.session_with(
+            "adds",
+            &[
+                (
+                    ".config/sluice.toml",
+                    &policy("\"#check-fast\", \"#check-tools\""),
+                ),
+                ("alpha/test.sh", slow),
+                ("gamma/test.sh", "! grep -q broken ../beta/notes.md\n"),
+                (
+                    "gamma/moon.yml",
+                    "tasks:\n  test:\n    command: 'sh test.sh'\n    \
+                     inputs: ['test.sh', 'value.txt']\n    tags: [check-tools]\n",
+                ),
+            ],
+        );
+        // Its own check of beta lasts until the first has landed.
+        let behind = d.session_with(
+            "behind",
+            &[("beta/notes.md", "broken\n"), ("beta/test.sh", slow)],
+        );
+        let adds_id = queued_live(&d, &adds);
+        let behind_id = queued_live(&d, &behind);
+        lands(&d, &adds, adds_id);
+        let out = sluice_in(&d, &behind, &["wait", &behind_id.to_string()]);
+        let said = text(&out);
+        assert!(!out.status.success(), "{said}\n{}", host_logs(&d));
+        assert!(said.contains("failed: gamma:test"), "{said}");
+        let notes = d.repo.git(&["show", "main:beta/notes.md"]);
+        assert_eq!(notes, "notes");
+    });
+}
