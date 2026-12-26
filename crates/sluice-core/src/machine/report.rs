@@ -422,13 +422,15 @@ pub struct SignedResult {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unsigned {
     /// The run started and was lost before it reported, or its job handed
-    /// over no report and no why, a lapsed claim: each check it ends with
+    /// over no report and no why, or a signed result that counts for nothing,
+    /// a lapsed claim: each check it ends with
     /// no outcome counts toward the runs in a row, as a host's lost run's
     /// does (`a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
     /// `a-run-whose-executor-stopped-has-no-outcome`).
     Lost,
-    /// Its tests never began, or what it handed over counts for nothing:
-    /// it counts toward nothing
+    /// Nothing of its own says that it was lost: it counts toward the runs in
+    /// a row only by the report that its job handed over, and one whose tests
+    /// never began has none, so it counts toward nothing
     /// (`a-run-whose-gate-never-started-blames-no-one`).
     Uncounted,
     /// Its report passed and its runner planned no task, so there was
@@ -527,19 +529,20 @@ pub(super) fn job_ended(
         none = lost(given, &job.why);
         outcomes = with_none(&none, &now).outcomes;
     }
-    // Nothing of an asked revision changes between two of its runs, so each
-    // check that a reported one leaves with no outcome counts toward the
-    // runs in a row, whatever it was left out for. So does each of a lost
-    // run, and of one that handed over a report with nothing signed of it.
-    let reported = c.asked() && job.report.is_some();
+    // An asked run's checks are each read alone.
+    let judged = !c.asked() && outcomes.values().any(|o| *o == CheckOutcome::Failed);
+    // A run that handed over a report started, and nothing of its revision
+    // changes before its follow-up, so each check that it leaves with no
+    // outcome counts toward the runs in a row, whatever it was left out for
+    // (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed@639a26718cf8`).
+    // So does each of a lost run. Beside a check of a combination that
+    // failed, one left out keeps no outcome, and nobody is blamed for it.
+    let reported = job.report.is_some() && !judged;
     if reported {
         none = unjudged_in(&outcomes);
     }
-    let began = reported || (nothing && job.report.is_some());
     let mut failed = Vec::new();
-    if (job.unsigned == Unsigned::Lost || began) && !none.is_empty() {
-        // An asked run's checks are each read alone.
-        let judged = !c.asked() && outcomes.values().any(|o| *o == CheckOutcome::Failed);
+    if (job.unsigned == Unsigned::Lost || reported) && !none.is_empty() {
         match draft.count(run, &none, judged, r.system.as_deref(), &job.claim) {
             Counted::Lost(lost) => {
                 draft.change(Change::RunLost {

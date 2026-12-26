@@ -2150,8 +2150,8 @@ impl Sluice<'_> {
     /// check it failed. A run `unsigned` says was
     /// lost counts those checks toward the runs in a row, as a host's run
     /// that left its checks not run counts them ([`read_not_run`]), as does
-    /// one that was given no check by name and handed over a report that
-    /// names a task, of which nothing is signed: under the bound with no outcome, its follow-up holding them, and past it
+    /// one that handed over a report and left a check with no outcome, none
+    /// having failed: under the bound its follow-up holds them, and past it
     /// each named failed with why, nothing of it recorded under a key
     /// (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`).
     /// One whose job read that its tree fails the settings check keeps what

@@ -1286,8 +1286,9 @@ fn record(s: &Sluice<'_>, to: &Recorded<'_>, handed: &Handed) -> Result<Vec<Stri
         Err(why) => {
             said.push(format!("{claim}'s run of {revision}: {why}"));
             let none: Vec<NotRun> = Vec::new();
-            let uncounted = Unsigned::Uncounted;
-            (Vec::new(), none, why.clone(), uncounted, None, None)
+            // Its job ended and no later one is read otherwise, so it counts
+            // toward the runs in a row, as a job that kept no record does.
+            (Vec::new(), none, why.clone(), Unsigned::Lost, None, None)
         }
     };
     let read = JobRead {
