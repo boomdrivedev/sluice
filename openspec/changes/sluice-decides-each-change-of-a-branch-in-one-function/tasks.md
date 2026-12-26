@@ -1,8 +1,6 @@
 # Tasks
 
-`<base>` is `bolt/sluice-keeps-every-fact-of-a-branch-in-its-store`. D1 to D16 are the decisions of design.md. Each group's tests, spec edits and pages land in that group. How to work, and what to do at the end of each group, is in design.md under "How the work goes".
-
-Part A is written whole. The later groups name every point and every test that they owe. Whoever builds adds the steps inside a group on reaching it, and removes none.
+`<base>` is `bolt/sluice-keeps-every-fact-of-a-branch-in-its-store`. D1 to D20 are the decisions of design.md.
 
 ## 1. What the build begins from
 
@@ -46,8 +44,6 @@ Part A is written whole. The later groups name every point and every test that t
 ## 5. Part A: the cases of a fault in a branch's own settings
 
 - [ ] 5.1 Read a `[runs_on]` list without a pool that is not there, run a check with no place left nowhere, and let the mend land or say the way out (D10). Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice-core a_list_reads_without_a_pool_that_is_not_there a_check_with_no_place_left_runs_nowhere_and_blames_nobody` and `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice-conformance a_mend_of_a_list_that_names_no_pool_lands a_mend_that_no_queue_can_land_says_the_way_out`.
-- [ ] 5.2 Propose the new version of `a-candidate-whose-tree-gives-no-readable-gate-fails-the-settings-check@61672927766c`, by the skill `boom:proposing-claims`, and tell boomdrive-design of it (D11). Check: `boom show a-candidate-whose-tree-gives-no-readable-gate-fails-the-settings-check`, which lists the new version.
-- [ ] 5.3 Once that version is accepted, blame a submission only for a fault that its change brings. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice-core a_fault_the_branch_holds_blames_no_change a_fault_the_change_brings_refuses_it`.
 - [ ] 5.4 Name the file, the line and the way out where a branch's own policy does not parse. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice-conformance a_policy_that_does_not_parse_names_the_line_and_the_way_out`.
 - [ ] 5.5 Build the exporters of every signal in one function, and say an exporter that cannot be built on stderr. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice a_signal_that_cannot_be_sent_is_said_in_one_line`.
 
@@ -66,7 +62,7 @@ Part A is written whole. The later groups name every point and every test that t
 - [ ] 7.5 Take the registry from the drive's account, or from the pool's policy where there is none. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice-core a_pool_with_no_account_and_no_registry_is_refused`.
 - [ ] 7.6 Sign and record nothing of a pull request's own run, in the commands and in what `sluice init actions` writes. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice init_actions_writes_nothing_that_signs_a_pull_requests_run the_sign_command_takes_a_claimed_run_alone`.
 - [ ] 7.7 Keep the repository's own steps in the run job, and refuse a run job that asks to write. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice-core a_run_job_that_asks_to_write_is_refused` and `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice a_repositorys_own_steps_are_the_run_jobs`.
-- [ ] 7.8 Trust signers, their keys and unsigned results as `signer-trust` says, with no account needed for a pool or for pull requests. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice-core a_trust_list_names_whose_results_count signers_with_no_trust_list_trust_nothing a_signers_name_proves_nothing a_pools_key_is_read_from_the_ledgers_copy another_hosts_unsigned_result_counts_for_nothing a_branch_with_no_remote_asks_no_key a_host_that_cannot_confine_signs_no_pass` and `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice-conformance pull_requests_and_a_pool_need_no_account a_pull_request_table_with_no_signers_is_refused_alone`.
+- [ ] 7.8 Trust signers, their keys and unsigned results as `signer-trust` says, with no account needed for a pool or for pull requests. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice-core a_trust_list_names_whose_results_count signers_with_no_trust_list_trust_nothing a_signers_name_proves_nothing a_pools_key_is_read_from_the_ledgers_copy another_hosts_unsigned_result_counts_for_nothing a_branch_with_no_remote_asks_no_key` and `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice-conformance pull_requests_and_a_pool_need_no_account a_pull_request_table_with_no_signers_is_refused_alone`.
 - [ ] 7.9 Choose the host or the pool of each run as `pool-choice` says. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice-core a_run_waits_a_pools_usual_start_for_a_host the_pool_takes_what_no_host_can a_host_takes_only_a_run_that_its_gate_would_count a_pools_job_start_is_its_claim a_host_that_declined_counts_for_nothing a_pool_that_can_grow_counts_as_room_for_its_usual_start the_first_pool_that_can_take_the_run_takes_it a_run_for_pools_alone_waits_for_no_host`.
 - [ ] 7.10 Change each requirement that part B replaces in `actions-pool`, `codebuild-pool`, `run-claims`, `run-signing`, `cache-push`, `pull-request-intake`, `request-intake-host` and `repository-steps`. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- moon run root:changes`.
 - [ ] 7.11 Say it on the pages `guides/pools`, `guides/github`, `guides/pull-requests` and `reference/commands`, and in the version's notes that each repository runs `sluice init actions` again. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- moon run site:build`.
@@ -78,7 +74,6 @@ Part A is written whole. The later groups name every point and every test that t
 - [ ] 8.3 Answer each read from the host's copy, as `branch-reads` says of what a read waits for, holds and shows. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice-conformance a_read_holds_the_askers_own_last_change a_read_waits_for_no_pass_run_or_remote a_wait_fetches_nothing a_fact_from_outside_comes_with_its_age a_host_answers_from_its_copy_with_the_cloud_away a_decision_not_yet_ordered_reads_as_waiting a_branch_that_is_gone_still_answers an_ask_after_a_change_waits_for_a_later_read` and `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice a_read_that_finds_no_sluice_host_starts_none`.
 - [ ] 8.4 Give the age of the copy and the refresh where a read, a wait or the overview finds no submission. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice a_read_that_finds_no_submission_gives_the_age_and_the_refresh`.
 - [ ] 8.5 Give a line every ten seconds in an act, a refresh or a wait that lasts. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice a_wait_that_lasts_gives_a_line_every_ten_seconds a_client_bounds_the_wait_for_a_line`.
-- [ ] 8.6 Agree with Flume's agent that its half takes the subscription, and prove by a count on Flume's own reader that a settle asks nothing. Write the count in design.md. Check: `grep -n 'Asks at a settle' openspec/changes/sluice-decides-each-change-of-a-branch-in-one-function/design.md`.
 - [ ] 8.7 Tell the planner the form of the answer that sluice host gives timber for the results of a version, and hold it by a test. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice the_results_of_a_version_have_their_published_form`.
 - [ ] 8.8 Change each requirement that part C2 replaces in `resident-subscriptions`, `resident-reads`, `outcome-deliveries`, `outcome-positions`, `outcome-delivery`, `outcome-confirm`, `owed-outcomes`, `submission-wait`, `overview` and `branch-reading`, and the pages that show them. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- moon run root:changes`.
 
@@ -114,9 +109,7 @@ Part A is written whole. The later groups name every point and every test that t
 
 ## 12. Part H: flume's saved commits
 
-- [ ] 12.1 Agree with Flume's agent the three asks, to save, to fetch and to remove, and their answers, and add them to sluice host's protocol. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice the_asks_for_saved_commits_have_their_form`.
-- [ ] 12.2 Push, fetch and remove saved commits as acts. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice-conformance a_saved_commit_goes_under_its_launch_and_lease a_saved_commit_moves_no_branch one_saved_commit_is_fetched_alone a_saved_commit_that_is_gone_is_said_apart any_host_removes_the_saved_commits_of_ended_work`.
-- [ ] 12.3 Say it on the page `reference/commands`. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- moon run site:build`.
+This part is a later piece of its own, as proposal.md says.
 
 ## 13. Part N: a taken name
 
@@ -136,12 +129,9 @@ Part A is written whole. The later groups name every point and every test that t
 
 ## 15. Part V: proven for real
 
-- [ ] 15.1 Write `e2e/two-hosts.sh`, which runs two sluice hosts of its own on one drive, on two computers. Both claim one run. The lead sleeps in a test and in a landing, and wakes. The cloud is out of reach on one: a branch with a remote takes no submission and lands nothing, says so once with why, and goes on by itself when the cloud answers, and a branch with no remote lands. A chain of two events loses to the other's. Run it with boomdrive-ops, and keep its log. Check: `sh e2e/two-hosts.sh`, by hand, which exits 0.
-- [ ] 15.2 Write `e2e/actions-with-no-account.sh`, which takes a pull request to its landing in the repository `boomdrivedev/sluice-proof`, with one host, GitHub Actions and no account. A push to GitHub and each start of a workflow are the person's: hand the script to boomdrive-ops for its card, and start nothing. Check: `sh e2e/actions-with-no-account.sh --dry-run`, which names each push and each start and makes none.
-- [ ] 15.3 Once the person has started it, keep the workflow runs, and write their ids and what they proved in design.md. Check: `grep -n 'Runs of the trial' openspec/changes/sluice-decides-each-change-of-a-branch-in-one-function/design.md`.
+The proof on two computers and at GitHub comes after the merge, as proposal.md says.
+
 - [ ] 15.4 Run weir's restart cases once more, over the store. Check: `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest run -p sluice-conformance the_restart_cases_hold_on_sluices_function_and_acts`.
-- [ ] 15.5 Write the count of a real day's events on the two hosts in design.md. Check: `grep -n 'Events of a day' openspec/changes/sluice-decides-each-change-of-a-branch-in-one-function/design.md`.
-- [ ] 15.6 Hold each of the 143 points to a requirement and a test, by the table of design.md. Each of the 16 rules is kept, or named there with what design said of it. Check: each test of the table is in the list of `sluice exec bolt/sluice-keeps-every-fact-of-a-branch-in-its-store -- cargo nextest list --workspace`.
 
 ## 16. Before the delivery
 

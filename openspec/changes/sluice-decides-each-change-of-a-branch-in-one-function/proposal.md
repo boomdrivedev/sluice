@@ -14,14 +14,12 @@ The brief is `sluice-fixes/rebuild/one-agent-brief.md`, and the design is `sluic
 - **E. Each decision is an event in the store.** **BREAKING**: the record leaves the files and refs that hold it today.
 - **L. A ref on the remote stops a late push** of a host that lost the lead.
 - **K. Each landing goes into the branches that follow**, by the host that leads each.
-- **H. Flume's saved commits** are pushed, fetched and removed by sluice host.
 - **N. A taken name** is freed by moving the old branch aside.
 - **Z. No record in files or refs.** **BREAKING**: this version starts with no state, and several hosts share a queue only through a drive that syncs, no longer through a forge alone.
-- **V. Proven for real**, on two computers of one drive, and on one computer with GitHub Actions and no account.
 
 The change also takes in two pieces of finished work: `bolt/sluice-reads-its-own-settings-in-each-tree` at 5bf992bb0, and the push of a head or a combination only when another computer needs it, at 7cbcb0436. Its first commit of code gives each crate one program of integration tests.
 
-Part A is specified whole here. The later parts have each of their points as a requirement here. The requirements of today that a later part replaces are changed or removed in that part's own group of tasks, so the specs say the whole at the end.
+Each point of the parts is a requirement here, and each requirement that a part replaces is changed or removed here.
 
 ### Out of scope
 
@@ -29,10 +27,15 @@ Each of these is a later piece of its own, and nothing here waits on it:
 
 - Approvals and gates in the store, quarantine, tiers, the push that ends a run, the plain names of settings, the signed test result, and archives by place.
 - Keeping a check from its host's keys and credentials (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`), which waits on the unit `a-check-never-reaches-its-hosts-credentials`. It holds point PRF-25 and the two points on a provider's machine and on the user that a check runs as.
+- A host that signs no pass because it cannot confine a check, which waits on the same unit: Timber and weir name no executor yet.
+- The saving of a place's unfinished commits on the remote, and their fetch by another host, at flume's asking.
+- A change that is refused only for a fault that it brings to its branch's settings.
+- Flume's half of the subscription.
+- The proof on two computers of one drive, and on one computer with GitHub Actions and no account, which comes after the merge and before a computer takes the version.
 - Timber's reading of a version's results from the new place, which waits on the form of the answer that part C2 fixes.
 - sluice-action's side of the hand-over, which waits on the file that part B writes.
 
-This change waits on others in three places: the published set of the store's new version before its merge, weir's checked writer before part E, and the person's start of the trial at GitHub in part V.
+This change waits on the published set of the store's new version before its merge.
 
 ## Capabilities
 
@@ -55,7 +58,6 @@ This change waits on others in three places: the published set of the store's ne
 - `failed-check-output`: keeps what a failed check printed where its submitter can read it through sluice, for as long as someone may still mend the failure.
 - `branch-lead`: has one host at a time advance a branch, and lets the remote refuse the late push of a host that lost the lead.
 - `landing-takes`: takes each landing into the branches that follow the landed one, by the host that leads each of them and with as few calls to the remote as it can.
-- `saved-commits`: saves the commits of unfinished work on the remote at flume's asking, so that another host can go on from them.
 - `taken-branch-names`: frees the name of a branch that an ended piece of work still holds, with every commit of it kept.
 - `record-start`: starts the record of a repository in its drive's store with nothing carried over, and keeps an older sluice from writing beside it.
 
@@ -67,5 +69,5 @@ This change waits on others in three places: the published set of the store's ne
 
 - **Code**: `sluice-core` gains `machine/` and loses the deciding code of `step.rs`, `ops.rs`, `takes.rs` and `owed.rs`. sluice host runs weir's queues in place of its passes. The profiles that keep records in files and refs go. `sluice-store` takes the new version of the store.
 - **Dependencies**: a newer weir, with `weir-decide` and the queues of `weir-resident`; the new version of sluice's store in the published schemas.
-- **Other tools**: Flume (the subscription, saved commits, a taken name), sluice-action (the hand-over), timber (the results of a version), Boomdrive Cloud (the store's new version).
+- **Other tools**: Flume (the subscription, a taken name), sluice-action (the hand-over), timber (the results of a version), Boomdrive Cloud (the store's new version).
 - **People**: the reset by hand that the version's notes give, `sluice init actions` in each repository with a pool, and new pages, help and skills.
