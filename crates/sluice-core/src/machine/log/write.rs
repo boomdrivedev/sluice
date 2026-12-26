@@ -980,11 +980,19 @@ impl Says<'_> {
         );
     }
 
-    /// What `combination` changes could not be read, as this decision found or
-    /// one before it.
+    /// Every check of `combination` runs, as this decision found or one before
+    /// it: what it changes could not be read, or no verdict covers the revision
+    /// that it stands on under the gate in force.
     fn runs_every_check(&self, combination: &str) -> bool {
-        let now =
-            |c: &Change| matches!(c, Change::EveryCheck { combination: of } if of == combination);
+        let now = |c: &Change| match c {
+            Change::EveryCheck { combination: of } => of == combination,
+            Change::TestBegan {
+                combination: of,
+                every_check,
+                ..
+            } => *every_check && of == combination,
+            _ => false,
+        };
         // The first run of the combination says it for those that follow it.
         let mut before = self.line.doc.named.runs.values();
         let before = before.any(|p| p.combination == combination && p.every_check);
