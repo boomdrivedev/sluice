@@ -900,10 +900,11 @@ impl Says<'_> {
         at: &Rev,
         waits: &[u64],
     ) {
+        let check = crate::told::name(check);
         let new = Problem {
             id: self.id("problem"),
             settings,
-            check: check.into(),
+            check: check.clone(),
             why: why.into(),
         };
         let same =
@@ -925,8 +926,10 @@ impl Says<'_> {
                     true => v8::BranchProblemFoundReason::SettingsInvalid,
                     false => v8::BranchProblemFoundReason::InputFileMissing,
                 },
-                check: Some(check.into()),
-                file: Some(file.unwrap_or(crate::policy::POLICY_PATH).into()),
+                check: Some(check),
+                file: Some(crate::told::name(
+                    file.unwrap_or(crate::policy::POLICY_PATH),
+                )),
                 error_message: why.to_string(),
                 branch_revision: at.0.clone(),
                 waiting_submission_ids,

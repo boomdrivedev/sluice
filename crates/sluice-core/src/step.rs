@@ -6653,8 +6653,11 @@ impl Sluice<'_> {
         // What this host has of a branch that names no signers is ended, and its
         // checkouts are released: nobody can tell there that a pass is its own.
         if !rules.signed {
-            for asked in [false, true] {
-                self.give_up_mine(branch, asked, &rules)?;
+            // A lead whose own take is under way goes on with its runs.
+            if line.doc.lead.as_ref().is_some_and(|lead| *lead != me) {
+                for asked in [false, true] {
+                    self.give_up_mine(branch, asked, &rules)?;
+                }
             }
             return self.release_round(branch, releases);
         }
@@ -9217,6 +9220,38 @@ mod tests {
         assert_eq!(f.world.delivered().len(), 1);
         assert!(!s.in_play("main").unwrap());
         assert!(!of(&this).in_play("main").unwrap());
+    }
+
+    /// An agent in one clone reads, and hands on, what a clone recorded that
+    /// spells the repository otherwise.
+    #[test]
+    fn an_inbox_shows_what_another_spelling_of_its_repository_recorded() {
+        let f = Fakes::new();
+        let landing = untold(&f);
+        f.world.fail_store_adds("local", None);
+        f.world.carrier_fails(Some("the forge is away"));
+        let s = Sluice::new(sluice(&f).seams, &AMinuteOn);
+        s.perform_outbox("main").unwrap();
+
+        let s = s.as_peer(crate::Peer {
+            repository: REPO.to_uppercase(),
+            ..crate::Peer::default()
+        });
+        let me = s.seams.driver.session("unit/a").unwrap().from;
+        let owed = s.owed(&me, crate::owed::Collect::All).unwrap();
+        let keys: Vec<&str> = owed.outcomes.iter().map(|o| o.key.as_str()).collect();
+        assert_eq!(keys, [landing.as_str()]);
+        assert_eq!(s.owed_on_branch("main").unwrap().len(), 1);
+        assert_eq!(s.outcomes_after("local", 0).unwrap().outcomes.len(), 1);
+        owed.hand("inbox", "unit/a", false).unwrap();
+        let who = crate::owed::ConfirmAs::Folder(me.clone());
+        let answers = s.confirm(&[landing], &who).unwrap().answers;
+        assert!(
+            matches!(answers[..], [crate::owed::Confirmation::Confirmed { .. }]),
+            "{answers:?}"
+        );
+        let left = s.owed(&me, crate::owed::Collect::All).unwrap();
+        assert!(left.outcomes.is_empty());
     }
 
     /// What a branch still owes once it is gone is told, and the branch is

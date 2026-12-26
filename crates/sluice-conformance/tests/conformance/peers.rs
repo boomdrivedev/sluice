@@ -3493,7 +3493,8 @@ fn a_host_that_lost_the_lead_ends_a_run_that_it_never_started() {
     ends_what_it_claimed(false);
 }
 
-fn ends_what_it_claimed(started: bool) {
+/// A branch on a remote whose policy names no signers, each run held.
+fn unsigned() -> Harness {
     let p = policy(false, "fail", 4).replace(
         "trust = [\"open\", \"sandbox\", \"container\"]\n",
         "trust = [\"open\", \"sandbox\", \"container\"]\nremote = \"origin\"\n",
@@ -3501,6 +3502,47 @@ fn ends_what_it_claimed(started: bool) {
     let h = Harness::new(&p);
     h.w().on_remote(BRANCH);
     h.w().hold_runs(true);
+    h
+}
+
+/// A lead whose own take of the branch is not whole, since the last push had
+/// no answer or its cloud is not there yet, goes on with its runs: no other
+/// computer leads.
+#[test]
+fn a_lead_that_takes_its_branch_again_goes_on_with_its_runs() {
+    let h = unsigned();
+    for (n, file) in [("a", "a/lib"), ("b", "b/lib")] {
+        h.work(
+            &format!("unit/{n}"),
+            &format!("agent-{n}"),
+            &[(file, Some("2"))],
+        );
+        h.submit(&format!("unit/{n}"));
+    }
+    on(&h, "a").step(BRANCH).unwrap();
+    let behind = || {
+        let doc = h.doc();
+        let last = doc.candidates.last().expect("a combination").clone();
+        last.runs[0].ended.clone()
+    };
+    let first = h.doc().candidates[0].revision.clone();
+    h.w().complete(&first);
+    h.w().next_push_unread(sluice_fakes::Unread::Lost);
+    for _ in 0..3 {
+        let _ = on(&h, "a").step(BRANCH);
+        assert!(behind().is_none(), "{:?}", behind());
+    }
+
+    h.w().restarts("a");
+    h.w().cloud_away("a", true);
+    for _ in 0..3 {
+        let _ = on(&h, "a").step(BRANCH);
+        assert!(behind().is_none(), "{:?}", behind());
+    }
+}
+
+fn ends_what_it_claimed(started: bool) {
+    let h = unsigned();
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     h.submit("unit/a");
     if !started {

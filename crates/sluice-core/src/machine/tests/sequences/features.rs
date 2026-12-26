@@ -611,6 +611,29 @@ fn a_file_that_the_branch_lacks_holds_the_work_that_needs_it() {
     assert!(w.line().doc.named.problems.is_empty());
 }
 
+/// A file whose name reads as a secret of a vendor holds the work as any
+/// other: the store takes the name that the event gives.
+#[test]
+fn a_missing_file_is_named_as_the_store_takes_it() {
+    let mut w = passed(&["a"], &["x"]);
+    let lacks = Lacks {
+        combination: w.combination(A, &[1]),
+        lacking: vec![(
+            0,
+            vec![Refused {
+                task: "a:test".into(),
+                key: "k".into(),
+                why: "its key names a file".into(),
+                file: Some("data/sk-learn-regression-of-the-model.json".into()),
+            }],
+        )],
+    };
+    w.make(A, Request::Lacks(lacks));
+    let hold = w.line().doc.key_held.unwrap();
+    assert!(!hold.file.contains("sk-learn"), "{}", hold.file);
+    assert_eq!(hold.file, crate::told::name(&hold.file));
+}
+
 /// A failure under a key that the tree does not bear out proves nothing, so it
 /// keeps no work from the hold that a file missing for another check of the
 /// same run brings, whichever computer ran it.

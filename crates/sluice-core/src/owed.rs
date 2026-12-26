@@ -16,7 +16,8 @@ use sluice_seams::{Decided, Guard, Submitter};
 use weir_delivery::{Numbered, Pending, PendingDelivery};
 
 use crate::deliveries::{
-    confirmed_line, drive_of, handed_line, store_name, DriveStore, StoreKey, StoreReader,
+    confirmed_line, drive_of, handed_line, one_repository, store_name, DriveStore, StoreKey,
+    StoreReader,
 };
 use crate::line::Line;
 use crate::ops::Unread;
@@ -129,24 +130,22 @@ impl Owed<'_, '_> {
             let mut said = Vec::new();
             let mut known = BTreeSet::new();
             for o in &outcomes {
-                let reader = StoreReader::of(repository, &o.reader).to_string();
-                let delivered = weir_delivery::deliver(
-                    &events,
-                    &o.store_key(),
-                    &reader,
-                    by,
-                    &self.at,
-                    confirms,
-                )
-                .map_err(|refused| {
-                    anyhow!(
-                        "handing {} of {} over to {} in {}: {refused}",
-                        o.key,
-                        o.branch,
-                        o.reader,
-                        store_name(drive)
-                    )
-                })?;
+                // As the clone that recorded it spells the repository.
+                let key = o.store_key();
+                let spelled = StoreKey::read(&key).map(|k| k.repository);
+                let spelled = spelled.as_deref().unwrap_or(repository);
+                let reader = StoreReader::of(spelled, &o.reader).to_string();
+                let delivered =
+                    weir_delivery::deliver(&events, &key, &reader, by, &self.at, confirms)
+                        .map_err(|refused| {
+                            anyhow!(
+                                "handing {} of {} over to {} in {}: {refused}",
+                                o.key,
+                                o.branch,
+                                o.reader,
+                                store_name(drive)
+                            )
+                        })?;
                 let weir_delivery::Delivered::Add(events) = delivered else {
                     continue;
                 };
@@ -325,7 +324,7 @@ impl<'a> Sluice<'a> {
             let work = reader.work.as_str();
             // Only this repository's, and a name a folder can read as: its
             // branch, or a request's.
-            if reader.repository != repository
+            if !one_repository(&reader.repository, repository)
                 || (work != here.branch() && !work.starts_with("pull/"))
             {
                 continue;
@@ -334,7 +333,7 @@ impl<'a> Sluice<'a> {
                 let Some(key) = StoreKey::read(d.delivery.key().as_str()) else {
                     continue;
                 };
-                if key.repository != repository {
+                if !one_repository(&key.repository, repository) {
                     continue;
                 }
                 if let Collect::One { branch, id } = collect {
@@ -550,7 +549,7 @@ impl Sluice<'_> {
                 .filter_map(|d| {
                     let k = StoreKey::read(d.event.key().as_str())?;
                     let key = keys.iter().find(|key| k.printed() == **key)?;
-                    (k.repository == repository).then_some((key, k, d))
+                    one_repository(&k.repository, &repository).then_some((key, k, d))
                 })
                 .collect();
             for (key, k, d) in under {
@@ -834,14 +833,12 @@ impl Sluice<'_> {
         };
         let drive = drive_of(sub);
         let events = DriveStore::new(self.seams.deliveries, drive).events()?;
-        let key = key.to_string();
+        let same = |d: &weir_delivery::Delivery| {
+            StoreKey::read(d.key().as_str()).is_some_and(|k| k.folded() == key.folded())
+        };
         let held = weir_delivery::read_after(&events, 0, None)
             .map_err(|refused| anyhow!("reading {}: {refused}", store_name(drive)))?;
-        let Some(delivery) = held
-            .deliveries
-            .iter()
-            .find(|d| d.event.key().as_str() == key)
-        else {
+        let Some(delivery) = held.deliveries.iter().find(|d| same(&d.event)) else {
             return Ok(None);
         };
         let pending = weir_delivery::pending(&events, &self.now())
@@ -896,7 +893,7 @@ impl Sluice<'_> {
             let Some(key) = StoreKey::read(d.event.key().as_str()) else {
                 continue;
             };
-            if key.repository != repository {
+            if !one_repository(&key.repository, repository) {
                 continue;
             }
             let line = match lines.of(self, &key.branch) {
@@ -952,23 +949,24 @@ impl Sluice<'_> {
                 let Some(reader) = StoreReader::read(r.reader.as_str()) else {
                     continue;
                 };
-                if reader.repository != repository {
+                if !one_repository(&reader.repository, repository) {
                     continue;
                 }
-                let owed: Vec<OwedView> = r
-                    .deliveries
-                    .iter()
-                    .filter_map(|d| {
-                        let key = StoreKey::read(d.delivery.key().as_str())?;
-                        (key.repository == repository && key.branch == branch).then(|| OwedView {
-                            key: key.printed(),
-                            id: Some(key.id),
-                            expired: d.expired,
-                            expires_at: d.delivery.expires_at().to_string(),
-                            handed: handovers(d),
+                let owed: Vec<OwedView> =
+                    r.deliveries
+                        .iter()
+                        .filter_map(|d| {
+                            let key = StoreKey::read(d.delivery.key().as_str())?;
+                            (one_repository(&key.repository, repository) && key.branch == branch)
+                                .then(|| OwedView {
+                                    key: key.printed(),
+                                    id: Some(key.id),
+                                    expired: d.expired,
+                                    expires_at: d.delivery.expires_at().to_string(),
+                                    handed: handovers(d),
+                                })
                         })
-                    })
-                    .collect();
+                        .collect();
                 if owed.is_empty() {
                     continue;
                 }

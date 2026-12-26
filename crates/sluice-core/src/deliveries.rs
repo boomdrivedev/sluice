@@ -47,6 +47,17 @@ pub struct StoreKey {
     pub outcome: String,
 }
 
+/// The name of a repository as every one of its clones has it, whatever
+/// letters its origin is spelled with.
+fn folded(repository: &str) -> String {
+    repository.to_lowercase()
+}
+
+/// Whether two names, as clones spell them, are of one repository.
+pub fn one_repository(a: &str, b: &str) -> bool {
+    folded(a) == folded(b)
+}
+
 impl StoreKey {
     /// The key of `repository`'s outcome `printed`, `<id>:<outcome>` as a
     /// notice names it, on `branch`; none where `printed` is of no such
@@ -82,9 +93,8 @@ impl StoreKey {
     /// The key by which two spellings of one repository's name, as its
     /// clones have them, are one.
     pub fn folded(&self) -> String {
-        let repository = self.repository.to_lowercase();
         StoreKey {
-            repository,
+            repository: folded(&self.repository),
             ..self.clone()
         }
         .to_string()
