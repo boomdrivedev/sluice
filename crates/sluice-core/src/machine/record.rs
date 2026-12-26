@@ -1687,7 +1687,9 @@ fn judged(
         // it printed as it passed.
         if f.log.is_none() && f.flaky.is_some() {
             let runs = c.run_logs.iter().filter(|r| r.system == f.system);
-            f.log = runs.rev().find_map(|r| r.passed.get(&f.task).cloned());
+            f.log = runs
+                .rev()
+                .find_map(|r| r.passed.get(&f.task).or(r.log.as_ref()).cloned());
         }
         if f.task == SETTINGS_CHECK {
             let ends = c.runs.iter().filter_map(|r| r.ended.as_ref());

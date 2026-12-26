@@ -3846,7 +3846,7 @@ pub(crate) mod edge {
         Ran,
         /// It exits with `code` before it says anything.
         EndsFirst(i32),
-        /// It says nothing, and runs until it is ended.
+        /// It says nothing, and runs until it is ended or its stop.
         Never,
         /// The host's stop ends it before it says anything.
         Stopped,
@@ -3907,7 +3907,11 @@ pub(crate) mod edge {
                     false
                 }
                 Does::EndsFirst(_) | Does::Stopped => false,
-                Does::Never => std::future::pending().await,
+                // The host's stop ends it, which ends its output.
+                Does::Never => {
+                    self.stop.cancelled().await;
+                    false
+                }
             }
         }
 
