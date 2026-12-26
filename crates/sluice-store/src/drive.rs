@@ -73,6 +73,7 @@ use weir_resident::queues::Tables;
 
 use crate::files::HostFiles;
 use crate::live::{self, Links, Live, Tells};
+use crate::news::{News, Told};
 use crate::previewed::{lacking, reason, say, Act, OfPreview, Says};
 use crate::queues::{BranchQueues, Clock};
 use crate::state::{locked, Memory};
@@ -840,6 +841,8 @@ pub struct Stores {
     links: Option<Links>,
     /// Who is told of a change of who is connected to any of the stores.
     tells: Tells,
+    /// What came of other computers.
+    news: Arc<News>,
     /// The drives whose deliveries are held for one act, and the wait for a
     /// hold to be let go: one for the host process, whichever binding holds
     /// it ([`crate::deliveries::StoreDeliveries`]).
@@ -860,6 +863,9 @@ impl Stores {
     /// the runtime this is called in, reading no `host.toml`: a host that was
     /// never attached. What fails of them is said through `tracing::warn!`.
     pub fn new(host: &Path, tasks: &Tasks, spoken: Spoken, build: Build) -> Stores {
+        let news = Arc::new(News::default());
+        let told = news.clone();
+        let connected: Arc<dyn Fn() + Send + Sync> = Arc::new(move || told.connected());
         Stores {
             host: host.to_path_buf(),
             accounts: None,
@@ -877,7 +883,8 @@ impl Stores {
             releasing: Mutex::default(),
             clock: Arc::new(chrono::Utc::now),
             links: None,
-            tells: Tells::default(),
+            tells: Arc::new(Mutex::new(vec![connected])),
+            news,
             holds: Arc::default(),
             memory: Memory::default(),
         }
@@ -921,6 +928,39 @@ impl Stores {
     /// [`sluice_seams::connected::Connections::on_change`] says.
     pub fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
         locked(&self.tells).push(tell);
+    }
+
+    /// The clones here, by their common git directories, of each repository
+    /// that an event of another computer named since the last call, and where
+    /// who is connected changed, of every one that a drive in the cloud
+    /// registers. A burst is one answer, and this computer's own events are
+    /// none. One task waits for it.
+    pub async fn news(self: &Arc<Self>) -> BTreeSet<PathBuf> {
+        loop {
+            let (stores, told) = (self.clone(), self.news.next().await);
+            let clones = self.tasks.core_caught(move |_| stores.clones_told(&told));
+            match clones.await {
+                Ok(clones) if clones.is_empty() => {}
+                Ok(clones) => return clones,
+                Err(why) => (self.say)(&format!("other hosts' news was not read: {why}")),
+            }
+        }
+    }
+
+    /// The clones here that `told` is of. An event names its repository as
+    /// the drive registers it, which a clone's origin can have an earlier
+    /// name for. Of a repository whose drive is not known now, each change of
+    /// who is connected can be.
+    fn clones_told(&self, told: &Told) -> BTreeSet<PathBuf> {
+        let mut here = self.memory.repositories_here(|_| false);
+        here.retain(|name| match self.drive_of(name) {
+            Ok((drive, registered)) => {
+                told.named.contains(&registered.to_ascii_lowercase())
+                    || (told.connected && drive != Drive::local())
+            }
+            Err(_) => told.connected || told.named.contains(name),
+        });
+        self.memory.clones_of(&here)
     }
 
     /// The same stores, each drive's but `local`'s synced while a
@@ -1611,7 +1651,12 @@ impl Stores {
         let queues = match of {
             Of::Host => None,
             Of::Drive(_) => {
-                let queues = BranchQueues::open(store.clone(), self.clock.clone(), &scope);
+                let queues = BranchQueues::open(
+                    store.clone(),
+                    self.clock.clone(),
+                    self.news.clone(),
+                    &scope,
+                );
                 match self.runtime.block_on(queues) {
                     Ok(queues) => Some(Arc::new(queues)),
                     Err(why) => {

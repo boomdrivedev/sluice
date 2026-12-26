@@ -11,6 +11,7 @@ pub mod files;
 pub mod host_events;
 mod identifiers;
 pub mod live;
+mod news;
 pub mod previewed;
 #[cfg(test)]
 #[path = "../../sluice-events/tests/published/mod.rs"]

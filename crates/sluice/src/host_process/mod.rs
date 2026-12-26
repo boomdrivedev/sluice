@@ -2123,6 +2123,7 @@ async fn serve(
     // The store of each drive a `host.toml` names is open from its start,
     // and its asks followed.
     serve_asks(hosting);
+    read_at_news(&hosting.stores, &hosting.tasks, &hosting.resident);
     // The refresh of the clones, on its own timer, which asks nothing
     // while the host's settings leave it off.
     clones::Refresh {
@@ -2548,6 +2549,27 @@ fn serve_asks(hosting: &Arc<Hosting>) {
             }
         });
         held.asks.serve(served, find, wake, &held.resident);
+    });
+}
+
+/// Has `tasks` read each repository that an event of another computer names,
+/// and each of a drive in the cloud when who is connected changes, as at a
+/// file event, for as long as `resident` runs: once for all that comes
+/// together
+/// (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@3d0e00e2473a`).
+fn read_at_news(
+    stores: &Arc<crate::profiles::Stores>,
+    tasks: &tasks::Tasks,
+    resident: &weir_resident::tasks::Tasks,
+) {
+    let (stores, tasks) = (stores.clone(), tasks.clone());
+    resident.spawn(move |stop| async move {
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => return,
+                clones = stores.news() => clones.iter().for_each(|clone| tasks.event(clone)),
+            }
+        }
     });
 }
 

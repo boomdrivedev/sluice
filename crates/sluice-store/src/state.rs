@@ -163,6 +163,13 @@ impl Memory {
         clones.values().any(|of| of.contains(clone))
     }
 
+    /// The clones here of each of `repositories`, named in lower case.
+    pub(crate) fn clones_of(&self, repositories: &[String]) -> BTreeSet<PathBuf> {
+        let clones = locked(&self.clones);
+        let of = repositories.iter().filter_map(|name| clones.get(name));
+        of.flatten().cloned().collect()
+    }
+
     /// Each repository that has a clone here which is not `gone`.
     pub(crate) fn repositories_here(&self, gone: impl Fn(&Path) -> bool) -> Vec<String> {
         let clones = locked(&self.clones);

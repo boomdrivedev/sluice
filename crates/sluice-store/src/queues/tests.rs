@@ -221,7 +221,12 @@ fn the_restart_cases_hold_on_sluices_function_and_acts() {
 
 /// The queues that a host process has, on a kit.
 async fn opened(kit: &Kit) -> BranchQueues {
-    let queues = BranchQueues::open(led(kit).await, Arc::new(chrono::Utc::now), kit.tasks());
+    let queues = BranchQueues::open(
+        led(kit).await,
+        Arc::new(chrono::Utc::now),
+        Arc::default(),
+        kit.tasks(),
+    );
     let queues = queues.await.unwrap();
     queues.host.get_or_init(|| HOST.into());
     queues.change_own(&main(), &mut |own| *own = lead());

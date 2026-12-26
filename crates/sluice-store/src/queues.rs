@@ -39,9 +39,10 @@ use weir_resident::queues::{
 use weir_resident::store::{Logged, OpenStore};
 use weir_resident::tasks::Tasks;
 
-use crate::branch::{branch_of, stands};
+use crate::branch::{branch_of, stands, written_by};
 use crate::drive::{self, SPOKEN};
 use crate::live::{Live, Look};
+use crate::news::News;
 use crate::read;
 use crate::state::{locked, Git};
 
@@ -351,10 +352,12 @@ enum Woke {
 }
 
 impl BranchQueues {
-    /// The queues of the branches of `store`, on a scope of `tasks`.
+    /// The queues of the branches of `store`, on a scope of `tasks`. Each
+    /// event of another computer that comes in is told to `news`.
     pub(crate) async fn open(
         store: Arc<OpenStore>,
         clock: Clock,
+        news: Arc<News>,
         tasks: &Tasks,
     ) -> Result<BranchQueues> {
         let tasks = tasks.scope();
@@ -379,8 +382,14 @@ impl BranchQueues {
         let queues = queues.map_err(|why| anyhow!("the queues of the branches: {why}"))?;
         let (moved, stood) = watch::channel(0);
         let mut feed = queues.feed();
+        let here = host.clone();
         tasks.spawn(move |_| async move {
-            while feed.next().await.is_some() {
+            while let Some(stood) = feed.next().await {
+                // This computer wrote nothing before it had its name here.
+                let by = written_by(&stood.event.event);
+                if by != here.get().map(String::as_str) {
+                    news.tell(&stood.thing.repository);
+                }
                 moved.send_modify(|count| *count += 1);
             }
         });

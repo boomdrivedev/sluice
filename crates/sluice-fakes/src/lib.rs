@@ -1348,6 +1348,10 @@ impl World {
         let candidates: Vec<Rev> = inner.candidates.values().cloned().collect();
         for rev in candidates {
             inner.lacking.remove(&rev);
+            World::fetched_here(&mut inner, &rev);
+        }
+        for head in inner.remote_heads.clone() {
+            World::fetched_here(&mut inner, &head);
         }
         Ok(())
     }
@@ -4052,6 +4056,7 @@ pub struct FakeTests(World);
 pub struct FakeCheckout(World);
 pub struct FakeDriver(World);
 pub struct FakeState(World);
+#[derive(Clone)]
 pub struct FakeClock(World);
 /// The deliveries of the stores this host keeps, in memory.
 pub struct FakeDeliveries(World);

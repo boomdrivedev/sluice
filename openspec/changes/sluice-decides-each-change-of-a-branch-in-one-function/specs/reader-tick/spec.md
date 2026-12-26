@@ -65,6 +65,43 @@ records whole only once their version moved since it last read them (26,
   pass after the submission, and only their version between, and the
   submission is queued at that pass as it is today
 
+### Requirement: sluice host reads a repository when another host writes of it
+
+`sluice host` SHALL read a repository when its drive's store brings an
+event of another host that names it, and each repository of a drive in
+the cloud when who is connected changes, without waiting for the
+minute's look
+(`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@3d0e00e2473a`).
+Events that come together SHALL make one reading. This host's own events
+SHALL wake no reading, and a reading SHALL ask no remote.
+
+#### Scenario: Work submitted on another host
+
+- **WHEN** host A submits to `main` while host B, on the same drive, has
+  nothing in play
+- **THEN** B reads the clones of that repository as the event comes in,
+  and of no other, and A hears nothing of its own event
+  (`work_submitted_on_one_computer_is_news_to_the_other_alone` in
+  `crates/sluice-store/tests/store/two_hosts.rs`)
+
+#### Scenario: A host comes back with hundreds of events
+
+- **WHEN** 300 events of another host that name one repository come in
+  together
+- **THEN** the repository is read once for all of them
+  (`an_event_of_another_host_has_its_idle_repository_read_at_once` in
+  `crates/sluice/src/host_process/tasks.rs`)
+
+#### Scenario: A lead goes away
+
+- **WHEN** the host that leads `main` is connected no more while its work
+  waits
+- **THEN** the other host hears of it at the change of who is connected,
+  with no event (`a_lead_that_went_away_is_news_with_no_event` in
+  `crates/sluice-store/tests/store/two_hosts.rs`), and leads `main` as the
+  lease ends (`a_lead_that_left_is_followed_as_its_lease_ends` in
+  `crates/sluice/src/host_process/tasks.rs`)
+
 ## MODIFIED Requirements
 
 ### Requirement: A refused ask waits, and leaves each branch read as last fetched
@@ -164,6 +201,14 @@ one began, SHALL get that call's answer and make none
   `crates/sluice/src/profiles/fetches.rs`;
   `an_ask_fetches_every_branch_and_the_records_in_one_call` in
   `crates/sluice/src/profiles/pushed_refs.rs`)
+
+#### Scenario: A head that comes within the floor
+
+- **WHEN** another host pushes a submitted head within the floor of this
+  host's last ask
+- **THEN** the first round past the floor brings it, in one call
+  (`a_head_that_comes_within_the_floor_is_fetched_at_the_floors_end` in
+  `crates/sluice/src/host_process/tasks.rs`)
 
 #### Scenario: Reads between asks
 

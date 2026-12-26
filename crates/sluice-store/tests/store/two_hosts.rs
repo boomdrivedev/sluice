@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1475,6 +1476,98 @@ fn a_store_with_no_facts_connects_as_before() {
             assert_eq!(cloud.facts_carried_by("token-a"), [None]);
             assert!(cloud.changes_of("token-a").is_empty());
             assert_eq!(cloud.asks_who_is_connected("token-a"), 0);
+        },
+    );
+}
+
+/// The next news of `computer`, none where nothing came `within`.
+fn news(
+    runtime: &tokio::runtime::Runtime,
+    computer: &Computer,
+    within: Duration,
+) -> Option<BTreeSet<std::path::PathBuf>> {
+    let came = async { tokio::time::timeout(within, computer.stores.news()).await };
+    runtime.block_on(came).ok()
+}
+
+/// The clone of `computer`, as its news names it.
+fn clone_of(computer: &Computer) -> Option<BTreeSet<std::path::PathBuf>> {
+    Some(BTreeSet::from([computer._folder.path().join("clone")]))
+}
+
+/// `residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@3d0e00e2473a`:
+/// what one computer submits is news to the other, which has nothing in play,
+/// as it comes in by the store: the clones of the repository that the event
+/// names, and of no other. The one that wrote it hears nothing of it.
+#[test]
+fn work_submitted_on_one_computer_is_news_to_the_other_alone() {
+    with_cloud(|cloud, runtime| {
+        let [a, b] = [("a", "token-a"), ("b", "token-b")].map(|(name, token)| {
+            let _entered = runtime.enter();
+            // Nobody tells who is connected, so events alone are news.
+            let mut knows = Knows::over(&Hosts::default());
+            knows.links.of = Some(Box::new(|_, _| None));
+            Computer::knowing(name, token, cloud, FakeGit::on_a_remote(), knows, |_| ())
+        });
+        for computer in [&a, &b] {
+            computer
+                .stores
+                .knows_clone("o/another", Path::new("/another"));
+            assert_eq!(computer.version(), 0);
+        }
+        // A clone at `b` whose origin has the repository's earlier name.
+        let accounts = b._folder.path().join("accounts");
+        let host_toml = accounts.join(ACCOUNT).join(HOST_TOML);
+        let written = std::fs::read_to_string(&host_toml).unwrap();
+        let renamed = format!("{{ \"{REPOSITORY}\" = {{ was = [\"o/earlier\"] }} }}");
+        let written = written.replace(&format!("[\"{REPOSITORY}\"]"), &renamed);
+        std::fs::write(&host_toml, written).unwrap();
+        b.stores.knows_clone("o/earlier", Path::new("/earlier"));
+        let mut of_b = clone_of(&b).unwrap();
+        of_b.insert("/earlier".into());
+
+        let fakes = world(POLICY);
+        fakes.world.on_remote(BRANCH);
+        fakes.world.be_host("a");
+        work(&fakes, "unit/a", &[("a/lib", Some("a2"))]);
+        submit(&sluice(&fakes, &a.state, a.peer()), "unit/a", None);
+
+        assert_eq!(news(runtime, &b, STEP), Some(of_b));
+        assert_eq!(news(runtime, &a, Duration::from_secs(1)), None);
+        assert_eq!(news(runtime, &b, Duration::from_secs(1)), None);
+        for computer in [&a, &b] {
+            runtime.block_on(computer.stores.shut());
+        }
+    });
+}
+
+/// A lead that goes away while its work waits is news to the other computer
+/// by the list of who is connected, with no event: each clone of a repository
+/// that the drive registers, and of no other.
+#[test]
+fn a_lead_that_went_away_is_news_with_no_event() {
+    let fakes = world(POLICY);
+    fakes.world.on_remote(BRANCH);
+    with_two(
+        |_| FakeGit::on_a_remote(),
+        |_, a, b, hosts| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            b.stores.knows_clone("o/another", Path::new("/another"));
+            fakes.world.be_host("a");
+            work(&fakes, "unit/a", &[("a/lib", Some("a2"))]);
+            submit(&sluice(&fakes, &a.state, a.peer()), "unit/a", None);
+            a.takes_the_lead(&fakes);
+            until("the lead at b", || {
+                let line = sluice(&fakes, &b.state, b.peer()).lead_of(BRANCH);
+                line.unwrap().as_deref() == Some("a") && b.knows("a") == "there"
+            });
+            while news(&runtime, b, Duration::from_secs(1)).is_some() {}
+            hosts.leaves("a");
+            assert_eq!(news(&runtime, b, STEP), clone_of(b));
+            assert_eq!(b.knows("a"), "missed");
         },
     );
 }

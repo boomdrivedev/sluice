@@ -134,6 +134,11 @@ pub fn branch_of(event: &Event, client: &str) -> Option<(BranchKey, String)> {
     Some((of.branch, of.id.into()))
 }
 
+/// The host that wrote `event` of a branch's queue, by its name.
+pub(crate) fn written_by(event: &Event) -> Option<&str> {
+    Some(of(event, "")?.host)
+}
+
 /// When `event` of a branch's queue was written.
 pub(crate) fn written_at(event: &Event) -> Option<&str> {
     Some(of(event, "")?.at)
