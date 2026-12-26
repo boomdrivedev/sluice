@@ -8,13 +8,6 @@ tasks:
     inputs: ['/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-fakes/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock', '/.config/sluice.toml', '/plugins/sluice/skills/setting-up-sluice/references/examples/*']
     tags: [cargo-test, check-fast]
     options: {runFromWorkspaceRoot: true}
-  # The count of a round's calls to its remote. Its filter names each of its tests.
-  count:
-    script: "cargo nextest run -p sluice-core --lib -E 'test(/::(a_round_decides_again_on_what_its_ask_brought|a_round_behind_a_combination_under_test_asks_nothing|a_round_under_a_hold_asks_nothing_until_it_lands|a_round_asks_only_where_its_own_verdict_has_it_form|a_round_waiting_on_another_hosts_verdict_asks_once_a_minute|a_round_asks_once_when_a_claims_bound_passes|a_refused_ask_lapses_no_claim|a_round_that_does_not_act_keeps_its_lead_while_a_refusal_stands|a_refused_act_still_keeps_the_lead|a_held_landing_with_work_behind_it_is_pushed_once_a_minute|a_landing_with_takes_on_asks_only_for_itself|a_take_whose_lease_is_refused_asks_once)$/)'"
-    inputs: ['/crates/sluice-core/**/*', '/crates/sluice-setup/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-fakes/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock', '/.config/sluice.toml', '/plugins/sluice/skills/setting-up-sluice/references/examples/*']
-    tags: [check-static]
-    env: {CARGO_TARGET_DIR: 'target/count'}
-    options: {runFromWorkspaceRoot: true}
   # `moon run core:test-files -- policy::`
   test-files:
     command: 'cargo nextest run -p sluice-core'

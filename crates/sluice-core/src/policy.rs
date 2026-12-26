@@ -3162,13 +3162,9 @@ hold = "5m"
         assert_eq!(bolt.systems_of("#check-fast"), ["macos-arm64"]);
         assert_eq!(bolt.remote.as_deref(), Some("origin"));
         assert_eq!(bolt.pull_requests, None);
-        // main requires the same, and the flake's package on its hosts
-        // alone, since the pool's setup installs no Nix.
+        // main requires the same.
         let main = p.rules_for("main").unwrap().unwrap();
-        required.push("nix:build");
         assert_eq!(main.require, required);
-        assert_eq!(main.systems_of("nix:build"), ["macos-arm64"]);
-        assert_eq!(main.places_of("nix:build"), hosts);
         assert_eq!(main.systems, ["macos-arm64"]);
         for rules in [&bolt, &main] {
             for tier in ["#check-static", "#check-fast", "#check-tools", "#check-e2e"] {
