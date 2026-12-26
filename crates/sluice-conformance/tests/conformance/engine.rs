@@ -543,7 +543,18 @@ fn a_pools_job_on_a_machine_with_no_engine_runs_nothing_and_counts_toward_nothin
         step: sluice_seams::StartFailed::EXECUTOR.into(),
         words: why.clone(),
     };
+    let failed_so = failed.clone();
     assert_eq!(started, Some(Started::NotRun { why, failed }));
+    // The job hands over how its start failed, and the lead writes it.
+    let read = sluice_core::JobRead {
+        start: sluice_core::JobStart::Failed(&failed_so),
+        ..Default::default()
+    };
+    let uncounted = sluice_core::Unsigned::Uncounted;
+    h.w().be_host("lead");
+    assert!(on(&h, "lead", Some("box"))
+        .end_read(BRANCH, &claim, &[], &[], "no outcome", uncounted, read)
+        .unwrap());
     assert!(h.w().made_places().is_empty(), "no checkout is made");
     assert!(h.w().requests().is_empty(), "nothing starts");
     assert!(h.w().results_log().is_empty(), "nothing under any key");

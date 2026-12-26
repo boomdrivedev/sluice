@@ -1170,6 +1170,8 @@ impl Reads<'_> {
         let why = why.unwrap_or_else(|| super::super::checks::LOST.into());
         // A step of its start that failed is no fault of its checks.
         let said = match &e.failed_step {
+            // What a host lacks is said as it says it.
+            Some(step) if step == StartFailed::EXECUTOR => why.clone(),
             Some(_) if !why.starts_with(NOT_STARTED) => format!("{NOT_STARTED}{why}"),
             _ => why.clone(),
         };
@@ -1305,27 +1307,31 @@ impl Reads<'_> {
         let (submissions, systems) = (c.submissions.clone(), open_systems(c));
         let open = c.runs.iter().enumerate();
         let open = open.filter(|(_, r)| r.state == RunState::Open);
-        let open: Vec<(RunRef, Vec<String>)> = open
+        let open: Vec<(RunRef, Vec<NotRun>, String)> = open
             .map(|(run, r)| {
                 let owner = c.id.clone();
-                (RunRef { owner, run }, r.checks.clone())
+                let why = match r.declined.is_empty() {
+                    false => super::super::checks::waited_for(&r.declined),
+                    true => super::super::checks::NO_LIVE_HOST.into(),
+                };
+                let none = super::super::checks::lost(&r.checks, &why);
+                (RunRef { owner, run }, none, why)
             })
             .collect();
         if waits {
             line.doc.named.untaken(submissions, systems, &e.at);
         }
-        for run in open.into_iter().filter(|_| waits) {
-            let none = super::super::checks::lost(&run.1, super::super::checks::NO_LIVE_HOST);
+        for (run, none, why) in open.into_iter().filter(|_| waits) {
             let outcomes = none.iter().map(|n| {
                 let why = n.reason.clone();
                 (n.task.clone(), CheckOutcome::None { why })
             });
             let ended = Ended {
-                why: Some(super::super::checks::NO_LIVE_HOST.into()),
+                why: Some(why),
                 untaken: true,
                 ..self.end(outcomes.collect())
             };
-            self.make(line, &end_of(run.0, ended, Vec::new()));
+            self.make(line, &end_of(run, ended, Vec::new()));
         }
         self.make(line, &change);
         // Nobody is blamed for it, so it has its end here.
