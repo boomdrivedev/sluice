@@ -1271,7 +1271,7 @@ fn over_a_store(
     name: &'static str,
     test: impl FnOnce(&World, &ScratchRepo, &Run<'_>) + Send + 'static,
 ) {
-    crate::in_kit(|kit, _| {
+    crate::in_kit(move |kit, _| {
         let world = under(&kit, name, BOLTS);
         let main = world.on_origin("refs/heads/main").unwrap();
         let a = world.clone("a");
