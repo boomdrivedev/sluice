@@ -86,13 +86,8 @@ Where a submission failed on a check whose output this computer keeps,
 the notice the round pushes, the `notice` of `sluice inbox --json` and
 of `sluice wait --json`, and the words a wait or a waiting submit
 reports the failure with SHALL end with the newest lines of each failed
-check's output, under the check's name: at most 20 lines and 2 KB for
-all of the checks together. The output SHALL be cleaned of secrets
-before it is cut. Where this computer keeps no output of the check, as
-for a run of a pool, the words SHALL be the notice alone. The lines
-SHALL be read as the outcome is handed over, and no event of sluice's
-store SHALL hold them: the delivery's message, `sluice outcomes` and
-`sluice status` keep the one line.
+check's output, under the check's name. Where this computer keeps no
+output of the check, the words SHALL be the notice alone.
 
 #### Scenario: A failure ends with its check's output
 
@@ -100,8 +95,19 @@ store SHALL hold them: the delivery's message, `sluice outcomes` and
   output ends with the line `greeting: no name given`, and `sluice inbox
   --json` runs in that worktree
 - **THEN** its element's `notice` opens with the line naming `#13` and
-  `cli:test` and ends with `greeting: no name given`, and `sluice status
-  13 --json` gives a `notice` of one line
+  `cli:test` and ends with `greeting: no name given`
+
+#### Scenario: A pool's run
+
+- **WHEN** the check failed in a run of a pool, whose output is not on
+  this computer
+- **THEN** the words are the notice alone
+
+### Requirement: The output handed over is short and holds no secret
+
+The output handed over with a failure SHALL be at most 20 lines and 2 KB
+for all of its failed checks together, and SHALL be cleaned of secrets
+before it is cut.
 
 #### Scenario: A secret in the output
 
@@ -114,11 +120,17 @@ store SHALL hold them: the delivery's message, `sluice outcomes` and
 - **THEN** the words hold at most its last 20 lines, and at most 2 KB of
   it
 
-#### Scenario: A pool's run
+### Requirement: No event holds the output handed over
 
-- **WHEN** the check failed in a run of a pool, whose output is not on
-  this computer
-- **THEN** the words are the notice alone
+The output SHALL be read as the outcome is handed over, and no event of
+sluice's store SHALL hold it: the delivery's message, `sluice outcomes`
+and `sluice status` keep the one line.
+
+#### Scenario: The status keeps one line
+
+- **WHEN** `sluice inbox --json` handed submission 13's failure over with
+  its check's output, and `sluice status 13 --json` runs
+- **THEN** its `notice` is the one line
 
 ### Requirement: An outcome is pushed once
 
