@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{anyhow, bail, Context as _, Result};
 use sluice_events::Event as NamedEvent;
 use sluice_seams::connected::{Connected, Presence};
+use sluice_seams::too_large::result_too_large;
 use sluice_seams::{
     read_refused, ActCame, ActKind, AtBound, Contested, Delivery, FailedBy, Formed, Holder,
     HostCopy, Job, Landed, LandingCommit, Limits, Moved, NotRun, Notification, Outcome, Over, Own,
@@ -4097,7 +4098,27 @@ impl Sluice<'_> {
         let mut signed = Vec::new();
         if rules.signed && !fresh.is_empty() {
             let bytes: Vec<u8> = fresh.iter().flat_map(crate::records::to_line).collect();
-            let of = self.seams.state.signed(&line.branch, &bytes)?;
+            let of = match self.seams.state.signed(&line.branch, &bytes) {
+                Ok(of) => of,
+                // The same report is refused each time, so the run ends with
+                // no result, and the branch goes on.
+                Err(e) if result_too_large(&e).is_some() => {
+                    warn!(
+                        sluice.branch = %line.branch,
+                        "the result of {}'s run is not recorded: {e:#}", c.id
+                    );
+                    let end = End {
+                        run: run_ref(&c.id, i),
+                        hold: running(r),
+                        rules: rules.clone(),
+                        left: true,
+                        how: How::ResultRefused,
+                    };
+                    self.end_in(line, now, end)?;
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            };
             results.extend(crate::records::parse_lines(&of.counted)?);
             line.counted.extend(of.counted);
             signed = of.runs;

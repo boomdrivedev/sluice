@@ -467,7 +467,9 @@ fn result(t: &TaskResult) -> RunResult {
             true => t.figures.clone(),
             false => Default::default(),
         },
+        flaky_test_count: None,
     }
+    .bounded()
 }
 
 /// Name in `results` each file in `dir`, an artifact's [`FILES`] folder as

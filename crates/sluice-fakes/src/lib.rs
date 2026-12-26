@@ -532,6 +532,8 @@ struct Inner {
     woken_kinds: Vec<String>,
     /// The signer the host's results are recorded as signed by.
     signer: Option<String>,
+    /// The task whose result is too large to be signed.
+    too_large: Option<String>,
     /// The hosts whose signing key no branch's policy lists for the signer
     /// they sign as: what they sign verifies for no gate.
     unlisted: BTreeSet<String>,
@@ -2067,6 +2069,12 @@ impl World {
     /// on a branch whose records are on its remote.
     pub fn signs_as(&self, signer: &str) {
         self.0.locked().signer = Some(signer.into());
+    }
+
+    /// From now, a result of `task` is too large to be signed, or, with
+    /// `None`, each is signed again.
+    pub fn too_large(&self, task: Option<&str>) {
+        self.0.locked().too_large = task.map(Into::into);
     }
 
     /// From now, this world's host signs with a key no branch's policy
@@ -6747,6 +6755,15 @@ impl State for FakeState {
     fn signed(&self, _: &str, lines: &[u8]) -> Result<Signed> {
         let inner = self.0 .0.locked();
         let counted = World::counted(&inner, lines)?;
+        if let Some(task) = &inner.too_large {
+            if parse_lines::<ResultLine>(lines)?
+                .iter()
+                .any(|l| l.task == *task)
+            {
+                let words = format!("the result of {task} is too large");
+                return Err(sluice_seams::too_large::ResultTooLarge(words).into());
+            }
+        }
         let runs = inner.signer.iter().filter(|_| !counted.is_empty());
         let runs = runs.map(|signer| SignedRun {
             signer: signer.clone(),

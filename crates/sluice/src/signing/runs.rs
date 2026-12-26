@@ -168,14 +168,27 @@ pub fn verify(
         .collect())
 }
 
-/// `lines` signed with `key` as `signer`, a statement for each run. A replay
+/// `lines` signed with `key` as `signer`, a statement for each run, and
+/// several where one would be past its most bytes. A replay
 /// is signed with the run it came in, as a replay: the signer saw it answered
 /// from the cache, and it counts only through a pass signed for its key
-/// (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
+/// (`a-replay-counts-only-through-a-trusted-pass-for-its-key`). Every
+/// statement is held to its most bytes before the key signs any, and one
+/// result that is past them by itself is refused, as a
+/// [`ResultTooLarge`](sluice_seams::too_large::ResultTooLarge).
 pub fn sign(
     signer: &str,
     lines: Vec<ResultLine>,
     key: &ssh_key::PrivateKey,
+) -> Result<Vec<SignedRun>> {
+    sign_each(signer, lines, |envelope| ssh::sign(envelope, key))
+}
+
+/// [`sign`], each envelope signed by `sign`.
+fn sign_each(
+    signer: &str,
+    lines: Vec<ResultLine>,
+    mut sign: impl FnMut(&mut Envelope) -> Result<()>,
 ) -> Result<Vec<SignedRun>> {
     let executor = lines.iter().find_map(|l| l.executor.clone());
     let ran: Vec<ResultLine> = lines
@@ -187,10 +200,13 @@ pub fn sign(
             l
         })
         .collect();
+    let of_each = statements(&ran).into_iter();
+    let unsigned: Vec<(Statement, Envelope)> = of_each
+        .map(|s| s.envelope().map(|envelope| (s, envelope)))
+        .collect::<Result<_>>()?;
     let mut runs = Vec::new();
-    for s in statements(&ran) {
-        let mut envelope = s.envelope()?;
-        ssh::sign(&mut envelope, key)?;
+    for (s, mut envelope) in unsigned {
+        sign(&mut envelope)?;
         let system = Some(s.predicate.claims.system).filter(|s| !s.is_empty());
         runs.push(signed_run(signer, envelope, system, None));
     }
@@ -257,7 +273,7 @@ type RunOf = (String, String, String, bool, String, Option<HeldKey>);
 /// A [`Held`] as a key lines are grouped by.
 type HeldKey = (Option<u64>, Option<String>, bool, Option<String>);
 
-/// The statements of `lines`, one per run: the lines of one combination on
+/// The statements of `lines`, one per run, or as many as hold it: the lines of one combination on
 /// one system by one executor, held to one set of limits under one grant,
 /// so results under two grants are never weighed together
 /// (`a-keys-results-are-weighed-only-under-one-grant`).
@@ -276,40 +292,57 @@ fn statements(lines: &[ResultLine]) -> Vec<Statement> {
         .or_default()
         .push(l);
     }
-    by.into_iter()
-        .map(
-            |((branch, combination, executor, confined, system, _), ls)| {
-                Statement::of(Run {
-                    results: ls
-                        .iter()
-                        .map(|l| RunResult {
-                            check: l.task.clone(),
-                            key: l.hash.clone(),
-                            outcome: l.outcome,
-                            replayed: l.kind == ResultKind::Replayed,
-                            files: BTreeMap::new(),
-                            took_ms: l.took_ms,
-                            attempts: l.attempts,
-                            tests: l.tests.clone(),
-                            figures: l.figures.clone(),
-                        })
-                        .collect(),
-                    claims: Claims {
-                        executor,
-                        confined,
-                        system,
-                    },
-                    branch,
-                    combination: Rev::new(combination),
-                    claim: None,
-                    at: ls.iter().map(|l| l.at.clone()).max().unwrap_or_default(),
-                    // One held key, so the first line holds it for all.
-                    held: ls[0].executor.as_ref().and_then(held_of),
-                    pushed: None,
-                })
-            },
-        )
-        .collect()
+    by.iter().flat_map(|(of, ls)| split(of, ls)).collect()
+}
+
+/// The statements of `ls`, of the run `of`, in their order: halved until each
+/// is within its bytes, or holds one result.
+fn split(of: &RunOf, ls: &[&ResultLine]) -> Vec<Statement> {
+    let s = statement(of, ls);
+    if ls.len() < 2 || s.fits() {
+        return vec![s];
+    }
+    let (first, rest) = ls.split_at(ls.len() / 2);
+    let mut both = split(of, first);
+    both.extend(split(of, rest));
+    both
+}
+
+/// The statement of `ls`, at least one line, of the run `of`.
+fn statement(of: &RunOf, ls: &[&ResultLine]) -> Statement {
+    let (branch, combination, executor, confined, system, _) = of.clone();
+    Statement::of(Run {
+        results: ls.iter().map(|l| result(l)).collect(),
+        claims: Claims {
+            executor,
+            confined,
+            system,
+        },
+        branch,
+        combination: Rev::new(combination),
+        claim: None,
+        at: ls.iter().map(|l| l.at.clone()).max().unwrap_or_default(),
+        // One held key, so the first line holds it for all.
+        held: ls[0].executor.as_ref().and_then(held_of),
+        pushed: None,
+    })
+}
+
+/// The result of `l`, with the first of its flaky tests and their count.
+fn result(l: &ResultLine) -> RunResult {
+    RunResult {
+        check: l.task.clone(),
+        key: l.hash.clone(),
+        outcome: l.outcome,
+        replayed: l.kind == ResultKind::Replayed,
+        files: BTreeMap::new(),
+        took_ms: l.took_ms,
+        attempts: l.attempts,
+        tests: l.tests.clone(),
+        figures: l.figures.clone(),
+        flaky_test_count: None,
+    }
+    .bounded()
 }
 
 /// What `e` held a run to beyond the claims, `None` where it held nothing
@@ -341,7 +374,10 @@ mod tests {
     use crate::profiles::github::keyless::Identity;
     use base64::Engine as _;
     use sluice_core::records::RecordedTests;
+    use sluice_seams::too_large::result_too_large;
     use sluice_seams::Outcome;
+
+    use crate::signing::statement::MOST_BYTES;
 
     /// The results of the record `bytes`, an envelope's or a bundle's, as
     /// `signer` listed as `key` signed it.
@@ -387,6 +423,17 @@ mod tests {
             tests: None,
             figures: Default::default(),
         }
+    }
+
+    /// A failed result of `task` whose one failed test has a name of
+    /// `bytes`.
+    fn failed(task: &str, bytes: usize) -> ResultLine {
+        let mut line = ran(task, Outcome::Fail);
+        line.tests = Some(RecordedTests::Read {
+            failed: vec!["t".repeat(bytes)],
+            flaky: vec![],
+        });
+        line
     }
 
     fn ssh_key() -> ssh_key::PrivateKey {
@@ -644,6 +691,108 @@ mod tests {
             ..runs[0].clone()
         };
         assert!(read(&[forged], &listed("box", &key)).is_err());
+    }
+
+    /// Where one result of several is too large, none is signed, and the
+    /// words name its check. The one that fits would be signed first.
+    #[test]
+    fn a_result_too_large_is_refused_before_any_is_signed() {
+        let mut large = failed("b:test", MOST_BYTES);
+        large.system = Some("macos-arm64".into());
+        let lines = |large: &ResultLine| vec![ran("a:test", Outcome::Pass), large.clone()];
+        let mut asked = 0;
+        let refused = sign_each("box", lines(&large), |_| {
+            asked += 1;
+            Ok(())
+        });
+        assert_eq!(asked, 0, "nothing is signed");
+        let refused = refused.unwrap_err();
+        let why = result_too_large(&refused).expect("told apart by its type");
+        assert!(why.0.contains("b:test alone takes"), "{why}");
+
+        large.tests = None;
+        let signed = sign_each("box", lines(&large), |_| {
+            asked += 1;
+            Ok(())
+        });
+        assert_eq!((signed.unwrap().len(), asked), (2, 2));
+    }
+
+    /// The results of one run that no one statement holds are signed in
+    /// several, each within its bytes, and read back as the same run signed
+    /// in one: each result once, at the one combination.
+    #[test]
+    fn a_run_signed_in_several_statements_counts_as_one() {
+        let key = ssh_key();
+        let lines: Vec<ResultLine> = (0..5)
+            .map(|n| failed(&format!("{n}:test"), MOST_BYTES / 3))
+            .collect();
+        let runs = sign("box", lines.clone(), &key).unwrap();
+        assert!(runs.len() > 1, "{}", runs.len());
+        for run in &runs {
+            assert_eq!(run.signatures.len(), 1);
+            assert!(envelope(run).body().unwrap().len() <= MOST_BYTES);
+        }
+        let listed = listed("box", &key);
+        let mut in_one = Vec::new();
+        for line in lines {
+            in_one.extend(read(&sign("box", vec![line], &key).unwrap(), &listed).unwrap());
+        }
+        assert_eq!(read(&runs, &listed).unwrap(), in_one);
+        assert_eq!(in_one.len(), 5);
+    }
+
+    /// Where one of a run's statements is lost, or changed after it was
+    /// signed, its checks have no signed result, and those of the others
+    /// count as before.
+    #[test]
+    fn a_lost_or_forged_statement_leaves_its_checks_alone_unsigned() {
+        let key = ssh_key();
+        let lines = ["a:test", "b:test"].map(|task| failed(task, MOST_BYTES / 2 + 1));
+        let runs = sign("box", lines.to_vec(), &key).unwrap();
+        assert_eq!(runs.len(), 2);
+        let listed = listed("box", &key);
+        // What verifies, as a gate reads it: a statement that does not is
+        // left out.
+        let signed = |runs: &[SignedRun]| -> Vec<String> {
+            let each = runs
+                .iter()
+                .map(|run| read(std::slice::from_ref(run), &listed));
+            each.flatten().flatten().map(|line| line.task).collect()
+        };
+        assert_eq!(signed(&runs), ["a:test", "b:test"]);
+        assert_eq!(signed(&runs[1..]), ["b:test"]);
+
+        let body = envelope(&runs[0]).body().unwrap();
+        let mut said: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        said["predicate"]["results"][0]["outcome"] = serde_json::json!("pass");
+        let said = serde_json::to_vec(&said).unwrap();
+        let forged = SignedRun {
+            payload: base64::engine::general_purpose::STANDARD.encode(said),
+            ..runs[0].clone()
+        };
+        assert_eq!(signed(&[forged, runs[1].clone()]), ["b:test"]);
+    }
+
+    /// A statement names the first 50 flaky tests of a result and counts
+    /// them all, and names each failed one, since those decide.
+    #[test]
+    fn a_statement_names_the_first_flaky_tests_and_counts_them() {
+        let names = |of: &str, n: usize| (0..n).map(|i| format!("{of}{i}")).collect::<Vec<_>>();
+        let with = |flaky: usize| {
+            let mut line = ran("a:test", Outcome::Fail);
+            line.tests = Some(RecordedTests::Read {
+                failed: names("failed", 60),
+                flaky: names("flaky", flaky),
+            });
+            result(&line)
+        };
+        let most = with(50);
+        assert_eq!(most.flaky_test_count, None);
+        let past = with(51);
+        assert_eq!(past.flaky_test_count, Some(51));
+        assert_eq!(past.tests, most.tests, "the first 50");
+        assert_eq!(past.tests.unwrap().failed().len(), 60);
     }
 
     /// Two computers of one signer each have a key of their own, and the

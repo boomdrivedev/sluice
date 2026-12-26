@@ -27,6 +27,7 @@
 //! which the core keeps as the queue's own fault, naming the step.
 
 pub mod connected;
+pub mod too_large;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -3976,7 +3977,8 @@ pub trait State {
     /// `lines`, results of `branch` that its gate reads only signed, one
     /// JSON document per line, signed with this computer's key, a statement
     /// for each run. Nothing is written: the event that records the results
-    /// holds what this gives. A computer with no key fails.
+    /// holds what this gives. A computer with no key fails, and one result
+    /// that no statement can hold is a [`too_large::ResultTooLarge`].
     fn signed(&self, branch: &str, lines: &[u8]) -> Result<Signed>;
 
     /// The folder of this computer that keeps what failed runs printed, each

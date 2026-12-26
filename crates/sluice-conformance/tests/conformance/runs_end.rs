@@ -452,3 +452,46 @@ fn a_missing_manifest_changes_nothing_on_a_branch_whose_results_are_not_signed()
     assert!(unproven(&h).is_empty() && not_run(&h).is_empty());
     assert!(h.doc().proof_missing.is_empty());
 }
+
+/// What a run's end says of a result that could not be recorded.
+const NOT_TAKEN: &str = "the store did not take its result";
+
+/// A result too large to be signed ends its run with no result, and the
+/// branch goes on: the check runs again, and the work lands once its result
+/// can be signed.
+#[test]
+fn a_round_goes_on_after_a_result_that_is_too_large() {
+    let h = signed();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.w().too_large(Some("a:test"));
+    let one = h.submit("unit/a");
+    for _ in 0..24 {
+        if !not_run(&h).is_empty() {
+            h.w().too_large(None);
+        }
+        h.step();
+    }
+    // The run holds the gate's tag, and nothing it reported counts.
+    assert_eq!(not_run(&h), [vec![pair("#gate", NOT_TAKEN)]]);
+    assert_eq!(h.sub(one).state, State::Landed, "{:?}", h.events());
+}
+
+/// Where the result stays too large, three runs in a row end so and the work
+/// goes back to its submitter, and work after it lands.
+#[test]
+fn a_result_that_stays_too_large_stops_its_own_work_alone() {
+    let h = signed();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.w().too_large(Some("a:test"));
+    let before = h.w().requests().len();
+    let one = h.submit("unit/a");
+    h.settle();
+    assert_eq!(gate_runs(&h, before).len(), 3);
+    assert_eq!(h.sub(one).state, State::Failed, "{:?}", h.events());
+
+    h.w().too_large(None);
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    let two = h.submit("unit/b");
+    h.settle();
+    assert_eq!(h.sub(two).state, State::Landed, "{:?}", h.events());
+}
