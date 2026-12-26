@@ -1718,6 +1718,9 @@ fn a_status_is_read_from_the_host_process() {
             assert!(out.status.success(), "{}", text(&out));
         }
         stopped(&d);
+        // The floor of the round's own fetch, which a restart keeps, has
+        // passed.
+        std::fs::remove_dir_all(d.repo.dir().join(".git/sluice-fetched")).unwrap();
         let other = support::Repo::clone_of(&kit, &origin, "status-first-reading-other");
         let theirs = other.branch("side", "main", &[("side.txt", Some("side\n"))]);
         other.git(&["push", "-q", "origin", "side"]);
@@ -2207,89 +2210,83 @@ fn a_daemon_keeps_running_and_lands_what_it_is_given() {
 
 /// A machine set aside for checks, where no command of sluice's runs
 /// (`one-sluice-serves-every-repository-on-a-host@c122dfd48228`): `sluice
-/// daemon`, started in no repository, with `[clones] root` and the refresh
-/// on, takes up a `host.toml` written while it runs that registers a
-/// repository cloned under the root, runs the checks of what the store holds
-/// submitted to it, and lands it. The submission was made from another clone
-/// of the repository, under a host process that passed only when asked and
-/// has ended, so the checks and the landing are the daemon's. The index does
-/// not list that clone, so the daemon finds the work by the registered one
-/// alone. It is one process throughout, and its index lists no repository at
-/// the end.
+/// daemon`, started in no repository, with `[clones] root`, takes up a
+/// `host.toml` written while it runs that registers a repository cloned
+/// under the root, runs the checks of what that drive's store holds
+/// submitted to it, and lands it. The submission was made under a host
+/// process that passed only when asked and has ended, while the drive
+/// registered the repository, so the checks and the landing are the
+/// daemon's. The index does not list the clone, so the daemon finds the work
+/// by the registered one alone, and does nothing with it before. It is one
+/// process throughout, and its index lists no repository at the end.
 #[test]
 fn a_daemon_takes_the_checks_of_a_repository_its_drive_registers() {
     support::in_kit(|kit| {
-        let (origin, d) = on_origin(&kit, "registered-elsewhere");
-        let gate = OnDisk::with_repo(
-            &kit,
-            "registered-box",
-            support::Repo::clone_of(&kit, &origin, "registered-box/atlas"),
-        );
-        // The box's clone, made before the submission: its refresh brings
-        // the head that is submitted.
+        let origin = OnDisk::new(&kit, "registered-origin", POLICY)
+            .repo
+            .bare_origin();
         let root = support::folder(&kit, "registered-box-clones");
-        support::Repo::bare_clone_of(&kit, &origin, &root.join("acme/atlas/atlas.git"));
-        // The key the policy trusts is the box's alone.
-        let theirs = d.config.join("sluice/config.toml");
-        let signing = std::fs::read_to_string(&theirs).unwrap();
-        std::fs::remove_file(&theirs).unwrap();
+        let clone = root.join("acme/atlas/atlas.git");
+        let atlas = support::Repo::bare_clone_of(&kit, &origin, &clone);
+        atlas.git(&["branch", "-q", "--no-track", "main", "origin/main"]);
+        let gate = OnDisk::with_repo(&kit, "registered-box", atlas);
         std::fs::create_dir_all(gate.config.join("sluice")).unwrap();
         std::fs::write(
             gate.config.join("sluice/config.toml"),
-            format!(
-                "{signing}\n[clones]\nroot = {:?}\nrefresh = true\nrefresh_interval = \"1m\"\n",
-                root.display().to_string()
-            ),
+            format!("[clones]\nroot = {:?}\n", root.display().to_string()),
         )
         .unwrap();
+
+        // Written whole beside its place, then moved there.
+        let file = gate.config.join("flume/accounts/acct-1/host.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let written = support::folder(&kit, "registered-box-written").join("host.toml");
+        let registers = || {
+            weir_attach::write_attachment(
+                &written,
+                &weir_attach::Attachment {
+                    host_id: "hst-21fe31dfa154a261626bf854046fd227".into(),
+                    account_id: "acct-1".into(),
+                    cloud_origin: weir_attach::Origin::of_address("http://127.0.0.1:9").unwrap(),
+                    drives: vec![weir_attach::Drive {
+                        id: "d1".into(),
+                        name: None,
+                        stores: vec![sluice_store::drive::STORE.into()],
+                    }],
+                    tools: Default::default(),
+                },
+            )
+            .unwrap();
+            let mut text = std::fs::read_to_string(&written).unwrap();
+            text.push_str("\n[registered_repositories]\nd1 = [\"acme/atlas\"]\n");
+            std::fs::write(&written, text).unwrap();
+            std::fs::rename(&written, &file).unwrap();
+        };
+        registers();
         queued(&gate, "a");
         stopped(&gate);
+        std::fs::remove_file(&file).unwrap();
 
         let nowhere = support::folder(&kit, "registered-box-nowhere");
         let paths = gate.client(&nowhere).paths().clone();
         // The daemon's log is its own, and its index starts empty.
         std::fs::remove_file(paths.dir.join("repositories")).unwrap();
         std::fs::remove_file(paths.log()).unwrap();
-        let main = origin.join("refs/heads/main");
-        let before = std::fs::read_to_string(&main).unwrap_or_default();
+        let main = clone.join("refs/heads/main");
+        let before = std::fs::read_to_string(&main).unwrap();
         let watched = support::Watched::new(&kit);
         let daemon = Resident::start(&gate, &nowhere, "daemon");
-        watched.until_holds(&paths.log(), " started, pid ");
+        watched.until(&paths.socket, true);
         assert_eq!(answering(&gate), Some(daemon.pid()), "{}", daemon.said());
         assert_eq!(
-            std::fs::read_to_string(&main).unwrap_or_default(),
+            std::fs::read_to_string(&main).unwrap(),
             before,
             "landed before a drive registered it"
         );
 
-        // Written whole beside its place, then moved there.
-        let written = support::folder(&kit, "registered-box-written").join("host.toml");
-        weir_attach::write_attachment(
-            &written,
-            &weir_attach::Attachment {
-                host_id: "hst-21fe31dfa154a261626bf854046fd227".into(),
-                account_id: "acct-1".into(),
-                cloud_origin: weir_attach::Origin::of_address("http://127.0.0.1:9").unwrap(),
-                drives: vec![weir_attach::Drive {
-                    id: "d1".into(),
-                    name: None,
-                    stores: vec![sluice_store::drive::STORE.into()],
-                }],
-                tools: Default::default(),
-            },
-        )
-        .unwrap();
-        let mut text = std::fs::read_to_string(&written).unwrap();
-        text.push_str("\n[registered_repositories]\nd1 = [\"acme/atlas\"]\n");
-        std::fs::write(&written, text).unwrap();
-        let file = gate.config.join("flume/accounts/acct-1/host.toml");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::rename(&written, &file).unwrap();
-
+        registers();
         watched.until_other(&main, &before);
-        // Read in the origin itself, so the test calls no remote.
-        let git_dir = format!("--git-dir={}", origin.display());
-        let landed = d.repo.git(&[&git_dir, "ls-tree", "--name-only", "main"]);
+        let landed = gate.repo.git(&["ls-tree", "--name-only", "main"]);
         assert!(landed.lines().any(|f| f == "a.txt"), "{landed}");
         assert!(alive(daemon.pid()), "{}", daemon.said());
         assert_eq!(answering(&gate), Some(daemon.pid()));
