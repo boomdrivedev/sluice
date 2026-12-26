@@ -18,13 +18,13 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use sluice_core::machine::{with_kept, BranchKey, Commit};
-use sluice_core::records::{parse_lines, submission_file, to_line, ResultLine};
+use sluice_core::records::{finished_name, parse_lines, submission_file, to_line, ResultLine};
 use sluice_events::{v8, Event};
-use sluice_seams::connected::{Connected, Signs};
+use sluice_seams::connected::{Connected, Connections, Presence, Signs};
 use sluice_seams::{
     log_kind, Alive, BesideWhy, Brought, Guard, Hand, KeptHere, KeptSubmitter, NextNumber, OpenAct,
-    Own, ReadRefused, ResultAsk, Rev, Signed, SignedRun, Snapshot, State, StoreCommit,
-    TaskProgress, Waits, Written, FINISHED, KEPT_LOGS,
+    Own, ReadRefused, RemoteSaid, RemoteWaits, ResultAsk, Rev, Signed, SignedRun, Snapshot, State,
+    StoreCommit, TaskProgress, Waits, Written, FINISHED, KEPT_LOGS,
 };
 use weir_resident::queues::Tables;
 use weir_resident::store::OpenStore;
@@ -32,6 +32,7 @@ use weir_resident::sync::Backend;
 
 use crate::branch;
 use crate::drive::{Drive, Stores};
+use crate::live::{self, Live};
 use crate::queues::BranchQueues;
 use crate::read;
 
@@ -110,6 +111,9 @@ pub trait Git: Send + Sync {
 #[derive(Default)]
 pub(crate) struct Memory {
     branches: Mutex<BTreeMap<Of, OfBranch>>,
+    /// What each branch of each clone, by the clone's folder, was last found
+    /// to be.
+    found: Mutex<BTreeMap<(String, String), Of>>,
     /// The marker of each host's sign of life as it was first seen, and
     /// when, by the repository and the host.
     beats: Mutex<BTreeMap<(String, String), (String, String)>>,
@@ -145,8 +149,10 @@ impl Memory {
     }
 }
 
-/// A branch of a repository.
-type Of = (String, String);
+/// A branch as this process remembers it: by its repository and its name as
+/// the store has them, whichever clone of the repository works at it. Only a
+/// branch that this computer alone has is of its clone too, by its folder.
+type Of = (Option<String>, BranchKey);
 
 /// What is kept of one branch.
 #[derive(Default)]
@@ -203,6 +209,8 @@ struct Held {
     queues: Arc<BranchQueues>,
     tables: Tables,
     repository: String,
+    /// Who is connected to it; none where no cloud orders it.
+    live: Option<Arc<Live>>,
 }
 
 impl StoreState {
@@ -237,10 +245,11 @@ impl StoreState {
         self.is_whole_in(&drive, &repository)?;
         let store = self.stores.open(&drive)?;
         let queues = self.stores.queues(&drive)?;
+        let live = self.stores.live(&drive)?;
         let tables = store
             .tables()
             .ok_or_else(|| anyhow!("the store {} is shut", drive.store()))?;
-        queues.serve(&self.host, &repository, &self.git, || {
+        queues.serve(&self.host, &repository, (&self.clone, &self.git), || {
             read::branches(&tables, &repository).map_err(unread)
         })?;
         Ok(Held {
@@ -248,6 +257,7 @@ impl StoreState {
             queues,
             tables,
             repository,
+            live,
         })
     }
 
@@ -315,8 +325,12 @@ impl StoreState {
         })
     }
 
+    /// What `of` makes of what this process keeps of `branch`.
     fn kept<T>(&self, branch: &str, of: impl FnOnce(&mut OfBranch) -> T) -> T {
-        let at = (self.clone_name(), branch.to_string());
+        self.kept_of(self.lock_of(branch), of)
+    }
+
+    fn kept_of<T>(&self, at: Of, of: impl FnOnce(&mut OfBranch) -> T) -> T {
         of(locked(&self.stores.memory.branches).entry(at).or_default())
     }
 
@@ -324,8 +338,40 @@ impl StoreState {
         self.clone.to_string_lossy().into_owned()
     }
 
+    /// What this process remembers `branch` by. While its store or its policy
+    /// does not read it is as it was last found, or this clone's alone, since
+    /// what refused the read is remembered too.
     fn lock_of(&self, branch: &str) -> Of {
-        (self.clone_name(), branch.into())
+        let here = (self.clone_name(), branch.to_string());
+        let key = self.held().and_then(|held| self.key(&held, branch));
+        let mut found = locked(&self.stores.memory.found);
+        match key {
+            Ok(key) => {
+                let of = self.of(key);
+                found.insert(here, of.clone());
+                of
+            }
+            Err(_) => found.get(&here).cloned().unwrap_or_else(|| {
+                let key = BranchKey::with_remote(&self.repository, branch);
+                (Some(here.0), key)
+            }),
+        }
+    }
+
+    fn of(&self, key: BranchKey) -> Of {
+        (key.owner.is_some().then(|| self.clone_name()), key)
+    }
+
+    /// The hosts that are connected to `held`'s store beside this one; none
+    /// where that is not known.
+    fn others(&self, held: &Held) -> BTreeMap<String, sluice_seams::connected::Host> {
+        let now = held.live.as_ref().map(|l| l.connected(&self.host, true));
+        let Some(Connected::Here(here)) = now else {
+            return BTreeMap::new();
+        };
+        let mut hosts = here.hosts;
+        hosts.remove(&self.host);
+        hosts
     }
 
     fn hold(&self, of: Of) -> Box<dyn Guard> {
@@ -335,27 +381,46 @@ impl StoreState {
         })
     }
 
-    /// What this computer alone keeps of `branch`: the submitters that it
-    /// wrote for this clone, and what its memory holds.
-    fn kept_here(&self, branch: &str, submitters: Vec<v8::SubmitterKept>) -> KeptHere {
-        let clone = self.clone_name();
-        let own = submitters.into_iter().filter(|s| s.repository.0 == clone);
+    /// What this computer alone keeps of the branch `key`, whose documents
+    /// are `files`: the submitters that it wrote for each clone of the
+    /// repository, or of a branch that it alone has for this clone, and what
+    /// its memory holds.
+    fn kept_here(
+        &self,
+        held: &Held,
+        key: &BranchKey,
+        files: &BTreeMap<String, Vec<u8>>,
+        submitters: Vec<v8::SubmitterKept>,
+    ) -> KeptHere {
+        let clones = match key.owner {
+            Some(_) => BTreeSet::from([self.clone_name()]),
+            None => held.queues.folders(&held.repository),
+        };
+        let mut kept = BTreeMap::new();
+        for s in submitters {
+            let Some(submission) = u64::try_from(s.submission.0).ok() else {
+                continue;
+            };
+            // Two clones can have expected one number, which one of them got.
+            let other = kept.contains_key(&submission);
+            if !clones.contains(&s.repository.0)
+                || (other && head_of(files, submission).as_ref() != Some(&s.head.0))
+            {
+                continue;
+            }
+            let by = KeptSubmitter {
+                submission,
+                head: Rev::new(s.head.0),
+                session: s.session.0,
+                path: s.worktree.0,
+                trace: s.trace.0,
+                span: s.span.0,
+            };
+            kept.insert(submission, by);
+        }
         KeptHere {
-            submitters: own
-                .filter_map(|s| {
-                    let submission = u64::try_from(s.submission.0).ok()?;
-                    let kept = KeptSubmitter {
-                        submission,
-                        head: Rev::new(s.head.0),
-                        session: s.session.0,
-                        path: s.worktree.0,
-                        trace: s.trace.0,
-                        span: s.span.0,
-                    };
-                    Some((submission, kept))
-                })
-                .collect(),
-            waits_behind: self.kept(branch, |kept| kept.waits_behind.clone()),
+            submitters: kept,
+            waits_behind: self.kept_of(self.of(key.clone()), |kept| kept.waits_behind.clone()),
         }
     }
 
@@ -470,7 +535,7 @@ impl StoreState {
         if key.owner.is_some() {
             self.of_this_clone(branch, &snapshot.files, &submitters)?;
         }
-        let kept = self.kept_here(branch, submitters);
+        let kept = self.kept_here(&held, &key, &snapshot.files, submitters);
         with_kept(&mut snapshot.files, &self.host, &kept);
         Ok(snapshot)
     }
@@ -484,6 +549,15 @@ fn numbers(files: &BTreeMap<String, Vec<u8>>) -> BTreeSet<u64> {
         number.strip_suffix(".json")?.parse().ok()
     };
     files.keys().filter_map(number).collect()
+}
+
+/// The head of the submission `number` among `files`, the documents of a
+/// branch.
+fn head_of(files: &BTreeMap<String, Vec<u8>>, number: u64) -> Option<String> {
+    let live = files.get(&submission_file(number));
+    let body = live.or_else(|| files.get(&finished_name(number)))?;
+    let body: serde_json::Value = serde_json::from_slice(body).ok()?;
+    Some(body["head"].as_str()?.into())
 }
 
 fn unread(why: String) -> anyhow::Error {
@@ -573,6 +647,18 @@ fn submitter_kept(clone: &str, branch: &str, submitter: KeptSubmitter) -> Event 
         trace: v8::TraceOrNone(submitter.trace),
         worktree: v8::HostPathOrNone(submitter.path),
     })
+}
+
+/// The answer of who is connected, by the branches of one clone. A branch that
+/// cannot be read is of a store that cannot be reached.
+impl Connections for StoreState {
+    fn connected(&self, branch: &str) -> Connected {
+        State::connected(self, branch).unwrap_or(Connected::Unknown)
+    }
+
+    fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
+        self.stores.on_change(tell);
+    }
 }
 
 impl State for StoreState {
@@ -880,16 +966,55 @@ impl State for StoreState {
     fn connected(&self, branch: &str) -> Result<Connected> {
         let held = self.held()?;
         let key = self.key(&held, branch)?;
-        let alone = key.owner.is_some() || matches!(held.store.backend(), Backend::None);
-        Ok(match alone {
-            true => Connected::Alone,
-            // The cloud's word of who is there does not reach this store yet,
-            // so nobody is known to be gone.
-            false => Connected::Unknown,
+        let Some(live) = held.live.as_ref().filter(|_| key.owner.is_none()) else {
+            return Ok(Connected::Alone);
+        };
+        let lead = read::doc(&held.tables, &key).map_err(unread)?.lead;
+        let mut now = live.connected(&self.host, lead.is_some_and(|lead| lead != self.host));
+        if let Connected::Here(here) = &mut now {
+            // Each count is told by the name that this clone has the
+            // repository under, that of the one entry for all of them too.
+            for there in here.hosts.values_mut() {
+                if let Some(barred) = live::barred_from(there, &held.repository) {
+                    there.barred.insert(self.repository.clone(), barred);
+                }
+            }
+        }
+        Ok(now)
+    }
+
+    fn connected_anew(&self, branch: &str) -> Result<Connected> {
+        let held = self.held()?;
+        let live = held.live.as_ref();
+        let live = live.filter(|_| !matches!(self.git.remote(branch), Ok(None)));
+        let anew = live.is_none_or(|live| self.stores.block_on(live.ask()));
+        Ok(match State::connected(self, branch)? {
+            Connected::Here(_) if !anew => Connected::Unknown,
+            now => now,
         })
     }
 
+    fn remote_said(&self, branch: &str, said: RemoteSaid) -> Result<()> {
+        let held = self.held()?;
+        let key = self.key(&held, branch)?;
+        if key.owner.is_none() {
+            held.queues.remote_said(&key, &self.clone, said);
+            held.live.iter().for_each(|live| live.wake());
+        }
+        Ok(())
+    }
+
+    fn remote_waits(&self, branch: &str, lease: Duration) -> Result<RemoteWaits> {
+        let held = self.held()?;
+        let key = self.key(&held, branch)?;
+        Ok(held.queues.remote_waits(&key, &self.clone, lease))
+    }
+
     fn shows(&self, alive: Alive) -> Result<()> {
+        let held = self.held()?;
+        if let Some(live) = &held.live {
+            live.shows(&held.repository, alive.clone());
+        }
         let of = (self.repository.clone(), self.host.clone());
         let mut shown = locked(&self.stores.memory.shown);
         let count = shown.get(&of).map_or(0, |(count, _)| count + 1);
@@ -897,22 +1022,43 @@ impl State for StoreState {
         Ok(())
     }
 
+    /// This computer's own, and of each other host that is connected what it
+    /// says of itself, which the time that the cloud last saw it tells apart.
     fn beats(&self) -> Result<BTreeMap<String, (String, Alive)>> {
+        let others = self.others(&self.held()?);
         let shown = locked(&self.stores.memory.shown);
         let of_repository = shown.iter().filter(|((of, _), _)| *of == self.repository);
         let beats = of_repository.map(|((_, host), (count, alive))| {
             let marker = count.to_string();
             (host.clone(), (marker, alive.clone()))
         });
-        Ok(beats.collect())
+        let others = others.iter().map(|(name, there)| {
+            let beat = (there.last_seen_at.clone(), live::alive(name, there));
+            (name.clone(), beat)
+        });
+        Ok(others.chain(beats).collect())
     }
 
+    /// Of another host of a store that a cloud orders, the connection says how
+    /// long it is missed: none where it is there or nobody knows, and else no
+    /// beat, since then.
     fn observed_beat(&self, host: &str) -> Result<Option<(String, String)>> {
+        let live = self.held()?.live.filter(|_| host != self.host);
+        if let Some(live) = live {
+            let since = match live.connected(&self.host, true).of(host) {
+                Presence::NotConnected { unseen } => Some(self.stores.ago(unseen)),
+                _ => None,
+            };
+            return Ok(since.map(|since| (String::new(), since)));
+        }
         let of = (self.repository.clone(), host.to_string());
         Ok(locked(&self.stores.memory.beats).get(&of).cloned())
     }
 
     fn observe_beat(&self, host: &str, marker: &str, at: &str) -> Result<()> {
+        if host != self.host && self.held()?.live.is_some() {
+            return Ok(());
+        }
         let of = (self.repository.clone(), host.to_string());
         locked(&self.stores.memory.beats).insert(of, (marker.into(), at.into()));
         Ok(())
@@ -1048,3 +1194,6 @@ impl State for StoreState {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

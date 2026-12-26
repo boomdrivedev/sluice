@@ -72,6 +72,7 @@ use crate::{host_events, identifiers, tables};
 use weir_resident::queues::Tables;
 
 use crate::files::HostFiles;
+use crate::live::{Links, Live, Tells};
 use crate::previewed::{lacking, reason, say, Act, OfPreview, Says};
 use crate::queues::{BranchQueues, Clock};
 use crate::state::{locked, Memory};
@@ -682,6 +683,9 @@ impl AsksWatch {
 struct Opened {
     store: Arc<OpenStore>,
     queues: Option<Arc<BranchQueues>>,
+    /// Who is connected to the store's object in the cloud; none for a store
+    /// that no cloud orders.
+    live: Option<Arc<Live>>,
 }
 
 impl Opened {
@@ -735,6 +739,10 @@ pub struct Stores {
     releasing: Mutex<std::collections::BTreeSet<String>>,
     /// The time a decline or an ask's end names when it is committed.
     clock: Clock,
+    /// What gives each store's connection to its object in the cloud.
+    links: Option<Links>,
+    /// Who is told of a change of who is connected to any of the stores.
+    tells: Tells,
     /// The drives whose deliveries are held for one act, and the wait for a
     /// hold to be let go: one for the host process, whichever binding holds
     /// it ([`crate::deliveries::StoreDeliveries`]).
@@ -770,6 +778,8 @@ impl Stores {
             refused: Mutex::default(),
             releasing: Mutex::default(),
             clock: Arc::new(chrono::Utc::now),
+            links: None,
+            tells: Tells::default(),
             holds: Arc::default(),
             memory: Memory::default(),
         }
@@ -798,6 +808,21 @@ impl Stores {
     pub fn saying(mut self, say: impl Fn(&str) + Send + Sync + 'static) -> Stores {
         self.say = Box::new(say);
         self
+    }
+
+    /// The same stores, each that syncs reading who is connected to its
+    /// object in the cloud over what `links` gives. Without it nobody is
+    /// known to be there or gone.
+    pub fn linked(mut self, links: Links) -> Stores {
+        self.links = Some(links);
+        self
+    }
+
+    /// Calls `tell` after each change of who is connected to any store of
+    /// these, now or opened later, as
+    /// [`sluice_seams::connected::Connections::on_change`] says.
+    pub fn on_change(&self, tell: Arc<dyn Fn() + Send + Sync>) {
+        locked(&self.tells).push(tell);
     }
 
     /// The same stores, each drive's but `local`'s synced while a
@@ -1208,6 +1233,12 @@ impl Stores {
         self.store(&Of::Drive(drive.clone()))
     }
 
+    /// Who is connected to `drive`'s store, opened where it is not; none for
+    /// a store that no cloud orders.
+    pub(crate) fn live(&self, drive: &Drive) -> Result<Option<Arc<Live>>> {
+        Ok(self.opened(&Of::Drive(drive.clone()))?.live)
+    }
+
     /// The queues of the branches of `drive`'s store, opened where it is not.
     pub(crate) fn queues(&self, drive: &Drive) -> Result<Arc<BranchQueues>> {
         let opened = self.opened(&Of::Drive(drive.clone()))?;
@@ -1237,6 +1268,12 @@ impl Stores {
     /// to them names as its time.
     pub fn now(&self) -> String {
         crate::queues::now(&self.clock)
+    }
+
+    /// The stores' clock as it was `long` ago, as a store's time.
+    pub(crate) fn ago(&self, long: Duration) -> String {
+        let clock = self.clock.clone();
+        crate::queues::now(&(Arc::new(move || clock() - long) as Clock))
     }
 
     /// Whether this process asks of `what` for the first time, for what it
@@ -1398,7 +1435,20 @@ impl Stores {
                 }
             }
         };
-        let opened = Opened { store, queues };
+        let synced = queues.as_ref().filter(|_| backend != Backend::None);
+        let live = synced.map(|queues| {
+            let link = self.links.as_ref().and_then(|links| links(of.id(), &store));
+            // What it spawns runs on the resident's runtime.
+            let _entered = self.runtime.enter();
+            let live = Arc::new(Live::new(link, self.tells.clone()));
+            queues.follow(&live);
+            live
+        });
+        let opened = Opened {
+            store,
+            queues,
+            live,
+        };
         open.insert(of.clone(), opened.clone());
         Ok(opened)
     }

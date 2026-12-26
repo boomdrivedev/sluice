@@ -411,6 +411,9 @@ fn a_hosts_runs_count_only_where_the_branch_lists_its_key() {
         assert!(!host(&world, &a).lists_own("main", &main).unwrap());
         let unnamed = host_signing(&world, &a, Some(signing(kit.state(), "other", &ka)));
         assert!(!unnamed.lists_own("main", &main).unwrap(), "no signer");
+        let named = ka.public_key().fingerprint(ssh_key::HashAlg::Sha256);
+        assert_eq!(git.key_fingerprint(), Some(named.to_string()));
+        assert_eq!(host(&world, &a).key_fingerprint(), None);
         assert_eq!(lists_read(&git), 2, "one read of each branch's list");
         assert!(git.lists_own("main", &main).unwrap());
         assert_eq!(lists_read(&git), 2, "no read again at a revision read");

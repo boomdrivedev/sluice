@@ -7,7 +7,8 @@
 //! it made ([`BranchQueues::work`]): weir says when it is to be looked at or
 //! made, how long it may take, and that its end is recorded.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -16,12 +17,15 @@ use livestore_schema::EventInput;
 use sluice_core::line::Line;
 use sluice_core::machine::act::within;
 use sluice_core::machine::landing::BranchRead;
+use sluice_core::machine::lead::{Barred, Waited};
 use sluice_core::machine::{
     log, new_id, Branch, BranchKey, Commit, Decided, Job, Machine, Outcome, Refusal, Request, Turn,
 };
 use sluice_events::Event;
 use sluice_seams::event_refused::EventRefused;
-use sluice_seams::{ActCame, Brought, Hand, Looked, OpenAct, Own, Pushing, Rev, Snapshot};
+use sluice_seams::{
+    ActCame, Brought, Hand, Looked, OpenAct, Own, Pushing, RemoteSaid, RemoteWaits, Rev, Snapshot,
+};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use weir_bounded::Halt;
@@ -34,6 +38,7 @@ use weir_resident::tasks::Tasks;
 
 use crate::branch::{branch_of, stands};
 use crate::drive::{self, SPOKEN};
+use crate::live::{Live, Look};
 use crate::read;
 use crate::state::{locked, Git};
 
@@ -232,9 +237,18 @@ impl Drop for Desk {
     }
 }
 
-/// What reads the branches of each repository on this computer, by the name
-/// that the store has it under.
-type Clones = Arc<Mutex<BTreeMap<String, Arc<dyn Git>>>>;
+/// A clone of a repository on this computer.
+struct CloneHere {
+    folder: PathBuf,
+    git: Arc<dyn Git>,
+    /// What its remote refused to it.
+    barred: Barred,
+}
+
+/// The clones of each repository that this process served, the last served at
+/// the end, by the name that the store has the repository under. One whose
+/// folder went stays named, and does nothing.
+type Clones = Arc<Mutex<BTreeMap<String, Vec<CloneHere>>>>;
 
 /// What makes the acts of the branches: the threads that work at them, and
 /// for a read of a branch its clone.
@@ -251,7 +265,11 @@ impl BranchActs {
         landed: Option<Rev>,
         running: &Running,
     ) -> Option<BranchRead> {
-        let git = locked(&self.clones).get(&branch.repository).cloned()?;
+        let git = {
+            let clones = locked(&self.clones);
+            let mut clones = clones.get(&branch.repository)?.iter().rev();
+            clones.find(|c| c.folder.exists())?.git.clone()
+        };
         let name = branch.branch.clone();
         let read = move |_: &Halt| -> Result<Option<BranchRead>> {
             let Some(tip) = git.tip(&name)? else {
@@ -300,6 +318,8 @@ pub(crate) struct BranchQueues {
     owns: Owns,
     desks: Arc<Desks>,
     clones: Clones,
+    /// When these queues opened, which the waits after a refusal count from.
+    opened: tokio::time::Instant,
     /// Moved by each event that stands.
     stood: watch::Receiver<u64>,
     /// What each branch was before the first of its decisions that wait for
@@ -358,24 +378,38 @@ impl BranchQueues {
             owns,
             desks,
             clones,
+            opened: tokio::time::Instant::now(),
             stood,
             settled: Mutex::default(),
         })
     }
 
     /// This process works at the branches of `repository` on `host` from here
-    /// on, and reads them through `git`. The first time, each of `branches`
-    /// gets the acts that a stopped process left, and news.
+    /// on, and reads them through `git`, the clone in `folder`, beside each
+    /// other clone of it. The first time, each of `branches` gets the acts
+    /// that a stopped process left, and news.
     pub(crate) fn serve(
         &self,
         host: &str,
         repository: &str,
-        git: &Arc<dyn Git>,
+        (folder, git): (&Path, &Arc<dyn Git>),
         branches: impl FnOnce() -> Result<Vec<BranchKey>>,
     ) -> Result<()> {
         self.host.get_or_init(|| host.into());
-        let before = locked(&self.clones).insert(repository.into(), git.clone());
-        if before.is_none() {
+        let first = {
+            let mut clones = locked(&self.clones);
+            let first = !clones.contains_key(repository);
+            let clones = clones.entry(repository.into()).or_default();
+            let known = clones.iter().position(|c| c.folder == folder);
+            let barred = known.map(|at| clones.remove(at).barred);
+            clones.push(CloneHere {
+                folder: folder.into(),
+                git: git.clone(),
+                barred: barred.unwrap_or_default(),
+            });
+            first
+        };
+        if first {
             // Whoever reads the state first can be off the runtime.
             let _entered = self.runtime.enter();
             for branch in branches()? {
@@ -384,6 +418,113 @@ impl BranchQueues {
             }
         }
         Ok(())
+    }
+
+    /// The folder of each clone of `repository` that this process served.
+    pub(crate) fn folders(&self, repository: &str) -> BTreeSet<String> {
+        let clones = locked(&self.clones);
+        let clones = clones.get(repository).into_iter().flatten();
+        clones
+            .map(|c| c.folder.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// The remote of `branch` said `said` to a push from the clone in `folder`.
+    pub(crate) fn remote_said(&self, branch: &BranchKey, folder: &Path, said: RemoteSaid) {
+        let now = self.opened.elapsed();
+        let (repository, name) = (&branch.repository, &branch.branch);
+        let mut clones = locked(&self.clones);
+        let mut clones = clones.get_mut(repository).into_iter().flatten();
+        let Some(clone) = clones.find(|c| c.folder == folder) else {
+            return;
+        };
+        match said {
+            RemoteSaid::Unreached => clone.barred.unreached(repository, now),
+            RemoteSaid::LeadRefused => clone.barred.refused(repository, name, now),
+            RemoteSaid::Answered => clone.barred.answered(repository),
+            RemoteSaid::LeadMoved => clone.barred.moved(repository, name),
+        }
+    }
+
+    /// What the clone in `folder` waits for before it asks the remote of
+    /// `branch` again.
+    pub(crate) fn remote_waits(
+        &self,
+        branch: &BranchKey,
+        folder: &Path,
+        lease: Duration,
+    ) -> RemoteWaits {
+        let now = self.opened.elapsed();
+        let (repository, name) = (&branch.repository, &branch.branch);
+        let clones = locked(&self.clones);
+        let mut clones = clones.get(repository).into_iter().flatten();
+        let clone = clones.find(|c| c.folder == folder);
+        clone.map_or_else(RemoteWaits::default, |clone| {
+            let of_ref = clone.barred.of_ref(repository, name, lease, now);
+            RemoteWaits {
+                remote: !clone.barred.may_ask(repository, lease, now),
+                lead_ref: of_ref.map(|waited| waited == Waited::Ended),
+            }
+        })
+    }
+
+    /// Has `live` follow these branches until the queues shut.
+    pub(crate) fn follow(self: &Arc<Self>, live: &Arc<Live>) {
+        // The scope that [`BranchQueues::shut`] stops ends what holds these.
+        let queues = self.clone();
+        live.serve(&self.tasks, move || queues.look(), self.stood.clone());
+    }
+
+    /// What the branches here ask of the list of the connected hosts, and
+    /// what this computer can not push to.
+    fn look(&self) -> Result<Look> {
+        let Some(host) = self.host.get() else {
+            return Ok(Look::default());
+        };
+        let unread = |why: String| anyhow!("{why}");
+        let tables = self.store.tables();
+        let tables = tables.ok_or_else(|| anyhow!("the store is shut"))?;
+        let (mut counts, mut unled) = (false, false);
+        // Those that this computer leads by the store's events.
+        let mut led = BTreeSet::new();
+        for repository in read::repositories(&tables).map_err(unread)? {
+            for branch in read::branches(&tables, &repository).map_err(unread)? {
+                if branch.owner.is_some() {
+                    continue;
+                }
+                let files = read::live_files(&tables, &branch).map_err(unread)?;
+                let line = Line::load(&branch.branch, Snapshot { version: 0, files })?;
+                match line.doc.lead.as_deref() {
+                    Some(lead) if lead != host => {
+                        counts |= work_waits(&line);
+                        continue;
+                    }
+                    Some(_) => drop(led.insert(repository.clone())),
+                    None => {}
+                }
+                let term = self.own(&branch).term;
+                match term.is_some_and(|t| line.doc.named.leads(self.store.client_id(), t)) {
+                    true => counts |= given_out(&line, host),
+                    false => unled = true,
+                }
+            }
+        }
+        let clones = locked(&self.clones);
+        let pushes = |repository: &String| {
+            let clones = clones.get(repository).into_iter().flatten();
+            let mut there = clones.filter(|c| c.folder.exists());
+            there.any(|c| !c.barred.repositories().contains(&repository.as_str()))
+        };
+        let of_all = led.iter().chain(clones.keys());
+        let unpushable = of_all.filter(|r| !pushes(r)).cloned().collect();
+        let mut gits = clones.values().flatten().rev();
+        Ok(Look {
+            counts,
+            unled,
+            host: Some(host.clone()),
+            signer_key: gits.find_map(|c| c.git.key_fingerprint()),
+            unpushable,
+        })
     }
 
     /// Writes `commit` to `branch` in a turn of its own, all or none. False
@@ -564,6 +705,27 @@ impl BranchQueues {
             tracing::warn!("{running}");
         }
     }
+}
+
+/// Work waits on the branch of `line`: a submission, a combination under test,
+/// a landing or checks that somebody asked for.
+fn work_waits(line: &Line) -> bool {
+    line.subs.values().any(|s| !s.state.is_out())
+        || line.doc.candidates.iter().any(|c| c.state.under_test())
+        || line.doc.landing.is_some()
+        || line.doc.asked.iter().any(|a| !a.ended())
+}
+
+/// A host other than `host` holds a run of the branch of `line`. A pool's job
+/// is no host.
+fn given_out(line: &Line, host: &str) -> bool {
+    let doc = &line.doc;
+    let runs = doc.candidates.iter().flat_map(|c| &c.runs);
+    let mut runs = runs.chain(doc.asked.iter().flat_map(|a| &a.runs));
+    runs.any(|run| {
+        let by = run.holder().filter(|by| !run.state.done() && *by != host);
+        by.is_some_and(|by| !by.starts_with("pool/"))
+    })
 }
 
 /// A decision of a branch that waits for the store's order.
