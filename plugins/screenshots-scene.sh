@@ -7,8 +7,8 @@
 #
 #   screenshots-scene.sh [--fast] <new dir>   build it and print "ready" once
 #                                             the scene holds; the driver
-#                                             keeps running, its pid in
-#                                             <dir>/driver.pid
+#                                             keeps running, <dir>/driver.pid
+#                                             its pid, start and boot
 #   screenshots-scene.sh --teardown <dir>     stop the driver and sluice's
 #                                             host process, remove <dir>
 #   screenshots-scene.sh --check              the gate's check: the sluice
@@ -33,26 +33,73 @@ ended() { # ended <pid>: wait for the process to end, up to 30 seconds
   done
 }
 
+# A pid is given out again, so nothing is ended by one alone: a file names a
+# process by its pid, its start in seconds since the epoch and the machine's
+# boot, as sluice's own pgid files do.
+boot() { sysctl -n kern.bootsessionuuid 2>/dev/null || cat /proc/sys/kernel/random/boot_id; }
+
+started() { # started <pid>: when it started, from how long it has run; fails where it doesn't run
+  local ran
+  ran=$(ps -o etime= -p "$1" 2>/dev/null | tr -d ' ')
+  [ -n "$ran" ] || return 1
+  echo "$ran" | awk -v now="$(date +%s)" '{ # [[days-]hours:]minutes:seconds
+    days = 0
+    if (split($0, d, "-") == 2) { days = d[1]; $0 = d[2] }
+    n = split($0, t, ":"); s = 0
+    for (i = 1; i <= n; i++) s = s * 60 + t[i]
+    print now - s - days * 86400
+  }'
+}
+
+still() { # still <pid> <start> <boot>: whether it is that process; ps rounds, so within 2 seconds
+  local at
+  [ $# -eq 3 ] && [ "$3" = "$(boot)" ] || return 1
+  case $2 in '' | *[!0-9]*) return 1 ;; esac
+  at=$(started "$1") || return 1
+  [ $((at - $2)) -le 2 ] && [ $(($2 - at)) -le 2 ]
+}
+
+end_group() { # end_group <pgid file>: end the group while a process the file names runs in it
+  local group start boot pid at
+  {
+    read -r group start boot || return 0
+    pid=$group at=$start
+    while :; do
+      # shellcheck disable=SC2086 # an empty boot is no word, which still refuses
+      if still "$pid" "$at" $boot && [ "$(ps -o pgid= -p "$pid" | tr -d ' ')" = "$group" ]; then
+        kill -TERM -- "-$group" 2>/dev/null || true
+        return 0
+      fi
+      read -r pid at || return 0
+    done
+  } <"$1"
+}
+
 teardown() {
-  local dir=$1 p
+  local dir=$1 p named
   for p in driver check; do
     [ -f "$dir/$p.pid" ] || continue
-    pkill -P "$(cat "$dir/$p.pid")" 2>/dev/null || true
-    kill "$(cat "$dir/$p.pid")" 2>/dev/null || true
+    named=$(cat "$dir/$p.pid")
     rm -f "$dir/$p.pid"
+    # shellcheck disable=SC2086 # its three words
+    still $named || continue
+    pkill -P "${named%% *}" 2>/dev/null || true
+    kill "${named%% *}" 2>/dev/null || true
   done
   # sluice's host process for the scene's state, which the commands above
   # started: while the queue has work in play it lives on and starts runs,
-  # so it ends before anything is removed. Its pid is in its version file.
-  local pid
-  pid=$(jq -r '.pid // empty' "$dir/state/sluice/host/version" 2>/dev/null || true)
-  if [ -n "$pid" ]; then
+  # so it ends before anything is removed. Its version file holds its pid and
+  # when it began to answer, which no later process of that pid started before.
+  local pid since at
+  read -r pid since < <(jq -r '"\(.pid) \(.since | sub("\\.[0-9]+"; "") | fromdateiso8601)"' \
+    "$dir/state/sluice/host/version" 2>/dev/null) || true
+  if [ -n "$pid" ] && at=$(started "$pid") && [ "$at" -le $((since + 1)) ]; then
     kill "$pid" 2>/dev/null || true
     ended "$pid"
   fi
   # The candidates' runs and the agent's, each its own process group.
   for g in "$dir"/shop/.git/sluice/.runs/*/pgid "$dir"/shop/.git/sluice/.runs/*/*/pgid; do
-    [ -f "$g" ] && kill -TERM -- "-$(cat "$g")" 2>/dev/null || true
+    if [ -f "$g" ]; then end_group "$g"; fi
   done
   # Each run's supervisor writes the run's result once its group has
   # ended: wait for it before removing where it writes.
@@ -241,7 +288,7 @@ git worktree add -q -b unit/inventory-sync "$F" main
 git -C "$F" add -A
 git -C "$F" commit -qm "api: inventory sync"
 (cd "$F" && SLUICE_AGENT=inventory-sync sluice exec main) </dev/null >>"$ROOT/check.log" 2>&1 &
-echo $! >"$ROOT/check.pid"
+echo "$! $(started $!) $(boot)" >"$ROOT/check.pid"
 checking() { # the agent's check with three tasks passed and one running
   sluice overview --json | jq -e '
     ([.sessions[] | select(.branch == "main") | .run.tasks // empty] | first // []) as $k |
@@ -272,7 +319,7 @@ submit search-index "ui: search index" sh -c 'echo "search" >>ui/README.md' >/de
   sluice step main || echo "round failed"
   sleep 2
 done) </dev/null >>"$ROOT/driver.log" 2>&1 &
-echo $! >"$ROOT/driver.pid"
+echo "$! $(started $!) $(boot)" >"$ROOT/driver.pid"
 
 # Ready: the check as above; #C under test alone with three tasks passed and one running, #D queued, so the agent's
 # check holds the queue back; the blame and the landing recent. The room is read by its four counts alone, beside which
