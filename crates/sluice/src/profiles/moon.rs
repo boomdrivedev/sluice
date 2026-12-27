@@ -43,13 +43,12 @@ use sluice_seams::{
     Source, TaskProgress, TaskResult, TaskState, TasksHeld, Through,
 };
 
-use super::checks::{cold_tests, failed, judged, not_run_reason, printed, Context, Plan};
+use super::checks::{
+    cold_tests, failed, judged, not_run_reason, printed, signalled_reason, Context, Plan,
+};
 
 /// The run report, relative to the place.
 const REPORT: &str = ".moon/cache/runReport.json";
-
-/// The exits a shell gives for a command that INT, KILL or TERM ended.
-const SHELL_SIGNAL_EXITS: [i32; 3] = [130, 137, 143];
 
 /// What starts each of moon's checkpoint lines in a run's output.
 const CHECKPOINT: &str = "\u{25AE}\u{25AE}\u{25AE}\u{25AE} ";
@@ -1356,18 +1355,10 @@ impl<'a> Action<'a> {
         if self.status != Some("failed") || self.tried != Some("failed") {
             return None;
         }
-        match self.exit {
-            None => Some(
-                "moon reports a fail with no exit, as for a check that a signal ended: \
-                 it was not judged"
-                    .to_string(),
-            ),
-            Some(code) if SHELL_SIGNAL_EXITS.contains(&code) => Some(format!(
-                "exited {code}, as a shell does when a signal ended its command: \
-                 it was not judged"
-            )),
-            Some(_) => None,
-        }
+        signalled_reason(
+            self.exit,
+            "moon reports a fail with no exit, as for a check that a signal ended",
+        )
     }
 
     /// It ran and failed, with a hash, a failure moon allows not and one

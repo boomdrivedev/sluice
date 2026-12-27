@@ -3623,18 +3623,25 @@ fn killed_for_memory(mut report: RunReport, kill: &crate::cgroups::MemoryKill) -
 /// The `command` runner's one check: its key is the command and the
 /// candidate, its outcome the exit, and its figures the whole run's; a run
 /// ended by its time limit observed nothing, and an exit `[tests] not_run`
-/// names judged nothing.
+/// names, or an end by a signal, judged nothing
+/// (`a-check-the-run-did-not-judge-has-no-outcome`). One the memory killer
+/// ended is left to its words ([`killed_for_memory`]).
 fn command_result(meta: &Meta, ended: &Ended) -> (Vec<TaskResult>, Vec<NotRun>) {
     if ended.timed_out {
         return (Vec::new(), Vec::new());
     }
-    if let Some(code) = ended.exit.filter(|c| meta.not_run.contains(c)) {
+    let not_judged = match ended.exit.filter(|c| meta.not_run.contains(c)) {
+        Some(code) => Some(not_run_reason(code)),
+        None if ended.memory_kill.is_some() => None,
+        None => command_signalled(ended),
+    };
+    if let Some(reason) = not_judged {
         let not_run = meta
             .targets
             .iter()
             .map(|t| NotRun {
                 task: t.clone(),
-                reason: not_run_reason(code),
+                reason: reason.clone(),
                 key: None,
                 file: None,
             })
@@ -3687,6 +3694,33 @@ fn could_not_start(meta: &Meta, why: &str) -> Vec<NotRun> {
 /// Why a check that exited `code` could not run.
 pub fn not_run_reason(code: i32) -> String {
     format!("exited {code}, which [tests] not_run names: it could not run here")
+}
+
+/// The exits a shell gives for a command that INT, KILL or TERM ended.
+const SHELL_SIGNAL_EXITS: [i32; 3] = [130, 137, 143];
+
+/// Why a check that a signal ended was not judged: one with no exit, which
+/// `no_exit` says in its runner's words, or with the exit a shell between
+/// them gives for the signal. `None` for every other exit.
+pub fn signalled_reason(exit: Option<i32>, no_exit: &str) -> Option<String> {
+    let how = match exit {
+        None => no_exit.to_string(),
+        Some(code) if SHELL_SIGNAL_EXITS.contains(&code) => {
+            format!("exited {code}, as a shell does when a signal ended its command")
+        }
+        Some(_) => return None,
+    };
+    Some(format!("{how}: it was not judged"))
+}
+
+/// Why the `command` runner's check was not judged, where a signal ended
+/// it. sluice started the command itself, so it names the signal.
+fn command_signalled(ended: &Ended) -> Option<String> {
+    match (ended.exit, ended.signal) {
+        (None, None) => None,
+        (None, Some(signal)) => signalled_reason(None, &format!("ended by signal {signal}")),
+        (exit, _) => signalled_reason(exit, ""),
+    }
 }
 
 /// Milliseconds between two RFC 3339 times, the command runner's time for its
@@ -3926,6 +3960,57 @@ mod tests {
         assert!(not_run.is_empty());
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].outcome, Outcome::Fail);
+    }
+
+    /// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`: a command
+    /// that a signal ended, or that gave the exit a shell gives for one, has
+    /// no outcome, saying which. Any other exit is a fail, and a command that
+    /// its time limit ended is left to the limit, whatever signal ended it.
+    #[test]
+    fn a_command_a_signal_ended_is_not_judged() {
+        let m = meta(&["make test"], &[]);
+        let by = |signal| Ended {
+            signal: Some(signal),
+            ..ended(None, false, None)
+        };
+        let shell = |code| ended(Some(code), false, None);
+        for (e, how) in [
+            (by(15), "ended by signal 15"),
+            (by(9), "ended by signal 9"),
+            (by(11), "ended by signal 11"),
+            (
+                shell(130),
+                "exited 130, as a shell does when a signal ended its command",
+            ),
+            (
+                shell(137),
+                "exited 137, as a shell does when a signal ended its command",
+            ),
+            (
+                shell(143),
+                "exited 143, as a shell does when a signal ended its command",
+            ),
+        ] {
+            let (results, not_run) = command_result(&m, &e);
+            assert!(results.is_empty(), "{results:?}");
+            let [n] = not_run.as_slice() else {
+                panic!("{not_run:?}");
+            };
+            assert_eq!(n.task, "make test");
+            assert_eq!(n.reason, format!("{how}: it was not judged"));
+        }
+        for code in [1, 101, 127, 139] {
+            let (results, not_run) = command_result(&m, &shell(code));
+            assert!(not_run.is_empty(), "{not_run:?}");
+            assert_eq!(results.len(), 1, "{code}");
+            assert_eq!(results[0].outcome, Outcome::Fail, "{code}");
+        }
+        let limit = Ended {
+            timed_out: true,
+            ..by(15)
+        };
+        let (results, not_run) = command_result(&m, &limit);
+        assert!(results.is_empty() && not_run.is_empty());
     }
 
     /// A run whose system's link moved from one store path to another says

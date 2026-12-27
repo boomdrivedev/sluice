@@ -42,6 +42,16 @@ as before.
   (`a_check_a_signal_ended_is_not_judged` in
   `crates/sluice/src/profiles/moon.rs`)
 
+#### Scenario: A command that a signal ended
+
+- **WHEN** the `command` runner's command is ended by a signal, or exits
+  130, 137 or 143, and neither its time limit nor the kernel's memory
+  killer ended the run
+- **THEN** no result is recorded for the test, and the run lists it as
+  not run, with the signal or the exit and that it was not judged
+  (`a_command_a_signal_ended_is_not_judged` in
+  `crates/sluice/src/profiles/checks.rs`)
+
 #### Scenario: A test that its own time limit ended
 
 - **WHEN** moon's run report gives a test's last try as `timed-out`, with
