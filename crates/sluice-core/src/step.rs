@@ -255,6 +255,9 @@ pub struct JobRead<'a> {
     /// Its results as its sign job signed them, which the run's end records
     /// for each later read to verify again.
     pub signature: Option<&'a SignedRun>,
+    /// Whether its sign job pushed the files that its results name, by the
+    /// policy of its workflow's own commit; `None` where they name none.
+    pub files_pushed: Option<bool>,
 }
 
 /// How a move of a branch's lead to this host came out.
@@ -2720,6 +2723,7 @@ impl Sluice<'_> {
             failed_by: of_asked.into_iter().cloned().collect(),
             at: read.at.map(str::to_string),
             signature: read.signature.cloned(),
+            files_pushed: read.files_pushed,
         };
         let (ended, begun) = self.update(branch, |l| {
             let held = l
@@ -4664,6 +4668,7 @@ impl Sluice<'_> {
                 signed: signed.clone(),
                 list: list.clone(),
                 kept,
+                files_pushed: None,
             })),
         };
         // What the failed run printed, kept while the place still holds
@@ -7914,6 +7919,7 @@ mod tests {
                     settings: Vec::new(),
                     unproven: Vec::new(),
                     quarantine_unread: None,
+                    files_pushed: None,
                 },
                 None,
             )
@@ -8081,6 +8087,7 @@ mod tests {
             settings: Vec::new(),
             unproven: Vec::new(),
             quarantine_unread: None,
+            files_pushed: None,
         };
         let on = |system: &str, run: SystemRun| SystemRun {
             system: Some(system.into()),
@@ -8297,6 +8304,7 @@ mod tests {
             settings: Vec::new(),
             unproven: Vec::new(),
             quarantine_unread: None,
+            files_pushed: None,
         };
         let checks = ["#gate", "a:test", "b:test", "c:test"];
         let c = Candidate {
@@ -8571,6 +8579,7 @@ mod tests {
             settings: Vec::new(),
             unproven: Vec::new(),
             quarantine_unread: None,
+            files_pushed: None,
         };
         let candidate = |runs: Vec<SystemRun>| Candidate {
             id: "c1".into(),
@@ -8711,6 +8720,7 @@ mod tests {
             settings: Vec::new(),
             unproven: Vec::new(),
             quarantine_unread: None,
+            files_pushed: None,
         };
         let c = Candidate {
             id: "c1".into(),
@@ -8810,6 +8820,7 @@ mod tests {
             settings: Vec::new(),
             unproven: Vec::new(),
             quarantine_unread: None,
+            files_pushed: None,
         };
         let read = read_runs(&[lost_run, run_ended(&[], passed, Some(0))], true);
         assert!(!read.waiting && !read.failed && read.follow.is_empty());

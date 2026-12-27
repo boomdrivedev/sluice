@@ -1399,6 +1399,7 @@ fn record(s: &Sluice<'_>, to: &Recorded<'_>, handed: &Handed) -> Result<Vec<Stri
             (None, None) => JobStart::Unsaid,
         },
         signature: signature.as_ref(),
+        files_pushed: None,
     };
     if !s.end_read(branch, claim, &signed, &left, &why, unsigned, read)? {
         said.push(format!(

@@ -688,6 +688,7 @@ pub(super) fn reported(checks: &[String], revision: &Rev, outcome: Outcomes) -> 
         signed: Vec::new(),
         list: verdict::List::Off,
         kept: None,
+        files_pushed: None,
     }))
 }
 

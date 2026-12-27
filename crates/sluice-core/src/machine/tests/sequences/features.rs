@@ -1406,6 +1406,7 @@ fn pools_run(w: &mut World, (of, n): (u64, u64), every_check: bool, job: impl Fn
         failed_by: Vec::new(),
         at: Some("https://forge.example/jobs/7".into()),
         signature: None,
+        files_pushed: None,
     };
     job(&mut end);
     let end = End {
@@ -1652,4 +1653,61 @@ fn the_first_submit_starts_the_numbers() {
     let line = w.line();
     assert_eq!(line.subs.keys().collect::<Vec<_>>(), [&41, &42]);
     assert_eq!(line.subs[&42].from.worktree, "y");
+}
+
+/// The store holds of each run whether it pushed its files, and of a push that
+/// did not finish what the command said. Such a run counts toward the runs in
+/// a row, and the third fails the combination with those words. An end that
+/// says nothing of a push reads as not pushed.
+#[test]
+fn a_failed_push_and_a_pushed_run_read_back_from_the_events() {
+    let mut w = waiting(&["a"], &["x"]);
+    w.form(A);
+    for lost in 1..=3 {
+        w.claim(A, &[1]).unwrap();
+        w.order(A);
+        let words = "quota exceeded".into();
+        w.end(A, &[1], "a", How::PushFailed { words });
+        w.order(A);
+        assert!(w.last_counted());
+        let said = last_loss(&w);
+        assert!(matches!(said.reason, v8::RunLostReason::PushFailed));
+        assert_eq!(said.error_message.as_deref(), Some("quota exceeded"));
+        assert_eq!(said.failed_step, None);
+        let c = &w.line().doc.candidates[0];
+        assert_eq!(c.not_run_runs, lost);
+        let ended = c.runs.last().unwrap().ended.clone().unwrap();
+        let why = "the push of its files failed: quota exceeded".to_string();
+        assert_eq!(
+            ended.outcomes["a:test"],
+            crate::records::CheckOutcome::None { why }
+        );
+        w.judge(A, &[1]).unwrap();
+        w.order(A);
+    }
+    let failed = w.line().doc.candidates[0].failed[0].clone();
+    let said = failed.not_run.unwrap();
+    assert!(said.ends_with("quota exceeded"), "{said}");
+    w.make(A, Request::Answer);
+    assert_eq!(w.state(1), State::Failed);
+
+    for pushed in [Some(true), Some(false), None] {
+        let mut w = waiting(&["a"], &["x"]);
+        w.form(A);
+        w.claim(A, &[1]).unwrap();
+        w.order(A);
+        let How::Reported(mut read) = w.report(A, &[1], Outcomes::Pass) else {
+            panic!("a report");
+        };
+        read.files_pushed = pushed;
+        w.end(A, &[1], "a", How::Reported(read));
+        w.order(A);
+        let said = w.log.iter().find_map(|(e, _)| match e {
+            Event::RunFinished(e) => Some(e.files_pushed),
+            _ => None,
+        });
+        assert_eq!(said, Some(pushed));
+        let c = &w.line().doc.candidates[0];
+        assert_eq!(c.runs[0].ended.as_ref().unwrap().files_pushed, pushed);
+    }
 }

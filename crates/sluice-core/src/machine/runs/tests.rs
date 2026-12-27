@@ -210,6 +210,7 @@ fn report(kept: &Kept, owner: &str, n: usize, tasks: Vec<TaskResult>) -> End {
             signed: Vec::new(),
             list: verdict::List::Off,
             kept: None,
+            files_pushed: None,
         })),
     }
 }
@@ -615,6 +616,7 @@ fn a_pools_job_ends_its_run_by_what_it_signed() {
         failed_by: Vec::<FailedBy>::new(),
         at: None,
         signature: Some(signature.clone()),
+        files_pushed: None,
     };
     let changes = kept
         .make(Request::End(Box::new(End {
@@ -683,6 +685,7 @@ fn tag_ended(says: impl FnOnce(&mut RunReport)) -> BTreeMap<String, CheckOutcome
         failed_by: Vec::new(),
         at: None,
         signature: None,
+        files_pushed: None,
     };
     kept.make(Request::End(Box::new(End {
         run: at(&chain[0], 0),

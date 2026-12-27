@@ -710,6 +710,7 @@ impl World {
             signed: Vec::new(),
             list: verdict::List::Off,
             kept: None,
+            files_pushed: None,
         }))
     }
 

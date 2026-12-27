@@ -1291,6 +1291,7 @@ mod tests {
                 settings: Vec::new(),
                 unproven: Vec::new(),
                 quarantine_unread: None,
+                files_pushed: None,
             }
         };
         let run = |state: RunState, end: Option<bool>| {

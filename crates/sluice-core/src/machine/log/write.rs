@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::checks::{RESULT_REFUSED, UNCOUNTED};
+use super::super::checks::{PUSH_FAILED, RESULT_REFUSED, UNCOUNTED};
 use super::super::report::says_refused;
 use super::super::{
     wire, Change, Discard, GateOf, GatesChanged, Judged, Refusal, RunRead, RunRef, Turn, WhyDropped,
@@ -1057,6 +1057,7 @@ impl Says<'_> {
                             },
                             source_branch: None,
                             launch_id: None,
+                            run_again: Some(false),
                             requested_by: c.by.clone(),
                         }
                     );
@@ -1116,7 +1117,14 @@ impl Says<'_> {
                     run_id,
                     claim_event_id: claim.event,
                     reason: end.lost,
-                    error_message: end.words.or(settings).or(why).as_deref().map(told),
+                    error_message: end
+                        .push
+                        .map(str::to_string)
+                        .or(end.words)
+                        .or(settings)
+                        .or(why)
+                        .as_deref()
+                        .map(told),
                     output_sha256: end.printed.map(wire::output_digest),
                     file_host: end.printed.map(|_| self.decision.turn.host.clone()),
                     pool_job_url: end.page.map(str::to_string),
@@ -1201,6 +1209,7 @@ impl Says<'_> {
                 output_sha256: printed.map(wire::output_digest),
                 signature_event_ids: signatures,
                 counts_toward_retry_limit: end.counts,
+                files_pushed: ended.files_pushed,
                 file_host: (printed.is_some() || kept).then(|| self.decision.turn.host.clone()),
                 check_result_count: result_count,
                 check_results: last,
@@ -1370,6 +1379,8 @@ struct End<'a> {
     counts: bool,
     /// Why it was lost, where it gave no report.
     lost: v8::RunLostReason,
+    /// What the push of its files said, where that is why.
+    push: Option<&'a str>,
     /// The step of its start that failed, with its words.
     step: Option<String>,
     words: Option<String>,
@@ -1391,6 +1402,7 @@ impl<'a> End<'a> {
             reported: false,
             counts: false,
             lost: v8::RunLostReason::NotStarted,
+            push: None,
             step: None,
             words: None,
             results: Vec::new(),
@@ -1420,8 +1432,11 @@ impl<'a> End<'a> {
                     end.counts |= counts;
                     let refused =
                         |n: &NotRun| n.reason == RESULT_REFUSED || says_refused(&n.reason);
+                    let push = |n: &'a NotRun| n.reason.strip_prefix(PUSH_FAILED);
+                    end.push = lost.not_run.iter().find_map(push);
                     if *counts {
                         end.lost = match lost.not_run.iter().any(refused) {
+                            _ if end.push.is_some() => v8::RunLostReason::PushFailed,
                             true => v8::RunLostReason::ResultRefused,
                             false => v8::RunLostReason::ExecutorStopped,
                         };

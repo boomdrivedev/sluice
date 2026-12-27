@@ -72,6 +72,9 @@ pub struct Report {
     /// What it printed, once that is kept; `None` until then, and for a run
     /// that keeps nothing.
     pub kept: Option<Kept>,
+    /// Whether it pushed the files that its results name; `None` where they
+    /// name none.
+    pub files_pushed: Option<bool>,
 }
 
 /// The end that `read` gives `run`, one of the runs of `c`.
@@ -233,6 +236,7 @@ pub(super) fn reported(
             timed_out: v.timed_out,
             why: why.filter(|_| !v.timed_out && v.failed.is_empty()),
             never_cached: never_cached(&report),
+            files_pushed: read.files_pushed,
             ..with_none(&[], &now)
         },
         failed: v.failed,
@@ -531,6 +535,9 @@ pub struct JobEnd {
     pub at: Option<String>,
     /// Its results as its sign job signed them.
     pub signature: Option<SignedRun>,
+    /// Whether its sign job pushed the files that its results name, by the
+    /// policy of its workflow's own commit; `None` where they name none.
+    pub files_pushed: Option<bool>,
 }
 
 /// The end that `job` gives `run`, one of the runs of `c`, which was `given`
@@ -656,6 +663,7 @@ pub(super) fn job_ended(
         ended: Ended {
             outcomes,
             timed_out,
+            files_pushed: job.files_pushed,
             why: undecided.then(|| job.why.clone()),
             never_cached: job.report.as_ref().map(never_cached).unwrap_or_default(),
             settings: match &job.unsigned {

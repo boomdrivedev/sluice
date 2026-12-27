@@ -15220,6 +15220,7 @@ fn job_ends(f: &Fakes, results: &[(&str, bool)], why: &str, timed_out: bool) {
         at: Some("https://github.com/acme/widget/actions/runs/18234567890"),
         start: sluice_core::JobStart::Started,
         signature: None,
+        files_pushed: None,
     };
     let uncounted = sluice_core::Unsigned::Uncounted;
     assert!(pool_lead(f)

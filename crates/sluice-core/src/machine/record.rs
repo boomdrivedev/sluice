@@ -881,6 +881,7 @@ impl Reading {
             outcomes: ends,
             output,
             page,
+            pushed,
             timed_out,
             untaken,
             why,
@@ -932,6 +933,7 @@ impl Reading {
             quarantine_unread: beside
                 .as_deref()
                 .and_then(|w| wire::Told::read(w).quarantine_unread),
+            files_pushed: *pushed,
         };
         if again {
             if let Some((_, r)) = run_of(line, run) {

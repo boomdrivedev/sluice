@@ -8,7 +8,7 @@ use sluice_seams::{NotRun, RunHandle, SettingsRefusal, StartFailed};
 use super::checks::{
     empty, failed_on_its_files, failing, gate_of, given_checks, in_a_row, is_over, lost, ours,
     placed_checks, read_runs, waited_for, waits_there, with_none, RunsRead, AT_BOUND, LOST,
-    NOT_RUN_BOUND, NO_CLONE, NO_END, NO_LIVE_HOST, RESULT_REFUSED,
+    NOT_RUN_BOUND, NO_CLONE, NO_END, NO_LIVE_HOST, PUSH_FAILED, RESULT_REFUSED,
 };
 use super::forming::Gate;
 use super::holds::Tree;
@@ -551,6 +551,13 @@ pub enum How {
     /// It reported, and the store did not take the event of it, such as one
     /// that is too large. So no run stays without an end.
     ResultRefused,
+    /// Its checks ran, and the push of its files did not finish: nothing of it
+    /// is signed or recorded, and it blames nobody
+    /// (`a-run-ends-with-the-push-of-its-cache-entries@76a42a521111`).
+    PushFailed {
+        /// What the command said.
+        words: String,
+    },
     /// Its report.
     Reported(Box<Report>),
     /// What the job of a pool handed over.
@@ -617,6 +624,11 @@ pub(super) fn end(draft: &mut Draft, end: &End) {
         }
         How::ResultRefused => {
             let none = lost(&given, RESULT_REFUSED);
+            draft.say_lost(run, &none, true);
+            draft.unreported(run, &none, None, None)
+        }
+        How::PushFailed { words } => {
+            let none = lost(&given, &format!("{PUSH_FAILED}{words}"));
             draft.say_lost(run, &none, true);
             draft.unreported(run, &none, None, None)
         }

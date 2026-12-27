@@ -260,6 +260,8 @@ pub enum Change {
         output: FileOrNone,
         /// The page of the pool's job, or null.
         page: AddressOrNone,
+        /// Whether the run pushed its files, or null where it says nothing of it.
+        pushed: Option<bool>,
         /// The run, by its id.
         run: Id,
         /// Its time limit ended it.

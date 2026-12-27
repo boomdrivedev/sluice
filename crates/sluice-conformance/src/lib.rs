@@ -817,6 +817,7 @@ pub fn forge_passed_on(world: &World, branch: &str) {
             executor_refusal: None,
             executor_report_error_message: None,
             file_host: None,
+            files_pushed: None,
             host: claim.host.clone(),
             isolated_from_agents: None,
             memory_limit_bytes: None,

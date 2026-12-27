@@ -927,6 +927,11 @@ pub struct Ended {
     /// Why the list of tests in quarantine could not be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quarantine_unread: Option<String>,
+    /// Whether the run pushed the files that its results name, and its signed
+    /// result with them. `None` where no result of it names a file, and where
+    /// its end does not say, which reads as not pushed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_pushed: Option<bool>,
 }
 
 /// One check's outcome in a run's end: passed, failed, a replay no counted

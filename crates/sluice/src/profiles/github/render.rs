@@ -698,6 +698,7 @@ mod tests {
             tasks: Vec::new(),
             pending: Vec::new(),
             quarantine_unread: None,
+            files_pushed: None,
         }
     }
 
