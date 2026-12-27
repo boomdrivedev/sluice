@@ -54,7 +54,7 @@ this host needs:
                        until a second after it ends
     watch.err          what the program that keeps them said
     watch.pgid         that program's process group, as pgid names the run's,
-                       ended with the run
+                       ended with the run, and this file removed with it
     watch-error        written when that program wasn't ready as the run
                        started: what it said and how it ended
 ```

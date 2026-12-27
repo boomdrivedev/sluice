@@ -242,7 +242,13 @@ fn the_run_supervisor_against_real_processes() {
         // A command that leaves a process behind and exits 0.
         r.start(
             "p2",
-            &watched(&place, "sleep 300 & echo $! > left; exit 0"),
+            &watched(
+                &place,
+                &format!(
+                    "cat '{}' > watch; sleep 300 & echo $! > left; exit 0",
+                    r.dir("p2").join("watch.pgid").display()
+                ),
+            ),
             unroomed(),
         )
         .unwrap();
@@ -255,7 +261,11 @@ fn the_run_supervisor_against_real_processes() {
             "{left} outlived its run"
         );
         assert!(group_gone(number(&r.dir("p2").join("pgid"))));
-        assert!(group_gone(number(&r.dir("p2").join("watch.pgid"))));
+        assert!(group_gone(number(&place.join("watch"))));
+        assert!(
+            !r.dir("p2").join("watch.pgid").exists(),
+            "the ended watch is still named"
+        );
 
         // A run over its limit, every member of it ignoring `SIGTERM`.
         let ignores = "trap '' TERM; sleep 300 & sleep 300; wait";

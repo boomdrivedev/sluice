@@ -154,6 +154,12 @@ impl Written {
         self.group.id
     }
 
+    /// Its group has ended: the file goes, so no later process reads a
+    /// number that the system may have given out again.
+    pub(crate) fn over(self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+
     /// Write the group as it stands `now`, where it changed. A fact that
     /// no longer reads, as of a first process that has just ended, stays as
     /// it was written. A file that cannot be written keeps what it said, and

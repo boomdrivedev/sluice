@@ -35,7 +35,7 @@
 //!   watch.out      the watch's stdout, where the request names a watch
 //!   watch.err      the watch's stderr
 //!   watch.pgid     the watch's process group, as `pgid` names the
-//!                  command's
+//!                  command's; removed once the watch has ended
 //!   watch-error    what the watch said, and how it ended, where it was
 //!                  not ready when the command started
 //! ```
@@ -1676,9 +1676,7 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         match system.start(Call::new("checks", command, within(request.limit)).with_grace(grace)) {
             Ok(c) => c,
             Err(e) => {
-                if let Some((w, _)) = watch.as_mut() {
-                    let _ = w.end();
-                }
+                end_watch(watch);
                 return finish(Ended {
                     exit: None,
                     signal: None,
@@ -1751,9 +1749,7 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
     // So too where its owner was killed and the next host's sweep ended
     // its checks, whichever of the two it ended first.
     if system.stopped() || system.owner_ended() {
-        if let Some((w, _)) = watch.as_mut() {
-            let _ = w.end();
-        }
+        end_watch(watch);
         return Ok(());
     }
     // A second for reports still on their way, then the watch is ended.
@@ -1762,8 +1758,8 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         while system.now() < until && w.try_wait().ok().flatten().is_none() {
             system.pause(Duration::from_millis(50));
         }
-        let _ = w.end();
     }
+    end_watch(watch);
     times.note(true, system);
     use std::os::unix::process::ExitStatusExt;
     finish(Ended {
@@ -1776,6 +1772,17 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         measured: measures.measured(),
         memory_kill,
     })
+}
+
+/// End the run's watch, where it has one, and remove the file that names
+/// its group: it goes with the watch, and stays where the watch's end
+/// cannot be told.
+fn end_watch(watch: Option<(Box<dyn Spawned>, Written)>) {
+    if let Some((mut child, group)) = watch {
+        if child.end().is_ok() {
+            group.over();
+        }
+    }
 }
 
 /// Start the watch `argv` of the run in `dir`, and wait until it has
@@ -1842,11 +1849,12 @@ fn start_watch(
                 _ => "ended before it was ready".to_string(),
             };
             // Whatever of its group was left went as its end was looked at.
+            group.over();
             said(how)?;
             return Ok(None);
         }
         if system.now() >= until {
-            let _ = watch.end();
+            end_watch(Some((watch, group)));
             said(format!("wrote no line in {} s", WATCH_READY.as_secs()))?;
             return Ok(None);
         }
@@ -3474,9 +3482,19 @@ mod tests {
                 let (seen, out) = (seen.clone(), out.clone());
                 move || *seen.lock().unwrap() = std::fs::read_to_string(&out).unwrap()
             };
+            let (watch_group, named) = (
+                dir.join("watch.pgid"),
+                Arc::new(std::sync::Mutex::new(String::new())),
+            );
+            let names = {
+                let (named, file) = (named.clone(), watch_group.clone());
+                move || *named.lock().unwrap() = std::fs::read_to_string(&file).unwrap()
+            };
             let mut supervisor = Supervisor::new([
                 Script::runs().doing(SECOND, append(&out, "ready\n")),
-                Script::exits(SECOND / 2, 0).doing(Duration::ZERO, saw),
+                Script::exits(SECOND / 2, 0)
+                    .doing(Duration::ZERO, saw)
+                    .doing(Duration::ZERO, names),
             ]);
             hold(&dir, &mut supervisor).unwrap();
             assert_eq!(
@@ -3495,12 +3513,13 @@ mod tests {
             );
             let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
             assert_eq!(
-                (read("watch.pgid"), read("pgid")),
+                (named.lock().unwrap().clone(), read("pgid")),
                 (
                     format!("100 {START} {BOOT}\n"),
                     format!("101 {START} {BOOT}\n")
                 )
             );
+            assert!(!watch_group.exists(), "the ended watch is still named");
         })
     }
 
@@ -3524,6 +3543,7 @@ mod tests {
             assert!(ended(&dir).passed());
             let said = std::fs::read_to_string(dir.join("watch-error")).unwrap();
             assert_eq!(said, "sh: exited 1 before it was ready: no log here");
+            assert!(!dir.join("watch.pgid").exists());
             assert_eq!(
                 supervisor.log(),
                 // The watch and the checks each ended by themselves, so
@@ -3543,6 +3563,7 @@ mod tests {
             assert!(ended(&dir).passed());
             let said = std::fs::read_to_string(dir.join("watch-error")).unwrap();
             assert_eq!(said, "sh: wrote no line in 10 s");
+            assert!(!dir.join("watch.pgid").exists());
             assert_eq!(
                 supervisor.log(),
                 ["0ns spawn /bin/sh", "10s end 100", "10s spawn /bin/sh"]
@@ -3727,9 +3748,20 @@ mod tests {
                 &watched(&root.join("place"), "sleep 3", "echo ready; sleep 300"),
             );
             let out = dir.join("watch.out");
+            // Read while the run goes, since the watch's goes with it.
+            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let reads = {
+                let (seen, dir) = (seen.clone(), dir.clone());
+                move || {
+                    for file in ["watch.pgid", "pgid"] {
+                        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+                        seen.lock().unwrap().push(text);
+                    }
+                }
+            };
             let mut supervisor = Supervisor::new([
                 Script::runs().doing(Duration::ZERO, append(&out, "ready\n")),
-                Script::exits(SECOND * 3, 0),
+                Script::exits(SECOND * 4, 0).doing(SECOND * 7 / 2, reads),
             ])
             // Each group starts another process within its first second,
             // and none reads at the run's third.
@@ -3741,13 +3773,10 @@ mod tests {
                 _ => Vec::new(),
             });
             hold(&dir, &mut supervisor).unwrap();
-            for (file, group) in [("watch.pgid", 100), ("pgid", 101)] {
-                assert_eq!(
-                    std::fs::read_to_string(dir.join(file)).unwrap(),
-                    format!("{group} {START} {BOOT}\n{} {}\n", group + 50, START + 1),
-                    "{file}"
-                );
-            }
+            let whole =
+                |group: i32| format!("{group} {START} {BOOT}\n{} {}\n", group + 50, START + 1);
+            assert_eq!(*seen.lock().unwrap(), [whole(100), whole(101)]);
+            assert!(!dir.join("watch.pgid").exists());
         })
     }
 
