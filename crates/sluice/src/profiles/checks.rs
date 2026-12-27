@@ -2782,7 +2782,9 @@ impl Tests for Checks {
         let mut detail = None;
         let mut dependencies = Vec::new();
         let mut failed_by = Vec::new();
-        let (mut tasks, not_run) = match &ended.error {
+        // The checks a signal ended, which the run did not judge.
+        let mut signalled = Vec::new();
+        let (mut tasks, mut not_run) = match &ended.error {
             Some(e) => (Vec::new(), could_not_start(&meta, e)),
             None => match meta.runner.as_str() {
                 "moon" => {
@@ -2802,11 +2804,16 @@ impl Tests for Checks {
                     detail = read.detail;
                     dependencies = read.dependencies;
                     failed_by = read.failed_by;
+                    signalled = read.signalled;
                     (read.tasks, read.not_run)
                 }
                 _ => command_result(&meta, &ended),
             },
         };
+        // In a run the memory killer ended, they are left to its words.
+        if ended.memory_kill.is_none() && !ended.timed_out {
+            not_run.append(&mut signalled);
+        }
         let missing: Vec<String> = if ended.timed_out {
             // What ended before the limit keeps its outcome; a task the
             // limit cut off has none, and is named as left without one. One
@@ -2829,6 +2836,9 @@ impl Tests for Checks {
                     );
                     let cut = Moon.cut_off(&meta.place, &out, &judged, &tasks, started, limit_ms);
                     tasks.retain(|t| !cut.contains(&t.task));
+                    // One a signal ended before the limit was not judged.
+                    signalled.retain(|n| !cut.contains(&n.task));
+                    not_run.append(&mut signalled);
                     cut
                 }
                 _ => Vec::new(),
@@ -2842,6 +2852,7 @@ impl Tests for Checks {
                 .cloned()
                 .collect()
         };
+        not_run.sort_by(|a, b| a.task.cmp(&b.task));
         let report = RunReport {
             detail,
             kept_out: meta.kept_out,
