@@ -6,7 +6,9 @@
 //! computer reaches it through a door of its own ([`door`]), which answers
 //! the ask for a token and passes on all else.
 //!
-//! These run on a real clock, since the stores sync over sockets.
+//! The stores sync over sockets, so their clock goes on by itself. Where a test
+//! needs a time to pass, it moves that clock on by hand ([`skip`]) and does not
+//! wait.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
@@ -53,6 +55,9 @@ const STEP: Duration = Duration::from_secs(30);
 
 /// How long a test looks that nothing comes.
 const HELD: Duration = Duration::from_millis(200);
+
+/// Past the time after which a store says that a decision waits for the cloud.
+const SAID: Duration = Duration::from_secs(6);
 
 /// A door of a computer to the cloud at `cloud`, which gives it the sync
 /// token `token`; the door's origin. While `mute`, no ask who is connected gets
@@ -139,6 +144,32 @@ fn until(what: &str, done: impl Fn() -> bool) {
         assert!(Instant::now() < ends, "{what} did not come within {STEP:?}");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Moves the clock of the stores on by `by`, at once: each timer that is due
+/// by then has its turn, and what goes over a socket takes the time it takes.
+/// It is called on a thread that is in the runtime of [`with_cloud`].
+fn skip(by: Duration) {
+    let runtime = tokio::runtime::Handle::current();
+    // On the runtime's own thread, which then looks at its timers again.
+    let skips = runtime.spawn(async move {
+        tokio::time::pause();
+        tokio::time::advance(by).await;
+        tokio::time::resume();
+    });
+    runtime.block_on(skips).unwrap();
+}
+
+/// Waits until `done`, which comes only after times that the stores wait by
+/// themselves, and skips those.
+fn until_skipping(what: &str, done: impl Fn() -> bool) {
+    until(what, || {
+        let is_done = done();
+        if !is_done {
+            skip(Duration::from_millis(100));
+        }
+        is_done
+    });
 }
 
 /// Who is connected to the drive's store: each computer that said its facts
@@ -382,15 +413,22 @@ impl Computer {
 }
 
 /// Runs `test` with a cloud and the runtime on which the stores run. The test
-/// itself is off that runtime, as sluice's core is.
+/// itself is on a thread of its own, as sluice's core is, and reads the clock
+/// of that runtime. The runtime has one thread, since tokio moves no other's
+/// clock by hand.
 fn with_cloud(test: impl FnOnce(&Arc<Cloud>, &tokio::runtime::Runtime)) {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     let cloud = Arc::new(runtime.block_on(Cloud::serve()));
-    test(&cloud, &runtime);
+    std::thread::scope(|threads| {
+        // It goes at the test's end, and where the test panics.
+        let (_runs, ended) = tokio::sync::oneshot::channel::<()>();
+        threads.spawn(|| runtime.block_on(ended));
+        let _entered = runtime.enter();
+        test(&cloud, &runtime);
+    });
 }
 
 /// Runs `test` with the two computers `a` and `b`, whose clones have the Git
@@ -477,11 +515,12 @@ fn a_lead_that_slept_before_its_push_acts_on_nothing() {
         // lease. Then it takes the branch by itself.
         until("a, as b sees it", || b.knows("a") == "there");
         assert_eq!(round(&fakes, b), Step::Led);
-        std::thread::sleep(LEASE);
+        skip(LEASE);
         assert_eq!(round(&fakes, b), Step::Led, "a quiet lead keeps it");
         hosts.leaves("a");
         until("that a is missed", || b.knows("a") == "missed");
         assert_eq!(round(&fakes, b), Step::Led);
+        skip(LEASE);
         until("b's lead", || round(&fakes, b) == Step::Stepped);
         let lead = |computer: &Computer| {
             let read = computer.state.read(BRANCH).unwrap();
@@ -1032,8 +1071,10 @@ fn a_branch_with_a_remote_waits_for_the_cloud_and_says_so_once() {
             // Its own tables hold it already, and no reader is shown it.
             assert!(here.version() > before.version);
             assert_eq!(here.state.read_held(BRANCH).unwrap(), before);
+            skip(SAID);
             until("the line of the wait", || !said.lock().unwrap().is_empty());
-            std::thread::sleep(Duration::from_secs(1));
+            skip(SAID);
+            std::thread::sleep(HELD);
             let lines = said.lock().unwrap().clone();
             assert_eq!(lines.len(), 1, "{lines:?}");
             assert!(lines[0].contains("waits for the cloud"), "{lines:?}");
@@ -1377,14 +1418,17 @@ fn a_line_that_goes_down_and_up_begins_every_count_again() {
             assert_eq!(beats["b"].1.room().unwrap().free().cores, 6);
             cloud.say_connected(Vec::new());
             until("that b is missed", || here.knows("b") == "missed");
-            std::thread::sleep(Duration::from_secs(2));
+            skip(Duration::from_secs(2));
             let long = Duration::from_secs(1);
-            assert!(here.state.gone(BRANCH, "b", long).unwrap());
+            // By the next list, which is asked for after that time.
+            until("that b is gone", || {
+                here.state.gone(BRANCH, "b", long).unwrap()
+            });
 
             cloud.close_sockets_of("token-a");
             until("the break", || here.knows("b") == "not known");
             assert!(!here.state.gone(BRANCH, "b", Duration::ZERO).unwrap());
-            until("the next connect", || here.knows("b") == "missed");
+            until_skipping("the next connect", || here.knows("b") == "missed");
             let lately = Duration::from_secs(20);
             assert!(!here.state.gone(BRANCH, "b", lately).unwrap());
             cloud.say_connected(vec![seen(&facts_of("b"))]);
@@ -1410,13 +1454,15 @@ fn an_ask_with_no_answer_is_never_read_as_nobody_there() {
             led_by_b(here);
             // An ask is given up after ten seconds.
             for _ in 0..24 {
-                std::thread::sleep(Duration::from_millis(500));
+                skip(Duration::from_millis(500));
+                // What the skip woke has its turn.
+                std::thread::sleep(Duration::from_millis(10));
                 assert_eq!(here.knows("b"), "not known");
                 assert!(!here.state.gone(BRANCH, "b", Duration::ZERO).unwrap());
             }
             assert_eq!(here.state.connected(BRANCH).unwrap(), Connected::Unknown);
             mute.store(false, Ordering::SeqCst);
-            until("an answer", || here.knows("b") == "missed");
+            until_skipping("an answer", || here.knows("b") == "missed");
         },
     );
 }
@@ -1436,7 +1482,7 @@ fn a_refused_name_is_told_with_the_line_to_write() {
         Knows::itself(),
         move |cloud| cloud.refuse_facts_of("token-a", Some(refusal)),
         |cloud, here, fakes| {
-            until("the refusal", || {
+            until_skipping("the refusal", || {
                 matches!(here.state.connected(BRANCH).unwrap(),
                     Connected::Refused(said) if said.starts_with(words))
             });
@@ -1450,6 +1496,9 @@ fn a_refused_name_is_told_with_the_line_to_write() {
             chrono::DateTime::parse_from_rfc3339(&waits.since).expect("a time");
 
             cloud.refuse_facts_of("token-a", None);
+            until_skipping("the connect", || {
+                matches!(here.state.connected(BRANCH).unwrap(), Connected::Here(_))
+            });
             here.takes_the_lead(fakes);
             assert_eq!(here.state.waits(BRANCH).unwrap(), None);
         },
