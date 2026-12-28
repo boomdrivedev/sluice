@@ -286,7 +286,7 @@ This does not cover:
 - **A credential that lies elsewhere**: in a folder that a tool's own
   variable moved, such as `CARGO_HOME`, or inside a file of ordinary
   settings, such as an access token in `nix.conf`. Name a folder of its own
-  in `[credentials] keep`, and keep no token among settings.
+  in `[credentials] deny`, and keep no token among settings.
 - **On Linux, a file made or replaced after the run began.** sluice covers
   what is there as the run starts.
 
@@ -1286,7 +1286,7 @@ early_check = true          # default: true; check each worktree with work again
 early_check_interval = "5m" # default: 5m; a minute at least
 
 [credentials]
-keep = ["~/.config/acme/deploy-key"]     # no test reaches it, beside sluice's own list
+deny = ["~/.config/acme/deploy-key"]     # no test reaches it, beside sluice's own list
 
 [[credentials.give]]                     # a credential made for one repository's tests
 repository = "~/code/acme"
@@ -1903,7 +1903,7 @@ No test on the host reaches the places of
 
 | key | values | meaning |
 |---|---|---|
-| `keep` | a list of paths | Files and folders that no test reaches either, each an absolute path or one under `~/`. Unset, none. |
+| `deny` | a list of paths | Files and folders that no test reaches either, each an absolute path or one under `~/`. Unset, none. |
 
 Each `[[credentials.give]]` gives one repository's tests a credential
 that was made for them:
@@ -1918,8 +1918,8 @@ Give only a credential that reads, such as a registry's read-only token.
 The file isn't kept from other repositories' tests, which can read it as
 they can any other file of the host.
 
-sluice refuses a `keep` that holds the whole home. It refuses a `file`
-that lies in its own list or in `keep`, or that holds a place of them, so
+sluice refuses a `deny` that holds the whole home. It refuses a `file`
+that lies in its own list or in `deny`, or that holds a place of them, so
 nothing here opens one. It refuses a `variable` that sluice or a
 [`[[caches]]`](#caches) sets.
 

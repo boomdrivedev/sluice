@@ -78,7 +78,7 @@
 //! early_check_interval = "5m"
 //!
 //! [credentials]
-//! keep = ["~/.config/acme/deploy-key"]
+//! deny = ["~/.config/acme/deploy-key"]
 //!
 //! [[credentials.give]]
 //! repository = "~/code/acme"
@@ -141,7 +141,7 @@
 //! (`sluice-host-alone-fetches-and-only-when-an-act-asks@bc314639bc63`,
 //! items 1 and 5): [`Clones`], [`Instance::early_check`].
 //!
-//! `[credentials] keep` adds files and folders to the list of what no check
+//! `[credentials] deny` adds files and folders to the list of what no check
 //! on the host reaches ([`crate::credentials::LIST`]), which nothing takes
 //! from. Each `[[credentials.give]]` is a credential made for the checks of
 //! one repository: its `file`, and the `variable` that tells the runs of
@@ -239,7 +239,7 @@ pub enum Machine {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Credentials {
     /// Files and folders that no check reaches, beside sluice's own list.
-    pub keep: Vec<PathBuf>,
+    pub deny: Vec<PathBuf>,
     /// The credentials made for the checks of one repository.
     pub give: Vec<Given>,
 }
@@ -434,7 +434,7 @@ struct ConfigForm {
 #[serde(deny_unknown_fields)]
 struct CredentialsForm {
     #[serde(default)]
-    keep: Vec<String>,
+    deny: Vec<String>,
     /// Each read on its own, so what is wrong with one is named by its
     /// place among them.
     #[serde(default)]
@@ -1076,9 +1076,9 @@ fn caches(forms: Vec<toml::Value>, home: Option<&Path>) -> Result<Vec<HostCache>
 }
 
 /// The host's `[credentials]`, `~/` expanded in each path; refused, naming
-/// the key, where a path is neither absolute nor under `~/`, where `keep`
+/// the key, where a path is neither absolute nor under `~/`, where `deny`
 /// names a folder that holds the home, and where a `give` names a file that
-/// no check reaches, by the list, by `keep` or as one of sluice's `own`
+/// no check reaches, by the list, by `deny` or as one of sluice's `own`
 /// keys, or a variable that is set already.
 fn credentials(
     form: CredentialsForm,
@@ -1094,16 +1094,16 @@ fn credentials(
             (None, _) => bail!("{which} {p:?} must be an absolute path, or one under ~/"),
         }
     };
-    let mut keep = Vec::new();
-    for text in &form.keep {
-        let at = path("[credentials] keep", text)?;
+    let mut deny = Vec::new();
+    for text in &form.deny {
+        let at = path("[credentials] deny", text)?;
         if home.is_some_and(|h| h.starts_with(&at)) {
             bail!(
-                "[credentials] keep {text:?} holds the whole home, which each check needs: name \
+                "[credentials] deny {text:?} holds the whole home, which each check needs: name \
                  the credential's own file or folder"
             );
         }
-        keep.push(at);
+        deny.push(at);
     }
     let mut give: Vec<Given> = Vec::new();
     for (i, value) in form.give.into_iter().enumerate() {
@@ -1120,9 +1120,9 @@ fn credentials(
                     .then(|| "sluice's own keys".to_string())
             })
             .or_else(|| {
-                keep.iter()
+                deny.iter()
                     .any(|k| file.starts_with(k) || k.starts_with(&file))
-                    .then(|| "[credentials] keep".to_string())
+                    .then(|| "[credentials] deny".to_string())
             });
         if let Some(kept) = kept {
             bail!(
@@ -1160,7 +1160,7 @@ fn credentials(
         }
         give.push(given);
     }
-    Ok(Credentials { keep, give })
+    Ok(Credentials { deny, give })
 }
 
 /// The settings file's text; none where there is no file.
@@ -2350,8 +2350,8 @@ mod tests {
     }
 
     /// A `[credentials]` that sluice cannot honour is refused, naming the
-    /// key: a relative path, a `keep` of the whole home, and a `give` of a
-    /// file that the list, `keep` or sluice's own keys hold, or of a variable
+    /// key: a relative path, a `deny` of the whole home, and a `give` of a
+    /// file that the list, `deny` or sluice's own keys hold, or of a variable
     /// that is set already. So nothing takes a place from the list.
     #[test]
     fn a_credential_the_settings_cannot_give_is_refused() {
@@ -2368,7 +2368,7 @@ mod tests {
         let give = |file: &str, variable: &str| {
             format!(
                 "[[caches]]\ndir = \"/c\"\nenv = {{ CACHE = \"x\" }}\n\n\
-                 [credentials]\nkeep = [\"~/.acme/deploy\"]\n\n[[credentials.give]]\n\
+                 [credentials]\ndeny = [\"~/.acme/deploy\"]\n\n[[credentials.give]]\n\
                  repository = \"~/code/acme\"\nfile = {file:?}\nvariable = {variable:?}\n"
             )
         };
@@ -2382,18 +2382,18 @@ mod tests {
         );
         for (text, says) in [
             (
-                "[credentials]\nkeep = [\"key\"]\n".into(),
+                "[credentials]\ndeny = [\"key\"]\n".into(),
                 "must be an absolute path",
             ),
             (
-                "[credentials]\nkeep = [\"~/\"]\n".into(),
+                "[credentials]\ndeny = [\"~/\"]\n".into(),
                 "holds the whole home",
             ),
             ("[credentials]\nopen = [\"~/.ssh\"]\n".into(), "open"),
             (give("~/.ssh/id_ed25519", "A"), "the keys of ssh"),
             (give("~/.config", "A"), "which no check reaches"),
             (give("/etc/nix/netrc", "A"), "git's sign-ins"),
-            (give("~/.acme/deploy/key", "A"), "[credentials] keep"),
+            (give("~/.acme/deploy/key", "A"), "[credentials] deny"),
             (give("reads", "A"), "must be an absolute path"),
             (give("~/.acme/reads", "PATH"), "PATH"),
             (give("~/.acme/reads", "SSH_AUTH_SOCK"), "SSH_AUTH_SOCK"),
@@ -2519,7 +2519,7 @@ mod tests {
                     },
                     early_check: Some(Duration::from_secs(900)),
                     credentials: Credentials {
-                        keep: vec![home.join(".config/acme/deploy-key")],
+                        deny: vec![home.join(".config/acme/deploy-key")],
                         give: vec![Given {
                             repository: home.join("code/acme"),
                             file: home.join(".config/acme/registry-reads"),

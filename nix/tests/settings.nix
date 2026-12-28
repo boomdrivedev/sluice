@@ -65,7 +65,7 @@
       early_check_interval = "15m";
     };
     credentials = {
-      keep = [ "~/.config/acme/deploy-key" ];
+      deny = [ "~/.config/acme/deploy-key" ];
       give = [
         {
           repository = "~/code/acme";

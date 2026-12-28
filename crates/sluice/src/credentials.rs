@@ -381,7 +381,7 @@ impl Kept {
         }
         // What the computer's settings add, each named as they name it.
         let named = |path: &Path| crate::profiles::checks::cache_name(path, home);
-        for path in &instance.credentials.keep {
+        for path in &instance.credentials.deny {
             places.push(Place::new(&named(path), vec![path.clone()]));
         }
         let given = instance
@@ -844,7 +844,7 @@ mod tests {
     fn a_given_file_is_told_to_one_repository_and_every_run_is_kept_from_the_same() {
         let home = Path::new("/no-such-folder/me");
         let instance = Instance::from_text(
-            "[credentials]\nkeep = [\"~/.acme/deploy\"]\n\n[[credentials.give]]\n\
+            "[credentials]\ndeny = [\"~/.acme/deploy\"]\n\n[[credentials.give]]\n\
              repository = \"~/code/one\"\nfile = \"~/.acme/reads\"\nvariable = \"ACME_FILE\"\n",
             None,
             4,

@@ -203,7 +203,7 @@ in
         credentials =
           unset
             (table {
-              keep = unset (types.listOf types.str) "Files and folders of the host that hold a credential, each an absolute path or one under `~/`, which no check reaches, beside the places of sluice's own list. Nothing takes a place from that list. Where unset, none.";
+              deny = unset (types.listOf types.str) "Files and folders of the host that hold a credential, each an absolute path or one under `~/`, which no check reaches, beside the places of sluice's own list. Nothing takes a place from that list. Where unset, none.";
               give =
                 unset
                   (types.listOf (table {

@@ -80,7 +80,7 @@ as written (35, 51, 71, 74, 78, 87, 136, 151; records 0098, 0102, 0106).
     `refresh = true` and `refresh_interval = "10m"`;
   - `conflicts` with `early_check = true` and
     `early_check_interval = "15m"`;
-  - `credentials` with one `keep` and one `give` of a `repository`, a
+  - `credentials` with one `deny` and one `give` of a `repository`, a
     `file` and a `variable`
 - **THEN** the file is byte for byte `nix/tests/files/every.toml`
   ("Every key" in `nix/tests/file.nix`)

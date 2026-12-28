@@ -68,13 +68,13 @@ whatever the computer's settings declare.
 
 ### Requirement: The computer's settings add to the list
 
-`[credentials] keep` of the host's own settings SHALL add its files and
+`[credentials] deny` of the host's own settings SHALL add its files and
 folders to what no check reaches, and nothing SHALL take a place from it.
-A `keep` that holds the whole home SHALL be refused, naming the key.
+A `deny` that holds the whole home SHALL be refused, naming the key.
 
 #### Scenario: A file of the computer's own
 
-- **WHEN** `keep` names a file
+- **WHEN** `deny` names a file
 - **THEN** the runs of every repository are kept from it
   (`a_given_file_is_told_to_one_repository_and_every_run_is_kept_from_the_same`)
 
@@ -103,7 +103,7 @@ one that sluice or a cache sets.
 
 #### Scenario: A credential that cannot be given
 
-- **WHEN** a `give` names a file of the list, of `keep` or of sluice's own
+- **WHEN** a `give` names a file of the list, of `deny` or of sluice's own
   keys
 - **THEN** the settings are refused, naming the file and what holds it
   (`a_credential_the_settings_cannot_give_is_refused` in
@@ -114,7 +114,7 @@ one that sluice or a cache sets.
 Where the system reports what it refused a run, on macOS, sluice SHALL
 say beside the fail of a check that the run reached for a credential of
 the computer, by the credential's name and the program that reached, and
-never by its path or its content. A place that `keep` adds is named as the
+never by its path or its content. A place that `deny` adds is named as the
 settings give it. The words SHALL name `[[credentials.give]]` as the way
 to give a check a credential of its own.
 
