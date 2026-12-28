@@ -383,18 +383,18 @@ impl Moon {
         }
         let mut reads = Vec::new();
         for (from, to) in pairs {
-            let own = |a: &str, b: &str| -> Result<bool> {
-                Ok(asks.changed(a, b)?.iter().any(|p| own_setting(p)))
-            };
-            if own(from.as_str(), to.as_str())? || own(from.as_str(), at)? {
+            // The files that differ between the two trees, as a run's plan
+            // hands them to moon: neither has to be an ancestor of the other.
+            let changed = asks.changed(from.as_str(), to.as_str())?;
+            let own = |files: &[String]| files.iter().any(|p| own_setting(p));
+            if own(&changed) || own(&asks.changed(from.as_str(), at)?) {
                 reads.push(Reads::Every);
                 continue;
             }
             let mut affected: BTreeSet<String> = self
-                .tasks(asks, Affected::Range(from.as_str(), to.as_str()))?
+                .tasks(asks, Affected::Files(&changed))?
                 .into_keys()
                 .collect();
-            let changed = asks.changed(from.as_str(), to.as_str())?;
             affected.extend(self.settings_affect(asks, &tasks, &changed)?);
             reads.push(Reads::Checks(
                 wanted
@@ -873,9 +873,6 @@ impl Moon {
         }
         let out = match affected {
             Affected::All => asks.moon(&args, &[], None)?,
-            Affected::Range(base, head) => {
-                asks.moon(&args, &[("MOON_BASE", base), ("MOON_HEAD", head)], None)?
-            }
             // moon reads no file it is handed from an empty list, as from
             // an empty diff; it is asked nothing.
             Affected::Files([]) => return Ok(BTreeMap::new()),
@@ -893,10 +890,7 @@ impl Moon {
 enum Affected<'a> {
     /// Every task moon knows.
     All,
-    /// Those the change from the first revision to the second affects, by
-    /// `MOON_BASE` and `MOON_HEAD`.
-    Range(&'a str, &'a str),
-    /// Those the files a run changed affect, handed to moon on its stdin
+    /// Those the files that a change alters affect, handed to moon on its stdin
     /// as `{"files": [...]}`.
     Files(&'a [String]),
 }
@@ -4546,9 +4540,6 @@ mod tests {
                                 .flatten()
                                 .filter_map(|f| f.as_str().map(String::from))
                                 .collect(),
-                            ([("MOON_BASE", base), ("MOON_HEAD", head)], None) => {
-                                self.changed(base, head)?
-                            }
                             _ => bail!("no answer for moon {ask}"),
                         };
                         let files = files.join(" ");
@@ -4824,7 +4815,7 @@ mod tests {
             })
         }
 
-        /// The affected reading, asked outside any run, by the range
+        /// The affected reading, asked outside any run, by the files
         /// of each change: a file no task reads reads no check, an input
         /// reads its task and its dependents, and moon's own configuration
         /// every check. A change whose first revision differs from the
@@ -4857,7 +4848,7 @@ mod tests {
                     ]
                 );
                 assert!(asks.asked().contains(
-                    &"query tasks --affected --downstream deep MOON_BASE=docs MOON_HEAD=input"
+                    &r#"query tasks --affected --downstream deep < {"files":["alpha/notes.md"]}"#
                         .to_string()
                 ));
                 let at_config = request(&place.0, &["#check-fast"], "config", None);

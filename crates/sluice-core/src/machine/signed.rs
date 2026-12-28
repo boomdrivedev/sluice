@@ -274,8 +274,14 @@ pub(crate) fn why_unsigned(
 ) -> String {
     let trust = signed.rules.trust.join(", ");
     let on = signed.on(system);
+    // A tag's tasks by the places of the tag, whatever the rest of the gate says.
+    let tag = [check.to_string()];
+    let held = match check.starts_with('#') {
+        true => &tag[..],
+        false => &signed.rules.require[..],
+    };
     let why = |task: &str| {
-        let places = signed.rules.places_of_task(task, &signed.rules.require);
+        let places = signed.rules.places_of_task(task, held);
         let stands = signed.stands(&on, task, places.as_ref(), false);
         stands.why_not(policy, &trust, places.as_ref())
     };

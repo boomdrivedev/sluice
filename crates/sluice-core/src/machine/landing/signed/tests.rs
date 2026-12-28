@@ -77,12 +77,15 @@ fn what_a_landing_commit_names() {
     let at = |at, c| pass("cli:build", Some("linux"), at, c);
     let before = named(&[("cli:build", "linux", 'b')]);
     let none = Trailers::new();
+    let unchanged = BTreeSet::from(["cli:build".to_string()]);
     let land = LandingOf {
         later: false,
         pushes: true,
         asked: &build,
         counted: &[],
         before: &before,
+        unchanged: &unchanged,
+        earlier: &none,
         repairs: &[],
         now: NOW,
     };
@@ -164,6 +167,33 @@ fn what_a_landing_commit_names() {
     };
     assert_eq!(names(&failed), of('b'));
 
+    // None is copied for a check that the host did not read as unchanged,
+    // whatever `--again` made of it. One that ran is named all the same.
+    let changed = LandingOf {
+        unchanged: &BTreeSet::new(),
+        ..mended
+    };
+    assert_eq!(names(&changed), Err(Lacks(build.to_vec())));
+    let ran = LandingOf {
+        counted: std::slice::from_ref(&old),
+        ..changed
+    };
+    assert_eq!(names(&ran), of('f'));
+    // Nor where an earlier commit of the push names another, and so where it
+    // names the same, or the same pass by `--again`.
+    let earlier = |c| named(&[("cli:build", "linux", c)]);
+    for (land, c, found) in [
+        (land, 'c', Err(Lacks(build.to_vec()))),
+        (land, 'b', of('b')),
+        (mended, '4', of('4')),
+    ] {
+        let behind = LandingOf {
+            earlier: &earlier(c),
+            ..land
+        };
+        assert_eq!(names(&behind), found, "{c}");
+    }
+
     // One that is required no more is not copied.
     let more = named(&[("cli:build", "linux", 'b'), ("cli:old", "linux", 'c')]);
     let less = LandingOf {
@@ -221,7 +251,8 @@ fn what_a_landing_commit_names() {
 }
 
 /// A tag's checks are asked for by their own names, on each system that the
-/// policy asks the tag on, and those that make no file not at all.
+/// policy asks the tag on, and those that make no file not at all. One that
+/// the policy names too is asked for by that name.
 fn a_tag_asks_for_its_own_checks() {
     let policy = Policy::parse(
         "[tests]\nrunner = \"fake\"\n\n[branches.main]\nrequire = [\"#gate\", \"cli:dist\"]\n\
@@ -241,7 +272,10 @@ fn a_tag_asks_for_its_own_checks() {
     let held = BTreeMap::from([
         (
             "#gate".to_string(),
-            held(&["cli:build", "cli:lint"], &["cli:build"]),
+            held(
+                &["cli:build", "cli:dist", "cli:lint"],
+                &["cli:build", "cli:dist"],
+            ),
         ),
         ("cli:dist".to_string(), held(&["cli:dist"], &["cli:dist"])),
     ]);

@@ -10,7 +10,7 @@ use sluice_core::records::{AskedChecks, ResultLine, RunState, State};
 use sluice_core::{Answer, Asked, Peer, Sluice, Stands};
 use sluice_seams::{Outcome, Rev};
 
-use crate::pushes::{cache, pushing, until, work_on_a};
+use crate::pushes::{cache, on_remote_policy, pushing, under, until, work_on_a};
 use crate::signed_results::{lands, named, work};
 
 /// An ask of `check` at `at`, with `--again` or not, as it is written.
@@ -214,6 +214,45 @@ fn a_repair_takes_the_place_of_a_copied_signed_result() {
         .collect();
     assert!(!repairs.contains(&named["a:test"]), "its own run's");
     assert_eq!(named["b:test"], before["b:test"]);
+}
+
+/// `a-landing-commit-names-the-signed-result-of-each-check-that-makes-files@1ba0b71e8f78`,
+/// `each-required-check-of-a-landing-is-satisfied-by-trusted-results@58d621bb6377`:
+/// where the gate's checks run in places that have nothing in common, a check
+/// that a tag holds is found by the places of its tag: its landing names its
+/// own run, and a pass by `--again` takes the place of the copied trailer.
+#[test]
+fn a_tags_check_is_found_by_the_places_of_its_tag() {
+    let pools = "\n[pools.east]\nhosts = {}\nsigner = \"box\"\n\
+                 \n[pools.west]\nhosts = {}\nsigner = \"box\"\n\
+                 \n[runs_on]\n\"#gate\" = [\"east\"]\n\"c:site\" = [\"west\"]\n";
+    let policy = on_remote_policy(false, &(cache() + pools));
+    let h = under(&policy.replace("[\"#gate\"]\n", "[\"#gate\", \"c:site\"]\n"));
+    h.w().tagged_task("c:site", "c/", "site");
+    for check in ["a:test", "b:test", "c:site"] {
+        h.w().makes_files(check);
+    }
+    let first = work_on_a(&h);
+    let before = named(&h, &lands(&h, first));
+    let checks: Vec<&str> = before.keys().map(String::as_str).collect();
+    assert_eq!(checks, ["a:test", "b:test", "c:site"]);
+    assert_eq!(h.sub(first).attempt, 1);
+
+    let change = work(&h, "change", "a/lib", "a3");
+    let at = lands(&h, change);
+    let after = named(&h, &at);
+    assert_ne!(after["a:test"], before["a:test"], "its own run's");
+    assert_eq!(after["b:test"], before["b:test"], "copied");
+    assert_eq!(after["c:site"], before["c:site"], "copied");
+
+    h.w().advance(chrono::Duration::hours(1));
+    let again = ask(&h, &at, "a:test", true);
+    assert_eq!(ends(&h, &again), Stands::Passed);
+    let repair = passes_again(&h).pop().expect("a pass by --again");
+    let page = work(&h, "page", "docs/one", "1");
+    let page = named(&h, &lands(&h, page));
+    assert_eq!(page["a:test"], repair.made.expect("its files").signed);
+    assert_eq!(page["c:site"], before["c:site"]);
 }
 
 /// The branch, which pushes its runs' files where `more` names it, with a pool

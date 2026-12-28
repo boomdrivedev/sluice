@@ -1424,8 +1424,12 @@ runner replays an earlier pass, it names the run that made the files, even
 one of another branch. Where two results count, it names the one signed
 last.
 
-Work that can't change such a test copies its trailer from the commit it
-lands on, however old the result is. Every landing beside the queue does so.
+Work that can't change such a test copies its trailer from the branch's
+revision before the push, however old the result is. The host that lands the
+work first reads the change from that revision to the tested combination, and
+copies only where the change doesn't reach the test. If the host can't read
+it, or if an earlier commit of the same push names another result, the test
+runs before the work lands. Every landing beside the queue copies its trailers.
 If a run by [`sluice check --again`](/reference/commands/#run-a-check-again)
 passed that test in the 7 days before the landing, the commit names that
 run instead. If the commit has no trailer to copy, the next work takes the

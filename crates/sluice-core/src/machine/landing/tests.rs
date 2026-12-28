@@ -533,6 +533,7 @@ fn a_pass_that_no_signed_result_bears_out_is_read_failed_with_why() {
         unaffected: BTreeMap::new(),
         making: BTreeMap::new(),
         before: BTreeMap::new(),
+        unchanged: BTreeMap::new(),
         repairs: Vec::new(),
     };
     // This host's own reading that nothing of it can change it is enough.

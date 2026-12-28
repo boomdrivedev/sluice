@@ -482,6 +482,10 @@ pub struct Prove {
     pub making: BTreeMap<String, Vec<Asked>>,
     /// The signed results that the branch's revision names.
     pub before: Trailers,
+    /// The checks that make files that each combination cannot change, by its
+    /// id, by this host's own reading of the change from the branch's revision
+    /// to it. One with no reading is not there, and copies no trailer.
+    pub unchanged: BTreeMap<String, BTreeSet<String>>,
     /// The passes of runs by `--again` that take the place of those.
     pub repairs: Vec<Repair>,
 }
@@ -579,7 +583,7 @@ impl Prove {
         let never_cached: BTreeSet<&String> = ends.flat_map(|e| &e.never_cached).collect();
         let mut counted: Vec<ResultLine> = Vec::new();
         for asked in self.making(c) {
-            let places = rules.places_of_task(&asked.task, &rules.require);
+            let places = asked.places(rules);
             let found = signed.answering(
                 &asked.task,
                 asked.system.as_deref(),
@@ -594,12 +598,31 @@ impl Prove {
         counted
     }
 
+    /// The checks of each combination that lands on its own verdict that no
+    /// result counts for, and whose trailer the branch's revision has: each is
+    /// copied only where the change is read not to reach it.
+    pub fn to_read(&self, line: &Line, now: &str) -> Vec<(Candidate, Vec<String>)> {
+        let mut found = Vec::new();
+        for (c, named) in self.names(line, now) {
+            let Err(Lacks(lacks)) = named else {
+                continue;
+            };
+            let copies = |asked: &Asked| signed::copied(&self.before, asked).is_some();
+            let lacks: Vec<Asked> = lacks.into_iter().filter(copies).collect();
+            if !lacks.is_empty() {
+                found.push((c, tasks(&lacks)));
+            }
+        }
+        found
+    }
+
     /// What the commit of each combination that lands names, in order.
     pub fn names(&self, line: &Line, now: &str) -> Vec<(Candidate, Result<Names, Lacks>)> {
         let Ready::Lands(landing) = ready(line, &self.gate.rules, &self.chain, now) else {
             return Vec::new();
         };
-        let mut before = self.before.clone();
+        let read_as_changed = BTreeSet::new();
+        let mut earlier = Trailers::new();
         let mut all = Vec::new();
         for c in &landing {
             let later = verdict_of(&landing, c).id != c.id;
@@ -612,12 +635,14 @@ impl Prove {
                 pushes: self.gate.rules.pushes,
                 asked: self.making(c),
                 counted: &counted,
-                before: &before,
+                before: &self.before,
+                unchanged: self.unchanged.get(&c.id).unwrap_or(&read_as_changed),
+                earlier: &earlier,
                 repairs: &self.repairs,
                 now,
             });
             if let Ok(Names::Results(named)) = &named {
-                before = named.clone();
+                earlier.clone_from(named);
             }
             all.push((c.clone(), named));
         }

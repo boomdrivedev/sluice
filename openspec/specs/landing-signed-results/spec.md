@@ -123,13 +123,31 @@ of two signed in one second the one with the greater hash.
   `sluice exec`, which pushes nothing
 - **THEN** no trailer names it, and the check runs before the landing
 
+### Requirement: A result counts by the places of the check that asked for it
+
+A result of a check that a tag holds SHALL count, for a trailer and for a
+pass by `--again`, where the places of that tag admit its signer, whatever
+the places of the gate's other checks. A check that the gate names itself
+SHALL count by its own places.
+
+#### Scenario: Two lists of places that have nothing in common
+
+- **WHEN** `[runs_on]` keeps `#gate`, which holds `cli:build`, to one place
+  and `site:archive` to another, and `#1` changes `cli:build`
+- **THEN** `#1`'s commit names its own run's result of `cli:build`, and a
+  pass of it by `--again` takes the place of a copy
+  (`a_tags_check_is_found_by_the_places_of_its_tag` in
+  `crates/sluice-conformance/tests/conformance/asked_again.rs`)
+
 ### Requirement: A check that the work cannot change keeps its trailer
 
-Where the combination cannot change a required check that makes files, its
-commit SHALL have the trailer of the revision that the work lands on, as
-that commit has it. For submissions that land on one result, that is the
-revision that the branch stood at before them. Work that lands beside the
-queue SHALL keep each trailer so.
+A combination's commit SHALL copy the trailer of the branch's revision, the
+one that the push moves the branch from, only for a check of which no result
+counts and which the landing host's own reading says that the change from
+that revision to the combination cannot alter
+(`each-required-check-of-a-landing-is-satisfied-by-trusted-results@58d621bb6377`).
+Work that lands beside the queue SHALL keep each trailer, by the reading
+that no required check reads it.
 
 #### Scenario: Work beside the queue
 
@@ -147,6 +165,30 @@ queue SHALL keep each trailer so.
 - **WHEN** the revision before names `cli:old`, which the gate in force
   does not require
 - **THEN** the commit has no trailer for `cli:old`
+
+### Requirement: A trailer that no reading earned is not copied
+
+That no result of a check counts SHALL never say by itself that the work
+cannot change the check. Where the landing host could not read the change,
+or where an earlier commit of the same push names another result of the
+check, the check SHALL run for the combination before it lands.
+
+#### Scenario: Work that undoes the work ahead of it
+
+- **WHEN** `#1` changes the sources of `cli:build`, `#2` behind it takes
+  that change out again, and `#2`'s run, read against the revision before
+  both, left `cli:build` out
+- **THEN** `#2`'s commit does not name `#1`'s result, in one push with `#1`
+  or in a later one: `cli:build` runs for `#2`'s combination, nobody is
+  blamed, and the commit names that run's result
+  (`work_that_undoes_the_work_ahead_never_names_its_result` in
+  `crates/sluice-conformance/tests/conformance/signed_results.rs`)
+
+#### Scenario: The change cannot be read
+
+- **WHEN** the runner fails as the landing host asks it what the change
+  alters
+- **THEN** no trailer is copied, and the check runs
 
 ### Requirement: A missing trailer runs its check
 

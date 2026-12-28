@@ -207,6 +207,64 @@ fn entries_that_land_together_name_the_results_on_the_last() {
     assert_ne!(of_two["a:test"], first["a:test"]);
 }
 
+/// `a-landing-commit-names-the-signed-result-of-each-check-that-makes-files@1ba0b71e8f78`,
+/// `each-required-check-of-a-landing-is-satisfied-by-trusted-results@58d621bb6377`:
+/// work that takes out again what the work ahead of it in the queue changed
+/// leaves the check out of its run, which was read against the revision before
+/// both. Whether the two land in one push or in two, its commit never copies
+/// the result of the work that it took out: the check runs for it.
+#[test]
+fn work_that_undoes_the_work_ahead_never_names_its_result() {
+    for together in [true, false] {
+        let h = pushing();
+        let first = work_on_a(&h);
+        let before = named(&h, &lands(&h, first));
+        h.w().hold_runs(true);
+        let changed = h.work("unit/one", "agent-one", &[("a/lib", Some("a3"))]);
+        let one = h.submit("unit/one");
+        let undone = [("a/lib", Some("a2")), ("c/lib", Some("c2"))];
+        let undone = h.w().work(&changed, &undone);
+        h.w().session("unit/two", "agent-two", &undone);
+        let two = h.submit("unit/two");
+        until(&h, "both are tested", || h.w().live_runs() == 2);
+        let of = |id: u64| {
+            let doc = h.doc();
+            let c = doc.candidates.iter().find(|c| c.newest() == id);
+            c.expect("its combination").revision.clone()
+        };
+        let (of_one, of_two) = (of(one), of(two));
+        if together {
+            h.w().complete(&of_two);
+            until(&h, "it passed", || h.sub(two).state == State::Passed);
+        }
+        // What starts from here on ends by itself.
+        h.w().hold_runs(false);
+        h.w().complete(&of_one);
+        let by_one = named(&h, &lands(&h, one));
+        assert_ne!(by_one["a:test"], before["a:test"]);
+        if !together {
+            h.w().complete(&of_two);
+        }
+        let by_two = named(&h, &lands(&h, two));
+
+        assert_ne!(by_two["a:test"], by_one["a:test"], "{together}");
+        assert_eq!(by_two["b:test"], before["b:test"], "copied");
+        let sub = h.sub(two);
+        assert_eq!((sub.attempt, sub.failed.len()), (1, 0));
+        assert_eq!(sub.tested.unwrap().combination, of_two, "it stands");
+        assert_eq!(
+            runs_of(&h, &of_two),
+            [
+                (vec!["#gate".to_string()], true),
+                (vec!["a:test".to_string()], false),
+            ]
+        );
+        let ran = passes(&h, "a:test", &of_two);
+        let ran = ran.iter().find(|r| r.kind == ResultKind::Ran).unwrap();
+        assert_eq!(by_two["a:test"], ran.made.clone().unwrap().signed);
+    }
+}
+
 /// `a-landing-commit-names-the-signed-result-of-each-check-that-makes-files@1ba0b71e8f78`:
 /// a check that passed on another branch, and that the runner answers from
 /// what it saved, is named by the signed result of the run that made the

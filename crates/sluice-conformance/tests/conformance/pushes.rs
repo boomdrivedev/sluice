@@ -26,12 +26,21 @@ pub(crate) fn of(more: &str) -> Harness {
 /// The same with no check that makes a file, and with `batch` as the policy
 /// has it.
 pub(crate) fn on_remote(batch: bool, more: &str) -> Harness {
-    let p = policy(batch, "fail", 4).replace(
+    under(&on_remote_policy(batch, more))
+}
+
+/// The policy of [`on_remote`].
+pub(crate) fn on_remote_policy(batch: bool, more: &str) -> String {
+    policy(batch, "fail", 4).replace(
         "trust = [\"open\", \"sandbox\", \"container\"]\n",
         "trust = [\"box\"]\nremote = \"origin\"\n",
     ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n"
-        + more;
-    let h = Harness::new(&p).as_peer(Peer {
+        + more
+}
+
+/// `bolt/x` under `policy`, on this host, which signs as `box`.
+pub(crate) fn under(policy: &str) -> Harness {
+    let h = Harness::new(policy).as_peer(Peer {
         name: "a".into(),
         repository: "this-repository".into(),
         lease: Duration::from_secs(300),

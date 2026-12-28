@@ -67,6 +67,7 @@ fn passed_by_box(rules: Rules, at: &str) -> (Kept, Prove) {
         unaffected: BTreeMap::new(),
         making: BTreeMap::new(),
         before: BTreeMap::new(),
+        unchanged: BTreeMap::new(),
         repairs: Vec::new(),
     };
     (kept, prove)

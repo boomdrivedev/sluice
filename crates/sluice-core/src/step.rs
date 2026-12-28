@@ -5308,12 +5308,17 @@ impl Sluice<'_> {
             return Ok(false);
         }
         let repairs = self.repairs(line, &read.gate, &before, &making, now)?;
+        // Work lands so only once `read_beside` found that no check reads it,
+        // from the revision that these names are of.
+        let unchanged: BTreeSet<String> = landing::tasks(&making).into_iter().collect();
         let named = names(&LandingOf {
             later: false,
             pushes: read.gate.rules.pushes,
             asked: &making,
             counted: &[],
             before: &before,
+            unchanged: &unchanged,
+            earlier: &Trailers::new(),
             repairs: &repairs,
             now,
         });
@@ -5481,6 +5486,35 @@ impl Sluice<'_> {
         })
     }
 
+    /// Those of `tasks`, checks under their own names, that `c`'s combination
+    /// cannot change from the branch's revision `base`, by this host's own
+    /// reading of the two trees. None on a revision that no verdict covers,
+    /// for a combination formed on another, and where the runner cannot narrow
+    /// the change.
+    fn unchanged(
+        &self,
+        line: &Line,
+        c: &Candidate,
+        base: &Rev,
+        tasks: Vec<String>,
+        tests: &sluice_seams::Settings,
+    ) -> Result<BTreeSet<String>> {
+        if !line.doc.verified || c.on != *base {
+            return Ok(BTreeSet::new());
+        }
+        let reads = self.seams.tests.reads(&Reading {
+            required: tasks.clone(),
+            tests: tests.clone(),
+            pairs: vec![(base.clone(), c.revision.clone())],
+            listing: None,
+        })?;
+        let [Reads::Checks(changed)] = reads.as_slice() else {
+            return Ok(BTreeSet::new());
+        };
+        let unchanged = tasks.into_iter().filter(|t| !changed.contains(t));
+        Ok(unchanged.collect())
+    }
+
     /// The checks of `rules` that make files at `at`, as `tests` give their
     /// tasks there, by their own names. The runner is asked of a branch that
     /// pushes its runs' files alone, and once of a revision, since each answer
@@ -5623,7 +5657,7 @@ impl Sluice<'_> {
             let Some(of) = of_key.iter().find(named) else {
                 continue;
             };
-            let places = gate.rules.places_of_task(&asked.task, &gate.rules.require);
+            let places = asked.places(&gate.rules);
             let by = made.iter().filter(|r| {
                 let signed = signed::SignedResults {
                     results: &[],
@@ -5928,6 +5962,7 @@ impl Sluice<'_> {
             unaffected: BTreeMap::new(),
             making: BTreeMap::new(),
             before: Trailers::new(),
+            unchanged: BTreeMap::new(),
             repairs: Vec::new(),
         };
         let tests = self.policy_at(&gate.at)?.map(|p| p.tests);
@@ -5939,6 +5974,19 @@ impl Sluice<'_> {
             let all: Vec<Asked> = prove.making.values().flatten().cloned().collect();
             prove.before = self.named_at(&gate.at, &all)?;
             prove.repairs = self.repairs(line, gate, &prove.before, &all, now)?;
+            for (c, tasks) in prove.to_read(line, now) {
+                match self.unchanged(line, &c, &gate.at, tasks, tests) {
+                    Ok(unchanged) => {
+                        prove.unchanged.insert(c.id, unchanged);
+                    }
+                    Err(e) => warn!(
+                        sluice.branch = %line.branch,
+                        sluice.candidate = %c.revision,
+                        "whether it changes the checks that make files could not be read; they \
+                         run: {e:#}"
+                    ),
+                }
+            }
         }
         let unsigned = prove.read(line, now).unsigned;
         if unsigned.is_empty() {
