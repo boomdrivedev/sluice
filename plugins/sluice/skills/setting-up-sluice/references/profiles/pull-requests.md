@@ -27,6 +27,9 @@ log_lines = 40               # optional: post the end of a failed test's output
   it tests: that is `require`.
 - They are read from the branch itself, so a pull request cannot loosen its
   own.
+- A check that ends skipped or neutral counts as passed, but not on a
+  commit that was in a draft: sluice waits for that system to run it again.
+  Name a system that skips drafts only if it checks them once ready.
 - The table needs `remote`; sluice refuses it without one.
 - The policy needs `[signers]` ([peers](peers.md)): the host that leads the
   branch takes its pull requests in, and signers say which hosts may.

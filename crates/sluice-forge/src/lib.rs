@@ -126,6 +126,10 @@ pub enum Standing {
     Pending,
     Passed,
     Failed,
+    /// Ended with no result, as skipped or neutral: it counts as passed,
+    /// but for nothing on a commit that a pull request held as a draft
+    /// (`a-check-that-skipped-a-draft-counts-for-nothing`).
+    Skipped,
 }
 
 /// A check run or a commit status on a revision, by its name.
@@ -293,6 +297,14 @@ pub trait Forge {
     /// When pull request `number` was marked ready for review, oldest
     /// first.
     fn readied(&self, repo: &Repo, number: u64) -> Result<Vec<DateTime<Utc>>>;
+
+    /// The pull requests, open or closed, whose head is `rev`: those from
+    /// the branch `head_ref`, and each other the forge names for `rev`.
+    fn at_head(&self, repo: &Repo, head_ref: &str, rev: &str) -> Result<Vec<Pull>>;
+
+    /// When `rev` was first pushed as the head of `branch`; `None` where
+    /// the forge does not say.
+    fn arrived(&self, repo: &Repo, branch: &str, rev: &str) -> Result<Option<DateTime<Utc>>>;
 
     /// sluice's own check run named `sluice` on `rev`, if it posted one.
     fn posted(&self, repo: &Repo, rev: &str) -> Result<Option<Posted>> {

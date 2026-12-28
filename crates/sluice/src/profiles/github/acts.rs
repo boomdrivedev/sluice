@@ -94,6 +94,14 @@ impl Forge for Acting<'_> {
         self.forge.readied(repo, number)
     }
 
+    fn at_head(&self, repo: &Repo, head_ref: &str, rev: &str) -> Result<Vec<Pull>> {
+        self.forge.at_head(repo, head_ref, rev)
+    }
+
+    fn arrived(&self, repo: &Repo, branch: &str, rev: &str) -> Result<Option<DateTime<Utc>>> {
+        self.forge.arrived(repo, branch, rev)
+    }
+
     fn posted_all(&self, repo: &Repo, rev: &str) -> Result<Vec<Posted>> {
         self.forge.posted_all(repo, rev)
     }

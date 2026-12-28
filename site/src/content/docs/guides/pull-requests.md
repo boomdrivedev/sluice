@@ -99,6 +99,14 @@ GitHub shows for the check on the pull request, whoever posts it: your
 CI, a deployment, a QA tool. sluice refuses one that names its own
 check, `sluice` or `sluice / <task>`, which it posts itself.
 
+Some systems skip a draft and end their check as skipped or neutral.
+That check counts for nothing on a commit that was in a draft, also once
+the pull request is ready. sluice's check then reads `waiting: needs
+qa/approved (skipped the draft: run it again)`. Ask that system to run
+its check again, or push a new commit. If the system never checks it,
+take its name out of `checks`. On a commit that was never in a draft, a
+skipped or neutral check counts as passed.
+
 `log_lines` posts the last lines of a failed test's output in the pull
 request's report, with anything shaped like a token or a key replaced by
 `[redacted]`. Leave it out and the report says where the output is kept
