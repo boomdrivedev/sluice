@@ -23,6 +23,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use sluice_seams::{Cost, Limits, Network, Setting, Settings, Spelling};
 
+use crate::unread::from_toml;
+
 /// Where the policy lives in a branch's tree.
 pub const POLICY_PATH: &str = ".config/sluice.toml";
 
@@ -342,7 +344,7 @@ fn setups(value: toml::Value, at: &str) -> Result<Vec<&'static sluice_setup::Set
 /// check's question. An error's words follow the policy's name: it "names
 /// no pool github".
 pub fn setup_in(text: &str, pool: &str) -> Result<Vec<&'static sluice_setup::Setup>> {
-    let mut file: toml::Table = toml::from_str(text).context("is no TOML")?;
+    let mut file: toml::Table = from_toml(text).context("is no TOML")?;
     let table = match file.remove("pools") {
         Some(toml::Value::Table(mut pools)) => pools.remove(pool),
         _ => None,
@@ -879,7 +881,7 @@ impl Policy {
     }
 
     fn parse_whole(text: &str) -> Result<Policy> {
-        let form: FileForm = toml::from_str(text).context("reading .config/sluice.toml")?;
+        let form: FileForm = from_toml(text).context("reading .config/sluice.toml")?;
         let tests = settings(form.tests, "[tests]")?;
         // The suite's command, which `require` may name as its check.
         let suite = match (tests.get("runner"), tests.get("command")) {
@@ -1397,7 +1399,7 @@ impl Policy {
     /// the policy is read whole, with [`Policy::parse`], at the revision a
     /// branch's gate is read from.
     pub fn guarding(text: &str) -> Result<Policy> {
-        let form: GuardingForm = toml::from_str(text).context("reading .config/sluice.toml")?;
+        let form: GuardingForm = from_toml(text).context("reading .config/sluice.toml")?;
         let mut written: Vec<_> = form.branches.into_iter().collect();
         written.sort_by_key(|(p, _)| p.span().start);
         let mut branches = Vec::new();

@@ -10,7 +10,11 @@ sluice's own reading of its settings in a tree before that tree lands: the polic
 The settings check SHALL read a tree's `.config/sluice.toml` whole, by
 the reading each round makes of the branch's own. It SHALL fail a tree
 that has no such file, and one whose file a round would refuse, with
-the words the round refuses it with.
+the words the round refuses it with. Where the file does not read as
+TOML, or a value or a key is one its form does not take, those words
+SHALL name the line, the column and the key where one is known, and quote
+no value of the line
+(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
 
 #### Scenario: A policy that does not parse
 

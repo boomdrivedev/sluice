@@ -72,6 +72,34 @@ never end for it (record 0107; rule core.54).
   (`a_file_that_does_not_read_leaves_the_settings_held_and_is_said_once`
   in `crates/sluice/src/host_settings.rs`)
 
+### Requirement: A refused setting is named and its value is not said
+
+Where the host's settings do not read as TOML, or a value is of another
+kind than its key takes, or a key is one sluice does not know, sluice
+SHALL say the file, the line, the column, the key where one is known, and
+what is wrong. Where it refuses a value itself, it SHALL name the table
+and the key. It SHALL quote nothing else of the line, whatever command,
+log or telemetry says it, since the line can hold a credential
+(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`). What stands
+on a line with no `key = value` SHALL never be taken for a key.
+
+#### Scenario: A value whose quote is not closed
+
+- **WHEN** the `env` of the first `[[caches]]` gives `CACHE_TOKEN` a value
+  with no closing quote
+- **THEN** sluice refuses the settings naming the file, the line, the
+  column and `the first [[caches]] env CACHE_TOKEN`, and says nothing of
+  the value (`a_refused_setting_is_named_and_its_value_is_not_said` in
+  `crates/sluice/src/instance.rs`)
+
+#### Scenario: A value alone on its line
+
+- **WHEN** a line holds a value and no key, one in base64 that ends with
+  `=` among them
+- **THEN** the refusal names the line and no key
+  (`a_value_alone_on_its_line_is_no_key` in
+  `crates/sluice-core/src/unread.rs`)
+
 ### Requirement: Settings that do not bind leave the host process on what it holds
 
 Where the changed file reads but its settings cannot be bound, such as

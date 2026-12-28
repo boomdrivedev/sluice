@@ -160,6 +160,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
+use sluice_core::unread::{from_toml, ordinal};
 
 use sluice_seams::LOG_LIMIT;
 
@@ -422,11 +423,8 @@ struct ConfigForm {
     peers: PeersForm,
     #[serde(default)]
     deliveries: DeliveriesForm,
-    /// Each read on its own, so what is wrong with one is named by its
-    /// place among them.
     #[serde(default)]
-    caches: Vec<toml::Value>,
-    #[serde(default, deserialize_with = "telemetry_form")]
+    caches: Vec<CacheForm>,
     telemetry: Option<TelemetryForm>,
     #[serde(default)]
     daemon: DaemonForm,
@@ -510,30 +508,6 @@ struct TelemetryForm {
     logs_tail_bytes: Option<i64>,
     #[serde(default)]
     attributes: BTreeMap<String, String>,
-}
-
-/// `[telemetry]`, a field that does not read refused naming the table and
-/// the key: each key is read alone first, since the form, read whole,
-/// names an unknown key but not the key whose value is of the wrong type.
-fn telemetry_form<'de, D>(d: D) -> std::result::Result<Option<TelemetryForm>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::de::Error as _;
-    let table = toml::Table::deserialize(d)?;
-    for (key, value) in &table {
-        let alone = toml::Table::from_iter([(key.clone(), value.clone())]);
-        if let Err(e) = toml::Value::Table(alone).try_into::<TelemetryForm>() {
-            return Err(D::Error::custom(format!(
-                "[telemetry] {key}: {}",
-                e.message().trim()
-            )));
-        }
-    }
-    toml::Value::Table(table)
-        .try_into()
-        .map(Some)
-        .map_err(|e| D::Error::custom(format!("[telemetry]: {}", e.message().trim())))
 }
 
 #[derive(Deserialize)]
@@ -642,7 +616,7 @@ impl Instance {
         memory: HostMemory,
         home: Option<&Path>,
     ) -> Result<Instance> {
-        let form: ConfigForm = toml::from_str(text)
+        let form: ConfigForm = from_toml(text)
             .with_context(|| format!("reading {}", path.unwrap_or(Path::new("")).display()))?;
         // What sluice may use: the host's limit where it gives one, the
         // keeper's `cores` where it gives none, and all its cores otherwise.
@@ -687,8 +661,7 @@ impl Instance {
             match v {
                 None => Ok(default),
                 Some(t) => {
-                    let d = sluice_core::policy::parse_duration(&t)
-                        .with_context(|| format!("[peers] {name}"))?;
+                    let d = duration_of(&t, &format!("[peers] {name}"))?;
                     if d.is_zero() {
                         bail!("[peers] {name} must be longer than nothing");
                     }
@@ -698,7 +671,7 @@ impl Instance {
         };
         if let Some(n) = &form.peers.name {
             if n.is_empty() || n.contains(['/', ' ']) {
-                bail!("[peers] name {n:?} must be one word with no /");
+                bail!("[peers] name must be one word with no /");
             }
         }
         let peers = Peers {
@@ -766,7 +739,7 @@ impl Instance {
 
     /// As [`Instance::guarding`], from the settings at `path`.
     pub fn guarding_from(path: Option<&Path>) -> Result<Instance> {
-        let form: GuardingForm = toml::from_str(&settings_text(path)?)
+        let form: GuardingForm = from_toml(&settings_text(path)?)
             .with_context(|| format!("reading {}", path.unwrap_or(Path::new("")).display()))?;
         let forge = form
             .forge
@@ -903,9 +876,9 @@ fn clone_root(value: toml::Value, home: Option<&Path>) -> Result<PathBuf> {
     };
     match (under, home) {
         (Some(rest), Some(home)) => Ok(home.join(rest)),
-        (Some(_), None) => bail!("[clones] root {root}: no home directory to expand ~ in"),
+        (Some(_), None) => bail!("[clones] root: no home directory to expand ~ in"),
         (None, _) if Path::new(&root).is_absolute() => Ok(PathBuf::from(root)),
-        (None, _) => bail!("[clones] root {root:?} is no absolute path: {FORMS}"),
+        (None, _) => bail!("[clones] root is no absolute path: {FORMS}"),
     }
 }
 
@@ -922,9 +895,8 @@ fn switched(
     let interval = match interval {
         None => INTERVAL,
         Some(text) => {
-            let d = sluice_core::policy::parse_duration(&text).with_context(|| {
-                format!("{key} = {text:?} is no duration, such as \"5m\", of 1m at least")
-            })?;
+            let d = sluice_core::policy::parse_duration(&text)
+                .map_err(|_| anyhow!("{key} is no duration, such as \"5m\", of 1m at least"))?;
             if d < LEAST_INTERVAL {
                 bail!("{key} = {text:?} is under 1m, the least it takes");
             }
@@ -934,6 +906,14 @@ fn switched(
     Ok(on.unwrap_or(default).then_some(interval))
 }
 
+/// `text`, the setting `key`, as a duration; refused naming the key, and
+/// never the text, which is then no duration but anything that was written
+/// there.
+fn duration_of(text: &str, key: &str) -> Result<Duration> {
+    sluice_core::policy::parse_duration(text)
+        .map_err(|_| anyhow!("{key} is not a duration such as \"20m\""))
+}
+
 /// `[deliveries] expire_after`, a duration as sluice's settings write
 /// one, a week where unset; refused, naming the setting, where it does not
 /// read or is under a second, which weir's span cannot be.
@@ -941,7 +921,7 @@ fn expire_after(text: Option<String>) -> Result<Duration> {
     let Some(text) = text else {
         return Ok(sluice_core::EXPIRE_AFTER);
     };
-    let span = sluice_core::policy::parse_duration(&text).context("[deliveries] expire_after")?;
+    let span = duration_of(&text, "[deliveries] expire_after")?;
     if span < Duration::from_secs(1) {
         bail!(
             "[deliveries] expire_after = {text:?} is under a second, the least an outcome is owed"
@@ -971,8 +951,8 @@ fn telemetry(form: TelemetryForm) -> Result<HostTelemetry> {
     let logs = form
         .logs
         .map(|word| {
-            Logs::deserialize(toml::Value::String(word.clone()))
-                .map_err(|_| anyhow!("[telemetry] logs = {word:?} is none of off, summary or tail"))
+            Logs::deserialize(toml::Value::String(word))
+                .map_err(|_| anyhow!("[telemetry] logs is none of off, summary or tail"))
         })
         .transpose()?;
     let logs_tail_bytes = match form.logs_tail_bytes {
@@ -1011,7 +991,7 @@ fn telemetry(form: TelemetryForm) -> Result<HostTelemetry> {
 fn collector(text: &str) -> Result<String> {
     let Some(rest) = text.strip_prefix("http://") else {
         bail!(
-            "[telemetry] collector = {text:?} is no http:// address: sluice sends plain HTTP \
+            "[telemetry] collector is no http:// address: sluice sends plain HTTP \
              to a receiver on the host, which forwards over TLS"
         );
     };
@@ -1022,7 +1002,9 @@ fn collector(text: &str) -> Result<String> {
         None => authority.split(':').next().unwrap_or_default(),
     };
     if host.is_empty() {
-        bail!("[telemetry] collector = {text:?} names no host: give http://, a host, a port and at most a path");
+        bail!(
+            "[telemetry] collector names no host: give http://, a host, a port and at most a path"
+        );
     }
     Ok(format!("http://{rest}"))
 }
@@ -1031,21 +1013,18 @@ fn collector(text: &str) -> Result<String> {
 /// refused, naming the entry and the key, where sluice cannot honour one:
 /// a path that is neither absolute nor under `~/`, a value that is not a
 /// string, a variable sluice sets for a run itself, or one two entries set.
-fn caches(forms: Vec<toml::Value>, home: Option<&Path>) -> Result<Vec<HostCache>> {
+fn caches(forms: Vec<CacheForm>, home: Option<&Path>) -> Result<Vec<HostCache>> {
     let mut out = Vec::new();
     let mut set: BTreeMap<String, usize> = BTreeMap::new();
     for (i, form) in forms.into_iter().enumerate() {
         let which = format!("the {} [[caches]]", ordinal(i + 1));
-        let form: CacheForm = form
-            .try_into()
-            .map_err(|e: toml::de::Error| anyhow!("{which}: {}", e.message().trim()))?;
         let path = |key: &str, p: &str| -> Result<PathBuf> {
             match (p.strip_prefix("~/"), home) {
                 (Some(rest), Some(home)) => Ok(home.join(rest)),
-                (Some(_), None) => bail!("{which} {key} {p}: no home directory to expand ~ in"),
+                (Some(_), None) => bail!("{which} {key}: no home directory to expand ~ in"),
                 (None, _) if Path::new(p).is_absolute() => Ok(PathBuf::from(p)),
                 (None, _) => {
-                    bail!("{which} {key} {p:?} must be an absolute path, or one under ~/")
+                    bail!("{which} {key} must be an absolute path, or one under ~/")
                 }
             }
         };
@@ -1183,27 +1162,6 @@ pub(crate) fn settings_text(path: Option<&Path>) -> Result<String> {
     }
 }
 
-/// `1` → `first`: an entry named by its place among the others.
-fn ordinal(n: usize) -> String {
-    const WORDS: [&str; 10] = [
-        "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
-        "tenth",
-    ];
-    match WORDS.get(n.wrapping_sub(1)) {
-        Some(w) => w.to_string(),
-        None => {
-            let suffix = match (n % 10, n % 100) {
-                (_, 11..=13) => "th",
-                (1, _) => "st",
-                (2, _) => "nd",
-                (3, _) => "rd",
-                _ => "th",
-            };
-            format!("{n}{suffix}")
-        }
-    }
-}
-
 /// The `[forge]` table, its key's path, or its credential command's
 /// program, with `~` expanded. A table that names both or neither is
 /// refused, naming both; so is a key anyone but its owner may read, a
@@ -1225,7 +1183,7 @@ fn forge(form: ForgeForm, home: Option<&Path>) -> Result<Forge> {
     let discovery = match form.discovery {
         None => DISCOVERY,
         Some(t) => {
-            let d = sluice_core::policy::parse_duration(&t).context("[forge] discovery")?;
+            let d = duration_of(&t, "[forge] discovery")?;
             if d < LEAST_DISCOVERY {
                 bail!(
                     "[forge] discovery = {t:?} is shorter than ten seconds, the least it takes: \
@@ -1272,11 +1230,11 @@ fn credential(value: toml::Value, home: Option<&Path>) -> Result<Command> {
     let program = match (program.strip_prefix("~/"), home) {
         (Some(rest), Some(home)) => home.join(rest),
         (Some(_), None) => {
-            bail!("[forge] credential's program {program}: no home directory to expand ~ in")
+            bail!("[forge] credential's program: no home directory to expand ~ in")
         }
         (None, _) if program.starts_with('/') || !program.contains('/') => PathBuf::from(program),
         (None, _) => bail!(
-            "[forge] credential's program {program} is a relative path: name it absolutely, \
+            "[forge] credential's program is a relative path: name it absolutely, \
              under ~/, or by a name the PATH finds"
         ),
     };
@@ -1287,14 +1245,16 @@ fn credential(value: toml::Value, home: Option<&Path>) -> Result<Command> {
 }
 
 /// A private key's path, `~` expanded; refused when anyone but its owner
-/// may read it.
+/// may read it. What names no file is not said, since it may be a key
+/// written in its path's place.
 fn private_key(what: &str, path: &str, home: Option<&Path>) -> Result<PathBuf> {
     let key = match (path.strip_prefix("~/"), home) {
         (Some(rest), Some(home)) => home.join(rest),
-        (Some(_), None) => bail!("{what} {path}: no home directory to expand ~ in"),
+        (Some(_), None) => bail!("{what}: no home directory to expand ~ in"),
         (None, _) => PathBuf::from(path),
     };
-    let meta = std::fs::metadata(&key).with_context(|| format!("{what} {}", key.display()))?;
+    let meta = std::fs::metadata(&key)
+        .with_context(|| format!("{what} is not the path of a file that sluice can read"))?;
     let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777;
     if mode & 0o077 != 0 {
         bail!(
@@ -1365,16 +1325,9 @@ fn allocated_memory(stated: Option<toml::Value>, memory: HostMemory) -> Result<u
     let Some(stated) = stated else {
         return Ok(memory.given.unwrap_or(memory.all));
     };
-    let text = match &stated {
-        toml::Value::String(t) => t.clone(),
-        other => other.to_string(),
-    };
-    let size = match &stated {
-        toml::Value::String(t) => sluice_core::policy::parse_size(t).ok(),
-        _ => None,
-    };
-    let Some(size) = size else {
-        bail!("[runs] memory = {text:?} is not a size such as \"48G\"; this host has {all}")
+    let text = stated.as_str().unwrap_or_default();
+    let Ok(size) = sluice_core::policy::parse_size(text) else {
+        bail!("[runs] memory is not a size such as \"48G\"; this host has {all}")
     };
     if size == 0 {
         bail!("[runs] memory = {text:?} gives sluice no memory; this host has {all}")
@@ -1759,11 +1712,11 @@ mod tests {
         );
         assert_eq!(
             err("[runs]\nmemory = \"lots\"\n", mac),
-            "[runs] memory = \"lots\" is not a size such as \"48G\"; this host has 64G"
+            "[runs] memory is not a size such as \"48G\"; this host has 64G"
         );
         assert_eq!(
             err("[runs]\nmemory = 48\n", mac),
-            "[runs] memory = \"48\" is not a size such as \"48G\"; this host has 64G"
+            "[runs] memory is not a size such as \"48G\"; this host has 64G"
         );
         assert_eq!(
             err("[runs]\nmemory = \"0G\"\n", mac),
@@ -1954,7 +1907,7 @@ mod tests {
             );
             assert_eq!(
                 refused("credential = [\"bin/token-helper\"]\n"),
-                "[forge] credential's program bin/token-helper is a relative path: name it \
+                "[forge] credential's program is a relative path: name it \
                  absolutely, under ~/, or by a name the PATH finds"
             );
             assert_eq!(
@@ -2147,9 +2100,6 @@ mod tests {
                 Vec::new()
             );
             assert_eq!(Instance::from_file(None, 4).unwrap().caches, Vec::new());
-            assert_eq!(ordinal(2), "second");
-            assert_eq!(ordinal(12), "12th");
-            assert_eq!(ordinal(22), "22nd");
         })
     }
 
@@ -2201,18 +2151,19 @@ mod tests {
             );
             let unknown = err("[[caches]]\ndir = \"/caches/a\"\npath = \"/caches/b\"\n");
             assert!(
-                unknown.starts_with("the first [[caches]]: unknown field `path`"),
+                unknown
+                    .contains("line 3, column 1: the first [[caches]] path: unknown field `path`"),
                 "{unknown}"
             );
             assert_eq!(
                 err("[[caches]]\ndir = \"cache\"\n"),
-                "the first [[caches]] dir \"cache\" must be an absolute path, or one under ~/"
+                "the first [[caches]] dir must be an absolute path, or one under ~/"
             );
             assert_eq!(
                 err(&format!(
                     "{ok}[[caches]]\ndir = \"/caches/b\"\nsocket = \"b.sock\"\n"
                 )),
-                "the second [[caches]] socket \"b.sock\" must be an absolute path, or one under ~/"
+                "the second [[caches]] socket must be an absolute path, or one under ~/"
             );
             assert_eq!(
                 err("[[caches]]\ndir = \"/caches/a\"\nenv = { SCCACHE_CACHE_SIZE = 10 }\n"),
@@ -2248,6 +2199,106 @@ mod tests {
                 "RUSTC_WRAPPER is set by both the first and the second [[caches]]: \
                  a variable has one value for every run"
             );
+        })
+    }
+
+    /// Settings that are refused, by the parser, by the form or by sluice's
+    /// own words, are refused by the key, and by the line where the parser
+    /// or the form refused them, with nothing of the value written there;
+    /// so in a command's words, in what the host process logs of a changed
+    /// file, and in what guarding says
+    /// (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
+    #[test]
+    fn a_refused_setting_is_named_and_its_value_is_not_said() {
+        crate::in_kit(|kit, _| {
+            let made = "made-up-by-this-test";
+            let dir = "[[caches]]\ndir = \"/c\"\n";
+            for (text, words) in [
+                (
+                    format!("{dir}[caches.env]\nCACHE_TOKEN = \"{made}\n"),
+                    "line 4, column 36: the first [[caches]] env CACHE_TOKEN: ",
+                ),
+                (
+                    format!("{dir}env = {{ CACHE_TOKEN = {made} }}\n"),
+                    "line 3, column 23: ",
+                ),
+                (
+                    format!("{dir}env = \"CACHE_TOKEN={made}\"\n"),
+                    "line 3, column 7: the first [[caches]] env: invalid type: string",
+                ),
+                (
+                    format!("{dir}token = \"{made}\"\n"),
+                    "line 3, column 1: the first [[caches]] token: unknown field `token`",
+                ),
+                (
+                    format!("[telemetry]\nsend = \"{made}\"\n"),
+                    "line 2, column 8: [telemetry] send: invalid type: string",
+                ),
+                (
+                    format!("[telemetry]\ncollector = \"https://u:{made}@h\"\n"),
+                    "[telemetry] collector",
+                ),
+                (
+                    format!("[telemetry]\nlogs = \"{made}\"\n"),
+                    "[telemetry] logs",
+                ),
+                (
+                    format!("[[caches]]\ndir = \"{made}\"\n"),
+                    "the first [[caches]] dir",
+                ),
+                (
+                    format!("{dir}socket = \"{made}\"\n"),
+                    "the first [[caches]] socket",
+                ),
+                (format!("[runs]\nmemory = \"{made}\"\n"), "[runs] memory"),
+                (format!("[peers]\nlease = \"{made}\"\n"), "[peers] lease"),
+                (format!("[peers]\nname = \"/{made}\"\n"), "[peers] name"),
+                (format!("[clones]\nroot = \"{made}\"\n"), "[clones] root"),
+                (
+                    format!("[conflicts]\nearly_check_interval = \"{made}\"\n"),
+                    "[conflicts] early_check_interval",
+                ),
+                (
+                    format!("[deliveries]\nexpire_after = \"{made}\"\n"),
+                    "[deliveries] expire_after",
+                ),
+                (
+                    format!("[forge]\napp_id = 1\nkey = \"/{made}\"\n"),
+                    "[forge] key",
+                ),
+                (
+                    format!("[forge]\napp_id = 1\ncredential = [\"a/{made}\"]\n"),
+                    "[forge] credential",
+                ),
+                (
+                    format!("[signing]\nsigner = \"a\"\nkey = \"/{made}\"\n"),
+                    "[signing] key",
+                ),
+            ] {
+                let refused = with(kit.state(), &text, 4).unwrap_err();
+                for said in [format!("{refused:#}"), format!("{refused:?}")] {
+                    assert!(said.contains(words), "{text}: {said}");
+                    assert!(!said.contains(made), "{text}: {said}");
+                }
+            }
+
+            let broken = format!("[forge]\nkey = \"{made}\n");
+            let path = settings(kit.state(), "unquoted", "[runs]\nmax = 2\n");
+            let mut held = crate::host_settings::HostSettings::at(Some(&path), 4, 4).unwrap();
+            std::fs::write(&path, broken).unwrap();
+            let look = match held.look() {
+                crate::host_settings::Look::Refused(why) => why,
+                other => panic!("not refused: {other:?}"),
+            };
+            let guarding = Instance::guarding_from(Some(&path)).unwrap_err();
+            for said in [look, format!("{guarding:#}")] {
+                assert!(
+                    said.contains(&path.display().to_string())
+                        && said.contains("line 2, column 28: [forge] key: "),
+                    "{said}"
+                );
+                assert!(!said.contains(made), "{said}");
+            }
         })
     }
 

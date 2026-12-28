@@ -48,7 +48,7 @@ use sluice_seams::{
 };
 
 use super::checks::{
-    cold_tests, failed, judged, not_run_reason, printed, signalled_reason, Context, Plan,
+    cleaned, cold_tests, failed, judged, not_run_reason, printed, signalled_reason, Context, Plan,
 };
 
 /// The run report, relative to the place.
@@ -822,7 +822,7 @@ impl Moon {
             return Err(Exited {
                 command: argv.join(" "),
                 status: out.status,
-                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                stderr: cleaned(String::from_utf8_lossy(&out.stderr).trim(), cx.caches),
             }
             .into());
         }
@@ -3724,6 +3724,7 @@ mod tests {
                 toolchain: None,
                 jobs: 4,
                 programs,
+                caches: &[],
             };
             Moon.plan_by(&cx, &asks).unwrap().never_cached
         };
@@ -4468,6 +4469,7 @@ mod tests {
                 toolchain: None,
                 jobs: 1,
                 programs,
+                caches: &[],
             }
         }
     }
@@ -4850,6 +4852,7 @@ mod tests {
                 toolchain: None,
                 jobs: 4,
                 programs,
+                caches: &[],
             };
             Moon.plan_by(&cx, asks).unwrap()
         }
@@ -4867,6 +4870,7 @@ mod tests {
                 toolchain: None,
                 jobs: 4,
                 programs,
+                caches: &[],
             };
             let pairs: Vec<(Rev, Rev)> = pairs
                 .iter()

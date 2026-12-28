@@ -4,7 +4,8 @@
 //! report, the branch's log, the host's kept state and a status. It
 //! lowers the chance a secret leaves and does not rule it out.
 //!
-//! What a check printed is cleaned on the host that kept it, by the
+//! What a check printed, and a step before the checks, is cleaned on the
+//! host that ran it, by the
 //! secrets of this process's environment and by those the host's settings
 //! give every run, [`Scrub::here`], as each was given and in the forms a
 //! tool prints it in: URL-encoded, in base64, escaped in JSON, or split by
@@ -274,9 +275,15 @@ impl Scrub {
     /// every secret shape. Settings that do not read fail it, since what
     /// they keep is then not known.
     pub fn here() -> Result<Scrub> {
+        Ok(Scrub::giving(given()?.into_iter()))
+    }
+
+    /// As [`Scrub::here`], for a caller that holds what the host's settings
+    /// give every run, `given`.
+    pub fn giving(given: impl Iterator<Item = (String, String)>) -> Scrub {
         let env = std::env::vars_os()
             .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
-        Ok(Scrub::with(env, given()?.into_iter()))
+        Scrub::with(env, given)
     }
 
     /// Scrubbing the secrets of `env` and of `given`, what the host's
@@ -374,7 +381,7 @@ impl Scrub {
         let names: Vec<&str> = self.left.iter().map(String::as_str).collect();
         Some(format!(
             "The host's [[caches]] env gives {} a secret under {LEAST} bytes, too short to be \
-             taken out of what a check prints: give it a longer one.",
+             taken out of what a run prints: give it a longer one.",
             names.join(", ")
         ))
     }

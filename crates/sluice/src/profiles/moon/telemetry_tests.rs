@@ -101,6 +101,7 @@ fn moon_runs_with_otel_while_telemetry_is_on() {
             toolchain: None,
             jobs: 2,
             programs: &programs,
+            caches: &[],
         };
         let argv = Moon.plan_by(&cx, &OneTask).unwrap().argv.expect("a run");
         assert_eq!(argv[..4], ["moon", "--otel", "exec", "a:test"], "{argv:?}");
