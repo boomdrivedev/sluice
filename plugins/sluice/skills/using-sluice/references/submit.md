@@ -257,6 +257,9 @@ passed · landed as b7d2e94
   opened; a submit with none leaves the title as it is.
 - The pull request waits while it is a draft or misses a review or a check
   the policy names, then joins the queue.
+- `needs qa/approved (skipped the draft: run it again)` means that system
+  skipped the commit while it was in a draft, which counts for nothing.
+  Have it run its check again on the pull request, or push a new commit.
 - A submit of new commits replaces its submission in the queue
   (`withdrew its submission 12`), and the new commits wait for their
   conditions.

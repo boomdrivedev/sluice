@@ -134,6 +134,9 @@ pub struct Reading {
     pub missing: Option<Vec<String>>,
     /// When it was marked ready for review, as its timeline last said.
     pub readied: Option<Vec<DateTime<Utc>>>,
+    /// Whether a pull request held its head as a draft, once a check that
+    /// skipped asked and GitHub said.
+    pub drafted: Option<bool>,
     /// The head sluice's check runs were last posted or read on, and each
     /// of them there by its name.
     pub posted_on: Option<String>,

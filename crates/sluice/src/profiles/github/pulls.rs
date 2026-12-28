@@ -957,7 +957,9 @@ impl Pulls {
                     let mut work = work.borrow_mut();
                     for q in &read {
                         if let Some(r) = work.get_mut(&q.pull.number) {
-                            read_whole(r, q, &t.conditions);
+                            read_whole(r, q, &t.conditions, |known| {
+                                self.drafted(forge, &t.repo, &q.pull, known)
+                            });
                             if let Lists::Refused(why) = &q.lists {
                                 self.met(
                                     &place(q.pull.number),
@@ -1636,17 +1638,24 @@ impl Pulls {
         if let Some(met) = r.missing.as_ref().filter(|m| r.whole || m.is_empty()) {
             return Ok(met.clone());
         }
-        let missing = self.missing(forge, t, p)?;
+        let missing = self.missing(forge, t, p, &mut r.drafted)?;
         r.missing = Some(missing.clone());
         Ok(missing)
     }
 
     /// What pull request `p` lacks before sluice takes it: out of draft,
-    /// and its reviews and checks on its head.
-    fn missing(&self, forge: &dyn Forge, t: &Target, p: &Pull) -> Result<Vec<String>> {
+    /// and its reviews and checks on its head. `drafted` keeps what GitHub
+    /// said of its head's drafts, where a check that skipped asked.
+    fn missing(
+        &self,
+        forge: &dyn Forge,
+        t: &Target,
+        p: &Pull,
+        drafted: &mut Option<bool>,
+    ) -> Result<Vec<String>> {
         let here = place(p.number);
         if p.draft {
-            return Ok(lacks(&t.conditions, p, &[], &[]));
+            return Ok(lacks(&t.conditions, p, &[], &[], || false));
         }
         let reviews = forge
             .reviews(&t.repo, p.number)
@@ -1658,7 +1667,26 @@ impl Pulls {
                 .checks(&t.repo, &p.head)
                 .with_context(|| format!("reading {here}'s checks"))?
         };
-        Ok(lacks(&t.conditions, p, &reviews, &checks))
+        Ok(lacks(&t.conditions, p, &reviews, &checks, || {
+            self.drafted(forge, &t.repo, p, drafted)
+        }))
+    }
+
+    /// Whether a check that skipped counts for nothing on `p`'s head: a
+    /// pull request held it as a draft, as [`stood_in_draft`] reads it and
+    /// `known` keeps it. Where GitHub does not say, or cannot be read, it
+    /// does, so that `p` waits, and the next reading asks again.
+    fn drafted(&self, forge: &dyn Forge, repo: &Repo, p: &Pull, known: &mut Option<bool>) -> bool {
+        if known.is_none() {
+            match stood_in_draft(forge, repo, p) {
+                Ok(said) => *known = said,
+                Err(e) => self.met(
+                    &place(p.number),
+                    format!("whether its head stood in a draft is not known: {e:#}"),
+                ),
+            }
+        }
+        known.unwrap_or(true)
     }
 
     /// Each group of bound pull requests submitted whole, through one group
@@ -1857,7 +1885,7 @@ impl Pulls {
                 draft: false,
                 ..p.clone()
             };
-            let lacks = self.missing(forge, t, &ready)?;
+            let lacks = self.missing(forge, t, &ready, &mut None)?;
             if !lacks.is_empty() {
                 short.push(Short {
                     worktree: w.clone(),
@@ -2055,8 +2083,17 @@ fn post_check(
 
 /// What pull request `p` lacks of `conditions` before sluice takes it, by
 /// `reviews` and the `checks` on its head: out of draft, and its reviews
-/// and checks.
-fn lacks(conditions: &Conditions, p: &Pull, reviews: &[Review], checks: &[Check]) -> Vec<String> {
+/// and checks. A check that skipped counts as passed, but for nothing where
+/// `drafted`, asked only of such a one, says a pull request held the head as
+/// a draft: it is then named as one that skipped
+/// (`a-check-that-skipped-a-draft-counts-for-nothing`).
+fn lacks(
+    conditions: &Conditions,
+    p: &Pull,
+    reviews: &[Review],
+    checks: &[Check],
+    drafted: impl FnOnce() -> bool,
+) -> Vec<String> {
     let mut missing = Vec::new();
     if p.draft {
         missing.push("a draft".to_string());
@@ -2067,15 +2104,76 @@ fn lacks(conditions: &Conditions, p: &Pull, reviews: &[Review], checks: &[Check]
         let need = conditions.reviews - have;
         missing.push(format!("{need} review{}", if need == 1 { "" } else { "s" }));
     }
-    for name in &conditions.checks {
-        if !checks
-            .iter()
-            .any(|c| &c.name == name && c.standing == Standing::Passed)
-        {
-            missing.push(name.clone());
+    let stands =
+        |name: &str, at: Standing| checks.iter().any(|c| c.name == name && c.standing == at);
+    let unpassed: Vec<&String> = conditions
+        .checks
+        .iter()
+        .filter(|name| !stands(name, Standing::Passed))
+        .collect();
+    let skipped = |name: &str| stands(name, Standing::Skipped);
+    let counts = unpassed.iter().any(|name| skipped(name)) && !drafted();
+    for name in unpassed {
+        match skipped(name) {
+            true if counts => {}
+            true => missing.push(format!("{name}{SKIPPED_DRAFT}")),
+            false => missing.push(name.clone()),
         }
     }
     missing
+}
+
+/// What follows the name of a check a pull request waits for since it
+/// skipped a draft, in its check's title: why it waits, and what to do.
+const SKIPPED_DRAFT: &str = " (skipped the draft: run it again)";
+
+/// What a person does about each check in `missing` that skipped a draft.
+fn skips(branch: &str, missing: &[String]) -> Vec<String> {
+    missing
+        .iter()
+        .filter_map(|m| m.strip_suffix(SKIPPED_DRAFT))
+        .map(|name| {
+            format!(
+                "`{name}` ended as skipped or neutral, which counts for nothing on a commit \
+                 that was in a draft. Ask the system that posts `{name}` to run it again, or \
+                 push a new commit. If it never runs, take `{name}` out of `checks` in \
+                 {branch}'s policy."
+            )
+        })
+        .collect()
+}
+
+/// Whether a pull request held `p`'s head as a draft, by GitHub's word
+/// alone, so it reads the same after a ready mark and after a time sluice
+/// was away: one at that head is a draft now, or was marked ready for review
+/// at or after the head arrived on its branch, since each draft ends with
+/// that mark. `None` where one was in a draft and GitHub does not say when
+/// the head arrived.
+fn stood_in_draft(forge: &dyn Forge, repo: &Repo, p: &Pull) -> Result<Option<bool>> {
+    let mut at = forge.at_head(repo, &p.head_ref, &p.head)?;
+    if at.iter().all(|q| q.number != p.number) {
+        at.push(p.clone());
+    }
+    if at.iter().any(|q| q.draft) {
+        return Ok(Some(true));
+    }
+    let mut unsaid = false;
+    for q in &at {
+        let Some(readied) = forge.readied(repo, q.number)?.into_iter().max() else {
+            continue;
+        };
+        // A fork's branch is none of this repository's.
+        let arrived = match q.from_repo(repo) {
+            true => forge.arrived(repo, &q.head_ref, &p.head)?,
+            false => None,
+        };
+        match arrived {
+            Some(a) if a.trunc_subsecs(0) > readied.trunc_subsecs(0) => {}
+            Some(_) => return Ok(Some(true)),
+            None => unsaid = true,
+        }
+    }
+    Ok((!unsaid).then_some(false))
 }
 
 /// Whether pull request `p` waits on its conditions, as `r` read them: it
@@ -2101,7 +2199,14 @@ fn left_for_the_next(r: &Reading) -> Result<()> {
 /// runs on its head, so nothing of it is read alone this pass. Of a list not
 /// read to its end nothing is taken: what the host keeps as posted stands,
 /// and a request out of draft is read alone, or left where its head moved.
-fn read_whole(r: &mut Reading, q: &Request, conditions: &Conditions) {
+/// `drafted` says whether a pull request held its head as a draft, from what
+/// the reading keeps of that.
+fn read_whole(
+    r: &mut Reading,
+    q: &Request,
+    conditions: &Conditions,
+    drafted: impl FnOnce(&mut Option<bool>) -> bool,
+) {
     if r.head != q.pull.head || r.draft != q.pull.draft {
         return;
     }
@@ -2115,7 +2220,11 @@ fn read_whole(r: &mut Reading, q: &Request, conditions: &Conditions) {
             return;
         }
     };
-    r.missing = Some(lacks(conditions, &q.pull, &whole.reviews, &whole.checks));
+    let known = &mut r.drafted;
+    let (reviews, checks) = (&whole.reviews, &whole.checks);
+    r.missing = Some(lacks(conditions, &q.pull, reviews, checks, || {
+        drafted(known)
+    }));
     r.posted = whole
         .posted
         .iter()
@@ -2666,8 +2775,12 @@ fn waiting_words(
         let named: Vec<String> = missing
             .iter()
             .map(|m| {
+                m.strip_suffix(SKIPPED_DRAFT)
+                    .map_or(m.clone(), str::to_string)
+            })
+            .map(|m| {
                 if m.ends_with("review") || m.ends_with("reviews") {
-                    m.clone()
+                    m
                 } else {
                     format!("`{m}`")
                 }
@@ -2678,7 +2791,9 @@ fn waiting_words(
             named.join(", ")
         )
     };
-    (title, vec![words], waits_for)
+    let mut summary = vec![words];
+    summary.extend(skips(branch, &waits_for));
+    (title, summary, waits_for)
 }
 
 /// What a waiting pull request into `branch` shows: `from` is the branch a
@@ -2692,7 +2807,7 @@ fn waiting(
     mut queue: Queue,
 ) -> Shown {
     let (title, mut summary, waits_for) = waiting_words(branch, from, missing);
-    let mut lines = Vec::new();
+    let mut lines = skips(branch, &waits_for);
     if let Some(f) = forecast {
         summary.push(f.replacen("forecast:", "Forecast:", 1));
         lines.push(f);
@@ -2737,7 +2852,7 @@ fn waiting_in_group(
         summary.push(together);
         (title, summary, waits_for)
     };
-    let mut lines = Vec::new();
+    let mut lines = skips(branch, &waits_for);
     if let Some(f) = forecast {
         summary.push(f.replacen("forecast:", "Forecast:", 1));
         lines.push(f);
@@ -5216,6 +5331,12 @@ mod tests {
         }
         fn readied(&self, repo: &Repo, number: u64) -> Result<Vec<DateTime<Utc>>> {
             Forge::readied(self.forge, repo, number)
+        }
+        fn at_head(&self, repo: &Repo, head_ref: &str, rev: &str) -> Result<Vec<Pull>> {
+            Forge::at_head(self.forge, repo, head_ref, rev)
+        }
+        fn arrived(&self, repo: &Repo, branch: &str, rev: &str) -> Result<Option<DateTime<Utc>>> {
+            Forge::arrived(self.forge, repo, branch, rev)
         }
         fn posted_all(&self, repo: &Repo, rev: &str) -> Result<Vec<Posted>> {
             Forge::posted_all(self.forge, repo, rev)

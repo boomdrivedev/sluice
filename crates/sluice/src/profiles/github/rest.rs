@@ -256,13 +256,27 @@ fn pull(v: &Value) -> Result<Pull> {
     })
 }
 
+/// `s` as a query of a URL carries it.
+fn in_query(s: &str) -> String {
+    s.bytes().fold(String::new(), |mut out, b| {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                out.push(char::from(b))
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+        out
+    })
+}
+
 /// A check run's standing from its status and conclusion.
 fn run_standing(v: &Value) -> Standing {
     if v["status"] != "completed" {
         return Standing::Pending;
     }
     match v["conclusion"].as_str() {
-        Some("success" | "neutral" | "skipped") => Standing::Passed,
+        Some("success") => Standing::Passed,
+        Some("neutral" | "skipped") => Standing::Skipped,
         _ => Standing::Failed,
     }
 }
@@ -681,6 +695,40 @@ impl Forge for App {
             .filter_map(|e| DateTime::parse_from_rfc3339(e["created_at"].as_str()?).ok())
             .map(|t| t.with_timezone(&Utc))
             .collect())
+    }
+
+    /// The requests from `head_ref`, closed ones among them, which GitHub
+    /// names for no commit, and the open ones GitHub names for `rev`.
+    fn at_head(&self, repo: &Repo, head_ref: &str, rev: &str) -> Result<Vec<Pull>> {
+        let from = format!(
+            "/pulls?state=all&head={}:{}",
+            repo.owner,
+            in_query(head_ref)
+        );
+        let mut out: Vec<Pull> = Vec::new();
+        for path in [from, format!("/commits/{rev}/pulls")] {
+            for v in self.all(repo, &Self::repo_path(repo, &path), Value::as_array)? {
+                let p = pull(&v)?;
+                if p.head == rev && out.iter().all(|o| o.number != p.number) {
+                    out.push(p);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// From the branch's activity, its newest hundred pushes: GitHub pages
+    /// it by a cursor, and a head pushed before those is not said.
+    fn arrived(&self, repo: &Repo, branch: &str, rev: &str) -> Result<Option<DateTime<Utc>>> {
+        let on = in_query(branch);
+        let path = format!("/activity?ref=refs/heads/{on}&per_page={PAGE}");
+        let v = self.get(&Self::repo_path(repo, &path), Bearer::Repo(repo))?;
+        Ok(v.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|a| a["after"] == rev)
+            .filter_map(|a| time(&a["timestamp"]))
+            .min())
     }
 
     fn posted_all(&self, repo: &Repo, rev: &str) -> Result<Vec<Posted>> {
@@ -1195,9 +1243,16 @@ mod tests {
             Standing::Pending
         );
         assert_eq!(
-            run_standing(&json!({"status": "completed", "conclusion": "neutral"})),
+            run_standing(&json!({"status": "completed", "conclusion": "success"})),
             Standing::Passed
         );
+        for ended in ["skipped", "neutral"] {
+            assert_eq!(
+                run_standing(&json!({"status": "completed", "conclusion": ended})),
+                Standing::Skipped,
+                "{ended}"
+            );
+        }
         assert_eq!(
             run_standing(&json!({"status": "completed", "conclusion": "cancelled"})),
             Standing::Failed
@@ -1318,6 +1373,42 @@ mod tests {
                 app.pull(&r, opened.number).unwrap().unwrap().title,
                 "E, retitled"
             );
+        })
+    }
+
+    /// Whose head a commit is and when it arrived, read through the app: a
+    /// closed request from the branch and an open one from another among
+    /// them, each once; a head GitHub names no push of has no time.
+    #[test]
+    fn a_commits_requests_and_its_arrival_are_read() {
+        crate::in_kit(|kit, _| {
+            let g = OnGitHub::new(&kit);
+            let (app, f, r) = (g.app(skipping()), &g.gh.forge, o_r());
+            let at = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+            f.stamp_at(at("2026-12-28T09:00:00Z"));
+            let open = |from: &str, head: &str, draft: bool| {
+                f.open_by("ann", "main", from, head, draft, None).unwrap()
+            };
+            let closed = open("unit/s", "sss", true);
+            f.close(closed).unwrap();
+            f.stamp_at(at("2026-12-28T10:00:00Z"));
+            let again = open("unit/s", "sss", false);
+            let other = open("unit/t", "sss", false);
+            open("unit/u", "uuu", false);
+            let mut found: Vec<(u64, bool)> = app
+                .at_head(&r, "unit/s", "sss")
+                .unwrap()
+                .iter()
+                .map(|p| (p.number, p.draft))
+                .collect();
+            found.sort();
+            assert_eq!(found, [(closed, true), (again, false), (other, false)]);
+            assert_eq!(
+                app.arrived(&r, "unit/s", "sss").unwrap(),
+                Some(at("2026-12-28T09:00:00Z"))
+            );
+            assert_eq!(app.arrived(&r, "unit/s", "uuu").unwrap(), None);
+            assert_eq!(in_query("fix/a#1 é"), "fix/a%231%20%C3%A9");
         })
     }
 
