@@ -83,11 +83,8 @@ reviews = 0
 "site:archive" = ["linux-x64"]
 
 # The slow tiers drive worktrunk and a container engine, which the pool's machines
-# lack. [place] is the table's old name, which sluice reads with a warning: the pool's
-# jobs read this file with the sluice that the action of `main`'s workflow
-# installs, and that one refuses [runs_on]. Rename it once that action installs
-# a sluice that reads the new name.
-[place]
+# lack.
+[runs_on]
 "#check-static" = ["hosts"]
 "#check-fast" = ["hosts"]
 "nix:*" = ["hosts"]
