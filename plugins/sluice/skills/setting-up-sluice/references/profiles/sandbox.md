@@ -60,8 +60,9 @@ trust = ["confined", "sandbox"]   # which results satisfy the branch
   On Linux the host needs `bwrap` for this, from the system's package
   `bubblewrap`: without it the host runs no test, and `sluice exec` and
   `sluice status` say so.
-- No test takes another user's rights, under either executor: `sudo` and
-  `su` fail. A setup step that needs root belongs to the host's own setup.
+- A test runs without administrator rights, under either executor: `sudo`
+  and `su` fail, in `[tests] toolchain` and a task's setup too. A step that
+  needs root belongs to the host's own setup.
 - That does not cover a container engine: a container may mount any path of
   the host. Tests reach the engine with `docker = true`, and without it
   under `kind = "open"`, or in the sandbox with `network` unset or `true`.

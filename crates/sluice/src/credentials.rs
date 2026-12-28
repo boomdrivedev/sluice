@@ -50,9 +50,10 @@ const OWN_KEYS: &str = "sluice's own keys";
 /// What an agent that holds a person's keys is called.
 const AGENT: &str = "an agent that holds keys";
 
-/// What a program that takes another user's rights is refused as. Root reads
-/// every place of the list, so such a program is kept from a run as they are.
-const RIGHTS: &str = "another user's rights, which sudo and su take";
+/// What a run is refused that would take another user's rights, by a program
+/// as `sudo` or by a service of the system. Root reads every place of the
+/// list, so a run is kept from both as it is from them.
+pub const RIGHTS: &str = "another user's rights";
 
 /// The variables by which a program finds such an agent. No run gets one,
 /// whatever the computer's settings declare.
@@ -83,6 +84,19 @@ pub const LIST: &[Listed] = &[
         ],
         why: "a check that signs as its computer could sign its own pass, and one that has the \
               app's key could move a branch",
+    },
+    // Linux's: a policy of the computer may let its user have a command run
+    // as root by the service manager, with no program that `no_new_privs`
+    // stops.
+    Listed {
+        name: RIGHTS,
+        paths: &[
+            "/run/dbus/system_bus_socket",
+            "/run/systemd/private",
+            "/run/systemd/io.systemd.Manager",
+            "/run/systemd/machine",
+        ],
+        why: "root reads every place of this list",
     },
     Listed {
         name: "the keys of ssh",
@@ -309,6 +323,10 @@ const KEY_STORE_SERVICES: [&str; 4] = [
     "com.apple.ctkd.token-client",
 ];
 
+/// The name that macOS's service for administrator rights answers at, which a
+/// program asks with no set-user-id bit of its own.
+const RIGHTS_SERVICE: &str = "com.apple.authd";
+
 /// One credential of this computer: what sluice calls it, and its paths,
 /// each as given and as it resolves.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -413,9 +431,12 @@ impl Kept {
     /// where it kept the run from anything else.
     pub fn name_of(&self, refusal: &Refusal) -> Option<&str> {
         if refusal.operation == "mach-lookup" {
-            return KEY_STORE_SERVICES
-                .contains(&refusal.target.as_str())
-                .then_some(KEY_STORE);
+            // The report may say after the name how it was asked: ` (xpc)`.
+            let service = refusal.target.split(' ').next().unwrap_or_default();
+            if service == RIGHTS_SERVICE {
+                return Some(RIGHTS);
+            }
+            return KEY_STORE_SERVICES.contains(&service).then_some(KEY_STORE);
         }
         // The profile refuses no other program its start.
         if refusal.operation.starts_with("process-exec") {
@@ -490,7 +511,7 @@ impl Kept {
         p.push_str(&format!(
             "(deny network-outbound (remote unix-socket (regex #\"{AGENT_SOCKETS}\")){with})\n"
         ));
-        for service in KEY_STORE_SERVICES {
+        for service in KEY_STORE_SERVICES.into_iter().chain([RIGHTS_SERVICE]) {
             p.push_str(&format!(
                 "(deny mach-lookup (global-name \"{service}\"){with})\n"
             ));
@@ -857,6 +878,7 @@ mod tests {
             }
         }
         assert!(text.contains("(global-name \"com.apple.SecurityServer\")"));
+        assert!(text.contains("(global-name \"com.apple.authd\")"));
         for sets in ["#o4000", "#o2000"] {
             let rule = format!("(deny process-exec* (file-mode {sets}) (with message \"m1\"))");
             assert!(text.lines().any(|l| l == rule), "{rule}: {text}");
@@ -1037,6 +1059,7 @@ mod tests {
             ),
             ("mach-lookup", "com.apple.SecurityServer", Some(KEY_STORE)),
             ("mach-lookup", "com.example.other", None),
+            ("mach-lookup", "com.apple.authd (xpc)", Some(RIGHTS)),
             ("process-exec*", "/usr/bin/sudo", Some(RIGHTS)),
             (
                 "network-outbound",

@@ -245,8 +245,14 @@ under either executor, by the credential's name alone:
 the run reached for a credential of this computer, which no check is given: the keys of ssh (by git); a check that needs one gets its own, made for it and only to read, by [[credentials.give]] in the computer's settings
 ```
 
-A test that ran `sudo` or `su` is told so the same way, as
-`another user's rights, which sudo and su take`. Have it work without root.
+A test that ran `sudo` or `su`, or asked the system for administrator
+rights, is told so too:
+
+```
+the run asked for another user's rights (by bash): a check runs without administrator rights
+```
+
+Have it work without root. What needs root belongs to the host's own setup.
 
 The cure is the test: have it make a key of its own, or work without one.
 Never move a credential to where the test can read it. If the test truly

@@ -243,12 +243,26 @@ and a tool that starts a sandbox of its own can't: macOS allows none
 inside another. Nor can it move, remove or copy whole a folder that holds
 one of these places, such as `~/.config`.
 
-A test takes no other user's rights, under any executor, since root reads
-every one of these places. On macOS `sudo`, `su` and every other program
-that runs as another user or group don't start, except `ps` under the open
-executor. On Linux such a program starts with the test's own rights, so
-`sudo` fails there. A test that needs root needs a machine made for the one
-run, such as a [pool's](/guides/pools/).
+A test runs without administrator rights, under any executor, since root
+reads every one of these places. That holds where the computer's user needs
+no password for `sudo`, too. On macOS no program that runs as another user
+or group starts, except `ps` under the open executor, and no test asks the
+system for administrator rights, as `osascript` does. On Linux such a
+program starts with the test's own rights, and the test reaches neither the
+system bus nor systemd's own sockets. This breaks some tests and setups that
+mean no harm:
+
+- an installer that calls `sudo`, such as `playwright install --with-deps`
+  or a system package manager;
+- on macOS, `top`, `crontab`, `at`, `quota`, `traceroute`, `newgrp` and
+  `login`;
+- on Linux, `mount`, `fusermount`, `crontab`, `systemctl` and whatever else
+  asks the system bus, and a container engine that a test starts itself
+  without root, which needs `newuidmap`.
+
+Install what needs root in the host's own setup, before the tests. A test
+that needs root itself needs a machine made for the one run, such as a
+[pool's](/guides/pools/).
 
 A test that needs an `ssh-agent` starts one of its own at a
 socket in its scratch directory: `ssh-agent -a "$SLUICE_TMP/agent.sock"`.
@@ -263,9 +277,10 @@ repository's tests a credential that was made for them:
 On macOS, a test that reaches for one gets the system's refusal, and
 sluice says so beside its fail, by the credential's name and never its
 path or content: `the run reached for a credential of this computer, which
-no check is given: the keys of ssh (by git)`. It names a refused `sudo`
-the same way, as `another user's rights, which sudo and su take`. It then names
+no check is given: the keys of ssh (by git)`. It then names
 [`[[credentials.give]]`](#credentials), the way to give a test its own.
+A refused `sudo` reads `the run asked for another user's rights (by bash): a
+check runs without administrator rights`.
 On Linux, sluice uses
 bubblewrap (`bwrap`), which it finds on its `PATH`: the test finds each
 place empty and sees only its own processes, and no report names what it

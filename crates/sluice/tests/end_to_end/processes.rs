@@ -672,7 +672,10 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
         // `sudo -V` asks for nothing and passes wherever sudo starts.
         let rights = match mac {
             true => "! /usr/bin/sudo -V",
-            false => "grep -q '^NoNewPrivs:[[:space:]]*1$' /proc/self/status",
+            false => {
+                "grep -q '^NoNewPrivs:[[:space:]]*1$' /proc/self/status \
+                 && [ ! -S /run/dbus/system_bus_socket ]"
+            }
         };
         let kinds: &[&str] = match mac {
             true => &["open", "sandbox"],
@@ -707,15 +710,18 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
             }
             // Linux reports no refusal: the place is empty there.
             if mac {
-                for (n, (reach, named, never)) in [
+                for (n, (reach, named, way, never)) in [
                     (
                         "cat \"$HOME/.ssh/made\"",
-                        "the keys of ssh (by cat)",
+                        "reached for a credential of this computer, which no check is \
+                         given: the keys of ssh (by cat)",
+                        "[[credentials.give]]",
                         "/made",
                     ),
                     (
                         "/usr/bin/sudo -V",
-                        "another user's rights, which sudo and su take (by ",
+                        "asked for another user's rights (by ",
+                        "a check runs without administrator rights",
                         "/usr/bin/sudo",
                     ),
                 ]
@@ -726,9 +732,8 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
                     assert_eq!(outcome, Outcome::Fail);
                     match checks.refused(&run).unwrap() {
                         Refusals::Refused(words) => {
-                            assert!(words.contains("reached for a credential"), "{words}");
                             assert!(words.contains(named), "{words}");
-                            assert!(words.contains("[[credentials.give]]"), "{words}");
+                            assert!(words.contains(way), "{words}");
                             assert!(!words.contains(never), "{words}");
                         }
                         other => panic!("{kind}: no refusal was read: {other:?}"),

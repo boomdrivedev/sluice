@@ -10,7 +10,7 @@
 //! and keeps each refusal once, in order. Nothing a check printed, its exit or
 //! how it failed is read (`a-refusal-is-read-from-the-executors-own-report`).
 
-use crate::credentials::Kept;
+use crate::credentials::{Kept, RIGHTS};
 
 /// The resolver's socket: a refusal of it is a name lookup refused.
 const RESOLVER: &str = "/private/var/run/mDNSResponder";
@@ -85,14 +85,20 @@ const OWN: &str = "a check that needs one gets its own, made for it and only to 
 /// What the run was refused. A credential of the computer that `kept` names
 /// comes first, by its name alone, with the program that reached for it and
 /// never where it lies or what it holds, and with how a check gets one of its
-/// own; then whatever else the sandbox
-/// refused.
+/// own; then another user's rights, which no setting gives a check; then
+/// whatever else the sandbox refused.
 pub fn words(refusals: &[Refusal], kept: &Kept) -> String {
     let mut reached: Vec<String> = Vec::new();
+    let mut raised: Vec<&str> = Vec::new();
     let mut others = Vec::new();
     for refusal in refusals {
         match kept.name_of(refusal) {
             None => others.push(refusal),
+            Some(RIGHTS) => {
+                if !raised.contains(&refusal.process.as_str()) {
+                    raised.push(&refusal.process);
+                }
+            }
             Some(name) => {
                 let named = format!("{name} (by {})", refusal.process);
                 if !reached.contains(&named) {
@@ -107,9 +113,16 @@ pub fn words(refusals: &[Refusal], kept: &Kept) -> String {
             reached.join(", ")
         )
     });
+    let rights = (!raised.is_empty()).then(|| {
+        format!(
+            "the run asked for {RIGHTS} (by {}): a check runs without administrator rights",
+            raised.join(", ")
+        )
+    });
     let others = (!others.is_empty()).then(|| refused(&others));
     credentials
         .into_iter()
+        .chain(rights)
         .chain(others)
         .collect::<Vec<_>>()
         .join("; ")
@@ -261,6 +274,17 @@ mod tests {
              /keys/deploy (by cat), the system's key store (by security); a check that needs \
              one gets its own, made for it and only to read, by [[credentials.give]] in the \
              computer's settings; sluice's sandbox refused the run file-write-create /elsewhere/x (by tool)"
+        );
+        // Another user's rights are asked for, and no setting gives them.
+        let raises = [
+            refusal("bash", "process-exec*", "/usr/bin/sudo"),
+            refusal("bash", "process-exec*", "/usr/bin/su"),
+            refusal("installer", "mach-lookup", "com.apple.authd (xpc)"),
+        ];
+        assert_eq!(
+            words(&raises, &kept),
+            "the run asked for another user's rights (by bash, installer): a check runs \
+             without administrator rights"
         );
         assert_eq!(
             words(&[write], &kept),

@@ -56,12 +56,11 @@ there during the run. A folder that `XDG_CONFIG_HOME`, `XDG_DATA_HOME`,
 ### Requirement: A run takes no other user's rights
 
 A run SHALL start no program that takes another user's or group's rights,
-`sudo` and `su` first, under any executor, since root reads every place
-of the list. On macOS each profile SHALL refuse a program whose file's
-mode sets its user or its group, and an open run's SHALL except `/bin/ps`
-alone. On Linux bubblewrap gives this by itself: it sets `no_new_privs`
-before it starts the run, so such a program starts with the run's own
-rights.
+under any executor, since root reads every place of the list. On macOS
+each profile SHALL refuse a program whose file's mode sets its user or
+its group, as `sudo`, `su`, `login` and `doas`, and an open run's SHALL
+except `/bin/ps` alone. On Linux bubblewrap gives this by itself: it sets
+`no_new_privs` before it starts the run.
 
 #### Scenario: sudo in a run
 
@@ -74,12 +73,35 @@ rights.
 
 #### Scenario: The refusal is named
 
-- **WHEN** macOS refused a failing check a program that takes another
-  user's rights
-- **THEN** its words name another user's rights and the program that
-  tried, as they name a credential, and no path
-  (`a_refusal_names_the_credential_that_it_kept` in
+- **WHEN** macOS refused a failing check another user's rights
+- **THEN** its words name the program that asked and no path, and say
+  that a check runs without administrator rights
+  (`a_credential_that_a_run_reached_for_is_named_and_never_shown` in
+  `crates/sluice/src/profiles/refusals.rs`)
+
+### Requirement: No service raises a run's rights
+
+A run SHALL NOT ask the system's own service for another user's rights,
+which needs no program that takes them. On macOS each profile SHALL
+refuse the service that gives administrator rights, as `osascript` asks
+it. On Linux the system bus and the service manager's sockets SHALL be
+hidden from the run, since `no_new_privs` stops no service.
+
+#### Scenario: The service for administrator rights
+
+- **WHEN** a profile is written, and the system reports that it refused a
+  run `com.apple.authd`
+- **THEN** the profile refuses that service, and the refusal is named as
+  another user's rights
+  (`the_profile_refuses_every_place_of_the_list` and
+  `a_refusal_names_the_credential_that_it_kept` in
   `crates/sluice/src/credentials.rs`)
+
+#### Scenario: The system bus on Linux
+
+- **WHEN** a check on Linux looks for the system bus's socket
+- **THEN** it finds none
+  (`a_check_in_the_sandbox_or_out_of_it_reaches_no_credential`)
 
 ### Requirement: No run is told where an agent is
 
