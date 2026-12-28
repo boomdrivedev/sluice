@@ -21,14 +21,31 @@ submit`, and SHALL NOT merge or push onto a protected branch.
 ### Requirement: A failure is read before it is fixed
 
 On a failed submission, an agent SHALL read the blamed tests and their kept
-logs, reproduce them with `sluice exec`, fix, and submit again; on a
+logs, reproduce them alone with `sluice exec <branch> -- <command>`, fix, and submit again; on a
 conflict it SHALL merge the branch in and submit again.
 
 #### Scenario: Blamed
 
 - **WHEN** `sluice submit` exits 1 naming `tests:t-cards` and a log path
-- **THEN** the agent opens that log, runs `sluice exec <branch>`, and
-  submits again after a fix
+- **THEN** the agent opens that log, runs `tests:t-cards` alone with
+  `sluice exec <branch> -- <command>`, and submits again after a fix
+
+### Requirement: An agent that writes code runs only the quick checks
+
+The session-start note and the using-sluice skill SHALL tell an agent to run,
+before it ends, only the quick checks of each project it changed, each as
+`sluice exec <branch> -- <command>`: its format, its lint, its type check and
+the tests of what it changed. They SHALL tell it never to run
+`sluice exec <branch>` with no command after it, unless its task is to verify
+a change (`a-check-runs-at-the-gates-that-require-it@6b0f8a630062`).
+
+#### Scenario: The session-start note says so
+
+- **WHEN** a session starts in a repository with a `.config/sluice.toml`, in a
+  worktree a submitter claimed or in any other
+- **THEN** the note tells the agent to run the quick checks of each project it
+  changed, and never `sluice exec <branch>` with no command after it unless its
+  task is to verify a change
 
 ### Requirement: An agent with a capped tool call waits with sluice wait
 

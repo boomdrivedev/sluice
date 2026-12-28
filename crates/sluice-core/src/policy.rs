@@ -3289,7 +3289,7 @@ hold = "5m"
         assert_eq!(main.pull_requests, Some(PullRequests::default()));
         assert_eq!(p.remote_of("main").unwrap().as_deref(), Some("origin"));
         assert!(p.rules_for("unit/x").unwrap().is_none());
-        assert_eq!(p.warnings, ["[place] is named [runs_on]; rename the table"]);
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
     }
 
     /// A branch's table reads its promotion policy, `"auto"` where it writes

@@ -53,12 +53,14 @@ This repository keeps no decision records and no rule pages.
 When to run tests:
 
 - Not after each edit. Finish a piece that can work, then test it once.
-- Commit the piece, then run `sluice exec <branch>`, the branch your
-  work lands on, and change nothing until it ends. It asks Moon for what
-  your change affects, saves each pass, and the merge reuses it. A
-  `moon run` by hand saves nothing, and the merge runs it again.
+- Before you end, run the quick checks of each project you changed, and
+  of no other: its format, its lint and its type check, and the tests of
+  what you changed, each as
+  `sluice exec <branch> -- moon run <project>:<task>`. A formatter runs by
+  itself. The merge queue runs every check that the merge requires, so
+  never run `sluice exec <branch>` with no command after it, unless your
+  task is to verify a change.
 - After a failure, run the failed test alone until it passes.
-- Then submit.
 - Start tests through Moon, not `cargo test`: a run past Moon reuses
   nothing and saves nothing. One test while you debug is the exception.
 
@@ -76,12 +78,9 @@ is `#check-static`, each project's format, lint and typecheck,
 checks (`.config/sluice.toml`). No workflow runs them. The slow
 tiers, `#check-tools` and `#check-e2e`, are in no gate and run nowhere
 but by hand, outside `sluice exec`, since a run of sluice's reaches no
-container engine. With `<base>` that branch:
-
-- once your work is committed and before it is submitted to `<base>`,
-  the gate's checks: `sluice exec <base>`;
-- while iterating, a crate's tests or a slow test:
-  `sluice exec <base> -- cargo nextest run -p sluice --test in_process a_key`.
+container engine. While iterating, with `<base>` that branch, run a
+crate's tests or a slow test:
+`sluice exec <base> -- cargo nextest run -p sluice --test in_process a_key`.
 
 Every build, check or test you run, a quick, narrow one such as
 `cargo check` or one unit test among them, runs as
