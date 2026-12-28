@@ -185,19 +185,31 @@ pub fn names(land: &LandingOf) -> Result<Names, Lacks>
 
 `LandingOf` is plain: whether the entry lands on a later one's verdict, whether the
 branch pushes, the required checks that make files with their systems, the
-results that count for its combination, the trailers of the commit before
-it, and the passes of `--again`. In this order:
+results that count for its combination, the trailers of the branch's
+revision, the checks that this host read as unchanged from it, what the
+earlier commits of the same push name, and the passes of `--again`. In this
+order:
 
 1. It lands on a later entry's verdict: `later-entry`, on every branch.
 2. The branch does not push, or requires no check that makes files: `none`.
 3. For each check and system: the last signed of the results that count,
-   an equal time decided by the greater hash; else the newest pass by
-   `--again` of the check, system and key of the copied result, at most 7
-   days old; else the trailer of the commit before.
+   an equal time decided by the greater hash; else, only for a check that
+   this host read as unchanged, the newest pass by `--again` of the check,
+   system and key of the copied result, at most 7 days old, or the trailer
+   of the branch's revision. A copy that differs from what an earlier commit
+   of the same push names is none.
 4. One that has none of these is `Lacks`, and nothing lands.
 
-"The commit before" is the branch's revision, or the last commit of the
-same push that names results. The key of a copied result is found by its
+That no result counts never says that the work cannot change the check. So
+the landing host asks the runner which of those checks the change from the
+branch's revision to the combination alters, by the files that differ
+between the two trees, and a reading that fails copies nothing. A run's own
+reading does not serve: it was taken against the revision that the branch
+had then, and work ahead may have landed since. A check that `Lacks` runs
+for the combination, which lands once it passed.
+
+A check that a tag holds counts by the places of that tag, `Asked::places`,
+and never by those common to the whole gate, which may be none. The key of a copied result is found by its
 hash in the branch's records. Where they do not hold it, the copy stands.
 
 `text.rs` writes the names as trailers after `Sluice-Judged-At`, and reads

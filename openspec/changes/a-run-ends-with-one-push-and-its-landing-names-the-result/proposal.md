@@ -28,9 +28,9 @@ say how each run ends and what each landing names.
 - Each landing commit has the trailer `Sluice-Signed-Result`: one for each
   required check that makes files, on each system; or `none`; or
   `later-entry`.
-- A trailer of a check that the combination cannot change is copied from
-  the revision that the work lands on. Where that revision has none, the
-  check runs, and work that would land beside the queue takes the queue.
+- A trailer of a check is copied from the revision that the work lands on
+  only where the landing host reads that the change cannot alter the check.
+  Else the check runs. Where that revision has none, the check runs, and work that would land beside the queue takes the queue.
 - On a branch whose policy names a push, a pass of a check that makes files
   answers a later combination only where its run pushed, and only for 7
   days after its signature.
