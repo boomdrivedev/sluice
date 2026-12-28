@@ -588,8 +588,12 @@ fn bubblewrap(program: &Path, paths: &[PathBuf]) -> Vec<String> {
 /// computer as it is, and a view of the run's own processes.
 const BUBBLEWRAP: [&str; 6] = ["--dev-bind", "/", "/", "--unshare-pid", "--proc", "/proc"];
 
-/// `ps`, which runs as root and so starts under no Seatbelt profile that
-/// does not say so. It reads no file for its caller.
+/// `ps`, for an open run, which is confined in nothing else. It runs as root,
+/// and macOS starts such a program inside no sandbox, whatever the profile
+/// allows, so it leaves the hold or does not start. It reads no file for its
+/// caller, and shows the environment of the caller's own user's processes
+/// alone, which the kernel gives a run that asks it with no `ps`. A sandboxed
+/// run's profile does not have it.
 const PS: &str = "(allow process-exec (with no-sandbox) (literal \"/bin/ps\"))\n";
 
 /// The sockets that macOS's launchd and `ssh-agent` give an agent of ssh,

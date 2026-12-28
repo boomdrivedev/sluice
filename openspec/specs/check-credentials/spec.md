@@ -180,6 +180,13 @@ with `network` `false` or `"localhost"`.
 - **THEN** the reference names `nix.conf`, `~/.gitconfig`, `NuGet.Config`
   and `~/.claude.json` as files whose tokens a check can read
 
+#### Scenario: A secret in a process's environment
+
+- **WHEN** a person reads what the hold does not cover
+- **THEN** both pages say that on macOS a run, a sandboxed one too, reads
+  the environment of its user's other processes, and that only a user of
+  the checks' own keeps a secret there from them
+
 #### Scenario: A repository that uses the container engine
 
 - **WHEN** a person reads what `docker = true` and `[preview]` give a run
@@ -201,6 +208,12 @@ grant of every open run and no claim that it was confined.
 - **WHEN** a check under the open executor runs git, cargo and moon, and
   `ps` on macOS
 - **THEN** each runs as before
+  (`a_check_in_the_sandbox_or_out_of_it_reaches_no_credential`)
+
+#### Scenario: ps in the sandbox
+
+- **WHEN** a sandboxed check runs `ps` on macOS
+- **THEN** the system refuses to start it
   (`a_check_in_the_sandbox_or_out_of_it_reaches_no_credential`)
 
 ### Requirement: A computer that cannot hold a run refuses it

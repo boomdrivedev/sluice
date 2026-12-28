@@ -293,6 +293,13 @@ This does not cover:
 - **A token inside an ordinary settings file.** A test can read `nix.conf`,
   `~/.gitconfig`, `NuGet.Config` and `~/.claude.json`, since their tools
   need them. Keep no token in them.
+- **On macOS, the environment of your user's other processes.** A test can
+  read it, in the sandbox too: macOS gives it to any process of the same
+  user that asks, and no sandbox profile closes that. Under the open
+  executor `ps` shows it as well, which macOS starts only outside a
+  sandbox; a sandboxed test has no `ps`. So keep no secret, such as an
+  exported token, in the environment of any process of the user whose tests
+  run on that computer. Only a user of its own for the tests closes this.
 - **On Linux, a file made or replaced during a run.** sluice covers what is
   there as the run starts, so the run can read a sign-in made after that.
 
@@ -308,6 +315,10 @@ policy of each repository whose tests run there:
 kind = "sandbox"
 network = "localhost"   # or false; and no docker = true
 ```
+
+The sandbox doesn't hide [the environment of that user's other
+processes](#what-no-test-may-reach), so never pass the key's secret in a
+variable there.
 
 Some executors cannot hold every limit: the open executor cannot keep a
 run off the network, and the sandbox on macOS holds no `memory` limit.

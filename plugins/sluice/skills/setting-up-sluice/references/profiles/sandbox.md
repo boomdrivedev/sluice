@@ -71,6 +71,10 @@ trust = ["confined", "sandbox"]   # which results satisfy the branch
   `kind = "sandbox"`, `network = "localhost"` or `false`, and no
   `docker = true`. An open run can write what its user can and reach the
   container engine and other servers' sockets.
+- On macOS a test, a sandboxed one too, can read the environment of the
+  user's other processes. Keep no secret in the environment of any process
+  of the user whose tests run on the host. Only a user of its own for the
+  tests closes this.
 
 ## Verify
 

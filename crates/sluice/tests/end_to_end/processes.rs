@@ -669,10 +669,6 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
             }
             false => "true",
         };
-        let processes = match mac {
-            true => "/bin/ps -p $$",
-            false => "true",
-        };
         let kinds: &[&str] = match mac {
             true => &["open", "sandbox"],
             false => &["open"],
@@ -694,9 +690,14 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
                 let (_, outcome) = ran(&format!("{kind}-{name}"), kind, cmd, toolchain);
                 assert_eq!(outcome, Outcome::Pass, "{kind}: {cmd}");
             }
-            if *kind == "open" {
-                let (_, outcome) = ran("open-processes", kind, processes, None);
-                assert_eq!(outcome, Outcome::Pass, "{processes}");
+            // `ps` leaves an open run's hold, and no sandbox.
+            if mac {
+                let processes = match *kind {
+                    "open" => "/bin/ps -p $$",
+                    _ => "! /bin/ps -p $$",
+                };
+                let (_, outcome) = ran(&format!("{kind}-processes"), kind, processes, None);
+                assert_eq!(outcome, Outcome::Pass, "{kind}: {processes}");
             }
             // Linux reports no refusal: the place is empty there.
             if mac {
