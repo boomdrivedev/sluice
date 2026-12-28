@@ -3,7 +3,9 @@
 //! the supervisor (`crate::runs`), held to the policy's limits, and says
 //! what it enforced (`a-run-is-recorded-with-what-its-executor-enforced`):
 //!
-//! - `"open"`: the process group alone, confining nothing; on Linux, in a
+//! - `"open"`: the process group alone, kept from the computer's
+//!   credentials ([`crate::credentials`]) and confined in nothing else; on
+//!   Linux, in a
 //!   host process whose unit delegates it a cgroup, each run in a cgroup
 //!   of its own, which holds the memory the policy states
 //!   ([`crate::cgroups`]); elsewhere it holds nothing else;
@@ -80,6 +82,7 @@ use sluice_seams::{
 };
 
 use super::moon::{self, Moon};
+use crate::credentials::Kept;
 use crate::host_count::HostCount;
 use crate::host_process::room::{self, Room, Shared};
 use crate::instance::{HostCache, Instance, Machine};
@@ -509,6 +512,18 @@ impl Checks {
         &self.runs
     }
 
+    /// The computer's credentials, which it keeps from what it runs.
+    fn kept(&self) -> Kept {
+        Kept::here(&self.instance)
+    }
+
+    /// What runs the commands that equip a working copy and ask its runner,
+    /// each held from `kept`, with what the hold reads in `dir`.
+    fn held(&self, kept: &Kept, dir: &Path) -> Result<crate::programs::Programs> {
+        let hold = kept.hold(self.instance.machine, &dir.join("equip.sb"), None)?;
+        Ok(self.runs.programs().within(hold))
+    }
+
     /// The host's settings the profile was bound with.
     pub fn instance(&self) -> &Instance {
         &self.instance
@@ -704,6 +719,9 @@ struct Reach {
     /// report of a refusal names the run; `None` for a profile no run's
     /// refusals are read from.
     mark: Option<String>,
+    /// The computer's credentials, which it never reaches, whatever else the
+    /// profile opens.
+    credentials: Kept,
 }
 
 /// A sandboxed run's profile, and the grant it gives.
@@ -847,6 +865,8 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
             );
         }
     }
+    // The last rule that matches decides, so these stand after every other.
+    p.push_str(&reach.credentials.seatbelt(reach.mark.as_deref(), roles));
     if !roles {
         return p;
     }
@@ -1881,7 +1901,7 @@ fn engine_tls_config(tls: &EngineTls) -> Result<ureq::tls::TlsConfig, String> {
 /// matches resolved paths, and `/var` is `/private/var`, so a path not made
 /// yet under a link is matched where it will lie once made. sluice makes
 /// nothing of it.
-fn given_and_resolved(path: &Path) -> Vec<PathBuf> {
+pub(crate) fn given_and_resolved(path: &Path) -> Vec<PathBuf> {
     let mut paths = vec![path.to_path_buf()];
     let real = resolved(path);
     if real != path {
@@ -1915,9 +1935,11 @@ fn sandbox_profile(
     engines: Vec<Endpoint>,
     mark: Option<&str>,
     user_tmp: Option<PathBuf>,
+    credentials: Kept,
 ) -> Profile {
     Reach {
         mark: mark.map(str::to_string),
+        credentials,
         ..sandbox_reach(
             place, limits, stamps, caches, home, shared, engines, user_tmp,
         )
@@ -2006,6 +2028,7 @@ fn sandbox_reach(
         tcp,
         user_tmp,
         mark: None,
+        credentials: Kept::default(),
     }
 }
 
@@ -2109,6 +2132,7 @@ pub fn release_request(
     machine: Machine,
     jobs: usize,
     caches: &[HostCache],
+    kept: &Kept,
     dir: &Path,
     programs: &crate::programs::Programs,
 ) -> Result<Option<Request>> {
@@ -2137,11 +2161,15 @@ pub fn release_request(
     }
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let script = dir.join("toolchain.sh");
+    // The release's own command and its toolchain's, each held from the
+    // computer's credentials as the checks were.
+    let held = kept.hold(machine, &dir.join("credentials.sb"), None)?;
+    let within = programs.within(held.clone());
     // The working copy was equipped by the run it releases; the release
     // enters its toolchain alone.
     let mut sourced = None;
     if let Some(argv) = &tool_argv {
-        let (step, bash) = toolchain(argv, &place.path, &env, &script, programs)?;
+        let (step, bash) = toolchain(argv, &place.path, &env, &script, &within)?;
         if !step.passed {
             bail!("{}: {}", step.step, step.words);
         }
@@ -2155,10 +2183,13 @@ pub fn release_request(
             bash,
         }),
         jobs,
-        programs,
+        programs: &within,
     };
     let r: Vec<&str> = release.iter().map(String::as_str).collect();
     let mut argv = cx.argv(&r);
+    if kind == Kind::Open {
+        argv.splice(0..0, held);
+    }
     if kind == Kind::Sandbox {
         let profile = dir.join("sandbox.sb");
         let engines = match limits.docker {
@@ -2178,6 +2209,7 @@ pub fn release_request(
                 engines,
                 None,
                 user_tmp(programs),
+                kept.clone(),
             )
             .text,
         )?;
@@ -2395,6 +2427,10 @@ impl Tests for Checks {
             request.place.name.clone()
         };
         let dir = self.runs.prepare(name)?;
+        // What equips the place, and what asks its runner, runs the
+        // repository's own code, held from the computer's credentials.
+        let kept = self.kept();
+        let programs = &self.held(&kept, &dir)?;
         // Its part's entry names the run from now, its hold keeping it
         // counted until the run's supervisor holds the run directory.
         begun.begin(&request.place.name, &dir)?;
@@ -2421,14 +2457,14 @@ impl Tests for Checks {
             );
             let script = dir.join("settings-toolchain.sh");
             passes(listed_under(own, |ask| {
-                let mut own = Equipping::new(&of_tree, &env, jobs, &script, self.runs.programs())?;
+                let mut own = Equipping::new(&of_tree, &env, jobs, &script, programs)?;
                 own.ready(Through::Reading)
                     .map_err(|e| StartFailed::at(StartFailed::EQUIP, e))?;
                 ask(&moon::InPlace(&own.context()))
                     .map_err(|e| StartFailed::at(StartFailed::RUNNER, e))
             })?)?;
         }
-        let mut equipping = Equipping::new(request, &env, jobs, &script, self.runs.programs())?;
+        let mut equipping = Equipping::new(request, &env, jobs, &script, programs)?;
         equipping
             .ready(Through::Reading)
             .map_err(|e| StartFailed::at(StartFailed::EQUIP, e))?;
@@ -2532,7 +2568,7 @@ impl Tests for Checks {
                         bash,
                     }),
                     jobs,
-                    programs: self.runs.programs(),
+                    programs,
                 };
                 Some(super::moon::store(
                     &request.place.path,
@@ -2572,17 +2608,28 @@ impl Tests for Checks {
             }
         };
         let executor = match kind {
-            Kind::Open => Enforced {
-                kind: "open".into(),
-                confined: false,
-                processors,
-                // Held by the run's cgroup, which [`choose`] has here.
-                memory: request.limits.memory,
-                network: None,
-                docker,
-                // Every open run's.
-                grant: Some("open:1".into()),
-            },
+            Kind::Open => {
+                let held = kept.hold(
+                    self.instance.machine,
+                    &dir.join("credentials.sb"),
+                    mark.as_deref(),
+                )?;
+                argv.splice(0..0, held.clone());
+                if let Some(r) = &mut release {
+                    r.splice(0..0, held);
+                }
+                Enforced {
+                    kind: "open".into(),
+                    confined: false,
+                    processors,
+                    // Held by the run's cgroup, which [`choose`] has here.
+                    memory: request.limits.memory,
+                    network: None,
+                    docker,
+                    // Every open run's.
+                    grant: Some("open:1".into()),
+                }
+            }
             Kind::Sandbox => {
                 let network = request.limits.network;
                 let profile = dir.join("sandbox.sb");
@@ -2604,6 +2651,7 @@ impl Tests for Checks {
                     },
                     mark.as_deref(),
                     user_tmp(self.runs.programs()),
+                    kept,
                 );
                 std::fs::write(&profile, &written.text)?;
                 let sandbox = [
@@ -3368,7 +3416,8 @@ impl Tests for Checks {
         let jobs = self.instance.jobs();
         let env = environment(&request, jobs, &self.instance.caches);
         let script = scratch.0.join("toolchain.sh");
-        let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.programs())?;
+        let programs = self.held(&self.kept(), &scratch.0)?;
+        let mut equipping = Equipping::new(&request, &env, jobs, &script, &programs)?;
         equipping.through(equip.through)?;
         Ok(equipping.equipped())
     }
@@ -3480,7 +3529,8 @@ impl Checks {
         let jobs = self.instance.jobs();
         let env = environment(&request, jobs, &self.instance.caches);
         let script = scratch.0.join("toolchain.sh");
-        let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.programs())?;
+        let programs = self.held(&self.kept(), &scratch.0)?;
+        let mut equipping = Equipping::new(&request, &env, jobs, &script, &programs)?;
         equipping.ready(Through::Reading)?;
         ask(&equipping.context())
     }
@@ -5143,6 +5193,7 @@ mod tests {
                     Vec::new(),
                     None,
                     None,
+                    Kept::default(),
                 )
                 .text
                 .split("(subpath \"")
@@ -5210,6 +5261,7 @@ mod tests {
                     Vec::new(),
                     None,
                     None,
+                    Kept::default(),
                 )
                 .text
             };
@@ -5589,6 +5641,7 @@ mod tests {
                 Machine::Shared,
                 2,
                 &[],
+                &Kept::default(),
                 &dir.join("r"),
                 &programs,
             )
@@ -5617,6 +5670,7 @@ mod tests {
                 Machine::Shared,
                 2,
                 &[],
+                &Kept::default(),
                 &dir.join("r"),
                 &programs,
             );
@@ -5650,6 +5704,7 @@ mod tests {
                     machine,
                     2,
                     &[],
+                    &Kept::default(),
                     &dir.join(into),
                     &programs,
                 )
@@ -5714,6 +5769,7 @@ mod tests {
                 Machine::Shared,
                 2,
                 &[],
+                &Kept::default(),
                 &dir.join("r"),
                 &host.programs(),
             )
@@ -5747,6 +5803,7 @@ mod tests {
                 Machine::Shared,
                 2,
                 &[],
+                &Kept::default(),
                 &dir.join("r"),
                 &host.programs(),
             )

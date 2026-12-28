@@ -15,6 +15,7 @@ pub mod caller;
 pub mod cgroups;
 pub mod check;
 pub mod costs;
+pub mod credentials;
 pub mod earlier;
 pub mod equip;
 pub mod exec;

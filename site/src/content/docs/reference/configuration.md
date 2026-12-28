@@ -186,7 +186,7 @@ share as [`[[caches]]`](#caches). The caches an earlier sluice saved in
 
 | key | values | meaning |
 |---|---|---|
-| `kind` | `"open"` | The tests run as a process group, with nothing held back. |
+| `kind` | `"open"` | The tests run as a process group, kept from the [computer's credentials](#what-no-test-may-reach) and from nothing else. |
 | | `"sandbox"` | The tests may write only their checkout, their scratch directory, the host's declared [cache directories](#caches) and where the task runner keeps what it shares for the run. They may reach the host's declared cache sockets whatever `network` says (macOS: Seatbelt; Linux: not built yet). |
 | | `"container"` | The tests run in a container from the image the policy names. Planned, for a box that runs no agents ([executors and systems](/guides/executors-and-systems/)); not built. |
 | `network` | `false`, `"localhost"`, `true` | No network; only 127.0.0.1 and ::1, for tests that start a server and talk to it; or any. `"localhost"` refuses a name lookup too, so a test that needs `localhost` by name reaches it and one that looks up any other name is refused. |
@@ -219,6 +219,29 @@ crates runs before the run, outside the executor, and isn't told it:
 it may reach the network where the caches lack a package. Under the moon runner the sandbox
 also lets the run write moon's task archives, the checkout's
 `.moon/cache/outputs`, wherever a link there points.
+
+#### What no test may reach
+
+A test never reads a credential of the computer it runs on, under any
+executor: not an SSH or GPG key, not a cloud's, a registry's or a
+forge's sign-in, not a browser's cookies, and nothing in the system's
+key store. No policy opens one. The same holds for what
+[equips the checkout](#equipping-a-checkout) and for the release
+command, since they run the repository's own code too. sluice's one list
+of these places, with the reason for each, is
+[`credentials.rs`](https://github.com/agentplot/sluice/blob/main/crates/sluice/src/credentials.rs).
+
+Toolchains, caches, the checkout and the network are as the policy and
+the host say. A dependency that only a signed-in person can fetch isn't
+fetched. On macOS, a test can't have a system service start a program
+for it either, as `open` and `launchctl` do, and a tool that starts a
+sandbox of its own can't: macOS allows none inside another.
+
+sluice's own fetches, pushes and signatures are no test, and keep the
+keys they need.
+
+A computer that can't keep a run from its credentials says so once in
+the host process's log as it starts, and its runs go on without it.
 
 Some executors cannot hold every limit: the open executor cannot keep a
 run off the network, and the sandbox on macOS holds no `memory` limit.

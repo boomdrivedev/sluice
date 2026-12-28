@@ -544,6 +544,109 @@ fn the_sandbox_against_real_processes() {
     });
 }
 
+/// A check, in the sandbox and under the open executor alike, reads no file
+/// of any place in the list of credentials and gets no key out of a key
+/// store, while it reads any other file of the home, and git, cargo and moon
+/// run as before. The toolchain that equips its place is held from them too.
+/// Every file and the one key are the test's own, in a home that it made
+/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+#[cfg(all(target_os = "macos", feature = "tools"))]
+#[test]
+fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
+    support::in_kit(|kit| {
+        use crate::support::{moon_checks, run_to_its_end, Repo};
+        use sluice::credentials::LIST;
+        use sluice_seams::{Limits, Outcome};
+        use std::os::unix::fs::PermissionsExt as _;
+        let repo = Repo::new(&kit, "e2e-credentials");
+        let home = std::fs::canonicalize(support::folder(&kit, "e2e-credentials-home")).unwrap();
+        let mut held = String::new();
+        for path in LIST.iter().flat_map(|l| l.paths) {
+            let folder = home.join(path.trim_start_matches("~/"));
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("made"), "made by a test\n").unwrap();
+            held.push_str(&format!("{}\n", folder.join("made").display()));
+        }
+        std::fs::write(home.join("held"), held).unwrap();
+        std::fs::write(home.join("ordinary"), "read me\n").unwrap();
+        // A key store of the test's own, made where nothing outside the
+        // test's home can be written, the person's list of stores included.
+        let store = home.join("made.keychain-db");
+        let only_here = format!(
+            "(version 1)(allow default)(deny file-write*)\
+             (allow file-write* (subpath \"{}\") (subpath \"/dev\"))",
+            home.display()
+        );
+        let security = |args: &[&str]| {
+            let made = std::process::Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", &only_here, "/usr/bin/security"])
+                .args(args)
+                .arg(&store)
+                .env("HOME", &home)
+                .status()
+                .unwrap();
+            assert!(made.success(), "{args:?}");
+        };
+        security(&["create-keychain", "-p", "made"]);
+        security(&[
+            "add-generic-password",
+            "-a",
+            "test",
+            "-s",
+            "sluice-test",
+            "-w",
+            "made",
+        ]);
+        std::env::set_var("HOME", &home);
+        sluice::credentials::prepare().unwrap();
+
+        let checks = moon_checks(&kit, &repo.dir().join(".git"));
+        let outcome = |name: &str, kind: &str, cmd: &str, toolchain: Option<&Path>| {
+            let mut req = run_request(&repo, name, command_tests(cmd, toolchain));
+            req.limits = Limits {
+                executor: Some(kind.into()),
+                ..Limits::default()
+            };
+            let (_, report) = run_to_its_end(&checks, &req);
+            assert_eq!(report.executor.kind, kind);
+            assert!(!report.executor.confined);
+            report.tasks[0].outcome
+        };
+        let reads = "while read -r at; do if cat \"$at\"; then echo \"read $at\"; exit 1; fi; \
+                     done < \"$HOME/held\"; cat \"$HOME/ordinary\"";
+        let asks = format!(
+            "! /usr/bin/security find-generic-password -s sluice-test -w '{}'",
+            store.display()
+        );
+        let toolchain = home.join("toolchain");
+        std::fs::write(
+            &toolchain,
+            "#!/bin/sh\nif cat \"$HOME/.ssh/made\" >&2; then echo 'export SAW=key'; \
+             else echo 'export SAW=none'; fi\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&toolchain, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for kind in ["open", "sandbox"] {
+            for (name, cmd, toolchain) in [
+                ("reads", reads, None),
+                ("asks", asks.as_str(), None),
+                ("equips", "[ \"$SAW\" = none ]", Some(toolchain.as_path())),
+                (
+                    "tools",
+                    "git --version && cargo --version && moon --version",
+                    None,
+                ),
+            ] {
+                assert_eq!(
+                    outcome(&format!("{kind}-{name}"), kind, cmd, toolchain),
+                    Outcome::Pass,
+                    "{kind}: {cmd}"
+                );
+            }
+        }
+    });
+}
+
 /// The host's settings of a check profile that holds no repository.
 fn instance() -> sluice::instance::Instance {
     sluice::instance::Instance {

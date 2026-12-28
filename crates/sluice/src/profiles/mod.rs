@@ -339,6 +339,7 @@ impl Bound {
         let jobs = instance.jobs();
         let caches = instance.caches.clone();
         let machine = instance.machine;
+        let kept = crate::credentials::Kept::here(&instance);
         Ok(Bound {
             // A session's place's release command is the check seam's to
             // build, and the end of a preview's containers the check seam's
@@ -356,7 +357,7 @@ impl Bound {
                     Box::new(checks::names_release),
                     Box::new(move |place, tests, limits, dir| {
                         checks::release_request(
-                            place, tests, limits, machine, jobs, &caches, dir, &releasing,
+                            place, tests, limits, machine, jobs, &caches, &kept, dir, &releasing,
                         )
                     }),
                 )
