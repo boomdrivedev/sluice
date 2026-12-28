@@ -3226,6 +3226,10 @@ impl Branch for FetchedOnce<'_> {
         self.branch.contains(tip, rev)
     }
 
+    fn message(&self, rev: &Rev) -> Result<String> {
+        self.branch.message(rev)
+    }
+
     fn lacked(&self, onto: &Rev, head: &Rev) -> Result<Vec<Rev>> {
         self.branch.lacked(onto, head)
     }
@@ -4747,7 +4751,6 @@ mod tests {
             tasks: Vec::new(),
             pending: Vec::new(),
             quarantine_unread: None,
-            files_pushed: None,
         }
     }
 
@@ -4941,7 +4944,6 @@ mod tests {
                 tasks: Vec::new(),
                 pending: Vec::new(),
                 quarantine_unread: None,
-                files_pushed: None,
             };
             let sent_back = outcome_shown(
                 "main",

@@ -1,13 +1,14 @@
 //! A run's results as an in-toto statement (v1): one subject per check
 //! and system, named `<check>@<system>` with the task runner's key as its
 //! digest, each followed by one per file the check's result names, and a
-//! predicate holding each outcome, the claims the signer makes of the run
-//! and whether the run pushed its files.
+//! predicate holding each outcome and the claims the signer makes of the
+//! run. It says nothing of a push, which comes after the signature.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sluice_core::records::RecordedTests;
 use sluice_seams::too_large::ResultTooLarge;
 use sluice_seams::{Network, Outcome, Rev};
@@ -64,11 +65,6 @@ pub struct Run {
     /// no limits and no grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<Held>,
-    /// Whether the run pushed the files its results name, all of them or
-    /// none; `None` where no result names a file, and only there
-    /// (`a-run-ends-with-the-push-of-its-cache-entries@ee8b1cb91132`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pushed: Option<bool>,
 }
 
 /// What the executor held a run to beyond the claims, each absent where
@@ -201,19 +197,24 @@ impl Statement {
     }
 
     /// The statement an envelope holds, checked for being a run's: its
-    /// files and its push in the form a run's take, and its subjects
+    /// files in the form a run's take, no word of a push, and its subjects
     /// exactly its results on its system and their files, so neither can
     /// say what the other does not.
     pub fn from_envelope(e: &Envelope) -> Result<Statement> {
         let body = e.payload_of(IN_TOTO)?;
-        let s: Statement =
+        let s: Value =
             serde_json::from_slice(&body).context("the envelope holds no in-toto statement")?;
-        Statement::checked(s)
+        Statement::read(s)
     }
 
-    /// `s`, checked for being a run's statement as [`Statement::from_envelope`]
-    /// checks an envelope's: a keyless bundle's statement is held to the
-    /// same.
+    /// The statement `s`, checked as [`Statement::from_envelope`] checks an
+    /// envelope's: a keyless bundle's statement is held to the same.
+    pub fn read(s: Value) -> Result<Statement> {
+        says_no_push(&s)?;
+        Statement::checked(serde_json::from_value(s).context("the statement is no run's")?)
+    }
+
+    /// `s`, checked for being a run's statement.
     pub fn checked(s: Statement) -> Result<Statement> {
         if s.type_ != STATEMENT_TYPE {
             bail!("the statement is {}, not {STATEMENT_TYPE}", s.type_);
@@ -256,9 +257,7 @@ impl Subject {
 }
 
 impl Run {
-    /// Refuses files that no check of the run made, or in another form, and
-    /// a `pushed` that says other than whether the run names files. A run
-    /// that names none and says nothing of a push is held to nothing here.
+    /// Refuses files that no check of the run made, or in another form.
     fn files_checked(&self) -> Result<()> {
         let mut named = BTreeSet::new();
         for r in &self.results {
@@ -285,16 +284,18 @@ impl Run {
                 }
             }
         }
-        match self.pushed {
-            None if !named.is_empty() => {
-                bail!("the run names files and does not say whether it pushed them")
-            }
-            Some(_) if named.is_empty() => {
-                bail!("the run says whether it pushed its files and names no file")
-            }
-            _ => Ok(()),
-        }
+        Ok(())
     }
+}
+
+/// Refuses the statement `s` where its predicate has `pushed`. The push comes
+/// after the signature, so no signature can say how it went
+/// (`a-run-ends-with-the-push-of-its-cache-entries@76a42a521111`, point 4).
+pub fn says_no_push(s: &Value) -> Result<()> {
+    if s["predicate"].get("pushed").is_some() {
+        bail!("a signed run says nothing of its push, and this one has `pushed`");
+    }
+    Ok(())
 }
 
 /// Whether `name` is a file's of the check whose key is `key`: the key,
@@ -356,7 +357,6 @@ pub(crate) mod tests {
             claim: Some("main/c3/linux-x64".into()),
             at: "2026-10-19T12:00:00Z".into(),
             held: None,
-            pushed: None,
         }
     }
 
@@ -467,14 +467,13 @@ pub(crate) mod tests {
         c.to_string().repeat(64)
     }
 
-    /// [`run`], its passed `cli:build` naming `files` and its push `pushed`.
-    fn run_with(files: &[(&str, &str)], pushed: Option<bool>) -> Run {
+    /// [`run`], its passed `cli:build` naming `files`.
+    fn run_with(files: &[(&str, &str)]) -> Run {
         let mut run = run();
         run.results[0].files = files
             .iter()
             .map(|(name, sha)| (name.to_string(), sha.to_string()))
             .collect();
-        run.pushed = pushed;
         run
     }
 
@@ -488,8 +487,8 @@ pub(crate) mod tests {
     }
 
     /// `a-pass-names-the-digest-of-each-file-its-check-made@57ec1c98b5a8`:
-    /// a signed run that this code did not write reads with its file, the
-    /// file's digest and its push, and is what this code would write of it.
+    /// a signed run that this code did not write reads with its file and the
+    /// file's digest, and is what this code would write of it.
     #[test]
     fn a_run_that_names_its_files_reads_whole() {
         let envelope: Envelope = serde_json::from_str(SIGNED_RUN).unwrap();
@@ -511,58 +510,49 @@ pub(crate) mod tests {
         assert!(read.predicate.results[1..]
             .iter()
             .all(|r| r.files.is_empty()));
-        assert_eq!(read.predicate.pushed, Some(true));
         let of = Statement::of(read.predicate);
         assert_eq!(serde_json::to_value(&of).unwrap(), written);
     }
 
-    /// A run that names no file is written with no `files` and no `pushed`,
-    /// and a statement with neither reads with none.
+    /// A run that names no file is written with no `files`, and a statement
+    /// with none reads with none.
     #[test]
     fn a_run_with_no_files_says_nothing_of_them() {
         let s = Statement::of(run());
         let json = serde_json::to_value(&s).unwrap();
-        assert!(json["predicate"].get("pushed").is_none(), "{json}");
         for r in json["predicate"]["results"].as_array().unwrap() {
             assert!(r.get("files").is_none(), "{r}");
         }
         assert_eq!(s.subject.len(), 2, "a subject for each check alone");
         let read = Statement::from_envelope(&s.envelope().unwrap()).unwrap();
         assert!(read.predicate.results.iter().all(|r| r.files.is_empty()));
-        assert_eq!(read.predicate.pushed, None);
         assert_eq!(read, s);
     }
 
     /// A check's files are subjects right after its own, in the byte order
-    /// of their names, and a run reads with the push it says.
+    /// of their names.
     #[test]
     fn each_file_is_a_subject_after_its_check() {
         // `Z` is before `a` in byte order.
         let (a, z) = (sha('a'), sha('b'));
-        for pushed in [true, false] {
-            let run = run_with(
-                &[("6de6b709.a.tar.gz", &a), ("6de6b709.Z.tar.gz", &z)],
-                Some(pushed),
-            );
-            let s = Statement::of(run);
-            let subjects: Vec<(&str, &str)> = s
-                .subject
-                .iter()
-                .map(|s| (s.name.as_str(), s.digest["sha256"].as_str()))
-                .collect();
-            assert_eq!(
-                subjects,
-                [
-                    ("cli:build@linux-x64", "6de6b709"),
-                    ("6de6b709.Z.tar.gz", z.as_str()),
-                    ("6de6b709.a.tar.gz", a.as_str()),
-                    ("cli:test@linux-x64", "4863a9af"),
-                ]
-            );
-            let read = Statement::from_envelope(&s.envelope().unwrap()).unwrap();
-            assert_eq!(read.predicate.pushed, Some(pushed));
-            assert_eq!(read, s);
-        }
+        let run = run_with(&[("6de6b709.a.tar.gz", &a), ("6de6b709.Z.tar.gz", &z)]);
+        let s = Statement::of(run);
+        let subjects: Vec<(&str, &str)> = s
+            .subject
+            .iter()
+            .map(|s| (s.name.as_str(), s.digest["sha256"].as_str()))
+            .collect();
+        assert_eq!(
+            subjects,
+            [
+                ("cli:build@linux-x64", "6de6b709"),
+                ("6de6b709.Z.tar.gz", z.as_str()),
+                ("6de6b709.a.tar.gz", a.as_str()),
+                ("cli:test@linux-x64", "4863a9af"),
+            ]
+        );
+        let read = Statement::from_envelope(&s.envelope().unwrap()).unwrap();
+        assert_eq!(read, s);
     }
 
     #[test]
@@ -578,7 +568,7 @@ pub(crate) mod tests {
 
         // The run's files and their subjects say one thing, or it is refused.
         let words = "the statement's subjects are not its results and their files";
-        let named = || Statement::of(run_with(&[("6de6b709.tar.gz", &sha('a'))], Some(true)));
+        let named = || Statement::of(run_with(&[("6de6b709.tar.gz", &sha('a'))]));
         Statement::checked(named()).unwrap();
         for mut s in [Statement::of(run()), named()] {
             s.subject.push(Subject::of("notes.txt", &sha('c')));
@@ -595,12 +585,39 @@ pub(crate) mod tests {
         assert_eq!(refused(s), words, "a file before its check");
     }
 
-    /// `a-run-ends-with-the-push-of-its-cache-entries@ee8b1cb91132`, points
-    /// 3 and 4: files in another form, files of a check that did not run and
-    /// pass, a file named twice, and a push that says other than the files
-    /// do are refused, though the subjects agree with the results.
+    /// The push comes after the signature, so a signed run that has `pushed`,
+    /// whatever it says, counts for nothing, with why. A run that names a file
+    /// and has no word of a push reads.
     #[test]
-    fn files_and_the_push_in_another_form_are_refused() {
+    fn a_statement_that_says_pushed_counts_for_nothing() {
+        for files in [&[][..], &[("6de6b709.tar.gz", sha('a'))]] {
+            let files: Vec<(&str, &str)> = files.iter().map(|(n, s)| (*n, s.as_str())).collect();
+            let said = serde_json::to_value(Statement::of(run_with(&files))).unwrap();
+            let read = |s: &serde_json::Value| {
+                let e = Envelope::new(IN_TOTO, &serde_json::to_vec(s).unwrap());
+                let of_a_bundle = Statement::read(s.clone());
+                let read = Statement::from_envelope(&e);
+                assert_eq!(read.is_ok(), of_a_bundle.is_ok());
+                read
+            };
+            assert_eq!(serde_json::to_value(read(&said).unwrap()).unwrap(), said);
+            for pushed in [true, false] {
+                let mut says = said.clone();
+                says["predicate"]["pushed"] = pushed.into();
+                let why = format!("{:#}", read(&says).unwrap_err());
+                assert!(
+                    why.contains("a signed run says nothing of its push"),
+                    "{why}"
+                );
+            }
+        }
+    }
+
+    /// `a-run-ends-with-the-push-of-its-cache-entries`: files in another form,
+    /// files of a check that did not run and pass, and a file named twice are
+    /// refused, though the subjects agree with the results.
+    #[test]
+    fn files_in_another_form_are_refused() {
         let good = sha('a');
         let says = |run: Run, words: &[&str]| {
             let said = refused(Statement::of(run));
@@ -609,7 +626,7 @@ pub(crate) mod tests {
             }
         };
         // Its key alone is a name.
-        Statement::checked(Statement::of(run_with(&[("6de6b709", &good)], Some(false)))).unwrap();
+        Statement::checked(Statement::of(run_with(&[("6de6b709", &good)]))).unwrap();
         for name in [
             "4863a9af.tar.gz",
             "6de6b709/web.js",
@@ -620,37 +637,29 @@ pub(crate) mod tests {
             "6de6b709.é",
         ] {
             says(
-                run_with(&[(name, &good)], Some(true)),
+                run_with(&[(name, &good)]),
                 &["cli:build", &format!("{name:?}"), "is not its key 6de6b709"],
             );
         }
         for digest in ["", &good[1..], &sha('A'), &sha('g'), &format!("{good}a")] {
             says(
-                run_with(&[("6de6b709.tar.gz", digest)], Some(true)),
+                run_with(&[("6de6b709.tar.gz", digest)]),
                 &["cli:build", "6de6b709.tar.gz", "64 lowercase hex digits"],
             );
         }
 
         let file = |name: &str| BTreeMap::from([(name.to_string(), sha('a'))]);
-        let mut failed = run_with(&[], Some(true));
+        let mut failed = run_with(&[]);
         failed.results[1].files = file("4863a9af.tar.gz");
         says(failed, &["cli:test", "4863a9af.tar.gz", "that passed"]);
-        let mut replayed = run_with(&[("6de6b709.tar.gz", &good)], Some(true));
+        let mut replayed = run_with(&[("6de6b709.tar.gz", &good)]);
         replayed.results[0].replayed = true;
         says(replayed, &["cli:build", "6de6b709.tar.gz", "replayed"]);
-        let mut twice = run_with(&[("6de6b709.tar.gz", &good)], Some(true));
+        let mut twice = run_with(&[("6de6b709.tar.gz", &good)]);
         twice.results[1] = RunResult {
             check: "cli:dist".into(),
             ..twice.results[0].clone()
         };
         says(twice, &["cli:dist", "6de6b709.tar.gz", "another result"]);
-
-        says(
-            run_with(&[("6de6b709.tar.gz", &good)], None),
-            &["names files and does not say whether it pushed them"],
-        );
-        for pushed in [true, false] {
-            says(run_with(&[], Some(pushed)), &["names no file"]);
-        }
     }
 }

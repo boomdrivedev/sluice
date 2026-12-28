@@ -74,6 +74,93 @@ pub struct QuarantinedCheck {
     pub tests: Vec<String>,
 }
 
+/// The checks of a reading whose tasks declare outputs, so that a pass of one
+/// makes files, and when it is read.
+#[derive(Clone, Copy, Debug)]
+pub struct Files<'a> {
+    pub now: &'a str,
+    pub making: &'a [String],
+}
+
+impl Files<'_> {
+    /// No check makes a file, whatever the time.
+    pub const NONE: Files<'static> = Files {
+        now: "",
+        making: &[],
+    };
+
+    pub fn makes(&self, task: &str) -> bool {
+        self.making.iter().any(|t| t == task)
+    }
+}
+
+/// Why a pass answers no check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoAnswer {
+    /// Its run was asked for with `--again`.
+    Again,
+    /// It names no file.
+    NoFiles,
+    /// Its run did not push the files that it names.
+    NotPushed,
+    /// It was signed more than [`ANSWERS_FOR`] ago.
+    Old,
+}
+
+impl NoAnswer {
+    pub fn why(self) -> &'static str {
+        match self {
+            NoAnswer::Again => "the pass of its key is of a run by --again, which answers no check",
+            NoAnswer::NoFiles => "the pass of its key names no file, and the check makes files",
+            NoAnswer::NotPushed => "the run that passed its key pushed no files",
+            NoAnswer::Old => "the pass of its key was signed more than 7 days ago",
+        }
+    }
+}
+
+/// How long after its signature a pass of a check that makes files answers
+/// for another revision (`a-result-belongs-to-its-key-and-its-system@824260cddb62`).
+pub const ANSWERS_FOR: chrono::Duration = chrono::Duration::days(7);
+
+/// Whether what was signed at `at` is at most [`ANSWERS_FOR`] old at `now`. A
+/// time that does not read is no such.
+pub fn recent(at: &str, now: &str) -> bool {
+    let read = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok();
+    let age = read(now).zip(read(at)).map(|(now, at)| now - at);
+    age.is_some_and(|age| age <= ANSWERS_FOR)
+}
+
+/// Whether the pass `r` answers its check for the revision `for_revision` at
+/// `now`. On a branch that pushes its runs' files, one of a check that makes
+/// files names them, and its run pushed them; and it answers for another
+/// revision than its own for 7 days alone
+/// (`a-run-ends-with-the-push-of-its-cache-entries@76a42a521111`). Every other
+/// pass answers, but for one of a run by `--again`. A run's end and a landing
+/// both ask it.
+pub fn answers(
+    r: &ResultLine,
+    makes_files: bool,
+    for_revision: &Rev,
+    now: &str,
+    rules: &Rules,
+) -> Result<(), NoAnswer> {
+    if r.again {
+        return Err(NoAnswer::Again);
+    }
+    if !makes_files || !rules.pushes {
+        return Ok(());
+    }
+    let made = r.made.as_ref().filter(|made| !made.files.is_empty());
+    let made = made.ok_or(NoAnswer::NoFiles)?;
+    if !made.pushed {
+        return Err(NoAnswer::NotPushed);
+    }
+    match r.combination == *for_revision || recent(&r.at, now) {
+        true => Ok(()),
+        false => Err(NoAnswer::Old),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verdict {
     pub passed: bool,
@@ -209,6 +296,9 @@ pub const NO_OUTCOME: &str = "the run's report holds no outcome for it";
 /// before, and so does every fail under `Off` and `Unread`; under `Unread`
 /// a verdict that failed a check says why in `quarantine_unread`
 /// (`a-quarantined-test-runs-and-reports-and-fails-no-required-check@658bf90823a0`).
+///
+/// A replay is proven only by a pass that [`answers`] for its check, by the
+/// checks of `files`; and a result of a run by `--again` weighs in no key.
 #[allow(clippy::too_many_arguments)]
 pub fn read(
     report: &RunReport,
@@ -221,8 +311,13 @@ pub fn read(
     given: &[String],
     held: &[String],
     list: &List,
+    files: Files<'_>,
 ) -> Verdict {
     let flaky = rules.flaky;
+    let answer = |r: &ResultLine| {
+        let makes = files.makes(&r.task);
+        answers(r, makes, revision, files.now, rules)
+    };
     let trusted = |e: &Enforced| rules.trusts_run(&e.kind, e.confined);
     let on_system = |r: &ResultLine| r.system_as_read(unnamed) == system;
     // On a branch whose records are on its remote, a result counts through
@@ -261,6 +356,7 @@ pub fn read(
         let ran: Vec<&ResultLine> = results
             .iter()
             .filter(|r| r.task == task && r.hash == key && r.kind == ResultKind::Ran)
+            .filter(|r| !r.again)
             .collect();
         if ran.is_empty() {
             return "no run of its key is recorded";
@@ -297,6 +393,11 @@ pub fn read(
         if !admitted_here.iter().any(|r| counts(r)) {
             return "no result of its key was run under this run's grant";
         }
+        let passes = admitted_here.iter().rev().filter(|r| counts(r));
+        let mut passes = passes.filter(|r| r.outcome == Outcome::Pass);
+        if let Some(no) = passes.find_map(|r| answer(r).err()) {
+            return no.why();
+        }
         "no result the branch counts for its key is a pass"
     };
     let failed_task = |task: &str, hash: &str, flaky: Option<FlakyKey>| FailedTask {
@@ -323,6 +424,7 @@ pub fn read(
         let recorded: Vec<&ResultLine> = results
             .iter()
             .filter(|r| r.task == t.task && r.hash == t.hash && r.kind == ResultKind::Ran)
+            .filter(|r| !r.again)
             .filter(|r| on_commit(r))
             .filter(|r| on_system(r))
             .filter(|r| counts(r))
@@ -342,7 +444,8 @@ pub fn read(
             }
             Source::Replayed { .. } => {
                 replayed += 1;
-                if !recorded.iter().any(|r| r.outcome == Outcome::Pass) {
+                let proves = |r: &&ResultLine| r.outcome == Outcome::Pass && answer(r).is_ok();
+                if !recorded.iter().any(proves) {
                     unproven.push(UnprovenKey {
                         task: t.task.clone(),
                         key: t.hash.clone(),
@@ -568,6 +671,154 @@ fn held_alike(a: &Enforced, b: &Enforced) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `a-run-ends-with-the-push-of-its-cache-entries@76a42a521111`,
+    /// `a-result-belongs-to-its-key-and-its-system@824260cddb62`: on a branch
+    /// that pushes, a pass of a check that makes files answers another
+    /// revision where its run pushed the files that it names, for seven days
+    /// from its signature; its own revision at any age. A check that makes no
+    /// file and a branch that does not push ask nothing of it, and a pass by
+    /// `--again` never answers.
+    #[test]
+    fn a_pass_of_a_check_that_makes_files_answers_for_seven_days() {
+        use crate::records::{Made, RESULT_SCHEMA};
+        let now = "2026-12-27T12:00:00Z";
+        let (own, other) = (Rev::new("own"), Rev::new("other"));
+        let files = BTreeMap::from([("k.tar.gz".to_string(), "d".repeat(64))]);
+        let made = |files: &BTreeMap<String, String>, pushed| {
+            Some(Made {
+                files: files.clone(),
+                pushed,
+                signed: "e".repeat(64),
+            })
+        };
+        let pushed = made(&files, true);
+        let none = BTreeMap::new();
+        let pushes = Rules {
+            pushes: true,
+            ..Rules::default()
+        };
+        let silent = Rules::default();
+        let (week, more) = ("2026-12-20T12:00:00Z", "2026-12-20T11:59:59Z");
+        use NoAnswer::*;
+        for (what, makes, rules, made, at, of, again, answer) in [
+            ("no file", false, &pushes, None, more, &other, false, Ok(())),
+            ("no push", true, &silent, None, more, &other, false, Ok(())),
+            (
+                "no made",
+                true,
+                &pushes,
+                None,
+                now,
+                &own,
+                false,
+                Err(NoFiles),
+            ),
+            (
+                "none named",
+                true,
+                &pushes,
+                made(&none, true),
+                now,
+                &own,
+                false,
+                Err(NoFiles),
+            ),
+            (
+                "not pushed",
+                true,
+                &pushes,
+                made(&files, false),
+                now,
+                &own,
+                false,
+                Err(NotPushed),
+            ),
+            (
+                "a week",
+                true,
+                &pushes,
+                pushed.clone(),
+                week,
+                &other,
+                false,
+                Ok(()),
+            ),
+            (
+                "a second more",
+                true,
+                &pushes,
+                pushed.clone(),
+                more,
+                &other,
+                false,
+                Err(Old),
+            ),
+            (
+                "its own",
+                true,
+                &pushes,
+                pushed.clone(),
+                more,
+                &own,
+                false,
+                Ok(()),
+            ),
+            (
+                "again",
+                true,
+                &pushes,
+                pushed.clone(),
+                now,
+                &own,
+                true,
+                Err(Again),
+            ),
+            (
+                "again, no file",
+                false,
+                &silent,
+                None,
+                now,
+                &own,
+                true,
+                Err(Again),
+            ),
+            (
+                "no time",
+                true,
+                &pushes,
+                pushed,
+                "",
+                &other,
+                false,
+                Err(Old),
+            ),
+        ] {
+            let r = ResultLine {
+                schema: RESULT_SCHEMA.into(),
+                at: at.into(),
+                kind: ResultKind::Ran,
+                task: "a:test".into(),
+                hash: "k".into(),
+                outcome: Outcome::Pass,
+                host: None,
+                executor: None,
+                branch: "main".into(),
+                combination: of.clone(),
+                worktree: None,
+                system: None,
+                signer: Some("box".into()),
+                took_ms: None,
+                attempts: None,
+                tests: None,
+                figures: Default::default(),
+                made,
+                again,
+            };
+            assert_eq!(answers(&r, makes, &own, now, rules), answer, "{what}");
+        }
+    }
     use crate::policy::CheckPlace;
     use crate::records::RESULT_SCHEMA;
 
@@ -584,6 +835,7 @@ mod tests {
             &[],
             &[],
             &List::Off,
+            Files::NONE,
         )
     }
 
@@ -616,6 +868,7 @@ mod tests {
             &given,
             &[],
             &List::Off,
+            Files::NONE,
         );
         assert!(!v.passed);
         let none: Vec<(&str, &str)> = v
@@ -646,6 +899,7 @@ mod tests {
             &given[..1],
             &[],
             &List::Off,
+            Files::NONE,
         );
         assert!(v.passed && v.none.is_empty(), "{v:?}");
     }
@@ -768,6 +1022,8 @@ mod tests {
             attempts: None,
             tests: None,
             figures: Default::default(),
+            made: None,
+            again: false,
         }
     }
 
@@ -821,6 +1077,7 @@ mod tests {
             &[],
             &[],
             list,
+            Files::NONE,
         )
     }
 
@@ -956,6 +1213,7 @@ mod tests {
             &[],
             &[],
             &list,
+            Files::NONE,
         );
         assert!(v.passed, "{v:?}");
         assert!(v.failed.iter().all(|f| f.flaky.is_none()));
@@ -971,6 +1229,7 @@ mod tests {
             &[],
             &[],
             &List::Off,
+            Files::NONE,
         );
         assert!(!before.passed && before.failed[0].flaky.is_some());
     }
@@ -1003,6 +1262,7 @@ mod tests {
             &[],
             &[],
             &unread,
+            Files::NONE,
         );
         assert!(v.passed && v.quarantine_unread.is_none());
     }
@@ -1151,6 +1411,7 @@ mod tests {
             &[],
             &[],
             &List::Off,
+            Files::NONE,
         );
         assert!(!v.passed);
         assert_eq!(
@@ -1195,6 +1456,7 @@ mod tests {
             &[],
             &[],
             &List::Off,
+            Files::NONE,
         );
         assert_eq!(
             whys(&v),
@@ -1231,6 +1493,7 @@ mod tests {
             &[],
             &replays.map(str::to_string),
             &List::Off,
+            Files::NONE,
         );
         let outside = "no result of its key is signed by a signer its [runs_on] admits";
         assert_eq!(
@@ -1299,6 +1562,7 @@ mod tests {
                 &[],
                 &held,
                 &List::Off,
+                Files::NONE,
             )
         };
         let (pass, fail) = (Outcome::Pass, Outcome::Fail);
@@ -1676,6 +1940,7 @@ mod tests {
             &[],
             &[],
             &List::Off,
+            Files::NONE,
         );
         assert_eq!(unproven(&v), ["a:test"]);
         let v = super::read(
@@ -1689,6 +1954,7 @@ mod tests {
             &[],
             &[],
             &List::Off,
+            Files::NONE,
         );
         assert!(v.passed);
         // An old line is the host's own system.
@@ -1703,6 +1969,7 @@ mod tests {
             &[],
             &[],
             &List::Off,
+            Files::NONE,
         );
         assert!(v.passed);
         let v = super::read(
@@ -1716,6 +1983,7 @@ mod tests {
             &[],
             &[],
             &List::Off,
+            Files::NONE,
         );
         assert!(!v.passed);
         // A failure names its system.
@@ -1738,6 +2006,7 @@ mod tests {
             &[],
             &[],
             &List::Off,
+            Files::NONE,
         );
         assert_eq!(v.failed[0].system.as_deref(), Some("linux-arm64"));
     }
@@ -1918,6 +2187,7 @@ mod tests {
             &[],
             &[],
             &List::Off,
+            Files::NONE,
         );
         assert!(v.missing.is_empty());
         assert_eq!(
@@ -2061,6 +2331,7 @@ mod tests {
                 &[],
                 &[],
                 &List::Off,
+                Files::NONE,
             );
             assert_eq!(v.passed, v.unproven.is_empty());
             v.unproven.into_iter().map(|u| u.why).collect()

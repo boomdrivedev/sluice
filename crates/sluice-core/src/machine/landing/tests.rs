@@ -240,6 +240,7 @@ fn words_that_the_store_keeps_cleaned_and_cut_are_told_once() {
 
     let mut kept = queue(&["a"]);
     let ask = crate::machine::asks::Ask {
+        again: false,
         gate: gate(&kept),
         revision: Rev::new("b0"),
         checks: vec![crate::asked::AskedFor {
@@ -301,6 +302,7 @@ fn beside(kept: &Kept, read: Vec<(u64, BesideFound)>) -> BesideRead {
         gate: gate(kept),
         passed_over: BTreeSet::new(),
         waiting_takes: BTreeSet::new(),
+        missing: Vec::new(),
         read,
     }
 }
@@ -529,6 +531,9 @@ fn a_pass_that_no_signed_result_bears_out_is_read_failed_with_why() {
         policy: "main's policy at b0".into(),
         list: verdict::List::Off,
         unaffected: BTreeMap::new(),
+        making: BTreeMap::new(),
+        before: BTreeMap::new(),
+        repairs: Vec::new(),
     };
     // This host's own reading that nothing of it can change it is enough.
     let reading = Unaffected {

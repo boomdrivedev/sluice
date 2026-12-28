@@ -77,7 +77,6 @@
     "held": {
       "memory": 8589934592,
       "network": "localhost"
-    },
-    "pushed": true
+    }
   }
 }

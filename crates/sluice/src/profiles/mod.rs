@@ -382,7 +382,11 @@ impl Bound {
                 }
             },
             tests: {
-                let checks = checks::Checks::new(&common, program, instance, programs.clone());
+                let signing = git.clone();
+                let checks = checks::Checks::new(&common, program, instance, programs.clone())
+                    .with_signer(Arc::new(move |branch, lines| {
+                        sluice_store::Git::sign(&*signing, branch, lines)
+                    }));
                 // With sluice's app, GitHub Actions is a pool this host can
                 // start runs on; the binding hands it over.
                 match &app_for_pool {

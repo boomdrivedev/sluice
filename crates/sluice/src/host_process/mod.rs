@@ -482,6 +482,9 @@ pub(crate) struct Hosting {
     /// What starts each run's supervisor, which a start afresh waits for
     /// until none is still starting.
     pub supervisors: Arc<crate::runs::EdgeSupervisors>,
+    /// What pushes the files of runs that ended, which a start afresh stops:
+    /// the next image does each end again that this one did not finish.
+    pub pushes: Arc<crate::run_push::EdgeWorkers>,
     /// Its children: each worker it starts, a run's supervisor and each
     /// core call's child, and the count of those that run, which its idle
     /// check reads and its loop wakes on.
@@ -1435,6 +1438,17 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                 }
             }),
         ));
+        // The push of a run's files is a task of the resident's too, and the
+        // repository's scheduler reads how it ended.
+        let telling = told_to.clone();
+        let pushes = Arc::new(crate::run_push::EdgeWorkers::new(
+            &resident,
+            Arc::new(move |dir: &Path| {
+                if let (Some(tasks), Some(repository)) = (telling.get(), repository_of_run(dir)) {
+                    tasks.event(&repository);
+                }
+            }),
+        ));
         // Each program of its bindings runs through its children, served
         // from its pool for blocking work, each git command of theirs
         // naming this host to the git hook.
@@ -1443,7 +1457,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             Arc::new(children.clone()),
             Some(crate::protect::host_name(owner.pid, owner.start)),
             supervisors.clone(),
-        );
+        )
+        .with_workers(pushes.clone());
         let looked_with = settings.clone();
         let looked_holding = tokens.clone();
         let looked_storing = stores.clone();
@@ -1540,6 +1555,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             accounts,
             programs: programs.clone(),
             supervisors,
+            pushes,
             children,
         });
         // An ask is taken on a call of its own, as `sluice host` runs a
@@ -1943,6 +1959,7 @@ async fn start_afresh(
             hosting.unanswered.answered(),
             hosting.execs.settled()
         );
+        hosting.pushes.leave(tasks::FINISH_FOR).await;
     };
     hosting
         .supervisors
@@ -2025,6 +2042,7 @@ async fn start_afresh(
     }
     drop(execs);
     hosting.supervisors.stay();
+    hosting.pushes.stay();
     // Each exec it passed on, and each that stops where it had got from
     // here, is followed on in place.
     for p in passed.into_iter().chain(hosting.execs.held()) {

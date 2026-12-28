@@ -818,7 +818,13 @@ impl Draft {
     /// A run that follows `last`, one of the runs of `owner`, of its system
     /// and with `checks` alone; with no replay where one was `unproven`, or
     /// where that run had none. Why that run had no outcome goes with it.
-    fn follow_up(&mut self, owner: &str, last: usize, checks: Vec<String>, unproven: bool) {
+    pub(super) fn follow_up(
+        &mut self,
+        owner: &str,
+        last: usize,
+        checks: Vec<String>,
+        unproven: bool,
+    ) {
         let run = RunRef {
             owner: owner.into(),
             run: last,

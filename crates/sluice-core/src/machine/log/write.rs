@@ -1040,6 +1040,7 @@ impl Says<'_> {
             Change::ChecksAsked {
                 ask,
                 revision,
+                again,
                 checks,
             } => {
                 let at = &self.decision.turn.at;
@@ -1057,7 +1058,7 @@ impl Says<'_> {
                             },
                             source_branch: None,
                             launch_id: None,
-                            run_again: Some(false),
+                            run_again: Some(*again),
                             requested_by: c.by.clone(),
                         }
                     );

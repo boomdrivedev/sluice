@@ -85,6 +85,10 @@ struct Task {
     /// names no report (design.md of the change
     /// `the-gate-quarantines-a-flaky-test-that-keeps-running`, decision 1).
     reports: Vec<String>,
+    /// Whether it declares outputs, a file, a folder or a glob, so that a
+    /// pass of it makes files. moon archives the log of a task that
+    /// declares none, which is no file of it.
+    makes_files: bool,
 }
 
 /// What a run's report says of its required checks.
@@ -227,8 +231,8 @@ impl Moon {
         })
     }
 
-    /// What `cx`'s request runs: the required tasks its candidate affects,
-    /// moon and git asked through `asks`.
+    /// What `cx`'s request runs: the required tasks its candidate affects, and
+    /// those of them that always run, moon and git asked through `asks`.
     pub fn plan_by(&self, cx: &Context, asks: &dyn Asks) -> Result<Plan> {
         let request = cx.request;
         let place = &request.place.path;
@@ -268,7 +272,7 @@ impl Moon {
                     .into_keys()
                     .collect();
                 affected.extend(self.settings_affect(asks, &tasks, &changed)?);
-                wanted.retain(|t| affected.contains(t));
+                wanted.retain(|t| affected.contains(t) || request.always.contains(t));
             }
         }
         let targets: Vec<String> = wanted.into_iter().collect();
@@ -314,7 +318,10 @@ impl Moon {
         }
         let cold = holds_cold(&tasks, &targets, &cold);
         let argv = exec_argv(&targets, cx.jobs, request.replay, crate::telemetry::on());
-        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let mut argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        if request.pushes {
+            argv.splice(0..0, ["/bin/sh", "-c", OWN_ARCHIVES, "sh"]);
+        }
         Ok(Plan {
             argv: Some(cx.argv(&argv)),
             targets,
@@ -425,10 +432,20 @@ impl Moon {
                     None if run_alone && !tasks.contains_key(check) => Vec::new(),
                     None => vec![check.clone()],
                 };
-                let (kept_out, tasks) = named
+                let (kept_out, held): (Vec<_>, Vec<_>) = named
                     .into_iter()
                     .partition(|t| run_alone && tasks.get(t).is_some_and(|t| !t.in_ci));
-                (check.clone(), TasksHeld { tasks, kept_out })
+                let makes_files = held
+                    .iter()
+                    .filter(|t| tasks.get(*t).is_some_and(|t| t.makes_files))
+                    .cloned()
+                    .collect();
+                let held = TasksHeld {
+                    tasks: held,
+                    kept_out,
+                    makes_files,
+                };
+                (check.clone(), held)
             })
             .collect())
     }
@@ -903,8 +920,11 @@ fn query_tasks(json: &Value) -> BTreeMap<String, Task> {
                 .flatten()
                 .filter_map(dependency)
                 .collect();
-            // moon gives `outputFiles` as a map whose keys are paths from
-            // the workspace root; `outputGlobs` is never read.
+            // moon gives `outputFiles` and `outputGlobs` as maps whose keys
+            // are paths from the workspace root, and leaves out an empty one.
+            let makes_files = ["outputFiles", "outputGlobs"]
+                .iter()
+                .any(|of| task[*of].as_object().is_some_and(|o| !o.is_empty()));
             let reports = task["outputFiles"]
                 .as_object()
                 .into_iter()
@@ -920,6 +940,7 @@ fn query_tasks(json: &Value) -> BTreeMap<String, Task> {
                     cached: task["options"]["cache"] != Value::Bool(false),
                     deps,
                     reports,
+                    makes_files,
                 },
             );
         }
@@ -1694,6 +1715,8 @@ pub struct Walk<'a> {
     blob: &'a dyn Fn(&str) -> Option<Vec<u8>>,
     tree: &'a dyn Fn(&str) -> Option<Vec<u8>>,
     borne: std::cell::RefCell<BTreeSet<(String, String)>>,
+    /// Each key read whose manifest declares outputs.
+    makes: std::cell::RefCell<BTreeSet<String>>,
     sums: std::cell::RefCell<BTreeMap<String, Option<String>>>,
 }
 
@@ -1706,6 +1729,7 @@ impl<'a> Walk<'a> {
             blob,
             tree,
             borne: Default::default(),
+            makes: Default::default(),
             sums: Default::default(),
         }
     }
@@ -1724,6 +1748,14 @@ impl<'a> Walk<'a> {
     /// names an input the tree does not hold, with [`NotHeld`].
     pub fn check(&self, key: &str, task: &str) -> Result<()> {
         self.go(key, task, 0)
+    }
+
+    /// Whether the task whose manifest is under `key` declares outputs, as
+    /// the manifest says, so that its pass makes files: false for a key that
+    /// [`Walk::check`] has not read, or whose manifest is missing or another
+    /// task's.
+    pub fn makes_files(&self, key: &str) -> bool {
+        self.makes.borrow().contains(key)
     }
 
     /// The sha256 of the tree's file at `path`, read once.
@@ -1759,6 +1791,9 @@ impl<'a> Walk<'a> {
         let m = &manifest[0];
         if m["target"].as_str() != Some(task) {
             bail!("{task}: the manifest under {key} is {}'s", m["target"]);
+        }
+        if m["outputs"].as_array().is_some_and(|o| !o.is_empty()) {
+            self.makes.borrow_mut().insert(key.to_string());
         }
         let inputs = m["inputs"]
             .as_object()
@@ -1925,6 +1960,14 @@ pub fn archives(checkout: &Path) -> PathBuf {
     checkout.join(".moon/cache/outputs")
 }
 
+/// The script that runs moon, its arguments, with [`archives`] a folder of
+/// the checkout's own, where moon would write its archives through a link to
+/// a folder that is shared. It runs once the toolchain's script is sourced,
+/// since that script may make the link, as devenv's shell hook does each
+/// time it is entered; what the link led to is left as it is.
+const OWN_ARCHIVES: &str = "set -e; if [ -L .moon/cache/outputs ]; then \
+     rm .moon/cache/outputs; fi; mkdir -p .moon/cache/outputs; exec \"$@\"";
+
 /// moon's shared worktree setting for a run given `env` (moon 2.6.1,
 /// `crates/config/src/workspace/cache_config.rs`). moon applies the
 /// environment over its files, so `MOON_CACHE_SHARED_WORKTREE_CACHE`, when
@@ -2053,6 +2096,7 @@ mod tests {
             cached: true,
             deps: Vec::new(),
             reports: Vec::new(),
+            makes_files: false,
         };
         let tasks = BTreeMap::from([
             ("app:serve".to_string(), task(&["check-fast"], false)),
@@ -2151,6 +2195,7 @@ mod tests {
             cached: true,
             deps: Vec::new(),
             reports: Vec::new(),
+            makes_files: false,
         };
         let tasks = BTreeMap::from([
             ("app:bench".to_string(), task(&["check-fast", "bench"])),
@@ -3262,6 +3307,65 @@ mod tests {
         })
     }
 
+    /// A check makes files where a task it holds declares outputs, a file or
+    /// a glob, which moon's listing says. A task that declares none is not
+    /// named, though moon archives its log, and neither is one that no run
+    /// runs. Under the runner of one command no check makes files.
+    #[test]
+    fn a_check_makes_files_where_its_task_declares_outputs() {
+        struct Tasks;
+        impl Asks for Tasks {
+            fn moon(&self, _: &[&str], _: &[(&str, &str)], _: Option<&[u8]>) -> Result<Vec<u8>> {
+                Ok(br##"{"tasks":{"cli":{
+                  "build":{"target":"cli:build","tags":["gate"],"options":{"runInCI":true},
+                    "outputFiles":{"cli/dist/cli.tar.gz":{"optional":false}}},
+                  "docs":{"target":"cli:docs","tags":["gate"],"options":{"runInCI":true},
+                    "outputFiles":{},"outputGlobs":{"cli/docs/**/*.html":{}}},
+                  "lint":{"target":"cli:lint","tags":["gate"],"options":{"runInCI":true},
+                    "outputFiles":{},"outputGlobs":{}},
+                  "test":{"target":"cli:test","tags":["gate"],"options":{"runInCI":true}},
+                  "pack":{"target":"cli:pack","tags":["gate"],"options":{"runInCI":false},
+                    "outputFiles":{"cli/dist/pack.zip":{"optional":false}}}
+                }}}"##
+                    .to_vec())
+            }
+
+            fn changed(&self, _: &str, _: &str) -> Result<Vec<String>> {
+                unreachable!("no change is asked of")
+            }
+        }
+        let names = ["#gate", "cli:build", "cli:lint", "cli:gone"].map(String::from);
+        let of = Moon.tasks_of_by(&Tasks, &names, true).unwrap();
+        assert_eq!(of["#gate"].makes_files, ["cli:build", "cli:docs"]);
+        assert_eq!(of["cli:build"].makes_files, ["cli:build"]);
+        assert!(of["cli:lint"].makes_files.is_empty());
+        assert!(of["cli:gone"].makes_files.is_empty());
+
+        crate::in_kit(|kit, programs| {
+            let checks = crate::profiles::checks::Checks::new(
+                &kit.state().join("repo.git"),
+                PathBuf::from("sluice"),
+                crate::instance::Instance::from_file(None, 4).unwrap(),
+                programs,
+            );
+            let one = sluice_seams::Tests::tasks_of(
+                &checks,
+                &sluice_seams::TasksOf {
+                    required: vec!["make dist".into()],
+                    tests: [(
+                        "runner".to_string(),
+                        sluice_seams::Setting::Text("command".into()),
+                    )]
+                    .into(),
+                    at: Rev::new("head"),
+                    run_alone: false,
+                },
+            )
+            .unwrap();
+            assert!(one["make dist"].makes_files.is_empty());
+        })
+    }
+
     /// A task's reports are the keys of its `outputFiles` that end in
     /// `.xml`, and none of its `outputGlobs`; a task with no outputs has
     /// none.
@@ -3325,6 +3429,7 @@ mod tests {
                 revision: Rev::new("head"),
                 required: vec![required.to_string()],
                 since: None,
+                always: Vec::new(),
                 beyond: Vec::new(),
                 limit: None,
                 limits: Default::default(),
@@ -3333,6 +3438,7 @@ mod tests {
                 replay: true,
                 listing: None,
                 system: None,
+                pushes: false,
             };
             let cx = Context {
                 request: &request,
@@ -4004,6 +4110,7 @@ mod tests {
                 revision: Rev::new(""),
                 required: Vec::new(),
                 since: None,
+                always: Vec::new(),
                 beyond: Vec::new(),
                 limit: None,
                 limits: sluice_seams::Limits::default(),
@@ -4012,6 +4119,7 @@ mod tests {
                 replay: false,
                 listing: None,
                 system: None,
+                pushes: false,
             };
             let env = BTreeMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
             Copy { dir, request, env }
@@ -4385,6 +4493,7 @@ mod tests {
                 revision: Rev::new(at),
                 required: required.iter().map(|r| r.to_string()).collect(),
                 since: since.map(Rev::new),
+                always: Vec::new(),
                 beyond: Vec::new(),
                 limit: None,
                 limits: Default::default(),
@@ -4393,6 +4502,7 @@ mod tests {
                 replay: true,
                 listing: None,
                 system: None,
+                pushes: false,
             }
         }
 
@@ -4507,6 +4617,32 @@ mod tests {
                     &r#"query tasks --affected --downstream deep < {"files":["beta/value.txt"]}"#
                         .to_string()
                 ),);
+            })
+        }
+
+        /// A check that always runs is planned though the change does not
+        /// affect it, beside those that it affects, and no other check with it;
+        /// one that is not required is planned by nothing.
+        #[test]
+        fn a_check_that_always_runs_is_added_to_the_affected_ones() {
+            crate::in_kit(|kit, programs| {
+                let place = Scratch::new(kit.state(), "always");
+                let asks = Answers::new(&[("base", &[]), ("page", &["README"]), ("beta", &["b"])])
+                    .affects("README", NONE)
+                    .affects("b", BETA);
+                let of = |at: &str, always: &[&str]| {
+                    let since = match at {
+                        "page" => "base",
+                        _ => "page",
+                    };
+                    let mut req = request(&place.0, &["#check-fast"], at, Some(since));
+                    req.always = always.iter().map(|t| t.to_string()).collect();
+                    plan(&programs, &asks, &req).targets
+                };
+                assert_eq!(of("page", &[]), Vec::<String>::new());
+                assert_eq!(of("page", &["alpha:test"]), ["alpha:test"]);
+                assert_eq!(of("beta", &["alpha:test"]), ["alpha:test", "beta:test"]);
+                assert_eq!(of("page", &["other:test"]), Vec::<String>::new());
             })
         }
 
@@ -4663,7 +4799,8 @@ mod tests {
         use crate::profiles::checks::Checks;
         use crate::scratch_repo::ScratchRepo;
         use sluice_seams::{
-            Enforced, Refused, RunHandle, RunReport, Setting, Settings, TaskResult, Tests as _,
+            Enforced, Proof, Refused, RunHandle, RunReport, Setting, Settings, TaskResult,
+            Tests as _,
         };
 
         /// What the run's revision holds of `alpha` and `beta`.
@@ -4689,13 +4826,22 @@ mod tests {
             /// The run, recorded with the place's `.moon/cache` as its
             /// store, where moon's manifests of both tasks are.
             fn new(kit: &weir_resident::kit::Kit, name: &str) -> Run {
+                Run::through(kit, name, crate::kit_programs(kit))
+            }
+
+            /// [`Run::new`], what it runs run through `programs`.
+            fn through(
+                kit: &weir_resident::kit::Kit,
+                name: &str,
+                programs: crate::programs::Programs,
+            ) -> Run {
                 let repo = ScratchRepo::new(kit.state(), name);
                 let revision = repo.commit(&[], &FILES);
                 let checks = Checks::new(
                     &repo.git_dir(),
                     PathBuf::from("sluice"),
                     Instance::from_file(None, 4).unwrap(),
-                    crate::kit_programs(kit),
+                    programs,
                 );
                 let kept = repo.path().join(".moon/cache");
                 let alpha = manifest(
@@ -4768,6 +4914,40 @@ mod tests {
                 RunHandle("p1".into())
             }
 
+            /// `alpha:build`, which declares an output, as a third check of
+            /// the run: its key.
+            fn makes(&self) -> String {
+                manifest_of(
+                    &self.own(),
+                    "alpha:build",
+                    &[("alpha/value.txt", "ok\n")],
+                    &[],
+                    serde_json::json!([{"file": "dist/alpha.tar.gz"}]),
+                )
+            }
+
+            /// Where moon keeps the archive of `key` in the place, its
+            /// folder made.
+            fn archive(&self, key: &str) -> PathBuf {
+                let folder = archives(self.place());
+                std::fs::create_dir_all(&folder).unwrap();
+                folder.join(format!("{key}.tar.gz"))
+            }
+
+            /// The run's end, as its supervisor writes it once each process
+            /// of the run has ended.
+            fn end(&self) {
+                std::fs::write(
+                    self.checks.runs().dir("p1").join("result.json"),
+                    serde_json::json!({
+                        "exit": 0, "signal": null, "timed_out": false,
+                        "started": "2026-12-25T12:00:00Z", "ended": "2026-12-25T12:01:00Z",
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            }
+
             /// The run's report: both tasks ran and passed, under their
             /// keys.
             fn report(&self) -> RunReport {
@@ -4788,6 +4968,17 @@ mod tests {
             inputs: &[(&str, &str)],
             deps: &[(&str, &str)],
         ) -> String {
+            manifest_of(store, task, inputs, deps, serde_json::json!([]))
+        }
+
+        /// [`manifest`] of a task that declares `outputs`.
+        fn manifest_of(
+            store: &Path,
+            task: &str,
+            inputs: &[(&str, &str)],
+            deps: &[(&str, &str)],
+            outputs: Value,
+        ) -> String {
             let inputs: BTreeMap<&str, String> = inputs
                 .iter()
                 .map(|(p, c)| (*p, sha256_hex(c.as_bytes())))
@@ -4795,7 +4986,7 @@ mod tests {
             let deps: BTreeMap<&str, &str> = deps.iter().copied().collect();
             let bytes = serde_json::to_vec(&serde_json::json!([{
                 "command": "sh", "args": ["test.sh"], "deps": deps, "env": {},
-                "inputs": inputs, "inputEnv": {}, "outputs": [], "projectDeps": [],
+                "inputs": inputs, "inputEnv": {}, "outputs": outputs, "projectDeps": [],
                 "target": task, "toolchains": ["system"], "version": "3"
             }]))
             .unwrap();
@@ -4917,14 +5108,14 @@ mod tests {
                 let moon = Settings::from([("runner".into(), Setting::Text("moon".into()))]);
                 let proof = r
                     .checks
-                    .proven_from(&kept, &r.revision, &moon, &report)
+                    .proven_from(&kept, &kept.join("files"), &r.revision, &moon, &report)
                     .unwrap();
                 assert_eq!(sorted(proof.proven), ["alpha:test", "beta:test"]);
 
                 forge(&kept, &r.alpha);
                 let proof = r
                     .checks
-                    .proven_from(&kept, &r.revision, &moon, &report)
+                    .proven_from(&kept, &kept.join("files"), &r.revision, &moon, &report)
                     .unwrap();
                 assert_eq!(proof.proven, ["beta:test"]);
                 assert_eq!(proof.refused.len(), 1, "{proof:?}");
@@ -4937,13 +5128,132 @@ mod tests {
                 std::fs::remove_file(blob(&kept, &r.alpha)).unwrap();
                 let proof = r
                     .checks
-                    .proven_from(&kept, &r.revision, &moon, &report)
+                    .proven_from(&kept, &kept.join("files"), &r.revision, &moon, &report)
                     .unwrap();
                 assert!(!proof.proven.iter().any(|t| t == "alpha:test"), "{proof:?}");
                 assert!(
                     proof.unkept.iter().any(|u| u.task == "alpha:test"),
                     "{proof:?}"
                 );
+            })
+        }
+
+        /// A check whose manifest declares outputs makes files, on a host
+        /// and in a sign job alike. A pass of it that ran and left no
+        /// archive, or a link where it belongs, has no outcome, with why;
+        /// a replay of it left none, and is proven. The archive that moon
+        /// keeps of another check's log makes no file.
+        #[test]
+        fn a_pass_that_left_no_file_has_no_outcome() {
+            crate::in_kit(|kit, _| {
+                let r = Run::new(&kit, "moon-left-no-file");
+                let build = r.makes();
+                let mut report = r.report();
+                report.tasks.push(ran("alpha:build", &build, Outcome::Pass));
+                std::fs::write(r.archive(&r.alpha), "alpha:test's log").unwrap();
+                let kept = r.place().join(".git/sluice/.tmp/kept");
+                r.checks.keep_proof(&r.handle(), &report, &kept).unwrap();
+                let moon = Settings::from([("runner".into(), Setting::Text("moon".into()))]);
+                let read = |report: &RunReport| {
+                    let host = r.checks.proven(&r.handle(), report).unwrap();
+                    let files = archives(r.place());
+                    let signer = r
+                        .checks
+                        .proven_from(&kept, &files, &r.revision, &moon, report)
+                        .unwrap();
+                    assert_eq!(host, signer);
+                    host
+                };
+                let unkept = |proof: Proof| {
+                    assert_eq!(sorted(proof.proven), ["alpha:test", "beta:test"]);
+                    assert_eq!(proof.makes_files, [""; 0]);
+                    let [n] = &proof.unkept[..] else {
+                        panic!("{:?}", proof.unkept);
+                    };
+                    assert_eq!(n.task, "alpha:build");
+                    assert!(n.reason.contains("left no file"), "{}", n.reason);
+                };
+                unkept(read(&report));
+                std::os::unix::fs::symlink("/etc/hosts", r.archive(&build)).unwrap();
+                unkept(read(&report));
+
+                std::fs::remove_file(r.archive(&build)).unwrap();
+                std::fs::write(r.archive(&build), "alpha").unwrap();
+                let proof = read(&report);
+                assert_eq!(proof.unkept, []);
+                assert_eq!(proof.makes_files, ["alpha:build"]);
+                assert!(proof.proven.contains(&"alpha:build".to_string()));
+
+                std::fs::remove_file(r.archive(&build)).unwrap();
+                report.tasks[2].source = Source::Replayed { from_run_at: None };
+                let proof = read(&report);
+                assert_eq!(proof.unkept, []);
+                assert_eq!(proof.makes_files, ["alpha:build"]);
+            })
+        }
+
+        /// A run's files are copied once the run and each process of it has
+        /// ended, never before: the archive of each check that makes files
+        /// and passed, a regular file, into the folder given, and nothing of
+        /// a check that declares no outputs or that left a link. Under the
+        /// sandbox the copy may write that folder alone, and reach no
+        /// network.
+        #[test]
+        fn a_runs_files_are_copied_into_a_folder_no_check_writes() {
+            crate::in_kit(|kit, _| {
+                let programs = crate::programs::Programs::of_command().unwrap();
+                let r = Run::through(&kit, "moon-files", programs);
+                let build = r.makes();
+                let link = manifest_of(
+                    &r.own(),
+                    "beta:build",
+                    &[("beta/value.txt", "ok\n")],
+                    &[],
+                    serde_json::json!([{"file": "dist/beta.tar.gz"}]),
+                );
+                let mut report = r.report();
+                report.tasks.push(ran("alpha:build", &build, Outcome::Pass));
+                report.tasks.push(ran("beta:build", &link, Outcome::Pass));
+                std::fs::write(r.archive(&r.alpha), "alpha:test's log").unwrap();
+                std::fs::write(r.archive(&build), "alpha").unwrap();
+                std::os::unix::fs::symlink("/etc/hosts", r.archive(&link)).unwrap();
+
+                let dir = kit.state().join("moon-files-taken");
+                let e = r
+                    .checks
+                    .keep_files(&r.handle(), &report, &dir)
+                    .map(|()| dir.exists());
+                assert!(e.is_err(), "a run that has not ended: {e:?}");
+
+                let r = {
+                    r.record(&r.own());
+                    r.end();
+                    r
+                };
+                r.checks.keep_files(&r.handle(), &report, &dir).unwrap();
+                let taken: Vec<_> = std::fs::read_dir(&dir)
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name().into_string().unwrap())
+                    .collect();
+                let name = format!("{build}.tar.gz");
+                assert_eq!(taken, std::slice::from_ref(&name));
+                assert_eq!(std::fs::read_to_string(dir.join(&name)).unwrap(), "alpha");
+
+                let files = [r.archive(&build)];
+                let copy = |kind| crate::profiles::checks::copy_request(kind, &files, &dir);
+                let (argv, open) = copy("open");
+                assert_eq!(open, None);
+                let (held, profile) = copy("sandbox");
+                assert_eq!(held, argv, "one command under either executor");
+                let profile = profile.expect("a sandboxed copy's profile");
+                let writable: Vec<&str> = profile
+                    .split("(subpath \"")
+                    .skip(1)
+                    .filter_map(|s| s.split("\")").next())
+                    .collect();
+                let real = std::fs::canonicalize(&dir).unwrap();
+                assert_eq!(writable, [real.to_str().unwrap()], "{profile}");
+                assert!(profile.contains("(deny network*)"), "{profile}");
             })
         }
 

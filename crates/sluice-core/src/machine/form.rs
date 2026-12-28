@@ -589,6 +589,8 @@ pub enum Change {
     },
     /// Checks were asked for at a commit that is on the branch. The runs of one ask hold 200 checks together at most.
     ChecksAsked {
+        /// It was asked for with `--again`.
+        again: Bool,
         /// The ask, by its id.
         ask: Id,
         /// What was asked for.

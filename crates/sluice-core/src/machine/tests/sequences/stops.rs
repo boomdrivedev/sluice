@@ -680,6 +680,7 @@ pub(super) fn reported(checks: &[String], revision: &Rev, outcome: Outcomes) -> 
         home: None,
         proven: None,
         refused: Vec::new(),
+        makes_files: Vec::new(),
         lacking: Vec::new(),
         unkept: Vec::new(),
         unkept_replays: Vec::new(),

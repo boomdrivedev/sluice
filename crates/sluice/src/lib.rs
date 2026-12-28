@@ -44,6 +44,7 @@ pub mod protect;
 mod published;
 pub mod refresh;
 pub mod retry;
+pub mod run_push;
 pub mod runs;
 #[cfg(test)]
 pub(crate) mod scratch_repo;
@@ -211,10 +212,16 @@ Examples:
   $ sluice check v1.4.0 --check '#check-e2e'
   $ sluice check 4f1c9ae --check cli:e2e --check site:e2e --wait --json
   $ sluice check 4f1c9ae --check '#check-e2e' --status
+  $ sluice check 4f1c9ae --check cli:build --again
 
 A check that is running there is joined, and one that passed there is
 answered from its record. One that failed runs again. No merge waits for
 any of them, and nothing takes an ask back.
+
+With --again each check runs once more, also where it passed or runs there,
+with no saved answer. Its pass gives the next landing a signed result whose
+files are pushed. No gate, no submission and no ask without --again reads
+it.
 
 With --status it asks for none: it says where each check stands, from the
 records as this host holds them, and starts no sluice host. A tag nobody
@@ -729,7 +736,7 @@ pub enum Command {
         revision: String,
         /// A check to run there, a task or a tag of the runner's; give it
         /// once for each.
-        #[arg(long = "check", value_name = "NAME", required = true)]
+        #[arg(long = "check", value_name = "NAME", required_unless_present = "again")]
         checks: Vec<String>,
         /// The branch that holds the revision; the repository's default
         /// branch where none is given.
@@ -747,6 +754,11 @@ pub enum Command {
         /// starts nothing.
         #[arg(long, conflicts_with_all = ["wait", "timeout"])]
         status: bool,
+        /// Run each check once more, also where it passed or runs there, and
+        /// take no saved answer; its pass names pushed files again, and
+        /// changes nothing else that is known of the check.
+        #[arg(long, conflicts_with = "status")]
+        again: bool,
         /// One JSON document on stdout.
         #[arg(long)]
         json: bool,
@@ -1879,13 +1891,14 @@ pub enum JobCommand {
         machine: JobMachine,
     },
     /// Keep of a run job's artifact, --from, only the results that the tree
-    /// of the run's revision bears out, running nothing of it, push the
-    /// files of the checks that passed by the `[cache]` push that the policy
-    /// names at the commit the workflow runs from, `GITHUB_SHA`, in a checkout
-    /// of that commit, and write the subjects and the predicate that sluice's
-    /// action signs to --out. A run that could not start is signed too, with why.
-    /// It fails, writing nothing to sign, where the artifact is not in its
-    /// form, the run's base is no revision of the branch, or the push fails.
+    /// of the run's revision bears out, running nothing of it, and write the
+    /// subjects and the predicate that sluice's action signs to --out, with
+    /// the files of the checks that passed in its folder files/. The policy at
+    /// the commit the workflow runs from, `GITHUB_SHA`, holds the key of each
+    /// file too. It pushes nothing: `sluice job bundle` does. A run that could
+    /// not start is signed too, with why. It fails, writing nothing to sign,
+    /// where the artifact is not in its form or the run's base is no revision
+    /// of the branch.
     #[command(
         after_help = "Examples:\n  $ sluice job sign --event \"$GITHUB_EVENT_PATH\" --from sluice-run.zip --out sign"
     )]
@@ -1902,12 +1915,15 @@ pub enum JobCommand {
         out: PathBuf,
     },
     /// Say whether the bundle that sluice's action made of the run's result is
-    /// one that the host that leads the branch can record, before the job
-    /// leaves it as the artifact `sluice-signed`. It fails where the bundle is
-    /// of another run than the one that the inputs state, and where the proof of
-    /// its signature has more than 64,000 characters.
+    /// one that the host that leads the branch can record, and push the run's
+    /// files with it, before the job leaves it as the artifact `sluice-signed`.
+    /// The push is the `[cache]` push of the policy at the commit the workflow
+    /// runs from, `GITHUB_SHA`, in a checkout of that commit. It fails where
+    /// the bundle is of another run than the one that the inputs state, where
+    /// the proof of its signature has more than 64,000 characters, where a
+    /// file is not the one that the bundle names, and where the push fails.
     #[command(
-        after_help = "Examples:\n  $ sluice job bundle --event \"$GITHUB_EVENT_PATH\" --bundle attestation.json"
+        after_help = "Examples:\n  $ sluice job bundle --event \"$GITHUB_EVENT_PATH\" --bundle attestation.json --files sign/files"
     )]
     Bundle {
         /// The event that started the workflow run, whose inputs state the
@@ -1917,6 +1933,10 @@ pub enum JobCommand {
         /// The bundle that sluice's action made of the run's statement.
         #[arg(long)]
         bundle: PathBuf,
+        /// The folder files/ of what `sluice job sign` wrote. Needed where the
+        /// run made files and the policy names a push of them.
+        #[arg(long)]
+        files: Option<PathBuf>,
     },
 }
 
@@ -3171,14 +3191,19 @@ fn dispatch(
             wait,
             timeout,
             status,
+            again,
             json,
         } => {
+            if checks.is_empty() {
+                return check::unnamed(out);
+            }
             let ask = host_process::protocol::CheckAsk {
                 revision,
                 checks,
                 branch,
                 wait,
                 json,
+                again,
             };
             if status {
                 return check::status(&s, host, &ask, out);
@@ -3194,6 +3219,7 @@ fn dispatch(
                 return Ok(code);
             }
             let answer = s.ask_checks(&asked)?;
+            let asked = answer.asked();
             serve();
             let waits = check::Waits {
                 deadline,
@@ -7362,6 +7388,12 @@ fn submit_pull(
             Ok(o) => {
                 if !json {
                     writeln!(out, "{}", o.said)?;
+                }
+                if let Some(w) = s.names_no_push(branch) {
+                    match json {
+                        true => telemetry::warn(&format!("sluice: warning: {w}")),
+                        false => writeln!(out, "warning: {w}")?,
+                    }
                 }
                 copy = o.copy;
                 o.number

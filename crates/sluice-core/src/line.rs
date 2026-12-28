@@ -85,6 +85,8 @@ pub struct RunOwner {
     /// The checks a combination drops with their tasks, of which no result
     /// is asked for ([`Candidate::not_asked`]); empty for an asked revision.
     pub not_asked: Vec<String>,
+    /// Whether its runs were asked for with `--again`.
+    pub again: bool,
     /// Each check asked for, with its tasks; empty for a combination.
     names: BTreeMap<String, BTreeSet<String>>,
 }
@@ -128,6 +130,7 @@ impl From<&Candidate> for RunOwner {
             opened: c.opened.clone(),
             every_check: c.every_check,
             not_asked: c.not_asked.clone(),
+            again: false,
             names: BTreeMap::new(),
         }
     }
@@ -145,6 +148,7 @@ impl From<&AskedChecks> for RunOwner {
             opened: None,
             every_check: true,
             not_asked: Vec::new(),
+            again: a.again,
             names: a
                 .checks
                 .iter()
@@ -828,6 +832,21 @@ impl Line {
         if let Some(s) = self.subs.get_mut(&id) {
             s.beside = Some(crate::records::Beside::Behind { behind, why });
         }
+    }
+
+    /// Each pool that takes none of an open run of `owner` while its workflow
+    /// pushes no file, with why, as the lead last looked.
+    pub(crate) fn unpushing(&self, owner: &str) -> Vec<(String, String)> {
+        let open = |n: usize| {
+            let run = self
+                .owner(owner)
+                .and_then(|o| o.runs.get(n).map(|r| r.state));
+            run == Some(RunState::Open)
+        };
+        let of = self.own.unpushing.iter();
+        of.filter(|((id, n, _), _)| id == owner && open(*n))
+            .map(|((_, _, pool), why)| (pool.clone(), why.clone()))
+            .collect()
     }
 
     /// Marks each open run that this process last found no live executor for.

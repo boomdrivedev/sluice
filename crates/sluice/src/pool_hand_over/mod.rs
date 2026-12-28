@@ -26,8 +26,8 @@ use serde_json::Value;
 use crate::profiles::github::keyless::{self, Identity};
 
 pub use documents::{
-    keep_files, results_of, unpack, FailedStart, HandOver, Of, RunEnd, RunInputs, SignedRun, Start,
-    ToSign, Unstarted, FILES, PROOF,
+    keep_files, left_by, results_of, unpack, FailedStart, HandOver, Of, RunEnd, RunInputs,
+    SignedRun, Start, ToSign, Unstarted, FILES, PROOF,
 };
 
 /// The bytes of the statement that `bundle` holds, as they were signed. Its

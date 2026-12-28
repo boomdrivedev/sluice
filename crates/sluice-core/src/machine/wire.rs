@@ -1281,10 +1281,12 @@ impl Said {
             Change::ChecksAsked {
                 ask,
                 revision: at,
+                again,
                 checks: asked,
             } => {
                 let now = asked.iter().filter(|c| c.wanted && c.at == by.at);
                 self.changes.push(form::Change::ChecksAsked {
+                    again: form::Bool(*again),
                     ask: id(ask),
                     checks: now
                         .map(|c| form::AskedCheck {
@@ -1302,6 +1304,7 @@ impl Said {
                     return;
                 };
                 self.changes.push(form::Change::ChecksAsked {
+                    again: form::Bool(a.again),
                     ask: id(ask),
                     checks: Vec::new(),
                     revision: revision(&a.revision),

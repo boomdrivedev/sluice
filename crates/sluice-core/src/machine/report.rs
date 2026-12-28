@@ -13,14 +13,14 @@ use super::checks::{
     NOT_BORNE_OUT, UNCOUNTED, UNPROVEN,
 };
 use super::runs::{Counted, Ending};
-use super::signed::SignedResults;
+use super::signed::{SignedResults, Stands};
 use super::{Change, CheckRead, Detail, Draft, RunRead, RunRef};
 use crate::line::RunOwner;
 use crate::policy::Rules;
 use crate::records::{
     AskedChecks, CheckOutcome, Ended, FailedTask, ResultKind, ResultLine, UnprovenKey,
 };
-use crate::verdict;
+use crate::verdict::{self, Files};
 
 /// What a run printed, kept.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -52,6 +52,8 @@ pub struct Report {
     pub proven: Option<Vec<String>>,
     /// The tasks whose key the tree does not bear out for another cause.
     pub refused: Vec<Refused>,
+    /// The checks of the report whose tasks declare outputs.
+    pub makes_files: Vec<String>,
     /// The tasks whose key names a file that the tree does not hold, the one
     /// that the branch would hold on first.
     pub lacking: Vec<Refused>,
@@ -125,10 +127,14 @@ pub(super) fn reported(
         checks,
         &placed_checks(c, r, rules),
         &read.list,
+        Files {
+            now: &now,
+            making: &read.makes_files,
+        },
     );
     let unproven_by_key = !v.unproven.is_empty();
     if rules.signed {
-        let not_borne = not_borne_out(c, run, rules, read, &report, &mut v);
+        let not_borne = not_borne_out(c, (run, &now), rules, read, &report, &mut v);
         report.not_run.extend(not_borne);
     }
     // A check failed under a key that the check profile refused says why, in
@@ -344,7 +350,7 @@ fn never_cached(report: &RunReport) -> Vec<String> {
 /// of is left for the landing to say why.
 fn not_borne_out(
     c: &RunOwner,
-    run: &RunRef,
+    (run, now): (&RunRef, &str),
     rules: &Rules,
     read: &Report,
     report: &RunReport,
@@ -357,6 +363,10 @@ fn not_borne_out(
         rules,
         home: read.home.as_deref(),
         list: &read.list,
+        files: Files {
+            now,
+            making: &read.makes_files,
+        },
     };
     let on = signed.on(r.system.as_deref());
     let (first, mut uncached) = first_run(&c.runs, r);
@@ -382,15 +392,17 @@ fn not_borne_out(
         }
         let refusal = |r: &&Refused| r.task == t.task && r.key == t.hash;
         let unkept = |n: &&NotRun| n.task == t.task;
-        let (why, key) = match read.refused.iter().find(refusal) {
-            Some(r) => (r.why.clone(), Some(r.key.clone())),
-            None => match read.unkept_replays.iter().find(unkept) {
+        let (why, key) = match (&stands, read.refused.iter().find(refusal)) {
+            (Stands::NoAnswer(no), _) => (no.why().into(), None),
+            (_, Some(r)) => (r.why.clone(), Some(r.key.clone())),
+            (_, None) => match read.unkept_replays.iter().find(unkept) {
                 Some(n) => (n.reason.clone(), n.key.clone()),
                 None => (NOT_BORNE_OUT.into(), None),
             },
         };
         v.passed = false;
-        if matches!(t.source, Source::Replayed { .. }) && !r.no_replay {
+        let rests = matches!(t.source, Source::Replayed { .. });
+        if (rests || matches!(stands, Stands::NoAnswer(_))) && !r.no_replay {
             v.unproven.push(UnprovenKey {
                 task: t.task.clone(),
                 key: t.hash.clone(),

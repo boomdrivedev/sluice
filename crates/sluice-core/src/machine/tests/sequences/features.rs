@@ -463,6 +463,7 @@ fn work_that_no_check_reads_lands_beside_what_is_tested() {
         gate: w.gate(A),
         passed_over: BTreeSet::new(),
         waiting_takes: BTreeSet::new(),
+        missing: Vec::new(),
         read: vec![(
             3,
             BesideFound::Lands {
@@ -901,6 +902,7 @@ fn a_check_that_two_hosts_ask_for_runs_once() {
     lands(&mut w, A);
     let revision = w.tip.clone();
     let ask = |w: &World, host| Ask {
+        again: false,
         gate: w.gate(host),
         revision: revision.clone(),
         checks: vec![AskedFor {
@@ -992,6 +994,7 @@ fn a_late_ask_of_a_check_that_passed_beside_a_failed_one_rests() {
             tasks: vec![check.to_string()],
         });
         Request::Ask(Ask {
+            again: false,
             gate: w.gate(host),
             revision: revision.clone(),
             checks: asked.collect(),

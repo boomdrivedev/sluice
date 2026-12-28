@@ -911,6 +911,7 @@ impl Reads<'_> {
         let change = Change::ChecksAsked {
             ask: e.check_request_id.clone(),
             revision,
+            again: e.run_again == Some(true),
             checks: vec![AskedCheck {
                 check: check.clone(),
                 tasks: e.matching_checks.clone(),

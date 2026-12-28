@@ -447,6 +447,10 @@ pub struct Rules {
     /// Whether the branch's records are on its remote: it names a
     /// `remote`, and the policy names signers.
     pub signed: bool,
+    /// Whether the branch pushes its runs' files: the policy names a push in
+    /// `[cache]`, and the branch's gate counts signed results. A branch with
+    /// no signed result has none to push, so it pushes nothing.
+    pub pushes: bool,
     /// Whether the policy has a `[quarantine]` table, so the branch's gate
     /// reads the repository's list of quarantined tests and its rounds put
     /// flaky tests on it.
@@ -706,6 +710,7 @@ impl Default for Rules {
             release_retries: crate::step::RELEASE_RETRIES,
             trust: vec!["open".into(), "sandbox".into(), "container".into()],
             signed: false,
+            pushes: false,
             quarantine: false,
             confined: false,
             systems: Vec::new(),
@@ -1280,6 +1285,7 @@ impl Policy {
                     release_retries,
                     trust,
                     signed,
+                    pushes: signed && form.cache.is_some(),
                     // Set once `[quarantine]` is read, below.
                     quarantine: false,
                     confined,
@@ -2463,8 +2469,8 @@ hold = "5m"
     }
 
     /// cache-push's "A policy that names a push gates as one that names
-    /// none": but for the push itself, the policy reads the same, its
-    /// branches' gates, systems, signers, pools and warnings.
+    /// none": but for the push itself, and that the branches do, the policy
+    /// reads the same, its branches' gates, systems, signers, pools and warnings.
     #[test]
     fn a_policy_that_names_a_push_gates_as_one_that_names_none() {
         let without = "[branches.main]\nrequired = [\"#gate\", \"cli:dist\"]\n\
@@ -2484,6 +2490,10 @@ hold = "5m"
         assert!(with.cache.is_some());
         assert_eq!(with.branches.len(), 2);
         assert!(!with.warnings.is_empty(), "a warning to compare");
+        assert!(with.branches.iter().all(|(_, r)| r.pushes));
+        for (_, rules) in &mut with.branches {
+            rules.pushes = false;
+        }
         assert_eq!(with.branches, without.branches);
         assert_eq!(with.systems, without.systems);
         assert_eq!(with.signers, without.signers);

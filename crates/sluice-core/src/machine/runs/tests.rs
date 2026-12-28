@@ -202,6 +202,7 @@ fn report(kept: &Kept, owner: &str, n: usize, tasks: Vec<TaskResult>) -> End {
             home: None,
             proven: None,
             refused: Vec::new(),
+            makes_files: Vec::new(),
             lacking: Vec::new(),
             unkept: Vec::new(),
             unkept_replays: Vec::new(),

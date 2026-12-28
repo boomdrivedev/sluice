@@ -22,7 +22,7 @@ use sluice_seams::{
 };
 
 use crate::signing::statement::{
-    Run, RunResult, Statement, Subject, RUN_PREDICATE, STATEMENT_TYPE,
+    says_no_push, Run, RunResult, Statement, Subject, RUN_PREDICATE, STATEMENT_TYPE,
 };
 
 /// The file of the run job's artifact that holds its [`HandOver`].
@@ -128,6 +128,10 @@ pub struct RunInputs {
     /// The revision the affected checks are taken against; `None` runs
     /// every one.
     pub since: Option<Rev>,
+    /// The tasks of the run's checks that run whether or not what changed
+    /// since `since` affects them; left out where there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub always: Vec<String>,
     /// The run's system, as the policy names it, or `None` for any.
     pub system: Option<String>,
     /// Whether every check runs, with no result replayed.
@@ -226,7 +230,13 @@ impl Start {
                 run.checks.len()
             );
         }
-        for check in &run.checks {
+        if run.always.len() > CHECKS_MOST {
+            bail!(
+                "the run holds {} tasks that always run, more than {CHECKS_MOST}",
+                run.always.len()
+            );
+        }
+        for check in run.checks.iter().chain(&run.always) {
             one_line("a check of the run", check, 128)?;
         }
         Ok(())
@@ -424,6 +434,17 @@ pub fn results_of(
     }
     left.extend(report.not_run.iter().filter(|n| holds(&n.task)).cloned());
     (results, left)
+}
+
+/// What a sign job says of `result`, which names files and whose key `proof`,
+/// of the workflow's own commit, does not bear out.
+pub fn left_by(result: &RunResult, proof: &Proof) -> NotRun {
+    NotRun {
+        task: result.check.clone(),
+        reason: unproven(proof, &result.check),
+        key: Some(result.key.clone()),
+        file: lacking(proof, &result.check),
+    }
 }
 
 /// The file that the key of `task` names and that the combination's tree does
@@ -742,6 +763,7 @@ impl SignedRun {
     /// holds: its subjects are exactly its results and their files, so
     /// neither says what the other does not.
     pub fn of_statement(statement: Value) -> Result<SignedRun> {
+        says_no_push(&statement)?;
         let form: Form =
             serde_json::from_value(statement).context("the statement is no pool's run")?;
         let signed = form.predicate;
@@ -959,6 +981,7 @@ mod tests {
                 revision: rev('b'),
                 checks: vec!["#gate".into()],
                 since: Some(rev('a')),
+                always: Vec::new(),
                 system: Some("linux-x64".into()),
                 no_replay: false,
             },
@@ -1018,7 +1041,6 @@ mod tests {
             claim: Some(CLAIM.into()),
             at: "2026-12-25T12:00:00Z".into(),
             held: None,
-            pushed: None,
         }
     }
 

@@ -8,8 +8,9 @@ use std::collections::BTreeMap;
 use anyhow::{anyhow, bail, Context, Result};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use serde_json::Value;
 use sluice_core::machine::report::PROOF_TOO_LARGE;
-use sluice_core::records::{ResultKind, ResultLine, RESULT_SCHEMA};
+use sluice_core::records::{Made, ResultKind, ResultLine, RESULT_SCHEMA};
 use sluice_seams::{Enforced, Rev, SignedRun};
 
 use super::dsse::{Envelope, Signature};
@@ -93,6 +94,9 @@ impl SignerKey {
 /// held the run to and its grant are read from the statement's `held`
 /// alone, and a statement with none reads with no limits and no grant.
 ///
+/// A result that names files has them, with the [`name`] of the signed result.
+/// Whether they were pushed is on the record of the run's end, and never here.
+///
 /// A forge's signature is proven by the rest of its bundle, which stands
 /// beside the statement ([`bundle_of`]).
 pub fn verify(signer: &str, key: &SignerKey, run: &SignedRun) -> Result<Vec<ResultLine>> {
@@ -112,9 +116,7 @@ pub fn verify(signer: &str, key: &SignerKey, run: &SignedRun) -> Result<Vec<Resu
                 anyhow!("[signers.{signer}] github names no workflow and ref this host can verify")
             })?;
             let statement = keyless::verify(&bundle_of(run)?, identity)?;
-            let s: Statement = serde_json::from_value(statement)
-                .context("the bundle's statement is no run's")
-                .and_then(Statement::checked)?;
+            let s = Statement::read(statement).context("the bundle's statement is no run's")?;
             let who = s
                 .predicate
                 .claim
@@ -123,6 +125,7 @@ pub fn verify(signer: &str, key: &SignerKey, run: &SignedRun) -> Result<Vec<Resu
             (s, who)
         }
     };
+    let signed = name(run)?;
     let run = s.predicate;
     let held = run.held.clone().unwrap_or_default();
     Ok(run
@@ -159,6 +162,12 @@ pub fn verify(signer: &str, key: &SignerKey, run: &SignedRun) -> Result<Vec<Resu
             attempts: r.attempts,
             tests: r.tests.clone(),
             figures: r.figures.clone(),
+            made: (!r.files.is_empty()).then(|| Made {
+                files: r.files.clone(),
+                pushed: false,
+                signed: signed.clone(),
+            }),
+            again: false,
         })
         .collect())
 }
@@ -257,6 +266,44 @@ pub fn bundle_of(run: &SignedRun) -> Result<String> {
     Ok(serde_json::to_string(&bundle)?)
 }
 
+/// The one form that `run` is kept in outside the records, which a push
+/// writes and which [`name`] is of: JSON with the keys of each object sorted
+/// and nothing between its parts, the whole bundle where a forge signed it and
+/// the envelope where a host did. What a push wrote is the bytes that any host
+/// gives from its records.
+pub fn stored(run: &SignedRun) -> Result<Vec<u8>> {
+    let whole = match run.bundle {
+        Some(_) => serde_json::from_str(&bundle_of(run)?)?,
+        None => serde_json::to_value(envelope(run))?,
+    };
+    Ok(serde_json::to_vec(&sorted(whole))?)
+}
+
+/// Each file that the results of `run` name, with its digest, whoever signed
+/// it.
+pub fn files_of(run: &SignedRun) -> Result<BTreeMap<String, String>> {
+    let results = Statement::from_envelope(&envelope(run))?.predicate.results;
+    Ok(results.into_iter().flat_map(|r| r.files).collect())
+}
+
+/// The name of the signed result `run`: the SHA-256 of its [`stored`] form.
+pub fn name(run: &SignedRun) -> Result<String> {
+    Ok(sha256_hex(&stored(run)?))
+}
+
+/// `value` with the keys of each object in it in the order of their bytes.
+fn sorted(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let each: BTreeMap<String, Value> =
+                map.into_iter().map(|(k, v)| (k, sorted(v))).collect();
+            Value::Object(each.into_iter().collect())
+        }
+        Value::Array(all) => all.into_iter().map(sorted).collect(),
+        value => value,
+    }
+}
+
 /// `n` with a comma between its thousands.
 fn thousands(n: usize) -> String {
     let digits = n.to_string();
@@ -315,16 +362,38 @@ fn statements(lines: &[ResultLine]) -> Vec<Statement> {
     by.iter().flat_map(|(of, ls)| split(of, ls)).collect()
 }
 
-/// The statements of `ls`, of the run `of`, in their order: halved until each
-/// is within its bytes, or holds one result.
+/// The statements of `ls`, of the run `of`: one where it holds them. Else the
+/// results that name files are the first, whole, since a push holds one signed
+/// result, and where they do not fit in it its envelope refuses it. The others
+/// follow in their order, halved until each is within its bytes, or holds one
+/// result.
 fn split(of: &RunOf, ls: &[&ResultLine]) -> Vec<Statement> {
+    let whole = statement(of, ls);
+    if ls.len() < 2 || whole.fits() {
+        return vec![whole];
+    }
+    let (made, rest): (Vec<&ResultLine>, Vec<&ResultLine>) =
+        ls.iter().partition(|l| l.made.is_some());
+    let mut all: Vec<Statement> = (!made.is_empty())
+        .then(|| statement(of, &made))
+        .into_iter()
+        .collect();
+    if !rest.is_empty() {
+        all.extend(halved(of, &rest));
+    }
+    all
+}
+
+/// The statements of `ls`, of which none names a file, in their order: halved
+/// until each is within its bytes, or holds one result.
+fn halved(of: &RunOf, ls: &[&ResultLine]) -> Vec<Statement> {
     let s = statement(of, ls);
     if ls.len() < 2 || s.fits() {
         return vec![s];
     }
     let (first, rest) = ls.split_at(ls.len() / 2);
-    let mut both = split(of, first);
-    both.extend(split(of, rest));
+    let mut both = halved(of, first);
+    both.extend(halved(of, rest));
     both
 }
 
@@ -344,7 +413,6 @@ fn statement(of: &RunOf, ls: &[&ResultLine]) -> Statement {
         at: ls.iter().map(|l| l.at.clone()).max().unwrap_or_default(),
         // One held key, so the first line holds it for all.
         held: ls[0].executor.as_ref().and_then(held_of),
-        pushed: None,
     })
 }
 
@@ -355,7 +423,7 @@ fn result(l: &ResultLine) -> RunResult {
         key: l.hash.clone(),
         outcome: l.outcome,
         replayed: l.kind == ResultKind::Replayed,
-        files: BTreeMap::new(),
+        files: l.made.as_ref().map(|m| m.files.clone()).unwrap_or_default(),
         took_ms: l.took_ms,
         attempts: l.attempts,
         tests: l.tests.clone(),
@@ -437,6 +505,8 @@ mod tests {
             attempts: None,
             tests: None,
             figures: Default::default(),
+            made: None,
+            again: false,
         }
     }
 
@@ -520,19 +590,18 @@ mod tests {
     }
 
     /// run-signing's "A run that names its files counts as the same run
-    /// without them": a signed run that names a file and says it pushed it
-    /// reads line for line as the same run signed with neither, and so does
-    /// one that says it did not push it.
+    /// without them": a signed run that names a file reads line for line as
+    /// the same run signed with none, but for the file.
     #[test]
     fn a_run_that_names_its_files_counts_as_one_that_names_none() {
         // The key that signed the example alone, as a policy lists it.
         let example = SignerKey::ssh(
             "exec@build-1 ssh-ed25519 \
-             AAAAC3NzaC1lZDI1NTE5AAAAIKsPoRE1n3H/52LTPidFwYDcHGgPs2xXBYxBVWai5Qp6",
+             AAAAC3NzaC1lZDI1NTE5AAAAIBInuvshW9uWJ3Oxdhnrh6YeQhRtZeKVSF2an2K2Vmwv",
         )
         .unwrap();
         let signed = crate::signing::statement::tests::SIGNED_RUN.as_bytes();
-        let lines = verify("box", &example, signed).unwrap();
+        let mut lines = verify("box", &example, signed).unwrap();
         let seen: Vec<(&str, ResultKind, Outcome)> = lines
             .iter()
             .map(|l| (l.task.as_str(), l.kind, l.outcome))
@@ -549,7 +618,12 @@ mod tests {
 
         let envelope: Envelope = serde_json::from_slice(signed).unwrap();
         let run = Statement::from_envelope(&envelope).unwrap().predicate;
-        assert_eq!(run.pushed, Some(true));
+        let made = lines[0].made.take().expect("the file it made");
+        assert_eq!(made.files, run.results[0].files);
+        assert_eq!(
+            made.signed,
+            name(&signed_run("box", envelope, None)).unwrap()
+        );
         let key = ssh_key();
         let read = |run: Run| {
             let mut e = Statement::of(run).envelope().unwrap();
@@ -558,16 +632,10 @@ mod tests {
             verify("box", &listed("exec@build-1", &key), &bytes).unwrap()
         };
         let mut none = run.clone();
-        none.pushed = None;
         for r in &mut none.results {
             r.files.clear();
         }
         assert_eq!(lines, read(none));
-        let unpushed = Run {
-            pushed: Some(false),
-            ..run
-        };
-        assert_eq!(lines, read(unpushed));
     }
 
     /// `a-keys-results-are-weighed-only-under-one-grant`: one combination's
@@ -894,5 +962,116 @@ mod tests {
             with(most + 1).unwrap_err().to_string(),
             "the proof of its signature has 64,004 characters, more than 64,000"
         );
+    }
+
+    /// `line` naming the file of its key, of the bytes that `sha256` is of.
+    fn making(mut line: ResultLine, sha256: char) -> ResultLine {
+        line.hash = key_of(&line.task);
+        line.made = Some(Made {
+            files: BTreeMap::from([(
+                format!("{}.tar.gz", line.hash),
+                sha256.to_string().repeat(64),
+            )]),
+            ..Made::default()
+        });
+        line
+    }
+
+    /// A key of `task`, in the letters that a file's name takes.
+    fn key_of(task: &str) -> String {
+        sha256_hex(task.as_bytes())
+    }
+
+    /// A signed result has one form outside the records, for a host's envelope
+    /// and for a forge's bundle, whatever order and spacing the bundle came in.
+    /// Another host that reads it back from the events gives the same bytes,
+    /// and each other signature has another name.
+    #[test]
+    fn a_signed_result_has_one_stored_form_on_every_host() {
+        use sluice_core::machine::log::results::{agent_run, signed_of, AgentRun};
+        let read_back = |run: &SignedRun| {
+            let lines = [ran("a:test", Outcome::Pass)];
+            let of = AgentRun {
+                repository: "acme/widget",
+                branch: "main",
+                has_remote: true,
+                host: "box",
+                id: "one",
+                executor: lines[0].executor.as_ref().unwrap(),
+                never_cached: &[],
+            };
+            let (events, _) = agent_run(of, &lines, std::slice::from_ref(run));
+            let said = serde_json::to_value(match &events[0] {
+                sluice_events::Event::RunResultSigned(e) => e,
+                other => panic!("{other:?}"),
+            });
+            signed_of(&serde_json::from_value(said.unwrap()).unwrap())
+        };
+        let line = || vec![making(ran("cli:build", Outcome::Pass), 'a')];
+        let host = sign("box", line(), &ssh_key()).unwrap().remove(0);
+        let form = String::from_utf8(stored(&host).unwrap()).unwrap();
+        assert!(form.starts_with("{\"payload\":\""), "{form}");
+        assert!(!form.contains([' ', '\n']), "{form}");
+        let again: Envelope = serde_json::from_str(&form).unwrap();
+        assert_eq!(signed_run("box", again, None), host);
+
+        // The same bundle, its keys turned about, and spaces between them.
+        let bundle: Value = serde_json::from_str(PUBLIC_GOOD).unwrap();
+        let parts = bundle.as_object().unwrap().iter().rev();
+        let parts = parts.map(|(k, v)| format!("{k:?} :\n {v}"));
+        let other = format!("{{ {} }}", parts.collect::<Vec<_>>().join(" , "));
+        assert_ne!(other, PUBLIC_GOOD);
+        let forge = bundled_run("forge", PUBLIC_GOOD.as_bytes()).unwrap();
+        let turned = bundled_run("forge", other.as_bytes()).unwrap();
+        assert_eq!(stored(&forge).unwrap(), stored(&turned).unwrap());
+        let whole: Value = serde_json::from_slice(&stored(&forge).unwrap()).unwrap();
+        assert_eq!(whole, bundle, "the bundle with its statement");
+
+        for run in [&host, &forge] {
+            let back = read_back(run);
+            assert_eq!(stored(&back).unwrap(), stored(run).unwrap());
+            assert_eq!(name(&back).unwrap(), sha256_hex(&stored(run).unwrap()));
+        }
+        let another = sign("box", line(), &ssh_key()).unwrap().remove(0);
+        assert_eq!(another.payload, host.payload);
+        assert_ne!(name(&another).unwrap(), name(&host).unwrap());
+    }
+
+    /// Where a run takes several statements, the results that name files are in
+    /// the first, which alone is pushed. A run whose such results do not fit in
+    /// one is refused whole, with the size and the bound.
+    #[test]
+    fn the_results_that_name_files_are_in_one_statement() {
+        let key = ssh_key();
+        let mut lines: Vec<ResultLine> = (0..5)
+            .map(|n| failed(&format!("{n}:test"), MOST_BYTES / 3))
+            .collect();
+        lines.insert(2, making(ran("cli:build", Outcome::Pass), 'a'));
+        lines.push(making(ran("site:archive", Outcome::Pass), 'b'));
+        let runs = sign("box", lines, &key).unwrap();
+        assert!(runs.len() > 2, "{}", runs.len());
+        let listed = listed("box", &key);
+        let of = |run: &SignedRun| read(std::slice::from_ref(run), &listed).unwrap();
+        let first: Vec<String> = of(&runs[0]).into_iter().map(|l| l.task).collect();
+        assert_eq!(first, ["cli:build", "site:archive"]);
+        for run in &runs[1..] {
+            assert!(of(run).iter().all(|l| l.made.is_none()));
+        }
+        assert_eq!(read(&runs, &listed).unwrap().len(), 7);
+
+        let large = |task: &str| {
+            let mut line = making(failed(task, MOST_BYTES / 2), 'a');
+            line.outcome = Outcome::Pass;
+            line
+        };
+        let lines = vec![
+            large("a:build"),
+            ran("a:test", Outcome::Pass),
+            large("b:build"),
+        ];
+        let refused = sign("box", lines, &key).unwrap_err();
+        let why = result_too_large(&refused).expect("told apart by its type");
+        assert!(why.0.contains("the results of 2 checks"), "{why}");
+        assert!(why.0.contains("more than 400000"), "{why}");
     }
 }

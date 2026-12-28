@@ -159,6 +159,8 @@ fn result(at: &Rev, task: &str, hash: &str, outcome: Outcome, when: &str) -> Res
         attempts: None,
         tests: None,
         figures: Default::default(),
+        made: None,
+        again: false,
     }
 }
 
