@@ -1,22 +1,21 @@
 # Verify
 
-By reading, the work meets the change. **No test has run on it** in this
-stage, and the commit `6ad6c77e9` of the apply stage says that its tests run
-on another computer. They are owed on the Mac Studio, on the bolt's newest
-head, and the list is below. Written on 27 December 2026, at `6ad6c77e9`,
-against `bolt/sluice-27-december`.
+By reading, the work meets the change. **No test and no gate check has run on
+it**: they are owed on the Mac Studio, on the bolt's newest head, and the list
+is below. Written on 27 December 2026, at `cb22a6822`, against
+`bolt/sluice-27-december` at `fa16314f5`.
 
 ## The checks
 
 `sluice exec bolt/sluice-27-december` was started once and ended by this stage
 while it still said "waiting: the host is full". Its last words are "stopped:
 nothing ran", with exit 130. No check passed and none failed. It was ended by
-the person's word, passed on by boomdrive-ops, that no test runs on this
-computer and that a stage which verifies judges by reading.
+the person's word, passed on by boomdrive-ops, that no test and no whole gate
+runs on this computer and that a stage which verifies judges by reading.
 
 ## OpenSpec
 
-- `openspec instructions apply --json`: `all_done`, 47 of 47 tasks complete. A
+- `openspec instructions apply --json`: `all_done`, 54 of 54 tasks complete. A
   tick says that the code and its test are written, not that the test passed.
 - `openspec validate --strict`: the change is valid.
 
@@ -27,7 +26,7 @@ Each test that a task names stands in the tree. What was read for each spec:
 | Spec | Where it is met |
 |---|---|
 | `cache-push` | `run_push.rs` lays out the folder, holds each digest, and bounds the push at 15 minutes and 2 GiB. `step.rs`, `seal`, takes the command and the checkout from the branch's current revision. `checks.rs`, `end`, starts the worker, so no round waits, and does the steps again where `pushed.json` is not there. `How::PushFailed` counts and blames nobody. `unpushing_pools` keeps a run from a pool that does not push, with why. |
-| `landing-signed-results` | `landing/signed.rs`: `names`, `missing` and `asked`. `Prove::names` follows the commits of one push. `repairs` finds the passes by `--again` of the same check, system and key. |
+| `landing-signed-results` | `landing/signed.rs`: `names`, `missing` and `asked`. A copy is taken from the branch's revision alone, for a check in `unchanged`, and never where an earlier commit of the push names another result. `Sluice::unchanged` makes the landing host's reading of the two trees; one that fails, or that cannot narrow the change, copies nothing, and the check runs for the combination. A combination left standing behind a landing extends the new revision (`machine/record.rs`), so the reading holds in one push and in two. `Asked::places` counts a tag's check by the places of its tag. `repairs` finds the passes by `--again` of the same check, system and key. |
 | `run-signing` | `says_no_push` refuses `pushed` in an envelope, a bundle and a pool's statement. `stored` and `name` give the one form. `split` puts the results that name files first. |
 | `pool-hand-over`, `actions-pool` | `job.rs`: `sign` pushes nothing and holds each file's key by the policy at `GITHUB_SHA` too. `hand_over` checks the bundle and the files, then pushes. `record_ended` reads `files_pushed` from the policy at `head_sha`. |
 | `landing-proof` | `verdict::answers`, asked by the run's end and by the landing. `prove` opens one follow-up run and blames nobody. |
@@ -49,6 +48,8 @@ None of these keeps the change back.
   case, and its test covers a session's own run alone.
 - The submission of a pull request says the warning of a branch with no push.
   The test covers a submission from a worktree.
+- The reading of a landing host that fails: the table of `names` shows that no
+  trailer is copied without a reading, and no test has the runner fail there.
 - The bound of 2 GiB is tested in `run_push::folder` with a bound of a few
   bytes, and not through a host's whole run.
 
