@@ -669,6 +669,11 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
             }
             false => "true",
         };
+        // `sudo -V` asks for nothing and passes wherever sudo starts.
+        let rights = match mac {
+            true => "! /usr/bin/sudo -V",
+            false => "grep -q '^NoNewPrivs:[[:space:]]*1$' /proc/self/status",
+        };
         let kinds: &[&str] = match mac {
             true => &["open", "sandbox"],
             false => &["open"],
@@ -680,6 +685,7 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
                 ("agent", agent.as_str(), None),
                 ("moves", moves, None),
                 ("copies", copies, None),
+                ("rights", rights, None),
                 ("equips", "[ \"$SAW\" = none ]", Some(toolchain.as_path())),
                 (
                     "tools",
@@ -701,17 +707,32 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
             }
             // Linux reports no refusal: the place is empty there.
             if mac {
-                let reach = "cat \"$HOME/.ssh/made\"";
-                let (run, outcome) = ran(&format!("{kind}-told"), kind, reach, None);
-                assert_eq!(outcome, Outcome::Fail);
-                match checks.refused(&run).unwrap() {
-                    Refusals::Refused(words) => {
-                        assert!(words.contains("reached for a credential"), "{words}");
-                        assert!(words.contains("the keys of ssh (by cat)"), "{words}");
-                        assert!(words.contains("[[credentials.give]]"), "{words}");
-                        assert!(!words.contains("/made"), "{words}");
+                for (n, (reach, named, never)) in [
+                    (
+                        "cat \"$HOME/.ssh/made\"",
+                        "the keys of ssh (by cat)",
+                        "/made",
+                    ),
+                    (
+                        "/usr/bin/sudo -V",
+                        "another user's rights, which sudo and su take (by ",
+                        "/usr/bin/sudo",
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let (run, outcome) = ran(&format!("{kind}-told-{n}"), kind, reach, None);
+                    assert_eq!(outcome, Outcome::Fail);
+                    match checks.refused(&run).unwrap() {
+                        Refusals::Refused(words) => {
+                            assert!(words.contains("reached for a credential"), "{words}");
+                            assert!(words.contains(named), "{words}");
+                            assert!(words.contains("[[credentials.give]]"), "{words}");
+                            assert!(!words.contains(never), "{words}");
+                        }
+                        other => panic!("{kind}: no refusal was read: {other:?}"),
                     }
-                    other => panic!("{kind}: no refusal was read: {other:?}"),
                 }
             }
         }

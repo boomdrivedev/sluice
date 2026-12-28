@@ -53,6 +53,34 @@ there during the run. A folder that `XDG_CONFIG_HOME`, `XDG_DATA_HOME`,
   (`the_profile_refuses_every_place_of_the_list` in
   `crates/sluice/src/credentials.rs`)
 
+### Requirement: A run takes no other user's rights
+
+A run SHALL start no program that takes another user's or group's rights,
+`sudo` and `su` first, under any executor, since root reads every place
+of the list. On macOS each profile SHALL refuse a program whose file's
+mode sets its user or its group, and an open run's SHALL except `/bin/ps`
+alone. On Linux bubblewrap gives this by itself: it sets `no_new_privs`
+before it starts the run, so such a program starts with the run's own
+rights.
+
+#### Scenario: sudo in a run
+
+- **WHEN** a check in the sandbox, and one under the open executor, runs
+  `sudo`
+- **THEN** on macOS the system refuses to start it, and on Linux the run
+  has `no_new_privs` set
+  (`a_check_in_the_sandbox_or_out_of_it_reaches_no_credential` in
+  `crates/sluice/tests/end_to_end/processes.rs`)
+
+#### Scenario: The refusal is named
+
+- **WHEN** macOS refused a failing check a program that takes another
+  user's rights
+- **THEN** its words name another user's rights and the program that
+  tried, as they name a credential, and no path
+  (`a_refusal_names_the_credential_that_it_kept` in
+  `crates/sluice/src/credentials.rs`)
+
 ### Requirement: No run is told where an agent is
 
 A run SHALL get no variable that names an agent which holds keys,
@@ -197,8 +225,8 @@ with `network` `false` or `"localhost"`.
 
 An open run that is kept from the credentials SHALL be refused nothing
 else but what would take it past the hold: to have a service of the system
-or another app start a program for it, to start a program that runs as
-root for its caller, except macOS's `ps`, to start a sandbox inside
+or another app start a program for it, to start a program that takes
+another user's rights, except macOS's `ps`, to start a sandbox inside
 macOS's own, and, on macOS, to move, remove or copy whole a folder above a
 credential. It SHALL be recorded as open, with the one
 grant of every open run and no claim that it was confined.

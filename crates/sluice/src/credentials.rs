@@ -50,6 +50,10 @@ const OWN_KEYS: &str = "sluice's own keys";
 /// What an agent that holds a person's keys is called.
 const AGENT: &str = "an agent that holds keys";
 
+/// What a program that takes another user's rights is refused as. Root reads
+/// every place of the list, so such a program is kept from a run as they are.
+const RIGHTS: &str = "another user's rights, which sudo and su take";
+
 /// The variables by which a program finds such an agent. No run gets one,
 /// whatever the computer's settings declare.
 pub const AGENT_VARIABLES: [&str; 3] = ["SSH_AUTH_SOCK", "SSH_AGENT_PID", "GPG_AGENT_INFO"];
@@ -413,6 +417,10 @@ impl Kept {
                 .contains(&refusal.target.as_str())
                 .then_some(KEY_STORE);
         }
+        // The profile refuses no other program its start.
+        if refusal.operation.starts_with("process-exec") {
+            return (!self.is_empty()).then_some(RIGHTS);
+        }
         let target = Path::new(&refusal.target);
         self.places
             .iter()
@@ -426,8 +434,9 @@ impl Kept {
         self.places.is_empty()
     }
 
-    /// The Seatbelt rules that refuse each credential, the last of a
-    /// profile, so nothing before them opens one. Each carries `mark`, by
+    /// The Seatbelt rules that refuse each credential, and each program that
+    /// takes another user's rights, the last of a profile, so nothing before
+    /// them opens one. Each carries `mark`, by
     /// which the kernel's report of a refusal names the run.
     ///
     /// With `roles`, each path is named by its credential, as the grant
@@ -486,6 +495,12 @@ impl Kept {
                 "(deny mach-lookup (global-name \"{service}\"){with})\n"
             ));
         }
+        // A program whose file sets the user or the group it runs as, by its
+        // mode, wherever it lies. macOS starts none in a sandbox as it is,
+        // and says which run it refused only by a rule.
+        for sets in ["#o4000", "#o2000"] {
+            p.push_str(&format!("(deny process-exec* (file-mode {sets}){with})\n"));
+        }
         // A program that a service starts for the run would run in no hold.
         for asked in ["job-creation", "lsopen", "appleevent-send"] {
             p.push_str(&format!("(deny {asked}{with})\n"));
@@ -526,7 +541,7 @@ impl Kept {
         match way {
             Way::Seatbelt => {
                 let profile = format!(
-                    "(version 1)\n(allow default)\n{PS}{}",
+                    "(version 1)\n(allow default)\n{}{PS}",
                     self.seatbelt(mark, false)
                 );
                 std::fs::write(file, profile)
@@ -561,7 +576,8 @@ impl Kept {
 /// file for any other. A path that is not there stays so, since bubblewrap
 /// would make it on the computer itself; so does one inside another. The
 /// command sees the processes of its own run alone, since another's shows
-/// that process's files.
+/// that process's files. bubblewrap starts each command with `no_new_privs`
+/// set, so no program of the run takes another user's rights.
 fn bubblewrap(program: &Path, paths: &[PathBuf]) -> Vec<String> {
     let mut words = vec![program.to_string_lossy().into_owned()];
     words.extend(BUBBLEWRAP.map(String::from));
@@ -588,7 +604,7 @@ fn bubblewrap(program: &Path, paths: &[PathBuf]) -> Vec<String> {
 /// computer as it is, and a view of the run's own processes.
 const BUBBLEWRAP: [&str; 6] = ["--dev-bind", "/", "/", "--unshare-pid", "--proc", "/proc"];
 
-/// `ps`, for an open run, which is confined in nothing else. It runs as root,
+/// `ps`, for an open run, after the rule that refuses each program like it. It runs as root,
 /// and macOS starts such a program inside no sandbox, whatever the profile
 /// allows, so it leaves the hold or does not start. It reads no file for its
 /// caller, and shows the environment of the caller's own user's processes
@@ -841,6 +857,10 @@ mod tests {
             }
         }
         assert!(text.contains("(global-name \"com.apple.SecurityServer\")"));
+        for sets in ["#o4000", "#o2000"] {
+            let rule = format!("(deny process-exec* (file-mode {sets}) (with message \"m1\"))");
+            assert!(text.lines().any(|l| l == rule), "{rule}: {text}");
+        }
         // Each folder above a place stays, the home and what holds it too,
         // and no folder beside one is named.
         for folder in [
@@ -904,9 +924,11 @@ mod tests {
             let hold = kept.held_by(&Way::Seatbelt, &file, Some("m1")).unwrap();
             assert_eq!(hold, [SANDBOX_EXEC, "-f", &*file.to_string_lossy()]);
             let profile = std::fs::read_to_string(&file).unwrap();
-            assert!(profile.starts_with(&format!(
-                "(version 1)\n(allow default)\n{PS}(deny file-read*"
-            )));
+            assert!(profile.starts_with("(version 1)\n(allow default)\n(deny file-read*"));
+            // The last rule that matches decides, so `ps` starts and `sudo`
+            // does not.
+            assert!(profile.ends_with(PS), "{profile}");
+            assert_eq!(profile.matches("(allow ").count(), 2, "{profile}");
             assert_eq!(
                 kept.hold(Machine::RunsOwn, &file, None).unwrap(),
                 Vec::<String>::new()
@@ -1015,6 +1037,7 @@ mod tests {
             ),
             ("mach-lookup", "com.apple.SecurityServer", Some(KEY_STORE)),
             ("mach-lookup", "com.example.other", None),
+            ("process-exec*", "/usr/bin/sudo", Some(RIGHTS)),
             (
                 "network-outbound",
                 "/private/tmp/com.apple.launchd.a1/Listeners",

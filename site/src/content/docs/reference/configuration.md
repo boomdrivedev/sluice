@@ -241,9 +241,16 @@ fetched. On macOS, a test can't have a system service or another app
 start a program for it either, as `open`, `launchctl` and `osascript` do,
 and a tool that starts a sandbox of its own can't: macOS allows none
 inside another. Nor can it move, remove or copy whole a folder that holds
-one of these places, such as `~/.config`. No program that runs as root for
-its caller starts in a run, such as `sudo`, but for macOS's `ps` under the
-open executor. A test that needs an `ssh-agent` starts one of its own at a
+one of these places, such as `~/.config`.
+
+A test takes no other user's rights, under any executor, since root reads
+every one of these places. On macOS `sudo`, `su` and every other program
+that runs as another user or group don't start, except `ps` under the open
+executor. On Linux such a program starts with the test's own rights, so
+`sudo` fails there. A test that needs root needs a machine made for the one
+run, such as a [pool's](/guides/pools/).
+
+A test that needs an `ssh-agent` starts one of its own at a
 socket in its scratch directory: `ssh-agent -a "$SLUICE_TMP/agent.sock"`.
 
 sluice's own fetches, pushes and signatures are no test, and keep the
@@ -256,7 +263,8 @@ repository's tests a credential that was made for them:
 On macOS, a test that reaches for one gets the system's refusal, and
 sluice says so beside its fail, by the credential's name and never its
 path or content: `the run reached for a credential of this computer, which
-no check is given: the keys of ssh (by git)`. It then names
+no check is given: the keys of ssh (by git)`. It names a refused `sudo`
+the same way, as `another user's rights, which sudo and su take`. It then names
 [`[[credentials.give]]`](#credentials), the way to give a test its own.
 On Linux, sluice uses
 bubblewrap (`bwrap`), which it finds on its `PATH`: the test finds each
