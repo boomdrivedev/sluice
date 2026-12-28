@@ -40,9 +40,8 @@ A submission SHALL take the queue when its work changes the branch's
 `.config/sluice.toml` or a setting the task runner names as its own (its
 configuration, the toolchain), when the tree it makes fails the settings
 check, when the branch's revision is covered by no result, or by one
-whose words and revision the branch's state does not name, when that
-revision has no trailer for a required check that makes files, or when the
-runner reads every check as affected, as the command runner does.
+whose words and revision the branch's state does not name, or when the
+task runner reads every check as affected, as the command runner does.
 
 #### Scenario: The policy
 
@@ -67,13 +66,6 @@ runner reads every check as affected, as the command runner does.
 
 - **WHEN** the branch's runner is the command runner
 - **THEN** no submission lands beside the queue
-
-#### Scenario: A missing trailer
-
-- **WHEN** `main` pushes its runs' files, its newest commit has no trailer
-  for `cli:build`, and a submission changes only docs
-- **THEN** it takes the queue, and the next docs submission after its
-  landing lands beside
 
 #### Scenario: The reading fails
 

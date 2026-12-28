@@ -436,9 +436,9 @@ SHALL NOT be counted again
 A follow-up run that starts SHALL run each check that it holds. It SHALL
 NOT narrow those checks to what its combination changed since the
 branch's revision. The run that it follows chose them, and the branch can
-move under the combination after that choice (17, 36, 70). A run of the
-gate's checks SHALL still run only the checks that its combination
-affects, and each whose trailer that revision lacks.
+move under the combination after that choice (17, 36, 70, record 0122). A
+run of the gate's checks SHALL still run only the checks that its
+combination affects.
 
 #### Scenario: The work ahead lands before the follow-up starts
 
