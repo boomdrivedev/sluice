@@ -230,6 +230,18 @@ so beside the fail:
 sluice could not read what its sandbox refused the run: log: exited 1 before it was ready
 ```
 
+On macOS, a test that reached for a credential of the computer is told so
+under either executor, by the credential's name alone:
+
+```
+the run reached for a credential of this computer, which no check is given: the keys of ssh (by git)
+```
+
+The cure is the test: have it make a key of its own, or work without one.
+Never move a credential to where the test can read it. If the test truly
+needs one that reads, ask the person who keeps the host for a
+`[[credentials.give]]` in the host's own settings.
+
 ## A failure that is not your code
 
 A test can fail because of the host: docker down, a full disk, a slow

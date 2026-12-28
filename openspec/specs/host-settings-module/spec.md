@@ -53,8 +53,8 @@ each evaluating to a derivation (record 0098).
 `services.sluice.settings` SHALL render the host's own settings file,
 each key named as the file names it. The module SHALL declare every key
 sluice reads, under `runs`, `forge`, `signing`, `peers`, `deliveries`,
-`caches`, `telemetry`, `clones` and `conflicts`, with its TOML type and
-no default, so a key left unset is left out of the file and sluice's
+`caches`, `telemetry`, `clones`, `conflicts` and `credentials`, with its
+TOML type and no default, so an unset key is left out and sluice's
 default holds. A key the module does not declare SHALL pass to the file
 as written (35, 51, 71, 74, 78, 87, 136, 151; records 0098, 0102, 0106).
 
@@ -79,7 +79,9 @@ as written (35, 51, 71, 74, 78, 87, 136, 151; records 0098, 0102, 0106).
   - `clones` with `root = "~/.local/share/boomdrive/repositories"`,
     `refresh = true` and `refresh_interval = "10m"`;
   - `conflicts` with `early_check = true` and
-    `early_check_interval = "15m"`
+    `early_check_interval = "15m"`;
+  - `credentials` with one `keep` and one `give` of a `repository`, a
+    `file` and a `variable`
 - **THEN** the file is byte for byte `nix/tests/files/every.toml`
   ("Every key" in `nix/tests/file.nix`)
 
@@ -118,7 +120,8 @@ The file the module renders with every key it declares set SHALL be
 read by sluice's own reader of the host's settings, which refuses a
 field it does not know, as the settings name it: every key of `runs`,
 `forge`, `signing`, `peers`, `deliveries`, `caches`, `telemetry`,
-`clones` and `conflicts` (35, 51, 71, 74, 78, 87, 136, 151).
+`clones`, `conflicts` and `credentials` (35, 51, 71, 74, 78, 87, 136,
+151).
 
 #### Scenario: Reading the module's file
 
@@ -141,7 +144,8 @@ field it does not know, as the settings name it: every key of `runs`,
     metrics on, logs at `tail` and at most 4096 bytes, and the one
     attribute;
   - the clone root at the home, the refresh on every ten minutes, and
-    the early check on every fifteen minutes.
+    the early check on every fifteen minutes;
+  - the file kept and the file given, both at the home.
 
 ### Requirement: A key is named by its path, outside the store
 

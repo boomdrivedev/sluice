@@ -339,7 +339,7 @@ impl Bound {
         let jobs = instance.jobs();
         let caches = instance.caches.clone();
         let machine = instance.machine;
-        let kept = crate::credentials::Kept::here(&instance);
+        let kept = crate::credentials::Kept::here(&instance, &common);
         Ok(Bound {
             // A session's place's release command is the check seam's to
             // build, and the end of a preview's containers the check seam's

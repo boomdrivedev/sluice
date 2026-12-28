@@ -620,6 +620,7 @@ What the file holds:
 | `[signing]` | its signer and SSH key | it runs checks for a branch with signers ([peers](references/profiles/peers.md)) |
 | `[peers]` | `lease`, `alive`, `name` | it shares a branch's queue with other hosts |
 | `[[caches]]` | the caches every run on the host shares | its builds share a cache ([checkout](references/profiles/checkout.md)) |
+| `[credentials]` | more files that no test reaches, and a read-only credential made for one repository's tests | sluice's own list misses a credential of the host, or a test needs one ([sandbox](references/profiles/sandbox.md)) |
 
 The caches a run shares are the host's, never a policy's: each `[[caches]]`
 names a `dir` outside every checkout, its server's `socket` where it has

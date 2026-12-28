@@ -10,20 +10,30 @@
 //!
 //! sluice's own work is no check: its fetches, its pushes, its signing and
 //! its calls to a forge run in no hold.
+//!
+//! A check that needs a credential gets one made for the checks, which only
+//! reads: `[[credentials.give]]` of the computer's own settings names its
+//! file, the one repository it was made for and the variable that tells that
+//! repository's runs where it lies. No policy of a repository names one. The
+//! file is held from no other run, since every open run is kept from the same
+//! places: so it is only ever a credential that reads.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use anyhow::{bail, Context as _, Result};
 
 use crate::instance::{Instance, Machine, Source};
+use crate::profiles::refusals::Refusal;
 use crate::programs::Programs;
 
 /// One kind of credential and where a computer keeps it.
 pub struct Listed {
     /// What sluice calls it, in a refusal's words and in a grant.
     pub name: &'static str,
-    /// Its files and folders, under `~/`.
+    /// Its files, folders and sockets, under `~/`, under `$run/`, the folder
+    /// of the user's running services on Linux, or absolute.
     pub paths: &'static [&'static str],
     /// Why no check needs it.
     pub why: &'static str,
@@ -35,6 +45,13 @@ const KEY_STORE: &str = "the system's key store";
 /// What sluice's own keys are called.
 const OWN_KEYS: &str = "sluice's own keys";
 
+/// What an agent that holds a person's keys is called.
+const AGENT: &str = "an agent that holds keys";
+
+/// The variables by which a program finds such an agent. No run gets one,
+/// whatever the computer's settings declare.
+pub const AGENT_VARIABLES: [&str; 3] = ["SSH_AUTH_SOCK", "SSH_AGENT_PID", "GPG_AGENT_INFO"];
+
 /// Every place that a computer's credentials lie in. A computer's own
 /// settings add to it, and nothing takes from it.
 pub const LIST: &[Listed] = &[
@@ -44,6 +61,10 @@ pub const LIST: &[Listed] = &[
             "~/Library/Keychains",
             "~/.local/share/keyrings",
             "~/.local/share/kwalletd",
+            "$run/bus",
+            "$run/keyring",
+            "$run/systemd/private",
+            "/run/systemd/io.systemd.Credentials",
         ],
         why: "it holds the person's passwords and sign-ins, and each key that a tool keeps there",
     },
@@ -59,8 +80,19 @@ pub const LIST: &[Listed] = &[
         why: "they sign, push and sign in to other computers as the person",
     },
     Listed {
+        name: AGENT,
+        paths: &[
+            "~/Library/Containers/com.maxgoedjen.Secretive.SecretAgent",
+            "$run/ssh-agent",
+            "$run/ssh-agent.socket",
+            "$run/openssh_agent",
+            "$run/gcr",
+        ],
+        why: "it signs with each key that it holds, for any program that asks",
+    },
+    Listed {
         name: "the keys of gpg",
-        paths: &["~/.gnupg"],
+        paths: &["~/.gnupg", "$run/gnupg"],
         why: "they sign and decrypt as the person",
     },
     Listed {
@@ -205,28 +237,46 @@ struct Place {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kept {
     places: Vec<Place>,
+    /// The files that the computer's settings give this repository's runs,
+    /// each by the variable that names it.
+    given: Vec<(String, PathBuf)>,
 }
 
 impl Kept {
     /// What this computer, whose settings are `instance`, keeps from the
-    /// checks of every repository.
-    pub fn here(instance: &Instance) -> Kept {
+    /// checks of the repository whose common directory is `common`.
+    pub fn here(instance: &Instance, common: &Path) -> Kept {
         Kept::of(
             crate::instance::home().as_deref(),
             |name| std::env::var_os(name).map(PathBuf::from),
             instance,
+            common,
         )
     }
 
     /// As [`Kept::here`], on a computer whose home is `home` and whose
     /// variables `var` gives.
-    fn of(home: Option<&Path>, var: impl Fn(&str) -> Option<PathBuf>, instance: &Instance) -> Kept {
+    fn of(
+        home: Option<&Path>,
+        var: impl Fn(&str) -> Option<PathBuf>,
+        instance: &Instance,
+        common: &Path,
+    ) -> Kept {
         let set = |name: &str| var(name).filter(|d| d.is_absolute());
+        let running = set("XDG_RUNTIME_DIR").unwrap_or_else(|| {
+            Path::new("/run/user").join(nix::unistd::Uid::current().to_string())
+        });
         let mut places: Vec<Place> = Vec::new();
         for listed in LIST {
             let mut paths = Vec::new();
             for path in listed.paths {
-                let under = path.trim_start_matches("~/");
+                let Some(under) = path.strip_prefix("~/") else {
+                    paths.push(match path.strip_prefix("$run/") {
+                        Some(socket) => running.join(socket),
+                        None => PathBuf::from(path),
+                    });
+                    continue;
+                };
                 paths.extend(home.map(|h| h.join(under)));
                 // A folder that the person moved is kept where it is too.
                 for (moved, from) in [
@@ -245,9 +295,49 @@ impl Kept {
                     paths.push(key.clone());
                 }
             }
+            if listed.name == AGENT {
+                paths.extend(set("SSH_AUTH_SOCK"));
+            }
             places.push(Place::new(listed.name, paths));
         }
-        Kept { places }
+        // What the computer's settings add, each named as they name it.
+        let named = |path: &Path| crate::profiles::checks::cache_name(path, home);
+        for path in &instance.credentials.keep {
+            places.push(Place::new(&named(path), vec![path.clone()]));
+        }
+        let given = instance
+            .credentials
+            .give
+            .iter()
+            .filter(|give| give.is_for(common))
+            .map(|give| (give.variable.clone(), give.file.clone()))
+            .collect();
+        Kept { places, given }
+    }
+
+    /// `env`, a run's, with the variable of each file that it is given, and
+    /// with none by which it would find an agent.
+    pub fn environment(&self, env: &mut BTreeMap<String, String>) {
+        env.retain(|name, _| !AGENT_VARIABLES.contains(&name.as_str()));
+        for (name, file) in &self.given {
+            env.insert(name.clone(), file.to_string_lossy().into());
+        }
+    }
+
+    /// The credential that `refusal` kept a run from, by its name; `None`
+    /// where it kept the run from anything else.
+    pub fn name_of(&self, refusal: &Refusal) -> Option<&str> {
+        if refusal.operation == "mach-lookup" {
+            return KEY_STORE_SERVICES
+                .contains(&refusal.target.as_str())
+                .then_some(KEY_STORE);
+        }
+        let target = Path::new(&refusal.target);
+        self.places
+            .iter()
+            .find(|p| p.paths.iter().any(|at| target.starts_with(at)))
+            .map(|p| p.name.as_str())
+            .or_else(|| (!self.is_empty() && is_agents_socket(&refusal.target)).then_some(AGENT))
     }
 
     /// Whether it keeps nothing, as the `Default` of a test does.
@@ -260,8 +350,8 @@ impl Kept {
     /// which the kernel's report of a refusal names the run.
     ///
     /// With `roles`, each path is named by its credential, as the grant
-    /// names it: computers that keep one list give one grant, wherever
-    /// their homes are.
+    /// names it, and once however many paths it has here: computers that
+    /// keep one list give one grant, wherever their homes and agents are.
     pub fn seatbelt(&self, mark: Option<&str>, roles: bool) -> String {
         if self.is_empty() {
             return String::new();
@@ -274,16 +364,24 @@ impl Kept {
         };
         let mut p = String::new();
         for place in &self.places {
-            for path in &place.paths {
+            let paths = match roles {
+                true => &place.paths[..place.paths.len().min(1)],
+                false => &place.paths[..],
+            };
+            for path in paths {
                 let at = match roles {
                     true => format!("<credential {}>", quote(&place.name)),
                     false => quote(&path.to_string_lossy()),
                 };
                 p.push_str(&format!(
-                    "(deny file-read* file-write* (subpath \"{at}\"){with})\n"
+                    "(deny file-read* file-write* (subpath \"{at}\"){with})\n\
+                     (deny network-outbound (remote unix-socket (subpath \"{at}\")){with})\n"
                 ));
             }
         }
+        p.push_str(&format!(
+            "(deny network-outbound (remote unix-socket (regex #\"{AGENT_SOCKETS}\")){with})\n"
+        ));
         for service in KEY_STORE_SERVICES {
             p.push_str(&format!(
                 "(deny mach-lookup (global-name \"{service}\"){with})\n"
@@ -324,8 +422,104 @@ impl Kept {
                     file.to_string_lossy().into_owned(),
                 ])
             }
+            Way::Bubblewrap(program) => {
+                let mut paths: Vec<PathBuf> = self
+                    .places
+                    .iter()
+                    .flat_map(|p| {
+                        p.paths
+                            .iter()
+                            .map(|at| crate::profiles::checks::resolved(at))
+                    })
+                    .chain(agents_folders(Path::new("/tmp")))
+                    .collect();
+                paths.sort();
+                paths.dedup();
+                Ok(bubblewrap(program, &paths))
+            }
         }
     }
+}
+
+/// `program`, bubblewrap, running a command that sees everything but
+/// `paths`: an empty folder stands for each that is a folder and an empty
+/// file for any other. A path that is not there stays so, since bubblewrap
+/// would make it on the computer itself; so does one inside another. The
+/// command sees the processes of its own run alone, since another's shows
+/// that process's files.
+fn bubblewrap(program: &Path, paths: &[PathBuf]) -> Vec<String> {
+    let mut words = vec![program.to_string_lossy().into_owned()];
+    words.extend(BUBBLEWRAP.map(String::from));
+    let mut hidden: Vec<&Path> = Vec::new();
+    for path in paths {
+        if hidden.iter().any(|h| path.starts_with(h)) {
+            continue;
+        }
+        let Ok(found) = std::fs::metadata(path) else {
+            continue;
+        };
+        let at = path.to_string_lossy().into_owned();
+        match found.is_dir() {
+            true => words.extend(["--tmpfs".into(), at]),
+            false => words.extend(["--ro-bind".into(), "/dev/null".into(), at]),
+        }
+        hidden.push(path);
+    }
+    words.push("--".into());
+    words
+}
+
+/// What bubblewrap is told of a run before what it hides: the whole
+/// computer as it is, and a view of the run's own processes.
+const BUBBLEWRAP: [&str; 6] = ["--dev-bind", "/", "/", "--unshare-pid", "--proc", "/proc"];
+
+/// The sockets that macOS's launchd and `ssh-agent` give an agent of ssh,
+/// each in a folder with a name of its own.
+const AGENT_SOCKETS: &str =
+    r"^/private/tmp/(com\.apple\.launchd\.[^/]+/Listeners|ssh-[^/]+/agent\.[0-9]+)$";
+
+/// Whether `target` is one of [`AGENT_SOCKETS`].
+fn is_agents_socket(target: &str) -> bool {
+    let Some((folder, socket)) = target
+        .strip_prefix("/private/tmp/")
+        .and_then(|rest| rest.split_once('/'))
+    else {
+        return false;
+    };
+    folder.starts_with("com.apple.launchd.") && socket == "Listeners"
+        || folder.starts_with("ssh-") && socket.starts_with("agent.")
+}
+
+/// The folders under `tmp` in which `ssh-agent` keeps its sockets.
+fn agents_folders(tmp: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(tmp)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("ssh-"))
+        .map(|e| e.path())
+        .collect()
+}
+
+/// What the list calls the place that `path` lies in, or that lies in
+/// `path`, in the home `home`, by the path given and by where it leads;
+/// `None` for a path apart from every place. The computer's settings give a
+/// run no file of the list.
+pub fn listed(path: &Path, home: Option<&Path>) -> Option<&'static str> {
+    let given = crate::profiles::checks::given_and_resolved(path);
+    LIST.iter()
+        .find(|l| {
+            l.paths
+                .iter()
+                .filter_map(|at| Some(home?.join(at.strip_prefix("~/")?)))
+                .flat_map(|at| crate::profiles::checks::given_and_resolved(&at))
+                .any(|at| {
+                    given
+                        .iter()
+                        .any(|g| g.starts_with(&at) || at.starts_with(g))
+                })
+        })
+        .map(|l| l.name)
 }
 
 impl Place {
@@ -355,6 +549,8 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 enum Way {
     /// macOS's Seatbelt.
     Seatbelt,
+    /// Linux's bubblewrap, at this path.
+    Bubblewrap(PathBuf),
 }
 
 /// The way this process found, once it looked.
@@ -385,6 +581,16 @@ fn way(programs: &Programs) -> Result<Way> {
         tried(command).context("sandbox-exec runs nothing here")?;
         return Ok(Way::Seatbelt);
     }
+    if cfg!(target_os = "linux") {
+        let bwrap = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|folder| folder.join("bwrap"))
+            .find(|p| p.is_file())
+            .context("bubblewrap (bwrap) is not on the PATH")?;
+        let mut command = programs.command(&bwrap);
+        command.args(BUBBLEWRAP).args(["--", "/bin/sh", "-c", ":"]);
+        tried(command).with_context(|| format!("{} runs nothing here", bwrap.display()))?;
+        return Ok(Way::Bubblewrap(bwrap));
+    }
     bail!("sluice holds no run from them on {}", std::env::consts::OS)
 }
 
@@ -400,7 +606,7 @@ mod tests {
 
     /// What a computer whose home is `home`, with no variable set, keeps.
     fn kept(home: &Path) -> Kept {
-        Kept::of(Some(home), |_| None, &plain())
+        Kept::of(Some(home), |_| None, &plain(), Path::new("/repo/.git"))
     }
 
     /// Each credential has one name and a reason, and lies in the home, so
@@ -413,7 +619,8 @@ mod tests {
             assert!(!listed.why.is_empty(), "{} has no reason", listed.name);
             assert!(!listed.paths.is_empty(), "{} has no place", listed.name);
             for path in listed.paths {
-                assert!(path.starts_with("~/"), "{path}");
+                let system = path.starts_with("$run/") || path.starts_with("/run/");
+                assert!(path.starts_with("~/") || system, "{path}");
             }
         }
     }
@@ -425,8 +632,8 @@ mod tests {
         let home = Path::new("/no-such-folder/me");
         let text = kept(home).seatbelt(Some("m1"), false);
         for listed in LIST {
-            for path in listed.paths {
-                let at = home.join(path.trim_start_matches("~/"));
+            for under in listed.paths.iter().filter_map(|p| p.strip_prefix("~/")) {
+                let at = home.join(under);
                 let rule = format!(
                     "(deny file-read* file-write* (subpath \"{}\") (with message \"m1\"))",
                     at.display()
@@ -445,12 +652,7 @@ mod tests {
     /// its person moved, give the grant the same text.
     #[test]
     fn one_list_is_one_text_of_the_grant_wherever_the_home_is() {
-        let roles = |kept: &Kept| -> std::collections::BTreeSet<String> {
-            kept.seatbelt(Some("m"), true)
-                .lines()
-                .map(str::to_string)
-                .collect()
-        };
+        let roles = |kept: &Kept| kept.seatbelt(Some("m"), true);
         let signs = Instance {
             signing: Some(Signing {
                 signer: "box".into(),
@@ -460,11 +662,20 @@ mod tests {
         };
         let moved = Kept::of(
             Some(Path::new("/no-such-folder/you")),
-            |name| (name == "XDG_CONFIG_HOME").then(|| "/moved".into()),
+            |name| match name {
+                "XDG_CONFIG_HOME" => Some("/moved".into()),
+                "SSH_AUTH_SOCK" => Some("/agents/ssh.sock".into()),
+                _ => None,
+            },
             &signs,
+            Path::new("/repo/.git"),
         );
         let text = moved.seatbelt(None, false);
         assert!(text.contains("(subpath \"/keys/box\")"), "{text}");
+        assert!(
+            text.contains("(remote unix-socket (subpath \"/agents/ssh.sock\"))"),
+            "{text}"
+        );
         assert!(text.contains("(subpath \"/moved/gh/hosts.yml\")"), "{text}");
         assert_eq!(roles(&moved), roles(&kept(Path::new("/no-such-folder/me"))));
         assert!(!moved.seatbelt(None, true).contains("/keys/box"));
@@ -485,6 +696,122 @@ mod tests {
                 kept.hold(Machine::RunsOwn, &file, None).unwrap(),
                 Vec::<String>::new()
             );
+        })
+    }
+
+    fn refusal(operation: &str, target: &str) -> Refusal {
+        Refusal {
+            process: "cat".into(),
+            operation: operation.into(),
+            target: target.into(),
+        }
+    }
+
+    /// The computer's settings add a place for every repository, and tell one
+    /// repository's runs alone where a file made for them is. Every open run
+    /// is kept from the same places, and none is told where an agent is.
+    #[test]
+    fn a_given_file_is_told_to_one_repository_and_every_run_is_kept_from_the_same() {
+        let home = Path::new("/no-such-folder/me");
+        let instance = Instance::from_text(
+            "[credentials]\nkeep = [\"~/.acme/deploy\"]\n\n[[credentials.give]]\n\
+             repository = \"~/code/one\"\nfile = \"~/.acme/reads\"\nvariable = \"ACME_FILE\"\n",
+            None,
+            4,
+            4,
+            crate::instance::HostMemory::all(1 << 30),
+            Some(home),
+        )
+        .unwrap();
+        let of = |common: &str| Kept::of(Some(home), |_| None, &instance, &home.join(common));
+        let given = |kept: &Kept| {
+            let mut env = BTreeMap::from([
+                ("PATH".to_string(), "/bin".to_string()),
+                ("SSH_AUTH_SOCK".to_string(), "/agents/ssh.sock".to_string()),
+            ]);
+            kept.environment(&mut env);
+            env.into_iter().collect::<Vec<_>>()
+        };
+        let path = ("PATH".to_string(), "/bin".to_string());
+        let file = home.join(".acme/reads");
+        let reads = refusal("file-read-data", &file.to_string_lossy());
+        for one in [of("code/one/.git"), of("code/one")] {
+            assert_eq!(
+                given(&one),
+                [
+                    ("ACME_FILE".to_string(), file.to_string_lossy().into_owned()),
+                    path.clone()
+                ]
+            );
+            assert_eq!(one.name_of(&reads), None);
+            assert!(!one.seatbelt(None, false).contains("/.acme/reads"));
+        }
+        let two = of("code/two/.git");
+        assert_eq!(given(&two), [path]);
+        assert_eq!(
+            two.seatbelt(None, false),
+            of("code/one/.git").seatbelt(None, false)
+        );
+        for kept in [of("code/one/.git"), two] {
+            let deploys = refusal("file-read-data", "/no-such-folder/me/.acme/deploy");
+            assert_eq!(kept.name_of(&deploys), Some("~/.acme/deploy"));
+        }
+    }
+
+    /// A refusal is named by the credential that it kept the run from, and
+    /// one of anything else by none.
+    #[test]
+    fn a_refusal_names_the_credential_that_it_kept() {
+        let kept = kept(Path::new("/no-such-folder/me"));
+        for (operation, target, name) in [
+            (
+                "file-read-data",
+                "/no-such-folder/me/.ssh/id_ed25519",
+                Some("the keys of ssh"),
+            ),
+            ("mach-lookup", "com.apple.SecurityServer", Some(KEY_STORE)),
+            ("mach-lookup", "com.example.other", None),
+            (
+                "network-outbound",
+                "/private/tmp/com.apple.launchd.a1/Listeners",
+                Some(AGENT),
+            ),
+            (
+                "network-outbound",
+                "/private/tmp/ssh-a1/agent.12",
+                Some(AGENT),
+            ),
+            ("network-outbound", "/private/tmp/db/server.sock", None),
+            ("file-write-create", "/no-such-folder/me/.cache/x", None),
+        ] {
+            assert_eq!(kept.name_of(&refusal(operation, target)), name, "{target}");
+        }
+    }
+
+    /// bubblewrap hides a folder behind an empty one and a file or a socket
+    /// behind an empty file, and is told of nothing that is not there, nor
+    /// of what a hidden folder already holds.
+    #[test]
+    fn bubblewrap_hides_what_is_there() {
+        crate::in_kit(|kit, _| {
+            let root = kit.state().join("hides");
+            std::fs::create_dir_all(root.join("a")).unwrap();
+            std::fs::write(root.join("a/key"), "made").unwrap();
+            std::fs::write(root.join("b"), "made").unwrap();
+            std::fs::create_dir_all(root.join("ssh-1")).unwrap();
+            let at = |p: &str| root.join(p).to_string_lossy().into_owned();
+            let paths = ["a", "a/key", "b", "gone"].map(|p| root.join(p));
+            let words = bubblewrap(Path::new("/bin/bwrap"), &paths);
+            let want: Vec<String> = ["/bin/bwrap"]
+                .into_iter()
+                .chain(BUBBLEWRAP)
+                .map(String::from)
+                .chain(["--tmpfs".into(), at("a")])
+                .chain(["--ro-bind".into(), "/dev/null".into(), at("b"), "--".into()])
+                .collect();
+            assert_eq!(words, want);
+            assert!(!root.join("gone").exists());
+            assert_eq!(agents_folders(&root), [root.join("ssh-1")]);
         })
     }
 }

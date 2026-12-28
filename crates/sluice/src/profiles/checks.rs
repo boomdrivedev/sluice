@@ -250,8 +250,9 @@ struct Meta {
     /// read as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     nix_system: Option<PathBuf>,
-    /// The mark each refusal rule of a sandboxed run's profile carries;
-    /// none for an open run, whose refusals are never read.
+    /// The mark each refusal rule of a run's profile carries, a sandboxed
+    /// run's or, on macOS, an open run's that is kept from the computer's
+    /// credentials; none for a run whose refusals nothing reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mark: Option<String>,
 }
@@ -514,7 +515,7 @@ impl Checks {
 
     /// The computer's credentials, which it keeps from what it runs.
     fn kept(&self) -> Kept {
-        Kept::here(&self.instance)
+        Kept::here(&self.instance, &self.common)
     }
 
     /// What runs the commands that equip a working copy and ask its runner,
@@ -689,7 +690,7 @@ impl Role {
 /// the host's settings expand `~/` in, and whole otherwise. So the same
 /// cache in two hosts' homes has one name, and the Nix daemon's socket,
 /// at one path on every host, is named by that path.
-fn cache_name(path: &Path, home: Option<&Path>) -> String {
+pub(crate) fn cache_name(path: &Path, home: Option<&Path>) -> String {
     match home.and_then(|h| path.strip_prefix(h).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),
         Some(rest) => format!("~/{}", rest.to_string_lossy()),
@@ -1487,7 +1488,7 @@ fn outside_checkout(checkout: &Path, caches: &[HostCache]) -> Result<()> {
 }
 
 /// `path` with its longest part that exists resolved, the rest as given.
-fn resolved(path: &Path) -> PathBuf {
+pub(crate) fn resolved(path: &Path) -> PathBuf {
     let mut rest = Vec::new();
     let mut at = path;
     loop {
@@ -2156,6 +2157,7 @@ pub fn release_request(
         system: None,
     };
     let mut env = environment(&request, jobs, caches);
+    kept.environment(&mut env);
     if kind == Kind::Sandbox {
         env.insert("TMPDIR".into(), place.tmp.to_string_lossy().into());
     }
@@ -2416,8 +2418,12 @@ impl Tests for Checks {
             ("sluice.place", &request.place.name),
             ("sluice.revision", request.revision.as_str()),
         ]);
-        let run_env =
-            |caches: &[HostCache]| run_environment(request, jobs, caches, kind, telemetry.clone());
+        let kept = self.kept();
+        let run_env = |caches: &[HostCache]| {
+            let mut env = run_environment(request, jobs, caches, kind, telemetry.clone());
+            kept.environment(&mut env);
+            env
+        };
         let env = run_env(&self.instance.caches);
         // A session's place takes a new run each time, and keeps the last.
         let session = crate::runs::is_session(&request.place.name);
@@ -2429,7 +2435,6 @@ impl Tests for Checks {
         let dir = self.runs.prepare(name)?;
         // What equips the place, and what asks its runner, runs the
         // repository's own code, held from the computer's credentials.
-        let kept = self.kept();
         let programs = &self.held(&kept, &dir)?;
         // Its part's entry names the run from now, its hold keeping it
         // counted until the run's supervisor holds the run directory.
@@ -2448,13 +2453,14 @@ impl Tests for Checks {
                 tests: own.tests.clone(),
                 ..request.clone()
             };
-            let env = run_environment(
+            let mut env = run_environment(
                 &of_tree,
                 jobs,
                 &self.instance.caches,
                 kind,
                 telemetry.clone(),
             );
+            kept.environment(&mut env);
             let script = dir.join("settings-toolchain.sh");
             passes(listed_under(own, |ask| {
                 let mut own = Equipping::new(&of_tree, &env, jobs, &script, programs)?;
@@ -2596,27 +2602,27 @@ impl Tests for Checks {
         env.extend(offline(kind, request.limits.network));
         let docker = request.limits.docker;
         let started_ms = chrono::Utc::now().timestamp_millis();
-        // A sandboxed run's mark, and the watch that keeps its sandbox's
-        // reports of it.
-        let (mark, watch) = match kind {
-            Kind::Open => (None, None),
-            Kind::Sandbox => {
-                let mark = run_mark(&dir, started_ms);
-                let log = PathBuf::from(LOG);
-                let watch = watch_argv(&log, &mark);
-                (Some(mark), Some(watch))
-            }
+        // The run's mark, and the watch that keeps the system's reports of
+        // what it was refused, where Seatbelt holds it.
+        let mark = run_mark(&dir, started_ms);
+        let hold = match kind {
+            Kind::Open => kept.hold(
+                self.instance.machine,
+                &dir.join("credentials.sb"),
+                Some(&mark),
+            )?,
+            Kind::Sandbox => Vec::new(),
         };
+        let reported = kind == Kind::Sandbox || cfg!(target_os = "macos") && !hold.is_empty();
+        let mark = reported.then_some(mark);
+        let watch = mark
+            .as_ref()
+            .map(|mark| watch_argv(&PathBuf::from(LOG), mark));
         let executor = match kind {
             Kind::Open => {
-                let held = kept.hold(
-                    self.instance.machine,
-                    &dir.join("credentials.sb"),
-                    mark.as_deref(),
-                )?;
-                argv.splice(0..0, held.clone());
+                argv.splice(0..0, hold.clone());
                 if let Some(r) = &mut release {
-                    r.splice(0..0, held);
+                    r.splice(0..0, hold);
                 }
                 Enforced {
                     kind: "open".into(),
@@ -2651,7 +2657,7 @@ impl Tests for Checks {
                     },
                     mark.as_deref(),
                     user_tmp(self.runs.programs()),
-                    kept,
+                    kept.clone(),
                 );
                 std::fs::write(&profile, &written.text)?;
                 let sandbox = [
@@ -2756,8 +2762,9 @@ impl Tests for Checks {
 
     /// What the sandbox refused the run, read from the reports of the run's
     /// mark its watch kept, and from nothing a check printed
-    /// (`a-refusal-is-read-from-the-executors-own-report`). An open run,
-    /// which carries no mark, answers `None`; a watch that was not ready,
+    /// (`a-refusal-is-read-from-the-executors-own-report`), a credential of
+    /// the computer by its name alone. A run that carries no mark, as an open
+    /// one on Linux, answers `None`; a watch that was not ready,
     /// or a report that cannot be read, `Unread` with its words. It runs
     /// nothing, so reading a run again reads the same.
     fn refused(&self, run: &RunHandle) -> Result<Refusals> {
@@ -2782,7 +2789,7 @@ impl Tests for Checks {
         let refusals = super::refusals::read(&kept, &mark);
         Ok(match refusals.is_empty() {
             true => Refusals::None,
-            false => Refusals::Refused(super::refusals::words(&refusals)),
+            false => Refusals::Refused(super::refusals::words(&refusals, &self.kept())),
         })
     }
 
@@ -3414,9 +3421,11 @@ impl Tests for Checks {
             system: None,
         };
         let jobs = self.instance.jobs();
-        let env = environment(&request, jobs, &self.instance.caches);
+        let kept = self.kept();
+        let mut env = environment(&request, jobs, &self.instance.caches);
+        kept.environment(&mut env);
         let script = scratch.0.join("toolchain.sh");
-        let programs = self.held(&self.kept(), &scratch.0)?;
+        let programs = self.held(&kept, &scratch.0)?;
         let mut equipping = Equipping::new(&request, &env, jobs, &script, &programs)?;
         equipping.through(equip.through)?;
         Ok(equipping.equipped())
@@ -3527,9 +3536,11 @@ impl Checks {
             system: None,
         };
         let jobs = self.instance.jobs();
-        let env = environment(&request, jobs, &self.instance.caches);
+        let kept = self.kept();
+        let mut env = environment(&request, jobs, &self.instance.caches);
+        kept.environment(&mut env);
         let script = scratch.0.join("toolchain.sh");
-        let programs = self.held(&self.kept(), &scratch.0)?;
+        let programs = self.held(&kept, &scratch.0)?;
         let mut equipping = Equipping::new(&request, &env, jobs, &script, &programs)?;
         equipping.ready(Through::Reading)?;
         ask(&equipping.context())
@@ -5831,6 +5842,7 @@ mod tests {
             managed: false,
             clones: Default::default(),
             early_check: None,
+            credentials: Default::default(),
             machine: crate::instance::Machine::Shared,
         }
     }

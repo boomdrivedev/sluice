@@ -10,6 +10,8 @@
 //! and keeps each refusal once, in order. Nothing a check printed, its exit or
 //! how it failed is read (`a-refusal-is-read-from-the-executors-own-report`).
 
+use crate::credentials::Kept;
+
 /// The resolver's socket: a refusal of it is a name lookup refused.
 const RESOLVER: &str = "/private/var/run/mDNSResponder";
 
@@ -76,10 +78,42 @@ fn after_duplicates(report: &str) -> &str {
         .unwrap_or(report)
 }
 
+/// What the run was refused. A credential of the computer that `kept` names
+/// comes first, by its name alone, with the program that reached for it and
+/// never where it lies or what it holds; then whatever else the sandbox
+/// refused.
+pub fn words(refusals: &[Refusal], kept: &Kept) -> String {
+    let mut reached: Vec<String> = Vec::new();
+    let mut others = Vec::new();
+    for refusal in refusals {
+        match kept.name_of(refusal) {
+            None => others.push(refusal),
+            Some(name) => {
+                let named = format!("{name} (by {})", refusal.process);
+                if !reached.contains(&named) {
+                    reached.push(named);
+                }
+            }
+        }
+    }
+    let credentials = (!reached.is_empty()).then(|| {
+        format!(
+            "the run reached for a credential of this computer, which no check is given: {}",
+            reached.join(", ")
+        )
+    });
+    let others = (!others.is_empty()).then(|| refused(&others));
+    credentials
+        .into_iter()
+        .chain(others)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// What the sandbox refused, in the profile's words: the first three
 /// refusals and how many more, a refusal of the resolver's socket called
 /// a name lookup, since that is what it refused.
-pub fn words(refusals: &[Refusal]) -> String {
+fn refused(refusals: &[&Refusal]) -> String {
     let named: Vec<String> = refusals
         .iter()
         .take(NAMED)
@@ -171,22 +205,60 @@ mod tests {
             ]
         );
         assert_eq!(
-            words(&read),
+            words(&read, &Kept::default()),
             "sluice's sandbox refused the run network-outbound \
              /private/var/run/mDNSResponder (a name lookup, by bun), file-write-create \
              /Users/me/.cache/x (by python3), file-write-unlink /Users/me/.gitconfig.lock \
              (by git) and 2 more"
         );
         assert_eq!(
-            words(&read[1..2]),
+            words(&read[1..2], &Kept::default()),
             "sluice's sandbox refused the run file-write-create /Users/me/.cache/x (by python3)"
         );
         assert_eq!(
-            words(&read[..2]),
+            words(&read[..2], &Kept::default()),
             "sluice's sandbox refused the run network-outbound \
              /private/var/run/mDNSResponder (a name lookup, by bun) and file-write-create \
              /Users/me/.cache/x (by python3)"
         );
         assert!(super::read(&lines, "sluice-run:ffffffffffffffff").is_empty());
+    }
+
+    /// A run that reached for a credential is told so, by the credential's
+    /// name and the program, once for both and first, and never by the path.
+    #[test]
+    fn a_credential_that_a_run_reached_for_is_named_and_never_shown() {
+        let refusal = |process: &str, operation: &str, target: &str| Refusal {
+            process: process.into(),
+            operation: operation.into(),
+            target: target.into(),
+        };
+        let kept = Kept::here(
+            &crate::instance::Instance {
+                credentials: crate::instance::Credentials {
+                    keep: vec!["/keys/deploy".into()],
+                    give: Vec::new(),
+                },
+                ..crate::instance::Instance::from_file(None, 4).unwrap()
+            },
+            std::path::Path::new("/repo/.git"),
+        );
+        let write = refusal("tool", "file-write-create", "/elsewhere/x");
+        let reads = [
+            write.clone(),
+            refusal("cat", "file-read-metadata", "/keys/deploy/a-telling-name"),
+            refusal("cat", "file-read-data", "/keys/deploy/a-telling-name"),
+            refusal("security", "mach-lookup", "com.apple.SecurityServer"),
+        ];
+        assert_eq!(
+            words(&reads, &kept),
+            "the run reached for a credential of this computer, which no check is given: \
+             /keys/deploy (by cat), the system's key store (by security); sluice's sandbox \
+             refused the run file-write-create /elsewhere/x (by tool)"
+        );
+        assert_eq!(
+            words(&[write], &kept),
+            "sluice's sandbox refused the run file-write-create /elsewhere/x (by tool)"
+        );
     }
 }

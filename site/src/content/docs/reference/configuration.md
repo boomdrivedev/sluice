@@ -225,7 +225,8 @@ also lets the run write moon's task archives, the checkout's
 A test never reads a credential of the computer it runs on, under any
 executor: not an SSH or GPG key, not a cloud's, a registry's or a
 forge's sign-in, not a browser's cookies, and nothing in the system's
-key store. No policy opens one. The same holds for what
+key store. It reaches no agent that holds keys, `ssh-agent` or
+`gpg-agent`, and gets no variable that names one. No policy opens one. The same holds for what
 [equips the checkout](#equipping-a-checkout) and for the release
 command, since they run the repository's own code too. sluice's one list
 of these places, with the reason for each, is
@@ -240,8 +241,23 @@ sandbox of its own can't: macOS allows none inside another.
 sluice's own fetches, pushes and signatures are no test, and keep the
 keys they need.
 
-A computer that can't keep a run from its credentials says so once in
-the host process's log as it starts, and its runs go on without it.
+The computer's own settings add places of its own, and give one
+repository's tests a credential that was made for them:
+[`[credentials]`](#credentials). Nothing takes a place from the list.
+
+On macOS, a test that reaches for one gets the system's refusal, and
+sluice says so beside its fail, by the credential's name and never its
+path or content: `the run reached for a credential of this computer, which
+no check is given: the keys of ssh (by git)`. On Linux, sluice uses
+bubblewrap (`bwrap`), which it finds on its `PATH`: the test finds each
+place empty and sees only its own processes, and no report names what it
+looked for.
+
+A computer that can't keep a run from its credentials, such as a Linux
+host with no `bwrap`, says so once in the host process's log as it
+starts, and its runs go on without it. With
+[`docker = true`](#executor-what-the-tests-may-touch), a container may
+mount any path of the host, a credential's too.
 
 Some executors cannot hold every limit: the open executor cannot keep a
 run off the network, and the sandbox on macOS holds no `memory` limit.
@@ -1235,6 +1251,14 @@ refresh_interval = "5m" # default: 5m; a minute at least
 [conflicts]
 early_check = true          # default: true; check each worktree with work against its branch
 early_check_interval = "5m" # default: 5m; a minute at least
+
+[credentials]
+keep = ["~/.config/acme/deploy-key"]     # no test reaches it, beside sluice's own list
+
+[[credentials.give]]                     # a credential made for one repository's tests
+repository = "~/code/acme"
+file = "~/.config/acme/registry-reads"
+variable = "ACME_REGISTRY_FILE"
 ```
 
 | table | what it sets | a host needs it when |
@@ -1250,6 +1274,7 @@ early_check_interval = "5m" # default: 5m; a minute at least
 | [`[telemetry]`](#telemetry) | Whether sluice sends its telemetry, where, as what, which signals and how much of a failure. | It sends sluice's telemetry. |
 | [`[clones]`](#clones) | The folder of the host's clone of each repository, and whether sluice fetches each clone there once an interval. | Its people read the copies with no network, or want them fresh while no command fetches them. |
 | [`[conflicts]`](#conflicts) | Whether sluice checks each worktree with work against its branch once an interval, and tells it when it no longer merges. | It turns the check off, or checks at another interval. |
+| [`[credentials]`](#credentials) | More of the host's files that no test reaches, and the credentials made for one repository's tests. | It keeps a credential where sluice's list doesn't look, or a repository's tests need one that reads. |
 
 ### Who writes it
 
@@ -1837,6 +1862,33 @@ host process takes a change of `[conflicts]` up with nothing to restart.
 sluice's nix-darwin and NixOS modules write the table from
 `services.sluice.settings.conflicts`, each key unset unless the host sets
 it.
+
+### `[credentials]`
+
+No test on the host reaches the places of
+[sluice's own list](#what-no-test-may-reach). This table adds to them.
+
+| key | values | meaning |
+|---|---|---|
+| `keep` | a list of paths | Files and folders that no test reaches either, each an absolute path or one under `~/`. Unset, none. |
+
+Each `[[credentials.give]]` gives one repository's tests a credential
+that was made for them:
+
+| key | values | meaning |
+|---|---|---|
+| `repository` | a path | The repository's folder, or its bare repository. Its tests alone get the variable. |
+| `file` | a path | The credential's file. sluice never reads it. |
+| `variable` | a name | The variable that gives those tests the file's path. |
+
+Give only a credential that reads, such as a registry's read-only token.
+The file isn't kept from other repositories' tests, which can read it as
+they can any other file of the host.
+
+sluice refuses a `keep` that holds the whole home. It refuses a `file`
+that lies in its own list or in `keep`, or that holds a place of them, so
+nothing here opens one. It refuses a `variable` that sluice or a
+[`[[caches]]`](#caches) sets.
 
 ## Environment
 

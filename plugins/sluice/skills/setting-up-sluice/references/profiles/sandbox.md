@@ -54,6 +54,10 @@ trust = ["confined", "sandbox"]   # which results satisfy the branch
   the `env` its clients read. The sandbox opens each `dir` and `socket`, and
   every run gets the `env`. A repository's policy declares no cache.
 - Tests that call out to the internet need `network = true`; prefer fakes.
+- No test reaches a credential of the host, under either executor: a key,
+  a sign-in, the system's key store or an agent. A test that needs one gets
+  a read-only one made for it, by `[[credentials.give]]` in the host's file.
+  On Linux the host needs bubblewrap (`bwrap`) for this.
 
 ## Verify
 

@@ -88,7 +88,11 @@ in
       }
     ];
 
-    environment.systemPackages = lib.optional (cfg.package != null) cfg.package;
+    # bubblewrap is what sluice keeps a run from the host's credentials with.
+    environment.systemPackages = lib.optionals (cfg.package != null) [
+      cfg.package
+      pkgs.bubblewrap
+    ];
 
     # Run by every user's activation, inside which a job is never waited
     # for; the user who runs sluice alone links, and keeps the daemon's

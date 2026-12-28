@@ -209,9 +209,10 @@ rule core.54).
 For each change it takes up, the host process SHALL say once in its log
 the file and the tables whose settings changed, in the order the
 configuration reference gives them: `[runs]`, `[forge]`, `[signing]`,
-`[peers]`, `[deliveries]`, `[telemetry]`, `[[caches]]`. It SHALL never
-say it took up a change that names no table. Settings equal to those it
-holds SHALL be taken up silently, with nothing bound afresh.
+`[peers]`, `[deliveries]`, `[telemetry]`, `[[caches]]`, `[clones]`,
+`[conflicts]`, `[credentials]`. It SHALL never say it took up a change
+that names no table. Settings equal to those it holds SHALL be taken up
+silently, with nothing bound afresh.
 
 #### Scenario: The host process says what it took up
 

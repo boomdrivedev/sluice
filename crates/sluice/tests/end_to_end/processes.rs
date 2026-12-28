@@ -548,21 +548,26 @@ fn the_sandbox_against_real_processes() {
 /// of any place in the list of credentials and gets no key out of a key
 /// store, while it reads any other file of the home, and git, cargo and moon
 /// run as before. The toolchain that equips its place is held from them too.
-/// Every file and the one key are the test's own, in a home that it made
+/// It is told of no agent and reaches no agent's socket, and a check that
+/// failed so is said to have reached for the credential, by its name. On
+/// Linux, which has the open executor alone, the same holds there. Every
+/// file, the one key and the one socket are the test's own
 /// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
-#[cfg(all(target_os = "macos", feature = "tools"))]
+#[cfg(feature = "tools")]
 #[test]
 fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
     support::in_kit(|kit| {
         use crate::support::{moon_checks, run_to_its_end, Repo};
         use sluice::credentials::LIST;
-        use sluice_seams::{Limits, Outcome};
+        use sluice_seams::{Limits, Outcome, Refusals, Tests as _};
         use std::os::unix::fs::PermissionsExt as _;
+        let mac = cfg!(target_os = "macos");
         let repo = Repo::new(&kit, "e2e-credentials");
         let home = std::fs::canonicalize(support::folder(&kit, "e2e-credentials-home")).unwrap();
         let mut held = String::new();
-        for path in LIST.iter().flat_map(|l| l.paths) {
-            let folder = home.join(path.trim_start_matches("~/"));
+        let listed = LIST.iter().flat_map(|l| l.paths);
+        for under in listed.filter_map(|p| p.strip_prefix("~/")) {
+            let folder = home.join(under);
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join("made"), "made by a test\n").unwrap();
             held.push_str(&format!("{}\n", folder.join("made").display()));
@@ -587,37 +592,60 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
                 .unwrap();
             assert!(made.success(), "{args:?}");
         };
-        security(&["create-keychain", "-p", "made"]);
-        security(&[
-            "add-generic-password",
-            "-a",
-            "test",
-            "-s",
-            "sluice-test",
-            "-w",
-            "made",
-        ]);
+        if mac {
+            security(&["create-keychain", "-p", "made"]);
+            security(&[
+                "add-generic-password",
+                "-a",
+                "test",
+                "-s",
+                "sluice-test",
+                "-w",
+                "made",
+            ]);
+        }
+        // An agent's socket, where `ssh-agent` would keep one.
+        let id = std::process::id();
+        let agents = PathBuf::from(format!("/tmp/ssh-sluice-test-{id}"));
+        std::fs::create_dir_all(&agents).unwrap();
+        let socket = agents.join(format!("agent.{id}"));
+        let _agent = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        std::env::set_var("SSH_AUTH_SOCK", &socket);
         std::env::set_var("HOME", &home);
         sluice::credentials::prepare().unwrap();
 
         let checks = moon_checks(&kit, &repo.dir().join(".git"));
-        let outcome = |name: &str, kind: &str, cmd: &str, toolchain: Option<&Path>| {
+        let ran = |name: &str, kind: &str, cmd: &str, toolchain: Option<&Path>| {
             let mut req = run_request(&repo, name, command_tests(cmd, toolchain));
             req.limits = Limits {
                 executor: Some(kind.into()),
                 ..Limits::default()
             };
-            let (_, report) = run_to_its_end(&checks, &req);
+            let (run, report) = run_to_its_end(&checks, &req);
             assert_eq!(report.executor.kind, kind);
             assert!(!report.executor.confined);
-            report.tasks[0].outcome
+            (run, report.tasks[0].outcome)
         };
         let reads = "while read -r at; do if cat \"$at\"; then echo \"read $at\"; exit 1; fi; \
                      done < \"$HOME/held\"; cat \"$HOME/ordinary\"";
-        let asks = format!(
-            "! /usr/bin/security find-generic-password -s sluice-test -w '{}'",
-            store.display()
-        );
+        let asks = match mac {
+            true => format!(
+                "! /usr/bin/security find-generic-password -s sluice-test -w '{}'",
+                store.display()
+            ),
+            false => "[ ! -S \"/run/user/$(id -u)/bus\" ]".into(),
+        };
+        let agent = match mac {
+            true => format!(
+                "[ -z \"${{SSH_AUTH_SOCK:-}}\" ] && ! /usr/bin/nc -zU '{}'",
+                socket.display()
+            ),
+            false => format!(
+                "[ -z \"${{SSH_AUTH_SOCK:-}}\" ] && [ ! -S '{}' ]",
+                socket.display()
+            ),
+        };
         let toolchain = home.join("toolchain");
         std::fs::write(
             &toolchain,
@@ -626,10 +654,15 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
         )
         .unwrap();
         std::fs::set_permissions(&toolchain, std::fs::Permissions::from_mode(0o755)).unwrap();
-        for kind in ["open", "sandbox"] {
+        let kinds: &[&str] = match mac {
+            true => &["open", "sandbox"],
+            false => &["open"],
+        };
+        for kind in kinds {
             for (name, cmd, toolchain) in [
                 ("reads", reads, None),
                 ("asks", asks.as_str(), None),
+                ("agent", agent.as_str(), None),
                 ("equips", "[ \"$SAW\" = none ]", Some(toolchain.as_path())),
                 (
                     "tools",
@@ -637,13 +670,25 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
                     None,
                 ),
             ] {
-                assert_eq!(
-                    outcome(&format!("{kind}-{name}"), kind, cmd, toolchain),
-                    Outcome::Pass,
-                    "{kind}: {cmd}"
-                );
+                let (_, outcome) = ran(&format!("{kind}-{name}"), kind, cmd, toolchain);
+                assert_eq!(outcome, Outcome::Pass, "{kind}: {cmd}");
+            }
+            // Linux reports no refusal: the place is empty there.
+            if mac {
+                let reach = "cat \"$HOME/.ssh/made\"";
+                let (run, outcome) = ran(&format!("{kind}-told"), kind, reach, None);
+                assert_eq!(outcome, Outcome::Fail);
+                match checks.refused(&run).unwrap() {
+                    Refusals::Refused(words) => {
+                        assert!(words.contains("reached for a credential"), "{words}");
+                        assert!(words.contains("the keys of ssh (by cat)"), "{words}");
+                        assert!(!words.contains("/made"), "{words}");
+                    }
+                    other => panic!("{kind}: no refusal was read: {other:?}"),
+                }
             }
         }
+        std::fs::remove_dir_all(&agents).unwrap();
     });
 }
 
@@ -664,6 +709,7 @@ fn instance() -> sluice::instance::Instance {
         managed: false,
         clones: Default::default(),
         early_check: None,
+        credentials: Default::default(),
         machine: sluice::instance::Machine::Shared,
     }
 }
