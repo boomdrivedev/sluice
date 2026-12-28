@@ -533,11 +533,17 @@ fn outputs(rows: &[&Row], cx: &Context) -> String {
         return String::new();
     };
     let mut s = String::new();
+    let mut left = cx.scrub.left();
     for r in rows.iter().filter(|r| r.result != RowResult::Passed) {
         let Some(text) = r.log.as_deref().and_then(|at| (cx.read_log)(at)) else {
             continue;
         };
-        let tail = cx.scrub.scrub(last_lines(&text, n));
+        // Whole before it is cut, since a cut can leave a part of a secret.
+        let text = cx.scrub.scrub(&text);
+        let tail = last_lines(&text, n);
+        if let Some(left) = left.take() {
+            s.push_str(&format!("\n{left}\n"));
+        }
         s.push_str(&details(
             &format!("Output of {}, its last {n} lines", check(r)),
             &format!("```\n{}\n```", tail.trim_end().replace("```", "'''")),
@@ -927,6 +933,27 @@ mod tests {
         assert!(s.contains("[redacted]\nassertion failed"), "{s}");
         assert!(!s.contains("ghp_") && !s.contains("line 1"), "{s}");
         assert!(!s.contains("is kept on the host"), "{s}");
+    }
+
+    /// A secret of several lines that the cut falls inside is not posted,
+    /// and one too short to take out is named.
+    #[test]
+    fn output_is_cleaned_before_it_is_cut() {
+        let given = [("CACHE_CREDENTIAL", "top\nend-line"), ("CACHE_KEY", "ab")]
+            .map(|(k, v)| (k.to_string(), v.to_string()));
+        let scrub = Scrub::with(std::iter::empty(), given.into_iter());
+        let names = BTreeMap::new();
+        let cx = Context {
+            names: &names,
+            repo_url: "https://github.com/o/r".into(),
+            log_lines: Some(1),
+            read_log: &|_| Some("top\nend-line".into()),
+            scrub: &scrub,
+        };
+        let s = report(&blamed(), &cx);
+        assert!(s.contains("```\n[redacted]\n```"), "{s}");
+        assert!(s.contains("gives CACHE_KEY a secret"), "{s}");
+        assert!(!s.contains("end-line"), "{s}");
     }
 
     #[test]

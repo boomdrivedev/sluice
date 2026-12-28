@@ -262,6 +262,21 @@ disk SHALL be unchanged.
   (`what_reads_as_a_secret_is_redacted` in
   `crates/sluice/src/telemetry.rs`)
 
+### Requirement: A log body is cleaned as the output handed over is
+
+A record's body SHALL be cleaned of each secret that the output handed
+over with a failure is cleaned of, those of the host's `[[caches]]` among
+them, in the same forms. Where the host's settings do not read, a
+failure's record SHALL be sent as at `summary`.
+
+#### Scenario: A secret the host gives every run is never sent
+
+- **WHEN** the host's `[[caches]]` give every run `CACHE_PASSWORD`, a
+  failed check prints its value and logs are at `tail`
+- **THEN** the record's body holds `[redacted]` in its place
+  (`a_secret_the_host_gives_a_run_is_redacted` in
+  `crates/sluice/src/telemetry.rs`)
+
 ### Requirement: Telemetry decides nothing
 
 Nothing sluice decides SHALL read telemetry back; the records are the

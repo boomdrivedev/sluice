@@ -1278,7 +1278,11 @@ impl Pulls {
         let Some(view) = report.filter(|v| render::has_report(v)) else {
             return self.show(forge, repo, number, head, shown, r);
         };
-        let scrub = crate::scrub::Scrub::new(std::env::vars());
+        // Settings that do not read name no secret to take out, so the
+        // report then says where the output is kept and posts none of it.
+        let scrub = log_lines.and_then(|_| crate::scrub::Scrub::here().ok());
+        let log_lines = log_lines.filter(|_| scrub.is_some());
+        let scrub = scrub.unwrap_or_else(crate::scrub::Scrub::shapes);
         let read_log = |at: &str| std::fs::read_to_string(at).ok();
         let cx = render::Context {
             names,

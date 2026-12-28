@@ -107,7 +107,8 @@ output of the check, the words SHALL be the notice alone.
 
 The output handed over with a failure SHALL be at most 20 lines and 2 KB
 for all of its failed checks together, and SHALL be cleaned of secrets
-before it is cut.
+before it is cut, on the host that keeps it, so no reader cleans it
+again.
 
 #### Scenario: A secret in the output
 
@@ -119,6 +120,62 @@ before it is cut.
 - **WHEN** the kept output of the failed check has 5 MB
 - **THEN** the words hold at most its last 20 lines, and at most 2 KB of
   it
+
+### Requirement: The output is cleaned of the secrets the host holds
+
+Beside what reads as a secret by its shape, the output handed over SHALL
+be cleaned of each secret, of any shape, that sluice's environment or the
+`env` of the host's `[[caches]]` holds: the value of a variable whose
+name says it is secret, a header's value, an address's password, and
+what a part `key=value` gives a key whose name says so
+(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
+
+#### Scenario: A secret of no known shape
+
+- **WHEN** a `[[caches]]` entry's `env` gives every run `CACHE_PASSWORD`,
+  and the failed check printed its value split by a colour code
+- **THEN** the words hold `[redacted]` in its place
+  (`no_secret_the_host_gives_a_run_is_given` in
+  `crates/sluice/src/failed_output.rs`)
+
+### Requirement: A secret is found in each form a tool prints it in
+
+A secret SHALL be replaced as it was given, and where the check printed
+it URL-encoded, in base64, escaped in JSON or split by a colour code.
+
+#### Scenario: A secret in another form
+
+- **WHEN** the check printed that value URL-encoded, or in base64 behind a
+  user's name
+- **THEN** the words hold `[redacted]` in its place
+  (`a_given_secret_is_replaced_in_each_form` in
+  `crates/sluice/src/scrub.rs`)
+
+### Requirement: A secret too short to take out is named
+
+A secret under eight bytes SHALL be replaced only where it is assigned
+to its variable's name. Where the host's `[[caches]]` give one, the words
+SHALL say so by the variable's name, never by its value.
+
+#### Scenario: A secret too short to be told from a word
+
+- **WHEN** the `env` gives `CACHE_TOKEN` a value of four bytes
+- **THEN** the value is replaced in `CACHE_TOKEN=<value>` alone, and the
+  words name `CACHE_TOKEN` as too short, without its value
+  (`a_short_secret_is_said_by_its_name` in `crates/sluice/src/scrub.rs`)
+
+### Requirement: Settings that do not read keep the output back
+
+Where the host's settings do not read, the words SHALL say where the
+output is kept and hold none of it.
+
+#### Scenario: Settings that do not read
+
+- **WHEN** the host's settings file does not read as the failure is
+  handed over
+- **THEN** the words say where the output is kept, and hold none of it
+  (`an_output_is_kept_back_where_the_settings_do_not_read` in
+  `crates/sluice/src/failed_output.rs`)
 
 ### Requirement: No event holds the output handed over
 

@@ -149,7 +149,9 @@ statement's clauses 151, 153 and 154).
   Every body sent is scrubbed first: the value of any variable in
   sluice's environment as the command started, the caller's
   `OTEL_EXPORTER_OTLP_HEADERS` among them, whose name holds `TOKEN`,
-  `SECRET`, `KEY`, `PASS`, `AUTH`, `CREDENTIAL` or `HEADERS`, and
+  `SECRET`, `KEY`, `PASS`, `AUTH`, `CREDENTIAL` or `HEADERS`, the same
+  of each variable the host's `[[caches]]` give every run, the password
+  of an address either holds, each also URL-encoded and in base64, and
   anything shaped like a GitHub,
   AWS, Slack or Anthropic token, a JWT, a bearer token or a private key,
   becomes `[redacted]`. The output kept on disk is unchanged and stays
