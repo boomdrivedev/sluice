@@ -28,7 +28,7 @@ github = { workflow = ".github/workflows/sluice.yml", ref = "refs/heads/main" }
 # `sluice init actions --force` writes it there. sluice refuses a comment at a
 # step, so the version stands here alone.
 [pools.forge]
-github = { workflow = ".github/workflows/sluice.yml", action = "75d2ebbfb17e05ddce3367d74c13dc93c9114bbe" } # v2.0.0
+github = { workflow = ".github/workflows/sluice.yml", action = "ff54019730dd69f547d2e74c9b384a7a5dbaf6b1" } # v2.1.1-pre.3
 signer = "forge"
 # proto installs no Nix, so the nix checks run on the hosts alone.
 setup = "proto"
