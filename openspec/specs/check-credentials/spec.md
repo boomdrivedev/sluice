@@ -163,7 +163,22 @@ The configuration reference and the skill that sets a repository up SHALL
 say that the hold covers no container engine, which a run reaches with
 `docker = true` and an open run reaches without it, nor what a preview's
 command hands to an engine or a process manager, nor what an open run
-writes.
+writes. Both SHALL say that a computer which keeps a release key runs
+every repository's checks in the sandbox, with no container engine and
+with `network` `false` or `"localhost"`.
+
+#### Scenario: A computer that keeps a release key
+
+- **WHEN** a person reads what an open run can do
+- **THEN** both pages say that it writes what its user can and reaches the
+  container engine and other servers' sockets, and which settings a
+  computer with a release key runs every repository's checks under
+
+#### Scenario: A token among ordinary settings
+
+- **WHEN** a person reads what the hold does not cover
+- **THEN** the reference names `nix.conf`, `~/.gitconfig`, `NuGet.Config`
+  and `~/.claude.json` as files whose tokens a check can read
 
 #### Scenario: A repository that uses the container engine
 
@@ -188,18 +203,57 @@ grant of every open run and no claim that it was confined.
 - **THEN** each runs as before
   (`a_check_in_the_sandbox_or_out_of_it_reaches_no_credential`)
 
-### Requirement: A computer that cannot hold a run says so
+### Requirement: A computer that cannot hold a run refuses it
 
-Where the system of a computer cannot keep its credentials from a run,
-the process that starts the runs SHALL say so and why, once as it starts,
-and SHALL record nowhere that it did.
+Where a computer cannot keep its credentials from a run, sluice SHALL
+start none there, nor anything else of a repository's own code. The words
+SHALL name what is missing and what installs it: on Linux `bwrap`, by the
+package `bubblewrap`. The process that starts the runs SHALL say so once
+in its log as it starts, and SHALL look again before each run it would
+take, so a computer that can hold one again needs no restart. No open run
+SHALL have a grant of its own for it.
+
+#### Scenario: A Linux computer with no bubblewrap
+
+- **WHEN** sluice looks for `bwrap` on a `PATH` that holds none
+- **THEN** the hold is refused, naming `bwrap` and the package
+  `bubblewrap`, and a run is held once `bwrap` is there
+  (`a_computer_that_cannot_hold_a_run_starts_none` in
+  `crates/sluice/src/credentials.rs`)
 
 #### Scenario: A process that is itself in a sandbox
 
 - **WHEN** sluice's host process starts where macOS lets it start no
   sandbox
-- **THEN** its log says once that this computer's credentials are not
-  kept from the checks it runs, with the system's words
+- **THEN** its log says once that it runs no check, with the system's
+  words
+
+### Requirement: The refusal reaches the submitter and fails no check
+
+A host that cannot hold a run SHALL claim none and make no checkout. It
+SHALL be named with its reason in the branch's state, once for each
+reason, so the submission's `sluice status` and `sluice wait` show it. No
+check SHALL be recorded, no submission blamed, and a host that can hold
+the run SHALL take it, within the time that host-requirements gives a run
+turned down. `sluice exec` SHALL refuse the branch's tests and a
+command after `--` with the same words.
+
+#### Scenario: A submission on such a host
+
+- **WHEN** work is submitted where the only host cannot hold a run, and
+  four rounds pass
+- **THEN** nothing is claimed or recorded, nobody is blamed, the reason is
+  written once and the status shows it, and the work lands once the host
+  can hold a run
+  (`a_host_that_cannot_hold_a_run_claims_none_and_says_why_once` in
+  `crates/sluice-conformance/tests/conformance/engine.rs`)
+
+#### Scenario: A session's run on such a host
+
+- **WHEN** a session runs `sluice exec` there, with a command or without
+- **THEN** it is refused with the reason, and nothing runs or is recorded
+  (`exec_runs_nothing_on_a_host_that_cannot_hold_a_run` in
+  `crates/sluice/tests/in_process/exec.rs`)
 
 ### Requirement: A machine made for one run holds none
 

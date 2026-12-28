@@ -513,6 +513,12 @@ impl Checks {
         &self.runs
     }
 
+    /// Why this computer starts no run: it cannot keep its credentials from
+    /// one.
+    fn unheld(&self) -> Option<String> {
+        crate::credentials::unheld(self.instance.machine, self.runs.programs())
+    }
+
     /// The computer's credentials, which it keeps from what it runs.
     fn kept(&self) -> Kept {
         Kept::here(&self.instance, &self.common)
@@ -2142,6 +2148,9 @@ pub fn release_request(
     };
     let tool_argv = toolchain_argv(tests)?;
     let kind = choose(limits, machine)?;
+    if let Some(why) = crate::credentials::unheld(machine, programs) {
+        bail!("{why}");
+    }
     let request = RunRequest {
         place: place.clone(),
         revision: sluice_seams::Rev::new(""),
@@ -2412,6 +2421,9 @@ impl Tests for Checks {
         // Refuse before anything runs.
         let kind = choose(&request.limits, self.instance.machine)
             .map_err(|e| StartFailed::at(StartFailed::EXECUTOR, e))?;
+        if let Some(why) = self.unheld() {
+            return Err(StartFailed::at(StartFailed::EXECUTOR, anyhow!(why)));
+        }
         outside_checkout(&request.place.path, &self.instance.caches)?;
         // What the checks export is found beside the round.
         let telemetry = crate::telemetry::run_env(&[
@@ -2732,12 +2744,16 @@ impl Tests for Checks {
     }
 
     /// A limit the executor cannot hold, in the words its start would refuse
-    /// it with, before any socket is looked at; then, for a run that may
+    /// it with, before any socket is looked at; then a computer that cannot
+    /// keep its credentials from a run; then, for a run that may
     /// reach the container engine, one that answers where the run would reach
     /// it (`a-run-that-needs-an-engine-goes-only-to-a-host-with-one`).
     fn unmet(&self, limits: &Limits) -> Result<Option<String>> {
         if let Err(refused) = choose(limits, self.instance.machine) {
             return Ok(Some(format!("{refused:#}")));
+        }
+        if let Some(why) = self.unheld() {
+            return Ok(Some(why));
         }
         if !limits.docker {
             return Ok(None);

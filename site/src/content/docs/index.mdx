@@ -132,6 +132,8 @@ with Apple silicon,
 with Rust 1.99 or later, or the flake as an input. Each installs two
 executables: `sluice`, and `wt-submit`, which
 [worktrunk](https://github.com/max-sixty/worktrunk) runs as `wt submit`.
+On Linux, install the system's package `bubblewrap` too:
+[sluice runs no test without it](/reference/configuration/#what-no-test-may-reach).
 
 ```sh
 curl -fsSL https://github.com/boomdrivedev/sluice/releases/latest/download/sluice-x86_64-linux.tar.gz \

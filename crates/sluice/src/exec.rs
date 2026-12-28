@@ -588,6 +588,15 @@ impl Exec<'_> {
             false => Vec::new(),
         };
         let none_here = !left_out.is_empty() && plan.held().is_empty();
+        // Nothing runs on a host that cannot keep its credentials from a
+        // run, a command after `--` among it
+        // (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+        if !none_here {
+            if let Some(why) = s.session_unheld()? {
+                told::tell(out, json, Kind::Refused, &format!("refused: {why}"), &[])?;
+                return Ok(CONFLICT);
+            }
+        }
         // The branch's tests on a host that lacks what they ask of it, a
         // container engine, are refused, nothing run or recorded
         // (`a-run-that-needs-an-engine-goes-only-to-a-host-with-one`); a

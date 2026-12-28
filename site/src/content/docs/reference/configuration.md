@@ -263,9 +263,15 @@ bubblewrap (`bwrap`), which it finds on its `PATH`: the test finds each
 place empty and sees only its own processes, and no report names what it
 looked for.
 
-A computer that can't keep a run from its credentials, such as a Linux
-host with no `bwrap`, says so once in the host process's log as it
-starts, and its runs go on without it.
+A computer that can't keep its credentials from a run starts none, nor
+anything else of a repository's own code: no setup, no preview and no
+release command. A Linux host needs `bwrap`, which the system's package
+`bubblewrap` installs, and which sluice's NixOS module installs with
+sluice. Without it, `sluice exec` refuses with the reason, and
+`sluice status` and `sluice wait` show it on each submission that waits
+for a host that can. No test is recorded as failed and nobody is blamed. sluice looks
+again before each run, so once `bwrap` is there the runs start. A pool's
+machine made for one run needs none.
 
 This does not cover:
 
@@ -280,15 +286,28 @@ This does not cover:
   leaves running ends with it.
 - **A server of yours that runs commands for whoever asks**, such as a
   terminal multiplexer's or a compile server's.
-- **What a run writes.** The open executor holds no write, to the files
-  your own programs start from included. Run the tests of code that you
-  don't trust in the sandbox.
-- **A credential that lies elsewhere**: in a folder that a tool's own
-  variable moved, such as `CARGO_HOME`, or inside a file of ordinary
-  settings, such as an access token in `nix.conf`. Name a folder of its own
-  in `[credentials] deny`, and keep no token among settings.
-- **On Linux, a file made or replaced after the run began.** sluice covers
-  what is there as the run starts.
+- **What an open run writes.** It can write whatever its user can, the
+  files your own programs start from included.
+- **A credential in a folder that a tool's own variable moved**, such as
+  `CARGO_HOME`. Name the folder in `[credentials] deny`.
+- **A token inside an ordinary settings file.** A test can read `nix.conf`,
+  `~/.gitconfig`, `NuGet.Config` and `~/.claude.json`, since their tools
+  need them. Keep no token in them.
+- **On Linux, a file made or replaced during a run.** sluice covers what is
+  there as the run starts, so the run can read a sign-in made after that.
+
+**A computer that keeps a release key** runs every repository's tests in
+the sandbox, with no container engine and no network beyond itself. The
+open executor can't be made as tight: an open run can write what its user
+can, and reach the container engine and other servers' sockets. sluice
+builds the sandbox on macOS alone, so keep such a key on a Mac. In the
+policy of each repository whose tests run there:
+
+```toml
+[executor]
+kind = "sandbox"
+network = "localhost"   # or false; and no docker = true
+```
 
 Some executors cannot hold every limit: the open executor cannot keep a
 run off the network, and the sandbox on macOS holds no `memory` limit.

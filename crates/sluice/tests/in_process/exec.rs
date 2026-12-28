@@ -376,6 +376,27 @@ fn exec_refuses_the_tests_of_a_branch_whose_engine_does_not_answer() {
     assert_eq!(code, LANDED, "{out}");
 }
 
+/// A host that cannot keep its credentials from a run runs nothing of a
+/// session's, the branch's tests or a command after `--`, and says why
+/// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+#[test]
+fn exec_runs_nothing_on_a_host_that_cannot_hold_a_run() {
+    let f = setup(POLICY);
+    work(&f, &[("a/lib", Some("2"))]);
+    let why = "this computer cannot keep its credentials from the checks, so it runs none";
+    f.world.unheld(Some(why));
+    for args in [&[][..], &["--", "true"]] {
+        let (code, out) = exec(&f, args);
+        assert_eq!(code, CONFLICT, "{out}");
+        assert_eq!(out, format!("refused: {why}\n"));
+        assert!(f.world.requests().is_empty(), "nothing runs");
+        assert_eq!(f.world.results_log(), "", "nothing is recorded");
+    }
+    f.world.unheld(None);
+    let (code, out) = exec(&f, &["--", "true"]);
+    assert_eq!(code, LANDED, "{out}");
+}
+
 /// A test that says docker is down: the engine is read from the host after
 /// the run, and never from what a check printed; while the engine answers
 /// then, a check's fail is recorded under its key beside the pass.

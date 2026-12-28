@@ -30,6 +30,10 @@ or older than 0.12, install or upgrade it. Pick the first that fits:
 | neither, on Linux x86-64/ARM or an Apple-silicon Mac | the release tarball, below | the same command again |
 | Rust 1.99+ | `cargo install --locked --git https://github.com/agentplot/sluice sluice`, a sluice of no version | the same with `--force` |
 
+On Linux the host also needs `bwrap`, from the system's package
+`bubblewrap`; sluice runs no test without it. sluice's NixOS module installs
+both.
+
 The release tarball comes from the latest release's tag, and the install
 writes that tag's version, with no `v`, to `sluice.version` beside the
 binaries: a sluice reads its version there.

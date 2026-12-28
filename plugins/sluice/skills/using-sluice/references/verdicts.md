@@ -183,6 +183,14 @@ A limit reads the same way, in the executor's words:
 testing feature/x + #12 · 3m10s of 30m · waiting for a host that can run its tests as its policy asks: mac-box: [executor] memory = 8589934592 bytes: the sandbox executor on macOS cannot hold a memory limit
 ```
 
+So does a host that cannot keep its own credentials from a test, which runs
+nothing until it can. `sluice exec` refuses there with the same words. Ask
+the person who keeps the host to install what they name:
+
+```
+testing feature/x + #12 · 3m10s of 30m · waiting for a host that can run its tests as its policy asks: build-box: this computer cannot keep its credentials from the checks, so it runs none: `bwrap` is missing from sluice's PATH; the system's package `bubblewrap` installs it, and sluice's NixOS module does
+```
+
 When no host takes it before the branch's `timeout`, the combination is not
 passed, and each test says why:
 

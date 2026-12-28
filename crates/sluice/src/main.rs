@@ -88,7 +88,7 @@ fn main() {
     }
     // The processes that start runs: `sluice host`, and a pool's job. One on
     // a computer that cannot keep its credentials from a run says so here,
-    // once, and records no claim that it did.
+    // once, and starts none.
     let starts_runs = match &cli.command {
         Some(Command::Host { .. } | Command::Daemon) => true,
         // A machine made for the one run holds no credential of anyone.
@@ -97,9 +97,7 @@ fn main() {
     };
     if starts_runs {
         if let Err(e) = sluice::credentials::prepare() {
-            eprintln!(
-                "sluice: this computer's credentials are not kept from the checks it runs: {e:#}"
-            );
+            eprintln!("sluice: {e:#}");
         }
     }
     if let Some(Command::Host { .. }) = &cli.command {

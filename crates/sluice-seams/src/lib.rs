@@ -1508,8 +1508,9 @@ pub trait Tests {
     /// What of `limits` this host cannot meet, in words. First what its
     /// executor cannot hold, the executor kind, memory or network, as
     /// [`Tests::start`] would refuse it, which looks at nothing of the
-    /// host; then, where `limits.docker` asks for one, a container engine
-    /// that answers: the places it looked and what each said. `None` when
+    /// host; then whether it can keep its credentials from a run at all,
+    /// which every run asks of it; then, where `limits.docker` asks for one,
+    /// a container engine that answers: the places it looked and what each said. `None` when
     /// it meets them all, with no engine looked for where none is asked. It
     /// reads only what the executor can see on the host for itself, where
     /// the run would reach it, and runs nothing of the repository's.

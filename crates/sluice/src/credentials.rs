@@ -7,6 +7,7 @@
 //! a working copy, starts inside a [`hold`](Kept::hold) that refuses the same
 //! places and nothing else
 //! (`an-open-run-is-never-confined-and-every-open-run-has-one-grant@7c882bf18e54`).
+//! A computer that cannot hold a run starts none ([`unheld`]).
 //!
 //! sluice's own work is no check: its fetches, its pushes, its signing and
 //! its calls to a forge run in no hold.
@@ -20,13 +21,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 use anyhow::{bail, Context as _, Result};
 
 use crate::instance::{Instance, Machine, Source};
 use crate::profiles::refusals::Refusal;
 use crate::programs::Programs;
+use crate::Locked as _;
 
 /// One kind of credential and where a computer keeps it.
 pub struct Listed {
@@ -493,17 +495,33 @@ impl Kept {
 
     /// The words that a command starts with to run where it reaches no
     /// credential: none on a machine made for the one run, which holds no
-    /// credential of anyone, and none where this process found that it
-    /// cannot hold a run ([`prepare`]). What the hold reads is written at
-    /// `file`, and `mark` is the run's.
+    /// credential of anyone. An error where this computer cannot hold a run,
+    /// so nothing of a repository's starts there without the hold. What the
+    /// hold reads is written at `file`, and `mark` is the run's.
     pub fn hold(&self, machine: Machine, file: &Path, mark: Option<&str>) -> Result<Vec<String>> {
-        match (machine, WAY.get()) {
-            (Machine::Shared, Some(way)) if !self.is_empty() => self.held_by(way, file, mark),
-            _ => Ok(Vec::new()),
+        let found = FOUND.locked().clone();
+        self.hold_as(&found, machine, file, mark)
+    }
+
+    /// As [`Kept::hold`], where the process found `found`.
+    fn hold_as(
+        &self,
+        found: &Found,
+        machine: Machine,
+        file: &Path,
+        mark: Option<&str>,
+    ) -> Result<Vec<String>> {
+        if machine == Machine::RunsOwn || self.is_empty() {
+            return Ok(Vec::new());
+        }
+        match found {
+            Found::Unlooked => Ok(Vec::new()),
+            Found::Way(way) => self.held_by(way, file, mark),
+            Found::None(why) => bail!("{why}"),
         }
     }
 
-    /// As [`Kept::hold`], by `way`.
+    /// The words of [`Kept::hold`] by `way`.
     fn held_by(&self, way: &Way, file: &Path, mark: Option<&str>) -> Result<Vec<String>> {
         match way {
             Way::Seatbelt => {
@@ -665,16 +683,82 @@ enum Way {
     Bubblewrap(PathBuf),
 }
 
-/// The way this process found, once it looked.
-static WAY: OnceLock<Way> = OnceLock::new();
+/// What a process that starts runs found of how its computer holds one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Found {
+    /// It has not looked: a process that starts no run, or a test's own.
+    Unlooked,
+    /// It holds a run this way.
+    Way(Way),
+    /// It cannot hold one, for this, so it starts none.
+    None(String),
+}
 
-/// Find how this computer holds a run from its credentials, once, as the
-/// process that starts its runs begins. The error says why it cannot: its
-/// caller says so, and each run then starts in no hold.
+/// What this process found.
+static FOUND: Mutex<Found> = Mutex::new(Found::Unlooked);
+
+impl Found {
+    fn of(way: Result<Way>) -> Found {
+        match way {
+            Ok(way) => Found::Way(way),
+            Err(e) => Found::None(format!(
+                "this computer cannot keep its credentials from the checks, so it runs none: {e:#}"
+            )),
+        }
+    }
+
+    /// Why no run starts; `None` where one may.
+    fn why(&self) -> Option<&str> {
+        match self {
+            Found::None(why) => Some(why),
+            Found::Unlooked | Found::Way(_) => None,
+        }
+    }
+}
+
+/// The tests' way to have a `sluice host` they start hold no run: sluice's
+/// gate runs them in a sandbox, and macOS starts none inside another. Only
+/// a build with debug assertions reads it, so no release of sluice does.
+pub const TESTS_HOLD_NONE_VAR: &str = "SLUICE_TESTS_HOLD_NONE";
+
+/// Find how this computer holds a run from its credentials, as the process
+/// that starts its runs begins. The error says why it cannot: its caller
+/// says so, and no run starts ([`unheld`]).
 pub fn prepare() -> Result<()> {
-    let way = way(&Programs::of_command()?)?;
-    let _ = WAY.set(way);
-    Ok(())
+    if cfg!(debug_assertions) && std::env::var_os(TESTS_HOLD_NONE_VAR).is_some() {
+        return Ok(());
+    }
+    let found = Found::of(Programs::of_command().and_then(|programs| way(&programs)));
+    let why = found.why().map(str::to_string);
+    *FOUND.locked() = found;
+    why.map_or(Ok(()), |why| bail!("{why}"))
+}
+
+/// Why this computer starts no run on `machine`: it cannot hold one from its
+/// credentials. `None` where it can, and on a machine made for the one run.
+/// It looks again each time while it cannot, so what a person installs is
+/// found with no restart.
+pub fn unheld(machine: Machine, programs: &Programs) -> Option<String> {
+    if machine == Machine::RunsOwn {
+        return None;
+    }
+    let mut found = FOUND.locked();
+    if found.why().is_some() {
+        *found = Found::of(way(programs));
+    }
+    found.why().map(str::to_string)
+}
+
+/// bubblewrap's program in a folder of `path`, a `PATH`. The error names
+/// what is missing and what installs it.
+fn bwrap_on(path: &std::ffi::OsStr) -> Result<PathBuf> {
+    std::env::split_paths(path)
+        .map(|folder| folder.join("bwrap"))
+        .find(|p| p.is_file())
+        .context(
+            "`bwrap` is missing from sluice's PATH; the system's package `bubblewrap` installs \
+             it, and sluice's NixOS module does",
+        )
 }
 
 /// The way that a command which does nothing ran in.
@@ -694,10 +778,7 @@ fn way(programs: &Programs) -> Result<Way> {
         return Ok(Way::Seatbelt);
     }
     if cfg!(target_os = "linux") {
-        let bwrap = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .map(|folder| folder.join("bwrap"))
-            .find(|p| p.is_file())
-            .context("bubblewrap (bwrap) is not on the PATH")?;
+        let bwrap = bwrap_on(&std::env::var_os("PATH").unwrap_or_default())?;
         let mut command = programs.command(&bwrap);
         command.args(BUBBLEWRAP).args(["--", "/bin/sh", "-c", ":"]);
         tried(command).with_context(|| format!("{} runs nothing here", bwrap.display()))?;
@@ -826,6 +907,35 @@ mod tests {
                 kept.hold(Machine::RunsOwn, &file, None).unwrap(),
                 Vec::<String>::new()
             );
+        })
+    }
+
+    /// A computer that cannot hold a run starts nothing of a repository's:
+    /// the hold is an error that names what is missing and what installs it.
+    /// A machine made for the one run is asked for no hold.
+    #[test]
+    fn a_computer_that_cannot_hold_a_run_starts_none() {
+        crate::in_kit(|kit, _| {
+            let folder = kit.state().join("programs");
+            std::fs::create_dir_all(&folder).unwrap();
+            let found = Found::of(bwrap_on(folder.as_os_str()).map(Way::Bubblewrap));
+            let why = "this computer cannot keep its credentials from the checks, so it runs \
+                       none: `bwrap` is missing from sluice's PATH; the system's package \
+                       `bubblewrap` installs it, and sluice's NixOS module does";
+            assert_eq!(found.why(), Some(why));
+            let file = kit.state().join("credentials.sb");
+            let kept = kept(Path::new("/no-such-folder/me"));
+            let hold = |found: &Found, machine| kept.hold_as(found, machine, &file, None);
+            let refused = hold(&found, Machine::Shared).unwrap_err();
+            assert_eq!(refused.to_string(), why);
+            assert!(hold(&found, Machine::RunsOwn).unwrap().is_empty());
+
+            // Once it is there, a run is held by it.
+            std::fs::write(folder.join("bwrap"), "").unwrap();
+            let found = Found::of(bwrap_on(folder.as_os_str()).map(Way::Bubblewrap));
+            assert_eq!(found.why(), None);
+            let words = hold(&found, Machine::Shared).unwrap();
+            assert_eq!(words[0], folder.join("bwrap").to_string_lossy());
         })
     }
 

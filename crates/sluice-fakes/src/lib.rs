@@ -454,6 +454,9 @@ struct Inner {
     /// What each host lacks of what a run asks of it, by host, as the
     /// check seam's look at the host says it.
     unmet: BTreeMap<String, String>,
+    /// Why each host cannot keep its credentials from a run, by host, as the
+    /// check seam's look says it.
+    unheld: BTreeMap<String, String>,
     /// Every look at what a host lacks, by the host that looked, in order.
     looks: Vec<String>,
     /// The system each host runs, by host, as the link Nix keeps for the
@@ -1916,6 +1919,17 @@ impl World {
         match why {
             Some(w) => inner.unmet.insert(host, w.into()),
             None => inner.unmet.remove(&host),
+        };
+    }
+
+    /// From now, this world's host cannot keep its credentials from a run,
+    /// for `why`, as its look says of every run; with `None`, it can again.
+    pub fn unheld(&self, why: Option<&str>) {
+        let mut inner = self.0.locked();
+        let host = inner.host.clone();
+        match why {
+            Some(w) => inner.unheld.insert(host, w.into()),
+            None => inner.unheld.remove(&host),
         };
     }
 
@@ -5379,6 +5393,9 @@ impl Tests for FakeTests {
             if let Some(why) = inner.memory_unmet.get(&host) {
                 return Ok(Some(why.clone()));
             }
+        }
+        if let Some(why) = inner.unheld.get(&host) {
+            return Ok(Some(why.clone()));
         }
         if !limits.docker {
             return Ok(None);

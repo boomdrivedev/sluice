@@ -57,13 +57,20 @@ trust = ["confined", "sandbox"]   # which results satisfy the branch
 - No test reaches a credential of the host, under either executor: a key,
   a sign-in, the system's key store or an agent. A test that needs one gets
   a read-only one made for it, by `[[credentials.give]]` in the host's file.
-  On Linux the host needs bubblewrap (`bwrap`) for this.
+  On Linux the host needs `bwrap` for this, from the system's package
+  `bubblewrap`: without it the host runs no test, and `sluice exec` and
+  `sluice status` say so.
 - That does not cover a container engine: a container may mount any path of
   the host. Tests reach the engine with `docker = true`, and without it
   under `kind = "open"`, or in the sandbox with `network` unset or `true`.
   Nor does it cover what `[preview] command` hands to an engine or a
-  process manager, or what an open run writes. Say so to the person who
-  sets the repository up, before they choose one of these.
+  process manager, or what an open run writes: whatever its user can. Say
+  so to the person who sets the repository up, before they choose one of
+  these.
+- A host that keeps a release key runs every repository's tests with
+  `kind = "sandbox"`, `network = "localhost"` or `false`, and no
+  `docker = true`. An open run can write what its user can and reach the
+  container engine and other servers' sockets.
 
 ## Verify
 
