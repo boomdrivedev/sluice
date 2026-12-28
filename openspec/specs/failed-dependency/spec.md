@@ -137,12 +137,12 @@ with why, blame nobody, and test the combination again (114, 115).
 ### Requirement: A check whose dependency could not run has no result
 
 When the task runner skipped a required check because a task it depends
-on exited with a code the branch's `[tests] not_run` lists, and no task
-it depends on ran and failed, sluice SHALL record no result for the
-check or for the task, list the check as not run, saying which task
-could not run and why, blame nobody, and test the combination again
-(114, 115). A required check the runner skipped for any other reason
-SHALL read as missing, as before (15).
+on exited with a code the branch's `[tests] not_run` lists or was ended
+by a signal, and no task it depends on ran and failed, sluice SHALL
+record no result for the check or for the task, list the check as not
+run, saying which task has no outcome and why, blame nobody, and test
+the combination again (114, 115). A required check the runner skipped
+for any other reason SHALL read as missing, as before (15).
 
 #### Scenario: The dependency's exit is a not-run exit
 

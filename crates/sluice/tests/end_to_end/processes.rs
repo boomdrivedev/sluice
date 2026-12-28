@@ -21,13 +21,10 @@ use weir_resident::kit::Kit;
 
 use crate::support;
 
-/// The number the file at `path` holds.
+/// The number the file at `path` begins with.
 fn number(path: &Path) -> i32 {
-    std::fs::read_to_string(path)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap()
+    let text = std::fs::read_to_string(path).unwrap();
+    text.split_whitespace().next().unwrap().parse().unwrap()
 }
 
 /// Whether no process of the group `pgid` is left.
@@ -245,7 +242,13 @@ fn the_run_supervisor_against_real_processes() {
         // A command that leaves a process behind and exits 0.
         r.start(
             "p2",
-            &watched(&place, "sleep 300 & echo $! > left; exit 0"),
+            &watched(
+                &place,
+                &format!(
+                    "cat '{}' > watch; sleep 300 & echo $! > left; exit 0",
+                    r.dir("p2").join("watch.pgid").display()
+                ),
+            ),
             unroomed(),
         )
         .unwrap();
@@ -258,7 +261,11 @@ fn the_run_supervisor_against_real_processes() {
             "{left} outlived its run"
         );
         assert!(group_gone(number(&r.dir("p2").join("pgid"))));
-        assert!(group_gone(number(&r.dir("p2").join("watch.pgid"))));
+        assert!(group_gone(number(&place.join("watch"))));
+        assert!(
+            !r.dir("p2").join("watch.pgid").exists(),
+            "the ended watch is still named"
+        );
 
         // A run over its limit, every member of it ignoring `SIGTERM`.
         let ignores = "trap '' TERM; sleep 300 & sleep 300; wait";
@@ -268,6 +275,78 @@ fn the_run_supervisor_against_real_processes() {
         assert!(e.timed_out && !e.passed(), "{e:?}");
         assert_eq!(e.signal, Some(libc::SIGKILL), "{e:?}");
         assert!(group_gone(number(&r.dir("p3").join("pgid"))));
+    });
+}
+
+/// A release ends only what its run started: a file that names, by its
+/// number alone, the group of a living process that the run did not start
+/// ends nothing, be it the run's group or its watch's.
+#[test]
+fn a_release_ends_no_group_that_its_run_did_not_start() {
+    support::in_kit(|kit| {
+        let dir = support::folder(&kit, "e2e-stranger");
+        let place = dir.join("place");
+        std::fs::create_dir_all(&place).unwrap();
+        let r = runs(&kit, &dir);
+        let direct = weir_resident::children::Direct::new(kit.state()).unwrap();
+        let mut sleep = std::process::Command::new("/bin/sleep");
+        sleep.arg("300");
+        let mut stranger = direct
+            .start(weir_resident::children::Call::new(
+                "stranger",
+                sleep,
+                std::time::Duration::from_secs(300),
+            ))
+            .unwrap();
+        for file in ["pgid", "watch.pgid"] {
+            let run = r.dir("p1");
+            std::fs::create_dir_all(&run).unwrap();
+            let req = serde_json::to_vec(&request(&place, "true", None)).unwrap();
+            std::fs::write(run.join("request.json"), req).unwrap();
+            std::fs::write(run.join(file), format!("{}\n", stranger.pid())).unwrap();
+            r.remove("p1").unwrap();
+            assert!(!run.exists());
+            assert!(
+                stranger.try_wait().unwrap().is_none(),
+                "the release ended a process by the number in {file}"
+            );
+        }
+        stranger.end().unwrap();
+    });
+}
+
+/// A run whose supervisor was killed, and whose group's first process has
+/// ended since, leaves a process that its release still finds and ends, by
+/// what the supervisor wrote down of the group while it ran.
+#[test]
+fn a_release_ends_what_is_left_of_a_group_whose_first_process_ended() {
+    use nix::sys::signal::Signal::SIGKILL;
+    support::in_kit(|kit| {
+        support::reports_changed_files(&kit, kit.state(), support::REPORTED_WITHIN);
+        let dir = support::folder(&kit, "e2e-lost");
+        let place = dir.join("place");
+        std::fs::create_dir_all(&place).unwrap();
+        let r = runs(&kit, &dir);
+        let script = "sleep 300 & echo $! > left.part && mv left.part left; wait";
+        r.start("p1", &request(&place, script, None), unroomed())
+            .unwrap();
+        let named = r.dir("p1").join("pgid");
+        support::until_path(&kit, &named, true);
+        support::until_path(&kit, &place.join("left"), true);
+        let (pgid, left) = (number(&named), number(&place.join("left")));
+        support::Watched::new(&kit).until_holds(&named, &format!("\n{left} "));
+        kill(Pid::from_raw(number(&r.dir("p1").join("lock"))), SIGKILL).unwrap();
+        kill(Pid::from_raw(pgid), SIGKILL).unwrap();
+        // Its lock goes with the supervisor, and the pid with its reaping.
+        let lock = File::open(r.dir("p1").join("lock")).unwrap();
+        lock.lock().unwrap();
+        drop(lock);
+        while kill(Pid::from_raw(pgid), None).is_ok() {
+            std::thread::yield_now();
+        }
+        assert!(!group_gone(pgid), "the process left in the group runs");
+        r.remove("p1").unwrap();
+        assert!(group_gone(pgid), "what was left outlived its place");
     });
 }
 

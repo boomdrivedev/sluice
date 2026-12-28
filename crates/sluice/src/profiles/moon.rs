@@ -16,8 +16,8 @@
 //! out a `cleanup` one, which moon runs after its task and never skips the
 //! task for. A target moon skipped for a task it depends on that ran and
 //! failed is failed by that task, whose result the report gives under its
-//! own key; one skipped for a task that exited as `[tests] not_run` names is
-//! not run; any other is left without a result. In a run its time limit
+//! own key; one skipped for a task that exited as `[tests] not_run` names, or
+//! that a signal ended, is not run; any other is left without a result. In a run its time limit
 //! ended nothing is read through a dependency.
 //!
 //! Before any moon command, the working copy is equipped by the check
@@ -43,7 +43,9 @@ use sluice_seams::{
     Source, TaskProgress, TaskResult, TaskState, TasksHeld, Through,
 };
 
-use super::checks::{cold_tests, failed, judged, not_run_reason, printed, Context, Plan};
+use super::checks::{
+    cold_tests, failed, judged, not_run_reason, printed, signalled_reason, Context, Plan,
+};
 
 /// The run report, relative to the place.
 const REPORT: &str = ".moon/cache/runReport.json";
@@ -99,6 +101,12 @@ pub struct Read {
     /// The checks it did not judge, a check whose dependency could not run
     /// among them.
     pub not_run: Vec<NotRun>,
+    /// The checks a signal ended, and those moon skipped for a task one
+    /// ended, which the run did not judge either
+    /// (`a-check-the-run-did-not-judge-has-no-outcome`). Apart from
+    /// `not_run`, since a run its time limit or the memory killer ended
+    /// says so of them itself.
+    pub signalled: Vec<NotRun>,
     /// The result of each task a check of `failed_by` was failed by that
     /// is no check of the run, each once.
     pub dependencies: Vec<TaskResult>,
@@ -472,7 +480,8 @@ impl Moon {
 
     /// Each required target's result from moon's run report: a task that
     /// ran, `Ran` with its outcome; one answered from the cache, `Replayed`;
-    /// one that failed with an exit `not_run` names, not run. A target with
+    /// one that failed with an exit `not_run` names, not run; one a signal
+    /// ended, signalled. A target with
     /// no result of its own is read through `deps`, what the plan kept of
     /// each target's dependencies: failed by the tasks it depends on that
     /// ran and failed, then not run where one could not run, then no result
@@ -1286,6 +1295,9 @@ struct Action<'a> {
     /// The last try's exit: a retried task's last try is the one that
     /// judged it.
     exit: Option<i32>,
+    /// The last try's status: `timed-out` where the task's own time limit
+    /// ended it, which gives no exit either.
+    tried: Option<&'a str>,
     tries: usize,
     took_ms: Option<u64>,
 }
@@ -1322,6 +1334,7 @@ impl<'a> Action<'a> {
                 .next_back()
                 .and_then(|o| o["meta"]["exitCode"].as_i64())
                 .and_then(|c| i32::try_from(c).ok()),
+            tried: executions().next_back().and_then(|o| o["status"].as_str()),
             tries: executions().count(),
             took_ms: report_ms(&action["duration"]),
         })
@@ -1355,24 +1368,40 @@ impl<'a> Action<'a> {
             .filter(|c| not_run.contains(c))
     }
 
+    /// Why this was not judged, where a signal ended its last try: moon
+    /// gives a fail with no exit, or with the exit a shell between them
+    /// gives for the signal. A task its own time limit ended is a fail,
+    /// and so is every other exit.
+    fn signalled(&self) -> Option<String> {
+        if self.status != Some("failed") || self.tried != Some("failed") {
+            return None;
+        }
+        signalled_reason(
+            self.exit,
+            "moon reports a fail with no exit, as for a check that a signal ended",
+        )
+    }
+
     /// It ran and failed, with a hash, a failure moon allows not and one
-    /// that could not run not.
+    /// that could not run or that a signal ended not.
     fn failed(&self, not_run: &[i32]) -> bool {
         self.status == Some("failed")
             && !self.allow_failure
             && self.hash.is_some()
             && self.could_not_run(not_run).is_none()
+            && self.signalled().is_none()
     }
 }
 
 /// What a run report says of `targets`, and of the run. Only `RunTask(…)`
 /// actions are checks: a `wait` dependency's `RunPersistentTask(…)` is a
 /// helper. A target moon skipped, with no result of its own and not one that
-/// failed with an exit `not_run` names, is read through its dependencies in
-/// `deps`, both kinds of action alike: failed by those that ran and failed,
-/// each that is no target giving its result to `dependencies` once;
-/// otherwise not run, naming the first that could not run; otherwise left
-/// without a result. A target the report does not name as skipped, one moon
+/// failed with an exit `not_run` names or that a signal ended, is read
+/// through its dependencies in `deps`, both kinds of action alike: failed by
+/// those that ran and failed, each that is no target giving its result to
+/// `dependencies` once; otherwise not run, naming the first that could not
+/// run; otherwise signalled, naming the first that a signal ended; otherwise
+/// left without a result. A target the report does not name as skipped, one moon
 /// keeps out of its CI mode among them, was skipped for nothing it depends
 /// on, and an empty `deps`, as a run its time limit ended is read with,
 /// reads nothing through a dependency.
@@ -1412,7 +1441,18 @@ fn read_report(
                     });
                     continue;
                 }
-                None => (Outcome::Fail, false),
+                None => match a.signalled() {
+                    Some(reason) => {
+                        read.signalled.push(NotRun {
+                            task: a.target.to_string(),
+                            reason,
+                            key: None,
+                            file: None,
+                        });
+                        continue;
+                    }
+                    None => (Outcome::Fail, false),
+                },
             },
             Some("cached" | "cached-from-remote") => (Outcome::Pass, true),
             _ => continue,
@@ -1422,7 +1462,8 @@ fn read_report(
     }
     for target in targets {
         let judged = read.tasks.iter().any(|t| &t.task == target)
-            || read.not_run.iter().any(|n| &n.task == target);
+            || read.not_run.iter().any(|n| &n.task == target)
+            || read.signalled.iter().any(|n| &n.task == target);
         let skipped = actions
             .iter()
             .rfind(|a| !a.persistent && a.target == target)
@@ -1467,11 +1508,25 @@ fn read_report(
                 key: None,
                 file: None,
             });
+            continue;
+        }
+        if let Some((a, why)) = theirs
+            .iter()
+            .filter(|a| !a.allow_failure)
+            .find_map(|a| a.signalled().map(|w| (a, w)))
+        {
+            read.signalled.push(NotRun {
+                task: target.clone(),
+                reason: format!("its dependency {} has no outcome: {why}", a.target),
+                key: None,
+                file: None,
+            });
         }
     }
     // In target order, whatever order moon ran them in.
     read.tasks.sort_by(|a, b| a.task.cmp(&b.task));
     read.not_run.sort_by(|a, b| a.task.cmp(&b.task));
+    read.signalled.sort_by(|a, b| a.task.cmp(&b.task));
     read.dependencies.sort_by(|a, b| a.task.cmp(&b.task));
     read.failed_by.sort_by(|a, b| a.task.cmp(&b.task));
     read
@@ -3585,6 +3640,7 @@ mod tests {
     fn nothing(r: &Read) -> bool {
         r.tasks.is_empty()
             && r.not_run.is_empty()
+            && r.signalled.is_empty()
             && r.failed_by.is_empty()
             && r.dependencies.is_empty()
     }
@@ -3743,6 +3799,62 @@ mod tests {
                 file: None,
             }]
         );
+    }
+
+    /// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`: a check
+    /// that a signal ended has no outcome, in each form moon 2.6.1 and 2.6.6
+    /// report it, and one that its own time limit ended, that found no
+    /// program or that gave any other exit is a fail.
+    #[test]
+    fn a_check_a_signal_ended_is_not_judged() {
+        // The last try's status and exit, as moon writes them.
+        let one = |status: &str, exit: Option<i64>| {
+            let mut a = action("RunTask(a:test)", "failed", Some("a1"), &[1]);
+            let last = &mut a["operations"][1];
+            last["status"] = status.into();
+            match exit {
+                Some(code) => last["meta"]["exitCode"] = code.into(),
+                None => {
+                    last["meta"].as_object_mut().unwrap().remove("exitCode");
+                }
+            }
+            a
+        };
+        let deps: &[(&str, &[&str])] = &[("b:test", &["a:test"])];
+        for (exit, seen) in [
+            (None, "a fail with no exit"),
+            (Some(130), "exited 130"),
+            (Some(137), "exited 137"),
+            (Some(143), "exited 143"),
+        ] {
+            let report = run_report(vec![one("failed", exit), skipped("b:test")]);
+            let r = read(&report, &["a:test", "b:test"], deps, &[]);
+            assert!(r.tasks.is_empty() && r.not_run.is_empty(), "{r:?}");
+            assert!(r.failed_by.is_empty() && r.dependencies.is_empty(), "{r:?}");
+            let [a, b] = r.signalled.as_slice() else {
+                panic!("{r:?}");
+            };
+            assert_eq!((a.task.as_str(), b.task.as_str()), ("a:test", "b:test"));
+            assert!(a.reason.contains(seen), "{}", a.reason);
+            assert!(a.reason.ends_with("it was not judged"), "{}", a.reason);
+            assert_eq!(
+                b.reason,
+                format!("its dependency a:test has no outcome: {}", a.reason)
+            );
+        }
+        for (status, exit) in [
+            ("timed-out", None),
+            ("failed", Some(127)),
+            ("failed", Some(1)),
+            ("failed", Some(101)),
+            ("failed", Some(139)),
+        ] {
+            let report = run_report(vec![one(status, exit), skipped("b:test")]);
+            let r = read(&report, &["a:test", "b:test"], deps, &[]);
+            assert_eq!(named(&r.tasks), [("a:test", "a1", Outcome::Fail)]);
+            assert!(r.signalled.is_empty() && r.not_run.is_empty(), "{r:?}");
+            assert_eq!(by(&r), [("b:test", vec!["a:test"])]);
+        }
     }
 
     /// One dependency that failed outweighs another that could not

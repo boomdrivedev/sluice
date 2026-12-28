@@ -315,8 +315,9 @@ it**; sluice has already checked the entries ahead passed on their own.
    why, open the one after `log of the run:` (`run_logs[].log`): what the
    whole run printed, the task runner's own lines included. `no log of
    the run` means what the run printed was gone before sluice read it.
-2. Reproduce in your worktree with `sluice exec <branch>`, the same tests
-   under the same limits. If `sluice exec` itself goes wrong, find out why
+2. Reproduce in your worktree with `sluice exec <branch> -- <command>`, the
+   repository's own command for the failed test alone, under the same
+   limits. If `sluice exec` itself goes wrong, find out why
    and tell the user; don't route around it.
 3. Fix, commit, submit again.
 
@@ -353,7 +354,7 @@ Pick the form by what you want from the run:
 1. **While iterating**, run the targets you touched through sluice:
 
    ```sh
-   sluice exec main -- moon run catalog:test     # or: -- moon run :test --affected, -- npm test
+   sluice exec main -- moon run catalog:test     # or: -- npm test
    ```
 
    It covers uncommitted edits, uses moon's cache, records nothing, and is
@@ -361,9 +362,16 @@ Pick the form by what you want from the run:
    counts its cost against the host's allocation with every repository's
    queue, waits while the host is full, and gives your worktree
    ports no other worktree holds. Run suites this way, so the sessions on
-   one host take turns rather than all running at once; a quick, narrow
-   call, such as a type check or one unit test, can run directly.
-2. **Before submitting**, to get the gate's own verdict early: commit, then
+   one host take turns rather than all running at once.
+2. **Before you end**, run the quick checks of each project you changed, and
+   of no other: its format, its lint and its type check, and the tests of
+   what you changed, each as
+   `sluice exec <branch> -- <the repository's own command>`. A formatter runs
+   by itself. The merge queue runs every check that the merge requires, so
+   never run `sluice exec <branch>` with no command after it, unless your
+   task is to verify a change.
+3. **When your task is to verify a change**, to get the gate's own verdict
+   early: with the work committed, run
 
    ```sh
    sluice exec main
@@ -379,7 +387,7 @@ Pick the form by what you want from the run:
    replay sluice holds no pass for runs again in the same command, so what
    it says is what the gate would read. Commit first: only a run of a
    clean worktree is recorded.
-3. **Whether that run saves the submission any work** depends on the
+4. **Whether that run saves the submission any work** depends on the
    branch's `trust` in `.config/sluice.toml`. It is recorded, as an `open`
    run, only when the worktree holds exactly its head. A submission reuses
    it only when the branch trusts `"open"` and has not moved since. Without

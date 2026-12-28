@@ -337,7 +337,6 @@ impl Watched {
         }
     }
 
-    #[cfg(feature = "tools")]
     /// Blocks until the file `path`, under the kit's state folder, holds
     /// `words`.
     pub fn until_holds(&self, path: &Path, words: &str) {

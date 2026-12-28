@@ -4,8 +4,9 @@
 
 | you want | run | what it does |
 |---|---|---|
-| a fast loop while editing | `sluice exec <branch> -- moon run <project:task>` (or `-- moon run :test --affected`, `-- npm test`) | your command with the worktree's ports, `SLUICE_TMP`, the host's even share of cores and the branch's limits; moon's cache applies; uncommitted edits count; nothing recorded |
-| the gate's verdict before submitting | `sluice exec <branch>`, committed first so it is recorded | the branch's required tasks your own changes affect since your worktree left the branch, your uncommitted and untracked files included, and their dependents (`moon query tasks --affected --downstream deep`, every required task if `.moon/` or a `moon.yml` of yours changed); a task sluice passed on the same files is replayed, and a replay sluice holds no pass for runs again; recorded when the worktree is clean |
+| a fast loop while editing | `sluice exec <branch> -- moon run <project:task>` (or `-- npm test`) | your command with the worktree's ports, `SLUICE_TMP`, the host's even share of cores and the branch's limits; moon's cache applies; uncommitted edits count; nothing recorded |
+| the quick checks before you end | `sluice exec <branch> -- <the repository's own command>`, once for each | the format, the lint and the type check of each project you changed, and of no other, and the tests of what you changed; a formatter runs by itself; the merge queue runs every check that the merge requires |
+| the gate's verdict, only when your task is to verify a change | `sluice exec <branch>`, committed first so it is recorded | the branch's required tasks your own changes affect since your worktree left the branch, your uncommitted and untracked files included, and their dependents (`moon query tasks --affected --downstream deep`, every required task if `.moon/` or a `moon.yml` of yours changed); a task sluice passed on the same files is replayed, and a replay sluice holds no pass for runs again; recorded when the worktree is clean |
 | to know whether that saves the submission work | read the branch's `trust` | reused only on a branch that trusts `"open"` that has not moved since; otherwise feedback only |
 
 Affected-only is the whole gate: a task's key is the task and a hash of its

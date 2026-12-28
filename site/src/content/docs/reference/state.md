@@ -41,7 +41,9 @@ this host needs:
   in each run directory:
     request.json       what to run, where, with which environment and limits
     lock               held by the run's supervisor for as long as the run is going
-    pgid               the run's process group, so the whole of it can be ended
+    pgid               the run's process group, so the whole of it can be ended;
+                       when each of its processes started and the machine's boot,
+                       so a later group given the same number never is
     out.log            what the run printed
     out.times          when out.log grew: its length and the time, at most once a second
     result.json        how the run ended, once it has
@@ -51,7 +53,8 @@ this host needs:
                        refused the run, kept from before the run starts
                        until a second after it ends
     watch.err          what the program that keeps them said
-    watch.pgid         that program's process group, ended with the run
+    watch.pgid         that program's process group, as pgid names the run's,
+                       ended with the run, and this file removed with it
     watch-error        written when that program wasn't ready as the run
                        started: what it said and how it ended
 ```
