@@ -86,9 +86,9 @@ does, with three differences:
 - **The targets.** sluice runs the tasks the branch's `require` names
   that the combination affects, with everything that depends on them, where
   `moon ci` runs every affected task.
-- **Base and head.** sluice sets `MOON_BASE` and `MOON_HEAD` to the
+- **The change.** sluice hands moon the files that differ between the
   branch's tested revision and the combination, so moon never has to
-  guess them from a CI provider.
+  guess a base and a head from a CI provider.
 - **No sharding.** sluice splits work by system and host, never with
   `--job`.
 
@@ -1131,7 +1131,11 @@ first signs the run's result, then pushes, and only then records the run. The
 folder holds:
 
 - each file that a passed check of the run made, named by the check's key.
-  With moon, that is the archive of a task that declares `outputs`.
+  With moon, that is the archive of a task that declares `outputs`. The
+  archive also holds what the check printed, as it printed it: sluice takes
+  no secret and no path out of it. On a computer, that can be the name of
+  its user or a value of its surroundings. So whoever can read the cache can
+  read it.
 - `signed-result.json`, the run's signed result, which names each file with
   its SHA-256.
 

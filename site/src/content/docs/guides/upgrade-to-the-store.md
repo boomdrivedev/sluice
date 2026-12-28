@@ -111,6 +111,20 @@ host process start afresh as the new one, whatever is queued.
     it read of a branch by the branch's version, and the versions begin
     again.
 
+## Move every computer and the pool's action together
+
+This holds for every repository, whatever its policy says of a
+[`[cache]`](/reference/configuration/#cache-the-push-of-a-runs-files). Every
+computer that serves the repository, and the `action` of its
+[pool](/guides/pools/#github-actions), move to this version at once.
+
+This sluice names the files of each passed test in the result it signs, on a
+branch that pushes nothing too. An older sluice doesn't take such a result.
+If one runs the queue, it reads the good run of a newer one as signed by
+nobody, and blames the submission. One required test that makes files, such
+as a site's build, is enough for that. An older sluice also reads a
+`sluice check --again` as a plain `sluice check`.
+
 ## Name the push, in this order
 
 Skip this if your policy has no
