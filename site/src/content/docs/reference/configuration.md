@@ -222,21 +222,29 @@ also lets the run write moon's task archives, the checkout's
 
 #### What no test may reach
 
-A test never reads a credential of the computer it runs on, under any
-executor: not an SSH or GPG key, not a cloud's, a registry's or a
+A test is kept from the credentials of the computer it runs on, under any
+executor: it reads not an SSH or GPG key, not a cloud's, a registry's or a
 forge's sign-in, not a browser's cookies, and nothing in the system's
 key store. It reaches no agent that holds keys, `ssh-agent` or
-`gpg-agent`, and gets no variable that names one. No policy opens one. The same holds for what
-[equips the checkout](#equipping-a-checkout) and for the release
-command, since they run the repository's own code too. sluice's one list
-of these places, with the reason for each, is
+`gpg-agent`, and gets no variable that names one. No policy opens one.
+The same holds for all else that sluice runs of a repository's own code:
+what [equips the checkout](#equipping-a-checkout), a command given to
+`sluice exec`, a server kept up in a worktree among them, a
+[preview's command](#preview-a-running-copy-of-a-landed-revision) and the
+release command. sluice's one list of these places, with the reason for
+each, is
 [`credentials.rs`](https://github.com/agentplot/sluice/blob/main/crates/sluice/src/credentials.rs).
 
 Toolchains, caches, the checkout and the network are as the policy and
 the host say. A dependency that only a signed-in person can fetch isn't
-fetched. On macOS, a test can't have a system service start a program
-for it either, as `open` and `launchctl` do, and a tool that starts a
-sandbox of its own can't: macOS allows none inside another.
+fetched. On macOS, a test can't have a system service or another app
+start a program for it either, as `open`, `launchctl` and `osascript` do,
+and a tool that starts a sandbox of its own can't: macOS allows none
+inside another. Nor can it move, remove or copy whole a folder that holds
+one of these places, such as `~/.config`. No program that runs as root for
+its caller starts in a run, such as `sudo`, but for macOS's `ps` under the
+open executor. A test that needs an `ssh-agent` starts one of its own at a
+socket in its scratch directory: `ssh-agent -a "$SLUICE_TMP/agent.sock"`.
 
 sluice's own fetches, pushes and signatures are no test, and keep the
 keys they need.
@@ -248,16 +256,39 @@ repository's tests a credential that was made for them:
 On macOS, a test that reaches for one gets the system's refusal, and
 sluice says so beside its fail, by the credential's name and never its
 path or content: `the run reached for a credential of this computer, which
-no check is given: the keys of ssh (by git)`. On Linux, sluice uses
+no check is given: the keys of ssh (by git)`. It then names
+[`[[credentials.give]]`](#credentials), the way to give a test its own.
+On Linux, sluice uses
 bubblewrap (`bwrap`), which it finds on its `PATH`: the test finds each
 place empty and sees only its own processes, and no report names what it
 looked for.
 
 A computer that can't keep a run from its credentials, such as a Linux
 host with no `bwrap`, says so once in the host process's log as it
-starts, and its runs go on without it. With
-[`docker = true`](#executor-what-the-tests-may-touch), a container may
-mount any path of the host, a credential's too.
+starts, and its runs go on without it.
+
+This does not cover:
+
+- **A container engine.** A container may mount any path of the host, a
+  credential's too. A run reaches the host's engine with
+  [`docker = true`](#executor-what-the-tests-may-touch), and also without
+  it under the open executor, or in the sandbox where `network` is unset
+  or `true`.
+- **What a preview hands off.** `[preview] command` is kept from the
+  credentials, but what it hands to a container engine or a process
+  manager runs outside sluice. On Linux, a process that the command itself
+  leaves running ends with it.
+- **A server of yours that runs commands for whoever asks**, such as a
+  terminal multiplexer's or a compile server's.
+- **What a run writes.** The open executor holds no write, to the files
+  your own programs start from included. Run the tests of code that you
+  don't trust in the sandbox.
+- **A credential that lies elsewhere**: in a folder that a tool's own
+  variable moved, such as `CARGO_HOME`, or inside a file of ordinary
+  settings, such as an access token in `nix.conf`. Name a folder of its own
+  in `[credentials] keep`, and keep no token among settings.
+- **On Linux, a file made or replaced after the run began.** sluice covers
+  what is there as the run starts.
 
 Some executors cannot hold every limit: the open executor cannot keep a
 run off the network, and the sandbox on macOS holds no `memory` limit.
@@ -283,7 +314,9 @@ not passed, and each test says why.
 What brings a [preview](/guides/previews/) up. Read from the
 revision being previewed, since it describes that revision's stack;
 what its command may use and reach, `[executor]` and the time limit,
-comes from the branch's current revision. With no `[preview]` table,
+comes from the branch's current revision. The command is kept from the
+[computer's credentials](#what-no-test-may-reach), and what it hands off
+is not. With no `[preview]` table,
 `sluice preview` refuses the revision.
 
 | key | values | meaning |

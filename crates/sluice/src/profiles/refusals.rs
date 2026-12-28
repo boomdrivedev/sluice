@@ -78,9 +78,14 @@ fn after_duplicates(report: &str) -> &str {
         .unwrap_or(report)
 }
 
+/// How a check gets a credential of its own.
+const OWN: &str = "a check that needs one gets its own, made for it and only to read, by \
+                   [[credentials.give]] in the computer's settings";
+
 /// What the run was refused. A credential of the computer that `kept` names
 /// comes first, by its name alone, with the program that reached for it and
-/// never where it lies or what it holds; then whatever else the sandbox
+/// never where it lies or what it holds, and with how a check gets one of its
+/// own; then whatever else the sandbox
 /// refused.
 pub fn words(refusals: &[Refusal], kept: &Kept) -> String {
     let mut reached: Vec<String> = Vec::new();
@@ -98,7 +103,7 @@ pub fn words(refusals: &[Refusal], kept: &Kept) -> String {
     }
     let credentials = (!reached.is_empty()).then(|| {
         format!(
-            "the run reached for a credential of this computer, which no check is given: {}",
+            "the run reached for a credential of this computer, which no check is given: {}; {OWN}",
             reached.join(", ")
         )
     });
@@ -253,8 +258,9 @@ mod tests {
         assert_eq!(
             words(&reads, &kept),
             "the run reached for a credential of this computer, which no check is given: \
-             /keys/deploy (by cat), the system's key store (by security); sluice's sandbox \
-             refused the run file-write-create /elsewhere/x (by tool)"
+             /keys/deploy (by cat), the system's key store (by security); a check that needs \
+             one gets its own, made for it and only to read, by [[credentials.give]] in the \
+             computer's settings; sluice's sandbox refused the run file-write-create /elsewhere/x (by tool)"
         );
         assert_eq!(
             words(&[write], &kept),

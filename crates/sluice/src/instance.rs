@@ -2392,6 +2392,7 @@ mod tests {
             ("[credentials]\nopen = [\"~/.ssh\"]\n".into(), "open"),
             (give("~/.ssh/id_ed25519", "A"), "the keys of ssh"),
             (give("~/.config", "A"), "which no check reaches"),
+            (give("/etc/nix/netrc", "A"), "git's sign-ins"),
             (give("~/.acme/deploy/key", "A"), "[credentials] keep"),
             (give("reads", "A"), "must be an absolute path"),
             (give("~/.acme/reads", "PATH"), "PATH"),

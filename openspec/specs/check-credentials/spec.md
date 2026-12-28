@@ -36,6 +36,23 @@ The refusal SHALL stand over all else that the run's profile opens.
   (`one_list_is_one_text_of_the_grant_wherever_the_home_is` in
   `crates/sluice/src/credentials.rs`)
 
+### Requirement: A place is kept wherever its folder is
+
+On macOS a run SHALL neither move, remove nor copy whole a folder above a
+place of the list, and SHALL be kept from a file that comes into being
+there during the run. A folder that `XDG_CONFIG_HOME`, `XDG_DATA_HOME`,
+`XDG_CACHE_HOME` or `DOCKER_CONFIG` moved SHALL be kept where it is too.
+
+#### Scenario: A folder above a place
+
+- **WHEN** a check moves the folder that holds a place of the list, or
+  copies that folder whole
+- **THEN** it reads the place at no new path
+  (`a_check_in_the_sandbox_or_out_of_it_reaches_no_credential`), and the
+  profile names each folder above each place
+  (`the_profile_refuses_every_place_of_the_list` in
+  `crates/sluice/src/credentials.rs`)
+
 ### Requirement: No run is told where an agent is
 
 A run SHALL get no variable that names an agent which holds keys,
@@ -97,13 +114,16 @@ one that sluice or a cache sets.
 Where the system reports what it refused a run, on macOS, sluice SHALL
 say beside the fail of a check that the run reached for a credential of
 the computer, by the credential's name and the program that reached, and
-never by its path or its content.
+never by its path or its content. A place that `keep` adds is named as the
+settings give it. The words SHALL name `[[credentials.give]]` as the way
+to give a check a credential of its own.
 
 #### Scenario: A check that reads a key
 
 - **WHEN** a check fails after it was refused a file among the keys of ssh
-- **THEN** its words name the keys of ssh and the program, and not the
-  file (`a_credential_that_a_run_reached_for_is_named_and_never_shown` in
+- **THEN** its words name the keys of ssh, the program and
+  `[[credentials.give]]`, and not the file
+  (`a_credential_that_a_run_reached_for_is_named_and_never_shown` in
   `crates/sluice/src/profiles/refusals.rs`)
 
 ### Requirement: Linux holds a run with bubblewrap
@@ -112,7 +132,9 @@ On Linux, sluice SHALL start each run in bubblewrap, found on its `PATH`,
 with an empty folder over each folder of the list that is there, an empty
 file over each other file or socket of it, and a view of the run's own
 processes alone. It SHALL make nothing on the computer for a place that is
-not there. The NixOS module SHALL install bubblewrap with sluice.
+not there, so a file made or replaced during the run is not covered, and
+the reference SHALL say so. The NixOS module SHALL install bubblewrap
+with sluice.
 
 #### Scenario: What is there is hidden
 
@@ -122,11 +144,12 @@ not there. The NixOS module SHALL install bubblewrap with sluice.
   the missing path stays missing (`bubblewrap_hides_what_is_there` in
   `crates/sluice/src/credentials.rs`)
 
-### Requirement: What equips a checkout is held as its checks are
+### Requirement: All that runs a repository's own code is held
 
-Each step that equips a working copy, each question that sluice asks the
-runner there and the release command SHALL be kept from the same places,
-since each runs the repository's own code.
+Each step that equips a working copy, its setup among them, each question
+that sluice asks the runner there, a command given to `sluice exec`, a
+server kept up by one, a preview's command and the release command SHALL
+be kept from the same places, since each runs the repository's own code.
 
 #### Scenario: A toolchain
 
@@ -134,16 +157,34 @@ since each runs the repository's own code.
 - **THEN** the system refuses it, and the toolchain goes on without it
   (`a_check_in_the_sandbox_or_out_of_it_reaches_no_credential`)
 
+### Requirement: What the hold does not cover is said
+
+The configuration reference and the skill that sets a repository up SHALL
+say that the hold covers no container engine, which a run reaches with
+`docker = true` and an open run reaches without it, nor what a preview's
+command hands to an engine or a process manager, nor what an open run
+writes.
+
+#### Scenario: A repository that uses the container engine
+
+- **WHEN** a person reads what `docker = true` and `[preview]` give a run
+- **THEN** both pages say that a container may mount any path of the host,
+  and that what a preview hands off runs outside the hold
+
 ### Requirement: The open executor confines nothing else
 
 An open run that is kept from the credentials SHALL be refused nothing
-else but to have a service of the system start a program for it, which
-would run outside the hold. It SHALL be recorded as open, with the one
+else but what would take it past the hold: to have a service of the system
+or another app start a program for it, to start a program that runs as
+root for its caller, except macOS's `ps`, to start a sandbox inside
+macOS's own, and, on macOS, to move, remove or copy whole a folder above a
+credential. It SHALL be recorded as open, with the one
 grant of every open run and no claim that it was confined.
 
 #### Scenario: The tools of a check
 
-- **WHEN** a check under the open executor runs git, cargo and moon
+- **WHEN** a check under the open executor runs git, cargo and moon, and
+  `ps` on macOS
 - **THEN** each runs as before
   (`a_check_in_the_sandbox_or_out_of_it_reaches_no_credential`)
 

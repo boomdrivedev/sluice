@@ -58,6 +58,12 @@ trust = ["confined", "sandbox"]   # which results satisfy the branch
   a sign-in, the system's key store or an agent. A test that needs one gets
   a read-only one made for it, by `[[credentials.give]]` in the host's file.
   On Linux the host needs bubblewrap (`bwrap`) for this.
+- That does not cover a container engine: a container may mount any path of
+  the host. Tests reach the engine with `docker = true`, and without it
+  under `kind = "open"`, or in the sandbox with `network` unset or `true`.
+  Nor does it cover what `[preview] command` hands to an engine or a
+  process manager, or what an open run writes. Say so to the person who
+  sets the repository up, before they choose one of these.
 
 ## Verify
 

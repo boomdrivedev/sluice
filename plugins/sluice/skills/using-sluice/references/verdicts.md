@@ -234,7 +234,7 @@ On macOS, a test that reached for a credential of the computer is told so
 under either executor, by the credential's name alone:
 
 ```
-the run reached for a credential of this computer, which no check is given: the keys of ssh (by git)
+the run reached for a credential of this computer, which no check is given: the keys of ssh (by git); a check that needs one gets its own, made for it and only to read, by [[credentials.give]] in the computer's settings
 ```
 
 The cure is the test: have it make a key of its own, or work without one.

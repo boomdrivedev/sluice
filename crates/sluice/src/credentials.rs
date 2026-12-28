@@ -18,7 +18,7 @@
 //! file is held from no other run, since every open run is kept from the same
 //! places: so it is only ever a credential that reads.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -70,7 +70,11 @@ pub const LIST: &[Listed] = &[
     },
     Listed {
         name: OWN_KEYS,
-        paths: &["~/.config/sluice/app.pem", "~/.config/sluice/signing"],
+        paths: &[
+            "~/.config/sluice/app.pem",
+            "~/.config/sluice/signing",
+            "~/.config/boomdrive/app.pem",
+        ],
         why: "a check that signs as its computer could sign its own pass, and one that has the \
               app's key could move a branch",
     },
@@ -87,6 +91,9 @@ pub const LIST: &[Listed] = &[
             "$run/ssh-agent.socket",
             "$run/openssh_agent",
             "$run/gcr",
+            "~/.bitwarden-ssh-agent.sock",
+            "~/Library/Containers/com.bitwarden.desktop",
+            "$run/yubikey-agent",
         ],
         why: "it signs with each key that it holds, for any program that asks",
     },
@@ -114,6 +121,12 @@ pub const LIST: &[Listed] = &[
             "~/Library/Group Containers/2BUA8C4S2C.com.1password",
             "~/.config/Bitwarden CLI",
             "~/Library/Application Support/Bitwarden CLI",
+            "~/.config/1Password",
+            "~/.config/gopass",
+            "~/.local/share/gopass",
+            "~/.lpass",
+            "~/.local/share/lpass",
+            "~/.doppler",
             "~/.vault-token",
         ],
         why: "it opens every other sign-in of the person",
@@ -123,8 +136,12 @@ pub const LIST: &[Listed] = &[
         paths: &[
             "~/.git-credentials",
             "~/.config/git/credentials",
+            "~/.git-credential-cache",
+            "~/.cache/git/credential",
+            "~/.gcm",
             "~/.netrc",
             "~/.config/nix/netrc",
+            "/etc/nix/netrc",
         ],
         why: "they push as the person",
     },
@@ -135,6 +152,9 @@ pub const LIST: &[Listed] = &[
             "~/.config/glab-cli/config.yml",
             "~/Library/Application Support/glab-cli/config.yml",
             "~/.config/hub",
+            "~/.config/tea",
+            "~/Library/Application Support/tea",
+            "~/.subversion/auth",
         ],
         why: "it writes to every repository that the person can write to",
     },
@@ -156,6 +176,24 @@ pub const LIST: &[Listed] = &[
             "~/.terraformrc",
             "~/.pulumi/credentials.json",
             "~/.config/cachix",
+            "~/.config/attic",
+            "~/.tofurc",
+            "~/.config/opentofu",
+            "~/.config/rclone",
+            "~/.s3cfg",
+            "~/.boto",
+            "~/.cloudflared",
+            "~/.config/hcloud",
+            "~/.config/scw",
+            "~/.config/configstore/firebase-tools.json",
+            "~/.local/share/com.vercel.cli",
+            "~/Library/Application Support/com.vercel.cli",
+            "~/.config/netlify",
+            "~/Library/Preferences/netlify",
+            "~/.railway",
+            "~/.supabase/access-token",
+            "~/.config/stripe",
+            "~/.sentryclirc",
         ],
         why: "it deploys and pays as the person",
     },
@@ -180,11 +218,32 @@ pub const LIST: &[Listed] = &[
             "~/.m2/settings-security.xml",
             "~/.gradle/gradle.properties",
             "~/.docker/config.json",
+            "~/.dockercfg",
             "~/.config/containers/auth.json",
+            "$run/containers/auth.json",
+            "~/.config/helm/registry",
+            "~/Library/Preferences/helm/registry",
+            "~/.bunfig.toml",
+            "~/.config/.bunfig.toml",
+            "~/.config/pypoetry/auth.toml",
+            "~/Library/Application Support/pypoetry/auth.toml",
+            "~/.bundle/config",
+            "~/.ivy2/.credentials",
+            "~/.sbt/.credentials",
             "~/.config/dart/pub-credentials.json",
             "~/Library/Application Support/dart/pub-credentials.json",
         ],
         why: "it publishes packages and images as the person",
+    },
+    Listed {
+        name: "a database's sign-in",
+        paths: &[
+            "~/.pgpass",
+            "~/.postgresql/postgresql.key",
+            "~/.my.cnf",
+            "~/.mylogin.cnf",
+        ],
+        why: "it reads and writes the person's data",
     },
     Listed {
         name: "an agent's sign-in",
@@ -193,6 +252,11 @@ pub const LIST: &[Listed] = &[
             "~/.codex/auth.json",
             "~/.gemini/oauth_creds.json",
             "~/.config/github-copilot",
+            "~/.copilot/config.json",
+            "~/.local/share/opencode/auth.json",
+            "~/.mcp-auth",
+            "~/.cache/huggingface/token",
+            "~/.cache/huggingface/stored_tokens",
         ],
         why: "it spends the person's account with a model's vendor",
     },
@@ -200,10 +264,15 @@ pub const LIST: &[Listed] = &[
         name: "a browser's sign-ins",
         paths: &[
             "~/Library/Application Support/Google/Chrome",
+            "~/Library/Application Support/Google/Chrome Beta",
+            "~/Library/Application Support/Google/Chrome Canary",
             "~/Library/Application Support/Chromium",
             "~/Library/Application Support/BraveSoftware",
             "~/Library/Application Support/Microsoft Edge",
             "~/Library/Application Support/Arc",
+            "~/Library/Application Support/Vivaldi",
+            "~/Library/Application Support/com.operasoftware.Opera",
+            "~/Library/Application Support/Zen",
             "~/Library/Application Support/Firefox",
             "~/Library/Cookies",
             "~/Library/Containers/com.apple.Safari",
@@ -211,18 +280,27 @@ pub const LIST: &[Listed] = &[
             "~/.config/chromium",
             "~/.config/BraveSoftware",
             "~/.config/microsoft-edge",
+            "~/.config/vivaldi",
+            "~/.config/opera",
             "~/.mozilla/firefox",
+            "~/.config/mozilla/firefox",
+            "~/snap/firefox",
+            "~/snap/chromium",
+            "~/.var/app/org.mozilla.firefox",
+            "~/.var/app/com.google.Chrome",
         ],
         why: "its cookies are the person's open sessions; a browser that a check starts keeps a \
               profile of its own",
     },
 ];
 
-/// The names that macOS's key store answers at.
-const KEY_STORE_SERVICES: [&str; 3] = [
+/// The names that macOS's key store answers at, the last for the keys that
+/// a card or the computer's own chip holds.
+const KEY_STORE_SERVICES: [&str; 4] = [
     "com.apple.SecurityServer",
     "com.apple.securityd.xpc",
     "com.apple.securityd.general",
+    "com.apple.ctkd.token-client",
 ];
 
 /// One credential of this computer: what sluice calls it, and its paths,
@@ -282,6 +360,7 @@ impl Kept {
                 for (moved, from) in [
                     ("XDG_CONFIG_HOME", ".config/"),
                     ("XDG_DATA_HOME", ".local/share/"),
+                    ("XDG_CACHE_HOME", ".cache/"),
                     ("DOCKER_CONFIG", ".docker/"),
                 ] {
                     if let (Some(rest), Some(to)) = (under.strip_prefix(from), set(moved)) {
@@ -379,6 +458,24 @@ impl Kept {
                 ));
             }
         }
+        // A folder that holds a place stays where it is, and is copied whole
+        // by no one: under another path no rule above would match the place.
+        let above: BTreeSet<String> = match roles {
+            true => BTreeSet::from(["<above a credential>".to_string()]),
+            false => self
+                .places
+                .iter()
+                .flat_map(|place| &place.paths)
+                .flat_map(|path| path.ancestors().skip(1))
+                .filter(|folder| folder.parent().is_some())
+                .map(|folder| quote(&folder.to_string_lossy()))
+                .collect(),
+        };
+        for folder in above {
+            p.push_str(&format!(
+                "(deny file-write-unlink file-clone (literal \"{folder}\"){with})\n"
+            ));
+        }
         p.push_str(&format!(
             "(deny network-outbound (remote unix-socket (regex #\"{AGENT_SOCKETS}\")){with})\n"
         ));
@@ -388,7 +485,7 @@ impl Kept {
             ));
         }
         // A program that a service starts for the run would run in no hold.
-        for asked in ["job-creation", "lsopen"] {
+        for asked in ["job-creation", "lsopen", "appleevent-send"] {
             p.push_str(&format!("(deny {asked}{with})\n"));
         }
         p
@@ -411,7 +508,7 @@ impl Kept {
         match way {
             Way::Seatbelt => {
                 let profile = format!(
-                    "(version 1)\n(allow default)\n{}",
+                    "(version 1)\n(allow default)\n{PS}{}",
                     self.seatbelt(mark, false)
                 );
                 std::fs::write(file, profile)
@@ -473,19 +570,31 @@ fn bubblewrap(program: &Path, paths: &[PathBuf]) -> Vec<String> {
 /// computer as it is, and a view of the run's own processes.
 const BUBBLEWRAP: [&str; 6] = ["--dev-bind", "/", "/", "--unshare-pid", "--proc", "/proc"];
 
+/// `ps`, which runs as root and so starts under no Seatbelt profile that
+/// does not say so. It reads no file for its caller.
+const PS: &str = "(allow process-exec (with no-sandbox) (literal \"/bin/ps\"))\n";
+
 /// The sockets that macOS's launchd and `ssh-agent` give an agent of ssh,
-/// each in a folder with a name of its own.
-const AGENT_SOCKETS: &str =
-    r"^/private/tmp/(com\.apple\.launchd\.[^/]+/Listeners|ssh-[^/]+/agent\.[0-9]+)$";
+/// each in a folder with a name of its own, in the system's folder for them
+/// or the user's temporary one.
+const AGENT_SOCKETS: &str = concat!(
+    r"^/private/(tmp|var/run|var/folders/[^/]+/[^/]+/T)/",
+    r"(com\.apple\.launchd\.[^/]+/Listeners|ssh-[^/]+/agent\.[0-9]+)$"
+);
 
 /// Whether `target` is one of [`AGENT_SOCKETS`].
 fn is_agents_socket(target: &str) -> bool {
-    let Some((folder, socket)) = target
-        .strip_prefix("/private/tmp/")
-        .and_then(|rest| rest.split_once('/'))
-    else {
+    let mut parts = target.rsplitn(3, '/');
+    let (Some(socket), Some(folder), Some(at)) = (parts.next(), parts.next(), parts.next()) else {
         return false;
     };
+    let users = at
+        .strip_prefix("/private/var/folders/")
+        .and_then(|rest| rest.strip_suffix("/T"))
+        .is_some_and(|user| user.split('/').count() == 2);
+    if !users && !["/private/tmp", "/private/var/run"].contains(&at) {
+        return false;
+    }
     folder.starts_with("com.apple.launchd.") && socket == "Listeners"
         || folder.starts_with("ssh-") && socket.starts_with("agent.")
 }
@@ -511,7 +620,10 @@ pub fn listed(path: &Path, home: Option<&Path>) -> Option<&'static str> {
         .find(|l| {
             l.paths
                 .iter()
-                .filter_map(|at| Some(home?.join(at.strip_prefix("~/")?)))
+                .filter_map(|at| match at.strip_prefix("~/") {
+                    Some(under) => Some(home?.join(under)),
+                    None => at.starts_with('/').then(|| PathBuf::from(at)),
+                })
                 .flat_map(|at| crate::profiles::checks::given_and_resolved(&at))
                 .any(|at| {
                     given
@@ -619,7 +731,9 @@ mod tests {
             assert!(!listed.why.is_empty(), "{} has no reason", listed.name);
             assert!(!listed.paths.is_empty(), "{} has no place", listed.name);
             for path in listed.paths {
-                let system = path.starts_with("$run/") || path.starts_with("/run/");
+                let system = ["$run/", "/run/", "/etc/"]
+                    .iter()
+                    .any(|s| path.starts_with(s));
                 assert!(path.starts_with("~/") || system, "{path}");
             }
         }
@@ -642,6 +756,20 @@ mod tests {
             }
         }
         assert!(text.contains("(global-name \"com.apple.SecurityServer\")"));
+        // Each folder above a place stays, the home and what holds it too,
+        // and no folder beside one is named.
+        for folder in [
+            "/no-such-folder",
+            "/no-such-folder/me",
+            "/no-such-folder/me/.config",
+            "/no-such-folder/me/.config/gh",
+        ] {
+            let rule = format!(
+                "(deny file-write-unlink file-clone (literal \"{folder}\") (with message \"m1\"))"
+            );
+            assert!(text.lines().any(|l| l == rule), "{rule}: {text}");
+        }
+        assert!(!text.contains("(literal \"/\")"), "{text}");
         assert!(text
             .lines()
             .all(|l| l.starts_with("(deny ") && l.ends_with("(with message \"m1\"))")));
@@ -691,7 +819,9 @@ mod tests {
             let hold = kept.held_by(&Way::Seatbelt, &file, Some("m1")).unwrap();
             assert_eq!(hold, [SANDBOX_EXEC, "-f", &*file.to_string_lossy()]);
             let profile = std::fs::read_to_string(&file).unwrap();
-            assert!(profile.starts_with("(version 1)\n(allow default)\n(deny file-read*"));
+            assert!(profile.starts_with(&format!(
+                "(version 1)\n(allow default)\n{PS}(deny file-read*"
+            )));
             assert_eq!(
                 kept.hold(Machine::RunsOwn, &file, None).unwrap(),
                 Vec::<String>::new()
@@ -780,6 +910,17 @@ mod tests {
                 "network-outbound",
                 "/private/tmp/ssh-a1/agent.12",
                 Some(AGENT),
+            ),
+            (
+                "network-outbound",
+                "/private/var/folders/a/b/T/ssh-a1/agent.12",
+                Some(AGENT),
+            ),
+            // An agent that a test starts in the run's own scratch folder.
+            (
+                "network-outbound",
+                "/private/tmp/run/x/ssh-a1/agent.12",
+                None,
             ),
             ("network-outbound", "/private/tmp/db/server.sock", None),
             ("file-write-create", "/no-such-folder/me/.cache/x", None),

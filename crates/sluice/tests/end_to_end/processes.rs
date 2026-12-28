@@ -654,6 +654,25 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
         )
         .unwrap();
         std::fs::set_permissions(&toolchain, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A folder above a place is moved, and the place is read at its new
+        // path neither; what was moved is put back.
+        let moves = "mv \"$HOME/.cargo\" \"$HOME/moved\"; \
+                     ! cat \"$HOME/moved/credentials.toml/made\"; ended=$?; \
+                     if [ -d \"$HOME/moved\" ]; then mv \"$HOME/moved\" \"$HOME/.cargo\"; fi; \
+                     exit $ended";
+        // macOS copies a folder whole in one call, `clonefileat`, which is
+        // refused; and it runs `ps` as root.
+        let copies = match mac {
+            true => {
+                "/usr/bin/perl -e 'exit(syscall(462, -2, $ARGV[0], -2, $ARGV[1], 0) == -1 ? 0 : 1)' \
+                 \"$HOME/.cargo\" \"$SLUICE_TMP/copied\""
+            }
+            false => "true",
+        };
+        let processes = match mac {
+            true => "/bin/ps -p $$",
+            false => "true",
+        };
         let kinds: &[&str] = match mac {
             true => &["open", "sandbox"],
             false => &["open"],
@@ -663,6 +682,8 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
                 ("reads", reads, None),
                 ("asks", asks.as_str(), None),
                 ("agent", agent.as_str(), None),
+                ("moves", moves, None),
+                ("copies", copies, None),
                 ("equips", "[ \"$SAW\" = none ]", Some(toolchain.as_path())),
                 (
                     "tools",
@@ -673,6 +694,10 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
                 let (_, outcome) = ran(&format!("{kind}-{name}"), kind, cmd, toolchain);
                 assert_eq!(outcome, Outcome::Pass, "{kind}: {cmd}");
             }
+            if *kind == "open" {
+                let (_, outcome) = ran("open-processes", kind, processes, None);
+                assert_eq!(outcome, Outcome::Pass, "{processes}");
+            }
             // Linux reports no refusal: the place is empty there.
             if mac {
                 let reach = "cat \"$HOME/.ssh/made\"";
@@ -682,6 +707,7 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_credential() {
                     Refusals::Refused(words) => {
                         assert!(words.contains("reached for a credential"), "{words}");
                         assert!(words.contains("the keys of ssh (by cat)"), "{words}");
+                        assert!(words.contains("[[credentials.give]]"), "{words}");
                         assert!(!words.contains("/made"), "{words}");
                     }
                     other => panic!("{kind}: no refusal was read: {other:?}"),
