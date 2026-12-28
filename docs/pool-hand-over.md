@@ -16,7 +16,7 @@ below. All the examples are of one run.
 |---|---|---|---|
 | 1 | the leading host | the inputs of the start | both jobs |
 | 2 | the run job | the artifact `sluice-run` | the sign job |
-| 3 | the sign job | the artifact `sluice-signed` | the leading host |
+| 3 | the sign job | the artifact `sluice-signed`, after the push of the files | the leading host |
 
 No job reads or writes a record of the branch.
 
@@ -72,6 +72,10 @@ The input `run` holds:
   to run every one.
 - `system`: the run's system, or null for any.
 - `no_replay`: every check runs, and no result is replayed.
+- `always`: those of `checks` that run whether or not the change since
+  `since` affects them. They are the checks that make files and that the
+  commit at `base` names no signed result for. The key is left out where
+  there are none, as in the example.
 
 Each revision is a commit's full id. A key that is not listed here is
 refused.
@@ -215,14 +219,24 @@ sluice takes it apart.
    - each result whose key the tree does not bear out;
    - each file that is no regular file directly in `files/` bearing the key
      of a check that ran and passed.
-3. Where the policy at `GITHUB_SHA` names a push of the files, it runs that
-   command in a checkout of that commit. A push that fails fails the job. Where the policy names none,
-   the result names no file.
+   - each result that names a file and whose key the tree does not bear out
+     under the `[tests]` of the policy at `GITHUB_SHA`, with its files. The
+     branch of the run can name another runner there.
+3. It names each file that is left in its check's result, with its SHA-256,
+   and leaves those files in the folder `files/` beside what is signed.
 4. The action signs the statement below, from the files `subjects`,
    `predicate.json` and `predicate-type` that sluice writes.
 5. sluice reads the bundle that the action made, and fails the job where
-   it is of another run, or too large for a record of the store.
-6. The action leaves the bundle as the artifact `sluice-signed`.
+   it is of another run, or too large for a record of the store. Then it
+   pushes. Where the policy at `GITHUB_SHA` names a push of the files, it lays
+   out one folder with each file that the bundle names, held to its SHA-256,
+   and the bundle as `signed-result.json`, and runs that command once in a
+   checkout of that commit. A push that fails, takes more than 15 minutes or
+   has more than 2 GiB of files fails the job. So does a run that made files
+   where the action gives no folder `files/` and that policy names a push.
+6. The action leaves the bundle as the artifact `sluice-signed`. It does so
+   only after the push, so a result that names files is there only once they
+   are pushed.
 
 It always signs the result of its own attempt, whatever else is known of the
 combination. The leading host alone leaves out a result that came late.
@@ -296,7 +310,6 @@ and the job fails.
     ],
     "base": "0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901",
     "since": "0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901",
-    "pushed": true,
     "left": [
       {
         "task": "cli:lint",
@@ -326,6 +339,10 @@ run, so that it reads no report:
 A list that is empty, a `timed_out` that is false and an `unstarted` that
 is null are left out. The sign job proves none of them: it signs that the
 run job said so, and no check passes by them.
+
+The statement says nothing of a push, which comes after the signature. One
+that has `pushed`, whatever it says, counts for nothing. A result names
+its files whether or not the policy names a push.
 
 A run with no result is signed too, so that the leading host learns why. A
 statement needs a subject, so it names its claim, by the SHA-256 of the
@@ -426,8 +443,8 @@ sluice's action runs these, each with the file at `GITHUB_EVENT_PATH`:
 | run | `sluice job run --event <file> --out <folder> --checkout <file>` | runs the checks, and leaves in the folder what the artifact holds |
 | run | `sluice job release --checkout <file>` | releases the checkout, after the repository's own steps |
 | sign | `sluice job setup --event <file> --sign --json` | names the setup that the action installs in this job, from the commit at `GITHUB_SHA` |
-| sign | `sluice job sign --event <file> --from <zip> --out <folder>` | steps 1 to 3, and the files that the action signs |
-| sign | `sluice job bundle --event <file> --bundle <file>` | step 5 |
+| sign | `sluice job sign --event <file> --from <zip> --out <folder>` | steps 1 to 3: the files that the action signs, and the folder `files/` |
+| sign | `sluice job bundle --event <file> --bundle <file> --files <folder>` | step 5, with the folder `files/` that `sluice job sign` left |
 
 `sluice job run` exits 0 where a check failed and where the run could not
 start, since the sign job signs that too. It exits with another status only

@@ -424,6 +424,7 @@ tag, by a commit or a tag of git's:
 sluice check v0.42.0 --check '#check-e2e'                       # ask, and see where it stands
 sluice check v0.42.0 --check '#check-e2e' --wait --timeout 9m   # follow it; 5 while it goes on
 sluice check v0.42.0 --check '#check-e2e' --status              # where it stands, asking for nothing
+sluice check 4f1c9ae --check cli:build --again --wait           # run it once more, though it passed
 ```
 
 - It is for landed revisions only. For work in your worktree, use
@@ -441,6 +442,12 @@ sluice check v0.42.0 --check '#check-e2e' --status              # where it stand
   it counts there and no ask for it stands. A tag nobody asked for there
   reads so even where its tasks passed, so name the tasks. It asks no
   remote: where it refuses a tag, name the commit.
+- `--again` is for one case: a release refuses a landed commit because a
+  check's files or its signed result are gone, and names this command. Run it
+  as the refusal gives it. The check runs once more and pushes its files. The
+  next landing names the new result, so the release goes by that one.
+  Never use it to turn a failed check into a pass: no merge and no plain ask
+  reads its result.
 - `waiting` comes with why. One that says no machine may run it needs the
   policy or a machine changed, so tell the user rather than ask again.
 

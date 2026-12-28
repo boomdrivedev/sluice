@@ -1305,6 +1305,7 @@ v0.42.0 is 4f1c9ae, landed on main
 | `--branch <branch>` | The branch that holds the revision. Left out, it's the repository's default branch. |
 | `--wait` | Follow the checks until each has ended, and exit by them. Each change is said on stderr. |
 | `--timeout <time>` | With `--wait`, stop waiting after this long, as `90s`, `9m` or `1h30m`. The checks go on. |
+| `--again` | Run each named check once more, even where it passed there or runs there now ([below](#run-a-check-again)). It takes no `--status`. |
 | `--status` | Say where each check stands there, and ask for none. It takes no `--wait` and no `--timeout` ([below](#where-a-check-stands)). |
 | `--json` | Print one document, in the form below. |
 
@@ -1320,11 +1321,12 @@ No merge waits for them. A combination's run takes room before them, and
 a failure blames no submission. Nothing takes an ask back: once asked,
 the checks run to their end, whether or not anyone waits.
 
-Nothing runs twice. A check that is running at the revision is joined,
-and one with a trusted pass there is answered from its record. One that
-failed runs again when you ask again. A wait asks once, so a check that
-fails while you wait isn't run again. A test its runner never caches is
-answered [only from its results at the revision](/reference/configuration/#flaky).
+Nothing runs twice unless you give `--again`. A check that is running at the
+revision is joined, and one with a trusted pass there is answered from its
+record. One that failed runs again when you ask again. A wait asks once, so
+a check that fails while you wait isn't run again. A test its runner never
+caches is answered [only from its results at the
+revision](/reference/configuration/#flaky).
 
 A check that no machine may run now is answered as waiting, with why:
 
@@ -1338,6 +1340,29 @@ v0.42.0 is 4f1c9ae, landed on main
 sluice refuses a revision the branch doesn't hold, the name of a branch
 in place of a revision, and a name that no task of the revision has. It
 asks for nothing then, not even the other checks named.
+
+### Run a check again
+
+A check's files can go missing after it passed: your cache dropped them, or
+a tool refuses the landing for want of them. With `--again`, the check runs
+once more at that revision and [pushes its
+files](/reference/configuration/#cache-the-push-of-a-runs-files) again:
+
+```sh
+sluice check 4f1c9ae --check cli:build --again --wait
+```
+
+Each command with `--again` is a request of its own, with one run for each
+system. The run takes no saved answer of the task runner, and it is signed
+and recorded as any other. `--wait` follows that run and exits by it, not by
+the earlier pass.
+
+Its result changes nothing that sluice decides. No merge, no replay and no
+plain `sluice check` reads it, whether it passed or failed. It does one thing:
+for 7 days, a landing that would copy the check's
+[`Sluice-Signed-Result`](/reference/state/#the-signed-results-a-landing-names)
+names the new run instead. A commit that has landed keeps its trailers, so the
+next landing is the one that names it.
 
 ### Where a check stands
 
@@ -1377,7 +1402,7 @@ branch up.
 | `2` | refused: the revision, a check or the branch; nothing was asked for |
 | `3` | sluice itself failed; with `--status`, or no host process answers |
 | `5` | `--timeout` ran out; the checks go on |
-| `64` | a command line sluice can't read, such as one with no `--check`, or `--status` with `--wait` |
+| `64` | a command line sluice can't read, such as one with no `--check`, or `--status` with `--wait` or `--again` |
 | `130` | the wait was stopped with Ctrl-C; the checks go on |
 
 With `--json`, the output is one document on one line. A refusal prints
@@ -1388,6 +1413,7 @@ With `--json`, the output is one document on one line. A refusal prints
 | `branch` | The branch that holds the revision. |
 | `revision` | The commit, whole, whatever you named it by. |
 | `checks` | One entry for each check, in the order asked. |
+| `request` | With `--again` alone: the id of this request. |
 
 Each entry of `checks`:
 
@@ -2420,17 +2446,22 @@ the fetch fails the command, with exit `3`.
 - `sluice job sign --event <event> --from <zip> --out <dir>`, in the sign
   job, takes what the run job left, keeps only the results whose keys the
   combination's tree bears out, and names each it drops and why. It runs
-  nothing of the combination. Where `[cache]` names a push at the commit
-  that the workflow runs from, `GITHUB_SHA`, it pushes the files of the
-  passed checks by it, in a checkout of that commit. It then writes what sluice's action signs. A run
-  that could not start is signed too, with why. A push that fails, a
-  hand-over it can't read, or a revision that isn't on the branch fails
-  the job, and nothing is signed.
-- `sluice job bundle --event <event> --bundle <file>`, in the sign job, reads
-  the bundle that sluice's action made before the job leaves it as the
-  artifact `sluice-signed`. It fails where the bundle is of another run, or
-  where the proof of its signature has more than 64,000 characters, the most
-  that the store records.
+  nothing of the combination, and pushes nothing. It writes what sluice's
+  action signs, and leaves the files of the passed checks in the folder
+  `files/` of `<dir>`. The policy at the commit that the workflow runs from,
+  `GITHUB_SHA`, has to bear out the key of each file too. A run
+  that could not start is signed too, with why. A hand-over it can't read, or
+  a revision that isn't on the branch, fails the job, and nothing is signed.
+- `sluice job bundle --event <event> --bundle <file> --files <folder>`, in the
+  sign job, reads the bundle that sluice's action made. Then it pushes the
+  run's files with it, where `[cache]` names a push at the commit that the
+  workflow runs from. The job leaves the bundle as the artifact
+  `sluice-signed` only after that. It fails where the bundle is of another
+  run, or where the proof of its signature has more than 64,000 characters,
+  the most that the store records. It fails too where a file isn't the one
+  that the bundle names, or where the push fails. `--files` takes the folder `files/` that
+  `sluice job sign` left. A run that made files needs it where the policy
+  names a push.
 
 Only `run` and `release` take `--own-machine`, since the others run no
 check and no release command.

@@ -292,6 +292,7 @@ Sluice-From: agent-1 (touches)
 Sluice-Tested: 9ab3d07c11
 Sluice-Result: passed (2 run, 31 replayed)
 Sluice-Judged-At: c41e8f2d907a3b5e1c6f84d2a0b9e7c3f5182d6a
+Sluice-Signed-Result: cli:build@linux-x64 sha256:9f2b6c41d7e80a35c1f4e96b2d70a8835e1c94f6b07d2a3e8c5f1b6490d7e2a4
 ```
 
 `Sluice-Judged-At` is, in full, the revision of the branch whose checks and
@@ -309,10 +310,15 @@ Sluice-Submission: 15
 Sluice-From: agent-4 (guide)
 Sluice-Result: passed (0 run, 0 replayed) beside the queue: no required check reads its changes; covered by the result at b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47, passed (2 run, 31 replayed)
 Sluice-Judged-At: b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47
+Sluice-Signed-Result: cli:build@linux-x64 sha256:9f2b6c41d7e80a35c1f4e96b2d70a8835e1c94f6b07d2a3e8c5f1b6490d7e2a4
 ```
 
 A tool that reads a branch's head as passed reads the first word of
 `Sluice-Result`, which is `passed` on every landing.
+
+`Sluice-Signed-Result` names, by its hash, the signed result of each required
+check that makes files, on each system. `none` says there is nothing to name,
+and `later-entry` that a later landing of the same push names them.
 
 The plain `sluice submit` leaves your worktree and branch in place, and
 so does `sluice wait`; `wt submit` removes them on landing (`--no-remove`

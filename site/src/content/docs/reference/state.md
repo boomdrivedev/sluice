@@ -554,12 +554,11 @@ more. It names every failed one.
 A test's result may also name the files the test made, in `files`: each
 file's name, which starts with the test's key, and the SHA-256 of its
 bytes. Each file is one more subject, right after its test's, with that
-SHA-256 as its digest. `pushed` then says whether the run pushed those
-files to the cache. sluice counts the result the same with files or
-without, pushed or not. A pool on GitHub signs both, where the policy's
-`[cache]` names a push. A host signs neither.
-Where a file, its subject or `pushed` disagrees with the rest of the
-statement, sluice counts none of the run's results.
+SHA-256 as its digest. A result names its files whether or not the
+policy's `[cache]` names a push. The statement says nothing of the push,
+which comes after the signature. sluice counts none of a run's results
+where its statement has `pushed`, or where a file or its subject
+disagrees with the rest of it.
 
 A host names its system the same way on each result it signs,
 whether `sluice exec` ran it or a combination's run did. That system is
@@ -1363,6 +1362,7 @@ Author: sluice <sluice@localhost>
     Sluice-Tested: 9ab3d07c11
     Sluice-Result: passed (2 run, 31 replayed)
     Sluice-Judged-At: c41e8f2d907a3b5e1c6f84d2a0b9e7c3f5182d6a
+    Sluice-Signed-Result: cli:build@linux-x64 sha256:9f2b6c41d7e80a35c1f4e96b2d70a8835e1c94f6b07d2a3e8c5f1b6490d7e2a4
 ```
 
 `Sluice-Judged-At` names, in full, the revision of the branch whose
@@ -1388,6 +1388,7 @@ Sluice-Submission: 15
 Sluice-From: agent-4 (guide)
 Sluice-Result: passed (0 run, 0 replayed) beside the queue: no required check reads its changes; covered by the result at b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47, passed (2 run, 31 replayed)
 Sluice-Judged-At: b7d2e94f031c5a8e6d2f40b9a7c3e1d58f6a2b47
+Sluice-Signed-Result: cli:build@linux-x64 sha256:9f2b6c41d7e80a35c1f4e96b2d70a8835e1c94f6b07d2a3e8c5f1b6490d7e2a4
 ```
 
 The first word of `Sluice-Result` is the landing's own result. It is
@@ -1398,6 +1399,40 @@ changes. The rest of the trailer names the result that covers the
 revision it landed on: the revision of the branch that result landed
 as, in full, and that landing's own words. A tool that reads a
 branch's head as passed reads the first word.
+
+### The signed results a landing names
+
+`Sluice-Signed-Result` says which signed results a landing rests on, so
+that a tool finds what a test built from the commit alone. It takes three
+forms:
+
+| Value | What it means |
+|---|---|
+| `<check>@<system> sha256:<hash>` | The signed result of one required test that makes files, on one system. A commit has one such trailer for each test and system, sorted by test and then system. The system is `any` where the policy names none for the test. |
+| `none` | The landing has nothing to name: the gate requires no test that makes files, or the branch [pushes no files](/reference/configuration/#cache-the-push-of-a-runs-files). |
+| `later-entry` | The submission landed on the result of a later one in the same push. That later landing's commit names the results. |
+
+A test makes files where its task declares outputs. Where a
+tag requires it, the trailer has the test's own name. The hash is the SHA-256 of
+`signed-result.json` as the run pushed it, signature included.
+
+A trailer names only a pass whose run pushed its files. Where the task
+runner replays an earlier pass, it names the run that made the files, even
+one of another branch. Where two results count, it names the one signed
+last.
+
+Work that can't change such a test copies its trailer from the commit it
+lands on, however old the result is. Every landing beside the queue does so.
+If a run by [`sluice check --again`](/reference/commands/#run-a-check-again)
+passed that test in the 7 days before the landing, the commit names that
+run instead. If the commit has no trailer to copy, the next work takes the
+queue and runs that test, whatever it changes.
+
+Git reads the trailers back:
+
+```sh
+git log -1 --format='%(trailers:key=Sluice-Signed-Result,valueonly)'
+```
 
 The landing commit carries exactly the tree that was tested, so when the submissions ahead of a
 combination land as they were tested, the combination is the same one on
