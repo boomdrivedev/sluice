@@ -1355,8 +1355,9 @@ fn fetch_call(cx: &Context, argv: &[&str]) -> EquipStep {
 }
 
 /// What a check may need of sluice's own environment: paths, the user,
-/// the locale, the terminal, and the tool homes `PATH` points into.
-const KEEP: [&str; 10] = [
+/// the locale, the terminal, the tool homes `PATH` points into, and where
+/// moon's and proto's plugins come from.
+const KEEP: [&str; 12] = [
     "PATH",
     "HOME",
     "USER",
@@ -1368,6 +1369,10 @@ const KEEP: [&str; 10] = [
     // A proto shim on PATH resolves its tool under its home.
     "PROTO_HOME",
     "MOON_HOME",
+    // Where moon and proto fetch their own plugins from, which a fresh home
+    // has none of. Each names the registry's owner and changes no check.
+    moon::MOONS_PLUGINS_FROM.0,
+    moon::PROTOS_PLUGINS_FROM.0,
 ];
 
 /// Whether a run keeps `name` of the environment it is started from, `KEEP`
@@ -1463,10 +1468,12 @@ fn nix_bound(jobs: usize) -> [(&'static str, String); 3] {
 }
 
 /// The command's environment: what a check may need of sluice's own
-/// (`KEEP`), the place's paths, its cores as `SLUICE_JOBS` and as the nix
-/// settings that hold its builds to them, the variables the host's
-/// `caches` declare, and nothing else that names another place or tool:
-/// no `GIT_*`, other `MOON_*`, `DEVENV_*` or `DIRENV_*`.
+/// (`KEEP`), where the plugins of moon and proto come from where sluice
+/// runs them for the run ([`Moon::plugins_from`]), the place's paths, its
+/// cores as `SLUICE_JOBS` and as the nix settings that hold its builds to
+/// them, the variables the host's `caches` declare, and nothing else that
+/// names another place or tool: no `GIT_*`, other `MOON_*`, `DEVENV_*` or
+/// `DIRENV_*`.
 fn environment(
     request: &RunRequest,
     jobs: usize,
@@ -1476,6 +1483,13 @@ fn environment(
         .into_iter()
         .filter(|(k, _)| KEEP.contains(&k.as_str()) || k.starts_with("LC_"))
         .collect();
+    // A toolchain's script is sourced over these, so a value of the
+    // repository's own shell wins, as one of the host's does here.
+    if matches!(request.tests.get("runner"), Some(Setting::Text(r)) if r == "moon") {
+        for (name, owner) in Moon.plugins_from(&request.place.path) {
+            env.entry(name.into()).or_insert_with(|| owner.into());
+        }
+    }
     env.insert(
         "SLUICE_CHECKOUT".into(),
         request.place.path.to_string_lossy().into(),
@@ -6146,6 +6160,61 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .into()
         );
+    }
+
+    /// Of moon's and proto's own variables a run keeps their homes and where
+    /// their plugins come from, as the host names it, and none that could
+    /// change what a check does. Where the host names no owner of the
+    /// plugins, sluice names `titon` for each tool that it runs itself:
+    /// moon's under the moon runner, proto's where the place pins its tools
+    /// too, and neither for a plain command.
+    #[test]
+    fn a_run_says_where_moons_and_protos_plugins_come_from() {
+        crate::in_kit(|kit, _programs| {
+            let pinned = kit.state().join("pinned");
+            let bare = kit.state().join("bare");
+            for place in [&pinned, &bare] {
+                std::fs::create_dir_all(place).unwrap();
+            }
+            std::fs::write(pinned.join(".prototools"), "moon = \"2.6.1\"\n").unwrap();
+            let of = |runner: &str, place: &Path, caller: &[(&str, &str)]| {
+                let mut request = run_request(equipped_by(runner, false));
+                request.place.path = place.to_path_buf();
+                let caller = caller.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+                with_run_env(caller.collect(), || environment(&request, 4, &[]))
+                    .into_iter()
+                    .filter(|(k, _)| k.starts_with("MOON_") || k.starts_with("PROTO_"))
+                    .collect::<Vec<_>>()
+            };
+            let named = |vars: &[(&str, &str)]| -> Vec<(String, String)> {
+                let vars = vars.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+                vars.collect()
+            };
+            let moons = ("MOON_BUILTIN_REGISTRY_NAMESPACE", "titon");
+            let protos = ("PROTO_BUILTIN_REGISTRY_NAMESPACE", "titon");
+            assert_eq!(of("moon", &pinned, &[]), named(&[moons, protos]));
+            assert_eq!(of("moon", &bare, &[]), named(&[moons]));
+            assert_eq!(of("command", &pinned, &[]), named(&[]));
+
+            let host = [
+                ("MOON_BUILTIN_REGISTRY_NAMESPACE", "a-mirror"),
+                ("MOON_CACHE", "off"),
+                ("MOON_HOME", "/moon-home"),
+                ("MOON_LOG", "trace"),
+                ("PROTO_HOME", "/proto-home"),
+                ("PROTO_LOG", "trace"),
+            ];
+            let mirror = ("MOON_BUILTIN_REGISTRY_NAMESPACE", "a-mirror");
+            let homes = [("MOON_HOME", "/moon-home"), ("PROTO_HOME", "/proto-home")];
+            assert_eq!(
+                of("moon", &pinned, &host),
+                named(&[mirror, homes[0], protos, homes[1]])
+            );
+            assert_eq!(
+                of("command", &pinned, &host),
+                named(&[mirror, homes[0], homes[1]])
+            );
+        })
     }
 
     /// A run's command is given the telemetry variables that join its

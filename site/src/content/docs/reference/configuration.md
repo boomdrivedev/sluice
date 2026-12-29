@@ -71,6 +71,16 @@ lack a package. Every call is `--locked`, so cargo never writes the
 lock. Under the `command` runner, the toolchain and the fetch are the
 only steps. Equipping stops at the first step that fails,
 a fetch among them, and the run never starts.
+
+moon and proto fetch their own plugins from ghcr.io, under the owner that
+`MOON_BUILTIN_REGISTRY_NAMESPACE` and `PROTO_BUILTIN_REGISTRY_NAMESPACE`
+name. sluice names the owner only for a tool that it runs itself: moon's
+under `runner = "moon"`, and proto's where that checkout also holds a
+`.prototools`. Every step and the run then get it as `titon`, the name
+their maker publishes under now, on a host and in a pool's job. A value
+the host sets wins, and one the `toolchain` prints wins over both. Under
+the `command` runner sluice adds neither.
+
 A combination that affects none of its branch's required tasks runs
 nothing, so it stops after `moon --version`. sluice equips an agent's
 worktree before `sluice exec` and a preview's checkout before its
@@ -1945,8 +1955,9 @@ know, a `dir` or `socket` that is neither absolute nor under `~/`, or an
 `env` value that is not a string. It names the cache by its place among
 the `[[caches]]`, and the key. It refuses a variable it sets for every
 run itself: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`,
-`LANG`, `TERM`, `PROTO_HOME`, `MOON_HOME`, `NIX_CONFIG`, `DEVENV_CORES`,
-`DEVENV_MAX_JOBS`, `LC_*` and `SLUICE_*`. It
+`LANG`, `TERM`, `PROTO_HOME`, `MOON_HOME`,
+`MOON_BUILTIN_REGISTRY_NAMESPACE`, `PROTO_BUILTIN_REGISTRY_NAMESPACE`,
+`NIX_CONFIG`, `DEVENV_CORES`, `DEVENV_MAX_JOBS`, `LC_*` and `SLUICE_*`. It
 refuses one variable set by two caches.
 
 A shared cache lies outside every checkout, so one checkout never

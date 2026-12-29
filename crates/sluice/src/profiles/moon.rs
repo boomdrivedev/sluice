@@ -4,9 +4,9 @@
 //! moon 2.6 or later.
 //!
 //! The project and task graph is read from the place, which holds the
-//! candidate; every moon command gets the run's environment, so nothing of
-//! `MOON_*` in sluice's own reaches it, and stdin from `/dev/null`, but
-//! the affected reading of a run's plan, which is handed the files the run
+//! candidate; every moon command gets the run's environment, so of `MOON_*`
+//! in sluice's own only moon's home and [`MOONS_PLUGINS_FROM`] reach it,
+//! and stdin from `/dev/null`, but the affected reading of a run's plan, which is handed the files the run
 //! changed on its stdin.
 //!
 //! A required task moon skipped is read through the dependencies the plan
@@ -61,12 +61,30 @@ const CHECKPOINT: &str = "\u{25AE}\u{25AE}\u{25AE}\u{25AE} ";
 /// process it runs for that task.
 pub(crate) const CHECK_VARIABLE: &str = "MOON_TARGET";
 
+/// Where moon fetches its own plugins from, given to each run whose checks
+/// moon runs and whose environment names no other: `ghcr.io/moonrepo`, the
+/// default of moon 2.6, serves them no more. It can go once the moon that
+/// repositories pin asks at the new address by itself.
+pub(crate) const MOONS_PLUGINS_FROM: (&str, &str) = ("MOON_BUILTIN_REGISTRY_NAMESPACE", "titon");
+
+/// The same for proto's own plugins, given where `proto install` is one of
+/// the steps that equip the run's working copy. It can go once the proto
+/// that repositories pin, and the one that sluice's setup installs, ask at
+/// the new address by themselves.
+pub(crate) const PROTOS_PLUGINS_FROM: (&str, &str) = ("PROTO_BUILTIN_REGISTRY_NAMESPACE", "titon");
+
 /// The oldest moon the runner reads: 2.6 added `wait` and `cleanup`
 /// dependencies, which a repository's checks use to bring up what they
 /// need (`checks-bring-up-what-they-need-in-their-place`).
 const FLOOR: (u64, u64) = (2, 6);
 
 pub struct Moon;
+
+/// Whether `working_copy` pins its tools in a `.prototools`, which proto
+/// installs before moon is asked anything.
+fn pins_its_tools(working_copy: &Path) -> bool {
+    working_copy.join(".prototools").exists()
+}
 
 /// One of the runner's steps of equipping a working copy, the name
 /// its record gives it, with how far an equip goes before it is run.
@@ -711,7 +729,18 @@ impl Moon {
     /// of a run held from the network follows
     /// (`every-working-copy-is-equipped-by-one-sequence@690712ac387f`).
     pub fn steps(&self, working_copy: &Path) -> Vec<Step> {
-        Moon::sequence(working_copy.join(".prototools").exists())
+        Moon::sequence(pins_its_tools(working_copy))
+    }
+
+    /// Where the plugins of each tool that this runner runs for
+    /// `working_copy` come from, by the variable that says so: moon's, and
+    /// proto's where [`Moon::steps`] calls proto.
+    pub fn plugins_from(&self, working_copy: &Path) -> Vec<(&'static str, &'static str)> {
+        let mut from = vec![MOONS_PLUGINS_FROM];
+        if pins_its_tools(working_copy) {
+            from.push(PROTOS_PLUGINS_FROM);
+        }
+        from
     }
 
     /// [`Moon::steps`] of a working copy that pins its tools or not.

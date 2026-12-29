@@ -37,10 +37,8 @@ A repository's policy SHALL declare no shared cache.
 sluice SHALL refuse to start, naming the entry and the key, when a
 `[[caches]]` entry has no `dir`, a key it does not know, a `dir` or
 `socket` that is relative, an `env` value that is not a string, or an
-`env` variable that sluice sets for a run itself (`PATH`, `HOME`,
-`USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `TERM`, `PROTO_HOME`,
-`MOON_HOME`, `NIX_CONFIG`, `DEVENV_CORES`, `DEVENV_MAX_JOBS`, `LC_*` or
-`SLUICE_*`), or when two entries set the same variable.
+`env` variable that sluice sets for a run itself, or when two entries set
+the same variable.
 
 #### Scenario: A relative directory
 
@@ -49,17 +47,26 @@ sluice SHALL refuse to start, naming the entry and the key, when a
   must be an absolute path (`a_cache_entry_sluice_cannot_honour_is_refused`
   in `crates/sluice/src/instance.rs`)
 
-#### Scenario: A variable sluice sets itself
-
-- **WHEN** an entry's `env` sets `TMPDIR`, `SLUICE_JOBS` or `NIX_CONFIG`
-- **THEN** sluice refuses to start and names the variable
-  (`a_cache_entry_sluice_cannot_honour_is_refused`)
-
 #### Scenario: One variable declared twice
 
 - **WHEN** two entries both set `RUSTC_WRAPPER`
 - **THEN** sluice refuses to start and names the variable and both
   entries (`a_cache_entry_sluice_cannot_honour_is_refused`)
+
+### Requirement: No cache sets a variable that sluice sets for a run
+
+The variables that sluice sets for a run itself, which no `[[caches]]`
+entry's `env` may set, SHALL be `PATH`, `HOME`, `USER`, `LOGNAME`,
+`SHELL`, `TMPDIR`, `LANG`, `TERM`, `PROTO_HOME`, `MOON_HOME`,
+`MOON_BUILTIN_REGISTRY_NAMESPACE`, `PROTO_BUILTIN_REGISTRY_NAMESPACE`,
+`NIX_CONFIG`, `DEVENV_CORES`, `DEVENV_MAX_JOBS`, `LC_*` and `SLUICE_*`.
+
+#### Scenario: A variable sluice sets itself
+
+- **WHEN** an entry's `env` sets `TMPDIR`, `SLUICE_JOBS`, `NIX_CONFIG` or
+  `PROTO_BUILTIN_REGISTRY_NAMESPACE`
+- **THEN** sluice refuses to start and names the variable
+  (`a_cache_entry_sluice_cannot_honour_is_refused`)
 
 ### Requirement: A sandboxed run may write the declared directories and reach the declared sockets
 
