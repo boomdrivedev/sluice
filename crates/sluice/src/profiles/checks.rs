@@ -6566,6 +6566,7 @@ mod tests {
             managed: false,
             clones: Default::default(),
             early_check: None,
+            aws: None,
             credentials: Default::default(),
             machine: crate::instance::Machine::Shared,
         }
