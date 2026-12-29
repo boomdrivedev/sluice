@@ -169,6 +169,9 @@ every repository on the host and never pushed:
                        starts: each repository's git directory, listed by the
                        first command of sluice's that found it has sluice,
                        and never because a drive registers it
+  host/served          what each repository's folder is that the host process
+                       has served, so that one which a run renamed is known
+                       to the next host process
   host/stores/sluice_<drive>/
                        each drive's store: the queue of each branch of the
                        drive's repositories, and each outcome owed, kept by

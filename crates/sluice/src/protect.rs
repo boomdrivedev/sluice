@@ -343,15 +343,6 @@ fn refused_unread(why: &anyhow::Error) -> String {
     )
 }
 
-/// Whether `why`, or the system now, says that this process may open no more
-/// files. A library may tell of that as of a file that is not there, so the
-/// system is asked too.
-fn out_of_descriptors(why: &anyhow::Error) -> bool {
-    let out = |e: &std::io::Error| matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE));
-    let said = |c: &(dyn std::error::Error + 'static)| c.downcast_ref().is_some_and(out);
-    why.chain().any(said) || std::fs::File::open("/dev/null").is_err_and(|e| out(&e))
-}
-
 /// What the hook is told of a transaction that the host process could not
 /// judge for `why`, and its exit. One at a sandboxed run's door is refused,
 /// whatever the reason, since a run can bring it about; any other that cannot be
@@ -361,7 +352,7 @@ fn out_of_descriptors(why: &anyhow::Error) -> bool {
 /// does not answer is (`the-git-hook-asks-sluice-host@33bf194a52c8`): that says
 /// nothing of the repository.
 pub fn unjudged(why: &anyhow::Error, sandboxed: bool) -> (String, i32) {
-    match (out_of_descriptors(why), sandboxed) {
+    match (crate::descriptors::shortage(why).is_some(), sandboxed) {
         (true, _) => (NO_DESCRIPTOR.to_string(), 1),
         (false, true) => (refused_unread(why), 1),
         (false, false) => (unread(why), 0),
