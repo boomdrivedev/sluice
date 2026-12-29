@@ -1908,7 +1908,7 @@ mod tests {
                 let dir = kit.state().join(name);
                 Client {
                     program: dir.join("no-such-sluice"),
-                    paths: Paths::of(&dir, &dir).unwrap(),
+                    paths: paths_in(&dir),
                     version: Version::parse("0.147.0"),
                     env: Vec::new(),
                 }
@@ -1943,7 +1943,7 @@ mod tests {
         crate::in_kit(|kit, _| {
             let client = |name: &str, told: &dyn Fn(&Paths) -> OsString| {
                 let dir = kit.state().join(name);
-                let paths = Paths::of(&dir, &dir).unwrap();
+                let paths = paths_in(&dir);
                 Client {
                     program: dir.join("no-such-sluice"),
                     env: vec![(crate::credentials::DOOR_VAR.into(), told(&paths))],
@@ -2026,7 +2026,7 @@ mod tests {
             let dir = kit.state().join("c");
             let c = Client {
                 program: dir.join("no-such-sluice"),
-                paths: Paths::of(&dir, &dir).unwrap(),
+                paths: paths_in(&dir),
                 version: Version::parse("0.147.0"),
                 env: Vec::new(),
             };
