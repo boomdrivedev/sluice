@@ -558,7 +558,11 @@ fn a_failure_outlives_the_lists_last_asks() {
     let merges = KEPT_LIST_ASKS + 5;
     for n in 0..merges {
         merged_again(&mut kept, n, &["a:gpu"]);
-        assert_eq!(answers(&kept.line.doc, "a:gpu"), [failed.clone()], "{n}");
+        assert_eq!(
+            answers(&kept.line.doc, "a:gpu"),
+            std::slice::from_ref(&failed),
+            "{n}"
+        );
     }
     let doc = &kept.line.doc;
     assert_eq!(doc.after_merge_asks.len(), KEPT_LIST_ASKS + 1);
@@ -623,7 +627,7 @@ fn a_second_ask_leaves_the_lists_answer_until_its_run_ends() {
 
     let stands = |w: &World| {
         let doc = crowded(w.line().doc);
-        assert_eq!(answers(&doc, "a:e2e"), [failed.clone()]);
+        assert_eq!(answers(&doc, "a:e2e"), std::slice::from_ref(&failed));
         assert!(entry(w, &failed).failed_somewhere("a:e2e"));
         assert!(doc.asked_at(&newer).is_some(), "the pass that cleared it");
     };

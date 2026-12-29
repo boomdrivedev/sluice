@@ -2213,10 +2213,11 @@ impl Sluice<'_> {
     /// was handed, an act with no recorded end, or a landing of the base it
     /// follows to take in, the question `sluice run` asks
     /// of each branch on every pass, read from the records alone: no
-    /// revision of the branch and no policy, so a branch with nothing in
-    /// play costs its pass the records' read. A run goes on after its queue
-    /// has emptied, and is read, or dropped as obsolete, at the driver's
-    /// next pass.
+    /// revision of the branch, and no policy but, for the list, the one at the
+    /// revision the records last saw, which is read once. So a branch with
+    /// nothing in play costs its pass the records' read. A run goes on after
+    /// its queue has emptied, and is read, or dropped as obsolete, at the
+    /// driver's next pass.
     pub fn in_play(&self, branch: &str) -> Result<bool> {
         let line = self.held_line(branch)?;
         // A landing that the forge refused has its rounds a minute apart, and

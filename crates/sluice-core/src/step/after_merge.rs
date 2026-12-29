@@ -58,18 +58,25 @@ impl Sluice<'_> {
         Ok((!over).then_some(due))
     }
 
-    /// [`Sluice::owed_list_at`] the branch's revision as this host holds it,
-    /// where the list is to be asked for now: no run of it is under way.
+    /// [`Sluice::owed_list_at`] the revision that the branch's records last
+    /// saw, by which [`Sluice::ask_list`] reads the list too, where the list
+    /// is to be asked for now: no run of it is under way. The branch itself is
+    /// read only where the list is owed, to learn that it is there, so an idle
+    /// pass reads no branch for it (`an-idle-tick-starts-no-process`).
     pub(crate) fn owed_list(&self, line: &Line) -> Result<Option<OwedList>> {
         // Told by the records alone on a branch with nothing owed.
         let merged = line.doc.merged.as_ref();
         if merged.is_none_or(|at| line.doc.list_asked_at(at)) || line.doc.list_goes() {
             return Ok(None);
         }
-        match self.seams.branch.held(&line.branch)? {
-            Some(tip) => self.owed_list_at(line, &tip),
-            None => Ok(None),
-        }
+        let Some(base) = line.doc.base.as_ref() else {
+            return Ok(None);
+        };
+        let Some(owed) = self.owed_list_at(line, base)? else {
+            return Ok(None);
+        };
+        let there = self.seams.branch.held(&line.branch)?.is_some();
+        Ok(there.then_some(owed))
     }
 
     /// Whether the owed list of `line`'s branch is work of this host: it

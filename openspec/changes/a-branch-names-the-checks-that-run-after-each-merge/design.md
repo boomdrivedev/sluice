@@ -115,6 +115,12 @@ An owed list with nothing going is work: `has_acts` and `has_work` count it, so 
 quiet branch and a new lead come to it. An owed list that waits for a going run
 needs no mark, since that run is work already.
 
+Whether it is owed is told by the records and by the policy at the revision they
+last saw, `base`, which a round brings up to date before the lead asks. The
+branch itself is read only where the list is owed, to learn that the branch is
+there. So on a branch with no list, or with one whose names have no task, an idle
+pass reads the branch no more often than before (`an-idle-tick-starts-no-process`).
+
 The part is run `aside`, as the last step is: a runner that cannot list the tasks
 is logged and fails no round, and is asked again a minute later at the earliest.
 `sluice host` remembers in memory, by branch, merged commit and list, which names

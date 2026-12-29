@@ -1973,7 +1973,7 @@ impl BranchDoc {
         if over == 0 {
             return;
         }
-        let mut kept = BTreeSet::new();
+        let mut kept: BTreeSet<usize> = BTreeSet::new();
         for check in self.list_names() {
             let answers = self.list_answers(check).into_iter();
             let old: Vec<usize> = answers.map(|(n, _)| n).filter(|n| *n < over).collect();

@@ -143,9 +143,10 @@ fn entry(h: &Harness, at: &Rev) -> AskedChecks {
     h.doc().asked_at(at).expect("an ask there").clone()
 }
 
-/// How `check` stands at `at`, as `sluice check --status` reads it.
+/// How `check` stands at `at`, as `sluice check --status` reads it: as the
+/// host holds the branch.
 fn status_at(h: &Harness, at: &Rev, check: &str) -> CheckAnswer {
-    let s = on(h, "a");
+    let s = on(h, "a").holding();
     let answer = s.checks_status(BRANCH, at.as_str(), &[check.to_string()]);
     answer.unwrap().expect("the branch holds it").checks[0].clone()
 }
@@ -178,6 +179,13 @@ fn failed(h: &Harness) -> Vec<(String, Rev)> {
 fn ran(h: &Harness, task: &str) -> usize {
     let observed = h.w().observed();
     observed.iter().filter(|(name, _, _)| name == task).count()
+}
+
+/// `a` finds nothing in play, and reads no revision of the branch to learn it.
+fn is_idle(h: &Harness) {
+    let read = h.w().revision_reads();
+    assert!(!on(h, "a").in_play(BRANCH).unwrap());
+    assert_eq!(h.w().revision_reads(), read, "an idle pass read the branch");
 }
 
 fn a_minute(h: &Harness) {
@@ -277,7 +285,7 @@ fn the_list_is_asked_for_at_each_merged_commit() {
         merge(&h, 1);
         settle(&h);
         assert!(lists(&h).is_empty() && h.doc().asked.is_empty(), "{none}");
-        assert!(!on(&h, "a").in_play(BRANCH).unwrap());
+        is_idle(&h);
     }
 }
 
@@ -568,7 +576,7 @@ fn a_name_no_task_has_stops_no_other_of_the_list() {
         }
         assert_eq!(h.w().tasks_asked(), read, "{list}: read again");
         assert!(lists(&h).is_empty() && h.doc().asked.is_empty());
-        assert!(!on(&h, "a").in_play(BRANCH).unwrap());
+        is_idle(&h);
         read
     };
     assert_eq!(reads("after_merge = [\"#typo\"]"), reads("") + 1);
@@ -1016,6 +1024,7 @@ fn a_failure_stands_while_the_check_runs_once_more() {
     assert_eq!(stands(&h, &a, "#e2e"), Stands::Running);
     as_it_failed(&h);
     h.w().hold_runs(false);
+    h.w().complete_all();
     settle(&h);
     assert_eq!(stands(&h, &a, "#e2e"), Stands::Passed);
     assert_eq!(failed(&h), []);

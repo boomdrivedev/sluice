@@ -15268,10 +15268,11 @@ fn merged(f: &Fakes, n: u32) -> Rev {
 }
 
 /// The pool's job of `#check-e2e` at `revision` ended, `cli:e2e` as `passed`
-/// says and `site:e2e` with a pass, and the lead read it.
+/// says and `site:e2e` with a pass, and the lead read it as it ended: the
+/// world's clock stands still.
 fn e2e_ends(f: &Fakes, revision: &Rev, passed: bool) {
     let ended = "2026-12-22T21:15:51Z";
-    at(f, "2026-12-22T21:15:50Z");
+    at(f, ended);
     from_the_pool(f, revision, "cli:e2e", passed, ended, 700_000);
     from_the_pool(f, revision, "site:e2e", true, ended, 90_000);
     job_ends(f, &[("cli:e2e", passed), ("site:e2e", true)], "", false);
@@ -15818,7 +15819,7 @@ fn status_shows_the_checks_after_a_merge() {
     let mut expected: serde_json::Value = serde_json::from_str(&text).unwrap();
     let shown = read(&f);
     // The lead asked when the run at the first ended.
-    expected["checks"][0]["runs"][0]["asked_at"] = "2026-12-22T21:15:50Z".into();
+    expected["checks"][0]["runs"][0]["asked_at"] = "2026-12-22T21:15:51Z".into();
     assert_eq!(shown, expected);
 
     // A branch with no list says nothing of one.
