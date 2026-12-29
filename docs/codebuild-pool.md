@@ -184,6 +184,10 @@ It exits 0 for a check that failed, and for setups that could not be installed,
 because the sign machine signs that too. It fails where it was stopped, where the
 run was lost, and where its file is there already.
 
+Its project has no artifacts of CodeBuild's own (`NO_ARTIFACTS`). A build's answer
+does not say how its artifacts were asked for, so the sign machine refuses a build
+that has them, or whose project does.
+
 A check runs as the build's user, so it can find the role. The role can write one
 file in the build's own folder and its log, and nothing else.
 
@@ -195,8 +199,10 @@ the build, and nothing is left:
 1. It reads its variables, and `run.json`, held to its SHA-256.
 2. It asks CodeBuild about the build of `SLUICE_RUN_BUILD` and its project. The
    build must be of a run machine of this pool, must have succeeded, and must
-   have run with each setting of its project. It must be of this claim and of
-   this `run.json`.
+   have run with each setting of its project: the machine, the image, the role, the
+   source and the commands, the time limits, the encryption key, the artifacts,
+   the place of the log, the network, the file systems and the rest that a start
+   can change. It must be of this claim and of this `run.json`.
 3. It takes the App's key, and gets a token that reads the one repository.
 4. It fetches the default branch, the run's branch and the commit under test. That
    commit must be at `refs/sluice/combinations/<branch>/<combination>`, or in the

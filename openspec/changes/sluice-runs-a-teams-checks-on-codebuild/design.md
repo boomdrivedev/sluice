@@ -301,10 +301,13 @@ ends the build with nothing signed:
    its SHA-256.
 2. It asks CodeBuild about `SLUICE_RUN_BUILD` and its project. The project's
    name must be `POOL_NAME`, `-run-` and a runner, in its own account and
-   region. The status must be `SUCCEEDED`. The build's image, role, commands,
-   source, type and size of machine, privileged mode, cache, fleet and
-   variables must be the project's, with the four variables of the start
-   beside them, and no session open to a person. Its claim and its SHA-256 of
+   region. The status must be `SUCCEEDED`. The build's machine, image, role,
+   commands, source and each setting of it, other sources and their versions,
+   cache, fleet, time limits, limit of retries, encryption key, place of the
+   log, network, file systems and variables must be the project's, with the
+   four variables of the start beside them, and no session open to a person.
+   Neither may have artifacts: a build answers where they went, and not how
+   they were asked for, so whether they are the project's can't be told. Its claim and its SHA-256 of
    the run must be the two that this build got.
 3. It reads the App's key from the secret, and gets a token for the one
    repository with `contents: read` alone. GitHub refuses one for a

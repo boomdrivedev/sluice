@@ -24,7 +24,7 @@ use aws_runtime::env_config::file::{EnvConfigFileKind, EnvConfigFiles};
 use aws_sdk_codebuild as codebuild;
 use aws_sdk_codebuild::config::http::HttpResponse;
 use aws_sdk_codebuild::error::{ProvideErrorMetadata, SdkError};
-use aws_sdk_codebuild::types::{EnvironmentVariable, ProjectSource};
+use aws_sdk_codebuild::types::{EnvironmentVariable, LogsConfigStatusType, ProjectSource};
 use aws_sdk_s3::presigning::PresigningConfig;
 use aws_sdk_s3::primitives::ByteStream;
 use aws_sdk_sts::config::{
@@ -451,15 +451,36 @@ impl Bounded {
 fn build_of(b: &codebuild::types::Build) -> Build {
     use codebuild::types::BuildPhaseType::Queued;
     let queued = b.phases().iter().find(|p| p.phase_type() == Some(&Queued));
+    let arn = b.arn().unwrap_or_default();
     let mut settings = b.environment().map(machine).unwrap_or_default();
     sources(&mut settings, b.source(), b.secondary_sources());
-    let texts = [
-        ("role", b.service_role()),
-        ("version of the source", b.source_version()),
-    ];
-    rest(&mut settings, texts, b.cache());
+    let retries = b.auto_retry_config().and_then(|r| r.auto_retry_limit());
+    Shared {
+        role: b.service_role(),
+        version: b.source_version(),
+        versions: b.secondary_source_versions(),
+        cache: b.cache(),
+        limit: b.timeout_in_minutes(),
+        queue_limit: b.queued_timeout_in_minutes(),
+        retries,
+        key: b.encryption_key(),
+        network: b.vpc_config(),
+        files: b.file_system_locations(),
+    }
+    .into_settings(&mut settings);
+    let artifacts = b.artifacts().and_then(|a| a.location());
+    let more = b.secondary_artifacts().iter().map(|a| {
+        let name = a.artifact_identifier().unwrap_or_default();
+        format!("{name} at {}", a.location().unwrap_or_default())
+    });
+    settings.each.extend([
+        ("artifacts".into(), artifacts.unwrap_or_default().into()),
+        ("other artifacts".into(), joined(more)),
+    ]);
+    let id = arn.rsplit(':').next().unwrap_or_default();
+    logs_of_a_build(&mut settings, b.logs(), id);
     Build {
-        arn: b.arn().unwrap_or_default().into(),
+        arn: arn.into(),
         project: b.project_name().unwrap_or_default().into(),
         status: b.build_status().map_or("", |s| s.as_str()).into(),
         left_queue: queued.and_then(|p| time(p.end_time())),
@@ -472,18 +493,137 @@ fn build_of(b: &codebuild::types::Build) -> Build {
 }
 
 fn project_of(p: &codebuild::types::Project) -> Project {
+    let name = p.name().unwrap_or_default();
     let mut settings = p.environment().map(machine).unwrap_or_default();
     sources(&mut settings, p.source(), p.secondary_sources());
-    let texts = [
-        ("role", p.service_role()),
-        ("version of the source", p.source_version()),
-    ];
-    rest(&mut settings, texts, p.cache());
+    Shared {
+        role: p.service_role(),
+        version: p.source_version(),
+        versions: p.secondary_source_versions(),
+        cache: p.cache(),
+        limit: p.timeout_in_minutes(),
+        queue_limit: p.queued_timeout_in_minutes(),
+        retries: p.auto_retry_limit(),
+        key: p.encryption_key(),
+        network: p.vpc_config(),
+        files: p.file_system_locations(),
+    }
+    .into_settings(&mut settings);
+    let artifacts = p.artifacts().map(artifacts_of_a_project);
+    let more = p.secondary_artifacts().iter().map(artifacts_of_a_project);
+    settings.each.extend([
+        ("artifacts".into(), artifacts.unwrap_or_default()),
+        ("other artifacts".into(), joined(more)),
+    ]);
+    logs_of_a_project(&mut settings, p.logs_config(), name);
     Project {
-        name: p.name().unwrap_or_default().into(),
+        name: name.into(),
         arn: p.arn().unwrap_or_default().into(),
         settings,
     }
+}
+
+/// The artifacts of a project, as text; none for one that has none. A build
+/// answers where its artifacts went and not how they were asked for, so this
+/// text is never that of a build with artifacts: whether they are its
+/// project's cannot be told, and the two then differ.
+fn artifacts_of_a_project(a: &codebuild::types::ProjectArtifacts) -> String {
+    if *a.r#type() == codebuild::types::ArtifactsType::NoArtifacts {
+        return String::new();
+    }
+    let texts = [a.artifact_identifier(), a.location(), a.path(), a.name()];
+    let texts = texts.into_iter().flatten();
+    joined(
+        std::iter::once(a.r#type().as_str())
+            .chain(texts)
+            .map(String::from),
+    )
+}
+
+/// Where the log of the build `id` went. CodeBuild ends the name of the log's
+/// stream with the build's id, after the prefix that was asked for.
+fn logs_of_a_build(
+    settings: &mut Settings,
+    logs: Option<&codebuild::types::LogsLocation>,
+    id: &str,
+) {
+    let group = logs.and_then(|l| l.group_name()).unwrap_or_default();
+    let stream = logs.and_then(|l| l.stream_name()).unwrap_or_default();
+    let prefix = stream.strip_suffix(id).unwrap_or(stream);
+    let watch = logs.and_then(|l| l.cloud_watch_logs());
+    let bucket = logs.and_then(|l| l.s3_logs());
+    let at = logs.and_then(|l| l.s3_logs_arn()).unwrap_or_default();
+    let status = watch.map(|w| w.status());
+    settings.each.extend([
+        ("log's stream".into(), stream_text(status, group, prefix)),
+        ("log's file".into(), log_file(bucket, at)),
+    ]);
+}
+
+/// Where the logs of the project `name` go: to CloudWatch Logs, in a group
+/// that has its name, where it does not say.
+fn logs_of_a_project(
+    settings: &mut Settings,
+    logs: Option<&codebuild::types::LogsConfig>,
+    name: &str,
+) {
+    let watch = logs.and_then(|l| l.cloud_watch_logs());
+    let own = format!("/aws/codebuild/{name}");
+    let group = watch.and_then(|w| w.group_name());
+    let group = group.filter(|g| !g.is_empty()).unwrap_or(&own);
+    let prefix = watch.and_then(|w| w.stream_name()).unwrap_or_default();
+    let status = watch.map(|w| w.status());
+    let bucket = logs.and_then(|l| l.s3_logs());
+    settings.each.extend([
+        ("log's stream".into(), stream_text(status, group, prefix)),
+        ("log's file".into(), log_file(bucket, "")),
+    ]);
+}
+
+fn stream_text(status: Option<&LogsConfigStatusType>, group: &str, prefix: &str) -> String {
+    if status == Some(&LogsConfigStatusType::Disabled) {
+        return "none".into();
+    }
+    format!("{group} {}", prefix.trim_end_matches('/'))
+        .trim()
+        .into()
+}
+
+/// The place in S3 that a log goes to, by its bucket or its ARN alike. Where
+/// AWS says none for a log that is on, it is `at`, where the log is.
+fn log_file(of: Option<&codebuild::types::S3LogsConfig>, at: &str) -> String {
+    let Some(of) = of.filter(|l| *l.status() != LogsConfigStatusType::Disabled) else {
+        return String::new();
+    };
+    let place = of.location().unwrap_or(at);
+    let place = place.split_once(":::").map_or(place, |(_, place)| place);
+    let open = flag("not encrypted", of.encryption_disabled());
+    let owner = of.bucket_owner_access().map_or("NONE", |a| a.as_str());
+    format!("{place} {owner} {open}").trim().into()
+}
+
+/// `name` where `on` is true. AWS answers a setting that is off as false or
+/// not at all.
+fn flag(name: &str, on: Option<bool>) -> String {
+    on.filter(|on| *on).map_or("", |_| name).into()
+}
+
+/// `n`, and nothing for 0, which AWS answers for a number that is not set.
+fn number(n: Option<i32>) -> String {
+    n.filter(|n| *n != 0)
+        .map(|n| n.to_string())
+        .unwrap_or_default()
+}
+
+fn joined(texts: impl Iterator<Item = String>) -> String {
+    texts.collect::<Vec<_>>().join(", ")
+}
+
+/// `texts` in the order of their letters, for a list whose order says nothing.
+fn sorted(texts: impl Iterator<Item = String>) -> String {
+    let mut texts: Vec<String> = texts.collect();
+    texts.sort();
+    joined(texts.into_iter())
 }
 
 /// What a start could change of the machine itself.
@@ -492,6 +632,10 @@ fn machine(e: &codebuild::types::ProjectEnvironment) -> Settings {
     let pulls = e.image_pull_credentials_type().map(|t| t.as_str());
     let registry = e.registry_credential().map(|r| r.credential());
     let kernel = e.host_kernel().map(|k| k.as_str());
+    let docker = e.docker_server().map(|d| {
+        let groups = sorted(d.security_group_ids().iter().cloned());
+        format!("{} {groups}", d.compute_type().as_str())
+    });
     let size = match e.compute_configuration() {
         Some(of) => format!("{} {of:?}", e.compute_type().as_str()),
         None => e.compute_type().as_str().into(),
@@ -508,6 +652,7 @@ fn machine(e: &codebuild::types::ProjectEnvironment) -> Settings {
         ("certificate", e.certificate().unwrap_or_default().into()),
         ("kernel", kernel.unwrap_or_default().into()),
         ("fleet", fleet.unwrap_or_default().into()),
+        ("docker server", docker.unwrap_or_default()),
         (
             "privileged mode",
             e.privileged_mode().unwrap_or(false).to_string(),
@@ -530,38 +675,123 @@ fn variable(v: &EnvironmentVariable) -> (String, Variable) {
 
 /// The source and the commands, which are in the source.
 fn sources(settings: &mut Settings, one: Option<&ProjectSource>, more: &[ProjectSource]) {
-    let text = |s: &ProjectSource| {
-        let at = s.location().unwrap_or_default();
-        format!("{} {at}", s.r#type().as_str()).trim().to_string()
-    };
-    let commands = one.and_then(|s| s.buildspec()).unwrap_or_default();
-    let more: Vec<String> = more.iter().map(text).collect();
-    settings.each.extend([
-        ("source".to_string(), one.map(text).unwrap_or_default()),
-        ("commands".to_string(), commands.to_string()),
-        ("other sources".to_string(), more.join(", ")),
-    ]);
+    for (name, value) in source(one) {
+        settings.each.insert(name.into(), value);
+    }
+    let more = more.iter().map(|s| {
+        let parts = source(Some(s)).map(|(_, value)| value);
+        let parts = parts.into_iter().filter(|value| !value.is_empty());
+        let name = s.source_identifier().unwrap_or_default().to_string();
+        std::iter::once(name)
+            .chain(parts)
+            .collect::<Vec<_>>()
+            .join(" ")
+    });
+    settings.each.insert("other sources".into(), sorted(more));
 }
 
-fn rest(
-    settings: &mut Settings,
-    texts: [(&str, Option<&str>); 2],
-    cache: Option<&codebuild::types::ProjectCache>,
-) {
-    for (name, text) in texts {
-        settings
-            .each
-            .insert(name.into(), text.unwrap_or_default().into());
-    }
-    let cache = cache.map(|c| {
-        let modes: Vec<&str> = c.modes().iter().map(|m| m.as_str()).collect();
-        let at = c.location().unwrap_or_default();
-        format!("{} {at} {}", c.r#type().as_str(), modes.join(" "))
+/// Each setting of one source.
+fn source(s: Option<&ProjectSource>) -> [(&'static str, String); 8] {
+    let at = s.map(|s| {
+        let at = s.location().unwrap_or_default();
+        format!("{} {at}", s.r#type().as_str()).trim().to_string()
     });
-    // A project with no cache and one of the type NO_CACHE are one.
-    let cache = cache.map(|c| c.trim().to_string());
-    let cache = cache.filter(|c| c != "NO_CACHE").unwrap_or_default();
-    settings.each.insert("cache".into(), cache);
+    let commands = s.and_then(|s| s.buildspec()).unwrap_or_default();
+    let credential = s.and_then(|s| s.auth()).map(|a| {
+        let of = a.resource().unwrap_or_default();
+        format!("{} {of}", a.r#type().as_str()).trim().to_string()
+    });
+    let modules = s.and_then(|s| s.git_submodules_config());
+    let report = s.and_then(|s| s.build_status_config()).map(|r| {
+        let texts = [r.context(), r.target_url()];
+        joined(texts.into_iter().flatten().map(String::from))
+    });
+    let insecure = s.and_then(|s| s.insecure_ssl());
+    [
+        ("source", at.unwrap_or_default()),
+        ("commands", commands.into()),
+        ("source's TLS", flag("not checked", insecure)),
+        (
+            "source's depth",
+            number(s.and_then(|s| s.git_clone_depth())),
+        ),
+        ("source's credential", credential.unwrap_or_default()),
+        (
+            "source's submodules",
+            flag("fetched", modules.map(|m| m.fetch_submodules())),
+        ),
+        (
+            "report to the source",
+            flag("sent", s.and_then(|s| s.report_build_status())),
+        ),
+        ("words of the report", report.unwrap_or_default()),
+    ]
+}
+
+/// The settings that a build and a project answer in one form.
+struct Shared<'a> {
+    role: Option<&'a str>,
+    version: Option<&'a str>,
+    versions: &'a [codebuild::types::ProjectSourceVersion],
+    cache: Option<&'a codebuild::types::ProjectCache>,
+    limit: Option<i32>,
+    queue_limit: Option<i32>,
+    retries: Option<i32>,
+    key: Option<&'a str>,
+    network: Option<&'a codebuild::types::VpcConfig>,
+    files: &'a [codebuild::types::ProjectFileSystemLocation],
+}
+
+impl Shared<'_> {
+    fn into_settings(self, settings: &mut Settings) {
+        let cache = self.cache.map(|c| {
+            let modes: Vec<&str> = c.modes().iter().map(|m| m.as_str()).collect();
+            let at = c.location().unwrap_or_default();
+            let space = c.cache_namespace().unwrap_or_default();
+            let text = format!("{} {at} {} {space}", c.r#type().as_str(), modes.join(" "));
+            text.trim().to_string()
+        });
+        // A project with no cache and one of the type NO_CACHE are one.
+        let cache = cache.filter(|c| c != "NO_CACHE").unwrap_or_default();
+        let versions = self
+            .versions
+            .iter()
+            .map(|v| format!("{} at {}", v.source_identifier(), v.source_version()));
+        let network = self.network.map(|n| {
+            let subnets = sorted(n.subnets().iter().cloned());
+            let groups = sorted(n.security_group_ids().iter().cloned());
+            let text = format!("{} {subnets} {groups}", n.vpc_id().unwrap_or_default());
+            text.trim().to_string()
+        });
+        let files = self.files.iter().map(|f| {
+            let texts = [
+                f.r#type().map(|t| t.as_str()),
+                f.identifier(),
+                f.location(),
+                f.mount_point(),
+                f.mount_options(),
+            ];
+            let texts: Vec<&str> = texts.into_iter().flatten().collect();
+            texts.join(" ")
+        });
+        let each = [
+            ("role", self.role.unwrap_or_default().into()),
+            (
+                "version of the source",
+                self.version.unwrap_or_default().into(),
+            ),
+            ("versions of the other sources", sorted(versions)),
+            ("cache", cache),
+            ("time limit", number(self.limit)),
+            ("time limit in the queue", number(self.queue_limit)),
+            ("limit of retries", number(self.retries)),
+            ("encryption key", self.key.unwrap_or_default().into()),
+            ("network", network.unwrap_or_default()),
+            ("file systems", sorted(files)),
+        ];
+        let each = each.map(|(name, value): (&str, String)| (name.to_string(), value));
+        settings.each.extend(each);
+    }
 }
 
 /// How a host reaches AWS: as the profile that its settings name, read from
@@ -910,13 +1140,19 @@ mod tests {
             "arn": "arn:b", "projectName": "acme-pool-run-linux-x64",
             "buildStatus": "SUCCEEDED", "serviceRole": role,
             "environment": environment, "source": source,
-            "cache": { "type": "NO_CACHE" },
-            "logs": { "deepLink": "https://log" },
+            "cache": { "type": "NO_CACHE" }, "artifacts": { "location": "" },
+            "secondarySources": [], "secondarySourceVersions": [],
+            "logs": {
+                "deepLink": "https://log",
+                "groupName": "/aws/codebuild/acme-pool-run-linux-x64", "streamName": "b",
+                "cloudWatchLogs": { "status": "ENABLED" }, "s3Logs": { "status": "DISABLED" },
+            },
             "phases": [{ "phaseType": "QUEUED", "endTime": 1_798_000_000 }],
         }]});
         let project = json!({ "projects": [{
             "name": "acme-pool-run-linux-x64", "arn": "arn:p", "serviceRole": role,
             "environment": environment, "source": source,
+            "artifacts": { "type": "NO_ARTIFACTS" },
         }]});
         let (_, sdk) = over(vec![
             answer(200, &build.to_string()),
@@ -928,6 +1164,248 @@ mod tests {
         assert_eq!(build.settings.each["commands"], "version: 0.2");
         assert_eq!(build.log.as_deref(), Some("https://log"));
         assert!(build.left_queue.is_some() && !build.session);
+    }
+
+    /// The sign build refuses a run build that ran with another of any setting
+    /// that AWS answers, by the setting's name: each is changed alone in the
+    /// build's recorded answer, and none that is read is left out.
+    #[test]
+    fn a_build_with_another_setting_than_its_projects_is_refused() {
+        use super::super::proof::{judged, Of};
+        use super::super::start::{CLAIM, RUN_SHA256};
+
+        let name = "acme-pool-run-linux-x64";
+        let builds = "arn:aws:codebuild:us-west-2:111122223333:build/";
+        let id = "7d1f4b52-0c8e-4a3b-9f6d-2e5a8c1b3d70";
+        // What both answer alike.
+        let shared = json!({
+            "serviceRole": "arn:aws:iam::111122223333:role/run",
+            "environment": {
+                "type": "LINUX_CONTAINER", "image": "example/image:1",
+                "computeType": "BUILD_GENERAL1_SMALL", "privilegedMode": false,
+                "certificate": "certificates/one.pem",
+                "imagePullCredentialsType": "SERVICE_ROLE",
+                "registryCredential": {
+                    "credential": "registry", "credentialProvider": "SECRETS_MANAGER",
+                },
+                "hostKernel": "one", "fleet": { "fleetArn": "arn:fleet" },
+                "dockerServer": {
+                    "computeType": "BUILD_GENERAL1_SMALL", "securityGroupIds": ["sg-1"],
+                },
+                "environmentVariables": [],
+            },
+            "source": {
+                "type": "GITHUB", "location": "https://github.com/acme/shop",
+                "buildspec": "version: 0.2", "gitCloneDepth": 1, "insecureSsl": false,
+                "auth": { "type": "SECRETS_MANAGER", "resource": "arn:one" },
+                "gitSubmodulesConfig": { "fetchSubmodules": false },
+                "reportBuildStatus": false,
+                "buildStatusConfig": { "context": "one" },
+            },
+            "sourceVersion": "main",
+            "secondarySources": [{
+                "type": "GITHUB", "location": "https://github.com/acme/tools",
+                "sourceIdentifier": "tools", "insecureSsl": false,
+            }],
+            "secondarySourceVersions": [{
+                "sourceIdentifier": "tools", "sourceVersion": "main",
+            }],
+            "cache": { "type": "S3", "location": "acme-cache", "cacheNamespace": "one" },
+            "timeoutInMinutes": 60, "queuedTimeoutInMinutes": 480,
+            "encryptionKey": "arn:aws:kms:us-west-2:111122223333:alias/aws/s3",
+            "vpcConfig": {
+                "vpcId": "vpc-1", "subnets": ["subnet-1"], "securityGroupIds": ["sg-1"],
+            },
+            "fileSystemLocations": [{
+                "type": "EFS", "location": "fs-1:/", "mountPoint": "/mnt", "identifier": "one",
+            }],
+        });
+        let with = |more: serde_json::Value| {
+            let mut all = shared.clone();
+            let more = more.as_object().unwrap().clone();
+            all.as_object_mut().unwrap().extend(more);
+            all
+        };
+        let mut build = with(json!({
+            "arn": format!("{builds}{name}:{id}"), "projectName": name,
+            "buildStatus": "SUCCEEDED",
+            "artifacts": { "location": "" }, "secondaryArtifacts": [],
+            "autoRetryConfig": { "autoRetryLimit": 1, "autoRetryNumber": 0 },
+            "logs": {
+                "groupName": "acme-builds", "streamName": format!("run/{id}"),
+                "cloudWatchLogs": { "status": "ENABLED" },
+                "s3Logs": { "status": "ENABLED", "location": "acme-logs/run" },
+            },
+        }));
+        build["environment"]["environmentVariables"] = json!([
+            { "name": CLAIM, "value": "pool/aws/1-a" },
+            { "name": RUN_SHA256, "value": "0" },
+        ]);
+        let project = with(json!({
+            "name": name, "arn": "arn:p", "artifacts": { "type": "NO_ARTIFACTS" },
+            "autoRetryLimit": 1,
+            "logsConfig": {
+                "cloudWatchLogs": {
+                    "status": "ENABLED", "groupName": "acme-builds", "streamName": "run",
+                },
+                "s3Logs": { "status": "ENABLED", "location": "arn:aws:s3:::acme-logs/run" },
+            },
+        }));
+
+        let read = |build: &serde_json::Value, project: &serde_json::Value| {
+            let (_, sdk) = over(vec![
+                answer(200, &json!({ "builds": [build] }).to_string()),
+                answer(200, &json!({ "projects": [project] }).to_string()),
+            ]);
+            let build = sdk.batch_get_builds(&["b".into()]).unwrap().remove(0);
+            (
+                build,
+                sdk.batch_get_projects(&["p".into()]).unwrap().remove(0),
+            )
+        };
+        let of = Of {
+            pool: "acme-pool",
+            builds,
+            claim: "pool/aws/1-a",
+            sha256: "0",
+        };
+        let (same, own) = read(&build, &project);
+        assert_eq!(judged(&same, &own, &of).unwrap(), "linux-x64");
+
+        let mut left = own.settings.each.clone();
+        for (setting, at, value) in [
+            (
+                "type of machine",
+                "/environment/type",
+                json!("ARM_CONTAINER"),
+            ),
+            (
+                "size of machine",
+                "/environment/computeType",
+                json!("BUILD_GENERAL1_LARGE"),
+            ),
+            ("image", "/environment/image", json!("example/image:2")),
+            (
+                "role that pulls the image",
+                "/environment/imagePullCredentialsType",
+                json!("CODEBUILD"),
+            ),
+            (
+                "registry's credential",
+                "/environment/registryCredential/credential",
+                json!("another"),
+            ),
+            ("certificate", "/environment/certificate", json!("another")),
+            ("kernel", "/environment/hostKernel", json!("another")),
+            ("fleet", "/environment/fleet/fleetArn", json!("another")),
+            (
+                "docker server",
+                "/environment/dockerServer/securityGroupIds",
+                json!(["sg-2"]),
+            ),
+            (
+                "privileged mode",
+                "/environment/privilegedMode",
+                json!(true),
+            ),
+            ("role", "/serviceRole", json!("another")),
+            ("source", "/source/location", json!("another")),
+            ("commands", "/source/buildspec", json!("another")),
+            ("source's TLS", "/source/insecureSsl", json!(true)),
+            ("source's depth", "/source/gitCloneDepth", json!(0)),
+            (
+                "source's credential",
+                "/source/auth/resource",
+                json!("another"),
+            ),
+            (
+                "source's submodules",
+                "/source/gitSubmodulesConfig/fetchSubmodules",
+                json!(true),
+            ),
+            (
+                "report to the source",
+                "/source/reportBuildStatus",
+                json!(true),
+            ),
+            (
+                "words of the report",
+                "/source/buildStatusConfig/context",
+                json!("another"),
+            ),
+            ("version of the source", "/sourceVersion", json!("another")),
+            (
+                "other sources",
+                "/secondarySources/0/insecureSsl",
+                json!(true),
+            ),
+            (
+                "versions of the other sources",
+                "/secondarySourceVersions/0/sourceVersion",
+                json!("another"),
+            ),
+            ("cache", "/cache/cacheNamespace", json!("another")),
+            ("time limit", "/timeoutInMinutes", json!(61)),
+            (
+                "time limit in the queue",
+                "/queuedTimeoutInMinutes",
+                json!(479),
+            ),
+            (
+                "limit of retries",
+                "/autoRetryConfig/autoRetryLimit",
+                json!(2),
+            ),
+            ("encryption key", "/encryptionKey", json!("another")),
+            (
+                "artifacts",
+                "/artifacts/location",
+                json!("arn:aws:s3:::other/run"),
+            ),
+            (
+                "other artifacts",
+                "/secondaryArtifacts",
+                json!([{ "artifactIdentifier": "more", "location": "arn:aws:s3:::other/more" }]),
+            ),
+            ("log's stream", "/logs/groupName", json!("another")),
+            (
+                "log's stream",
+                "/logs/streamName",
+                json!(format!("another/{id}")),
+            ),
+            (
+                "log's stream",
+                "/logs/cloudWatchLogs/status",
+                json!("DISABLED"),
+            ),
+            ("log's file", "/logs/s3Logs/location", json!("another")),
+            ("log's file", "/logs/s3Logs/status", json!("DISABLED")),
+            ("network", "/vpcConfig/subnets", json!(["subnet-2"])),
+            (
+                "file systems",
+                "/fileSystemLocations/0/location",
+                json!("fs-2:/"),
+            ),
+        ] {
+            let mut other = build.clone();
+            *other.pointer_mut(at).expect(at) = value;
+            let (other, own) = read(&other, &project);
+            let said = judged(&other, &own, &of).expect_err(at).to_string();
+            let says = format!("another {setting} than");
+            assert!(said.contains(&says), "{at}: {said}");
+            left.remove(setting);
+        }
+        assert!(left.is_empty(), "no change tried for {left:?}");
+
+        // How a build's artifacts were asked for cannot be read from it, so a
+        // project with artifacts is refused also where the build has them.
+        let mut leaves = project.clone();
+        leaves["artifacts"] = json!({ "type": "S3", "location": "other", "name": "run" });
+        let mut left = build.clone();
+        left["artifacts"]["location"] = json!("arn:aws:s3:::other/run");
+        let (left, own) = read(&left, &leaves);
+        let said = judged(&left, &own, &of).unwrap_err().to_string();
+        assert!(said.contains("another artifacts than"), "{said}");
     }
 
     /// The session is of the profile that the settings name, and takes the one
