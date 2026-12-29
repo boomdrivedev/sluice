@@ -41,6 +41,9 @@ gix = { version = "0.89", default-features = false, features = [
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"
+# The forms in which Unicode writes one letter, which macOS's file system
+# joins in a ref's name.
+unicode-normalization = "0.1"
 # Signed run records, each an in-toto statement in a DSSE envelope
 # (`a-run-record-is-an-in-toto-statement-in-a-dsse-envelope`): DSSE digests
 # and moon's keys.
@@ -279,6 +282,11 @@ notify-debouncer-full = "=0.6.0"
 # written by sluice. Pinned exactly, two weeks old at the least.
 zip = { version = "=9.2.1", default-features = false, features = [
   "deflate-flate2-zlib-rs",
+] }
+# moon's archive of a task, written again without the log in it. The release
+# that zip takes, with the same backend.
+flate2 = { version = "=1.1.11", default-features = false, features = [
+  "zlib-rs",
 ] }
 
 # Every sluice process raises its soft limit on open files to its hard

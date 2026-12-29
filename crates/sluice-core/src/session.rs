@@ -344,6 +344,14 @@ impl Sluice<'_> {
         )?))
     }
 
+    /// What this host lacks of what every run asks of it, the hold that keeps
+    /// its credentials from a run, looked at before a session's run of the
+    /// branch's tests or of a command, which it refuses while it lacks it
+    /// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+    pub fn session_unheld(&self) -> Result<Option<String>> {
+        self.seams.tests.unmet(&Limits::default())
+    }
+
     /// What this host lacks of what the branch's runs ask of it, a
     /// container engine that answers, looked at before a session run of the
     /// branch's tests, which it refuses while it lacks one
@@ -451,6 +459,7 @@ impl Sluice<'_> {
             revision: head.clone(),
             required,
             since,
+            always: Vec::new(),
             beyond,
             limit: plan.rules.timeout,
             limits: plan.policy.limits.clone(),
@@ -459,6 +468,7 @@ impl Sluice<'_> {
             replay: matches!(work, SessionWork::Checks { .. }),
             listing: None,
             system: None,
+            pushes: false,
         }
     }
 
@@ -775,6 +785,9 @@ impl Sluice<'_> {
             &[],
             &plan.held(),
             &crate::verdict::List::Off,
+            // A run in a worktree pushes nothing, so an older pass proves its
+            // replay as for any check.
+            crate::verdict::Files::NONE,
         );
         for t in report
             .tasks

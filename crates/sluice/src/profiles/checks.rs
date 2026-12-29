@@ -3,7 +3,9 @@
 //! the supervisor (`crate::runs`), held to the policy's limits, and says
 //! what it enforced (`a-run-is-recorded-with-what-its-executor-enforced`):
 //!
-//! - `"open"`: the process group alone, confining nothing; on Linux, in a
+//! - `"open"`: the process group alone, kept from the computer's
+//!   credentials ([`crate::credentials`]) and confined in nothing else; on
+//!   Linux, in a
 //!   host process whose unit delegates it a cgroup, each run in a cgroup
 //!   of its own, which holds the memory the policy states
 //!   ([`crate::cgroups`]); elsewhere it holds nothing else;
@@ -71,18 +73,23 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use serde::{Deserialize, Serialize};
+use sluice_core::records::parse_lines;
 use sluice_seams::{
-    log_tail, AtBound, Enforced, Equip, EquipStep, Equipped, Found, HostRun, KeptOutTask, Limits,
-    Listed, Listing, Network, NotRun, Outcome, Part, Place, Progress, Proof, Reading, Reads,
-    Refusals, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Setting, Settings,
-    Source, StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, TasksHeld, TasksOf, Tests,
-    Through,
+    log_tail, AtBound, Ending, Enforced, Equip, EquipStep, Equipped, Found, HostRun, KeptOutTask,
+    Limits, Listed, Listing, Network, NotRun, Outcome, Part, Place, Progress, Proof, Reading,
+    Reads, Refusals, Rev, RunHandle, RunKind, RunLogs, RunReport, RunRequest, Running, Setting,
+    Settings, Source, StartFailed, TaskLog, TaskProgress, TaskResult, TaskState, TasksHeld,
+    TasksOf, Tests, Through,
 };
 
+use weir_resident::children::Halt;
+
 use super::moon::{self, Moon};
+use crate::credentials::Kept;
 use crate::host_count::HostCount;
 use crate::host_process::room::{self, Room, Shared};
 use crate::instance::{HostCache, Instance, Machine};
+use crate::run_push::At;
 use crate::runs::{Ended, Request, RunState, Runs};
 use crate::sessions::Sessions;
 
@@ -247,8 +254,9 @@ struct Meta {
     /// read as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     nix_system: Option<PathBuf>,
-    /// The mark each refusal rule of a sandboxed run's profile carries;
-    /// none for an open run, whose refusals are never read.
+    /// The mark each refusal rule of a run's profile carries, a sandboxed
+    /// run's or, on macOS, an open run's that is kept from the computer's
+    /// credentials; none for a run whose refusals nothing reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mark: Option<String>,
 }
@@ -263,6 +271,8 @@ pub struct Handed {
     pub signed: std::result::Result<Box<Signed>, String>,
     /// Where the pool keeps the log of the run.
     pub at: Option<String>,
+    /// The commit that the pool names as the one its workflow ran from.
+    pub commit: Option<Rev>,
 }
 
 /// The pool has what the sign job left no more, in its words.
@@ -339,7 +349,14 @@ pub struct Checks {
     /// How the look's calls reach the container engine: its sockets, or a
     /// unit test's fake.
     engine: Box<dyn engine::Transport>,
+    /// Signs the results of a run whose files it pushes.
+    signer: Option<Signer>,
 }
+
+/// Signs the results of a branch, one JSON document per line, as this
+/// computer's records do.
+pub type Signer =
+    std::sync::Arc<dyn Fn(&str, &[u8]) -> Result<Vec<sluice_seams::SignedRun>> + Send + Sync>;
 
 impl Checks {
     /// What the sign job of the run `asked` left, as its pool's
@@ -383,7 +400,15 @@ impl Checks {
             pools: BTreeMap::new(),
             engines: None,
             engine: Box::new(engine::Sockets),
+            signer: None,
         }
+    }
+
+    /// The same profile, `signer` signing the results of a run whose files
+    /// it pushes.
+    pub fn with_signer(mut self, signer: Signer) -> Self {
+        self.signer = Some(signer);
+        self
     }
 
     /// The same profile, starting runs of pools of `kind` on `pool`.
@@ -507,6 +532,24 @@ impl Checks {
 
     pub fn runs(&self) -> &Runs {
         &self.runs
+    }
+
+    /// Why this computer starts no run: it cannot keep its credentials from
+    /// one.
+    fn unheld(&self) -> Option<String> {
+        crate::credentials::unheld(self.instance.machine, self.runs.programs())
+    }
+
+    /// The computer's credentials, which it keeps from what it runs.
+    fn kept(&self) -> Kept {
+        Kept::here(&self.instance, &self.common)
+    }
+
+    /// What runs the commands that equip a working copy and ask its runner,
+    /// each held from `kept`, with what the hold reads in `dir`.
+    fn held(&self, kept: &Kept, dir: &Path) -> Result<crate::programs::Programs> {
+        let hold = kept.hold(self.instance.machine, &dir.join("equip.sb"), None)?;
+        Ok(self.runs.programs().within(hold))
     }
 
     /// The host's settings the profile was bound with.
@@ -652,7 +695,18 @@ enum Role {
     EngineTcp,
     /// The user's own temporary directory.
     UserTmp,
+    /// The socket of sluice's git hook.
+    Hook,
 }
+
+/// The unix sockets of the system that a sandboxed run reaches where its
+/// policy lets it reach the network: the name resolver's, the system log's
+/// and the Nix daemon's, each as macOS resolves it.
+const SYSTEM_SOCKETS: [&str; 3] = [
+    "/private/var/run/mDNSResponder",
+    "/private/var/run/syslog",
+    "/nix/var/nix/daemon-socket/socket",
+];
 
 impl Role {
     fn token(&self) -> String {
@@ -665,6 +719,7 @@ impl Role {
             Role::EngineSocket => "<engine-socket>".into(),
             Role::EngineTcp => "<engine-tcp>".into(),
             Role::UserTmp => "<user-tmp>".into(),
+            Role::Hook => "<hook-socket>".into(),
         }
     }
 }
@@ -674,7 +729,7 @@ impl Role {
 /// the host's settings expand `~/` in, and whole otherwise. So the same
 /// cache in two hosts' homes has one name, and the Nix daemon's socket,
 /// at one path on every host, is named by that path.
-fn cache_name(path: &Path, home: Option<&Path>) -> String {
+pub(crate) fn cache_name(path: &Path, home: Option<&Path>) -> String {
     match home.and_then(|h| path.strip_prefix(h).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),
         Some(rest) => format!("~/{}", rest.to_string_lossy()),
@@ -704,6 +759,12 @@ struct Reach {
     /// report of a refusal names the run; `None` for a profile no run's
     /// refusals are read from.
     mark: Option<String>,
+    /// The computer's credentials, which it never reaches, whatever else the
+    /// profile opens.
+    credentials: Kept,
+    /// The run's own door, where the git hook of its writes asks sluice's
+    /// host process; the hook's common socket is refused as any other is.
+    door: Option<PathBuf>,
 }
 
 /// A sandboxed run's profile, and the grant it gives.
@@ -736,9 +797,12 @@ impl Reach {
 /// devices, a new pseudo-terminal's included; the network as
 /// `reach.network` says: `Denied`, none, local sockets included;
 /// `Localhost`, listening and connecting on localhost only, by address or
-/// by name, and no other connection (name lookups included); and, whatever
-/// the network, each of its sockets and the container engine's TCP
-/// addresses, by host and port.
+/// by name, and no other connection (name lookups included); any other,
+/// every address, and of the unix sockets [`SYSTEM_SOCKETS`] and the run's
+/// own alone; and, whatever the network, the run's door, on which
+/// sluice's git hook asks,
+/// each of its sockets and the container engine's TCP addresses, by host and
+/// port.
 ///
 /// Each refusal rule carries the run's mark, `(with message "<mark>")`, so
 /// the kernel's report of what it refused names the run; after the allowed
@@ -802,7 +866,16 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
                  (allow network-outbound (remote ip \"localhost:*\"))\n",
             );
         }
-        Some(Network::Allowed) | None => {}
+        // A server on a unix socket takes orders as the person, so a run that
+        // may reach any address reaches none but these, and its own below.
+        Some(Network::Allowed) | None => {
+            p.push_str(&deny("network-outbound (remote unix-socket)"));
+            for socket in SYSTEM_SOCKETS {
+                p.push_str(&format!(
+                    "(allow network-outbound (remote unix-socket (path-literal \"{socket}\")))\n"
+                ));
+            }
+        }
     }
     // A local socket of the run's own, its browser's included, unless the
     // run may have no connection at all.
@@ -820,6 +893,14 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
                  (allow network-outbound (remote unix-socket {o}))\n"
             ));
         }
+    }
+    // The run's door, whatever the network: what is asked there is sluice's
+    // own question about a git write, and it takes nothing else.
+    for s in reach.door.iter().flat_map(|s| given_and_resolved(s)) {
+        p.push_str(&format!(
+            "(allow network-outbound (remote unix-socket (path-literal \"{}\")))\n",
+            path(&Role::Hook, &s)
+        ));
     }
     // The container engine's socket, whatever the network; and each cache's.
     for (role, s) in &reach.sockets {
@@ -847,6 +928,8 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
             );
         }
     }
+    // The last rule that matches decides, so these stand after every other.
+    p.push_str(&reach.credentials.seatbelt(reach.mark.as_deref(), roles));
     if !roles {
         return p;
     }
@@ -1272,8 +1355,9 @@ fn fetch_call(cx: &Context, argv: &[&str]) -> EquipStep {
 }
 
 /// What a check may need of sluice's own environment: paths, the user,
-/// the locale, the terminal, and the tool homes `PATH` points into.
-const KEEP: [&str; 10] = [
+/// the locale, the terminal, the tool homes `PATH` points into, and where
+/// moon's and proto's plugins come from.
+const KEEP: [&str; 12] = [
     "PATH",
     "HOME",
     "USER",
@@ -1285,6 +1369,10 @@ const KEEP: [&str; 10] = [
     // A proto shim on PATH resolves its tool under its home.
     "PROTO_HOME",
     "MOON_HOME",
+    // Where moon and proto fetch their own plugins from, which a fresh home
+    // has none of. Each names the registry's owner and changes no check.
+    moon::MOONS_PLUGINS_FROM.0,
+    moon::PROTOS_PLUGINS_FROM.0,
 ];
 
 /// Whether a run keeps `name` of the environment it is started from, `KEEP`
@@ -1380,10 +1468,12 @@ fn nix_bound(jobs: usize) -> [(&'static str, String); 3] {
 }
 
 /// The command's environment: what a check may need of sluice's own
-/// (`KEEP`), the place's paths, its cores as `SLUICE_JOBS` and as the nix
-/// settings that hold its builds to them, the variables the host's
-/// `caches` declare, and nothing else that names another place or tool:
-/// no `GIT_*`, other `MOON_*`, `DEVENV_*` or `DIRENV_*`.
+/// (`KEEP`), where the plugins of moon and proto come from where sluice
+/// runs them for the run ([`Moon::plugins_from`]), the place's paths, its
+/// cores as `SLUICE_JOBS` and as the nix settings that hold its builds to
+/// them, the variables the host's `caches` declare, and nothing else that
+/// names another place or tool: no `GIT_*`, other `MOON_*`, `DEVENV_*` or
+/// `DIRENV_*`.
 fn environment(
     request: &RunRequest,
     jobs: usize,
@@ -1393,6 +1483,13 @@ fn environment(
         .into_iter()
         .filter(|(k, _)| KEEP.contains(&k.as_str()) || k.starts_with("LC_"))
         .collect();
+    // A toolchain's script is sourced over these, so a value of the
+    // repository's own shell wins, as one of the host's does here.
+    if matches!(request.tests.get("runner"), Some(Setting::Text(r)) if r == "moon") {
+        for (name, owner) in Moon.plugins_from(&request.place.path) {
+            env.entry(name.into()).or_insert_with(|| owner.into());
+        }
+    }
     env.insert(
         "SLUICE_CHECKOUT".into(),
         request.place.path.to_string_lossy().into(),
@@ -1467,7 +1564,7 @@ fn outside_checkout(checkout: &Path, caches: &[HostCache]) -> Result<()> {
 }
 
 /// `path` with its longest part that exists resolved, the rest as given.
-fn resolved(path: &Path) -> PathBuf {
+pub(crate) fn resolved(path: &Path) -> PathBuf {
     let mut rest = Vec::new();
     let mut at = path;
     loop {
@@ -1881,7 +1978,7 @@ fn engine_tls_config(tls: &EngineTls) -> Result<ureq::tls::TlsConfig, String> {
 /// matches resolved paths, and `/var` is `/private/var`, so a path not made
 /// yet under a link is matched where it will lie once made. sluice makes
 /// nothing of it.
-fn given_and_resolved(path: &Path) -> Vec<PathBuf> {
+pub(crate) fn given_and_resolved(path: &Path) -> Vec<PathBuf> {
     let mut paths = vec![path.to_path_buf()];
     let real = resolved(path);
     if real != path {
@@ -1915,9 +2012,13 @@ fn sandbox_profile(
     engines: Vec<Endpoint>,
     mark: Option<&str>,
     user_tmp: Option<PathBuf>,
+    credentials: Kept,
+    door: Option<PathBuf>,
 ) -> Profile {
     Reach {
         mark: mark.map(str::to_string),
+        credentials,
+        door,
         ..sandbox_reach(
             place, limits, stamps, caches, home, shared, engines, user_tmp,
         )
@@ -2006,6 +2107,19 @@ fn sandbox_reach(
         tcp,
         user_tmp,
         mark: None,
+        credentials: Kept::default(),
+        door: None,
+    }
+}
+
+/// The door of a run of `kind` whose folder is `dir`: a sandboxed run's own,
+/// where `programs` are those of a host process, which opens it. An open run
+/// is confined in nothing else, so it has none and asks at the hook's common
+/// socket.
+fn own_door(kind: Kind, programs: &crate::programs::Programs, dir: &Path) -> Option<PathBuf> {
+    match kind {
+        Kind::Sandbox => programs.supervisors().door(dir),
+        Kind::Open => None,
     }
 }
 
@@ -2109,6 +2223,7 @@ pub fn release_request(
     machine: Machine,
     jobs: usize,
     caches: &[HostCache],
+    kept: &Kept,
     dir: &Path,
     programs: &crate::programs::Programs,
 ) -> Result<Option<Request>> {
@@ -2117,11 +2232,15 @@ pub fn release_request(
     };
     let tool_argv = toolchain_argv(tests)?;
     let kind = choose(limits, machine)?;
+    if let Some(why) = crate::credentials::unheld(machine, programs) {
+        bail!("{why}");
+    }
     let request = RunRequest {
         place: place.clone(),
         revision: sluice_seams::Rev::new(""),
         required: Vec::new(),
         since: None,
+        always: Vec::new(),
         beyond: Vec::new(),
         limit: None,
         limits: limits.clone(),
@@ -2130,18 +2249,25 @@ pub fn release_request(
         replay: false,
         listing: None,
         system: None,
+        pushes: false,
     };
     let mut env = environment(&request, jobs, caches);
+    kept.environment(&mut env);
     if kind == Kind::Sandbox {
         env.insert("TMPDIR".into(), place.tmp.to_string_lossy().into());
     }
+    let door = own_door(kind, programs, dir);
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let script = dir.join("toolchain.sh");
+    // The release's own command and its toolchain's, each held from the
+    // computer's credentials as the checks were.
+    let held = kept.hold(machine, &dir.join("credentials.sb"), None)?;
+    let within = programs.within(held.clone());
     // The working copy was equipped by the run it releases; the release
     // enters its toolchain alone.
     let mut sourced = None;
     if let Some(argv) = &tool_argv {
-        let (step, bash) = toolchain(argv, &place.path, &env, &script, programs)?;
+        let (step, bash) = toolchain(argv, &place.path, &env, &script, &within)?;
         if !step.passed {
             bail!("{}: {}", step.step, step.words);
         }
@@ -2155,10 +2281,13 @@ pub fn release_request(
             bash,
         }),
         jobs,
-        programs,
+        programs: &within,
     };
     let r: Vec<&str> = release.iter().map(String::as_str).collect();
     let mut argv = cx.argv(&r);
+    if kind == Kind::Open {
+        argv.splice(0..0, held);
+    }
     if kind == Kind::Sandbox {
         let profile = dir.join("sandbox.sb");
         let engines = match limits.docker {
@@ -2178,6 +2307,8 @@ pub fn release_request(
                 engines,
                 None,
                 user_tmp(programs),
+                kept.clone(),
+                door.clone(),
             )
             .text,
         )?;
@@ -2189,6 +2320,10 @@ pub fn release_request(
                 profile.to_string_lossy().into_owned(),
             ],
         );
+    }
+    // Told to the release's own command, which alone runs in the sandbox.
+    if let Some(door) = &door {
+        kept.at_door(&mut env, door);
     }
     Ok(Some(Request {
         argv: Vec::new(),
@@ -2202,6 +2337,7 @@ pub fn release_request(
         check_variable: None,
         // Its own cgroup holds the memory its run's did.
         cgroup: crate::cgroups::Held::here(limits.memory),
+        door,
     }))
 }
 
@@ -2378,14 +2514,21 @@ impl Tests for Checks {
         // Refuse before anything runs.
         let kind = choose(&request.limits, self.instance.machine)
             .map_err(|e| StartFailed::at(StartFailed::EXECUTOR, e))?;
+        if let Some(why) = self.unheld() {
+            return Err(StartFailed::at(StartFailed::EXECUTOR, anyhow!(why)));
+        }
         outside_checkout(&request.place.path, &self.instance.caches)?;
         // What the checks export is found beside the round.
         let telemetry = crate::telemetry::run_env(&[
             ("sluice.place", &request.place.name),
             ("sluice.revision", request.revision.as_str()),
         ]);
-        let run_env =
-            |caches: &[HostCache]| run_environment(request, jobs, caches, kind, telemetry.clone());
+        let kept = self.kept();
+        let run_env = |caches: &[HostCache]| {
+            let mut env = run_environment(request, jobs, caches, kind, telemetry.clone());
+            kept.environment(&mut env);
+            env
+        };
         let env = run_env(&self.instance.caches);
         // A session's place takes a new run each time, and keeps the last.
         let session = crate::runs::is_session(&request.place.name);
@@ -2395,6 +2538,9 @@ impl Tests for Checks {
             request.place.name.clone()
         };
         let dir = self.runs.prepare(name)?;
+        // What equips the place, and what asks its runner, runs the
+        // repository's own code, held from the computer's credentials.
+        let programs = &self.held(&kept, &dir)?;
         // Its part's entry names the run from now, its hold keeping it
         // counted until the run's supervisor holds the run directory.
         begun.begin(&request.place.name, &dir)?;
@@ -2412,23 +2558,24 @@ impl Tests for Checks {
                 tests: own.tests.clone(),
                 ..request.clone()
             };
-            let env = run_environment(
+            let mut env = run_environment(
                 &of_tree,
                 jobs,
                 &self.instance.caches,
                 kind,
                 telemetry.clone(),
             );
+            kept.environment(&mut env);
             let script = dir.join("settings-toolchain.sh");
             passes(listed_under(own, |ask| {
-                let mut own = Equipping::new(&of_tree, &env, jobs, &script, self.runs.programs())?;
+                let mut own = Equipping::new(&of_tree, &env, jobs, &script, programs)?;
                 own.ready(Through::Reading)
                     .map_err(|e| StartFailed::at(StartFailed::EQUIP, e))?;
                 ask(&moon::InPlace(&own.context()))
                     .map_err(|e| StartFailed::at(StartFailed::RUNNER, e))
             })?)?;
         }
-        let mut equipping = Equipping::new(request, &env, jobs, &script, self.runs.programs())?;
+        let mut equipping = Equipping::new(request, &env, jobs, &script, programs)?;
         equipping
             .ready(Through::Reading)
             .map_err(|e| StartFailed::at(StartFailed::EQUIP, e))?;
@@ -2532,7 +2679,7 @@ impl Tests for Checks {
                         bash,
                     }),
                     jobs,
-                    programs: self.runs.programs(),
+                    programs,
                 };
                 Some(super::moon::store(
                     &request.place.path,
@@ -2542,9 +2689,11 @@ impl Tests for Checks {
             _ => None,
         };
         // The folder moon keeps its task archives in, beside its store, so
-        // a run's archive is kept where its link leads.
+        // a run's archive is kept where its link leads. A run whose files
+        // are pushed keeps them in its checkout, and opens nothing for a
+        // link that its command replaces.
         let archives = match runner.as_str() {
-            "moon" => Some(super::moon::archives(&request.place.path)),
+            "moon" if !request.pushes => Some(super::moon::archives(&request.place.path)),
             _ => None,
         };
         let shared: Vec<&Path> = store
@@ -2558,31 +2707,48 @@ impl Tests for Checks {
         // executor, is not told.
         let mut env = env;
         env.extend(offline(kind, request.limits.network));
+        // Its own door, open while it runs and while its release does; what
+        // equipped it, outside the sandbox, was told of none.
+        let door = own_door(kind, self.runs.programs(), &dir);
+        if let Some(door) = &door {
+            kept.at_door(&mut env, door);
+        }
         let docker = request.limits.docker;
         let started_ms = chrono::Utc::now().timestamp_millis();
-        // A sandboxed run's mark, and the watch that keeps its sandbox's
-        // reports of it.
-        let (mark, watch) = match kind {
-            Kind::Open => (None, None),
-            Kind::Sandbox => {
-                let mark = run_mark(&dir, started_ms);
-                let log = PathBuf::from(LOG);
-                let watch = watch_argv(&log, &mark);
-                (Some(mark), Some(watch))
-            }
+        // The run's mark, and the watch that keeps the system's reports of
+        // what it was refused, where Seatbelt holds it.
+        let mark = run_mark(&dir, started_ms);
+        let hold = match kind {
+            Kind::Open => kept.hold(
+                self.instance.machine,
+                &dir.join("credentials.sb"),
+                Some(&mark),
+            )?,
+            Kind::Sandbox => Vec::new(),
         };
+        let reported = kind == Kind::Sandbox || cfg!(target_os = "macos") && !hold.is_empty();
+        let mark = reported.then_some(mark);
+        let watch = mark
+            .as_ref()
+            .map(|mark| watch_argv(&PathBuf::from(LOG), mark));
         let executor = match kind {
-            Kind::Open => Enforced {
-                kind: "open".into(),
-                confined: false,
-                processors,
-                // Held by the run's cgroup, which [`choose`] has here.
-                memory: request.limits.memory,
-                network: None,
-                docker,
-                // Every open run's.
-                grant: Some("open:1".into()),
-            },
+            Kind::Open => {
+                argv.splice(0..0, hold.clone());
+                if let Some(r) = &mut release {
+                    r.splice(0..0, hold);
+                }
+                Enforced {
+                    kind: "open".into(),
+                    confined: false,
+                    processors,
+                    // Held by the run's cgroup, which [`choose`] has here.
+                    memory: request.limits.memory,
+                    network: None,
+                    docker,
+                    // Every open run's.
+                    grant: Some("open:1".into()),
+                }
+            }
             Kind::Sandbox => {
                 let network = request.limits.network;
                 let profile = dir.join("sandbox.sb");
@@ -2604,6 +2770,8 @@ impl Tests for Checks {
                     },
                     mark.as_deref(),
                     user_tmp(self.runs.programs()),
+                    kept.clone(),
+                    door.clone(),
                 );
                 std::fs::write(&profile, &written.text)?;
                 let sandbox = [
@@ -2670,6 +2838,7 @@ impl Tests for Checks {
                     watch,
                     check_variable,
                     cgroup: crate::cgroups::Held::here(request.limits.memory),
+                    door,
                 },
                 begun.0,
             )
@@ -2678,12 +2847,16 @@ impl Tests for Checks {
     }
 
     /// A limit the executor cannot hold, in the words its start would refuse
-    /// it with, before any socket is looked at; then, for a run that may
+    /// it with, before any socket is looked at; then a computer that cannot
+    /// keep its credentials from a run; then, for a run that may
     /// reach the container engine, one that answers where the run would reach
     /// it (`a-run-that-needs-an-engine-goes-only-to-a-host-with-one`).
     fn unmet(&self, limits: &Limits) -> Result<Option<String>> {
         if let Err(refused) = choose(limits, self.instance.machine) {
             return Ok(Some(format!("{refused:#}")));
+        }
+        if let Some(why) = self.unheld() {
+            return Ok(Some(why));
         }
         if !limits.docker {
             return Ok(None);
@@ -2708,8 +2881,9 @@ impl Tests for Checks {
 
     /// What the sandbox refused the run, read from the reports of the run's
     /// mark its watch kept, and from nothing a check printed
-    /// (`a-refusal-is-read-from-the-executors-own-report`). An open run,
-    /// which carries no mark, answers `None`; a watch that was not ready,
+    /// (`a-refusal-is-read-from-the-executors-own-report`), a credential of
+    /// the computer by its name alone. A run that carries no mark, as an open
+    /// one on Linux, answers `None`; a watch that was not ready,
     /// or a report that cannot be read, `Unread` with its words. It runs
     /// nothing, so reading a run again reads the same.
     fn refused(&self, run: &RunHandle) -> Result<Refusals> {
@@ -2734,7 +2908,7 @@ impl Tests for Checks {
         let refusals = super::refusals::read(&kept, &mark);
         Ok(match refusals.is_empty() {
             true => Refusals::None,
-            false => Refusals::Refused(super::refusals::words(&refusals)),
+            false => Refusals::Refused(super::refusals::words(&refusals, &self.kept())),
         })
     }
 
@@ -2773,6 +2947,12 @@ impl Tests for Checks {
             // going.
             RunState::Starting | RunState::Running => return Ok(Progress::Running),
             RunState::Lost => return Ok(Progress::Lost),
+            // Its checks ended, and its files are being pushed.
+            RunState::Finished(_)
+                if self.runs.programs().ends().at(&self.runs.dir(&run.0)) == Some(At::Going) =>
+            {
+                return Ok(Progress::Running)
+            }
             RunState::Finished(e) => e,
         };
         let request = self.runs.request(&run.0)?;
@@ -2884,6 +3064,11 @@ impl Tests for Checks {
 
     fn bound(&self) -> Result<usize> {
         Ok(self.instance.bound)
+    }
+
+    fn workflow_branch(&self, signer: &(String, Setting)) -> Option<String> {
+        use super::github::actions::{branch_of, ref_of};
+        (signer.0 == "github").then(|| branch_of(&ref_of(signer)).to_string())
     }
 
     fn cannot_ask(&self, kind: &str) -> Option<String> {
@@ -3009,15 +3194,9 @@ impl Tests for Checks {
                 ..Proof::default()
             });
         }
-        let own = meta.place.join(".moon/cache");
         let store = moon_store(&meta, run)?;
-        let blob = |k: &str| {
-            super::moon::blob_in(&store, k).or_else(|| {
-                (store != own)
-                    .then(|| super::moon::blob_in(&own, k))
-                    .flatten()
-            })
-        };
+        let blob = moon_blobs(&meta, &store);
+        let files = super::moon::archives(&meta.place);
         let tree = super::moon::Tree::new(&meta.place, &meta.revision);
         let read = |p: &str| tree.file(p);
         let walk = super::moon::Walk::new(&blob, &read);
@@ -3031,7 +3210,7 @@ impl Tests for Checks {
         for (t, check) in checks.chain(dependencies) {
             let e = match walk.check(&t.hash, &t.task) {
                 Ok(()) => {
-                    proof.proven.push(t.task.clone());
+                    borne_out(&mut proof, &walk, t, check, &files);
                     continue;
                 }
                 Err(e) => e,
@@ -3104,15 +3283,11 @@ impl Tests for Checks {
         if meta.runner != "moon" {
             return Ok(());
         }
-        let own = meta.place.join(".moon/cache");
         let store = moon_store(&meta, run)?;
+        let kept = moon_blobs(&meta, &store);
         let read = std::cell::RefCell::new(BTreeMap::new());
         let blob = |k: &str| {
-            let bytes = super::moon::blob_in(&store, k).or_else(|| {
-                (store != own)
-                    .then(|| super::moon::blob_in(&own, k))
-                    .flatten()
-            })?;
+            let bytes = kept(k)?;
             read.borrow_mut().insert(k.to_string(), bytes.clone());
             Some(bytes)
         };
@@ -3132,15 +3307,72 @@ impl Tests for Checks {
         Ok(())
     }
 
-    /// moon's archive of each check that ran and passed, which moon names
-    /// by the check's key. A check with no outputs has none.
+    /// moon's archive of each check that ran and passed and whose manifest
+    /// declares outputs, which moon names by the check's key. moon's archive
+    /// of another check holds its log alone, and is no file of it. They are
+    /// copied under the run's own executor, once the run and each process of
+    /// it has ended ([`copy_request`]).
     fn keep_files(&self, run: &RunHandle, report: &RunReport, dir: &Path) -> Result<()> {
-        let meta: Meta = serde_json::from_value(self.runs.request(&run.0)?.meta)
-            .with_context(|| format!("reading run {}", run.0))?;
-        if meta.runner != "moon" {
-            return Ok(());
+        match self.files_copy(run, report, dir)? {
+            Some(copy) => copy.run(self.runs.programs(), &Halt::default()),
+            None => Ok(()),
         }
-        archives_of(&report.tasks, &super::moon::archives(&meta.place), dir)
+    }
+
+    fn files(
+        &self,
+        run: &RunHandle,
+        report: &RunReport,
+    ) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
+        let (_, files) = self.archives(run, report)?;
+        // Named as a push would give them.
+        crate::run_push::digests(&files, moon::digest_without_log)
+    }
+
+    fn end(&self, run: &RunHandle, ending: &sluice_seams::RunEnding<'_>) -> Result<Ending> {
+        let dir = self.runs.dir(&run.0);
+        if let Some(signed) = crate::run_push::pushed(&dir)? {
+            return Ok(Ending::Pushed(signed));
+        }
+        let ends = self.runs.programs().ends().clone();
+        if let Some(at) = ends.at(&dir) {
+            return at.ending();
+        }
+        let signer = self
+            .signer
+            .clone()
+            .ok_or_else(|| anyhow!("this host has no signer, so it pushes no file of {}", run.0))?;
+        // What an end that this host stopped at left.
+        let into = dir.join("ending");
+        match std::fs::remove_dir_all(&into) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("removing {}", into.display()))
+            }
+            _ => {}
+        }
+        let files = into.join("files");
+        let copy = self
+            .files_copy(run, ending.report, &files)?
+            .ok_or_else(|| anyhow!("the files of {} are gone", run.0))?;
+        let programs = self.runs.programs().clone();
+        let end = crate::run_push::End {
+            run: dir.clone(),
+            files,
+            folder: into.join("push"),
+            into,
+            branch: ending.branch.to_string(),
+            lines: parse_lines(ending.lines)?,
+            push: ending.push.to_string(),
+            checkout: (ending.checkout)()?,
+        };
+        ends.start(&dir, move |halt| {
+            let take = |halt: &Halt| {
+                crate::run_push::fits(&copy.files, crate::run_push::MOST)?;
+                copy.run(&programs, halt)
+            };
+            end.work(&programs, &take, &*signer, halt)
+        });
+        Ok(Ending::Going)
     }
 
     /// Each key of a run job's `report` checked against the tree of
@@ -3148,13 +3380,15 @@ impl Tests for Checks {
     /// kept in `dir`, as [`proven`] checks a run's own: a command runner's
     /// keys are sluice's own; a moon key whose manifest the job kept none
     /// of is unkept where it is a ran pass, and any other the tree does
-    /// not bear out is refused with why. The runner is the policy's, never
-    /// the job's.
+    /// not bear out is refused with why. A ran pass whose manifest declares
+    /// outputs and whose archive is not in `files` is unkept too. The runner
+    /// is the policy's, never the job's.
     ///
     /// [`proven`]: Tests::proven
     fn proven_from(
         &self,
         dir: &Path,
+        files: &Path,
         revision: &sluice_seams::Rev,
         tests: &sluice_seams::Settings,
         report: &RunReport,
@@ -3176,7 +3410,7 @@ impl Tests for Checks {
         for (t, check) in checks.chain(dependencies) {
             let e = match walk.check(&t.hash, &t.task) {
                 Ok(()) => {
-                    proof.proven.push(t.task.clone());
+                    borne_out(&mut proof, &walk, t, check, files);
                     continue;
                 }
                 Err(e) => e,
@@ -3364,6 +3598,7 @@ impl Tests for Checks {
             revision: sluice_seams::Rev::new(""),
             required: Vec::new(),
             since: None,
+            always: Vec::new(),
             beyond: Vec::new(),
             limit: None,
             limits: Limits {
@@ -3373,13 +3608,17 @@ impl Tests for Checks {
             tests: equip.tests.clone(),
             command: None,
             replay: false,
+            pushes: false,
             listing: None,
             system: None,
         };
         let jobs = self.instance.jobs();
-        let env = environment(&request, jobs, &self.instance.caches);
+        let kept = self.kept();
+        let mut env = environment(&request, jobs, &self.instance.caches);
+        kept.environment(&mut env);
         let script = scratch.0.join("toolchain.sh");
-        let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.programs())?;
+        let programs = self.held(&kept, &scratch.0)?;
+        let mut equipping = Equipping::new(&request, &env, jobs, &script, &programs)?;
         equipping.through(equip.through)?;
         Ok(equipping.equipped())
     }
@@ -3479,6 +3718,7 @@ impl Checks {
             revision: at.clone(),
             required: required.to_vec(),
             since: None,
+            always: Vec::new(),
             beyond: Vec::new(),
             limit: None,
             limits: Limits::default(),
@@ -3487,11 +3727,15 @@ impl Checks {
             replay: false,
             listing: None,
             system: None,
+            pushes: false,
         };
         let jobs = self.instance.jobs();
-        let env = environment(&request, jobs, &self.instance.caches);
+        let kept = self.kept();
+        let mut env = environment(&request, jobs, &self.instance.caches);
+        kept.environment(&mut env);
         let script = scratch.0.join("toolchain.sh");
-        let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.programs())?;
+        let programs = self.held(&kept, &scratch.0)?;
+        let mut equipping = Equipping::new(&request, &env, jobs, &script, &programs)?;
         equipping.ready(Through::Reading)?;
         ask(&equipping.context())
     }
@@ -3513,28 +3757,110 @@ impl Checks {
     }
 }
 
-/// Copy into `dir` the archive in `from` of each check of `tasks` that ran
-/// and passed, `<key>.tar.gz`. A key that is no plain name, an archive that
-/// is no regular file, such as a link that a check left, and a check with no
-/// archive are passed over.
-fn archives_of(tasks: &[sluice_seams::TaskResult], from: &Path, dir: &Path) -> Result<()> {
-    let passed = tasks.iter().filter(|t| {
-        t.outcome == sluice_seams::Outcome::Pass
-            && matches!(t.source, sluice_seams::Source::Ran { .. })
-            && !t.hash.is_empty()
-            && t.hash.bytes().all(|b| b.is_ascii_alphanumeric())
-    });
-    for t in passed {
-        let name = format!("{}.tar.gz", t.hash);
-        let archive = from.join(&name);
-        if !std::fs::symlink_metadata(&archive).is_ok_and(|m| m.is_file()) {
-            continue;
-        }
-        std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
-        std::fs::copy(&archive, dir.join(&name))
-            .with_context(|| format!("keeping {}", archive.display()))?;
+/// Moon's manifest under a key, from `store`, where the run `meta` kept
+/// them, or from the store of the run's own checkout.
+fn moon_blobs<'a>(meta: &Meta, store: &'a Path) -> impl Fn(&str) -> Option<Vec<u8>> + 'a {
+    let own = meta.place.join(".moon/cache");
+    move |k| {
+        super::moon::blob_in(store, k).or_else(|| {
+            (store != own)
+                .then(|| super::moon::blob_in(&own, k))
+                .flatten()
+        })
     }
-    Ok(())
+}
+
+/// Moon's archive in `folder` of the task whose key is `key`, where it is a
+/// regular file; none for a key that is no plain name, and for a link that a
+/// check left.
+fn archive_in(folder: &Path, key: &str) -> Option<PathBuf> {
+    let plain = !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric());
+    let at = folder.join(format!("{key}.tar.gz"));
+    (plain && std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_file())).then_some(at)
+}
+
+/// `t`, whose key `walk` found borne out, in `proof`: proven, and named where
+/// its task declares outputs. A `check` that ran and passed, declares
+/// outputs and left no file among `files` has no outcome.
+fn borne_out(proof: &mut Proof, walk: &moon::Walk<'_>, t: &TaskResult, check: bool, files: &Path) {
+    if check && walk.makes_files(&t.hash) {
+        let ran_pass = matches!(t.source, Source::Ran { .. }) && t.outcome == Outcome::Pass;
+        if ran_pass && archive_in(files, &t.hash).is_none() {
+            proof.unkept.push(NotRun {
+                task: t.task.clone(),
+                reason: "it passed, but left no file: its task declares outputs, and moon \
+                         kept no archive of them"
+                    .into(),
+                key: None,
+                file: None,
+            });
+            return;
+        }
+        proof.makes_files.push(t.task.clone());
+    }
+    proof.proven.push(t.task.clone());
+}
+
+/// The archive in `from` of each check of `tasks` that ran and passed. A key
+/// that is no plain name, an archive that is no regular file, such as a link
+/// that a check left, and a check with no archive are passed over.
+fn archives_of<'a>(
+    tasks: impl IntoIterator<Item = &'a sluice_seams::TaskResult>,
+    from: &Path,
+) -> Vec<PathBuf> {
+    tasks
+        .into_iter()
+        .filter(|t| {
+            t.outcome == sluice_seams::Outcome::Pass
+                && matches!(t.source, sluice_seams::Source::Ran { .. })
+        })
+        .filter_map(|t| archive_in(from, &t.hash))
+        .collect()
+}
+
+/// The script that copies its arguments after the first, each a regular file
+/// and no link, into the folder that the first names.
+const COPY: &str = "set -e; to=$1; shift; for f do \
+     if [ -f \"$f\" ] && [ ! -L \"$f\" ]; then cp -P \"$f\" \"$to/\"; fi; done";
+
+/// The profile of the copy of a run's files, in the run's folder.
+const COPY_PROFILE: &str = "copy.sb";
+
+/// What holds an open run's copy from the computer's credentials, in the
+/// run's folder.
+const COPY_HOLD: &str = "copy-credentials.sb";
+
+/// How long the copy of a run's files may take.
+const COPY_WITHIN: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// The command that copies `files`, which a run's checks made, into `dir`,
+/// under the executor `kind` that the run was held to, and the profile it is
+/// held to under the sandbox: it reads what the run's checks could read,
+/// none of the computer's `credentials` among it, and writes `dir` alone,
+/// with no network.
+pub(super) fn copy_request(
+    kind: &str,
+    files: &[PathBuf],
+    dir: &Path,
+    credentials: &Kept,
+) -> (Vec<String>, Option<String>) {
+    let argv = ["/bin/sh", "-c", COPY, "sh"]
+        .into_iter()
+        .map(String::from)
+        .chain([dir.to_string_lossy().into_owned()])
+        .chain(files.iter().map(|f| f.to_string_lossy().into_owned()))
+        .collect();
+    let profile = (kind == "sandbox").then(|| {
+        Reach {
+            writable: vec![(Role::Scratch, resolved(dir))],
+            network: Some(Network::Denied),
+            credentials: credentials.clone(),
+            ..Reach::default()
+        }
+        .profile()
+        .text
+    });
+    (argv, profile)
 }
 
 /// Where the moon run `run`, recorded as `meta`, keeps its manifests, which
@@ -3545,7 +3871,124 @@ fn moon_store(meta: &Meta, run: &RunHandle) -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("run {} names no store of moon's", run.0))
 }
 
+/// The copy of the files of a run that has ended, under the executor that
+/// the run was held to.
+struct FilesCopy {
+    files: Vec<PathBuf>,
+    /// The folder that they are copied into.
+    into: PathBuf,
+    argv: Vec<String>,
+    /// The sandbox's profile, and the file that it is written to.
+    profile: Option<(PathBuf, String)>,
+    /// The words that keep an open run's copy from the computer's
+    /// credentials ([`Kept::hold`]); none under the sandbox, whose profile
+    /// does.
+    hold: Vec<String>,
+    place: PathBuf,
+    env: BTreeMap<String, String>,
+}
+
+impl FilesCopy {
+    fn run(&self, programs: &crate::programs::Programs, halt: &Halt) -> Result<()> {
+        let programs = &programs.within(self.hold.clone());
+        let mut command = match &self.profile {
+            Some((at, text)) => {
+                std::fs::write(at, text).with_context(|| format!("writing {}", at.display()))?;
+                let mut command = programs.command("/usr/bin/sandbox-exec");
+                command.arg("-f").arg(at).arg(&self.argv[0]);
+                command
+            }
+            None => programs.command(&self.argv[0]),
+        };
+        command
+            .args(&self.argv[1..])
+            .current_dir(&self.place)
+            .env_clear()
+            .envs(&self.env);
+        let what = "the copy of the run's files";
+        let call = weir_resident::children::Call::new(what, command, COPY_WITHIN);
+        let ended = programs
+            .ended_unless(call, halt)
+            .and_then(|ended| crate::programs::exited(what, &self.argv[0], ended))
+            .context("copying the run's files")?;
+        if !ended.status.success() {
+            bail!(
+                "{what} ended {}: {}",
+                ended.status,
+                printed(&[&ended.stderr])
+            );
+        }
+        // What a check printed stays on the machine that ran it.
+        for name in self.files.iter().filter_map(|f| f.file_name()) {
+            let copied = self.into.join(name);
+            if copied.exists() {
+                moon::leave_out_log(&copied)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Checks {
+    /// Of `run`, each file that a check of `report` made, where moon keeps
+    /// it.
+    fn archives(&self, run: &RunHandle, report: &RunReport) -> Result<(Meta, Vec<PathBuf>)> {
+        let meta: Meta = serde_json::from_value(self.runs.request(&run.0)?.meta)
+            .with_context(|| format!("reading run {}", run.0))?;
+        if meta.runner != "moon" {
+            return Ok((meta, Vec::new()));
+        }
+        let store = moon_store(&meta, run)?;
+        let blob = moon_blobs(&meta, &store);
+        let tree = super::moon::Tree::new(&meta.place, &meta.revision);
+        let read = |p: &str| tree.file(p);
+        let walk = super::moon::Walk::new(&blob, &read);
+        let making = report.tasks.iter().filter(|t| {
+            // The key's proof is judged where the result is.
+            let _ = walk.check(&t.hash, &t.task);
+            walk.makes_files(&t.hash)
+        });
+        let files = archives_of(making, &super::moon::archives(&meta.place));
+        Ok((meta, files))
+    }
+
+    /// The copy into `dir`, made here, of each file that a check of
+    /// `report`, run `run`'s, made; none where none made any.
+    fn files_copy(
+        &self,
+        run: &RunHandle,
+        report: &RunReport,
+        dir: &Path,
+    ) -> Result<Option<FilesCopy>> {
+        let (meta, files) = self.archives(run, report)?;
+        if files.is_empty() {
+            return Ok(None);
+        }
+        let RunState::Finished(_) = self.runs.state(&run.0)? else {
+            bail!("run {} has not ended, so its files may still change", run.0);
+        };
+        std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
+        let kept = self.kept();
+        let (argv, profile) = copy_request(&meta.executor.kind, &files, dir, &kept);
+        let hold = match &profile {
+            Some(_) => Vec::new(),
+            None => kept.hold(
+                self.instance.machine,
+                &self.runs.dir(&run.0).join(COPY_HOLD),
+                None,
+            )?,
+        };
+        Ok(Some(FilesCopy {
+            files,
+            into: dir.to_path_buf(),
+            argv,
+            profile: profile.map(|text| (self.runs.dir(&run.0).join(COPY_PROFILE), text)),
+            hold,
+            place: meta.place,
+            env: self.runs.request(&run.0)?.env,
+        }))
+    }
+
     /// Where each check of a moon run has got, from moon's records in the
     /// place and the run's output, as it goes or once it has ended; nothing
     /// for another runner's run, or one moon never started.
@@ -4270,6 +4713,7 @@ mod tests {
             watch: None,
             check_variable: None,
             cgroup: None,
+            door: None,
         };
         std::fs::write(
             dir.join("request.json"),
@@ -4441,6 +4885,7 @@ mod tests {
                     watch: None,
                     check_variable: None,
                     cgroup: None,
+                    door: None,
                 };
                 std::fs::write(
                     dir.join("request.json"),
@@ -4603,14 +5048,10 @@ mod tests {
         }
         // ee55's is a link, and dd44 has none.
         std::os::unix::fs::symlink("/etc/hosts", from.path().join("ee55.tar.gz")).unwrap();
-        let into = tempfile::tempdir().unwrap();
-        let dir = into.path().join("files");
-        archives_of(&tasks, from.path(), &dir).unwrap();
-        let kept: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        assert_eq!(kept, ["aa11.tar.gz"]);
+        assert_eq!(
+            archives_of(&tasks, from.path()),
+            [from.path().join("aa11.tar.gz")]
+        );
     }
 
     /// The command runner's one check reads every change, asked of nothing.
@@ -4670,6 +5111,7 @@ mod tests {
                 combination: sluice_seams::Rev::new("c0ffee"),
                 checks: vec!["#gate".into()],
                 since: None,
+                always: Vec::new(),
                 system: Some("linux-x64".into()),
                 no_replay: false,
                 claim: claim.into(),
@@ -5123,6 +5565,101 @@ mod tests {
         })
     }
 
+    /// A run that may reach the network is refused every unix socket but the
+    /// system's three, the git hook's, its own and the ones that the
+    /// computer's settings give; one held from the network is refused the
+    /// system's too, and with none at all its own, by the refusal of its whole
+    /// network. The run's own door is opened under each, the hook's common
+    /// socket and another run's door under none, and the engine's only where
+    /// the policy asks for it. The refusal comes before each rule that opens
+    /// one, since the last that matches decides.
+    #[test]
+    fn a_sandboxed_run_is_refused_every_other_socket() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "sockets");
+            let place = host.place("a");
+            let engine = host.dir("engine").join("docker.sock");
+            let caches = host.caches(1);
+            let cache = caches[0].socket.clone().expect("a cache with a socket");
+            let kept = Kept::here(
+                &crate::instance::Instance::from_file(None, 4).unwrap(),
+                Path::new("/repo/.git"),
+            );
+            let hook = kept.hook().expect("the hook's socket").to_path_buf();
+            let door = hook.with_file_name("0123456789-0123456789.sock");
+            let anothers = hook.with_file_name("0123456789-9876543210.sock");
+            let opens = |text: &str, socket: &Path| {
+                let rule = format!(
+                    "(allow network-outbound (remote unix-socket (path-literal \"{}\")))",
+                    socket.display()
+                );
+                text.lines().position(|l| l == rule)
+            };
+            for network in [
+                None,
+                Some(Network::Allowed),
+                Some(Network::Localhost),
+                Some(Network::Denied),
+            ] {
+                for docker in [false, true] {
+                    let text = Reach {
+                        credentials: kept.clone(),
+                        door: Some(door.clone()),
+                        ..sandbox_reach(
+                            &place,
+                            &sandbox(network, docker),
+                            &[],
+                            &caches,
+                            None,
+                            &[],
+                            vec![Endpoint::Unix(engine.clone())],
+                            None,
+                        )
+                    }
+                    .profile()
+                    .text;
+                    let reaches = !held(network);
+                    let refuses = match reaches {
+                        true => "(deny network-outbound (remote unix-socket))",
+                        false => "(deny network*)",
+                    };
+                    let refused = text
+                        .lines()
+                        .position(|l| l == refuses)
+                        .unwrap_or_else(|| panic!("{network:?}: {text}"));
+                    let after = |socket: &Path| opens(&text, socket).map(|at| at > refused);
+                    for socket in SYSTEM_SOCKETS.iter().map(Path::new) {
+                        assert_eq!(
+                            after(socket),
+                            reaches.then_some(true),
+                            "{network:?}: {text}"
+                        );
+                    }
+                    assert_eq!(after(&door), Some(true), "{network:?}: {text}");
+                    for socket in [&hook, &anothers] {
+                        let named = socket.display().to_string();
+                        assert!(!text.contains(&named), "{network:?}: {text}");
+                    }
+                    assert_eq!(after(&cache), Some(true), "{network:?}: {text}");
+                    assert_eq!(
+                        after(&engine),
+                        docker.then_some(true),
+                        "{network:?}: {text}"
+                    );
+                    let own = format!(
+                        "(allow network-outbound (remote unix-socket (subpath \"{}\")))",
+                        resolved(&place.tmp).display()
+                    );
+                    assert_eq!(
+                        text.lines().any(|l| l == own),
+                        network != Some(Network::Denied),
+                        "{network:?}: {text}"
+                    );
+                }
+            }
+        })
+    }
+
     /// Under each network, every refusal rule of a run's profile carries
     /// the run's mark but the one for `/dev/dtracehelper`, which reports
     /// nothing; two marks give one grant.
@@ -5153,11 +5690,7 @@ mod tests {
                 };
                 let text = reach.profile().text;
                 let denies: Vec<&str> = text.lines().filter(|l| l.starts_with("(deny")).collect();
-                let want = match network {
-                    Some(Network::Denied | Network::Localhost) => 3,
-                    _ => 2,
-                };
-                assert_eq!(denies.len(), want, "{network:?}: {text}");
+                assert_eq!(denies.len(), 3, "{network:?}: {text}");
                 for d in denies {
                     if d.contains("/dev/dtracehelper") {
                         assert_eq!(
@@ -5239,6 +5772,8 @@ mod tests {
                     Vec::new(),
                     None,
                     None,
+                    Kept::default(),
+                    None,
                 )
                 .text
                 .split("(subpath \"")
@@ -5306,6 +5841,8 @@ mod tests {
                     Vec::new(),
                     None,
                     None,
+                    Kept::default(),
+                    None,
                 )
                 .text
             };
@@ -5370,6 +5907,7 @@ mod tests {
             revision: sluice_seams::Rev::new(""),
             required: Vec::new(),
             since: None,
+            always: Vec::new(),
             beyond: Vec::new(),
             limit: None,
             limits: Limits::default(),
@@ -5378,6 +5916,7 @@ mod tests {
             replay: false,
             listing: None,
             system: None,
+            pushes: false,
         }
     }
 
@@ -5623,6 +6162,61 @@ mod tests {
         );
     }
 
+    /// Of moon's and proto's own variables a run keeps their homes and where
+    /// their plugins come from, as the host names it, and none that could
+    /// change what a check does. Where the host names no owner of the
+    /// plugins, sluice names `titon` for each tool that it runs itself:
+    /// moon's under the moon runner, proto's where the place pins its tools
+    /// too, and neither for a plain command.
+    #[test]
+    fn a_run_says_where_moons_and_protos_plugins_come_from() {
+        crate::in_kit(|kit, _programs| {
+            let pinned = kit.state().join("pinned");
+            let bare = kit.state().join("bare");
+            for place in [&pinned, &bare] {
+                std::fs::create_dir_all(place).unwrap();
+            }
+            std::fs::write(pinned.join(".prototools"), "moon = \"2.6.1\"\n").unwrap();
+            let of = |runner: &str, place: &Path, caller: &[(&str, &str)]| {
+                let mut request = run_request(equipped_by(runner, false));
+                request.place.path = place.to_path_buf();
+                let caller = caller.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+                with_run_env(caller.collect(), || environment(&request, 4, &[]))
+                    .into_iter()
+                    .filter(|(k, _)| k.starts_with("MOON_") || k.starts_with("PROTO_"))
+                    .collect::<Vec<_>>()
+            };
+            let named = |vars: &[(&str, &str)]| -> Vec<(String, String)> {
+                let vars = vars.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+                vars.collect()
+            };
+            let moons = ("MOON_BUILTIN_REGISTRY_NAMESPACE", "titon");
+            let protos = ("PROTO_BUILTIN_REGISTRY_NAMESPACE", "titon");
+            assert_eq!(of("moon", &pinned, &[]), named(&[moons, protos]));
+            assert_eq!(of("moon", &bare, &[]), named(&[moons]));
+            assert_eq!(of("command", &pinned, &[]), named(&[]));
+
+            let host = [
+                ("MOON_BUILTIN_REGISTRY_NAMESPACE", "a-mirror"),
+                ("MOON_CACHE", "off"),
+                ("MOON_HOME", "/moon-home"),
+                ("MOON_LOG", "trace"),
+                ("PROTO_HOME", "/proto-home"),
+                ("PROTO_LOG", "trace"),
+            ];
+            let mirror = ("MOON_BUILTIN_REGISTRY_NAMESPACE", "a-mirror");
+            let homes = [("MOON_HOME", "/moon-home"), ("PROTO_HOME", "/proto-home")];
+            assert_eq!(
+                of("moon", &pinned, &host),
+                named(&[mirror, homes[0], protos, homes[1]])
+            );
+            assert_eq!(
+                of("command", &pinned, &host),
+                named(&[mirror, homes[0], homes[1]])
+            );
+        })
+    }
+
     /// A run's command is given the telemetry variables that join its
     /// checks to the round, beside its place's own; under the sandbox its
     /// temporary folder is its scratch, and in the open the caller's.
@@ -5685,6 +6279,7 @@ mod tests {
                 Machine::Shared,
                 2,
                 &[],
+                &Kept::default(),
                 &dir.join("r"),
                 &programs,
             )
@@ -5713,10 +6308,108 @@ mod tests {
                 Machine::Shared,
                 2,
                 &[],
+                &Kept::default(),
                 &dir.join("r"),
                 &programs,
             );
             assert!(none.unwrap().is_none());
+        })
+    }
+
+    /// The copy of a sandboxed run's files is kept from each of the
+    /// computer's credentials as the run was, by the last rules of its
+    /// profile, so a link that a check left leads it to none.
+    #[test]
+    fn the_copy_of_a_runs_files_reaches_no_credential() {
+        let kept = Kept::here(
+            &crate::instance::Instance::from_file(None, 4).unwrap(),
+            Path::new("/repo/.git"),
+        );
+        let files = [PathBuf::from("/no-such-folder/place/k1.tar.gz")];
+        let into = Path::new("/no-such-folder/ending/files");
+        let (_, profile) = copy_request("sandbox", &files, into, &kept);
+        let profile = profile.expect("a sandboxed copy's profile");
+        let refusals = kept.seatbelt(None, false);
+        assert!(!refusals.is_empty());
+        assert!(profile.ends_with(&refusals), "{profile}");
+    }
+
+    /// A sandboxed release has a door of its own, where a host process runs
+    /// it: its profile opens that one and not the hook's common socket, and
+    /// its command is told where it is. An open one is given none, and so
+    /// asks at the common socket.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_sandboxed_release_is_given_a_door_and_an_open_one_none() {
+        crate::in_kit(|kit, programs| {
+            let dir = kit.state().join("release-door");
+            let place = Place {
+                name: "session//w".into(),
+                path: dir.join("w"),
+                tmp: dir.join("tmp"),
+                env: BTreeMap::new(),
+            };
+            let kept = Kept::here(
+                &crate::instance::Instance::from_file(None, 4).unwrap(),
+                Path::new("/repo/.git"),
+            );
+            let hook = kept.hook().expect("the hook's socket").to_path_buf();
+            let scope = kit.tasks().scope();
+            let doors = std::sync::Arc::new(crate::host_process::doors::Doors::new(
+                &dir.join("u/0123456789.sock"),
+                scope.clone(),
+            ));
+            let edge = crate::runs::EdgeSupervisors::new(
+                crate::runs::edge::Fake::doing(&[], scope.token().clone()),
+                scope,
+                std::sync::Arc::new(|_: &Path, _| {}),
+            )
+            .with_doors(doors.clone());
+            let hosts = crate::programs::Programs::new(
+                std::sync::Arc::new(kit.scripted()),
+                None,
+                std::sync::Arc::new(edge),
+            );
+            let tests = Settings::from([("release".into(), Setting::Text("scripts/down".into()))]);
+            let release = |machine, into: &str, programs: &crate::programs::Programs| {
+                let limits = sandbox(None, false);
+                let into = dir.join(into);
+                release_request(
+                    &place,
+                    &tests,
+                    &limits,
+                    machine,
+                    2,
+                    &[],
+                    &kept,
+                    &into,
+                    programs,
+                )
+                .unwrap()
+                .expect("the policy names a release")
+            };
+            let built = release(Machine::Shared, "sandboxed", &hosts);
+            let door = doors.at(&dir.join("sandboxed"));
+            assert_eq!(built.door.as_deref(), Some(door.as_path()));
+            assert_eq!(
+                crate::credentials::told_door(
+                    &hook,
+                    built.env[crate::credentials::DOOR_VAR].as_ref()
+                ),
+                Some(door.clone())
+            );
+            let text = std::fs::read_to_string(dir.join("sandboxed/sandbox.sb")).unwrap();
+            let named = |at: &Path| text.contains(&format!("(path-literal \"{}\")", at.display()));
+            assert!(named(&door), "{text}");
+            assert!(!named(&hook), "{text}");
+
+            let open = release(Machine::RunsOwn, "open", &hosts);
+            // No host process runs this one, so none would open a door.
+            let alone = release(Machine::Shared, "alone", &programs);
+            for built in [open, alone] {
+                assert_eq!(built.door, None);
+                assert!(!built.env.contains_key(crate::credentials::DOOR_VAR));
+            }
         })
     }
 
@@ -5746,6 +6439,7 @@ mod tests {
                     machine,
                     2,
                     &[],
+                    &Kept::default(),
                     &dir.join(into),
                     &programs,
                 )
@@ -5810,6 +6504,7 @@ mod tests {
                 Machine::Shared,
                 2,
                 &[],
+                &Kept::default(),
                 &dir.join("r"),
                 &host.programs(),
             )
@@ -5843,6 +6538,7 @@ mod tests {
                 Machine::Shared,
                 2,
                 &[],
+                &Kept::default(),
                 &dir.join("r"),
                 &host.programs(),
             )
@@ -5870,6 +6566,7 @@ mod tests {
             managed: false,
             clones: Default::default(),
             early_check: None,
+            credentials: Default::default(),
             machine: crate::instance::Machine::Shared,
         }
     }
@@ -6149,6 +6846,75 @@ mod tests {
             );
             let argv = checks.runs().request(&handle.0).unwrap().argv;
             assert!(argv.iter().any(|a| a == "app:test"), "{argv:?}");
+        })
+    }
+
+    /// A run whose files are pushed keeps moon's archives in its own
+    /// checkout: the command that starts moon, once the toolchain's script is
+    /// sourced, puts a folder in the place of a link there, what the link
+    /// led to is as it was, and the sandbox opens nothing outside for it. A
+    /// run whose files are not pushed keeps them where the link leads.
+    #[test]
+    fn a_run_that_pushes_keeps_its_archives_in_its_checkout() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "own-archives");
+            let shared = std::fs::canonicalize(host.dir("repo.git/moon-outputs")).unwrap();
+            std::fs::write(shared.join("aa11.tar.gz"), "another run's").unwrap();
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let start = |name: &str, pushes: bool, request: RunRequest| {
+                let request = RunRequest { pushes, ..request };
+                let outputs = super::super::moon::archives(&request.place.path);
+                std::fs::create_dir_all(outputs.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(&shared, &outputs).unwrap();
+                let mut argv = Vec::new();
+                asked_by(&fake, || {
+                    let run = match request.limits.executor {
+                        Some(_) => started_sandboxed(&checks, &fake, &request),
+                        None => started(&checks, &request),
+                    };
+                    argv = checks.runs().request(&run.0).unwrap().argv;
+                });
+                let profile = checks.runs().dir(name).join("sandbox.sb");
+                (outputs, argv, std::fs::read_to_string(profile).ok())
+            };
+            let moon_at = |argv: &[String]| argv.iter().position(|a| a == "moon").unwrap();
+
+            let (outputs, argv, _) = start("p1", true, moon_run(&host, "p1"));
+            // What is run past the toolchain's script, as moon's own words.
+            let mut own = argv[argv.iter().position(|a| a == "/bin/sh").unwrap()..].to_vec();
+            own.truncate(moon_at(&own));
+            own.extend(["test", "-d", ".moon/cache/outputs"].map(String::from));
+            let programs = crate::programs::Programs::of_command().unwrap();
+            let mut command = programs.command(&own[0]);
+            command.args(&own[1..]).current_dir(
+                outputs
+                    .ancestors()
+                    .nth(3)
+                    .expect("the checkout that holds .moon/cache/outputs"),
+            );
+            let ended = programs.output("moon", command).unwrap();
+            assert!(ended.status.success(), "{ended:?}");
+            let kind = std::fs::symlink_metadata(&outputs).unwrap().file_type();
+            assert!(kind.is_dir(), "a folder of the checkout's own: {kind:?}");
+            assert_eq!(
+                std::fs::read_to_string(shared.join("aa11.tar.gz")).unwrap(),
+                "another run's"
+            );
+
+            let (_, argv, _) = start("p2", false, moon_run(&host, "p2"));
+            assert!(!argv.iter().any(|a| a == "/bin/sh"), "{argv:?}");
+
+            if cfg!(target_os = "macos") {
+                let held = |name| held_run(moon_run(&host, name), Network::Localhost);
+                let opened = shared.to_string_lossy().into_owned();
+                let (_, _, profile) = start("p3", true, held("p3"));
+                let profile = profile.expect("a sandboxed run's profile");
+                assert!(!profile.contains(&opened), "{profile}");
+                let (_, _, profile) = start("p4", false, held("p4"));
+                let profile = profile.expect("a sandboxed run's profile");
+                assert!(profile.contains(&opened), "{profile}");
+            }
         })
     }
 

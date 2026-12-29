@@ -74,8 +74,6 @@ fn once(steps: Vec<Step>) -> Vec<Step> {
 pub(crate) struct Upkeep {
     steps: mpsc::UnboundedSender<Step>,
     seen: mpsc::UnboundedReceiver<Seen>,
-    /// Each repository the watch sees, as its last step left it.
-    seeing: Arc<Mutex<BTreeSet<PathBuf>>>,
 }
 
 impl Upkeep {
@@ -95,23 +93,17 @@ impl Upkeep {
         };
         let (steps, asked) = mpsc::unbounded_channel();
         let (told, seen) = mpsc::unbounded_channel();
-        let seeing = Arc::new(Mutex::new(BTreeSet::new()));
         let keeper = Keeper {
             hosting: hosting.clone(),
             watch: Arc::new(Mutex::new(watch)),
             registry,
             told,
-            seeing: seeing.clone(),
             away: Arc::default(),
         };
         hosting
             .resident
             .spawn(move |stop| keeper.keep(bursts, asked, stop));
-        Upkeep {
-            steps,
-            seen,
-            seeing,
-        }
+        Upkeep { steps, seen }
     }
 
     fn ask(&self, step: Step) {
@@ -158,12 +150,6 @@ impl Upkeep {
         self.ask(Step::Repository(common.to_path_buf()));
     }
 
-    /// Whether the watch sees `common`'s refs and records, as its last step
-    /// left it.
-    pub(crate) fn sees(&self, common: &Path) -> bool {
-        locked(&self.seeing).contains(common)
-    }
-
     /// What a burst of events touched, or what the watch may have missed;
     /// `None` once the upkeep ended.
     pub(crate) async fn next(&mut self) -> Option<Seen> {
@@ -179,7 +165,6 @@ struct Keeper {
     watch: Arc<Mutex<Option<Watch>>>,
     registry: HostCount,
     told: mpsc::UnboundedSender<Seen>,
-    seeing: Arc<Mutex<BTreeSet<PathBuf>>>,
     /// Each repository that left the index as it was gone, looked for at each
     /// scan: a disk can be away for a moment.
     away: Arc<Mutex<BTreeSet<PathBuf>>>,
@@ -279,7 +264,6 @@ impl Keeper {
                 }
                 if let Some(w) = watch.as_mut() {
                     taken.seen.join(w.missed());
-                    taken.seeing = w.seeing();
                 }
                 taken
             })
@@ -310,7 +294,6 @@ impl Keeper {
                 Err(panicked) => log(&format!("sluice host: its upkeep: {panicked}")),
             }
         }
-        *locked(&self.seeing) = taken.seeing;
         self.tell(taken.seen);
     }
 
@@ -335,8 +318,6 @@ struct Taken {
     /// What the watch may have missed, and each repository it took in
     /// afresh.
     seen: Seen,
-    /// Each repository the watch sees now.
-    seeing: BTreeSet<PathBuf>,
 }
 
 impl Taken {

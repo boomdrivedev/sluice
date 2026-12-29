@@ -163,3 +163,21 @@ with records (105; record 0091).
 #### Scenario: Neither records nor a revision
 - **WHEN** no branch `bolt/never` exists and no records name it, while `bolt/x`'s records stay
 - **THEN** `sluice status bolt/never` exits 1, saying there is no branch `bolt/never` and naming `bolt/x` among the branches with records
+
+### Requirement: A branch has one queue in whatever letters it is named
+
+Where a host's file system joins two spellings of a branch's name, sluice
+SHALL take the name that the host holds the branch under as the branch's
+only name. It SHALL refuse a submission to the branch, or of it by name,
+under another spelling, and say which name to give. Under another spelling
+it SHALL NOT make the branch again, and SHALL answer a removal and a
+setting aside as of no branch. Where the file system joins no names, each
+name SHALL be a branch of its own.
+
+#### Scenario: A branch named in other letters
+
+- **WHEN** `bolt/x` is there on a host whose file system joins large and
+  small letters, and a session gives `bolt/X` as its submission's branch
+- **THEN** it is refused, naming `bolt/x`, and neither name's records
+  change (`a_branch_in_other_letters_is_the_one_that_is_there` in
+  `crates/sluice-conformance/tests/conformance/branches.rs`)

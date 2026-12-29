@@ -226,6 +226,31 @@ fn said_since(log: &Path, from: u64) -> String {
     }
 }
 
+/// Whether `e`, of a connect to `socket`, is a sandbox's refusal, as inside a
+/// run of sluice's: macOS says it is not permitted, and on Linux what lies at
+/// the path is no socket ([`crate::credentials`]). Of a path that is no socket
+/// Linux says that the connection is refused, and macOS that it is no socket.
+fn kept_from(socket: &Path, e: &std::io::Error) -> bool {
+    use std::os::unix::fs::FileTypeExt as _;
+    e.kind() == ErrorKind::PermissionDenied
+        || e.raw_os_error() == Some(nix::errno::Errno::ENOTSOCK as i32)
+        || e.kind() == ErrorKind::ConnectionRefused
+            && std::fs::metadata(socket).is_ok_and(|m| !m.file_type().is_socket())
+}
+
+/// `name` of a command's environment `var` as the way to its host process
+/// reads it: in a run, which keeps no `XDG_STATE_HOME`, the one that the run
+/// is told of ([`crate::credentials::STATE_VAR`]), unless the check sets its
+/// own.
+fn of_a_run(var: impl Fn(&str) -> Option<OsString>, name: &str) -> Option<OsString> {
+    let set = var(name);
+    if name != "XDG_STATE_HOME" || set.as_ref().is_some_and(|v| !v.is_empty()) {
+        return set;
+    }
+    let told = var(crate::credentials::STATE_VAR)?;
+    crate::credentials::told_state(&var("HOME")?, &told).map(PathBuf::into_os_string)
+}
+
 /// Whether the process `pid` still runs: one of the user's own, a signal
 /// it could be sent, or one it may not be sent.
 fn alive(pid: u32) -> bool {
@@ -277,7 +302,7 @@ impl Client {
         let var = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         Ok(Client {
             program: program.to_path_buf(),
-            paths: Paths::from_env(var)?,
+            paths: Paths::from_env(|k| of_a_run(var, k))?,
             version: crate::version::own().copied(),
             env,
         })
@@ -288,7 +313,7 @@ impl Client {
     pub fn found() -> Result<Option<Client>> {
         let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
         let var = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-        let Some(paths) = Paths::found_from_env(var)? else {
+        let Some(paths) = Paths::found_from_env(|k| of_a_run(var, k))? else {
             return Ok(None);
         };
         Ok(Some(Client {
@@ -320,10 +345,85 @@ impl Client {
     }
 
     /// The process that answers now, its connection past `hello`; `None`
-    /// where none answers. It starts nothing.
+    /// where none answers. It starts nothing. Inside a run of sluice's, which
+    /// reaches no such socket, it is an error that says so.
     pub fn answering(&self) -> Result<Option<Connection>> {
-        let stream = match UnixStream::connect(&self.paths.socket) {
+        self.answering_at(&self.paths.socket)
+    }
+
+    /// What `sluice host` says of the git hook's `request`, asked on the
+    /// hook's own socket, which answers inside a run and outside it alike,
+    /// whatever its version. Where nothing answers there, the host process
+    /// is started, or an older one handed over, as for any command, and
+    /// asked there again; one that has no such socket, an older sluice's, is
+    /// asked on its one socket.
+    ///
+    /// In a sandboxed run it is asked at the run's own door, the one socket
+    /// of its that the run reaches, and none is started from there.
+    pub fn judged(&self, request: &Request) -> Result<Output> {
+        if let Some(door) = self.door() {
+            return self.judged_at(&door, request, crate::protect::ASK_FOR);
+        }
+        if let Some(mut c) = self.answering_at(&self.paths.hook)? {
+            return c.output(request, None);
+        }
+        let mut reached = self.reach()?;
+        match self.answering_at(&self.paths.hook)? {
+            Some(mut c) => c.output(request, None),
+            None => reached.output(request, None),
+        }
+    }
+
+    /// The door of the sandboxed run that this command runs in, where the
+    /// run's host process is the one this command would ask
+    /// ([`crate::credentials::DOOR_VAR`]).
+    fn door(&self) -> Option<PathBuf> {
+        let told = self
+            .env
+            .iter()
+            .find(|(name, _)| name == crate::credentials::DOOR_VAR)?;
+        crate::credentials::told_door(&self.paths.hook, &told.1)
+    }
+
+    /// What `sluice host` says of the hook's `request` at a run's `door`. A
+    /// host process that starts afresh closes the door and opens it again, so
+    /// it is asked again until it answers, for `within`.
+    fn judged_at(&self, door: &Path, request: &Request, within: Duration) -> Result<Output> {
+        let until = std::time::Instant::now() + within;
+        loop {
+            let mut last = None;
+            if let Some(mut c) = self.answering_at(door)? {
+                match c.ask(request) {
+                    Ok(Answer::Output(output)) => return Ok(output),
+                    Ok(Answer::Error(words)) => bail!(words),
+                    Ok(other) => return Err(unexpected(other)),
+                    Err(e) => last = Some(e),
+                }
+            }
+            if std::time::Instant::now() >= until {
+                let why = format!("nothing answers at this run's socket, {}", door.display());
+                return Err(match last {
+                    Some(e) => e.context(why),
+                    None => anyhow!(why),
+                });
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// [`Client::answering`], on the host process's socket at `socket`.
+    fn answering_at(&self, socket: &Path) -> Result<Option<Connection>> {
+        let stream = match UnixStream::connect(socket) {
             Ok(s) => s,
+            Err(e) if kept_from(socket, &e) => {
+                return Err(e).with_context(|| {
+                    format!(
+                        "this command may not connect to {}: no run of sluice's reaches \
+                         sluice's host process, so run the command outside the run",
+                        socket.display()
+                    )
+                })
+            }
             Err(e)
                 if matches!(
                     e.kind(),
@@ -332,10 +432,7 @@ impl Client {
             {
                 return Ok(None)
             }
-            Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("connecting to {}", self.paths.socket.display()))
-            }
+            Err(e) => return Err(e).with_context(|| format!("connecting to {}", socket.display())),
         };
         stream.set_read_timeout(Some(START_WAIT))?;
         let mut writer = stream.try_clone()?;
@@ -1776,6 +1873,194 @@ mod tests {
             ] {
                 assert!(words.contains(&said), "{said:?} not in {words}");
             }
+        })
+    }
+
+    /// A host process of `version` that answers on `socket` until the test
+    /// ends, `said` on standard error to each request.
+    fn answers_on(socket: &Path, version: &str, said: &'static str) {
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        let named = named(version, 7, "2026-12-28T00:00:00Z");
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut writer = stream;
+                if receive::<Hello>(&mut reader).is_err() || send(&mut writer, &named).is_err() {
+                    continue;
+                }
+                if receive::<Request>(&mut reader).is_ok() {
+                    let output = Output {
+                        stderr: vec![said.into()],
+                        ..Output::default()
+                    };
+                    let _ = send(&mut writer, &Answer::Output(output));
+                }
+            }
+        });
+    }
+
+    /// The hook asks on its own socket, and so needs no other; a host
+    /// process of an older sluice, which has none, is asked on its one
+    /// socket, so a write is judged there too.
+    #[test]
+    fn the_hook_asks_on_its_own_socket_and_an_older_host_on_its_one() {
+        crate::in_kit(|kit, _| {
+            let client = |name: &str| {
+                let dir = kit.state().join(name);
+                Client {
+                    program: dir.join("no-such-sluice"),
+                    paths: paths_in(&dir),
+                    version: Version::parse("0.147.0"),
+                    env: Vec::new(),
+                }
+            };
+            let asked = Request::ReferenceTransaction {
+                folder: "/w".into(),
+                git_dir: None,
+                by: "git commit".into(),
+                lines: String::new(),
+            };
+            let own = client("a");
+            answers_on(&own.paths.hook, "0.147.0", "the hook's own");
+            // What lies at the other socket's path in a run on Linux.
+            std::fs::write(&own.paths.socket, "").unwrap();
+            let said = own.judged(&asked).unwrap();
+            assert_eq!(said.stderr, ["the hook's own"]);
+
+            let older = client("b");
+            answers_on(&older.paths.socket, "0.147.0", "the one socket");
+            let said = older.judged(&asked).unwrap();
+            assert_eq!(said.stderr, ["the one socket"]);
+        })
+    }
+
+    /// The hook of a sandboxed run's git asks at the run's own door, and
+    /// asks again while a host process that starts afresh opens it again;
+    /// where nothing comes to answer there its write is refused, and no host
+    /// process is asked or started elsewhere. A check with a host process of
+    /// its own asks that one.
+    #[test]
+    fn a_sandboxed_runs_hook_asks_at_its_door_alone() {
+        crate::in_kit(|kit, _| {
+            let client = |name: &str, told: &dyn Fn(&Paths) -> OsString| {
+                let dir = kit.state().join(name);
+                let paths = paths_in(&dir);
+                Client {
+                    program: dir.join("no-such-sluice"),
+                    env: vec![(crate::credentials::DOOR_VAR.into(), told(&paths))],
+                    paths,
+                    version: Version::parse("0.147.0"),
+                }
+            };
+            let asked = Request::ReferenceTransaction {
+                folder: "/w".into(),
+                git_dir: None,
+                by: "git".into(),
+                lines: String::new(),
+            };
+            let door = kit.state().join("d.sock");
+            let its = |paths: &Paths| std::env::join_paths([&paths.hook, &door]).unwrap();
+            let run = client("a", &its);
+            answers_on(&run.paths.hook, "0.147.0", "the common one");
+            let short = Duration::from_millis(1);
+            let e = run.judged_at(&door, &asked, short).unwrap_err();
+            assert!(format!("{e:#}").contains("d.sock"), "{e:#}");
+
+            let late = door.clone();
+            let opens = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                // One that closes each connection, as a door of a host process
+                // that does not answer yet.
+                let early = std::os::unix::net::UnixListener::bind(&late).unwrap();
+                drop(early.accept().unwrap());
+                std::fs::remove_file(&late).unwrap();
+                drop(early);
+                answers_on(&late, "0.147.0", "the run's door");
+            });
+            assert_eq!(run.judged(&asked).unwrap().stderr, ["the run's door"]);
+            opens.join().unwrap();
+
+            let other = Path::new("/another/hosts.sock");
+            let own = client("b", &|_| std::env::join_paths([other, &door]).unwrap());
+            answers_on(&own.paths.hook, "0.147.0", "the check's own");
+            assert_eq!(own.judged(&asked).unwrap().stderr, ["the check's own"]);
+        })
+    }
+
+    /// In a run a command looks for the host process at the state folder that
+    /// the run is told of; at the check's own, where the check sets one or has
+    /// a home of its own.
+    #[test]
+    fn a_command_in_a_run_finds_its_hosts_moved_state_folder() {
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "told").0;
+            let (home, moved, own) = (dir.join("home"), dir.join("moved"), dir.join("own"));
+            let told = std::env::join_paths([&home, &moved]).unwrap();
+            let state = |vars: &[(&str, &Path)]| {
+                let mut env = vec![
+                    (crate::credentials::STATE_VAR.into(), told.clone()),
+                    (
+                        crate::profiles::places::USER_SCRATCH_VAR.into(),
+                        dir.join("u").into_os_string(),
+                    ),
+                ];
+                env.extend(vars.iter().map(|(k, v)| (k.into(), v.into())));
+                let client = Client::new(Path::new("/no-such-sluice"), env).unwrap();
+                client.paths().state.clone()
+            };
+            assert_eq!(state(&[("HOME", &home)]), moved.join("sluice"));
+            assert_eq!(
+                state(&[("HOME", &home), ("XDG_STATE_HOME", &own)]),
+                own.join("sluice")
+            );
+            assert_eq!(state(&[("HOME", &own)]), own.join(".local/state/sluice"));
+        })
+    }
+
+    /// Inside a run a command is told at once that the run reaches no
+    /// `sluice host`, by the socket's path, and starts none. The hook of a
+    /// host process with no socket for it is told so too, and its write is
+    /// refused.
+    #[test]
+    fn a_command_kept_from_the_socket_says_so_and_starts_no_host() {
+        crate::in_kit(|kit, _| {
+            let dir = kit.state().join("c");
+            let c = Client {
+                program: dir.join("no-such-sluice"),
+                paths: paths_in(&dir),
+                version: Version::parse("0.147.0"),
+                env: Vec::new(),
+            };
+            std::fs::write(&c.paths.socket, "").unwrap();
+            let at = c.paths.socket.display().to_string();
+            let hook = Request::ReferenceTransaction {
+                folder: "/w".into(),
+                git_dir: None,
+                by: "git commit".into(),
+                lines: String::new(),
+            };
+            for failed in [
+                c.answering().map(drop),
+                c.reach().map(drop),
+                c.reach_running().map(drop),
+                c.judged(&hook).map(drop),
+            ] {
+                let said = format!("{:#}", failed.unwrap_err());
+                assert!(said.contains(&at), "{said}");
+                assert!(said.contains("run the command outside the run"), "{said}");
+            }
+            assert!(!c.paths.log().exists(), "it started a host process");
+            // Each system's word for it, on every system.
+            use nix::errno::Errno;
+            let kept = |e: Errno| {
+                let e = std::io::Error::from_raw_os_error(e as i32);
+                kept_from(&c.paths.socket, &e)
+            };
+            for word in [Errno::EPERM, Errno::ECONNREFUSED, Errno::ENOTSOCK] {
+                assert!(kept(word), "{word}");
+            }
+            assert!(!kept(Errno::ENOENT));
         })
     }
 

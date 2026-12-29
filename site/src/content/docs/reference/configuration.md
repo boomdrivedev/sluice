@@ -44,7 +44,7 @@ trust = ["confined", "sandbox"]
 | `runner` | `"moon"` | Run moon tasks. sluice asks moon which tasks the combination affects and runs only those; a task whose inputs did not change replays its earlier result instead of running. |
 | | `"command"` | Run one command; exit 0 passes. Every test runs every time. For a repository without moon. |
 | `command` | a command | With `runner = "command"`, the command to run, e.g. `"tests/suite"`. Its one check is named by the command. A command of more than 128 characters, of several lines, or with a path of the computer or a secret in it is named by a shorter form of its words, which the status shows. |
-| `release` | a command | The release command: what removes what the tests handed to another process to keep, a container above all. It runs once a checkout is released, under the same executor, toolchain and environment as the tests, ports included. It runs for a worktree too when `sluice release` runs in it, whether or not sluice holds anything for it. In a worktree sluice holds nothing for, the default branch's command runs, with no ports. One that fails holds the checkout; see [`release_retries`](#release_retries). A list, the command first, or a string run by `sh -c`. |
+| `release` | a command | The release command: what removes what the tests handed to another process to keep, a container above all. On macOS it can't stop a server [by its process ID](#what-no-test-may-reach). It runs once a checkout is released, under the same executor, toolchain and environment as the tests, ports included. It runs for a worktree too when `sluice release` runs in it, whether or not sluice holds anything for it. In a worktree sluice holds nothing for, the default branch's command runs, with no ports. One that fails holds the checkout; see [`release_retries`](#release_retries). A list, the command first, or a string run by `sh -c`. |
 | `toolchain` | a command | Prints the shell the tests run in, e.g. `["devenv", "print-dev-env"]`. It is the first step of [equipping](#equipping-a-checkout) the checkout: it runs there, outside the sandbox, and every later step and the tests run inside it with what it printed. sluice reads nothing from it. A toolchain that fails runs nothing: no result is recorded, the checkout is released, and the combination is tested again, blaming nobody. After three runs in a row whose tests could not run, the combination is not passed, and each test is named with the toolchain's exit and what it printed. |
 | `not_run` | an exit or a list of them | Exits by which a test says it could not run here, e.g. `[77]`. A test that exits with one has no result. Unset, every exit but `0` is a fail. A test that needs a container engine, a database or a stack starts it, waits for it within the branch's [`timeout`](#timeout), and exits with one of these when it could not set up. |
 | `cold` | a list of tests | Tests that run with none of the host's [caches](#caches), e.g. `["#bench"]` for timings a warm cache would skew. Each is named as `require` names it: a moon target or a `#tag`, or the command with `runner = "command"`. A run that holds one gets no cache directory, no cache socket and none of the caches' variables, and its other tests lose only speed. |
@@ -71,6 +71,16 @@ lack a package. Every call is `--locked`, so cargo never writes the
 lock. Under the `command` runner, the toolchain and the fetch are the
 only steps. Equipping stops at the first step that fails,
 a fetch among them, and the run never starts.
+
+moon and proto fetch their own plugins from ghcr.io, under the owner that
+`MOON_BUILTIN_REGISTRY_NAMESPACE` and `PROTO_BUILTIN_REGISTRY_NAMESPACE`
+name. sluice names the owner only for a tool that it runs itself: moon's
+under `runner = "moon"`, and proto's where that checkout also holds a
+`.prototools`. Every step and the run then get it as `titon`, the name
+their maker publishes under now, on a host and in a pool's job. A value
+the host sets wins, and one the `toolchain` prints wins over both. Under
+the `command` runner sluice adds neither.
+
 A combination that affects none of its branch's required tasks runs
 nothing, so it stops after `moon --version`. sluice equips an agent's
 worktree before `sluice exec` and a preview's checkout before its
@@ -86,9 +96,9 @@ does, with three differences:
 - **The targets.** sluice runs the tasks the branch's `require` names
   that the combination affects, with everything that depends on them, where
   `moon ci` runs every affected task.
-- **Base and head.** sluice sets `MOON_BASE` and `MOON_HEAD` to the
+- **The change.** sluice hands moon the files that differ between the
   branch's tested revision and the combination, so moon never has to
-  guess them from a CI provider.
+  guess a base and a head from a CI provider.
 - **No sharding.** sluice splits work by system and host, never with
   `--job`.
 
@@ -186,10 +196,10 @@ share as [`[[caches]]`](#caches). The caches an earlier sluice saved in
 
 | key | values | meaning |
 |---|---|---|
-| `kind` | `"open"` | The tests run as a process group, with nothing held back. |
-| | `"sandbox"` | The tests may write only their checkout, their scratch directory, the host's declared [cache directories](#caches) and where the task runner keeps what it shares for the run. They may reach the host's declared cache sockets whatever `network` says (macOS: Seatbelt; Linux: not built yet). |
+| `kind` | `"open"` | The tests run as a process group, kept from the [computer's credentials](#what-no-test-may-reach) and from nothing else. |
+| | `"sandbox"` | The tests may write only their checkout, their scratch directory, the host's declared [cache directories](#caches) and where the task runner keeps what it shares for the run. They may reach the host's declared cache sockets whatever `network` says, and [no other server's socket](#a-servers-socket) (macOS: Seatbelt; Linux: not built yet). |
 | | `"container"` | The tests run in a container from the image the policy names. Planned, for a box that runs no agents ([executors and systems](/guides/executors-and-systems/)); not built. |
-| `network` | `false`, `"localhost"`, `true` | No network; only 127.0.0.1 and ::1, for tests that start a server and talk to it; or any. `"localhost"` refuses a name lookup too, so a test that needs `localhost` by name reaches it and one that looks up any other name is refused. |
+| `network` | `false`, `"localhost"`, `true` | No network; only 127.0.0.1 and ::1, for tests that start a server and talk to it; or any address. A [server's socket](#a-servers-socket) is no address: `true` opens none. `"localhost"` refuses a name lookup too, so a test that needs `localhost` by name reaches it and one that looks up any other name is refused. |
 | `memory` | e.g. `"8G"` | Refused where the executor cannot hold it, never run without it. |
 | `docker` | `true` | The tests may reach the host's container engine. A container may mount any path, so such a run is never counted as confined. The engine is looked for where the tests would reach it: at `DOCKER_HOST`, a unix socket or a TCP address, and at the usual sockets. A TCP address is asked plainly, or over TLS as `DOCKER_TLS_VERIFY` and `DOCKER_CERT_PATH` say, as the engine's own client does, and the sandbox lets the tests reach it whatever `network` says. An `ssh://` address and Docker contexts are not read. A host where no container engine answers runs none of the branch's tests. It leaves them for a host that can run them, and `sluice status` says what they wait for. A test that did not pass, after which the engine no longer answers, has no result, and the combination is tested again. A container sees a folder under [`SLUICE_TMP`](#environment) only where the engine's machine shares `/tmp` (`/private/tmp` on macOS) with the host. An engine whose machine shares only the user's home mounts an empty folder in its place. |
 
@@ -220,6 +230,238 @@ it may reach the network where the caches lack a package. Under the moon runner 
 also lets the run write moon's task archives, the checkout's
 `.moon/cache/outputs`, wherever a link there points.
 
+#### What no test may reach
+
+A test is kept from the credentials of the computer it runs on, under any
+executor: it reads not an SSH or GPG key, not a cloud's, a registry's or a
+forge's sign-in, not a browser's cookies, and nothing in the system's
+key store. It reaches no agent that holds keys, `ssh-agent` or
+`gpg-agent`, and gets no variable that names one. Nor does it reach
+[sluice's own host process](#a-servers-socket). No policy opens one.
+The same holds for all else that sluice runs of a repository's own code:
+what [equips the checkout](#equipping-a-checkout), a command given to
+`sluice exec`, a server kept up in a worktree among them, a
+[preview's command](#preview-a-running-copy-of-a-landed-revision) and the
+release command. sluice's one list of these places, with the reason for
+each, is
+[`credentials.rs`](https://github.com/agentplot/sluice/blob/main/crates/sluice/src/credentials.rs).
+
+Toolchains, caches, the checkout and the network are as the policy and
+the host say. A dependency that only a signed-in person can fetch isn't
+fetched. On macOS, a test can't have a system service or another app
+start a program for it either, as `open`, `launchctl` and `osascript` do,
+and a tool that starts a sandbox of its own can't: macOS allows none
+inside another. Nor can it move, remove or copy whole a folder that holds
+one of these places, such as `~/.config`.
+
+A test runs without administrator rights, under any executor, since root
+reads every one of these places. That holds where the computer's user needs
+no password for `sudo`, too. On macOS no program that runs as another user
+or group starts, except `ps` under the open executor, and no test asks the
+system for administrator rights, as `osascript` does. On Linux such a
+program starts with the test's own rights, and the test reaches neither the
+system bus nor systemd's own sockets. This breaks some tests and setups that
+mean no harm:
+
+- an installer that calls `sudo`, such as `playwright install --with-deps`
+  or a system package manager;
+- on macOS, `top`, `crontab`, `at`, `quota`, `traceroute`, `newgrp` and
+  `login`;
+- on Linux, `mount`, `fusermount`, `crontab`, `systemctl` and whatever else
+  asks the system bus, and a container engine that a test starts itself
+  without root, which needs `newuidmap`.
+
+Install what needs root in the host's own setup, before the tests. A test
+that needs root itself needs a machine made for the one run, such as a
+[pool's](/guides/pools/).
+
+A test ends the processes that it started and signals none outside its own
+run, under any executor. A look at whether such a process is there,
+`kill -0`, is refused as well, and on macOS so is attaching a debugger to
+it or setting its priority. On Linux a run's control groups are there to read
+alone, so a tool that sets limits through them can't.
+
+The [release command](#tests-how-tests-run) is a run of its own, and so is
+each `sluice exec` in a worktree. On Linux, whatever a run started ends with
+it. On macOS, a server that a run left in a session of its own stays up, and
+a later run can't stop it by its process ID, as these do:
+
+- `kill "$(cat server.pid)"` in a script;
+- `pg_ctl stop` and `nginx -s stop`;
+- `devenv processes down`, after `devenv up -d`.
+
+Stop a server in the run that started it, or keep it in a container engine
+and have the release command run `docker compose down`, or have the command
+ask the server, or the process manager that keeps it, over its own socket or
+port. A release command that fails on macOS says so after what it printed. One
+that passes over the refusal, as `kill … || true` does, counts as released
+and leaves the server running.
+
+A test that needs an `ssh-agent` starts one of its own at a
+socket in its scratch directory: `ssh-agent -a "$SLUICE_TMP/agent.sock"`.
+
+sluice's own fetches, pushes and signatures are no test, and keep the
+keys they need.
+
+The computer's own settings add places of its own, and give one
+repository's tests a credential that was made for them:
+[`[credentials]`](#credentials). Nothing takes a place from the list.
+
+On macOS, a test that reaches for one gets the system's refusal, and
+sluice says so beside its fail, by the credential's name and never its
+path or content: `the run reached for a credential of this computer, which
+no check is given: the keys of ssh (by git)`. It then names
+[`[[credentials.give]]`](#credentials), the way to give a test its own.
+A refused `sudo` reads `the run asked for another user's rights (by bash): a
+check runs without administrator rights`.
+On Linux, sluice uses
+bubblewrap (`bwrap`), which it finds on its `PATH`: the test finds each
+place empty and sees only its own processes, and no report names what it
+looked for.
+
+##### A server's socket
+
+A server that listens on a unix socket often does what anyone who
+connects asks, as the person who runs it. What a test reaches of these:
+
+| socket | the open executor | the sandbox, `network` unset or `true` | the sandbox, `"localhost"` or `false` |
+|---|---|---|---|
+| sluice's host process | no | no | no |
+| one in the host's [`[credentials] deny`](#credentials) | no | no | no |
+| an agent's that holds keys | no | no | no |
+| one the test makes in a folder it may write | yes | yes | with `"localhost"` |
+| a [`[[caches]]`](#caches) `socket` of the host's | yes | yes | yes |
+| the one sluice's [branch protection](/guides/walkthrough/#4-branch-protection) asks on | the host's common one | the run's own | the run's own |
+| the container engine's | yes | with `docker = true` | with `docker = true` |
+| the name resolver's, the system log's and the Nix daemon's | yes | yes | no |
+| any other | yes | no | no |
+
+So a command that asks sluice's host process, such as `sluice submit`,
+`sluice exec` or `sluice refresh`, fails at once in a run, saying to run it
+outside. `sluice release` there finds nothing to release. git still works:
+sluice's [branch protection](/guides/walkthrough/#4-branch-protection)
+judges each write on a socket of its own, which takes a git transaction and
+nothing else. So a test's git writes are judged as yours are: a commit on a
+branch of its own passes, and a write to a protected branch is refused.
+
+In the sandbox each run has such a socket to itself, whatever `network`
+says. It is there while the run and its release command run, and it judges
+writes of the run's own repository and of each one that sluice has a queue
+for on this computer, even one cloned inside the checkout: a write to a
+protected branch there is refused and counted. One that sluice can't judge,
+since the branch's policy or the computer's settings don't read, is refused
+too, saying why; outside the sandbox it passes with one warning. A write in
+any other repository that the sandbox lets the run write passes, such as one
+that a test makes in the checkout or under `SLUICE_TMP`, or one in a build
+tool's cache, even where a `core.hooksPath` in your git configuration has sluice's hook run
+there. A repository outside the folders that the run may write is kept by the
+sandbox itself: git can't lock its branches.
+
+On macOS, sluice says beside a test's fail which socket it was refused, and
+the way to it: `sluice's sandbox refused the run network-outbound
+/private/tmp/db/s (by psql); what lets a check reach it is the line socket
+= "/private/tmp/db/s", in a [[caches]] of the computer's settings whose dir
+a check may write; a container engine's is given by docker = true in
+[executor] once the branch holds that line: a submission that adds it is
+tested without it`. For one that `[credentials] deny` keeps, it names the
+place in `deny`.
+
+A database is the usual case. In the host's settings:
+
+```toml
+[[caches]]
+dir = "~/.cache/checks-db"        # a folder the tests may write
+socket = "/private/tmp/db/s"      # the database's socket
+```
+
+Every repository's tests on the host then reach that database, so give them
+one that holds nothing of yours, or have each run start its own under
+`SLUICE_TMP`, which needs no line.
+
+An earlier sluice let a sandboxed test with `network` unset or `true` reach
+the container engine without `docker = true`, and every other server too.
+Before you update a host whose sandboxed tests use either:
+
+- Land `docker = true` in [`[executor]`](#executor-what-the-tests-may-touch).
+  A submission is tested under the policy that its branch holds already, so
+  after the update the one that adds the line runs without the engine, and
+  its container tests fail. The earlier sluice takes the line too. Such a
+  run is never counted as confined: where a branch's [`trust`](#trust) is
+  `["confined"]` alone, add `"sandbox"` in the same submission.
+- Name each other server's socket as a [`[[caches]]`](#caches) `socket` in
+  the host's settings, a database's for example, as above.
+
+If the host is updated already, name the engine's own socket, such as
+`/var/run/docker.sock`, as a `[[caches]]` `socket` until the line has
+landed. That opens it to the sandboxed tests of every repository on the
+host, so take it out after.
+
+##### Where a computer can't keep them
+
+A computer that can't keep its credentials from a run starts none, nor
+anything else of a repository's own code: no setup, no preview and no
+release command. A Linux host needs `bwrap`, which the system's package
+`bubblewrap` installs, and which sluice's NixOS module installs with
+sluice. Without it, `sluice exec` refuses with the reason, and
+`sluice status` and `sluice wait` show it on each submission that waits
+for a host that can. No test is recorded as failed and nobody is blamed. sluice looks
+again before each run, so once `bwrap` is there the runs start. A pool's
+machine made for one run needs none.
+
+This does not cover:
+
+- **A container engine.** A container may mount any path of the host, a
+  credential's too. A run reaches the host's engine with
+  [`docker = true`](#executor-what-the-tests-may-touch), and also without
+  it under the open executor.
+- **What a preview hands off.** `[preview] command` is kept from the
+  credentials, but what it hands to a container engine or a process
+  manager runs outside sluice. On Linux, a process that the command itself
+  leaves running ends with it.
+- **A server of yours that runs commands for whoever asks**, such as a
+  terminal multiplexer's or a compile server's. The sandbox reaches none
+  that the host's settings don't give; an open run reaches each. Name the
+  folder of its socket in the host's [`[credentials] deny`](#credentials),
+  where no test needs it.
+- **On Linux, a socket that is bound again during an open run**, where sluice
+  covers it by its own path. One is a socket that `deny` names itself: name its
+  folder instead. The other is the socket of sluice's host process, where one
+  host process ends and another starts while the run goes on. One that takes up
+  a new release in place keeps its socket.
+- **What an open run writes.** It can write whatever its user can, the
+  files your own programs start from included.
+- **A credential in a folder that a tool's own variable moved**, such as
+  `CARGO_HOME`. Name the folder in `[credentials] deny`.
+- **A token inside an ordinary settings file.** A test can read `nix.conf`,
+  `~/.gitconfig`, `NuGet.Config` and `~/.claude.json`, since their tools
+  need them. Keep no token in them.
+- **On macOS, the environment of your user's other processes.** A test can
+  read it, in the sandbox too: macOS gives it to any process of the same
+  user that asks, and no sandbox profile closes that. Under the open
+  executor `ps` shows it as well, which macOS starts only outside a
+  sandbox; a sandboxed test has no `ps`. So keep no secret, such as an
+  exported token, in the environment of any process of the user whose tests
+  run on that computer. Only a user of its own for the tests closes this.
+- **On Linux, a file made or replaced during a run.** sluice covers what is
+  there as the run starts, so the run can read a sign-in made after that.
+
+**A computer that keeps a release key** runs every repository's tests in
+the sandbox, with no container engine and no network beyond itself. The
+open executor can't be made as tight: an open run can write what its user
+can, and reach the container engine and other servers' sockets. sluice
+builds the sandbox on macOS alone, so keep such a key on a Mac. In the
+policy of each repository whose tests run there:
+
+```toml
+[executor]
+kind = "sandbox"
+network = "localhost"   # or false; and no docker = true
+```
+
+The sandbox doesn't hide [the environment of that user's other
+processes](#what-no-test-may-reach), so never pass the key's secret in a
+variable there.
+
 Some executors cannot hold every limit: the open executor cannot keep a
 run off the network, and the sandbox on macOS holds no `memory` limit.
 The open executor holds `memory` only on Linux, in a `sluice daemon` that
@@ -244,7 +486,9 @@ not passed, and each test says why.
 What brings a [preview](/guides/previews/) up. Read from the
 revision being previewed, since it describes that revision's stack;
 what its command may use and reach, `[executor]` and the time limit,
-comes from the branch's current revision. With no `[preview]` table,
+comes from the branch's current revision. The command is kept from the
+[computer's credentials](#what-no-test-may-reach), and what it hands off
+is not. With no `[preview]` table,
 `sluice preview` refuses the revision.
 
 | key | values | meaning |
@@ -864,6 +1108,14 @@ trusts recorded a pass for the same inputs on the same system. When
 none has, the test runs again without the cache. `"cache"`, which once
 let any replay count, is ignored, and `sluice status` warns of it.
 
+A test that makes files asks more of an earlier pass, on a branch that
+[pushes them](#cache-the-push-of-a-runs-files). The earlier run must have
+pushed its files, and its result must have been signed at most 7 days ago.
+Otherwise the test runs again without the cache, and pushes them. sluice asks
+this when a run ends and again when the work lands. A pass that grew too old
+between the two runs that test once more, and blames nobody. A run of the
+combination itself counts whatever its age.
+
 ### `confined`
 
 On a branch with a `remote`, in a policy with `[signers]`,
@@ -1117,14 +1369,38 @@ the run's files, so write it where your command takes that folder.
 sluice refuses a `[cache]` with no `push`, a `push` that isn't a string or
 has no `{folder}`, and any other key, naming `[cache]` and the key.
 
-A [pool on GitHub](/guides/pools/#github-actions) runs the push, in the
-job that signs the run and before it signs. It pushes the files that the
-run's passed checks made, each named by its check's key, and runs none of
-the combination's code. The command is the one named at the commit that the
-workflow runs from, `GITHUB_SHA`, and runs in a checkout of that commit. So
-a push named on the branch of the signer's `ref`, such as `main`, serves the
-runs of every branch. A push that fails fails the job, so nothing of the run is
-signed. A host runs no push.
+Every run of the branch whose checks made files ends with this push, once,
+on a computer and in a [pool](/guides/pools/#github-actions) alike. sluice
+first signs the run's result, then pushes, and only then records the run. The
+folder holds:
+
+- each file that a passed check of the run made, named by the check's key.
+  With moon, that is the archive of a task that declares `outputs`, without
+  the log that moon keeps in it. What the check printed stays on the machine
+  that ran it, so a check restored from the cache shows no log.
+- `signed-result.json`, the run's signed result, which names each file with
+  its SHA-256.
+
+On a computer, the command is the one that the policy names at the branch's
+current revision, and it runs in a checkout of that revision. In a pool it's
+the one named at the commit that the workflow runs from, `GITHUB_SHA`, in a
+checkout of that commit. So name the push on your default branch as well as on
+each branch that pushes. A submission that changes the command changes no push
+of its own run. The branch keeps testing other work while a run pushes.
+
+A push has 15 minutes, and a run's files can be 2 GiB together. A push that
+exits with another status than 0, takes longer, or has more to push gives the
+run no result: nothing of it is recorded as passed, and its tests run again.
+After three such runs in a row, the combination fails, and the submission
+shows what the command said.
+
+These runs push nothing:
+
+- a run whose passed checks made no file
+- a run of a branch whose policy names no push
+- a run of a branch whose results count unsigned, with no `remote` or signer
+- `sluice exec` in your own worktree
+- a pull request's own run on its head
 
 A sluice older than the release that reads `[cache]` refuses the whole
 policy for it, as it refuses every table it does not know. Add the table
@@ -1212,6 +1488,14 @@ refresh_interval = "5m" # default: 5m; a minute at least
 [conflicts]
 early_check = true          # default: true; check each worktree with work against its branch
 early_check_interval = "5m" # default: 5m; a minute at least
+
+[credentials]
+deny = ["~/.config/acme/deploy-key"]     # no test reaches it, beside sluice's own list
+
+[[credentials.give]]                     # a credential made for one repository's tests
+repository = "~/code/acme"
+file = "~/.config/acme/registry-reads"
+variable = "ACME_REGISTRY_FILE"
 ```
 
 | table | what it sets | a host needs it when |
@@ -1227,6 +1511,7 @@ early_check_interval = "5m" # default: 5m; a minute at least
 | [`[telemetry]`](#telemetry) | Whether sluice sends its telemetry, where, as what, which signals and how much of a failure. | It sends sluice's telemetry. |
 | [`[clones]`](#clones) | The folder of the host's clone of each repository, and whether sluice fetches each clone there once an interval. | Its people read the copies with no network, or want them fresh while no command fetches them. |
 | [`[conflicts]`](#conflicts) | Whether sluice checks each worktree with work against its branch once an interval, and tells it when it no longer merges. | It turns the check off, or checks at another interval. |
+| [`[credentials]`](#credentials) | More of the host's files that no test reaches, and the credentials made for one repository's tests. | It keeps a credential where sluice's list doesn't look, or a repository's tests need one that reads. |
 
 ### Who writes it
 
@@ -1653,7 +1938,7 @@ env = { MOON_CACHE_SHARED_WORKTREE_CACHE = "true", MOON_EXPERIMENT_CAS_OUTPUTS_C
 | key | meaning |
 |---|---|
 | `dir` | The directory the cache keeps, outside every checkout: an absolute path, or one under `~/`. A sandboxed run may write it. |
-| `socket` | The socket of the cache's server, where it has one, written the same way. A sandboxed run may connect to it whatever the policy's `network` says. |
+| `socket` | The socket of the cache's server, where it has one, written the same way. A sandboxed run may connect to it whatever the policy's `network` says, and to [no other server's](#a-servers-socket): name here the socket of any server on the host that sandboxed tests need. |
 | `env` | The variables the cache's clients read, each a string. Every run gets them exactly as written: sluice expands nothing in them, so write the same values into the agents' shells. |
 
 A repository's policy declares no cache. The caches are the host's, and
@@ -1670,8 +1955,9 @@ know, a `dir` or `socket` that is neither absolute nor under `~/`, or an
 `env` value that is not a string. It names the cache by its place among
 the `[[caches]]`, and the key. It refuses a variable it sets for every
 run itself: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`,
-`LANG`, `TERM`, `PROTO_HOME`, `MOON_HOME`, `NIX_CONFIG`, `DEVENV_CORES`,
-`DEVENV_MAX_JOBS`, `LC_*` and `SLUICE_*`. It
+`LANG`, `TERM`, `PROTO_HOME`, `MOON_HOME`,
+`MOON_BUILTIN_REGISTRY_NAMESPACE`, `PROTO_BUILTIN_REGISTRY_NAMESPACE`,
+`NIX_CONFIG`, `DEVENV_CORES`, `DEVENV_MAX_JOBS`, `LC_*` and `SLUICE_*`. It
 refuses one variable set by two caches.
 
 A shared cache lies outside every checkout, so one checkout never
@@ -1815,6 +2101,49 @@ sluice's nix-darwin and NixOS modules write the table from
 `services.sluice.settings.conflicts`, each key unset unless the host sets
 it.
 
+### `[credentials]`
+
+No test on the host reaches the places of
+[sluice's own list](#what-no-test-may-reach). This table adds to them.
+
+| key | values | meaning |
+|---|---|---|
+| `deny` | a list of paths | Files and folders that no test reaches either, each an absolute path or one under `~/`. Unset, none. |
+
+A folder in `deny` closes the unix sockets in it too, under any executor.
+So a tool of yours that takes orders on a socket in its state folder is
+kept from the tests of every repository on the host by one line in the
+host's own file, with no change in any repository:
+
+```toml
+[credentials]
+deny = ["~/.local/state/acme-keeper"]
+```
+
+Name the folder, not the socket. On Linux, sluice covers what is there as a
+run starts, so the folder has to exist by then. A socket named by its own path
+is covered there only until its server removes it and binds it again: a test
+under the open executor that is still running then reaches the new one. No
+test can use a tool whose socket is there.
+
+Each `[[credentials.give]]` gives one repository's tests a credential
+that was made for them:
+
+| key | values | meaning |
+|---|---|---|
+| `repository` | a path | The repository's folder, or its bare repository. Its tests alone get the variable. |
+| `file` | a path | The credential's file. sluice never reads it. |
+| `variable` | a name | The variable that gives those tests the file's path. |
+
+Give only a credential that reads, such as a registry's read-only token.
+The file isn't kept from other repositories' tests, which can read it as
+they can any other file of the host.
+
+sluice refuses a `deny` that holds the whole home. It refuses a `file`
+that lies in its own list or in `deny`, or that holds a place of them, so
+nothing here opens one. It refuses a `variable` that sluice or a
+[`[[caches]]`](#caches) sets.
+
 ## Environment
 
 | variable | set by | meaning |
@@ -1822,6 +2151,8 @@ it.
 | `SLUICE_AGENT` | the agent | The agent's name, recorded on its submissions and shown in `sluice status`. |
 | `SLUICE_CHECKOUT` | sluice, for a run | The absolute path of the checkout under test. |
 | `SLUICE_TMP` | sluice, for a run | A scratch directory of the run's own, for sockets, pid files and data directories, so parallel checkouts never collide. It is in a directory of the user's own under `/tmp` ([state](/reference/state/)). Its path is one length for every checkout of every repository on the host: 45 bytes on macOS for user 501, 38 on Linux for user 1000. A socket a tool keeps a few folders down fits under the 104 bytes macOS allows: `$SLUICE_TMP/x/sessions/work/x-client.sock` is 75. An agent's worktree keeps one across its runs, until the host empties `/tmp`, as it may when it restarts. The next run makes it again, empty, so keep nothing there the tests can't make again. A container sees a folder under it only where the container engine's machine shares `/tmp` with the host, as [`docker`](#executor-what-the-tests-may-touch) says. |
+| `SLUICE_RUN_STATE` | sluice, for a run | Where the host's `XDG_STATE_HOME` is, set only where it isn't `~/.local/state`, so git's branch protection in a run finds sluice's host process. A test that sets its own `XDG_STATE_HOME` or `HOME` isn't affected. |
+| `SLUICE_RUN_DOOR` | sluice, for a sandboxed run | Where git's branch protection in the run asks sluice's host process: the host's common socket and the run's own, joined by `:`. A test that starts a host process of its own isn't affected. |
 | `SLUICE_PLACE` | sluice, for a run | A short name of the checkout's own, for labelling what the tests start, so the release command finds it. |
 | `SLUICE_PORT_<NAME>` | sluice, for a run | The port given for each name in `[checkout] ports`, upper-cased, `-` written `_`. |
 | `SLUICE_NAME_<NAME>` | sluice, for a preview | The preview's name for each port: one DNS label, unique among the repository's previews, for a proxy to route to the port. |

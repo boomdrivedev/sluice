@@ -33,7 +33,9 @@ timeout = "20m"
   branch to test only the longest combination and bisect on failure, and
   keep `parallel` low.
 - Anything the command starts outside its process group (a container, a
-  detached daemon) must be removed by `[tests] release`.
+  detached daemon) must be removed by `[tests] release`. On macOS that command
+  can't stop a daemon by its process ID: stop it in the test that started
+  it, or ask it over its socket or port.
 
 ## Verify
 

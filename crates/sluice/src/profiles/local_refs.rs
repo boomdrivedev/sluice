@@ -25,9 +25,10 @@ use gix::refs::Target;
 use gix::ObjectId;
 use sluice_seams::{
     Branch, ContestingCommit, Formed, Holder, HostCopy, Landed, LandingCommit, Merges, Moved,
-    Named, Over, Rev, Taken,
+    Named, Over, Rev, Spelling, Taken,
 };
 
+use crate::descriptors::failed;
 use crate::identity::Author;
 
 pub struct LocalRefs {
@@ -108,8 +109,12 @@ fn folder_named(common: &Path) -> String {
 impl LocalRefs {
     /// The repository holding `path`, a worktree or a git directory.
     pub fn open(path: &Path) -> Result<Self> {
-        let repo = gix::open(path)
-            .map_err(|e| anyhow!("opening the repository at {}: {e}", path.display()))?;
+        let repo = gix::open(path).map_err(|e| {
+            failed(
+                format!("opening the repository at {}: {e}", path.display()),
+                e,
+            )
+        })?;
         let git_dir = repo.git_dir().to_path_buf();
         // Taken after the opening, so a configuration that moved between
         // the two is read again at the next asking.
@@ -163,7 +168,10 @@ impl LocalRefs {
         let now = stamp(&self.repo().common_dir().join("config"));
         if self.config.locked().0 != now {
             let repo = gix::open(&self.git_dir).map_err(|e| {
-                anyhow!("opening the repository at {}: {e}", self.git_dir.display())
+                failed(
+                    format!("opening the repository at {}: {e}", self.git_dir.display()),
+                    e,
+                )
             })?;
             *self.config.locked() = (now, repo);
         }
@@ -198,7 +206,7 @@ impl LocalRefs {
         let url = repo
             .try_find_remote_without_url_rewrite(remote)
             .transpose()
-            .map_err(|e| anyhow!("reading the remote {remote:?}: {e}"))?
+            .map_err(|e| failed(format!("reading the remote {remote:?}: {e}"), e))?
             .and_then(|r| r.url(gix::remote::Direction::Fetch).map(|u| u.to_bstring()));
         Ok(url.map(|u| u.to_string()))
     }
@@ -207,8 +215,14 @@ impl LocalRefs {
     /// configured and its common directory, [`repository_named`]; read with
     /// no process and no fetch.
     pub fn repository_name(&self) -> Result<String> {
+        self.repository_name_at(&self.common_dir()?)
+    }
+
+    /// As [`LocalRefs::repository_name`], its common directory called
+    /// `common`: where one was renamed, the path that it is known at.
+    pub fn repository_name_at(&self, common: &Path) -> Result<String> {
         let origin = self.configured_url("origin")?;
-        Ok(repository_named(origin.as_deref(), &self.common_dir()?))
+        Ok(repository_named(origin.as_deref(), common))
     }
 
     /// The repository's default branch: the branch its common directory's
@@ -219,7 +233,7 @@ impl LocalRefs {
         let repo = self.repo();
         let head = repo
             .try_find_reference("main-worktree/HEAD")
-            .map_err(|e| anyhow!("reading the repository's HEAD: {e}"))?;
+            .map_err(|e| failed(format!("reading the repository's HEAD: {e}"), e))?;
         Ok(head.and_then(|h| match h.target() {
             gix::refs::TargetRef::Symbolic(name) => Some(name.shorten().to_string()),
             gix::refs::TargetRef::Object(_) => None,
@@ -244,6 +258,78 @@ impl LocalRefs {
             }
         }
         Ok(names)
+    }
+
+    /// The names under `prefix`, such as `refs/heads/`, that this host keeps
+    /// a ref by, each as it is written: a loose ref's by its file and folders,
+    /// and a packed one's by its line. A ref that holds no revision is named
+    /// too, since a write of it is a write of its name.
+    fn named_under(&self, prefix: &str) -> Result<std::collections::BTreeSet<String>> {
+        let common = self.repo().common_dir().to_path_buf();
+        let mut names = std::collections::BTreeSet::new();
+        // git's own lock files among them, whose names no ref may have.
+        let mut keep = |name: &str| {
+            if gix::refs::FullName::try_from(format!("{prefix}{name}")).is_ok() {
+                names.insert(name.to_string());
+            }
+        };
+        let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+        let mut folders = vec![(common.join(prefix), String::new())];
+        while let Some((folder, within)) = folders.pop() {
+            let entries = match std::fs::read_dir(&folder) {
+                Ok(entries) => entries,
+                Err(e) if gone(&e) => continue,
+                Err(e) => return Err(e).with_context(|| format!("reading {}", folder.display())),
+            };
+            for entry in entries {
+                let entry = entry.with_context(|| format!("reading {}", folder.display()))?;
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                let name = format!("{within}{name}");
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => folders.push((entry.path(), format!("{name}/"))),
+                    Ok(_) => keep(&name),
+                    Err(e) if gone(&e) => {}
+                    Err(e) => return Err(e).with_context(|| format!("reading {name}")),
+                }
+            }
+        }
+        let packed = match std::fs::read(common.join("packed-refs")) {
+            Ok(packed) => packed,
+            Err(e) if gone(&e) => Vec::new(),
+            Err(e) => return Err(e).context("reading packed-refs"),
+        };
+        for line in packed.split(|b| *b == b'\n') {
+            let line = std::str::from_utf8(line).unwrap_or_default();
+            let name = line.split_once(' ').map(|(_, name)| name.trim_end());
+            if let Some(name) = name.and_then(|n| n.strip_prefix(prefix)) {
+                keep(name);
+            }
+        }
+        Ok(names)
+    }
+
+    /// The name that `branch` is kept by under one of `prefixes`, where it is
+    /// kept by none as it is written ([`Branch::spelled`]).
+    pub(super) fn spelled_under(
+        &self,
+        branch: &str,
+        prefixes: &[String],
+    ) -> Result<Option<String>> {
+        let spelling = self.spelling()?;
+        if !spelling.joins() {
+            return Ok(None);
+        }
+        let mut found = None;
+        for prefix in prefixes {
+            let names = self.named_under(prefix)?;
+            if names.contains(branch) {
+                return Ok(None);
+            }
+            found = found.or_else(|| names.into_iter().find(|n| spelling.same(n, branch)));
+        }
+        Ok(found)
     }
 
     /// The tips of every branch the host holds, its own and each remote's
@@ -288,9 +374,11 @@ impl LocalRefs {
         let repo = self.repo();
         let found = repo
             .try_find_reference(name)
-            .map_err(|e| anyhow!("reading {name}: {e}"))?;
+            .map_err(|e| failed(format!("reading {name}: {e}"), e))?;
         let Some(mut r) = found else { return Ok(None) };
-        let id = r.peel_to_id().map_err(|e| anyhow!("peeling {name}: {e}"))?;
+        let id = r
+            .peel_to_id()
+            .map_err(|e| failed(format!("peeling {name}: {e}"), e))?;
         Ok(Some(Rev::new(id.to_string())))
     }
 
@@ -301,18 +389,20 @@ impl LocalRefs {
         let repo = self.repo();
         let refs = repo
             .references()
-            .map_err(|e| anyhow!("reading {prefix}: {e}"))?;
+            .map_err(|e| failed(format!("reading {prefix}: {e}"), e))?;
         let mut out = Vec::new();
         for r in refs
             .prefixed(prefix)
-            .map_err(|e| anyhow!("reading {prefix}: {e}"))?
+            .map_err(|e| failed(format!("reading {prefix}: {e}"), e))?
         {
-            let mut r = r.map_err(|e| anyhow!("reading {prefix}: {e}"))?;
+            let mut r = r.map_err(|e| failed(format!("reading {prefix}: {e}"), e))?;
             let name = r.name().as_bstr().to_string();
             let Some(rest) = name.strip_prefix(prefix) else {
                 continue;
             };
-            let id = r.peel_to_id().map_err(|e| anyhow!("peeling {name}: {e}"))?;
+            let id = r
+                .peel_to_id()
+                .map_err(|e| failed(format!("peeling {name}: {e}"), e))?;
             out.push((rest.to_string(), Rev::new(id.to_string())));
         }
         Ok(out)
@@ -489,7 +579,7 @@ impl LocalRefs {
         let repo = self.repo();
         let head = repo
             .try_find_reference(name.as_str())
-            .map_err(|e| anyhow!("reading {name}: {e}"))?;
+            .map_err(|e| failed(format!("reading {name}: {e}"), e))?;
         let prefix = format!("refs/remotes/{remote}/");
         Ok(head.and_then(|h| match h.target() {
             gix::refs::TargetRef::Symbolic(to) => to
@@ -507,7 +597,7 @@ impl LocalRefs {
         Ok(self
             .repo()
             .try_find_reference(name)
-            .map_err(|e| anyhow!("reading {name}: {e}"))?
+            .map_err(|e| failed(format!("reading {name}: {e}"), e))?
             .is_some())
     }
 
@@ -596,10 +686,10 @@ impl LocalRefs {
 
     fn id(&self, rev: &Rev) -> Result<ObjectId> {
         let id = ObjectId::from_hex(rev.as_str().as_bytes())
-            .map_err(|e| anyhow!("{rev} is not an object id: {e}"))?;
+            .map_err(|e| failed(format!("{rev} is not an object id: {e}"), e))?;
         self.repo()
             .find_object(id)
-            .map_err(|e| anyhow!("no object {rev}: {e}"))?;
+            .map_err(|e| failed(format!("no object {rev}: {e}"), e))?;
         Ok(id)
     }
 
@@ -863,6 +953,36 @@ fn full_name(branch: &str) -> String {
     format!("refs/heads/{branch}")
 }
 
+/// How the file system that keeps the refs of the common git directory
+/// `common` joins their names, found by asking it for a folder that is there by
+/// its name in other letters. git's `core.ignorecase` says the same of most
+/// repositories, but whoever runs git can set it for one command. macOS joins
+/// the forms of a letter on each of its own file systems, and one that joins
+/// large letters with small ones joins the forms too. A repository that keeps
+/// its refs in git's reftable has no file for each, so each name is exact: it
+/// has a file at `refs/heads`, where the others have a folder.
+fn spelling_of(common: &Path) -> Result<Spelling> {
+    use std::os::unix::fs::MetadataExt as _;
+    if common.join("refs/heads").is_file() {
+        return Ok(Spelling::Exact);
+    }
+    let what = |path: PathBuf| match std::fs::symlink_metadata(&path) {
+        Ok(m) => Ok(Some((m.dev(), m.ino()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    for (name, other) in [("refs", "REFS"), ("refs/heads", "refs/HEADS")] {
+        let there = what(common.join(name))?;
+        if there.is_some() && there == what(common.join(other))? {
+            return Ok(Spelling::Letters);
+        }
+    }
+    Ok(match cfg!(target_os = "macos") {
+        true => Spelling::Forms,
+        false => Spelling::Exact,
+    })
+}
+
 fn is_object_id(field: &[u8]) -> bool {
     matches!(field.len(), 40 | 64) && field.iter().all(u8::is_ascii_hexdigit)
 }
@@ -1011,18 +1131,18 @@ impl Branch for LocalRefs {
         let repo = self.repo();
         let tree = repo
             .find_object(id)
-            .map_err(|e| anyhow!("{e}"))?
+            .map_err(|e| failed(format!("{e}"), e))?
             .peel_to_tree()
-            .map_err(|e| anyhow!("{rev} has no tree: {e}"))?;
+            .map_err(|e| failed(format!("{rev} has no tree: {e}"), e))?;
         let Some(entry) = tree
             .lookup_entry_by_path(path)
-            .map_err(|e| anyhow!("looking up {path} in {rev}: {e}"))?
+            .map_err(|e| failed(format!("looking up {path} in {rev}: {e}"), e))?
         else {
             return Ok(None);
         };
         let object = entry
             .object()
-            .map_err(|e| anyhow!("reading {path} in {rev}: {e}"))?;
+            .map_err(|e| failed(format!("reading {path} in {rev}: {e}"), e))?;
         Ok(Some(object.data.clone()))
     }
 
@@ -1121,6 +1241,15 @@ impl Branch for LocalRefs {
         // `rev` is in `tip`'s history exactly where it is their best common
         // ancestor, as `git merge-base --is-ancestor` answers it.
         Ok(self.base(rev, tip)? == Some(rev))
+    }
+
+    fn message(&self, rev: &Rev) -> Result<String> {
+        let id = self.id(rev)?;
+        let failed = |e: &dyn std::fmt::Display| anyhow!("reading the message of {rev}: {e}");
+        let repo = self.repo();
+        let commit = repo.find_commit(id).map_err(|e| failed(&e))?;
+        let message = commit.message_raw().map_err(|e| failed(&e))?;
+        Ok(message.to_string())
     }
 
     fn lacked(&self, onto: &Rev, head: &Rev) -> Result<Vec<Rev>> {
@@ -1229,6 +1358,18 @@ impl Branch for LocalRefs {
         }
     }
 
+    fn spelling(&self) -> Result<Spelling> {
+        spelling_of(self.repo().common_dir())
+    }
+
+    fn names(&self) -> Result<Vec<String>> {
+        Ok(self.named_under("refs/heads/")?.into_iter().collect())
+    }
+
+    fn spelled(&self, branch: &str) -> Result<Option<String>> {
+        self.spelled_under(branch, &["refs/heads/".to_string()])
+    }
+
     fn set_aside(&self, branch: &str, to: &str, _: &Holder, expected: &Rev) -> Result<Landed> {
         let at = Target::Object(self.id(expected)?);
         let made = Change::Update {
@@ -1300,6 +1441,73 @@ mod tests {
             assert_eq!(moved.unwrap(), Landed::Moved);
             assert_eq!(r.held("bolt/x").unwrap(), None);
             assert_eq!(r.held("ended/bolt/x").unwrap(), Some(x));
+        })
+    }
+
+    /// The branches are named as they are kept, loose, packed or both, one
+    /// that holds no revision and one deep in folders among them, and never
+    /// git's lock files. Whether one there is `branch` in another spelling is
+    /// what the file system says, and none is where the name itself is there.
+    #[test]
+    fn a_branch_is_found_in_another_spelling_as_the_file_system_joins_them() {
+        crate::in_kit(|kit, _| {
+            let (repo, main, x) = two_branches(kit.state(), "spelled");
+            let at = |name: &str| repo.git_dir().join("refs/heads").join(name);
+            std::fs::write(at("broken"), "nothing\n").unwrap();
+            std::fs::write(at("main.lock"), "").unwrap();
+            std::fs::write(
+                repo.git_dir().join("packed-refs"),
+                format!(
+                    "# pack-refs with: peeled fully-peeled sorted \n{main} refs/heads/a/b/c\n\
+                     {x} refs/heads/bolt/x\n{main} refs/tags/v1\n^{x}\n"
+                ),
+            )
+            .unwrap();
+            let r = LocalRefs::open(repo.path()).unwrap();
+            assert_eq!(r.names().unwrap(), ["a/b/c", "bolt/x", "broken", "main"]);
+            let joined = at("MAIN").exists();
+            assert_eq!(r.spelling().unwrap() == Spelling::Letters, joined);
+            let there = |name: &str| joined.then(|| name.to_string());
+            assert_eq!(r.spelled("Main").unwrap(), there("main"));
+            assert_eq!(r.spelled("A/b/C").unwrap(), there("a/b/c"));
+            assert_eq!(r.spelled("main").unwrap(), None);
+            assert_eq!(r.spelled("other").unwrap(), None);
+        })
+    }
+
+    /// A branch in `packed-refs` alone is read from the file of its name in
+    /// other letters, once there is one, exactly where names are joined: so a
+    /// write of that file is a move of the branch.
+    #[test]
+    fn a_packed_branch_is_read_from_a_file_of_its_name_in_other_letters() {
+        crate::in_kit(|kit, _| {
+            let (repo, main, x) = two_branches(kit.state(), "packed-letters");
+            let packed = format!("{main} refs/heads/main\n");
+            std::fs::write(repo.git_dir().join("packed-refs"), packed).unwrap();
+            std::fs::remove_file(repo.git_dir().join("refs/heads/main")).unwrap();
+            let r = LocalRefs::open(repo.path()).unwrap();
+            assert_eq!(r.held("main").unwrap(), Some(main.clone()));
+            repo.set_ref("refs/heads/Main", &x);
+            let read = match r.spelling().unwrap() {
+                Spelling::Letters => x,
+                Spelling::Forms | Spelling::Exact => main,
+            };
+            assert_eq!(r.held("main").unwrap(), Some(read));
+        })
+    }
+
+    /// Where the refs are in git's reftable, each name is exact on every disk:
+    /// `refs/heads` is a file there, and nothing is listed of it.
+    #[test]
+    fn a_repository_whose_refs_are_no_files_joins_no_names() {
+        crate::in_kit(|kit, _| {
+            let (repo, _, _) = two_branches(kit.state(), "reftable");
+            let r = LocalRefs::open(repo.path()).unwrap();
+            let heads = repo.git_dir().join("refs/heads");
+            std::fs::remove_dir_all(&heads).unwrap();
+            std::fs::write(&heads, "this repository uses the reftable format\n").unwrap();
+            assert_eq!(r.spelling().unwrap(), Spelling::Exact);
+            assert_eq!(r.spelled("Main").unwrap(), None);
         })
     }
 

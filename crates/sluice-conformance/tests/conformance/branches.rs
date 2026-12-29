@@ -8,7 +8,7 @@ use sluice_core::records::State;
 use sluice_core::{Peer, Sluice, Step, SubmitHead, SubmitRefusal, SubmitRequest};
 use sluice_events::Event;
 use sluice_fakes::Unread;
-use sluice_seams::{Holder, Rev};
+use sluice_seams::{Holder, Rev, Spelling};
 
 /// Any host: `main` is on no remote here, so it has no lead.
 fn by() -> Holder {
@@ -389,4 +389,60 @@ fn a_branch_with_too_long_a_name_takes_no_submission() {
     };
     assert_eq!(submit(BRANCH_NAME), SubmitRefusal::NoBranch);
     assert_eq!(submit(BRANCH_NAME + 1), SubmitRefusal::LongName);
+}
+
+/// Where a host's file system joins large and small letters, a branch has one
+/// queue, its own: no submission is taken to it or of it under other letters,
+/// and it is neither made again, removed nor moved aside under them, loose or
+/// packed. Where names are exact, each is a name of its own.
+#[test]
+fn a_branch_in_other_letters_is_the_one_that_is_there() {
+    let h = harness();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let s = h.sluice();
+    let other = BRANCH.to_uppercase().replace("BOLT", "bolt");
+    let submit = |head: SubmitHead, branch: &str| {
+        let request = SubmitRequest {
+            head,
+            branch: branch.into(),
+            after: Vec::new(),
+            priority: 0,
+            subject: None,
+            trace: None,
+            drive: None,
+        };
+        h.sluice().submit(&request).unwrap()
+    };
+    let place = || SubmitHead::Worktree(h.place("unit/a"));
+    assert_eq!(submit(place(), &other), Err(SubmitRefusal::NoBranch));
+
+    h.w().joins(Spelling::Letters);
+    let at = h.tip();
+    for packed in [false, true] {
+        if packed {
+            h.w().pack(BRANCH);
+        }
+        let named = SubmitHead::Branch(other.clone());
+        for (head, branch) in [(place(), other.as_str()), (named, "main")] {
+            match submit(head, branch) {
+                // A packed one is not there by another name to be read.
+                Err(SubmitRefusal::NoHead(_)) if packed => {}
+                Err(SubmitRefusal::Unfit(why)) => {
+                    assert!(
+                        why.contains(&format!("{other} is {BRANCH} on this host")),
+                        "{why}"
+                    )
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        let made = s.make_branch(&other, "main").unwrap();
+        assert_eq!(made, Err(MakeRefusal::Present(Some(at.clone()))));
+        let removed = s.remove_branch(&other, "main").unwrap();
+        assert_eq!(removed, Err(RemoveRefusal::Absent));
+        let moved = s.set_aside_branch(&other).unwrap();
+        assert_eq!(moved, Err(AsideRefusal::Absent));
+        assert_eq!(h.tip(), at);
+    }
+    assert!(submit(place(), BRANCH).is_ok());
 }

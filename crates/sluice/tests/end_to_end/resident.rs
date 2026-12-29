@@ -213,13 +213,18 @@ fn document(sub: &mut sluice::host_process::client::Connection) -> serde_json::V
     }
 }
 
+/// How long a test waits for what a change of a file brings a subscription.
+/// The system can lose its one report of the change, and `sluice host` then
+/// makes up for it at the minute's look, so the wait outlasts that look.
+const TOLD_WITHIN: Duration = Duration::from_secs(2 * sluice::host_process::IDLE_READ.as_secs());
+
 /// The next worktree line a subscription gets that `holds` holds, within
-/// a minute: each line it got before is said where none came.
+/// [`TOLD_WITHIN`]: each line it got before is said where none came.
 fn worktree_line(
     sub: &mut sluice::host_process::client::Connection,
     holds: impl Fn(&WorktreeLine) -> bool,
 ) -> WorktreeLine {
-    let until = Instant::now() + Duration::from_secs(60);
+    let until = Instant::now() + TOLD_WITHIN;
     let mut got = Vec::new();
     while Instant::now() < until {
         match sub.line(Some(Duration::from_secs(1))) {
@@ -478,7 +483,7 @@ fn a_subscription_is_sent_each_places_new_finding() {
         assert_eq!(base_check_in(&first, &a), None, "{first}");
 
         std::fs::write(&host_file, "[conflicts]\nearly_check_interval = \"10m\"\n").unwrap();
-        let until = Instant::now() + Duration::from_secs(60);
+        let until = Instant::now() + TOLD_WITHIN;
         let found = loop {
             assert!(Instant::now() < until, "no finding came");
             let doc = match sub.line(Some(Duration::from_secs(1))) {

@@ -260,6 +260,8 @@ pub enum Change {
         output: FileOrNone,
         /// The page of the pool's job, or null.
         page: AddressOrNone,
+        /// Whether the run pushed its files, or null where it says nothing of it.
+        pushed: Option<bool>,
         /// The run, by its id.
         run: Id,
         /// Its time limit ended it.
@@ -587,6 +589,8 @@ pub enum Change {
     },
     /// Checks were asked for at a commit that is on the branch. The runs of one ask hold 200 checks together at most.
     ChecksAsked {
+        /// It was asked for with `--again`.
+        again: Bool,
         /// The ask, by its id.
         ask: Id,
         /// What was asked for.

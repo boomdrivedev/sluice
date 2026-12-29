@@ -602,6 +602,7 @@ impl Tasks {
             documents: repo.documents.clone(),
             sent: Arc::default(),
             documented: None,
+            print: Arc::default(),
             changed: None,
             began_in_play: false,
             tasks: self.clone(),
@@ -1198,6 +1199,10 @@ struct Scheduler {
     sent: Arc<Mutex<Option<Moment>>>,
     /// When the scheduler last began a read of the document.
     documented: Option<Moment>,
+    /// The mark of the repository's files as the last document was read
+    /// ([`super::watch::print`]); `None` before the first, and where work
+    /// was in play, whose next reading has the document read by itself.
+    print: Arc<Mutex<Option<u64>>>,
     /// When something last told of a change that a document can show: a
     /// file event, a command's pass or step, a follower's opening, a wake
     /// or a binding. A command's change is in the marks, `told`.
@@ -1603,8 +1608,8 @@ impl Scheduler {
     /// none was read for this holding yet, work was in play as the reading
     /// began or as it ended, or something told of a change since the last
     /// document's read began. A reading a timer alone started with nothing
-    /// in play reads the files a file event tells of, and shows nothing
-    /// new.
+    /// in play shows something new only where a file event was lost, which
+    /// the repository's files tell ([`Scheduler::document`]).
     fn shows_change(&self, in_play: bool) -> bool {
         let told = self.marks.borrow().told.map(|t| t.n);
         let since =
@@ -1621,8 +1626,14 @@ impl Scheduler {
     /// receiver takes its documents and the reading can show a change
     /// ([`Scheduler::shows_change`]), and send it where it changed in a
     /// part other than its time. It names its tick.
+    ///
+    /// Where nothing told of a change, the document is read all the same
+    /// once the repository's files are not as they were at its last read: so
+    /// the minute's backstop makes up for a file event that was lost, from
+    /// the host's own files alone
+    /// (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@3d0e00e2473a`).
     fn document(&mut self, in_play: bool) {
-        if !self.followed() || self.documents.receiver_count() == 0 || !self.shows_change(in_play) {
+        if !self.followed() || self.documents.receiver_count() == 0 {
             return;
         }
         let Some(read) = self.tasks.0.document.get().cloned() else {
@@ -1632,12 +1643,41 @@ impl Scheduler {
         let sent = self.sent.clone();
         let repository = self.repository.clone();
         let every = tick(self.watched());
+        let shows = self.shows_change(in_play);
         let after = Moment::now();
-        self.documented = Some(after);
+        if shows {
+            self.documented = Some(after);
+        }
+        let (scope, print) = (self.scope.clone(), self.print.clone());
+        let documented = async move {
+            let mut after = after;
+            if in_play {
+                *locked(&print) = None;
+            } else {
+                let files = repository.clone();
+                let now = scope
+                    .core_caught(move |_| super::watch::print(&files))
+                    .await
+                    .ok();
+                let last = std::mem::replace(&mut *locked(&print), now);
+                if now.is_none() || last != now {
+                    // Read after the files were, so it holds what they say.
+                    after = Moment::now();
+                } else if !shows {
+                    return None;
+                }
+            }
+            let doc = read(repository, after).await;
+            if doc.is_none() {
+                // The next reading reads it again.
+                *locked(&print) = None;
+            }
+            doc
+        };
         // A stop ends the read: no follower reads its document after it.
         self.scope.spawn(move |token| async move {
             let doc = tokio::select! {
-                doc = read(repository, after) => doc,
+                doc = documented => doc,
                 () = token.cancelled() => None,
             };
             let Some((began, doc)) = doc else {
@@ -4556,6 +4596,80 @@ mod tests {
             assert_eq!(fakes.seen.passes(&repo), before + 1, "the event's reading");
             let newest = serde_json::Value::from(before + 1);
             sent(&documents, |d| d.as_ref().is_some_and(|d| d["n"] == newest)).await;
+        });
+    }
+
+    /// `residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@3d0e00e2473a`:
+    /// a branch moves on disk and its one report is withheld: the
+    /// repository's followers get the document read at the minute, with no
+    /// event and no command, and no sooner. In the minutes after, where
+    /// nothing moved, each look reads no document. The files are real ones,
+    /// which nothing watches here.
+    #[test]
+    fn a_lost_report_of_a_moved_branch_is_made_up_for_at_the_minute() {
+        kit::run(crate::kit_setup(), |kit| async move {
+            let repo = kit.state().join("lost.git");
+            std::fs::create_dir_all(repo.join("refs/heads")).unwrap();
+            // As git writes a ref: whole, in the place of the one before.
+            let moves = |to: &str| {
+                let lock = repo.join("refs/heads/main.lock");
+                std::fs::write(&lock, format!("{}\n", to.repeat(40))).unwrap();
+                std::fs::rename(&lock, repo.join("refs/heads/main")).unwrap();
+            };
+            moves("a");
+            let fakes = Fakes::default();
+            let tasks = fakes.tasks(&kit);
+            let read = Arc::new(AtomicUsize::new(0));
+            let (n, moved) = (read.clone(), fakes.seen.moved.clone());
+            tasks.documenting(Arc::new(move |repository, _| {
+                let main = std::fs::read_to_string(repository.join("refs/heads/main")).unwrap();
+                n.fetch_add(1, Ordering::SeqCst);
+                let began = Moment::now();
+                moved.mark();
+                Box::pin(async move { Some((began, serde_json::json!({"main": main.trim()}))) })
+            }));
+            tasks.watched(&repo);
+            let documents = tasks.documents(&repo).expect("its channel");
+            let _watch = tasks.handle(&repo).follow(FollowKind::Watch);
+            let main_is = |to: &str| {
+                let main = serde_json::Value::from(to.repeat(40));
+                let documents = documents.clone();
+                async move {
+                    sent(&documents, |d| {
+                        d.as_ref().is_some_and(|d| d["main"] == main)
+                    })
+                    .await
+                }
+            };
+            main_is("a").await;
+            settled().await;
+            let (looks, documented) = (fakes.seen.looks(&repo), read.load(Ordering::SeqCst));
+
+            moves("b");
+            tokio::time::advance(super::super::IDLE_READ - Duration::from_secs(1)).await;
+            settled().await;
+            assert_eq!(
+                fakes.seen.looks(&repo),
+                looks,
+                "looked at within the minute"
+            );
+            assert_eq!(read.load(Ordering::SeqCst), documented);
+            tokio::time::advance(Duration::from_secs(1)).await;
+            main_is("b").await;
+            settled().await;
+            assert_eq!(read.load(Ordering::SeqCst), documented + 1);
+
+            for minute in 2..=4 {
+                tokio::time::advance(super::super::IDLE_READ).await;
+                settled().await;
+                assert_eq!(fakes.seen.looks(&repo), looks + minute, "the minute's look");
+                assert_eq!(
+                    read.load(Ordering::SeqCst),
+                    documented + 1,
+                    "a look read the document where nothing moved"
+                );
+            }
+            assert_eq!(fakes.seen.binds(&repo), 0);
         });
     }
 

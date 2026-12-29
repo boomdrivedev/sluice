@@ -15,9 +15,10 @@
 //! written to the file, so one that its drive registers no more is served
 //! only where a command noted it.
 
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 
@@ -25,8 +26,14 @@ use super::folder::Folder;
 use super::registered::Registered;
 use crate::exec::Host;
 use crate::profiles::Bound;
+use crate::Locked as _;
 
 const NAME: &str = "repositories";
+
+/// What each repository is that the host process has served, by its folder's
+/// [`Identity`], for the next image of it while a run goes on. It is a file
+/// apart from the list, which an older sluice reads as paths alone.
+const SERVED: &str = "served";
 
 /// The index under the host process's folder `dir`.
 #[derive(Clone)]
@@ -117,6 +124,26 @@ impl Index {
         }
     }
 
+    /// What an earlier image of the host process kept of what it served; none
+    /// where there is no such file.
+    fn served(&self) -> Result<Vec<(Identity, PathBuf)>> {
+        let at = self.dir.join(SERVED);
+        match self.folder().and_then(|folder| folder.read(SERVED)) {
+            Ok(bytes) => {
+                serde_json::from_slice(&bytes).with_context(|| format!("reading {}", at.display()))
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e).with_context(|| format!("reading {}", at.display())),
+        }
+    }
+
+    /// Keep `served` for the next image of the host process.
+    fn keep_served(&self, served: &BTreeMap<Identity, PathBuf>) -> Result<()> {
+        let served: Vec<_> = served.iter().collect();
+        self.folder()?
+            .write(SERVED, &serde_json::to_vec_pretty(&served)?)
+    }
+
     /// List `repository`, a common git directory, in the file where it is
     /// not listed there: whether it was written.
     pub fn note(&self, repository: &Path) -> Result<bool> {
@@ -160,6 +187,113 @@ impl Index {
             .collect();
         folder.write(NAME, &serde_json::to_vec_pretty(&listed)?)?;
         Ok(gone)
+    }
+}
+
+/// What a folder is, whichever path leads to it. A folder has more than one
+/// path, by a link or by the volume it is on, and a rename gives it another,
+/// but it stays the same folder.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub struct Identity {
+    device: u64,
+    inode: u64,
+    /// When it was made, on Linux, which may give a new folder the inode of
+    /// one that is gone; `None` where its file system does not say. macOS
+    /// gives no inode twice, and there a folder's owner can change when it
+    /// was made, so it tells nothing.
+    made: Option<std::time::SystemTime>,
+}
+
+/// The [`Identity`] of the folder at `at`. It opens no file, so it needs no
+/// descriptor.
+pub fn identity(at: &Path) -> std::io::Result<Identity> {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::metadata(at).map(|m| Identity {
+        device: m.dev(),
+        inode: m.ino(),
+        made: cfg!(target_os = "linux")
+            .then(|| m.created().ok())
+            .flatten(),
+    })
+}
+
+/// Each repository that the host process has served, by what its common git
+/// directory is, with the real path it was last listed at. One that was
+/// renamed since is not at its listed path and is known here all the same. It
+/// is kept in the file [`SERVED`] too, so the next image knows one that a run
+/// which goes on renamed.
+#[derive(Default)]
+pub struct Seen(Mutex<Known>);
+
+#[derive(Default)]
+struct Known {
+    served: BTreeMap<Identity, PathBuf>,
+    /// Whether what an earlier image served was taken in, or is not wanted.
+    recalled: bool,
+    /// Whether the file holds all of `served`.
+    kept: bool,
+}
+
+impl Seen {
+    /// Take in nothing of what an earlier image served: no run goes on that
+    /// began before this one.
+    pub(crate) fn begins(&self) {
+        self.0.locked().recalled = true;
+    }
+
+    /// Take in each repository that `index` lists, where it is there, after
+    /// those that an earlier image served. No repository is opened. An error
+    /// where either does not read; a file that is not written is said on the
+    /// host's log alone, since this image knows them.
+    pub(crate) fn look(&self, index: &Index) -> Result<()> {
+        let mut known = self.0.locked();
+        if !known.recalled {
+            for (id, at) in index.served()? {
+                known.served.entry(id).or_insert(at);
+            }
+            known.recalled = true;
+        }
+        for listed in index.list()? {
+            let Ok(at) = std::fs::canonicalize(listed) else {
+                continue;
+            };
+            let Ok(id) = identity(&at) else {
+                continue;
+            };
+            if known.served.get(&id) != Some(&at) {
+                known.served.insert(id, at);
+                known.kept = false;
+            }
+        }
+        if !known.kept {
+            match index.keep_served(&known.served) {
+                Ok(()) => known.kept = true,
+                Err(e) => super::log(&format!("sluice host: keeping what it serves: {e:#}")),
+            }
+        }
+        Ok(())
+    }
+
+    /// The path that the host serves the repository `id` at, `index` looked at
+    /// first; `None` for one that it serves at none. An index that does not
+    /// read is an error for a repository not seen before.
+    pub(crate) fn finds(&self, index: &Index, id: Identity) -> Result<Option<PathBuf>> {
+        let looked = self.look(index);
+        match self.0.locked().served.get(&id) {
+            Some(at) => Ok(Some(at.clone())),
+            None => looked.map(|()| None),
+        }
     }
 }
 
@@ -413,6 +547,105 @@ mod tests {
                 .unwrap();
             assert_eq!(out, [none]);
             assert_eq!(index.list().unwrap(), [set_up]);
+        })
+    }
+
+    /// A repository is found on the list by what it is, whatever path it was
+    /// noted by, and one that is not on it or is gone is not. One renamed since
+    /// it was seen is found still, though the list no longer reads, and so is
+    /// not the one put at its path; one that no look saw is told by the list
+    /// alone.
+    #[test]
+    fn a_listed_repository_is_found_by_what_it_is() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let s = Scratch::new(kit.state(), "real");
+            let index = s.host();
+            let [noted, linked, other] = ["noted.git", "linked.git", "other.git"].map(|name| {
+                let at = s.0.join(name);
+                std::fs::create_dir_all(&at).unwrap();
+                at
+            });
+            let link = s.0.join("link.git");
+            std::os::unix::fs::symlink(&linked, &link).unwrap();
+            let gone = s.0.join("gone.git");
+            for at in [&noted, &link, &gone] {
+                index.note(at).unwrap();
+            }
+            let of = |at: &Path| identity(at).unwrap();
+            let (is_noted, is_other) = (of(&noted), of(&other));
+            let seen = Seen::default();
+            assert_eq!(seen.finds(&index, is_noted).unwrap(), Some(noted.clone()));
+            assert_eq!(seen.finds(&index, of(&linked)).unwrap(), Some(linked));
+            assert_eq!(seen.finds(&index, is_other).unwrap(), None);
+
+            let aside = s.0.join("aside.git");
+            std::fs::rename(&noted, &aside).unwrap();
+            assert_eq!(of(&aside), is_noted);
+            assert_eq!(seen.finds(&index, is_noted).unwrap(), Some(noted.clone()));
+            let unseen = Seen::default();
+            unseen.begins();
+            assert_eq!(unseen.finds(&index, is_noted).unwrap(), None);
+            std::fs::write(index.path(), "no list").unwrap();
+            assert_eq!(seen.finds(&index, is_noted).unwrap(), Some(noted));
+            assert!(seen.finds(&index, is_other).is_err());
+        });
+    }
+
+    /// The next image of the host process knows a repository that a run
+    /// renamed before it started, and one that no run went on past knows only
+    /// what is listed. While what the earlier one kept does not read, each
+    /// look is an error, so no door opens as though all were known.
+    #[test]
+    fn a_renamed_repository_is_known_to_the_next_image() {
+        crate::in_kit(|kit, _| {
+            let s = Scratch::new(kit.state(), "served");
+            let index = s.host();
+            let at = s.0.join("shop.git");
+            std::fs::create_dir_all(&at).unwrap();
+            index.note(&at).unwrap();
+            let at = std::fs::canonicalize(at).unwrap();
+            let id = identity(&at).unwrap();
+            Seen::default().look(&index).unwrap();
+            std::fs::rename(&at, s.0.join("aside.git")).unwrap();
+
+            let next = Seen::default();
+            assert_eq!(next.finds(&index, id).unwrap(), Some(at.clone()));
+            let kept = index.dir.join(SERVED);
+            let whole = std::fs::read(&kept).unwrap();
+            std::fs::write(&kept, "no list").unwrap();
+            let next = Seen::default();
+            assert!(next.look(&index).is_err());
+            assert!(next.finds(&index, id).is_err());
+            std::fs::write(&kept, whole).unwrap();
+            assert_eq!(next.finds(&index, id).unwrap(), Some(at));
+
+            let alone = Seen::default();
+            alone.begins();
+            assert_eq!(alone.finds(&index, id).unwrap(), None);
+            assert_eq!(Seen::default().finds(&index, id).unwrap(), None);
+        })
+    }
+
+    /// On Linux a folder made since is no repository that had its inode, which
+    /// the system may give again.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_with_the_inode_of_one_that_is_gone_is_another() {
+        crate::in_kit(|kit, _| {
+            let s = Scratch::new(kit.state(), "inode");
+            let index = s.host();
+            let at = s.0.join("shop.git");
+            std::fs::create_dir_all(&at).unwrap();
+            index.note(&at).unwrap();
+            let id = identity(&at).unwrap();
+            let seen = Seen::default();
+            assert!(seen.finds(&index, id).unwrap().is_some());
+            let made = std::time::SystemTime::UNIX_EPOCH;
+            let again = Identity {
+                made: Some(made),
+                ..id
+            };
+            assert_eq!(seen.finds(&index, again).unwrap(), None);
         })
     }
 

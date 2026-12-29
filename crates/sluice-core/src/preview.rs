@@ -266,6 +266,7 @@ impl Sluice<'_> {
             revision: plan.revision.clone(),
             required: Vec::new(),
             since: None,
+            always: Vec::new(),
             beyond: Vec::new(),
             limit: plan.timeout,
             limits: plan.limits.clone(),
@@ -274,6 +275,7 @@ impl Sluice<'_> {
             replay: false,
             listing: None,
             system: None,
+            pushes: false,
         }
     }
 

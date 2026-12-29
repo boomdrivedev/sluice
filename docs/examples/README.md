@@ -373,6 +373,7 @@ Author: sluice <sluice@localhost>
     Sluice-Tested: 9ab3d07c11
     Sluice-Result: passed (2 run, 31 replayed)
     Sluice-Judged-At: c41e8f2d907a3b5e1c6f84d2a0b9e7c3f5182d6a
+    Sluice-Signed-Result: none
 ```
 
 ## 9. Reading and changing the queue

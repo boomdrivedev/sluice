@@ -200,6 +200,20 @@ in
               early_check_interval = unset types.str "How often the early check runs, a duration such as `\"5m\"`, `\"1m\"` at least. Where unset, `\"5m\"`.";
             })
             "`[conflicts]`: the early check of each worktree with work against its branch. Where unset, the check runs, once in each `\"5m\"`.";
+        credentials =
+          unset
+            (table {
+              deny = unset (types.listOf types.str) "Files and folders of the host that hold a credential, each an absolute path or one under `~/`, which no check reaches, beside the places of sluice's own list. Nothing takes a place from that list. Where unset, none.";
+              give =
+                unset
+                  (types.listOf (table {
+                    repository = unset types.str "The one repository whose runs are told where `file` is: its folder or its bare repository, an absolute path or one under `~/`.";
+                    file = unset types.str "The credential's file, written the same way, outside every place that no check reaches. sluice never reads it.";
+                    variable = unset types.str "The variable that gives those runs the file's path.";
+                  }))
+                  "`[[credentials.give]]`: the credentials made for the checks of one repository, each one that only reads. Where unset, none.";
+            })
+            "`[credentials]`: what the host adds to the credentials that no check reaches, and what it gives the checks of one repository. Where unset, sluice's own list alone.";
         telemetry =
           unset
             (table {

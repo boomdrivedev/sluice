@@ -183,6 +183,14 @@ A limit reads the same way, in the executor's words:
 testing feature/x + #12 · 3m10s of 30m · waiting for a host that can run its tests as its policy asks: mac-box: [executor] memory = 8589934592 bytes: the sandbox executor on macOS cannot hold a memory limit
 ```
 
+So does a host that cannot keep its own credentials from a test, which runs
+nothing until it can. `sluice exec` refuses there with the same words. Ask
+the person who keeps the host to install what they name:
+
+```
+testing feature/x + #12 · 3m10s of 30m · waiting for a host that can run its tests as its policy asks: build-box: this computer cannot keep its credentials from the checks, so it runs none: `bwrap` is missing from sluice's PATH; the system's package `bubblewrap` installs it, and sluice's NixOS module does
+```
+
 When no host takes it before the branch's `timeout`, the combination is not
 passed, and each test says why:
 
@@ -229,6 +237,39 @@ so beside the fail:
 ```
 sluice could not read what its sandbox refused the run: log: exited 1 before it was ready
 ```
+
+On macOS, a test that reached for a credential of the computer is told so
+under either executor, by the credential's name alone:
+
+```
+the run reached for a credential of this computer, which no check is given: the keys of ssh (by git); a check that needs one gets its own, made for it and only to read, by [[credentials.give]] in the computer's settings
+```
+
+A test that ran `sudo` or `su`, or asked the system for administrator
+rights, is told so too:
+
+```
+the run asked for another user's rights (by bash): a check runs without administrator rights
+```
+
+Have it work without root. What needs root belongs to the host's own setup.
+
+A test that connected to a server's socket is told which, and the way to it:
+
+```
+sluice's sandbox refused the run network-outbound /private/tmp/db/s (by psql); what lets a check reach it is the line `socket = "/private/tmp/db/s"`, in a [[caches]] of the computer's settings whose `dir` a check may write; a container engine's is given by `docker = true` in [executor] once the branch holds that line: a submission that adds it is tested without it
+the run asked for a socket in ~/.config/tool (by tool), which the computer's settings keep from every check: only the person who keeps them opens it, by taking it out of [credentials] deny
+the run asked sluice's host process at /private/tmp/sluice-501/host-0123456789.sock (by sluice): no check reaches it and no setting gives it, so run that command outside the run
+```
+
+Have the test start a server of its own in `SLUICE_TMP`, or ask the person
+who keeps the host for the setting. Run sluice's own commands outside the
+run: git works inside one.
+
+The cure is the test: have it make a key of its own, or work without one.
+Never move a credential to where the test can read it. If the test truly
+needs one that reads, ask the person who keeps the host for a
+`[[credentials.give]]` in the host's own settings.
 
 ## A failure that is not your code
 

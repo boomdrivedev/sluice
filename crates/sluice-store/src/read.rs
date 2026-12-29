@@ -567,16 +567,19 @@ pub fn results(
 }
 
 /// The signed results that bear out `results`: those of each one's run, each
-/// once and in the store's order.
-pub fn signed(rows: &impl Rows, results: &[CheckResult]) -> Result<Vec<SignedRun>, String> {
+/// once and in the store's order, with the run that it is of.
+pub fn signed(
+    rows: &impl Rows,
+    results: &[CheckResult],
+) -> Result<Vec<(String, SignedRun)>, String> {
     let mut of = BTreeSet::new();
     for result in results {
         of.insert((result.branch.clone(), result.run.clone()));
     }
     let mut found = BTreeMap::new();
-    for (branch, run) in of {
+    for (branch, id) in of {
         let mut binds = key(&branch);
-        binds.push(text(&run));
+        binds.push(text(&id));
         let rows = rows.rows(
             r#"select "event", "place", "n", "body" from "signed_results"
                where "repository" = ? and "owner" = ? and "branch" = ? and "run" = ?"#,
@@ -587,7 +590,7 @@ pub fn signed(rows: &impl Rows, results: &[CheckResult]) -> Result<Vec<SignedRun
             let body = string(row, "body")?;
             let run: SignedRun =
                 serde_json::from_str(&body).map_err(|e| format!("a row's `body`: {e}"))?;
-            found.insert((at, string(row, "event")?), run);
+            found.insert((at, string(row, "event")?), (id.clone(), run));
         }
     }
     Ok(found.into_values().collect())

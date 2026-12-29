@@ -35,6 +35,11 @@ pub struct Programs {
     host: Option<String>,
     /// What starts a run's supervisor.
     supervisors: Arc<dyn crate::runs::Supervisors>,
+    /// The words that each [`Programs::command`] starts with, the hold that
+    /// keeps a working copy's own code from the computer's credentials.
+    within: Vec<String>,
+    /// The ends of runs whose files are pushed.
+    ends: Arc<crate::run_push::Ends>,
 }
 
 impl std::fmt::Debug for Programs {
@@ -58,7 +63,31 @@ impl Programs {
             run,
             host,
             supervisors,
+            within: Vec::new(),
+            ends: Arc::default(),
         }
+    }
+
+    /// The same programs, each command of a working copy's own started with
+    /// the words `within` ([`crate::credentials::Kept::hold`]). sluice's git is
+    /// its own, and starts with none.
+    pub fn within(&self, within: Vec<String>) -> Programs {
+        Programs {
+            within,
+            ..self.clone()
+        }
+    }
+
+    /// The same programs, each run's files pushed by `workers`.
+    pub fn with_workers(mut self, workers: Arc<dyn crate::run_push::Workers>) -> Programs {
+        self.ends = Arc::new(crate::run_push::Ends::by(workers));
+        self
+    }
+
+    /// The ends of runs whose files are pushed, one table for each clone of
+    /// these programs, so a repository bound afresh finds the ends that go.
+    pub fn ends(&self) -> &Arc<crate::run_push::Ends> {
+        &self.ends
     }
 
     /// What starts a run's supervisor.
@@ -100,7 +129,14 @@ impl Programs {
     /// so a write of a check, a session's command, a preview's command, a
     /// release command or an equip step to a protected branch is judged.
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
-        let mut command = Command::new(program);
+        let mut command = match self.within.split_first() {
+            None => Command::new(program),
+            Some((first, rest)) => {
+                let mut held = Command::new(first);
+                held.args(rest).arg(program);
+                held
+            }
+        };
         command.env_remove(crate::protect::HOST_VAR);
         command
     }
@@ -138,9 +174,14 @@ impl Programs {
     }
 
     /// `call` run to its end or its limit through the child call, as it
-    /// ended. sluice halts no call of a program: its limit alone stops one.
+    /// ended: its limit alone stops it.
     pub fn ended(&self, call: Call) -> io::Result<Ended> {
-        self.run.output(call, &Halt::default())
+        self.ended_unless(call, &Halt::default())
+    }
+
+    /// As [`Programs::ended`], stopped too where `halt` is set.
+    pub fn ended_unless(&self, call: Call, halt: &Halt) -> io::Result<Ended> {
+        self.run.output(call, halt)
     }
 }
 

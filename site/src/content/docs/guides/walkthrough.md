@@ -124,7 +124,9 @@ What sluice does owe the tests, and nothing more:
 
 Anything that escapes the process group (a docker container, a detached
 daemon) is the repository's to clean up, through moon's `cleanup`
-dependencies, devenv, or testcontainers' reaper.
+dependencies, testcontainers' reaper, or the [release
+command](/reference/configuration/#what-no-test-may-reach), which on macOS
+can't stop a daemon by its process ID.
 
 An agent running the same tests while it works should run them with
 `sluice exec <branch>` in its worktree rather than on its own. Several
@@ -183,7 +185,12 @@ so no submission changes the guard that judges it. The host process
 puts the hook back for its own `sluice` as it answers each command in
 the repository, so an upgraded sluice guards the branch from its next
 command. sluice's own git commands carry the host process's name, so
-the hook lets them through without asking.
+the hook lets them through without asking. A test's git asks too, on a
+socket that takes the hook's question alone, and in the sandbox one of the
+run's own, since [no test reaches the
+host process](/reference/configuration/#a-servers-socket) otherwise. The hook
+of an older sluice doesn't know that socket, so in a test it refuses the
+update, until the next command in the repository puts the new hook in place.
 
 Where the host process does not answer within ten seconds, the hook
 refuses the update rather than let it through unjudged:
@@ -269,6 +276,7 @@ Sluice-Submission: 15
 Sluice-From: agent-4 (guide)
 Sluice-Result: passed (0 run, 0 replayed) beside the queue: no required check reads its changes; covered by the result at c41e8f2d7a09b3e5f1c6284d0a9e7b3c5f18d2a6, passed (3 run, 28 replayed)
 Sluice-Judged-At: c41e8f2d7a09b3e5f1c6284d0a9e7b3c5f18d2a6
+Sluice-Signed-Result: none
 ```
 
 And before submitting, an agent can ask whether its work would conflict:
@@ -341,6 +349,7 @@ Author: sluice <sluice@localhost>
     Sluice-Tested: 9ab3d07c11
     Sluice-Result: passed (2 run, 31 replayed)
     Sluice-Judged-At: c41e8f2d7a09b3e5f1c6284d0a9e7b3c5f18d2a6
+    Sluice-Signed-Result: none
 ```
 
 ## 9. Reading and changing the queue
