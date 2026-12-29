@@ -780,16 +780,15 @@ MAY name the repository's own secrets (79, 109; timber 135).
   what it writes, and the settings check refuses it, naming the job and
   the permission
 
-### Requirement: A pool that starts jobs names the setup of its machines
+### Requirement: A pool on GitHub alone names the setup of its machines
 
-`[pools.<name>] setup` SHALL name the setup of the machines of a pool that
-starts jobs, on GitHub or on CodeBuild: one name, or a list of names in the
-order of their install, each once, of the setups sluice knows, `proto`,
-`nix` and `devenv`.
+`[pools.<name>] setup` SHALL name the setup of a pool on GitHub's
+machines: one name, or a list of names in the order of their install,
+each once, of the setups sluice knows, `proto`, `nix` and `devenv`.
 sluice SHALL refuse the policy where a pool's `setup` names another,
 names one twice or is of another form, or where a pool of hosts names a
 setup, naming the setups it knows
-(`a-pool-names-the-setup-of-its-machines@6f5c735edc51`).
+(`a-pool-names-the-setup-of-its-machines@51b44af9a58d`).
 
 #### Scenario: One setup
 
@@ -812,16 +811,6 @@ setup, naming the setups it knows
   and `proto`, `nix` and `devenv`
   (`a_setup_sluice_does_not_know_is_refused` in
   `crates/sluice-core/src/policy.rs`)
-
-#### Scenario: A pool on CodeBuild
-
-- **WHEN** `[pools.aws]`, a `codebuild` pool, names `setup = "proto"`
-- **THEN** the policy reads, the pool's setup `proto`
-
-#### Scenario: A pool of hosts
-
-- **WHEN** `[pools.studio]`, a pool of hosts, names `setup = "proto"`
-- **THEN** the policy is refused, naming `[pools.studio]` and `setup`
 
 ### Requirement: sluice job setup names the setup that a run job installs
 
