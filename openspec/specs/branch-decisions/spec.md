@@ -118,9 +118,9 @@ A branch that follows a base SHALL read its base's records itself,
 before it takes the base in. A take of the base SHALL wait while a
 submission of the branch is in the base's queue, and also where the
 base's records cannot be read. A submission of the branch to its base
-SHALL be refused while a take of the base into the branch is open, and
-the refusal SHALL name the take
-(`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@ae42972515e6`).
+SHALL be refused while a take of the base into the branch is under test,
+and the refusal SHALL name the take
+(`a-branchs-submission-to-its-base-and-a-take-into-it-never-run-at-once@f166d61f3617`).
 
 #### Scenario: The branch is being submitted
 
@@ -131,8 +131,8 @@ the refusal SHALL name the take
 
 #### Scenario: A take is open
 
-- **WHEN** a take of `main` is under test on `bolt/x`, and `bolt/x` is
-  submitted to `main`
+- **WHEN** a take of `main` is open on `bolt/x` with its run started, and
+  `bolt/x` is submitted to `main`
 - **THEN** the submit is refused, and the refusal names the take
 
 #### Scenario: The base cannot be read
