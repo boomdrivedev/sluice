@@ -795,6 +795,32 @@ mod tests {
         assert_eq!(s.left(), None);
     }
 
+    /// A secret that a toolchain gave a run is taken out of a longer word that
+    /// holds it, an address among them, and the rest of the word stays.
+    #[test]
+    fn a_toolchains_secret_is_taken_out_of_a_longer_word() {
+        let gave = vec![("SHELL_TOKEN".to_string(), "made+up/by-test".to_string())];
+        let s = Scrub::toolchain(gave);
+        for (text, cleaned) in [
+            (
+                "GET https://ci:made+up/by-test@files.example/a.tgz: 403",
+                "GET https://ci:[redacted]@files.example/a.tgz: 403",
+            ),
+            (
+                "https://files.example/a?token=made%2Bup%2Fby-test&page=2",
+                "https://files.example/a?token=[redacted]&page=2",
+            ),
+            (
+                "https://files.example/made+up/by-test/a.tgz",
+                "https://files.example/[redacted]/a.tgz",
+            ),
+            ("cachemade+up/by-testend", "cache[redacted]end"),
+        ] {
+            assert_eq!(s.scrub(text), cleaned);
+        }
+        assert_eq!(s.left(), None);
+    }
+
     /// A value too short to be told from a word is replaced beside its name
     /// alone, and said by its name, never by its value; a switch is none.
     #[test]

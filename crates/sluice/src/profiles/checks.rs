@@ -5161,6 +5161,46 @@ mod tests {
         })
     }
 
+    /// A pull request's report of a failed check holds no secret that its
+    /// run's toolchain alone gave it, inside an address either: neither the
+    /// host's settings nor this process knows it.
+    #[test]
+    fn a_pull_requests_report_holds_no_secret_of_the_toolchain() {
+        crate::in_kit(|kit, _| {
+            use crate::profiles::github::render;
+            use std::os::unix::process::ExitStatusExt as _;
+            let host = Host::new(kit.state(), "toolchain-secret-report");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let mut answer = moon_answers(Default::default());
+            fake.running(move |c, input| match said(c).as_str() {
+                "env -0" => Ok(std::process::Output {
+                    status: std::process::ExitStatus::from_raw(0),
+                    stdout: b"SHELL_TOKEN=made-up-by-this-test\0".to_vec(),
+                    stderr: Vec::new(),
+                }),
+                _ => answer(c, input),
+            });
+            let run = started(&checks, &moon_run(&host, "p1"));
+            let printed = "GET https://ci:made-up-by-this-test@files.example/a: 403\n";
+            std::fs::write(checks.runs().dir("p1").join("out.log"), printed).unwrap();
+            let log = checks.logs(&run, &[]).unwrap().run;
+            let report = render::report(
+                &render::tests::blamed(),
+                &render::Context {
+                    names: &BTreeMap::new(),
+                    repo_url: "https://github.com/o/r".into(),
+                    log_lines: Some(5),
+                    read_log: &|_| log.clone(),
+                    scrub: &crate::scrub::Scrub::shapes(),
+                },
+            );
+            let clean = "GET https://ci:[redacted]@files.example/a: 403";
+            assert!(report.contains(clean), "{report}");
+            assert!(!report.contains("made-up-by-this-test"), "{report}");
+        })
+    }
+
     /// The whole of what a run printed, which an event's words are cut from,
     /// holds no secret that the host's caches give every run.
     #[test]

@@ -183,6 +183,16 @@ host process that starts later knows it too.
   (`no_secret_that_only_the_toolchain_gives_is_read` in
   `crates/sluice/src/profiles/checks.rs`)
 
+#### Scenario: Such a secret inside an address, on a pull request
+
+- **WHEN** a check prints `https://ci:<value>@files.example/a`, whose
+  value the toolchain alone gave its run, and the policy posts output
+- **THEN** the report holds `https://ci:[redacted]@files.example/a`
+  (`a_pull_requests_report_holds_no_secret_of_the_toolchain` in
+  `crates/sluice/src/profiles/checks.rs`;
+  `a_toolchains_secret_is_taken_out_of_a_longer_word` in
+  `crates/sluice/src/scrub.rs`)
+
 ### Requirement: An output whose toolchain is not known is kept back
 
 Where what the toolchain gave a run is not known, its output SHALL be

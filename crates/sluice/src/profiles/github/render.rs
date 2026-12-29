@@ -649,7 +649,7 @@ pub fn formed_again() -> Posting {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use sluice_core::verdict_view::{Contradicted, RunShown};
     use sluice_seams::{CoveringVerdict, Rev, RunDetail};
@@ -729,7 +729,7 @@ mod tests {
         f(&cx)
     }
 
-    fn blamed() -> VerdictView {
+    pub(crate) fn blamed() -> VerdictView {
         let mut failed = row("app:test", RowResult::Failed);
         failed.took_ms = Some(123_000);
         failed.attempts = Some(2);
