@@ -351,22 +351,36 @@ pub(super) fn tests_of(c: &Item, files: &dyn Files) -> Option<RecordedTests> {
     }))
 }
 
-/// The version of Sigstore's bundle in whose terms an event holds the
-/// material of a signature.
-const BUNDLE: &str = "application/vnd.dev.sigstore.bundle.v0.3+json";
+/// The version of Sigstore's bundle in whose terms the material of a
+/// workflow's signature is, which the material names.
+pub const BUNDLE: &str = "application/vnd.dev.sigstore.bundle.v0.3+json";
 
-/// `material` as the field `sigstore_bundle` of an event holds it: base64 of
-/// a bundle without its envelope, whose parts are the event's other fields.
+/// The material of a signature that `verification`, the
+/// `verificationMaterial` of Sigstore's bundle, bears out: that bundle without
+/// its envelope.
+pub fn material_of(verification: Value) -> Value {
+    json!({ "mediaType": BUNDLE, "verificationMaterial": verification })
+}
+
+/// Whether `material` is in the one form that [`material_of`] gives: the
+/// version of the bundle by name, its verification material, and nothing else.
+pub fn is_material(material: &Value) -> bool {
+    let two =
+        |m: &serde_json::Map<String, Value>| m.len() == 2 && m.contains_key("verificationMaterial");
+    material["mediaType"] == BUNDLE && material.as_object().is_some_and(two)
+}
+
+/// `material` as the field `sigstore_bundle` of an event holds it: its JSON
+/// in base64.
 pub fn proof_of(material: &Value) -> String {
-    let bundle = json!({ "mediaType": BUNDLE, "verificationMaterial": material });
-    STANDARD.encode(bundle.to_string())
+    STANDARD.encode(material.to_string())
 }
 
 /// The material that [`proof_of`] wrote; `None` where there is none to read,
 /// so the signature has nothing that bears it out.
 fn material_in(proof: &str) -> Option<Value> {
-    let bundle: Value = serde_json::from_slice(&STANDARD.decode(proof).ok()?).ok()?;
-    bundle.get("verificationMaterial").cloned()
+    let material: Value = serde_json::from_slice(&STANDARD.decode(proof).ok()?).ok()?;
+    Some(material).filter(is_material)
 }
 
 /// The signed results that `e` holds, with its one signature.
@@ -581,12 +595,19 @@ mod tests {
     /// holds of it, and a proof with one character changed is another, or none.
     #[test]
     fn a_signatures_material_reads_back_from_its_event() {
-        let material = json!({ "certificate": { "rawBytes": "AA==" } });
+        let verification = json!({ "certificate": { "rawBytes": "AA==" } });
+        let material = material_of(verification.clone());
         let proof = proof_of(&material);
         assert_eq!(material_in(&proof), Some(material.clone()));
         let held: Value = serde_json::from_slice(&STANDARD.decode(&proof).unwrap()).unwrap();
-        assert_eq!(held["mediaType"], BUNDLE);
-        assert_eq!(held.as_object().unwrap().len(), 2);
+        assert_eq!(
+            held,
+            json!({
+                "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+                "verificationMaterial": verification,
+            })
+        );
+        assert_eq!(material_in(&proof_of(&verification)), None, "no version");
         assert_eq!(material_in("no base64"), None);
         assert_eq!(material_in(&STANDARD.encode("{}")), None);
     }

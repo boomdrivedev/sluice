@@ -16,12 +16,13 @@ use anyhow::{anyhow, bail, Context, Result};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use sluice_core::records::RecordedTests;
 use sluice_seams::too_large::ResultTooLarge;
 use sluice_seams::{CheckFigures, Network, Outcome, Rev};
 
+use super::address::Address;
 use super::dsse::{Envelope, IN_TOTO};
 
 pub const STATEMENT_TYPE: &str = "https://in-toto.io/Statement/v1";
@@ -135,6 +136,9 @@ struct OfCombination {
 /// The annotations of the executor's entry that every run's statement has.
 #[derive(Serialize, Deserialize)]
 struct OfExecutor {
+    /// Null for a repository with no address, and never left out.
+    #[serde(deserialize_with = "said")]
+    repository: Option<Address>,
     platform: String,
     /// The policy's own name for the system, absent where the run was on
     /// none that the policy names.
@@ -154,10 +158,21 @@ struct OfExecutor {
     at: String,
 }
 
+/// A member that may be null and may not be left out, which serde would read
+/// as null.
+fn said<'de, D: Deserializer<'de>>(member: D) -> Result<Option<Address>, D::Error> {
+    Option::deserialize(member)
+}
+
 /// One run of a combination's checks on one system: what it observed and
 /// what its signer claims of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
+    /// The address of the repository that it is a run of, as its signer read
+    /// it; `None` where the repository has none. One key can sign for many
+    /// repositories, so a reader counts a run of its own alone
+    /// ([`Run::is_of_repository`]).
+    pub repository: Option<Address>,
     pub results: Vec<RunResult>,
     pub claims: Claims,
     /// The system that the run was on, by Nix's name for it, such as
@@ -282,6 +297,7 @@ impl Statement {
             digest: Map::new(),
             content: Some(STANDARD.encode(&run.claims.executor)),
             annotations: annotations(&OfExecutor {
+                repository: run.repository.clone(),
                 platform: run.platform.clone(),
                 system: run.claims.system.clone(),
                 confined: run.claims.confined,
@@ -389,6 +405,7 @@ impl Statement {
             subjects => self.results(subjects, &of.system)?,
         };
         let run = Run {
+            repository: of.repository,
             results,
             claims: Claims {
                 executor: kind,
@@ -594,6 +611,23 @@ impl Subject {
 }
 
 impl Run {
+    /// Refuses a run of another repository than the one at `own`, `None` for
+    /// one with no address, whoever signed it.
+    pub fn is_of_repository(&self, own: Option<&Address>) -> Result<()> {
+        if self.repository.as_ref() != own {
+            let named = |at: Option<&Address>| match at {
+                Some(at) => format!("the repository {at}"),
+                None => "a repository with no address".into(),
+            };
+            bail!(
+                "the signed result is of {}, and not of {}",
+                named(self.repository.as_ref()),
+                named(own)
+            );
+        }
+        Ok(())
+    }
+
     /// Refuses a run that no statement states: one with a check twice, one
     /// with a replay that did not pass, since a replay is in no list and reads
     /// as a pass, and one whose files are in another form.
@@ -666,6 +700,11 @@ pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
+    /// The repository that a run of these tests is of.
+    pub fn shop() -> Address {
+        Address::parse("https://github.com/acme/shop").unwrap()
+    }
+
     pub fn run() -> Run {
         let build = RunResult {
             check: "cli:build".into(),
@@ -688,6 +727,7 @@ pub(crate) mod tests {
             ..build.clone()
         };
         Run {
+            repository: Some(shop()),
             results: vec![build, test],
             claims: Claims {
                 executor: "container".into(),
@@ -773,6 +813,7 @@ pub(crate) mod tests {
                             "name": "executor",
                             "content": "Y29udGFpbmVy",
                             "annotations": {
+                                "repository": "https://github.com/acme/shop",
                                 "platform": "x86_64-linux",
                                 "system": "linux-x64",
                                 "confined": true,
@@ -820,7 +861,9 @@ pub(crate) mod tests {
         nowhere.claim = None;
         let mut nothing = run();
         nothing.results.clear();
-        for run in [run(), every.clone(), unread, nowhere, nothing] {
+        let mut unaddressed = run();
+        unaddressed.repository = None;
+        for run in [run(), every.clone(), unread, nowhere, nothing, unaddressed] {
             assert_eq!(read_back(&run), run);
         }
         let json = json_of(&every);
@@ -831,6 +874,36 @@ pub(crate) mod tests {
         let of = &json["subject"][0]["annotations"];
         assert_eq!(of["peak_memory_bytes"], 2);
         assert_eq!(of["run_peak_memory_bytes"], 4);
+    }
+
+    /// `each-claim-that-timber-signs-names-its-repository-and-its-component@073e6f40211d`,
+    /// for sluice's own records: a run counts for the repository that it names
+    /// and no other. One of a repository with no address says so with null, as
+    /// Timber's records do, and counts for no repository that has one.
+    #[test]
+    fn a_run_is_of_the_one_repository_that_it_names() {
+        let at = |text: &str| Address::parse(text).unwrap();
+        let site = at("https://github.com/acme/site");
+        let of_shop = run();
+        of_shop.is_of_repository(Some(&shop())).unwrap();
+        let cased = at("https://github.com/Acme/Shop");
+        of_shop.is_of_repository(Some(&cased)).unwrap();
+        let said = of_shop.is_of_repository(Some(&site)).unwrap_err();
+        assert_eq!(
+            said.to_string(),
+            "the signed result is of the repository https://github.com/acme/shop, \
+             and not of the repository https://github.com/acme/site"
+        );
+        assert!(of_shop.is_of_repository(None).is_err());
+
+        let mut none = run();
+        none.repository = None;
+        let json = json_of(&none);
+        let says = &json["predicate"]["configuration"][1]["annotations"];
+        assert_eq!(says.get("repository"), Some(&Value::Null));
+        none.is_of_repository(None).unwrap();
+        let said = none.is_of_repository(Some(&shop())).unwrap_err();
+        assert!(said.to_string().contains("no address"), "{said}");
     }
 
     /// `PASSED` says that each check that ran passed: a run that found
@@ -1044,6 +1117,23 @@ pub(crate) mod tests {
                         .remove("platform");
                 },
                 "missing field `platform`",
+            ),
+            (
+                &|s| {
+                    let executor = &mut s["predicate"]["configuration"][1];
+                    executor["annotations"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("repository");
+                },
+                "missing field `repository`",
+            ),
+            (
+                &|s| {
+                    let executor = &mut s["predicate"]["configuration"][1];
+                    executor["annotations"]["repository"] = json!("acme/shop");
+                },
+                "no address of a repository",
             ),
             (&|s| s["subject"] = json!([]), "subjects are not"),
         ];

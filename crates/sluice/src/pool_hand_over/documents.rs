@@ -965,6 +965,7 @@ mod tests {
 
     fn run(results: Vec<RunResult>) -> Run {
         Run {
+            repository: Some(crate::signing::statement::tests::shop()),
             results,
             claims: Claims {
                 executor: "open".into(),

@@ -7,6 +7,7 @@
 //! a key of AWS's key service sign one. Which identities a branch's policy names, and a forge's
 //! keyless signatures, are the records seam's and the forge profile's.
 
+pub mod address;
 pub mod dsse;
 pub mod kms;
 pub mod runs;

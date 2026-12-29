@@ -659,8 +659,8 @@ Every result recorded on a branch with signers and a remote SHALL be an
 in-toto statement in a DSSE envelope. An `ssh` signer SHALL sign with its SSH
 key and a `github` signer keylessly. The envelope SHALL have one form for
 both: the payload once, and each signature with its `signer` and, where a
-workflow made it, its `material`, Sigstore's verification material. A record
-whose signature sluice cannot verify SHALL count for nothing.
+workflow made it, its `material`. A record whose signature sluice cannot
+verify SHALL count for nothing.
 
 #### Scenario: A box's result
 
@@ -677,6 +677,29 @@ whose signature sluice cannot verify SHALL count for nothing.
   signed with the sign job's keyless identity, the signature's material
   beside it (`a_workflows_bundle_becomes_the_one_envelope` in
   `crates/sluice/src/profiles/github/keyless.rs`)
+
+### Requirement: A signature has its signer's own form
+
+A workflow's `material` SHALL be Sigstore's bundle without its envelope: its
+`mediaType`, `application/vnd.dev.sigstore.bundle.v0.3+json`, and its
+`verificationMaterial`, and nothing else. An SSH signature's `sig` SHALL be the
+base64 of the `.sig` file as `ssh-keygen` writes it. A record with either in
+another form SHALL count for nothing.
+
+#### Scenario: A material that does not name its form
+
+- **WHEN** a workflow's signature has the bare verification material as its
+  `material`, with no `mediaType`
+- **THEN** it counts for nothing, though the signature is true
+  (`a_material_in_another_form_is_refused` in
+  `crates/sluice/src/profiles/github/keyless.rs`)
+
+#### Scenario: The bare bytes of an SSH signature
+
+- **WHEN** an envelope's `sig` is the base64 of an SSH signature's bytes, and
+  not of the `.sig` file
+- **THEN** it verifies nothing (`a_signature_is_the_file_that_ssh_keygen_writes`
+  in `crates/sluice/src/signing/ssh.rs`)
 
 ### Requirement: A signed run is in-toto's Test Result
 
@@ -718,6 +741,51 @@ name in `system`.
 - **WHEN** a host with Apple silicon signs a run on `macos-arm64`
 - **THEN** the executor has `platform` `aarch64-darwin` and `system`
   `macos-arm64`
+
+### Requirement: A signed run names its repository's address
+
+The annotations of a signed run's `executor` SHALL name in `repository` the
+address of the repository that the run is of, as its signer read it itself: a
+host from the branch's remote, a sign job from what GitHub says of its job. It
+SHALL be the text of Timber's rule
+(`each-claim-that-timber-signs-names-its-repository-and-its-component@073e6f40211d`),
+and null, never left out, where the remote gives no address.
+
+#### Scenario: A remote written in SSH's form
+
+- **WHEN** a host whose remote is `git@github.com:acme/shop.git` signs a run
+- **THEN** the executor has `repository` `https://github.com/acme/shop`
+
+### Requirement: A signed run counts only in the repository that it names
+
+One key can sign for many repositories. A signed run SHALL count only where
+its `repository` is the address of the reader's own repository, compared
+without case, whoever signed it. One that names another repository, one that
+names none where the reader's has an address, and one without the field SHALL
+count for nothing, with why in the reading process's warning. A check whose
+pass is refused so SHALL run again, and blame nobody.
+
+#### Scenario: A true signature of another repository's run
+
+- **WHEN** `acme/shop` and `acme/site` list one key for `box`, and `acme/shop`
+  reads a pass that `box` signed for `acme/site`
+- **THEN** the pass counts for nothing, and the warning names
+  `https://github.com/acme/site`
+  (`a_run_of_another_repository_is_refused_though_its_signature_holds` in
+  `crates/sluice/src/signing/runs.rs`)
+
+#### Scenario: A pass with no repository
+
+- **WHEN** the only signed pass of `cli:build` has no `repository`
+- **THEN** the pass counts for nothing, and `cli:build` runs once more
+
+#### Scenario: A repository with no address
+
+- **WHEN** a repository's remote is a path, and its host signs a run
+- **THEN** the run's `repository` is null, and it counts there and in no
+  repository that has an address
+  (`a_hosts_result_counts_only_in_the_repository_that_it_names` in
+  `crates/sluice/src/profiles/branch_git/tests.rs`)
 
 ### Requirement: sluice reads one form of a signed run
 
