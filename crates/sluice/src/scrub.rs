@@ -189,11 +189,20 @@ fn decoded(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// `lines` as a tool prints them: together, whichever way it ends a line,
+/// a terminal's two characters and what [`plain`] makes of them among them,
+/// and each alone, as one that indents them does.
+fn lined(lines: &[&str]) -> Vec<String> {
+    let mut forms: Vec<String> = ["\n", "\r\n", "\n\n"].map(|end| lines.join(end)).into();
+    forms.extend(lines.iter().map(|l| l.trim().to_string()));
+    forms
+}
+
 /// `secret` as a tool prints it: as it is, each line of one of several,
 /// escaped in JSON, URL-encoded and in base64.
 fn forms(secret: &str) -> Vec<String> {
-    let mut forms = vec![secret.to_string()];
-    forms.extend(secret.lines().map(|l| l.trim().to_string()));
+    let mut forms = vec![secret.to_string(), plain(secret)];
+    forms.extend(lined(&secret.lines().collect::<Vec<_>>()));
     let json = serde_json::Value::from(secret).to_string();
     forms.push(json[1..json.len() - 1].to_string());
     // What an encoder leaves as it is differs between them.
@@ -212,7 +221,7 @@ fn forms(secret: &str) -> Vec<String> {
                     .step_by(width)
                     .map(|i| &whole[i..whole.len().min(i + width)])
                     .collect();
-                forms.push(lines.join("\n"));
+                forms.extend(lined(&lines));
             }
         }
         let pad = "=".repeat((4 - whole.len() % 4) % 4);
@@ -314,10 +323,6 @@ enum Part {
 }
 
 impl Part {
-    fn holds(&self, secret: &str) -> bool {
-        matches!(self, Part::Printed(text) if text.contains(secret))
-    }
-
     fn text(self) -> String {
         match self {
             Part::Printed(text) | Part::Mark(text) => text,
@@ -504,12 +509,14 @@ impl Scrub {
             return TOOLCHAIN_UNKNOWN.into();
         }
         let cleaned = self.replaced(text);
-        let plain = plain(&cleaned);
-        if plain == cleaned {
+        let bare = plain(text);
+        if bare == text {
             return cleaned;
         }
-        let whole = self.replaced(&plain);
-        match whole == plain {
+        // From what was printed, not from `cleaned`, in which a part of a
+        // split secret can be gone and the rest no longer known.
+        let whole = self.replaced(&bare);
+        match whole == plain(&cleaned) {
             true => cleaned,
             false => whole,
         }
@@ -521,18 +528,12 @@ impl Scrub {
             Some(_) => NAMED.replace_all(text, REDACTED),
             None => text.into(),
         };
+        // The known values first, before what is only shaped as a secret.
         // What stands in a secret's place is looked through for no other: a
         // variable's name can be another's value.
-        let mut parts = self.headless(&text);
-        for (secret, name) in &self.secrets {
-            if parts.iter().any(|p| p.holds(secret)) {
-                parts = split(parts, |text| {
-                    text.match_indices(secret.as_str())
-                        .map(|(i, s)| (i..i + s.len(), self.mark(name)))
-                        .collect()
-                });
-            }
-        }
+        let mut parts = split(vec![Part::Printed(text.into_owned())], |text| {
+            self.known(text)
+        });
         for (at, name) in &self.assigned {
             parts = split(parts, |text| {
                 at.captures_iter(text)
@@ -560,19 +561,53 @@ impl Scrub {
         }
     }
 
-    /// `text`, the end of a secret that it begins with replaced: a kept
-    /// output is cut at its start, which can be inside one.
-    fn headless(&self, text: &str) -> Vec<Part> {
-        let cut = self.secrets.iter().find_map(|(s, name)| {
-            (1..=s.len().saturating_sub(LEAST))
-                .filter_map(|i| s.get(i..))
-                .find_map(|rest| text.strip_prefix(rest))
-                .map(|rest| (rest, name))
-        });
-        match cut {
-            Some((rest, name)) => vec![Part::Mark(self.mark(name)), Part::Printed(rest.into())],
-            None => vec![Part::Printed(text.into())],
+    /// Where `text` holds a known secret, in order, each with what stands in
+    /// its place. Every place is found in the text as it was printed, and
+    /// those that overlap are one, named by the longest: replaced one after
+    /// another, the first would leave a part of the next that nothing knows.
+    fn known(&self, text: &str) -> Vec<(Range<usize>, String)> {
+        let mut found: Vec<(Range<usize>, &str)> = self.cut(text).into_iter().collect();
+        for (secret, name) in &self.secrets {
+            let first = secret.chars().next().map_or(1, char::len_utf8);
+            let mut from = 0;
+            while let Some(i) = text[from..].find(secret.as_str()) {
+                let start = from + i;
+                found.push((start..start + secret.len(), name));
+                // One can begin inside another of the same value.
+                from = start + first;
+            }
         }
+        found.sort_by_key(|(at, _)| (at.start, std::cmp::Reverse(at.end)));
+        let mut places: Vec<(Range<usize>, usize, &str)> = Vec::new();
+        for (at, name) in found {
+            match places.last_mut() {
+                Some((place, longest, named)) if at.start < place.end => {
+                    place.end = place.end.max(at.end);
+                    if at.len() > *longest {
+                        (*longest, *named) = (at.len(), name);
+                    }
+                }
+                _ => places.push((at.clone(), at.len(), name)),
+            }
+        }
+        places
+            .into_iter()
+            .map(|(place, _, name)| (place, self.mark(name)))
+            .collect()
+    }
+
+    /// The end of a secret that `text` begins with, the longest there is: a
+    /// kept output is cut at its start, which can be inside one.
+    fn cut(&self, text: &str) -> Option<(Range<usize>, &str)> {
+        self.secrets
+            .iter()
+            .filter_map(|(s, name)| {
+                (1..=s.len().saturating_sub(LEAST))
+                    .filter_map(|i| s.get(i..))
+                    .find(|rest| text.starts_with(rest))
+                    .map(|rest| (0..rest.len(), name.as_str()))
+            })
+            .max_by_key(|(at, _)| at.end)
     }
 
     /// As [`Scrub::scrub`], of an output that is kept at `at`, which the
@@ -894,6 +929,57 @@ mod tests {
         let (b, c) = b.split_at(76);
         let out = s.scrub(&format!("{a}\n{b}\n{c}"));
         assert!(out.starts_with(REDACTED) && out.len() < 16, "{out}");
+    }
+
+    /// A key of several lines is taken out whole, and each of its lines alone
+    /// where a tool indents them or prints them one by one, as it is and in
+    /// base64, of what leaves the computer and of an output that is kept.
+    #[test]
+    fn each_line_of_a_known_key_is_taken_out() {
+        let lines = ["made-line-one-of-a-key", "made-line-two-of-a-key", "end"];
+        let made = lines.join("\n");
+        let sent = base64::engine::general_purpose::STANDARD.encode(made.repeat(3));
+        let vars = |value: &str| vec![("CACHE_KEY".to_string(), value.to_string())];
+        let named = "[redacted: CACHE_KEY]";
+        for (value, whole, alone) in [
+            (made.clone(), made.clone(), &lines[..2]),
+            (
+                made.repeat(3),
+                format!("{}\n{}\n{}", &sent[..76], &sent[76..152], &sent[152..]),
+                &[&sent[..76], &sent[76..152]][..],
+            ),
+        ] {
+            let leaves = Scrub::with(std::iter::empty(), vars(&value).into_iter());
+            let kept = Scrub::kept(vars(&value).into_iter(), Vec::new());
+            for (s, mark) in [(&leaves, REDACTED), (&kept, named)] {
+                for printed in [
+                    whole.clone(),
+                    whole.replace('\n', "\r\n"),
+                    whole.replacen("\n", "\u{1b}[0m\n", 1),
+                ] {
+                    let out = s.scrub(&format!("a {printed} b"));
+                    assert_eq!(out.replace('=', ""), format!("a {mark} b"), "{printed:?}");
+                }
+                for line in alone {
+                    assert_eq!(s.scrub(&format!("    {line}\nb")), format!("    {mark}\nb"));
+                    assert_eq!(s.scrub(&format!("1: {line},")), format!("1: {mark},"));
+                }
+            }
+        }
+    }
+
+    /// Two known values that overlap leave no part of either, and one that
+    /// repeats itself is met whole where a text begins with it.
+    #[test]
+    fn known_values_that_overlap_are_taken_out_whole() {
+        let s = giving(&[("A_TOKEN", "made-first-half"), ("B_TOKEN", "half-second")]);
+        assert_eq!(s.scrub("a made-first-half-second b"), "a [redacted] b");
+        let s = giving(&[("A_TOKEN", "made-up-made-up-made-up")]);
+        assert_eq!(s.scrub("made-up-made-up-made-up b"), "[redacted] b");
+        assert_eq!(
+            s.scrub("a made-up-made-up-made-up-made-up b"),
+            "a [redacted] b"
+        );
     }
 
     /// The password of an address, a key of a connection string and a

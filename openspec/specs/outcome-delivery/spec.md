@@ -141,7 +141,11 @@ what a part `key=value` gives a key whose name says so
 ### Requirement: A secret is found in each form a tool prints it in
 
 A secret SHALL be replaced as it was given, and where the check printed
-it URL-encoded, in base64, escaped in JSON or split by a colour code.
+it URL-encoded, in base64, escaped in JSON or split by a colour code. A
+known secret SHALL be taken out whole, and before what only looks like
+one is looked for; two that overlap SHALL leave no part of either. Of a
+secret of several lines, each line of eight bytes or more SHALL be taken
+out where it stands alone too.
 
 #### Scenario: A secret in another form
 
@@ -149,6 +153,17 @@ it URL-encoded, in base64, escaped in JSON or split by a colour code.
   user's name
 - **THEN** the words hold `[redacted]` in its place
   (`a_given_secret_is_replaced_in_each_form` in
+  `crates/sluice/src/scrub.rs`)
+
+#### Scenario: A key of several lines
+
+- **WHEN** the host gives every run a key of several lines, and a check
+  prints it whole and then with each line indented
+- **THEN** neither the kept output nor what is handed over holds a line of
+  it of eight bytes or more (`no_line_of_a_key_is_in_a_runs_logs` in
+  `crates/sluice/src/profiles/checks.rs`;
+  `each_line_of_a_known_key_is_taken_out` and
+  `known_values_that_overlap_are_taken_out_whole` in
   `crates/sluice/src/scrub.rs`)
 
 ### Requirement: A secret too short to take out is named

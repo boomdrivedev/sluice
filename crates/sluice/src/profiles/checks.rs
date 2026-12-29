@@ -5252,6 +5252,35 @@ mod tests {
         })
     }
 
+    /// A key of several lines that the host gives a run is in no line of its
+    /// output, printed whole or indented: neither in the kept log nor in what
+    /// an event's words are cut from.
+    #[test]
+    fn no_line_of_a_key_is_in_a_runs_logs() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "key-of-lines");
+            let (one, two) = ("made-line-one-of-a-key", "made-line-two-of-a-key");
+            let cache = HostCache {
+                dir: "/caches/a".into(),
+                socket: None,
+                env: [("CACHE_KEY".to_string(), format!("{one}\n{two}\nend\n"))].into(),
+            };
+            let checks = faked(&host, vec![cache], crate::runs::fake::Host::new());
+            let printed = format!("{one}\n{two}\nend\nkey:\n  {one}\n  {two}\n");
+            let place = host.dir("place");
+            let run = left_run(&checks, "p1", "command", &place, &[("out.log", &printed)]);
+            for (logs, mark) in [
+                (checks.logs(&run, &[]), "[redacted: CACHE_KEY]"),
+                (checks.whole_logs(&run, &[]), "[redacted]"),
+            ] {
+                assert_eq!(
+                    logs.unwrap().run.unwrap(),
+                    format!("{mark}\nkey:\n  {mark}\n  {mark}\n")
+                );
+            }
+        })
+    }
+
     /// The whole of what a run printed, which an event's words are cut from,
     /// holds no secret that the host's caches give every run.
     #[test]
@@ -8019,7 +8048,9 @@ mod tests {
             let mut handle = None;
             let asked = asked_by(&fake, || handle = Some(started(&checks, &request)));
             let mut want = TOOLCHAIN_AND_VERSION.to_vec();
-            want.push("moon setup");
+            // What the toolchain gives the command, by which what the command
+            // prints is cleaned, is read last.
+            want.extend(["moon setup", "env -0"]);
             assert_eq!(asked, want);
             let run = checks.runs().request(&handle.unwrap().0).unwrap();
             assert_eq!(run.argv[run.argv.len() - 3..], ["/bin/sh", "-c", command]);
@@ -8234,7 +8265,12 @@ mod tests {
             let (run, made) = start("refused", &["app:test"], None);
             assert_eq!(run.unwrap_err(), Refused(words.into()));
             assert!(!made.exists());
-            assert_eq!(asks(), listed_once);
+            // moon printed words under the toolchain, and the refusal gives
+            // them: they are cleaned by what the toolchain gave moon. A list
+            // refused in sluice's own words, as above, reads none of it.
+            let mut listed_and_cleaned = listed_once.clone();
+            listed_and_cleaned.push("env -0");
+            assert_eq!(asks(), listed_and_cleaned);
             *refuses.lock().unwrap() = false;
 
             // It passes: one list for the check and the plan.
