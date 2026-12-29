@@ -29,13 +29,15 @@ pub struct Signature {
     /// Which key signed it, as the signer names it; empty when unnamed.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub keyid: String,
-    /// The signature, base64.
+    /// The signature, base64: of an SSH key, the whole text of the `.sig` file
+    /// as `ssh-keygen` writes it.
     pub sig: String,
     /// Who signed it, by the name that a policy gives the signer.
     pub signer: String,
-    /// What proves a workflow's signature, as Sigstore's
-    /// `verificationMaterial`: its certificate, and its entry in the log or
-    /// its timestamp. `None` for a key's, which needs the listed key alone.
+    /// What proves a workflow's signature: Sigstore's bundle without its
+    /// envelope, so its `mediaType`, which names the form, and its
+    /// `verificationMaterial`, the certificate with the entry in the log or the
+    /// timestamp. `None` for a key's, which needs the listed key alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<serde_json::Value>,
 }
@@ -128,14 +130,15 @@ mod tests {
             keyid: String::new(),
             sig: "c2ln".into(),
             signer: "forge".into(),
-            material: Some(serde_json::json!({ "certificate": {} })),
+            material: Some(serde_json::json!({ "mediaType": "m", "verificationMaterial": {} })),
         });
         let json = serde_json::to_string(&e).unwrap();
         assert_eq!(
             json,
             "{\"payload\":\"eyJhIjoxfQ==\",\"payloadType\":\"application/vnd.in-toto+json\",\
              \"signatures\":[{\"keyid\":\"k\",\"sig\":\"c2ln\",\"signer\":\"box\"},\
-             {\"sig\":\"c2ln\",\"signer\":\"forge\",\"material\":{\"certificate\":{}}}]}"
+             {\"sig\":\"c2ln\",\"signer\":\"forge\",\"material\":\
+             {\"mediaType\":\"m\",\"verificationMaterial\":{}}}]}"
         );
         let back: Envelope = serde_json::from_str(&json).unwrap();
         assert_eq!(back, e);

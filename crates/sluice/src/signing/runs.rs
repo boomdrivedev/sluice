@@ -1112,7 +1112,10 @@ mod tests {
                 "signatures": [{
                     "sig": left["signatures"][0]["sig"],
                     "signer": "forge",
-                    "material": bundle["verificationMaterial"],
+                    "material": {
+                        "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+                        "verificationMaterial": bundle["verificationMaterial"],
+                    },
                 }],
             }),
             "the one envelope, with the material beside the signature"

@@ -3664,8 +3664,8 @@ pub struct SignedRun {
     pub payload: String,
     /// Each signature, with the key that made it where the signer names it.
     pub signatures: Vec<(Option<String>, String)>,
-    /// What proves the signature of a workflow, Sigstore's verification
-    /// material; `None` for a key's.
+    /// What proves the signature of a workflow, Sigstore's bundle without
+    /// its envelope: `mediaType` and `verificationMaterial`; `None` for a key's.
     pub material: Option<serde_json::Value>,
 }
 

@@ -659,8 +659,8 @@ Every result recorded on a branch with signers and a remote SHALL be an
 in-toto statement in a DSSE envelope. An `ssh` signer SHALL sign with its SSH
 key and a `github` signer keylessly. The envelope SHALL have one form for
 both: the payload once, and each signature with its `signer` and, where a
-workflow made it, its `material`, Sigstore's verification material. A record
-whose signature sluice cannot verify SHALL count for nothing.
+workflow made it, its `material`. A record whose signature sluice cannot
+verify SHALL count for nothing.
 
 #### Scenario: A box's result
 
@@ -677,6 +677,29 @@ whose signature sluice cannot verify SHALL count for nothing.
   signed with the sign job's keyless identity, the signature's material
   beside it (`a_workflows_bundle_becomes_the_one_envelope` in
   `crates/sluice/src/profiles/github/keyless.rs`)
+
+### Requirement: A signature has its signer's own form
+
+A workflow's `material` SHALL be Sigstore's bundle without its envelope: its
+`mediaType`, `application/vnd.dev.sigstore.bundle.v0.3+json`, and its
+`verificationMaterial`, and nothing else. An SSH signature's `sig` SHALL be the
+base64 of the `.sig` file as `ssh-keygen` writes it. A record with either in
+another form SHALL count for nothing.
+
+#### Scenario: A material that does not name its form
+
+- **WHEN** a workflow's signature has the bare verification material as its
+  `material`, with no `mediaType`
+- **THEN** it counts for nothing, though the signature is true
+  (`a_material_in_another_form_is_refused` in
+  `crates/sluice/src/profiles/github/keyless.rs`)
+
+#### Scenario: The bare bytes of an SSH signature
+
+- **WHEN** an envelope's `sig` is the base64 of an SSH signature's bytes, and
+  not of the `.sig` file
+- **THEN** it verifies nothing (`a_signature_is_the_file_that_ssh_keygen_writes`
+  in `crates/sluice/src/signing/ssh.rs`)
 
 ### Requirement: A signed run is in-toto's Test Result
 

@@ -457,8 +457,10 @@ leaves one of its own.
 
 sluice reads the bundle into the one envelope that every signed result has,
 whether a key signed it or a workflow did: the payload once, and each signature
-with its signer. What proves a workflow's signature, the bundle's
-`verificationMaterial`, stands beside the signature as its `material`:
+with its signer. What proves a workflow's signature stands beside it as its
+`material`: the bundle's `mediaType`, which names the form, and its
+`verificationMaterial`, and nothing else. With `dsseEnvelope` beside the two it
+is Sigstore's bundle again. sluice refuses a material in any other form:
 
 ```json
 {
@@ -469,13 +471,19 @@ with its signer. What proves a workflow's signature, the bundle's
       "sig": "MEUCIQDx…",
       "signer": "forge",
       "material": {
-        "certificate": { "rawBytes": "MIIG6zCC…" },
-        "tlogEntries": []
+        "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+        "verificationMaterial": {
+          "certificate": { "rawBytes": "MIIG6zCC…" },
+          "tlogEntries": []
+        }
       }
     }
   ]
 }
 ```
+
+A signature by an SSH key has no `material`. Its `sig` is the base64 of the
+whole `.sig` file, as `ssh-keygen` writes it.
 
 The event of the store holds the material in at most 64,000 characters of
 base64. The sign job fails, with the number, where there are more. Nothing of

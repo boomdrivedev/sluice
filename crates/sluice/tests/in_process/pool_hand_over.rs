@@ -1381,7 +1381,10 @@ fn the_lead_records_a_signed_result_whole() {
         };
         let left = bundle(&signed);
         assert_eq!(run.signer, "forge");
-        let proof = serde_json::json!({ "certificate": { "rawBytes": "AA==" } });
+        let proof = serde_json::json!({
+            "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+            "verificationMaterial": { "certificate": { "rawBytes": "AA==" } },
+        });
         assert_eq!(run.material, Some(proof));
         assert_eq!(run.signatures, [(None, "c2lnbmVk".to_string())]);
         let statement = sluice::pool_hand_over::statement_in(&left).unwrap();

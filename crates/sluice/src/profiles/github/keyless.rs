@@ -19,15 +19,12 @@ use serde_json::{json, Value};
 use sigstore_trust_root::{SigstoreInstance, TrustedRoot};
 use sigstore_verify::types::{Bundle, Sha256Hash, SignatureContent};
 use sigstore_verify::{verify as verify_bundle, VerificationPolicy};
+use sluice_core::machine::log::results::{is_material, material_of, BUNDLE};
 
 use crate::signing::dsse::{Envelope, Signature, IN_TOTO};
 
 /// The issuer of a GitHub Actions job's identity token.
 pub const GITHUB_ISSUER: &str = "https://token.actions.githubusercontent.com";
-
-/// The version of Sigstore's bundle that sluice's action leaves, and in whose
-/// terms the material of a signature is.
-const BUNDLE: &str = "application/vnd.dev.sigstore.bundle.v0.3+json";
 
 /// Whose signature an envelope must bear: the certificate's subject, a URI,
 /// and its issuer, where one is asked.
@@ -89,12 +86,14 @@ pub fn envelope_of(signer: &str, bundle: &[u8]) -> Result<Envelope> {
             keyid: String::new(),
             sig: sig.clone(),
             signer: signer.into(),
-            material: Some(left.verification_material),
+            material: Some(material_of(left.verification_material)),
         }],
     })
 }
 
-/// `envelope` as the bundle that Sigstore's verifier reads.
+/// `envelope` as the bundle that Sigstore's verifier reads: its signature's
+/// material with the envelope beside it. A material in another form than
+/// [`material_of`] gives is refused.
 fn bundle_of(envelope: &Envelope) -> Result<Bundle> {
     let [signature] = &envelope.signatures[..] else {
         bail!("the envelope does not hold one signature");
@@ -103,14 +102,16 @@ fn bundle_of(envelope: &Envelope) -> Result<Bundle> {
         .material
         .as_ref()
         .context("the signature has no material, so nothing bears it out")?;
-    let bundle = json!({
-        "mediaType": BUNDLE,
-        "verificationMaterial": material,
-        "dsseEnvelope": {
-            "payload": envelope.payload,
-            "payloadType": envelope.payload_type,
-            "signatures": [{ "sig": signature.sig }],
-        },
+    if !is_material(material) {
+        bail!(
+            "the signature's material is not {BUNDLE} as mediaType and a verificationMaterial alone"
+        );
+    }
+    let mut bundle = material.clone();
+    bundle["dsseEnvelope"] = json!({
+        "payload": envelope.payload,
+        "payloadType": envelope.payload_type,
+        "signatures": [{ "sig": signature.sig }],
     });
     Bundle::from_json(&bundle.to_string())
         .map_err(|e| anyhow!("reading the signature's material: {e}"))
@@ -214,7 +215,10 @@ mod tests {
                 "signatures": [{
                     "sig": "c2ln",
                     "signer": "forge",
-                    "material": { "certificate": { "rawBytes": "AA==" } },
+                    "material": {
+                        "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+                        "verificationMaterial": { "certificate": { "rawBytes": "AA==" } },
+                    },
                 }],
             })
         );
@@ -229,6 +233,33 @@ mod tests {
         assert!(signatures.contains("one signature"), "{signatures}");
         let none = refused(&|b| drop(b.as_object_mut().unwrap().remove("dsseEnvelope")));
         assert!(none.contains("no bundle of a statement"), "{none}");
+    }
+
+    /// A signature that verifies is refused where its material is in another
+    /// form: the bare verification material, another version of the bundle,
+    /// or one with a member more.
+    #[test]
+    fn a_material_in_another_form_is_refused() {
+        let bundle = include_bytes!("../../../tests/profiles/forge/public-good.sigstore.json");
+        let signer = Identity::workflow(
+            "prefix-dev",
+            "sigstore-example",
+            ".github/workflows/action.yaml",
+            "refs/heads/main",
+        );
+        let envelope = envelope_of("forge", bundle).unwrap();
+        verify(&envelope, &signer).unwrap();
+        let changes: [&dyn Fn(&mut Value); 3] = [
+            &|m| *m = m["verificationMaterial"].take(),
+            &|m| m["mediaType"] = json!("application/vnd.dev.sigstore.bundle.v0.2+json"),
+            &|m| m["dsseEnvelope"] = json!({}),
+        ];
+        for change in changes {
+            let mut other = envelope.clone();
+            change(other.signatures[0].material.as_mut().unwrap());
+            let said = format!("{:#}", verify(&other, &signer).unwrap_err());
+            assert!(said.contains("the signature's material is not"), "{said}");
+        }
     }
 
     #[test]

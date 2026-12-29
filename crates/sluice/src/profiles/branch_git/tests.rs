@@ -757,7 +757,7 @@ fn a_workflows_signature_is_verified_again_from_the_events_alone() {
             assert_eq!(whole.is_ok(), *counts, "{name}: {whole:?}");
 
             let mut material = read.material.clone().unwrap();
-            let certificate = &mut material["certificate"]["rawBytes"];
+            let certificate = &mut material["verificationMaterial"]["certificate"]["rawBytes"];
             let mut bytes = certificate.as_str().expect("a certificate").to_string();
             let middle = bytes.len() / 2;
             let other = match bytes.as_bytes()[middle] {

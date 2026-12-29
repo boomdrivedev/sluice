@@ -587,8 +587,11 @@ was `confined`, when it ended (`at`), and what the executor held it to:
 none.
 
 The envelope has one form, whether an SSH key signed it or a workflow on
-GitHub did. Each signature names its `signer`. A workflow's has its
-`material` beside it: the certificate, and the log entry or timestamp, that
+GitHub did. Each signature names its `signer`. An SSH key's `sig` is the
+base64 of the `.sig` file as `ssh-keygen` writes it. A workflow's signature
+has its `material` beside it, which is Sigstore's bundle without the
+envelope: `mediaType`, `application/vnd.dev.sigstore.bundle.v0.3+json`, and
+`verificationMaterial`, the certificate and the log entry or timestamp that
 prove it.
 
 sluice reads this form alone. A signed result in another form counts for
