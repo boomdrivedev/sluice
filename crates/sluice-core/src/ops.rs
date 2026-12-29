@@ -638,6 +638,10 @@ pub struct Status {
     /// (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
     /// Read from this host's clone, and never written.
     pub waits_for_head: BTreeMap<u64, String>,
+    /// Where the branch's list of checks after a merge stands and what of it
+    /// failed; `None` for a branch whose policy has no list
+    /// (`the-policy-names-the-checks-that-run-after-each-merge@a2f57776ffc8`).
+    pub after_merge: Option<crate::after_merge::AfterMerge>,
 }
 
 /// The repository's list of quarantined tests, as a branch's status shows
@@ -2203,15 +2207,17 @@ impl Sluice<'_> {
     }
 
     /// Whether `branch`'s records hold a submission not out, a combination
-    /// under test, a check asked for that a machine may take, a checkout to
+    /// under test, a check asked for that a machine may take, a merged commit
+    /// where the branch's own list has yet to be asked for, a checkout to
     /// release, one a round left untried among them, an outcome that nobody
     /// was handed, an act with no recorded end, or a landing of the base it
     /// follows to take in, the question `sluice run` asks
     /// of each branch on every pass, read from the records alone: no
-    /// revision of the branch and no policy, so a branch with nothing in
-    /// play costs its pass the records' read. A run goes on after its queue
-    /// has emptied, and is read, or dropped as obsolete, at the driver's
-    /// next pass.
+    /// revision of the branch, and no policy but, for the list, the one at the
+    /// revision the records last saw, which is read once. So a branch with
+    /// nothing in play costs its pass the records' read. A run goes on after
+    /// its queue has emptied, and is read, or dropped as obsolete, at the
+    /// driver's next pass.
     pub fn in_play(&self, branch: &str) -> Result<bool> {
         let line = self.held_line(branch)?;
         // A landing that the forge refused has its rounds a minute apart, and
@@ -2261,6 +2267,7 @@ impl Sluice<'_> {
         }
         Ok(line.subs.values().any(|s| !s.state.is_out())
             || line.doc.asked.iter().any(|a| a.at_work())
+            || self.owes_list(line)
             || line.doc.candidates.iter().any(|c| c.state.under_test())
             || self.left_in_play(line)?)
     }
@@ -2434,6 +2441,7 @@ impl Sluice<'_> {
             false => crate::takes::followed(&line.doc, rules.as_ref()),
         };
         let waits_for_head = self.waits_for_head(&line)?;
+        let after_merge = self.after_merge(&line, rules.as_ref())?;
         let mut submissions: Vec<Submission> = line.subs.values().cloned().collect();
         self.show_waits(&line, rules.as_ref(), &mut submissions);
         for sub in submissions.iter_mut().filter(|s| !s.failed.is_empty()) {
@@ -2443,6 +2451,7 @@ impl Sluice<'_> {
         line.own = self.seams.state.own(branch)?;
         held::forget_moot(&mut line);
         Ok(Status {
+            after_merge,
             quarantine,
             follows,
             awaiting_approval,

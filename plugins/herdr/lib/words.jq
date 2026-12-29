@@ -150,6 +150,16 @@ def held_lines: [
     "✗ \(.name) held\(if .host then " on \(.host)" else "" end) · failed \(.tries | times)\(if (.failed // "") != "" then " · \(.failed)" else "" end)",
     "\(if .host then "on \(.host): " else "" end)sluice release \(.release) · --accept-failure frees it without" ];
 
+# What failed after a merge into a branch and has not passed since; none
+# from an older sluice.
+def failed_after_merge: .after_merge.failed // [];
+
+# Such a failure's two lines, as the board's pane words them: the check, its
+# commit and what failed, then what shows its log.
+def failed_after_merge_lines($branch): [
+    "✗ \(.check) at \(.revision[0:7])\(if (.why // "") != "" then " · \(.why)" else "" end)",
+    "sluice status \($branch) has its log" ];
+
 # Whether a branch has anything queued or under test; the rest are left out
 # of the band.
 def busy: .depth > 0 or (testing | length) > 0;
@@ -157,9 +167,10 @@ def busy: .depth > 0 or (testing | length) > 0;
 # Whether the popup shows a branch: one busy, or whose last event is under
 # a quarter of an hour old, so a host with many idle branches shows its
 # queues and a landing is still seen once its queue is empty; or one with
-# $held places held because their release failed.
+# $held places held because their release failed, or a check that failed
+# after a merge.
 def shown($now): busy or ((.recent | last | .at | since($now)) // 900) < 900;
-def shown($now; $held): shown($now) or $held > 0;
+def shown($now; $held): shown($now) or $held > 0 or (failed_after_merge | length) > 0;
 
 # --- Agents' checks ---------------------------------------------------
 
@@ -269,7 +280,7 @@ def host_line: .room as $r
 def named_first($named): map(select(.branch == $named)) + map(select(.branch != $named));
 
 # One document's rows, as the board's /sluice pane draws them, under the
-# headings RELEASE FAILED, TESTING, QUEUED and RECENT: {text, kind, url?}. A
+# headings RELEASE FAILED, FAILED AFTER A MERGE, TESTING, QUEUED and RECENT: {text, kind, url?}. A
 # row with a url is a link: a submission to its worktree's pane, a failed
 # test to its log. The branch named for the focused pane ($named, or null)
 # comes first, shown when idle, and as one line when no record names it; a
@@ -283,6 +294,12 @@ def rows($now; $color; $named): . as $d
       else ("  RELEASE FAILED" | paint($color; "1") | row("heading")),
         (.[] | held_lines | ("    " + .[0] | paint($color; "31") | row("held")), ("        " + .[1] | paint($color; "2") | row("held")))
       end;
+  # A failure after a merge blames nobody, so its rows are no links either.
+  def failed_after_merge_rows: .branch as $branch | failed_after_merge
+    | if length == 0 then empty
+      else ("  FAILED AFTER A MERGE" | paint($color; "1") | row("heading")),
+        (.[] | failed_after_merge_lines($branch) | ("    " + .[0] | paint($color; "31") | row("after_merge")), ("        " + .[1] | paint($color; "2") | row("after_merge")))
+      end;
   def visible: shown($now; held_places($d; .branch) | length) or .branch == $named;
   def no_records_rows: ("" | row("blank")), ("\(.) · no records" | paint($color; "1") | row("heading")), held_rows(.);
   [("\($d.repository) on \($d.host)" | paint($color; "2") | row("heading"))]
@@ -292,6 +309,7 @@ def rows($now; $color; $named): . as $d
       | ("" | row("blank"))
       , ("\($b.branch) at \(($b.at // "nothing") | .[0:7]) · \(plural($b.depth; "submission")) · \(plural($under | length; "combination")) under test\(if $b.parallel then " (up to \($b.parallel) at once)" else "" end)" | paint($color; "1") | row("heading"))
       , held_rows($b.branch)
+      , ($b | failed_after_merge_rows)
       , ( ($under + ($b.candidates | map(select(.state == "formed")))) as $shown
           | if ($shown | length) > 0 then
               ("  TESTING" | paint($color; "1") | row("heading"))

@@ -449,7 +449,14 @@ sluice check 4f1c9ae --check cli:build --again --wait           # run it once mo
   and exits `0` wherever the check stands. `not asked` means no result of
   it counts there and no ask for it stands. A tag nobody asked for there
   reads so even where its tasks passed, so name the tasks. It asks no
-  remote: where it refuses a tag, name the commit.
+  remote: where it refuses a tag, name the commit. `passed over` means the
+  branch's `after_merge` list ran at an older commit and then at the newer
+  one it names, so read the check there.
+- A branch's table can name checks in `after_merge`: sluice asks for them
+  itself after each merge, so don't ask for them again. `sluice status
+  <branch>` shows where they stand, and each that failed until it passes at a
+  newer commit. A failure there blames no submission and undoes no merge. Tell
+  the user, or fix it as work of its own.
 - `--again` is for one case: a release refuses a landed commit because a
   check's files or its signed result are gone, and names this command. Run it
   as the refusal gives it. The check runs once more and pushes its files. The

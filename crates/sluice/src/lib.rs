@@ -2926,6 +2926,9 @@ fn dispatch(
                             "{earlier} no longer in the queue: sluice status {target} --all"
                         )?;
                     }
+                    if let Some(after) = &status.after_merge {
+                        check::write_after_merge(after, out)?;
+                    }
                     if let Some(a) = &across {
                         writeln!(out, "{}", a.heading(&target))?;
                         for row in &a.pull_requests {
@@ -8909,6 +8912,7 @@ fn status_json(
         "copy": status.copy,
         "refused_writes": status.refused_writes,
         "home": status.home,
+        "after_merge": status.after_merge,
     });
     if let Some(refused) = &status.refused {
         json["refused"] = serde_json::json!(refused);

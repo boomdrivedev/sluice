@@ -766,7 +766,8 @@ pub enum Change {
         revision: Rev,
         /// Whether it was asked for with `--again`.
         again: bool,
-        /// The checks.
+        /// The checks asked for now, each marked with who asks: the branch's
+        /// own list, or somebody else.
         checks: Vec<AskedCheck>,
     },
     /// The runs that an ask wants are opened, and it wants no more.

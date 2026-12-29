@@ -136,6 +136,24 @@ The tab bar's line for that branch ends `· 1 held: release failed`, and
 shows a branch with nothing queued that has one:
 `sluice main · 0 submissions · 1 held: release failed`.
 
+## Checks that failed after a merge
+
+On a branch whose table has an
+[`after_merge`](/reference/configuration/#after_merge) list, the popup shows
+each check of it that failed at a merged commit and hasn't passed since, under
+FAILED AFTER A MERGE:
+
+```
+main at 91ac3f0 · 0 submissions · 0 combinations under test (up to 2 at once)
+  FAILED AFTER A MERGE
+    ✗ #e2e at 4f1c9ae · app:e2e failed
+        sluice status main has its log
+```
+
+Each row names the check, the commit it failed at and what failed. The rows go
+once the check passes at a newer commit. A branch with such a failure is shown
+even with nothing queued. The rows run nothing.
+
 ## Agents' checks
 
 An agent that runs its checks with `sluice exec` holds its cost of the

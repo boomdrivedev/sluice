@@ -16,7 +16,8 @@ use crate::machine::runs::no_result;
 use crate::machine::{asks, Change, Request};
 use crate::policy::{CheckPlace, Flaky, Policy, Pool, Rules};
 use crate::records::{
-    AskedChecks, CheckOutcome, Ended, FailedTask, ResultKind, ResultLine, RunState, SystemRun,
+    AskedCheck, AskedChecks, CheckOutcome, Ended, FailedTask, ResultKind, ResultLine, RunState,
+    SystemRun,
 };
 use crate::Sluice;
 
@@ -154,6 +155,10 @@ pub enum Stands {
     Waiting,
     /// No result of it counts and no ask of it stands: a status's alone.
     NotAsked,
+    /// Not asked, at a commit that the branch's own list went past: it asked
+    /// for the check at an older commit and then at a newer one. A status's
+    /// alone.
+    PassedOver,
 }
 
 impl Stands {
@@ -164,6 +169,7 @@ impl Stands {
             Stands::Running => "running",
             Stands::Waiting => "waiting",
             Stands::NotAsked => "not asked",
+            Stands::PassedOver => "passed over",
         }
     }
 
@@ -202,6 +208,10 @@ pub struct CheckAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<Cause>,
     pub check: String,
+    /// The commit that the branch's own list ran it at in place of this one,
+    /// where it is passed over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran_at: Option<Rev>,
     pub runs: Vec<RunAnswer>,
     pub state: Stands,
     pub tasks: Vec<String>,
@@ -302,18 +312,20 @@ impl Answer {
 impl CheckAnswer {
     fn of(asked: &AskedFor, runs: Vec<RunAnswer>) -> CheckAnswer {
         // Failed where any run failed, else running, else waiting, else not
-        // asked.
+        // asked, else passed over.
         let first = [
             Stands::Failed,
             Stands::Running,
             Stands::Waiting,
             Stands::NotAsked,
+            Stands::PassedOver,
         ]
         .into_iter()
         .find_map(|s| runs.iter().find(|r| r.state == s));
         CheckAnswer {
             cause: first.and_then(|r| r.cause),
             check: asked.check.clone(),
+            ran_at: None,
             state: first.map_or(Stands::Passed, |r| r.state),
             why: first.and_then(|r| r.why.clone()),
             tasks: asked.tasks.clone(),
@@ -351,6 +363,9 @@ pub(crate) struct ReadFrom<'r> {
     pub host: &'r str,
     /// Each pool that takes none of the entry's open runs, with why.
     pub unpushing: Vec<(String, String)>,
+    /// A check that runs once more stands as its run before left it, until the
+    /// new one ends.
+    pub judged: bool,
 }
 
 /// The chains of `runs`, each a run and those that follow it up, in order.
@@ -423,44 +438,290 @@ impl AskedChecks {
     /// holds them goes on with one of them, or passed them all. What else such
     /// a run held is no matter of theirs.
     pub(crate) fn holds_or_passed(&self, tasks: &[String]) -> bool {
-        let mut last: BTreeMap<Option<&str>, Vec<usize>> = BTreeMap::new();
-        for chain in chains(&self.runs) {
-            let root = &self.runs[chain[0]];
-            let holds = self.tasks_of_all(&root.checks);
-            if tasks.iter().all(|t| holds.contains(t)) {
-                last.insert(root.system.as_deref(), chain);
-            }
-        }
-        let rests = |chain: &Vec<usize>| {
-            let left = self.tasks_of_all(&self.left(chain));
-            tasks.iter().any(|t| left.contains(t)) || self.passed(chain, tasks)
-        };
-        !last.is_empty() && last.values().all(rests)
+        self.rests(tasks, |chain| self.passed(chain, tasks))
     }
 
-    /// Whether the last end in `chain` that says something of each of `tasks`,
-    /// by its own name or by one that stands for it, says that it passed.
-    fn passed(&self, chain: &[usize], tasks: &[String]) -> bool {
-        tasks.iter().all(|task| {
-            let said = chain.iter().rev().find_map(|n| {
-                let ends = &self.runs[*n].ended.as_ref()?.outcomes;
-                let of_name = |(name, _): &(&String, _)| self.tasks_of(name).contains(task);
-                ends.get(task)
-                    .or_else(|| ends.iter().find(of_name).map(|(_, end)| end))
-            });
-            said == Some(&CheckOutcome::Passed)
+    /// Whether `tasks` need no run for a request of the branch's own list: as
+    /// [`AskedChecks::holds_or_passed`], and where their runs failed too, since
+    /// the list runs nothing a second time at one commit.
+    pub(crate) fn holds_or_judged(&self, tasks: &[String]) -> bool {
+        self.rests(tasks, |chain| self.judged(chain, tasks))
+    }
+
+    /// Whether, on each system that `tasks` ran on, the last chain that holds
+    /// them goes on with one of them, or ended as `over` says; false where
+    /// none holds them.
+    fn rests(&self, tasks: &[String], over: impl Fn(&[usize]) -> bool) -> bool {
+        let last = self.last_chains(tasks);
+        !last.is_empty()
+            && last
+                .iter()
+                .all(|chain| self.goes_with(chain, tasks) || over(chain))
+    }
+
+    /// The last chain that holds `tasks` on each system that they ran on.
+    fn last_chains(&self, tasks: &[String]) -> Vec<Vec<usize>> {
+        let mut last: BTreeMap<Option<&str>, Vec<usize>> = BTreeMap::new();
+        for chain in chains(&self.runs) {
+            if self.is_held_by(&chain, tasks) {
+                last.insert(self.runs[chain[0]].system.as_deref(), chain);
+            }
+        }
+        last.into_values().collect()
+    }
+
+    /// On each system that `tasks` ran on, the last chain that is over for them
+    /// and says what they came to; none where no chain there does yet. While
+    /// they run once more, that is the chain before.
+    fn judged_chains(&self, tasks: &[String]) -> Vec<Option<Vec<usize>>> {
+        let mut judged: BTreeMap<Option<&str>, Option<Vec<usize>>> = BTreeMap::new();
+        for chain in chains(&self.runs) {
+            if self.is_held_by(&chain, tasks) {
+                let last = judged.entry(self.runs[chain[0]].system.as_deref());
+                let last = last.or_default();
+                if self.judged(&chain, tasks) {
+                    *last = Some(chain);
+                }
+            }
+        }
+        judged.into_values().collect()
+    }
+
+    /// Whether the first run of `chain` holds every one of `tasks`.
+    fn is_held_by(&self, chain: &[usize], tasks: &[String]) -> bool {
+        let holds = self.tasks_of_all(&self.runs[chain[0]].checks);
+        tasks.iter().all(|t| holds.contains(t))
+    }
+
+    /// Whether `chain` still holds one of `tasks`, to be run or run again.
+    fn goes_with(&self, chain: &[usize], tasks: &[String]) -> bool {
+        let left = self.tasks_of_all(&self.left(chain));
+        tasks.iter().any(|t| left.contains(t))
+    }
+
+    /// What the last end in `chain` that says something of `task`, by its own
+    /// name or by one that stands for it, says of it.
+    fn said_of(&self, chain: &[usize], task: &String) -> Option<&CheckOutcome> {
+        chain.iter().rev().find_map(|n| {
+            let ends = &self.runs[*n].ended.as_ref()?.outcomes;
+            let of_name = |(name, _): &(&String, _)| self.tasks_of(name).contains(task);
+            ends.get(task)
+                .or_else(|| ends.iter().find(of_name).map(|(_, end)| end))
         })
+    }
+
+    /// Whether the last end in `chain` that says something of each of `tasks`
+    /// says that it passed.
+    fn passed(&self, chain: &[usize], tasks: &[String]) -> bool {
+        let passed = |task| self.said_of(chain, task) == Some(&CheckOutcome::Passed);
+        tasks.iter().all(passed)
+    }
+
+    /// Whether `chain` is over for `tasks` and says what they came to: each
+    /// passed, one failed, or the runs gave no result as often as sluice
+    /// tries one again or ran out of their time.
+    fn judged(&self, chain: &[usize], tasks: &[String]) -> bool {
+        let mut said = tasks.iter().map(|task| self.said_of(chain, task));
+        let failed = said.any(|end| end == Some(&CheckOutcome::Failed));
+        let timed_out = || {
+            let mut ends = chain.iter().filter_map(|n| self.runs[*n].ended.as_ref());
+            ends.any(|end| end.timed_out)
+        };
+        !self.goes_with(chain, tasks)
+            && (failed || timed_out() || self.at_bound(chain) || self.passed(chain, tasks))
+    }
+
+    /// Whether the check asked for by the name `check` has its answer here on
+    /// every system: a run on each is over and says what it came to, or the
+    /// results alone answered it, so that none was opened. An answer stays one
+    /// while the check runs once more. False where the branch's list gave the
+    /// check up on a system before it had one. Whether the answer is a pass
+    /// is the results' and the policy's to say: a run's end does not tell of a
+    /// key that came to something else in another run.
+    pub(crate) fn has_answer(&self, check: &str) -> bool {
+        let mut checks = self.checks.iter().filter(|c| c.check == check);
+        checks.any(|c| {
+            let judged = self.judged_chains(&c.tasks);
+            (c.listed || c.others)
+                && !(c.wanted && judged.is_empty())
+                && judged.iter().all(Option::is_some)
+        })
+    }
+
+    /// Whether the last runs that judged the check asked for by the name
+    /// `check` failed it on one system. It reads failed then, whatever is left
+    /// on another, but for a branch that reads a flaky key as passed.
+    pub(crate) fn failed_somewhere(&self, check: &str) -> bool {
+        let mut checks = self.checks.iter().filter(|c| c.check == check);
+        checks.any(|c| {
+            let judged = self.judged_chains(&c.tasks);
+            let mut judged = judged.iter().flatten();
+            judged.any(|chain| !self.passed(chain, &c.tasks))
+        })
+    }
+
+    /// Whether a run that holds a check of the branch's own list is under
+    /// way: a machine took it and it has not closed, or it ended with one of
+    /// the list's to be tried again, and a machine may take that retry as the
+    /// lead last looked. Any other run that nobody took is not.
+    pub(crate) fn list_goes(&self) -> bool {
+        let goes = |chain: &Vec<usize>, c: &AskedCheck| {
+            let last = &self.runs[*chain.last().expect("a chain holds a run")];
+            match last.state {
+                RunState::Closed => self.goes_with(chain, &c.tasks),
+                RunState::Open if last.follows.is_none() || last.no_executor => false,
+                _ => self
+                    .tasks_of_all(&last.checks)
+                    .iter()
+                    .any(|t| c.tasks.contains(t)),
+            }
+        };
+        let chains = chains(&self.runs);
+        self.checks.iter().filter(|c| c.listed).any(|c| {
+            let of = chains
+                .iter()
+                .filter(|chain| self.is_held_by(chain, &c.tasks));
+            of.into_iter().any(|chain| goes(chain, c))
+        })
+    }
+
+    /// The checks asked for that the name `name` in run `n` is of: the one of
+    /// that name, or for a task run again each that its first run held.
+    fn asked_by(&self, n: usize, name: &str) -> Vec<&AskedCheck> {
+        let root = &self.runs[self.root_of(n)].checks;
+        let of = |c: &&AskedCheck| {
+            c.check == name || (root.contains(&c.check) && c.tasks.iter().any(|t| t == name))
+        };
+        self.checks.iter().filter(of).collect()
+    }
+
+    /// Whether the branch's list alone asked for each check of run `n`, and
+    /// `list`, the list as it is now, names none of them.
+    pub(crate) fn is_dropped(&self, n: usize, list: &[String]) -> bool {
+        let names = &self.runs[n].checks;
+        let off = |name: &String| {
+            let mut of = self.asked_by(n, name).into_iter();
+            self.is_the_lists_name(n, name) && of.all(|c| !list.contains(&c.check))
+        };
+        !names.is_empty() && names.iter().all(off)
+    }
+
+    fn is_the_lists_name(&self, n: usize, name: &str) -> bool {
+        let of = self.asked_by(n, name);
+        !of.is_empty() && of.iter().all(|c| c.of_list_alone())
+    }
+
+    /// Whether what still runs or waits of `tasks`, those of `check`, would go
+    /// with the branch's list as it moves on, so that somebody else who wants
+    /// them has to say so.
+    pub(crate) fn goes_with_the_list(&self, check: &str, tasks: &[String]) -> bool {
+        let named = self.checks.iter().find(|c| c.check == check);
+        match named {
+            Some(c) if !c.of_list_alone() => return false,
+            Some(c) if c.wanted => return true,
+            _ => {}
+        }
+        chains(&self.runs).iter().any(|chain| {
+            let last = *chain.last().expect("a chain holds a run");
+            self.is_held_by(chain, tasks)
+                && self.left(chain).iter().any(|name| {
+                    let of = self.tasks_of(name);
+                    self.is_the_lists_name(last, name) && tasks.iter().any(|t| of.contains(t))
+                })
+        })
+    }
+
+    /// The branch's list is asked for at a newer commit, so each check that it
+    /// alone asked for here and that no machine has taken waits here no more:
+    /// it is wanted no more and leaves each open run that nobody claimed. A
+    /// run left with no check closes with no end, and nothing of it is tried
+    /// again. What somebody else asked for, and such a run held, is wanted.
+    ///
+    /// A check given up so is `listed` no more, since nothing else would tell
+    /// it from one that the results answered with no run. It stays `listed`
+    /// while a run of it goes on, which the list waits for.
+    pub(crate) fn list_moves_on(&mut self, now: &str) {
+        let waited = self.checks.iter().filter(|c| c.of_list_alone() && c.wanted);
+        let mut given_up: BTreeSet<String> = waited.map(|c| c.check.clone()).collect();
+        for c in self.checks.iter_mut().filter(|c| c.of_list_alone()) {
+            c.wanted = false;
+        }
+        let held: Vec<bool> = self
+            .checks
+            .iter()
+            .map(|c| self.holds_or_passed(&c.tasks))
+            .collect();
+        for chain in chains(&self.runs) {
+            let last = *chain.last().expect("a chain holds a run");
+            let run = &self.runs[last];
+            if run.state != RunState::Open || run.claim.is_some() {
+                continue;
+            }
+            let leave: BTreeSet<String> = run
+                .checks
+                .iter()
+                .filter(|name| self.is_the_lists_name(last, name))
+                .cloned()
+                .collect();
+            if leave.is_empty() {
+                continue;
+            }
+            for name in &leave {
+                let of = self.asked_by(last, name).into_iter();
+                given_up.extend(of.map(|c| c.check.clone()));
+            }
+            // What an earlier run of the chain left of them is not to be run
+            // again either.
+            for n in &chain[..chain.len() - 1] {
+                if let Some(end) = &mut self.runs[*n].ended {
+                    end.outcomes.retain(|name, end| {
+                        !leave.contains(name)
+                            || matches!(end, CheckOutcome::Passed | CheckOutcome::Failed)
+                    });
+                }
+            }
+            let run = &mut self.runs[last];
+            run.checks.retain(|name| !leave.contains(name));
+            if run.checks.is_empty() {
+                run.state = RunState::Closed;
+                run.closed = Some(now.into());
+                run.no_executor = false;
+            }
+        }
+        let gone: Vec<bool> = self
+            .checks
+            .iter()
+            .zip(held)
+            .map(|(c, held)| held && !c.of_list_alone() && !self.holds_or_passed(&c.tasks))
+            .collect();
+        let goes: Vec<bool> = self
+            .checks
+            .iter()
+            .map(|c| {
+                let last = self.last_chains(&c.tasks);
+                last.iter().any(|chain| self.goes_with(chain, &c.tasks))
+            })
+            .collect();
+        for ((c, gone), goes) in self.checks.iter_mut().zip(gone).zip(goes) {
+            c.wanted |= gone;
+            c.listed &= goes || !given_up.contains(&c.check);
+        }
     }
 
     /// The last chain on `system` whose first run holds every one of
-    /// `tasks`; on any system where it is `None`.
-    fn chain_of(&self, tasks: &[String], system: Option<&str>) -> Option<Vec<usize>> {
-        chains(&self.runs).into_iter().rev().find(|chain| {
+    /// `tasks`; on any system where it is `None`. With `judged`, the last that
+    /// is over for them and says what they came to, where there is one.
+    fn chain_of(&self, tasks: &[String], system: Option<&str>, judged: bool) -> Option<Vec<usize>> {
+        let of = |chain: &Vec<usize>| {
             let root = &self.runs[chain[0]];
-            let holds = self.tasks_of_all(&root.checks);
-            (system.is_none() || root.system.as_deref() == system)
-                && tasks.iter().all(|t| holds.contains(t))
-        })
+            (system.is_none() || root.system.as_deref() == system) && self.is_held_by(chain, tasks)
+        };
+        let mut held: Vec<Vec<usize>> = chains(&self.runs).into_iter().filter(of).collect();
+        let last = held.iter().rposition(|chain| self.judged(chain, tasks));
+        match last.filter(|_| judged) {
+            Some(last) => Some(held.swap_remove(last)),
+            None => held.pop(),
+        }
     }
 }
 
@@ -638,7 +899,7 @@ impl ReadFrom<'_> {
     pub(crate) fn standing(&self, check: &str, tasks: &[String], system: Option<&str>) -> Standing {
         let chain = self
             .entry
-            .and_then(|e| Some((e, e.chain_of(tasks, system)?)));
+            .and_then(|e| Some((e, e.chain_of(tasks, system, self.judged)?)));
         if let Some((e, chain)) = &chain {
             let left = e.tasks_of_all(&e.left(chain));
             if tasks.iter().any(|t| left.contains(t)) {
@@ -872,11 +1133,14 @@ fn each_once(checks: &[String]) -> Vec<String> {
 /// Whom an answer is for: what it says of a check that nothing answers and
 /// no ask stands for.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum For {
+pub(crate) enum For {
     /// An ask, or a step of its wait: the check was asked for.
     Ask,
     /// A status, which asks for nothing.
     Status,
+    /// What the check last came to: a status that passes over a run that has
+    /// yet to judge it once more.
+    Found,
 }
 
 impl Sluice<'_> {
@@ -1066,36 +1330,13 @@ impl Sluice<'_> {
             Err(refusal) => return Ok(Err(refusal)),
         };
         let line = self.read_line(branch)?;
-        let entry = line.doc.asked_at(&rev);
-        // The tasks of a tag are those its ask recorded: only the runner
-        // knows them otherwise.
-        let tasks = |check: &String| {
-            let asked = entry.and_then(|e| e.checks.iter().find(|x| x.check == *check));
-            match asked {
-                Some(asked) => asked.tasks.clone(),
-                None if check.starts_with('#') => Vec::new(),
-                None => vec![check.clone()],
-            }
-        };
-        let asked = Asked {
-            branch: branch.into(),
-            checks: each_once(checks)
-                .into_iter()
-                .map(|check| AskedFor {
-                    tasks: tasks(&check),
-                    check,
-                })
-                .collect(),
-            revision: rev,
-            by: String::new(),
-            again: false,
-            request: None,
-        };
-        self.answer_from(&line, &asked, For::Status).map(Ok)
+        let asked = crate::after_merge::asked_at(&line, &rev, &each_once(checks));
+        let answer = self.answer_from(&line, &asked, For::Status)?;
+        self.with_passed_over(&line, answer).map(Ok)
     }
 
     /// Where each check of `asked` stands, `line` the branch's records.
-    fn answer_from(&self, line: &Line, asked: &Asked, to: For) -> Result<Answer> {
+    pub(crate) fn answer_from(&self, line: &Line, asked: &Asked, to: For) -> Result<Answer> {
         let (tip, rules, home) = self.asked_rules(&asked.branch)?;
         let pools = self.policy_at(&tip)?.map(|p| p.pools).unwrap_or_default();
         let results = self.asked_results(&asked.branch, &asked.revision, asked.again)?;
@@ -1112,6 +1353,7 @@ impl Sluice<'_> {
             entry,
             host: &self.peer.name,
             unpushing: entry.map(|e| line.unpushing(&e.id)).unwrap_or_default(),
+            judged: to == For::Found,
         };
         let unled = self.unled(line, &tip, &rules)?;
         let checks = asked
@@ -1145,7 +1387,7 @@ impl Sluice<'_> {
     ) -> RunAnswer {
         // The tasks of a tag never asked for are not known, and every run
         // holds all of none.
-        if to == For::Status && check.tasks.is_empty() {
+        if to != For::Ask && check.tasks.is_empty() {
             return RunAnswer::of(Stands::NotAsked, system);
         }
         let asks = || from.entry.into_iter().flat_map(|e| &e.checks);
@@ -1153,7 +1395,7 @@ impl Sluice<'_> {
         let asked = match (to, named) {
             // An ask that waits for a tag stands for each of its tasks, on
             // the systems it is for.
-            (For::Status, named) if !named.is_some_and(|x| x.wanted) => asks()
+            (For::Status | For::Found, named) if !named.is_some_and(|x| x.wanted) => asks()
                 .filter(|x| x.wanted && check.tasks.iter().all(|t| x.tasks.contains(t)))
                 .find(|x| system.is_none() || asked_on(from.rules, &x.check).contains(&system))
                 .or(named),
@@ -1181,11 +1423,17 @@ impl Sluice<'_> {
                     (Some(error), _) => format!("the last round could not go on with it: {error}"),
                     (None, RunState::Open) => {
                         let names = &e.runs[e.root_of(n)].checks;
+                        let dropped = || {
+                            e.is_dropped(n, &from.rules.after_merge).then(|| {
+                                format!("the after_merge of {} names it no more", from.branch)
+                            })
+                        };
                         let unpushing = || {
                             let (pool, why) = from.unpushing.first()?;
                             Some(format!("the pool {pool} takes none of it: {why}"))
                         };
-                        no_place(from.rules, names)
+                        dropped()
+                            .or_else(|| no_place(from.rules, names))
                             .or_else(unpushing)
                             .or_else(|| {
                                 run.no_executor
@@ -1208,6 +1456,8 @@ impl Sluice<'_> {
                 answer
             }
             Standing::Unanswered(last) => match (asked, last) {
+                // Asked for once more, and not judged again yet.
+                (_, Some(failed)) if to == For::Found => failed,
                 // Asked, and no round has taken the ask up.
                 (Some(a), _) if a.wanted => RunAnswer {
                     asked_at: Some(a.at.clone()),
@@ -1224,7 +1474,7 @@ impl Sluice<'_> {
                     ..RunAnswer::of(Stands::Waiting, system)
                 },
                 (_, Some(failed)) => failed,
-                (_, None) if to == For::Status => RunAnswer::of(Stands::NotAsked, system),
+                (_, None) if to != For::Ask => RunAnswer::of(Stands::NotAsked, system),
                 // No event names a system, so a request for this one alone
                 // counts for nothing, and nobody waits for it.
                 (_, None) if from.entry.is_some_and(|e| e.holds_or_passed(&check.tasks)) => {

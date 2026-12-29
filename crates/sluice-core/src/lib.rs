@@ -7,6 +7,7 @@
 //! nothing between steps outside the records.
 
 pub mod acts;
+pub mod after_merge;
 pub mod approvals;
 pub mod asked;
 pub mod branches;
@@ -66,6 +67,7 @@ use crate::records::{parse_lines, ResultLine, Submission};
 use crate::refused::Refusal;
 use crate::turns::OrWaits;
 
+pub use after_merge::{AfterMerge, FailedAfterMerge};
 pub use asked::{Answer, AskRefusal, Asked, Cause, CheckAnswer, NoTasks, RunAnswer, Stands};
 pub use notice::notice;
 pub use ops::{
@@ -254,6 +256,9 @@ pub struct Policies {
     /// The tasks of the required checks at a revision, of a branch that
     /// pushes its runs' files, as every round asks which of them make files.
     held: Used<(Rev, Vec<String>), BTreeMap<String, sluice_seams::TasksHeld>>,
+    /// Whether a commit's history holds another commit, by the pair, the
+    /// newer first.
+    contained: Used<(Rev, Rev), bool>,
     /// The outcomes whose delivery is known to be done with.
     delivered: Delivered,
 }
@@ -352,6 +357,7 @@ impl Policies {
         self.missing.next_pass();
         self.unaffected.next_pass();
         self.held.next_pass();
+        self.contained.next_pass();
     }
 }
 
