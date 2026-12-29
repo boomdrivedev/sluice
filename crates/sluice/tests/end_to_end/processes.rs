@@ -27,6 +27,19 @@ fn number(path: &Path) -> i32 {
     text.split_whitespace().next().unwrap().parse().unwrap()
 }
 
+/// A process of the test's own, ended with the value, so a test that fails
+/// leaves none.
+#[cfg(feature = "tools")]
+struct Outside(std::process::Child);
+
+#[cfg(feature = "tools")]
+impl Drop for Outside {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Whether no process of the group `pgid` is left.
 fn group_gone(pgid: i32) -> bool {
     killpg(Pid::from_raw(pgid), None) == Err(Errno::ESRCH)
@@ -1482,11 +1495,12 @@ fn the_hooks_socket_answers_one_transaction_and_nothing_else() {
 
 /// A check, in the sandbox and under the open executor alike, signals no
 /// process outside its run, alone or by its group, and still ends its own: a
-/// child, and a server in a session of its own. sluice, from outside, ends a
-/// run over its limit, a member that ignores `SIGTERM` included. On macOS the
-/// run also sets no scheduling of a process outside it. On Linux, which has
-/// the open executor alone, its control groups are mounted to read alone,
-/// whoever owns them.
+/// child, and a server in a session of its own. sluice, from outside, ends the
+/// whole group of a run over its limit, which passes nothing, whether the limit
+/// came before its task began or after, a member that ignores `SIGTERM`
+/// included. On macOS the run also sets no scheduling of a process outside it.
+/// On Linux, which has the open executor alone, its control groups are mounted
+/// to read alone, whoever owns them.
 /// Each process signalled is one that the test starts
 /// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
 #[cfg(feature = "tools")]
@@ -1508,12 +1522,14 @@ fn a_check_in_the_sandbox_or_out_of_it_signals_nothing_outside_its_run() {
             };
             req
         };
-        let mut outside = std::process::Command::new("sleep")
-            .arg("300")
-            .process_group(0)
-            .spawn()
-            .unwrap();
-        let pid = outside.id();
+        let mut outside = Outside(
+            std::process::Command::new("sleep")
+                .arg("300")
+                .process_group(0)
+                .spawn()
+                .unwrap(),
+        );
+        let pid = outside.0.id();
         // The test itself may signal it, so only the run's hold refuses.
         kill(Pid::from_raw(pid as i32), None).unwrap();
 
@@ -1533,6 +1549,14 @@ fn a_check_in_the_sandbox_or_out_of_it_signals_nothing_outside_its_run() {
         let groups = "awk '$5 == \"/sys/fs/cgroup\" { at = $6 } \
                       END { exit !(at == \"\" || at ~ /^ro(,|$)/) }' /proc/self/mountinfo";
         let sched = format!("! /usr/sbin/taskpolicy -b -p {pid}");
+        // A toolchain that never ends: the run's task never begins.
+        let toolchain = support::folder(&kit, "e2e-signals-toolchain").join("toolchain");
+        std::fs::write(&toolchain, "#!/bin/sh\necho 'sleep 300'\n").unwrap();
+        std::fs::set_permissions(
+            &toolchain,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
         let mut each = vec![
             ("alone", alone.as_str()),
             ("group", group.as_str()),
@@ -1564,21 +1588,32 @@ fn a_check_in_the_sandbox_or_out_of_it_signals_nothing_outside_its_run() {
                 assert_eq!(report.executor.kind, *kind);
                 assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{kind}: {cmd}");
                 assert!(
-                    outside.try_wait().unwrap().is_none(),
+                    outside.0.try_wait().unwrap().is_none(),
                     "{kind}: {cmd} ended a process outside its run"
                 );
             }
 
-            // sluice's own ending of a run.
-            let ignores = "trap '' TERM; sleep 300 & sleep 300; wait";
-            let mut req = asked(&format!("{kind}-limit"), kind, ignores);
-            req.limit = Some(std::time::Duration::from_secs(1));
-            let (run, report) = run_to_its_end(&checks, &req);
-            assert_ne!(report.tasks[0].outcome, Outcome::Pass, "{kind}");
-            assert!(
-                group_gone(number(&checks.runs().dir(&run.0).join("pgid"))),
-                "{kind}: the run outlived its limit"
-            );
+            // sluice's own ending of a run: whether its task had begun.
+            let over = |name: &str, tests, limit: u64| {
+                let mut req = asked(&format!("{kind}-{name}-{limit}"), kind, "true");
+                req.tests = tests;
+                req.limit = Some(std::time::Duration::from_secs(limit));
+                let (run, report) = run_to_its_end(&checks, &req);
+                assert!(report.timed_out, "{kind}: {report:?}");
+                assert!(report.tasks.is_empty(), "{kind}: {report:?}");
+                assert!(
+                    group_gone(number(&checks.runs().dir(&run.0).join("pgid"))),
+                    "{kind}: the run outlived its limit"
+                );
+                req.place.tmp.join("began").exists()
+            };
+            let ignores = "trap '' TERM; sleep 300 & : > \"$SLUICE_TMP/began\"; sleep 300; wait";
+            let never = command_tests(ignores, Some(&toolchain));
+            assert!(!over("before", never, 1), "{kind}: the task began");
+            // Each limit is twice the one before, until one lets the task
+            // begin, however slow the computer is.
+            let began = (0..8).any(|n| over("after", command_tests(ignores, None), 1 << n));
+            assert!(began, "{kind}: the task never began");
 
             // Linux reports no refusal: the process is not there for the run.
             if mac {
@@ -1598,8 +1633,6 @@ fn a_check_in_the_sandbox_or_out_of_it_signals_nothing_outside_its_run() {
                 }
             }
         }
-        outside.kill().unwrap();
-        outside.wait().unwrap();
     });
 }
 
