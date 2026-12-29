@@ -10,6 +10,7 @@ use super::super::{
     wire, Change, Discard, GateOf, GatesChanged, Judged, Refusal, RunRead, RunRef, Turn, WhyDropped,
 };
 use super::calls::Call;
+use super::results::proof_of;
 use super::Problem;
 use crate::line::{Line, RunOwner};
 use crate::policy::Promotion;
@@ -1140,7 +1141,7 @@ impl Says<'_> {
                         payload: signed.payload.clone(),
                         key_id: key_id.clone(),
                         signature: signature.clone(),
-                        sigstore_bundle: signed.bundle.clone(),
+                        sigstore_bundle: signed.material.as_ref().map(proof_of),
                         claim_event_id: Some(claim.event.clone()),
                     }
                 );

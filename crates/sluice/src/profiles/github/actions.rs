@@ -20,7 +20,7 @@ use sluice_seams::{Job, Launch, Setting};
 use super::app::{App, Bearer, Call, Repo};
 use super::keyless::Identity;
 use super::workflows;
-use crate::pool_hand_over::{statement_in, verified, RunInputs, Start};
+use crate::pool_hand_over::{verified, RunInputs, Start};
 use crate::profiles::checks::{Asked, Gone, Handed, Launcher, Signed};
 use crate::profiles::pushed_refs::remote_url;
 
@@ -314,8 +314,7 @@ impl Launcher for Actions {
         let mut signed = None;
         for bundle in signed_bundles(&self.app, &repo, id).map_err(gone)? {
             let bundle = bundle.map_err(gone)?;
-            let read = statement_in(&bundle)
-                .and_then(|s| verified(&bundle, &s, &identity, &asked.of))
+            let read = verified(&bundle, &identity, &asked.of)
                 .map(|run| Box::new(Signed { run, bundle }))
                 .map_err(|e| format!("its signed result counts for nothing: {e:#}"));
             let counts = read.is_ok();

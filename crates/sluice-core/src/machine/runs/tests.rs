@@ -597,7 +597,7 @@ fn a_pools_job_ends_its_run_by_what_it_signed() {
         payload: "e30=".into(),
         signatures: vec![(None, "c2ln".into())],
 
-        bundle: Some("0".repeat(64)),
+        material: Some(serde_json::json!({ "certificate": { "rawBytes": "AA==" } })),
     };
     let job = JobEnd {
         claim: claim.into(),

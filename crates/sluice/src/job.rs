@@ -67,11 +67,9 @@ const GONE_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 /// record holds of one.
 const BUNDLE_MOST: u64 = 4 * 1024 * 1024;
 
-/// The files of a sign job's directory that sluice's action reads: the
-/// subjects, as `sha256sum` writes them, the predicate, and its type.
-pub const SUBJECTS: &str = "subjects";
-pub const PREDICATE: &str = "predicate.json";
-pub const PREDICATE_TYPE: &str = "predicate-type";
+/// The file of a sign job's directory that sluice's action signs, as it is:
+/// the run's statement.
+pub const STATEMENT: &str = "statement.json";
 
 /// One `sluice job` command.
 ///
@@ -565,6 +563,7 @@ fn leave(dir: &Path, given: &Given, end: RunEnd) -> Result<i32> {
         .with_context(|| format!("making the job's directory {}", dir.display()))?;
     HandOver {
         claim: given.start.claim.clone(),
+        platform: crate::instance::this_platform(),
         end,
     }
     .write(dir)?;
@@ -607,9 +606,15 @@ struct Ran<'a> {
     executor: &'a Enforced,
 }
 
-/// `ran`'s run as a pool's sign job signs it, with its `results`, and
-/// whether it `pushed` the files they name.
-fn run_of(ran: Ran<'_>, results: Vec<RunResult>, pushed: Option<bool>, clock: &dyn Clock) -> Run {
+/// `ran`'s run on `platform` as a pool's sign job signs it, with its
+/// `results`, and whether it `pushed` the files they name.
+fn run_of(
+    ran: Ran<'_>,
+    platform: String,
+    results: Vec<RunResult>,
+    pushed: Option<bool>,
+    clock: &dyn Clock,
+) -> Run {
     let e = ran.executor;
     let held = Held {
         memory: e.memory,
@@ -624,6 +629,7 @@ fn run_of(ran: Ran<'_>, results: Vec<RunResult>, pushed: Option<bool>, clock: &d
             confined: e.confined,
             system: ran.system.unwrap_or_default().into(),
         },
+        platform,
         branch: ran.branch.into(),
         combination: ran.revision.clone(),
         claim: Some(ran.claim.into()),
@@ -663,7 +669,8 @@ fn sign(
     let zip = std::fs::File::open(from).with_context(|| format!("reading {}", from.display()))?;
     documents::unpack(zip, &artifact)?;
     let revision = given.tree(s)?;
-    let signed = match HandOver::read_in(&artifact, &given.start.claim)?.end {
+    let HandOver { platform, end, .. } = HandOver::read_in(&artifact, &given.start.claim)?;
+    let signed = match end {
         RunEnd::Unstarted(why) => {
             let kind = given.policy.limits.executor.as_deref().unwrap_or("open");
             let none = Enforced {
@@ -675,7 +682,7 @@ fn sign(
                 docker: false,
                 grant: None,
             };
-            let run = run_of(given.ran(&none), Vec::new(), None, clock);
+            let run = run_of(given.ran(&none), platform, Vec::new(), None, clock);
             SignedRun::unstarted(run, &given.start.run, why)
         }
         RunEnd::Reported(report) => {
@@ -698,11 +705,19 @@ fn sign(
                 &mut results,
                 out,
             )?;
-            let run = run_of(given.ran(&report.executor), results, pushed, clock);
+            let run = run_of(
+                given.ran(&report.executor),
+                platform,
+                results,
+                pushed,
+                clock,
+            );
             SignedRun::reported(run, &given.start.run, left, &report)
         }
     };
-    signed.to_sign()?.write(dir)?;
+    let path = dir.join(STATEMENT);
+    std::fs::write(&path, signed.to_sign()?)
+        .with_context(|| format!("writing {}", path.display()))?;
     writeln!(
         out,
         "signs {} results that the tree of {revision} bears out",
@@ -791,9 +806,7 @@ fn check_bundle(given: &Given, bundle: &Path, out: &mut dyn Write) -> Result<i32
     std::fs::File::open(bundle)
         .and_then(|f| f.take(BUNDLE_MOST).read_to_end(&mut bytes))
         .with_context(|| format!("reading {}", bundle.display()))?;
-    let statement = serde_json::from_slice(&documents::statement_in(&bytes)?)
-        .context("the statement of the signed result")?;
-    SignedRun::of_statement(statement)?.is_of(&given.of())?;
+    SignedRun::of_statement(&documents::statement_in(&bytes)?)?.is_of(&given.of())?;
     bundled_run(&given.pool.signer, &bytes)?;
     writeln!(
         out,
@@ -1367,7 +1380,7 @@ fn record(s: &Sluice<'_>, to: &Recorded<'_>, handed: &Handed) -> Result<Vec<Stri
         Ok(got) => {
             let run = &got.run;
             let signed = run.signed();
-            let why = match &run.unstarted {
+            let why = match &run.told.unstarted {
                 Some(Unstarted::Failed(f)) => format!("{COULD_NOT_START}{}", f.words),
                 Some(Unstarted::Settings(refused)) => settings_words(refused),
                 None if signed.is_empty() => NOTHING_SIGNED.into(),
@@ -1375,7 +1388,7 @@ fn record(s: &Sluice<'_>, to: &Recorded<'_>, handed: &Handed) -> Result<Vec<Stri
             };
             (
                 signed,
-                run.left.clone(),
+                run.told.left.clone(),
                 why,
                 run.unsigned(),
                 run.report(),
@@ -1613,11 +1626,18 @@ mod tests {
                 claim,
                 ..given.ran(&none)
             };
-            let run = run_of(ran, Vec::new(), None, &sluice_core::SystemClock);
+            let run = run_of(
+                ran,
+                "x86_64-linux".into(),
+                Vec::new(),
+                None,
+                &sluice_core::SystemClock,
+            );
             let signed = SignedRun::unstarted(run, &given.start.run, why);
-            let payload = base64::engine::general_purpose::STANDARD
-                .encode(signed.statement().unwrap().to_string());
+            let payload =
+                base64::engine::general_purpose::STANDARD.encode(signed.to_sign().unwrap());
             let held = serde_json::json!({
+                "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
                 "dsseEnvelope": {
                     "payload": payload,
                     "payloadType": "application/vnd.in-toto+json",

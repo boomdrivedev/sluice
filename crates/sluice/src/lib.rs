@@ -1882,7 +1882,7 @@ pub enum JobCommand {
     /// of the run's revision bears out, running nothing of it, push the
     /// files of the checks that passed by the `[cache]` push that the policy
     /// names at the commit the workflow runs from, `GITHUB_SHA`, in a checkout
-    /// of that commit, and write the subjects and the predicate that sluice's
+    /// of that commit, and write the statement that sluice's
     /// action signs to --out. A run that could not start is signed too, with why.
     /// It fails, writing nothing to sign, where the artifact is not in its
     /// form, the run's base is no revision of the branch, or the push fails.

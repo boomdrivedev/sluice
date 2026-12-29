@@ -4,8 +4,11 @@
 
 use std::collections::BTreeMap;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde_json::{json, Value};
 use sluice_events::v8::{self, RunFinishedCheckResultsItem as Item};
 use sluice_seams::{Brought, CheckFigures, Enforced, Network, Outcome, Rev, SignedRun, Source};
 
@@ -317,6 +320,24 @@ pub(super) fn tests_of(c: &Item, files: &dyn Files) -> Option<RecordedTests> {
     }))
 }
 
+/// The version of Sigstore's bundle in whose terms an event holds the
+/// material of a signature.
+const BUNDLE: &str = "application/vnd.dev.sigstore.bundle.v0.3+json";
+
+/// `material` as the field `sigstore_bundle` of an event holds it: base64 of
+/// a bundle without its envelope, whose parts are the event's other fields.
+pub fn proof_of(material: &Value) -> String {
+    let bundle = json!({ "mediaType": BUNDLE, "verificationMaterial": material });
+    STANDARD.encode(bundle.to_string())
+}
+
+/// The material that [`proof_of`] wrote; `None` where there is none to read,
+/// so the signature has nothing that bears it out.
+fn material_in(proof: &str) -> Option<Value> {
+    let bundle: Value = serde_json::from_slice(&STANDARD.decode(proof).ok()?).ok()?;
+    bundle.get("verificationMaterial").cloned()
+}
+
 /// The signed results that `e` holds, with its one signature.
 pub fn signed_of(e: &v8::RunResultSigned) -> SignedRun {
     SignedRun {
@@ -324,7 +345,7 @@ pub fn signed_of(e: &v8::RunResultSigned) -> SignedRun {
         payload_type: e.payload_type.clone(),
         payload: e.payload.clone(),
         signatures: vec![(e.key_id.clone(), e.signature.clone())],
-        bundle: e.sigstore_bundle.clone(),
+        material: e.sigstore_bundle.as_deref().and_then(material_in),
     }
 }
 
@@ -397,7 +418,7 @@ pub fn agent_run(
                 payload: run.payload.clone(),
                 key_id: key_id.clone(),
                 signature: signature.clone(),
-                sigstore_bundle: run.bundle.clone(),
+                sigstore_bundle: run.material.as_ref().map(proof_of),
                 claim_event_id: None,
             }));
         }
@@ -523,6 +544,20 @@ mod tests {
         }
     }
 
+    /// The material of a workflow's signature reads back from what an event
+    /// holds of it, and a proof with one character changed is another, or none.
+    #[test]
+    fn a_signatures_material_reads_back_from_its_event() {
+        let material = json!({ "certificate": { "rawBytes": "AA==" } });
+        let proof = proof_of(&material);
+        assert_eq!(material_in(&proof), Some(material.clone()));
+        let held: Value = serde_json::from_slice(&STANDARD.decode(&proof).unwrap()).unwrap();
+        assert_eq!(held["mediaType"], BUNDLE);
+        assert_eq!(held.as_object().unwrap().len(), 2);
+        assert_eq!(material_in("no base64"), None);
+        assert_eq!(material_in(&STANDARD.encode("{}")), None);
+    }
+
     /// An agent's own run is read back as the results that it found, each
     /// under the executor that the policy trusts by name, and beside each
     /// signature of it.
@@ -534,7 +569,7 @@ mod tests {
             payload: "e30=".into(),
             signatures: vec![(Some("studio".into()), "c2ln".into())],
 
-            bundle: None,
+            material: None,
         };
         let of = AgentRun {
             repository: "o/r",

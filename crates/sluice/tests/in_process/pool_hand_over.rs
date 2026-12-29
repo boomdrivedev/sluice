@@ -402,8 +402,8 @@ impl Pooled {
 
     /// What the sign job wrote to sign.
     fn signed(&self) -> SignedRun {
-        let bytes = std::fs::read(self.dir.join("sign/predicate.json")).unwrap();
-        serde_json::from_slice(&bytes).unwrap()
+        let bytes = std::fs::read(self.dir.join("sign/statement.json")).unwrap();
+        SignedRun::of_statement(&bytes).unwrap()
     }
 
     /// The lead's round over a pool whose sign job left `signed`.
@@ -478,6 +478,8 @@ pub(crate) fn bundle(run: &SignedRun) -> Vec<u8> {
     let statement = serde_json::to_vec(&run.statement().unwrap()).unwrap();
     let payload = base64::engine::general_purpose::STANDARD.encode(statement);
     let bundle = serde_json::json!({
+        "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+        "verificationMaterial": { "certificate": { "rawBytes": "AA==" } },
         "dsseEnvelope": {
             "payloadType": "application/vnd.in-toto+json",
             "payload": payload,
@@ -773,7 +775,7 @@ fn a_pools_result_counts_after_work_landed_while_its_job_ran() {
         assert_eq!(p.f.world.launches().len(), 3, "each combination has a job");
         let on = p.f.world.tip("main");
         let (ahead, behind) = (runs(&mut p, 1), runs(&mut p, 2));
-        assert_eq!(behind.since.as_ref(), Some(&on));
+        assert_eq!(behind.told.since.as_ref(), Some(&on));
 
         let docs = [("docs/guide.md", Some("guide"))];
         let head = p.f.world.work(&on, &docs);
@@ -799,8 +801,8 @@ fn a_pools_result_counts_after_work_landed_while_its_job_ran() {
         };
         behind.is_of(&of).unwrap();
         let (mut by, mut against) = (behind.clone(), behind.clone());
-        by.base = root.clone();
-        against.since = Some(root);
+        by.told.base = root.clone();
+        against.told.since = Some(root);
         assert!(by.is_of(&of).is_err() && against.is_of(&of).is_err());
 
         let said = p.lead_records(Ok(behind));
@@ -834,12 +836,12 @@ fn after(p: &Pooled, signed: SignedRun) -> Vec<Vec<String>> {
 #[test]
 fn a_tag_that_a_pools_job_was_cut_off_before_lands_nothing() {
     support::in_kit(|kit| {
-        let missing = |s: &mut SignedRun| s.missing = vec!["a:slow".into()];
+        let missing = |s: &mut SignedRun| s.told.missing = vec!["a:slow".into()];
         let (p, tip, signed) = cut_off(&kit, "cut-missing", missing);
         assert_eq!(after(&p, signed), [["a:slow"]]);
         assert_eq!(p.f.world.tip("main"), tip, "nothing lands");
 
-        let late = |s: &mut SignedRun| s.timed_out = true;
+        let late = |s: &mut SignedRun| s.told.timed_out = true;
         let (p, tip, signed) = cut_off(&kit, "cut-late", late);
         assert_eq!(after(&p, signed), [["#gate", "#slow"]]);
         assert_eq!(p.f.world.tip("main"), tip, "nothing lands");
@@ -853,7 +855,7 @@ fn a_tag_that_a_pools_job_was_cut_off_before_lands_nothing() {
 #[test]
 fn a_pools_job_that_signs_nothing_each_time_ends_after_three() {
     support::in_kit(|kit| {
-        let missing = |s: &mut SignedRun| s.missing = vec!["a:slow".into()];
+        let missing = |s: &mut SignedRun| s.told.missing = vec!["a:slow".into()];
         let (p, tip, first) = cut_off(&kit, "cut-each-time", missing);
         let mut held = after(&p, first.clone());
         for n in 2..=3 {
@@ -863,7 +865,7 @@ fn a_pools_job_that_signs_nothing_each_time_ends_after_three() {
             let mut again = first.clone();
             again.run.results.clear();
             again.run.claim = Some(launches[n - 1].claim.clone());
-            again.checks = launches[n - 1].checks.clone();
+            again.told.checks = launches[n - 1].checks.clone();
             held = after(&p, again);
         }
         assert_eq!(held, Vec::<Vec<String>>::new());
@@ -920,13 +922,16 @@ fn a_sign_job_drops_what_the_run_cannot_bear() {
         let signed = p.signed();
         let results: Vec<_> = signed.run.results.iter().map(|r| &r.check).collect();
         assert_eq!(results, ["a:test"]);
-        let left: Vec<_> = signed.left.iter().map(|n| &n.task).collect();
+        let left: Vec<_> = signed.told.left.iter().map(|n| &n.task).collect();
         assert_eq!(left, ["b:test"]);
         let key = &signed.run.results[0].key;
-        assert_eq!(
-            std::fs::read_to_string(p.dir.join("sign/subjects")).unwrap(),
-            format!("{key}  a:test@macos-arm64\n")
-        );
+        let statement = std::fs::read(p.dir.join("sign/statement.json")).unwrap();
+        let statement: serde_json::Value = serde_json::from_slice(&statement).unwrap();
+        let subject = &statement["subject"];
+        assert_eq!(subject.as_array().unwrap().len(), 1);
+        assert_eq!(subject[0]["name"], "a:test@macos-arm64");
+        assert_eq!(subject[0]["digest"]["sha256"], **key);
+        assert_eq!(signed.run.platform, sluice::instance::this_platform());
 
         std::fs::remove_dir_all(p.dir.join("sign")).unwrap();
         p.start.run.base = p.start.run.revision.clone();
@@ -935,7 +940,7 @@ fn a_sign_job_drops_what_the_run_cannot_bear() {
             format!("{why:#}").contains("no revision of main"),
             "{why:#}"
         );
-        assert!(!p.dir.join("sign/predicate.json").exists());
+        assert!(!p.dir.join("sign/statement.json").exists());
     });
 }
 
@@ -977,8 +982,7 @@ fn a_failed_step_voids_the_run() {
         let why = p.job_sign().expect_err("the push fails");
         let why = format!("{why:#}");
         assert!(why.contains("pushing the run's files: false "), "{why}");
-        assert!(!p.dir.join("sign/predicate.json").exists());
-        assert!(!p.dir.join("sign/subjects").exists());
+        assert!(!p.dir.join("sign/statement.json").exists());
         let pushed = p.f.world.made_places().last().cloned().unwrap();
         assert!(pushed.ends_with("/push"), "{pushed}");
         assert!(p.f.world.released_places().contains(&pushed));
@@ -1054,7 +1058,7 @@ fn a_sign_job_signs_no_run_of_another_runner() {
             p.start.runner = started.into();
             let why = format!("{:#}", p.job_sign().unwrap_err());
             assert!(why.contains("macos-26"), "{name}: {why}");
-            assert!(!p.dir.join("sign/predicate.json").exists(), "{name}");
+            assert!(!p.dir.join("sign/statement.json").exists(), "{name}");
         }
         // A pool that the workflow's own commit does not name.
         for (name, runner, signs) in [
@@ -1064,8 +1068,8 @@ fn a_sign_job_signs_no_run_of_another_runner() {
             let of_x = on(runner).replace("[pools.forge]", "[pools.other]");
             let p = Pooled::of_pool(&kit, name, POLICY, &of_x, "other");
             let signed = p.job_sign();
-            let predicate = p.dir.join("sign/predicate.json").exists();
-            assert_eq!((signed.is_ok(), predicate), (signs, signs), "{name}");
+            let statement = p.dir.join("sign/statement.json").exists();
+            assert_eq!((signed.is_ok(), statement), (signs, signs), "{name}");
             let why = signed.map_or_else(|e| format!("{e:#}"), |_| String::new());
             assert_eq!(
                 why.contains("names the runner ubuntu-24.04"),
@@ -1113,8 +1117,8 @@ fn a_sign_job_installs_the_setup_of_the_commit_its_workflow_runs_from() {
 
 /// satisfies: `the-leading-host-records-a-pools-signed-result@493f8781b50e`:
 /// the lead ends the run from the signed result alone, and keeps in the
-/// store the signed result whole, so that its bundle is there again from the
-/// record alone. A sign job that ended with success and left none
+/// store the signed result whole, so that its envelope is there again from
+/// the record alone. A sign job that ended with success and left none
 /// that counts ends the run with no outcome, saying why.
 #[test]
 fn the_lead_records_a_signed_result_whole() {
@@ -1140,9 +1144,8 @@ fn the_lead_records_a_signed_result_whole() {
         };
         let left = bundle(&signed);
         assert_eq!(run.signer, "forge");
-        let whole = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).unwrap();
-        let again = sluice::signing::runs::bundle_of(run).unwrap();
-        assert_eq!(whole(again.as_bytes()), whole(&left));
+        let proof = serde_json::json!({ "certificate": { "rawBytes": "AA==" } });
+        assert_eq!(run.material, Some(proof));
         assert_eq!(run.signatures, [(None, "c2lnbmVk".to_string())]);
         let statement = sluice::pool_hand_over::statement_in(&left).unwrap();
         let payload = base64::engine::general_purpose::STANDARD.decode(&run.payload);

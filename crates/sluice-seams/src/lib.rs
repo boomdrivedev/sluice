@@ -3539,9 +3539,9 @@ pub struct SignedRun {
     pub payload: String,
     /// Each signature, with the key that made it where the signer names it.
     pub signatures: Vec<(Option<String>, String)>,
-    /// The Sigstore bundle that proves the signature of a workflow, as base64
-    /// of its JSON without its envelope, whose parts are the fields here.
-    pub bundle: Option<String>,
+    /// What proves the signature of a workflow, Sigstore's verification
+    /// material; `None` for a key's.
+    pub material: Option<serde_json::Value>,
 }
 
 /// A decision that waits for the order of its store, which the cloud gives.

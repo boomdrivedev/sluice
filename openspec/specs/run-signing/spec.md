@@ -222,9 +222,10 @@ C.6; record 0093 as amended 2026-11-13).
 
 ### Requirement: A forge signer signs keylessly
 
-A `github` signer's run record SHALL be a sigstore bundle whose envelope
-is the run's statement, signed with the sign job's workload identity
-through the sigstore instance GitHub uses for the repository: the
+A `github` signer's run record SHALL be the envelope of the run's
+statement, signed with the sign job's workload identity, with Sigstore's
+verification material beside the signature. It is signed through the
+sigstore instance GitHub uses for the repository: the
 public-good instance for a public repository, GitHub's own for a
 private one (78, 141).
 
@@ -248,7 +249,7 @@ private one (78, 141).
 ### Requirement: Every host verifies a keyless record from the records alone
 
 Every host that reads a `github` signer's record SHALL verify it from the
-bundle and the trusted roots sluice carries, calling no service, and
+envelope, its signature's material and the trusted roots sluice carries, calling no service, and
 SHALL count it only when the certificate's workflow, ref, repository and
 issuer match `[signers.<name>] github` at the branch's revision (78, 79).
 
@@ -480,8 +481,8 @@ key is recorded` and before every other why.
   `crates/sluice-core/src/verdict.rs`)
 
 ### Requirement: A signed run names each file of a check by the check's key
-A result in a signed run SHALL name its files in `files`, each by its
-name with the SHA-256 of its bytes. The name SHALL be the result's key,
+A check of a signed run SHALL name each file that it made as a subject
+after its own, by the file's name with the SHA-256 of its bytes. The name SHALL be the result's key,
 alone or followed by `.` and an ending, in ASCII letters, digits, `.`,
 `_` and `-`. A run that names a file in another form SHALL count for
 nothing (`a-pass-names-the-digest-of-each-file-its-check-made@57ec1c98b5a8`).
@@ -491,7 +492,7 @@ nothing (`a-pass-names-the-digest-of-each-file-its-check-made@57ec1c98b5a8`).
 - **THEN** sluice reads the run, with that file and digest on `cli:build`
 
 #### Scenario: A file named for another check's key
-- **WHEN** `cli:build`'s result names a file whose name starts with the key of `cli:dist`, and the file's subject says the same
+- **WHEN** the subject after `cli:build`'s is a file whose name starts with the key of `cli:dist`
 - **THEN** the run counts for nothing, and the warning names `cli:build` and the file
 
 #### Scenario: A name or a digest in another form
@@ -499,22 +500,19 @@ nothing (`a-pass-names-the-digest-of-each-file-its-check-made@57ec1c98b5a8`).
 - **THEN** the run counts for nothing, and the warning names the check and the file
 
 ### Requirement: A signed run's subjects are its checks and their files
-A signed run's subjects SHALL be, for each result in order, its check's
-and then one per file it names, in the byte order of the names, named as
-the file is, with the file's digest. A run with any other subjects SHALL
-count for nothing.
+A signed run's subjects SHALL be, for each check in order, the check's
+own, named `<check>@<system>` with its key, and then one per file it made,
+in the byte order of the names, with the file's digest. A run with any
+other subjects SHALL count for nothing. A run with no result SHALL have its
+claim as its one subject, by the SHA-256 of the claim's text.
 
 #### Scenario: A name that is neither a check nor a file of one
-- **WHEN** a signed run has one more subject, `notes.txt`, which none of its results names
-- **THEN** the run counts for nothing, each of its checks reads as missing, and the reading process's warning says that its subjects are not its results
+- **WHEN** a signed run has one more subject, `notes.txt`
+- **THEN** the run counts for nothing, each of its checks reads as missing, and the reading process's warning names `notes.txt`
 
-#### Scenario: A subject whose digest is not the result's
-- **WHEN** a result names a file with one digest, and the file's subject holds another
-- **THEN** the run counts for nothing
-
-#### Scenario: A file with no subject
-- **WHEN** a result names a file, and the statement has no subject for it, or has it before its check's
-- **THEN** the run counts for nothing
+#### Scenario: A file before its check
+- **WHEN** a signed run's first subject is a file
+- **THEN** the run counts for nothing (`a_files_subject_out_of_its_place_is_refused` in `crates/sluice/src/signing/statement.rs`)
 
 ### Requirement: Only a check that ran and passed names files
 A result that failed, or that the task runner replayed, SHALL name no
@@ -531,11 +529,12 @@ SHALL count for nothing
 - **THEN** the run counts for nothing, and the warning names `site:archive`
 
 #### Scenario: One file named by two results
-- **WHEN** two results of a signed run hold one key and both name `<key>.tar.gz`
+- **WHEN** two checks of a signed run hold one key and both have the subject `<key>.tar.gz`
 - **THEN** the run counts for nothing, and the warning names the file
 
 ### Requirement: A signed run says whether it pushed its files
-A signed run in which a result names a file SHALL say in `pushed` whether
+A signed run in which a check names a file SHALL say in the annotation
+`pushed` of its executor whether
 the run pushed the files its results name, `true` or `false`. A run whose
 results name no file SHALL have no `pushed`. A run that breaks either
 SHALL count for nothing
@@ -677,12 +676,11 @@ for a signer of the same name SHALL count for nothing on it.
 ### Requirement: Each run record is a signed statement
 
 Every result recorded on a branch with signers and a remote SHALL be an
-in-toto statement in a DSSE envelope: a subject per check, its key and
-system, and per file it names, its contents the outcome, the claims, the
-combination, the claim it ran under and the time. An `ssh` signer SHALL
-sign with its SSH key and a `github` signer keylessly, as a sigstore
-bundle holding the envelope. A record whose signature sluice cannot
-verify SHALL count for nothing.
+in-toto statement in a DSSE envelope. An `ssh` signer SHALL sign with its SSH
+key and a `github` signer keylessly. The envelope SHALL have one form for
+both: the payload once, and each signature with its `signer` and, where a
+workflow made it, its `material`, Sigstore's verification material. A record
+whose signature sluice cannot verify SHALL count for nothing.
 
 #### Scenario: A box's result
 
@@ -695,10 +693,82 @@ verify SHALL count for nothing.
 
 - **WHEN** the pool's sign job signs a pass of `cli:build` on
   `macos-arm64`, and the host that leads the branch records it
-- **THEN** the record names by its digest a sigstore bundle whose
-  envelope is the same statement, signed with the sign job's keyless
-  identity (`a_keyless_bundle_holds_the_runs_statement` in
+- **THEN** the record is the same envelope of the same kind of statement,
+  signed with the sign job's keyless identity, the signature's material
+  beside it (`a_workflows_bundle_becomes_the_one_envelope` in
   `crates/sluice/src/profiles/github/keyless.rs`)
+
+### Requirement: A signed run is in-toto's Test Result
+
+A signed run's statement SHALL be of in-toto's own kind
+`https://in-toto.io/attestation/test-result/v0.1`
+(`every-record-a-signer-signs-is-a-kind-from-in-totos-catalogue@f002c5157e5b`).
+`passedTests` and `failedTests` SHALL name the checks that ran. A replayed
+check SHALL be in neither, and its subject SHALL have the annotation
+`replayed`. `result` SHALL be `PASSED` where a check is named and none
+failed, else `FAILED`.
+
+#### Scenario: A run with a replay
+
+- **WHEN** a run's `cli:build` passed, its `cli:test` failed and its
+  `site:archive` was replayed
+- **THEN** its statement lists the first as passed and the second as failed,
+  and the third's subject alone says that it was replayed
+  (`a_run_is_in_totos_test_result` in
+  `crates/sluice/src/signing/statement.rs`)
+
+#### Scenario: A run that found nothing
+
+- **WHEN** a pool's run could not start
+- **THEN** its statement's `result` is `FAILED`, since no check passed
+  (`a_result_is_passed_only_where_something_passed` in
+  `crates/sluice/src/signing/statement.rs`)
+
+### Requirement: A signed run's configuration is its combination and its executor
+
+A signed run's `configuration` SHALL have one entry `combination`, the
+revision as `gitCommit` with its branch, and one entry `executor`, its kind
+as `content`. The executor's annotations SHALL hold the signer's claims, the
+limits, the claim it ran under and the time. They SHALL name in `platform`
+the system that the run was on by Nix's name for it, beside the policy's own
+name in `system`.
+
+#### Scenario: A run on a Mac
+
+- **WHEN** a host with Apple silicon signs a run on `macos-arm64`
+- **THEN** the executor has `platform` `aarch64-darwin` and `system`
+  `macos-arm64`
+
+### Requirement: sluice reads one form of a signed run
+
+sluice SHALL read a signed run in the form that it writes and in no other
+(`until-an-outside-account-holds-data-each-tool-reads-only-the-newest-format@f1f4d796bb82`).
+A run in another form, and one whose subjects, lists, `result` and
+annotations contradict one another, SHALL count for nothing, with why in the
+reading process's warning. A field, an annotation, a digest or an entry of
+`configuration` that sluice does not know SHALL be passed over.
+
+#### Scenario: A pass that the store holds in another form
+
+- **WHEN** a run replays `cli:build`, and the only pass of its key is signed
+  in a statement of another kind
+- **THEN** that pass counts for nothing, and `cli:build` runs once more
+
+#### Scenario: A statement that contradicts itself
+
+- **WHEN** a signed run lists `cli:test` as passed and as failed, or marks a
+  check as replayed and lists it
+- **THEN** the run counts for nothing
+  (`a_statement_that_contradicts_itself_is_refused` in
+  `crates/sluice/src/signing/statement.rs`)
+
+#### Scenario: A field that sluice does not know
+
+- **WHEN** a signed run has a `url`, and an annotation on a check that sluice
+  does not know
+- **THEN** each of its results counts as it does without them
+  (`what_sluice_does_not_know_is_passed_over` in
+  `crates/sluice/src/signing/statement.rs`)
 
 ### Requirement: A run past one statement is signed in several
 
@@ -777,7 +847,7 @@ core.41).
 ### Requirement: A run counts the same whether or not it names its files
 
 sluice SHALL count each result of a signed run that names files as it
-counts the same result in the same run with no `files` and no `pushed`,
+counts the same result in the same run with no file and no `pushed`,
 whether the run pushed them or not and whether the policy names a push
 or not. A signed run MAY hold neither.
 
@@ -800,9 +870,9 @@ or not. A signed run MAY hold neither.
 - **WHEN** the lead records a pool's signed run that names its files,
   under the claim that holds the run
 - **THEN** the run ends with the outcomes the signed run holds, and its
-  bundle is kept byte for byte
+  statement is kept byte for byte
 
 #### Scenario: A run that names no files
 
-- **WHEN** a host reads a signed run with no `files` and no `pushed`
+- **WHEN** a host reads a signed run with no file and no `pushed`
 - **THEN** it reads its results as those of any run

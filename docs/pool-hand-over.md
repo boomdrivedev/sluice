@@ -98,12 +98,13 @@ one day. It holds these names and no other:
 | `proof/` | what proves the checks' keys, in the form of the check profile |
 | `files/` | the files that the passed checks made, each named by its check's key, alone or followed by `.` and an ending |
 
-`hand-over.json` holds the claim and the run's end. A run that ran holds
-its report. A check that failed is a result, and fails no step:
+`hand-over.json` holds the claim, the system of the job's machine by Nix's
+name for it, and the run's end. A run that ran holds its report. A check that failed is a result, and fails no step:
 
 ```json reported
 {
   "claim": "pool/github/12-4f2c9e1b7a30",
+  "platform": "x86_64-linux",
   "end": {
     "reported": {
       "tasks": [
@@ -156,6 +157,7 @@ said:
 ```json unstarted
 {
   "claim": "pool/github/12-4f2c9e1b7a30",
+  "platform": "x86_64-linux",
   "end": {
     "unstarted": {
       "failed": {
@@ -172,6 +174,7 @@ A run whose tree fails the settings check holds what was refused:
 ```json refused
 {
   "claim": "pool/github/12-4f2c9e1b7a30",
+  "platform": "x86_64-linux",
   "end": {
     "unstarted": {
       "settings": [
@@ -218,8 +221,8 @@ sluice takes it apart.
 3. Where the policy at `GITHUB_SHA` names a push of the files, it runs that
    command in a checkout of that commit. A push that fails fails the job. Where the policy names none,
    the result names no file.
-4. The action signs the statement below, from the files `subjects`,
-   `predicate.json` and `predicate-type` that sluice writes.
+4. The action signs the statement below: the bytes of the one file
+   `statement.json` that sluice writes, as they are.
 5. sluice reads the bundle that the action made, and fails the job where
    it is of another run, or too large for a record of the store.
 6. The action leaves the bundle as the artifact `sluice-signed`.
@@ -232,8 +235,13 @@ claim.
 
 ## 4. The signed result
 
-The statement is an in-toto statement of the type that every signed result
-of sluice's has. It names a subject for each result and for each file. It
+The statement is an in-toto statement of the kind that every signed result
+of sluice's has, in-toto's
+[Test Result](https://github.com/in-toto/attestation/blob/main/spec/predicates/test-result.md).
+It names a subject for each check, with its key, and one for each file, after
+its check's. A check that ran is in `passedTests` or in `failedTests`. One that
+was replayed is in neither, and its subject has the annotation `replayed`.
+`result` is `PASSED` where a check is named and none failed. The statement
 holds at most 1,024 subjects and 150,000 bytes; a larger one is not signed,
 and the job fails.
 
@@ -245,6 +253,10 @@ and the job fails.
       "name": "cli:build@linux-x64",
       "digest": {
         "sha256": "44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66"
+      },
+      "annotations": {
+        "took_ms": 41000,
+        "attempts": 1
       }
     },
     {
@@ -257,59 +269,72 @@ and the job fails.
       "name": "cli:test@linux-x64",
       "digest": {
         "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
-      }
-    }
-  ],
-  "predicateType": "https://agentplot.github.io/sluice/run/v1",
-  "predicate": {
-    "results": [
-      {
-        "check": "cli:build",
-        "key": "44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66",
-        "outcome": "pass",
-        "files": {
-          "44575cf5b28512d75644bf54a517dcef304ff809fd511747621b4d64f19aac66.tar.gz": "e0ee8bb50685e05fa0f47ed04203ae953fdfd055f5bd2892ea186504254f8c3a"
-        },
-        "took_ms": 41000,
-        "attempts": 1
       },
-      {
-        "check": "cli:test",
-        "key": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
-        "outcome": "fail",
+      "annotations": {
         "took_ms": 9000,
         "attempts": 1
       }
-    ],
-    "claims": {
-      "executor": "open",
-      "confined": false,
-      "system": "linux-x64"
-    },
-    "branch": "main",
-    "combination": "4f2c9e1b7a30d5c86e0f1a2b3c4d5e6f70819203",
-    "claim": "pool/github/12-4f2c9e1b7a30",
-    "at": "2026-12-25T12:00:00Z",
-    "checks": [
-      "cli:build",
-      "cli:test"
-    ],
-    "base": "0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901",
-    "since": "0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901",
-    "pushed": true,
-    "left": [
+    }
+  ],
+  "predicateType": "https://in-toto.io/attestation/test-result/v0.1",
+  "predicate": {
+    "result": "FAILED",
+    "configuration": [
       {
-        "task": "cli:lint",
-        "reason": "its run did not hold it",
-        "key": "da966368ea663ea591cb8252f53a8e9c266b4f5110c97322acf005371858952c"
+        "name": "combination",
+        "digest": {
+          "gitCommit": "4f2c9e1b7a30d5c86e0f1a2b3c4d5e6f70819203"
+        },
+        "annotations": {
+          "branch": "main"
+        }
+      },
+      {
+        "name": "executor",
+        "content": "b3Blbg==",
+        "annotations": {
+          "platform": "x86_64-linux",
+          "system": "linux-x64",
+          "confined": false,
+          "claim": "pool/github/12-4f2c9e1b7a30",
+          "at": "2026-12-25T12:00:00Z",
+          "pushed": true,
+          "checks": [
+            "cli:build",
+            "cli:test"
+          ],
+          "base": "0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901",
+          "since": "0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901",
+          "left": [
+            {
+              "task": "cli:lint",
+              "reason": "its run did not hold it",
+              "key": "da966368ea663ea591cb8252f53a8e9c266b4f5110c97322acf005371858952c"
+            }
+          ]
+        }
       }
+    ],
+    "passedTests": [
+      "cli:build@linux-x64"
+    ],
+    "warnedTests": [],
+    "failedTests": [
+      "cli:test@linux-x64"
     ]
   }
 }
 ```
 
-Beside the results, the predicate holds what the leading host needs of the
-run, so that it reads no report:
+`configuration` has the two entries `combination`, the revision under test, and
+`executor`, whose `content` is the executor's kind in base64. The annotations of
+`executor` say what the signer claims of the run: its `platform` by Nix's name,
+its `system` by the policy's, `confined`, what the executor held it to
+(`memory_bytes`, `network`, `docker` and `grant`), its `claim`, `at`, and
+`pushed` where a check names a file.
+
+Beside those, the annotations of `executor` hold what the leading host needs of
+the run, so that it reads no report:
 
 - `checks`, `base` and `since`: what the run was given, as its start states it.
 - `left`: each check without a result, with why. Its words are cut at 200
@@ -342,30 +367,46 @@ claim's text:
       }
     }
   ],
-  "predicateType": "https://agentplot.github.io/sluice/run/v1",
+  "predicateType": "https://in-toto.io/attestation/test-result/v0.1",
   "predicate": {
-    "results": [],
-    "claims": {
-      "executor": "open",
-      "confined": false,
-      "system": "linux-x64"
-    },
-    "branch": "main",
-    "combination": "4f2c9e1b7a30d5c86e0f1a2b3c4d5e6f70819203",
-    "claim": "pool/github/12-4f2c9e1b7a30",
-    "at": "2026-12-25T12:00:00Z",
-    "checks": [
-      "cli:build",
-      "cli:test"
-    ],
-    "base": "0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901",
-    "since": "0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901",
-    "unstarted": {
-      "failed": {
-        "step": "setup",
-        "words": "the release holds no archive for linux-x64"
+    "result": "FAILED",
+    "configuration": [
+      {
+        "name": "combination",
+        "digest": {
+          "gitCommit": "4f2c9e1b7a30d5c86e0f1a2b3c4d5e6f70819203"
+        },
+        "annotations": {
+          "branch": "main"
+        }
+      },
+      {
+        "name": "executor",
+        "content": "b3Blbg==",
+        "annotations": {
+          "platform": "x86_64-linux",
+          "system": "linux-x64",
+          "confined": false,
+          "claim": "pool/github/12-4f2c9e1b7a30",
+          "at": "2026-12-25T12:00:00Z",
+          "checks": [
+            "cli:build",
+            "cli:test"
+          ],
+          "base": "0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901",
+          "since": "0d6a1c37e95b4f8820c1d3e5f7a9b1c3d5e7f901",
+          "unstarted": {
+            "failed": {
+              "step": "setup",
+              "words": "the release holds no archive for linux-x64"
+            }
+          }
+        }
       }
-    }
+    ],
+    "passedTests": [],
+    "warnedTests": [],
+    "failedTests": []
   }
 }
 ```
@@ -378,9 +419,31 @@ workflow run. The action names no retention, so the artifact stays for as long
 as the repository keeps its artifacts. An attempt that was started again
 leaves one of its own.
 
-A record of the store holds the bundle without its `dsseEnvelope`, as JSON in
-base64, in at most 64,000 characters. The sign job fails, with the number,
-where there are more. Nothing of a bundle is cleaned or cut.
+sluice reads the bundle into the one envelope that every signed result has,
+whether a key signed it or a workflow did: the payload once, and each signature
+with its signer. What proves a workflow's signature, the bundle's
+`verificationMaterial`, stands beside the signature as its `material`:
+
+```json
+{
+  "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLC…",
+  "payloadType": "application/vnd.in-toto+json",
+  "signatures": [
+    {
+      "sig": "MEUCIQDx…",
+      "signer": "forge",
+      "material": {
+        "certificate": { "rawBytes": "MIIG6zCC…" },
+        "tlogEntries": []
+      }
+    }
+  ]
+}
+```
+
+The event of the store holds the material in at most 64,000 characters of
+base64. The sign job fails, with the number, where there are more. Nothing of
+it is cleaned or cut.
 
 The leading host learns from GitHub that the workflow run ended with its sign
 job done. It reads the artifacts of that name as sluice's app, with the right
@@ -402,7 +465,7 @@ counts, the run ends with no outcome, and its record says why the newest does
 not.
 
 The leading host records the signed result whole with the run's end: the
-envelope in its parts, and the rest of the bundle beside them. So every
+envelope, with the material of its signature. So every
 computer checks the signature again from the store alone, and asks nobody.
 
 What GitHub answers in place of the artifact is in the branch's status from the

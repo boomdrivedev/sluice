@@ -18,49 +18,29 @@
 
 pub mod documents;
 
-use anyhow::{bail, Context, Result};
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
-use serde_json::Value;
+use anyhow::Result;
 
 use crate::profiles::github::keyless::{self, Identity};
+use crate::signing::dsse::IN_TOTO;
 
 pub use documents::{
     keep_files, results_of, unpack, FailedStart, HandOver, Of, RunEnd, RunInputs, SignedRun, Start,
-    ToSign, Unstarted, FILES, PROOF,
+    Told, Unstarted, FILES, PROOF,
 };
 
 /// The bytes of the statement that `bundle` holds, as they were signed. Its
 /// signature is not checked here: [`verified`] does.
 pub fn statement_in(bundle: &[u8]) -> Result<Vec<u8>> {
-    let bundle: Value = serde_json::from_slice(bundle).context("the signed result is no JSON")?;
-    let payload = bundle["dsseEnvelope"]["payload"]
-        .as_str()
-        .context("the signed result holds no statement")?;
-    STANDARD
-        .decode(payload)
-        .context("the statement of the signed result")
+    keyless::envelope_of("", bundle)?.payload_of(IN_TOTO)
 }
 
-/// The signed result `statement`: the signature in `bundle` is `signer`'s
-/// over exactly those bytes, and it is of the run `of`. Trust comes from
-/// the signature alone, and never from where the bundle lay or from a name
-/// in it.
-///
-/// The leading host reads both from the bundle that the sign job left.
-pub fn verified(
-    bundle: &[u8],
-    statement: &[u8],
-    signer: &Identity,
-    of: &Of<'_>,
-) -> Result<SignedRun> {
-    let text = std::str::from_utf8(bundle).context("the signed result is no text")?;
-    keyless::verify(text, signer)?;
-    if statement_in(bundle)? != statement {
-        bail!("the signature is over another statement than the one given");
-    }
-    let statement = serde_json::from_slice(statement).context("the statement is no JSON")?;
-    let signed = SignedRun::of_statement(statement)?;
+/// The signed result that `bundle` holds, which the sign job left: the
+/// signature in it is `signer`'s, and the run is `of`. Trust comes from the
+/// signature alone, and never from where the bundle lay or from a name in it.
+pub fn verified(bundle: &[u8], signer: &Identity, of: &Of<'_>) -> Result<SignedRun> {
+    let envelope = keyless::envelope_of(&signer.uri, bundle)?;
+    keyless::verify(&envelope, signer)?;
+    let signed = SignedRun::of_statement(&envelope.payload_of(IN_TOTO)?)?;
     signed.is_of(of)?;
     Ok(signed)
 }
@@ -69,6 +49,9 @@ pub fn verified(
 mod tests {
     use super::*;
 
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    use serde_json::Value;
     use sluice_seams::Rev;
 
     const PAGE: &str = include_str!("../../../../docs/pool-hand-over.md");
@@ -124,9 +107,10 @@ mod tests {
             sinces: start.run.since.as_slice(),
         };
         for name in ["statement", "statement-unstarted"] {
-            let signed = SignedRun::of_statement(value(name)).unwrap();
+            let signed = SignedRun::of_statement(example(name).as_bytes()).unwrap();
             signed.is_of(&of).unwrap();
-            assert_eq!(signed.statement().unwrap(), value(name), "{name}");
+            let written = serde_json::to_value(signed.statement().unwrap()).unwrap();
+            assert_eq!(written, value(name), "{name}");
         }
         use crate::profiles::github::actions::{BUNDLE, SIGNED_ARTIFACT};
         let named = format!("`{BUNDLE}` of the artifact `{SIGNED_ARTIFACT}`");
@@ -139,11 +123,15 @@ mod tests {
     fn a_statement_nobody_signed_is_no_result() {
         let statement = example("statement");
         let payload = STANDARD.encode(&statement);
-        let bundle = serde_json::json!({ "dsseEnvelope": {
-            "payloadType": "application/vnd.in-toto+json",
-            "payload": payload,
-            "signatures": [],
-        } });
+        let bundle = serde_json::json!({
+            "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+            "verificationMaterial": {},
+            "dsseEnvelope": {
+                "payloadType": "application/vnd.in-toto+json",
+                "payload": payload,
+                "signatures": [{ "sig": "c2ln" }],
+            },
+        });
         let revision = Rev::new("4f2c9e1b7a30d5c86e0f1a2b3c4d5e6f70819203");
         let of = Of {
             claim: "pool/github/12-4f2c9e1b7a30",
@@ -159,11 +147,11 @@ mod tests {
         let bundle = bundle.to_string();
         let held = statement_in(bundle.as_bytes()).unwrap();
         assert_eq!(held, statement.as_bytes());
-        assert!(verified(bundle.as_bytes(), &held, &signer, &of).is_err());
+        assert!(verified(bundle.as_bytes(), &signer, &of).is_err());
     }
 
-    /// A signature that verifies is over its own statement alone: another
-    /// statement beside it is refused, and so is one that is no pool's run.
+    /// A signature that verifies bears out the statement that it is over and
+    /// no other, and one that is no pool's run is refused.
     #[test]
     fn a_signature_bears_out_its_own_statement_alone() {
         let bundle = std::fs::read(
@@ -187,13 +175,15 @@ mod tests {
             bases: &[],
             sinces: &[],
         };
-        let refused = |statement: &[u8]| {
-            let e = verified(&bundle, statement, &signer, &of).unwrap_err();
+        let refused = |bundle: &[u8]| {
+            let e = verified(bundle, &signer, &of).unwrap_err();
             format!("{e:#}")
         };
-        let e = refused(example("statement").as_bytes());
-        assert!(e.contains("over another statement"), "{e}");
-        let e = refused(&statement_in(&bundle).unwrap());
+        let e = refused(&bundle);
         assert!(e.contains("no pool's run"), "{e}");
+        let mut other: Value = serde_json::from_slice(&bundle).unwrap();
+        other["dsseEnvelope"]["payload"] = STANDARD.encode(example("statement")).into();
+        let e = refused(other.to_string().as_bytes());
+        assert!(e.contains("does not verify"), "{e}");
     }
 }

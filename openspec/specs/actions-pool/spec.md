@@ -216,6 +216,18 @@ report only the keys the combination's tree bears out (78, 109).
   (`a_run_jobs_kept_proof_proves_its_keys_and_no_forged_one` in
   `crates/sluice/src/profiles/moon.rs`)
 
+### Requirement: The action signs the statement as sluice wrote it
+
+`sluice job sign` SHALL leave the run's whole statement in the one file
+`statement.json` of its folder, and sluice's action SHALL sign the bytes of
+that file as they are.
+
+#### Scenario: A statement with a replay
+
+- **WHEN** `sluice job sign` keeps a pass and a replay
+- **THEN** `statement.json` holds both subjects, the replay's with its mark,
+  and is all that the action reads
+
 ### Requirement: The host that leads the branch records a pool's run from its workflow run
 
 Before a branch's round, the host that leads it SHALL record each run of
@@ -1015,10 +1027,9 @@ GitHub, by whatever name, names the runner for that system.
 ### Requirement: A signed result is recorded whole
 
 The host SHALL record a signed result whole with the run's end: the
-parts of the envelope, and beside them the bundle without its
-`dsseEnvelope`, as JSON in base64. A landing SHALL verify it again from
-that record alone, on any computer. A bundle whose rest has more than
-64,000 characters SHALL be refused by the sign job, with the number, and
+envelope, and the material that proves its signature. A landing SHALL
+verify it again from that record alone, on any computer. A signature whose
+material takes more than 64,000 characters of the event SHALL be refused by the sign job, with the number, and
 by the host, which ends the run as `RunLost` with the reason
 `result_refused`. It SHALL never be cleaned or cut.
 
@@ -1027,7 +1038,7 @@ by the host, which ends the run as `RunLost` with the reason
 - **WHEN** a computer that never saw the artifact reads a signed result
   from the store's events, and then the same with one character of its
   proof changed
-- **THEN** the first verifies as the bundle itself does, and the second
+- **THEN** the first is the envelope that the bundle gave, and the second
   counts for nothing
   (`a_workflows_signature_is_verified_again_from_the_events_alone` in
   `crates/sluice/src/profiles/branch_git/tests.rs`)

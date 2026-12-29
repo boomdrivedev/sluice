@@ -13190,7 +13190,7 @@ fn job_run_hands_over_a_settings_refusal() {
 
         let signed = job_sign(&f, &claim, &dir, &out);
         assert!(signed.run.results.is_empty(), "{signed:?}");
-        assert_eq!(signed.unstarted, Some(Unstarted::Settings(refused)));
+        assert_eq!(signed.told.unstarted, Some(Unstarted::Settings(refused)));
         recorded_by_the_lead(&f, Ok(signed));
         ended_with_settings(&f);
     });
@@ -13232,8 +13232,8 @@ fn job_sign(
     let vars = [("GITHUB_SHA".to_string(), f.world.tip("main").to_string())];
     let (code, said) = sluice::caller::as_caller(vars.into(), || sluice(f, &args));
     assert_eq!(code, 0, "{said}");
-    let predicate = std::fs::read(sign.join("predicate.json")).unwrap();
-    serde_json::from_slice(&predicate).unwrap()
+    let statement = std::fs::read(sign.join("statement.json")).unwrap();
+    sluice::pool_hand_over::SignedRun::of_statement(&statement).unwrap()
 }
 
 /// The workflow run of the pool's newest job.
@@ -13254,8 +13254,7 @@ fn recorded_by_the_lead(
     said
 }
 
-/// `run` as the store holds it: what `forge` signed, with the rest of its
-/// bundle.
+/// `run` as the store holds it: what `forge` signed, with what proves it.
 fn as_stored(run: &sluice::pool_hand_over::SignedRun) -> sluice_seams::SignedRun {
     let bundle = crate::pool_hand_over::bundle(run);
     sluice::signing::runs::bundled_run("forge", &bundle).unwrap()
@@ -13363,7 +13362,7 @@ fn a_signed_run_that_names_its_files_is_recorded() {
             }
         }
         signed.run.pushed = Some(true);
-        let statement = signed.statement().unwrap();
+        let statement = serde_json::to_value(signed.statement().unwrap()).unwrap();
         let subjects = statement["subject"].as_array().unwrap();
         assert_eq!(subjects.len(), 3, "two checks and one file");
 
@@ -13481,6 +13480,7 @@ fn records_unstarted(f: &Fakes, kit: &weir_resident::kit::Kit, step: &str, words
     std::fs::create_dir_all(&ran).unwrap();
     let left = sluice::pool_hand_over::HandOver {
         claim: claim.clone(),
+        platform: "x86_64-linux".into(),
         end: could_not_start(step, words),
     };
     left.write(&ran).unwrap();
@@ -13888,7 +13888,7 @@ fn records_signing_nothing(f: &Fakes, kit: &weir_resident::kit::Kit, name: &str,
     let results = std::mem::take(&mut signed.run.results);
     if matches!(what, HandedOver::Report) {
         assert!(!results.is_empty(), "{signed:?}");
-        signed.missing = results.into_iter().map(|r| r.check).collect();
+        signed.told.missing = results.into_iter().map(|r| r.check).collect();
     }
     let said = recorded_by_the_lead(f, Ok(signed));
     assert!(said[0].starts_with(&format!("ended {claim}")), "{said:?}");

@@ -250,7 +250,7 @@ impl BranchGit {
             &run.payload_type,
             &run.payload,
             &run.signatures,
-            &run.bundle,
+            &run.material,
         ))?;
         let of = (
             crate::signing::sha256_hex(&signed),

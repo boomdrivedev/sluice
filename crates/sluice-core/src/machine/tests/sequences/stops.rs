@@ -630,7 +630,7 @@ fn signed(how: How) -> How {
         payload_type: "application/vnd.in-toto+json".into(),
         payload: format!("cGFydA{n}="),
         signatures: vec![(None, format!("c2ln{n}Q=="))],
-        bundle: None,
+        material: None,
     };
     report.signed = vec![statement(1), statement(2)];
     How::Reported(report)

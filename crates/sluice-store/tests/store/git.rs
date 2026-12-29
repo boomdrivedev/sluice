@@ -191,7 +191,7 @@ impl Git for FakeGit {
             payload: STANDARD.encode(lines),
             signatures: vec![(None, STANDARD.encode(format!("signed by {signer}")))],
 
-            bundle: None,
+            material: None,
         });
         Ok(run.collect())
     }

@@ -26,7 +26,7 @@ use crate::profiles::github::keyless::Identity;
 use crate::profiles::local_refs::LocalRefs;
 use crate::profiles::pushed_refs::fake::{commit_over, World, TRACKING};
 use crate::scratch_repo::ScratchRepo;
-use crate::signing::runs::{bundle_of, bundled_run, SignerKey};
+use crate::signing::runs::{bundled_run, envelope, SignerKey};
 
 const POLICY: &str = ".config/sluice.toml";
 
@@ -596,7 +596,7 @@ fn clone_at(world: &World, address: &str) -> ScratchRepo {
 
 /// A run that a `github` signer's workflow signed is verified from its record
 /// alone, by the identity that the branch's policy and remote name. One that
-/// holds no bundle counts for nothing, and so does every run where the remote
+/// holds no material counts for nothing, and so does every run where the remote
 /// is no repository on GitHub.
 #[test]
 fn a_github_signers_run_counts_only_with_its_own_bundle() {
@@ -622,12 +622,9 @@ fn a_github_signers_run_counts_only_with_its_own_bundle() {
         // recorded statement is of a package.
         let read = crate::signing::runs::verify("forge", &signers["forge"], &run);
         let said = format!("{:#}", read.unwrap_err());
-        assert!(
-            said.contains("the bundle's statement is no run's"),
-            "{said}"
-        );
+        assert!(said.contains("the signed statement is no run's"), "{said}");
         let unnamed = SignedRun {
-            bundle: None,
+            material: None,
             ..run.clone()
         };
         assert!(counted(&git, "main", &[unnamed]).is_empty());
@@ -646,11 +643,12 @@ fn a_github_signers_run_counts_only_with_its_own_bundle() {
 
 /// Each bundle that the forge tests hold goes into the store with the results
 /// of a run, and is verified again from the events that the store gives
-/// alone, as a computer that never saw its artifact does: it says what the
-/// bundle itself says. With one character of it changed it counts for nothing.
+/// alone, as a computer that never saw its artifact does: it is the envelope
+/// that the bundle gave. With one character of its certificate changed it
+/// counts for nothing.
 #[test]
 fn a_workflows_signature_is_verified_again_from_the_events_alone() {
-    use crate::profiles::github::keyless::verify;
+    use crate::profiles::github::keyless::{envelope_of, verify};
     use sluice_core::machine::log::results::{agent_run, signed_of, AgentRun};
     let public_good = Identity::workflow(
         "prefix-dev",
@@ -712,21 +710,24 @@ fn a_workflows_signature_is_verified_again_from_the_events_alone() {
                 *held.borrow_mut() = Some(signed_of(&event));
             });
             let read = held.into_inner().unwrap();
-            let whole = verify(&bundle, identity).map_err(|e| format!("{e:#}"));
+            let left = envelope_of("forge", bundle.as_bytes()).unwrap();
+            let again = envelope(&read);
+            assert_eq!(again, left, "{name}");
+            let whole = verify(&again, identity).map_err(|e| format!("{e:#}"));
             assert_eq!(whole.is_ok(), *counts, "{name}: {whole:?}");
-            let again = verify(&bundle_of(&read).unwrap(), identity);
-            assert_eq!(again.map_err(|e| format!("{e:#}")), whole, "{name}");
 
-            let proof = read.bundle.clone().unwrap();
-            let middle = proof.len() / 2;
-            let other = match proof.as_bytes()[middle] {
+            let mut material = read.material.clone().unwrap();
+            let certificate = &mut material["certificate"]["rawBytes"];
+            let mut bytes = certificate.as_str().expect("a certificate").to_string();
+            let middle = bytes.len() / 2;
+            let other = match bytes.as_bytes()[middle] {
                 b'A' => "B",
                 _ => "A",
             };
-            let mut changed = proof;
-            changed.replace_range(middle..=middle, other);
+            bytes.replace_range(middle..=middle, other);
+            *certificate = bytes.into();
             let changed = SignedRun {
-                bundle: Some(changed),
+                material: Some(material),
                 ..read
             };
             let key = SignerKey::Keyless(Some(identity.clone()));

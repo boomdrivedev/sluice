@@ -154,7 +154,8 @@ permission.
 
 Before the lead records a pool's signed result, it SHALL verify the
 whole bundle against the workflow that the pool's signer names. It SHALL
-then record the bundle whole in the branch's events. What the event says
+then record the statement and all that proves its signature in the
+branch's events. What the event says
 of the run SHALL equal what the bundle signed. Where the two differ, the
 result SHALL not count.
 

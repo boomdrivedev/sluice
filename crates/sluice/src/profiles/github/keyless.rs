@@ -2,31 +2,34 @@
 //! records alone.
 //!
 //! A pool's sign job signs its run's statement with the job's own identity,
-//! a short-lived certificate for the workflow and ref it ran from; the
-//! bundle it records holds the statement, the certificate and the
-//! transparency log's entry or a timestamp. A host verifies it against the
-//! trusted roots sluice carries, the public-good instance's for a bundle
+//! a short-lived certificate for the workflow and ref it ran from. The
+//! signature stands in the run's envelope with its material beside it: the
+//! certificate and the transparency log's entry or a timestamp. A host verifies it against the
+//! trusted roots sluice carries, the public-good instance's for a signature
 //! with a log entry and GitHub's for one with a timestamp and none, calling
 //! no service: a root GitHub rotates after sluice's release leaves new
-//! bundles unverified, missing and never a pass, until the next release
+//! signatures unverified, missing and never a pass, until the next release
 //! carries it. The certificate counts only when its identity is the
 //! signer's: `https://github.com/<owner>/<repo>/<workflow>@<ref>`, issued
 //! by GitHub's token service.
 
 use anyhow::{anyhow, bail, Context, Result};
-use base64::Engine as _;
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{json, Value};
 use sigstore_trust_root::{SigstoreInstance, TrustedRoot};
 use sigstore_verify::types::{Bundle, Sha256Hash, SignatureContent};
 use sigstore_verify::{verify as verify_bundle, VerificationPolicy};
 
+use crate::signing::dsse::{Envelope, Signature, IN_TOTO};
+
 /// The issuer of a GitHub Actions job's identity token.
 pub const GITHUB_ISSUER: &str = "https://token.actions.githubusercontent.com";
 
-/// The in-toto payload type a statement is signed under.
-const IN_TOTO: &str = "application/vnd.in-toto+json";
+/// The version of Sigstore's bundle that sluice's action leaves, and in whose
+/// terms the material of a signature is.
+const BUNDLE: &str = "application/vnd.dev.sigstore.bundle.v0.3+json";
 
-/// Whose signature a bundle must bear: the certificate's subject, a URI,
+/// Whose signature an envelope must bear: the certificate's subject, a URI,
 /// and its issuer, where one is asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
@@ -46,38 +49,82 @@ impl Identity {
     }
 }
 
-/// The in-toto statement a bundle's DSSE envelope holds, as signed, read
-/// without verifying anything.
-pub fn statement_of(bundle: &str) -> Result<Value> {
-    let v: Value = serde_json::from_str(bundle).context("reading a bundle")?;
-    let envelope = &v["dsseEnvelope"];
-    if !envelope.is_object() {
-        bail!("the bundle holds no DSSE envelope");
-    }
-    let kind = envelope["payloadType"].as_str().unwrap_or_default();
-    if kind != IN_TOTO {
-        bail!("the bundle's envelope holds {kind:?}, not an in-toto statement");
-    }
-    let payload = envelope["payload"]
-        .as_str()
-        .ok_or_else(|| anyhow!("the bundle's envelope holds no payload"))?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(payload)
-        .context("decoding the bundle's payload")?;
-    serde_json::from_slice(&bytes).context("reading the bundle's statement")
+/// A bundle that sluice's action left, before any of it is trusted.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Left {
+    media_type: String,
+    verification_material: Value,
+    dsse_envelope: LeftEnvelope,
 }
 
-/// `bundle` verified against the roots sluice carries, its certificate's
-/// identity `identity`: its statement, where it verifies; otherwise why it
-/// counts for nothing, naming the identity it carried. A bundle with a
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LeftEnvelope {
+    payload: String,
+    payload_type: String,
+    signatures: Vec<LeftSignature>,
+}
+
+#[derive(Deserialize)]
+struct LeftSignature {
+    sig: String,
+}
+
+/// The envelope of `bundle`, whose one signature is `signer`'s, with the
+/// bundle's material beside it. It verifies nothing.
+pub fn envelope_of(signer: &str, bundle: &[u8]) -> Result<Envelope> {
+    let left: Left =
+        serde_json::from_slice(bundle).context("the signed result is no bundle of a statement")?;
+    if left.media_type != BUNDLE {
+        bail!("the signed result is {}, not {BUNDLE}", left.media_type);
+    }
+    let [LeftSignature { sig }] = &left.dsse_envelope.signatures[..] else {
+        bail!("the signed result does not hold one signature");
+    };
+    Ok(Envelope {
+        payload: left.dsse_envelope.payload,
+        payload_type: left.dsse_envelope.payload_type,
+        signatures: vec![Signature {
+            keyid: String::new(),
+            sig: sig.clone(),
+            signer: signer.into(),
+            material: Some(left.verification_material),
+        }],
+    })
+}
+
+/// `envelope` as the bundle that Sigstore's verifier reads.
+fn bundle_of(envelope: &Envelope) -> Result<Bundle> {
+    let [signature] = &envelope.signatures[..] else {
+        bail!("the envelope does not hold one signature");
+    };
+    let material = signature
+        .material
+        .as_ref()
+        .context("the signature has no material, so nothing bears it out")?;
+    let bundle = json!({
+        "mediaType": BUNDLE,
+        "verificationMaterial": material,
+        "dsseEnvelope": {
+            "payload": envelope.payload,
+            "payloadType": envelope.payload_type,
+            "signatures": [{ "sig": signature.sig }],
+        },
+    });
+    Bundle::from_json(&bundle.to_string())
+        .map_err(|e| anyhow!("reading the signature's material: {e}"))
+}
+
+/// Whether a workflow signed `envelope`: the signature verified against the
+/// roots sluice carries, its certificate's identity `identity`; otherwise why
+/// it counts for nothing, naming the identity it carried. A signature with a
 /// transparency log entry is verified against the public-good instance's
 /// root, one with none, timestamped, against GitHub's.
-pub fn verify(bundle: &str, identity: &Identity) -> Result<Value> {
-    let statement = statement_of(bundle)?;
-    let parsed = Bundle::from_json(bundle).map_err(|e| anyhow!("reading a bundle: {e}"))?;
-    if !matches!(parsed.content, SignatureContent::DsseEnvelope(_)) {
-        bail!("the bundle holds no DSSE envelope");
-    }
+pub fn verify(envelope: &Envelope, identity: &Identity) -> Result<()> {
+    let statement: Value = serde_json::from_slice(&envelope.payload_of(IN_TOTO)?)
+        .context("the envelope holds no statement")?;
+    let parsed = bundle_of(envelope)?;
     // The statement binds itself: its first subject with a SHA-256 digest
     // is the artifact the signature is checked against.
     let digest = statement["subject"]
@@ -85,7 +132,7 @@ pub fn verify(bundle: &str, identity: &Identity) -> Result<Value> {
         .into_iter()
         .flatten()
         .find_map(|s| s["digest"]["sha256"].as_str())
-        .ok_or_else(|| anyhow!("the bundle's statement names no subject by SHA-256"))?;
+        .ok_or_else(|| anyhow!("the statement names no subject by SHA-256"))?;
     let digest = Sha256Hash::from_hex(digest).map_err(|e| anyhow!("{digest}: {e}"))?;
     let logged = !parsed.verification_material.tlog_entries.is_empty();
     let (instance, name) = match logged {
@@ -104,9 +151,9 @@ pub fn verify(bundle: &str, identity: &Identity) -> Result<Value> {
         policy = policy.skip_tlog_unsafe().skip_sct();
     }
     match verify_bundle(digest, &parsed, &policy, &root) {
-        Ok(_) => Ok(statement),
+        Ok(_) => Ok(()),
         Err(e) => bail!(
-            "a bundle whose certificate carries {} does not verify against {name}'s root \
+            "a signature whose certificate carries {} does not verify against {name}'s root \
              for {}: {e}",
             carried(&parsed).unwrap_or_else(|| "no identity".into()),
             identity.uri
@@ -143,43 +190,49 @@ fn carried(bundle: &Bundle) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// A bundle whose envelope holds `statement`, signed by no one: what a
-    /// statement is read from, before anything is verified.
-    fn bundle_holding(statement: &Value) -> String {
-        let payload = base64::engine::general_purpose::STANDARD.encode(statement.to_string());
-        serde_json::json!({
-            "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
-            "verificationMaterial": {},
+    /// The bundle that the action leaves becomes the one envelope: the payload
+    /// once, and the signature with its signer and its material. Another
+    /// version of a bundle, one with no envelope and one with no signature
+    /// are none.
+    #[test]
+    fn a_workflows_bundle_becomes_the_one_envelope() {
+        let bundle = json!({
+            "mediaType": BUNDLE,
+            "verificationMaterial": { "certificate": { "rawBytes": "AA==" } },
             "dsseEnvelope": {
-                "payload": payload,
+                "payload": "e30=",
                 "payloadType": IN_TOTO,
-                "signatures": [{ "sig": "" }],
+                "signatures": [{ "sig": "c2ln" }],
             },
-        })
-        .to_string()
+        });
+        let read = |bundle: &Value| envelope_of("forge", bundle.to_string().as_bytes());
+        assert_eq!(
+            serde_json::to_value(read(&bundle).unwrap()).unwrap(),
+            json!({
+                "payload": "e30=",
+                "payloadType": IN_TOTO,
+                "signatures": [{
+                    "sig": "c2ln",
+                    "signer": "forge",
+                    "material": { "certificate": { "rawBytes": "AA==" } },
+                }],
+            })
+        );
+        let refused = |change: &dyn Fn(&mut Value)| {
+            let mut bundle = bundle.clone();
+            change(&mut bundle);
+            format!("{:#}", read(&bundle).unwrap_err())
+        };
+        let older = "application/vnd.dev.sigstore.bundle+json;version=0.2";
+        assert!(refused(&|b| b["mediaType"] = json!(older)).contains(older));
+        let signatures = refused(&|b| b["dsseEnvelope"]["signatures"] = json!([]));
+        assert!(signatures.contains("one signature"), "{signatures}");
+        let none = refused(&|b| drop(b.as_object_mut().unwrap().remove("dsseEnvelope")));
+        assert!(none.contains("no bundle of a statement"), "{none}");
     }
 
-    /// A keyless bundle's envelope holds the run's statement as sluice
-    /// signs it, read back whole; an envelope of anything but an in-toto
-    /// statement holds none.
     #[test]
-    fn a_keyless_bundle_holds_the_runs_statement() {
-        let statement = serde_json::json!({
-            "_type": "https://in-toto.io/Statement/v1",
-            "subject": [{
-                "name": "a:test",
-                "digest": { "sha256": "54303491a8418fbed24344b513546182c29b43bf282ceb433af65e2299f9271f" },
-            }],
-            "predicateType": "https://agentplot.github.io/sluice/run/v1",
-            "predicate": { "claim": "pool/forge/7", "combination": "c0ffee" },
-        });
-        assert_eq!(
-            statement_of(&bundle_holding(&statement)).unwrap(),
-            statement
-        );
-        let other = bundle_holding(&statement).replace(IN_TOTO, "text/plain");
-        assert!(statement_of(&other).is_err());
-        assert!(statement_of("{\"messageSignature\": {}}").is_err());
+    fn a_workflows_identity_is_its_path_at_its_ref() {
         assert_eq!(
             Identity::workflow("o", "r", ".github/workflows/sluice.yml", "refs/heads/main").uri,
             "https://github.com/o/r/.github/workflows/sluice.yml@refs/heads/main"

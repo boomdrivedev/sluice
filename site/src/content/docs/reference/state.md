@@ -538,13 +538,37 @@ to a branch, so a pass a removed branch recorded still counts for any
 branch whose tree gives that check the same key.
 
 A signed result is an [in-toto](https://in-toto.io) statement in a
-[DSSE](https://github.com/secure-systems-lab/dsse) envelope. Each test
-and system is one subject, named `<test>@<system>`, its digest the
-test's key. The predicate holds each outcome, the branch, the
-combination, and what the signer claims of the run: its executor,
-whether it was confined, and its system. It also holds what the
-executor held the run to, its memory, network and container engine,
-and its grant, each left out where it held none.
+[DSSE](https://github.com/secure-systems-lab/dsse) envelope, of in-toto's
+own kind for a run of tests, a
+[Test Result](https://github.com/in-toto/attestation/blob/main/spec/predicates/test-result.md).
+Any tool that knows in-toto reads from it which tests passed and failed:
+
+| Part | What it holds |
+|---|---|
+| `subject` | each test on its system, named `<test>@<system>`, its digest the test's key |
+| `result` | `PASSED` where a test is named and none failed, else `FAILED` |
+| `passedTests`, `failedTests` | the tests that ran, by their subjects' names |
+| `configuration`, the entry `combination` | the commit under test as `gitCommit`, with its `branch` |
+| `configuration`, the entry `executor` | the executor's kind in base64, and in its annotations what the signer claims of the run |
+
+A test answered from the cache is in neither list: its subject has the
+annotation `replayed`. A subject's annotations also hold how long the test
+took, how often it was tried, and which of its own tests failed.
+
+The executor's annotations name the `platform` by Nix's name, such as
+`aarch64-darwin`, and the `system` by the policy's. They say whether the run
+was `confined`, when it ended (`at`), and what the executor held it to:
+`memory_bytes`, `network`, `docker` and `grant`, each left out where it held
+none.
+
+The envelope has one form, whether an SSH key signed it or a workflow on
+GitHub did. Each signature names its `signer`. A workflow's has its
+`material` beside it: the certificate, and the log entry or timestamp, that
+prove it.
+
+sluice reads this form alone. A signed result in another form counts for
+nothing: `sluice run` warns of it, and a pass that only such a result stands
+for runs again.
 
 A host's statement holds at most 400,000 bytes. sluice signs a run whose
 results need more in several statements, and counts them as one run. Where
@@ -554,14 +578,13 @@ no result, and names the test and the size. Of a result's flaky tests the
 statement names the first 50, with `flaky_test_count` where there are
 more. It names every failed one.
 
-A test's result may also name the files the test made, in `files`: each
-file's name, which starts with the test's key, and the SHA-256 of its
-bytes. Each file is one more subject, right after its test's, with that
-SHA-256 as its digest. `pushed` then says whether the run pushed those
-files to the cache. sluice counts the result the same with files or
+A signed result may also name the files a test made. Each file is one more
+subject, right after its test's: its name starts with the test's key, and its
+digest is the SHA-256 of its bytes. The executor's annotation `pushed` then
+says whether the run pushed those files to the cache. sluice counts the result the same with files or
 without, pushed or not. A pool on GitHub signs both, where the policy's
 `[cache]` names a push. A host signs neither.
-Where a file, its subject or `pushed` disagrees with the rest of the
+Where a subject, a list or `pushed` disagrees with the rest of the
 statement, sluice counts none of the run's results.
 
 A host names its system the same way on each result it signs,
