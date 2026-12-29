@@ -1937,7 +1937,7 @@ impl BranchDoc {
                 let a = self.asked_at(&ask.revision)?;
                 (listed(a, check) && a.judged_check(check)).then_some(a)
             });
-            let last = plain().filter(|a| a.judged_check(check)).last();
+            let last = plain().rfind(|a| a.judged_check(check));
             kept.extend(of_list.into_iter().chain(last).map(|a| a.id.clone()));
         }
         kept

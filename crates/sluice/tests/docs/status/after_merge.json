@@ -1,0 +1,49 @@
+{
+  "checks": [
+    {
+      "check": "#check-e2e",
+      "runs": [
+        {
+          "asked_at": "2026-12-22T21:30:20Z",
+          "pool": "forge",
+          "started_at": "2026-12-22T21:31:04Z",
+          "state": "running",
+          "system": "linux-x64"
+        }
+      ],
+      "state": "running",
+      "tasks": ["cli:e2e", "site:e2e"]
+    }
+  ],
+  "failed": [
+    {
+      "cause": "failed",
+      "check": "#check-e2e",
+      "revision": "4f1c9ae2b7d05c3e8a61f94d20b8e7c3a5d6f018",
+      "runs": [
+        {
+          "cause": "failed",
+          "ended_at": "2026-12-22T21:15:51Z",
+          "failed": [
+            {
+              "log": "https://github.com/acme/widget/actions/runs/18234567890",
+              "task": "cli:e2e"
+            }
+          ],
+          "log": "https://github.com/acme/widget/actions/runs/18234567890",
+          "pool": "forge",
+          "signer": "forge",
+          "state": "failed",
+          "system": "linux-x64",
+          "took_ms": 700000,
+          "why": "cli:e2e failed"
+        }
+      ],
+      "state": "failed",
+      "tasks": ["cli:e2e", "site:e2e"],
+      "why": "cli:e2e failed"
+    }
+  ],
+  "next": "91ac3f05d8e27b6c4a1f03e9d75b82c6f4e0a913",
+  "revision": "b7d2e94c1f8a3650be47d92c08f1a5e63d7b4c20"
+}
