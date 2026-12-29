@@ -103,7 +103,10 @@ A new part of the round, just before the last step, on the lead alone:
    ask at `merged` has a `listed` check.
 2. Where a run of the list is **going**, it asks nothing. A run is going where a
    machine took it and it has not closed, or where it ended with a check to be
-   tried again. A run that is open and that nobody took is not going.
+   tried again. The retry of such a run is going too while it is open and a
+   machine may take it, as the lead last looked (`Look`), also where that machine
+   has no room yet. A retry that no machine may take, and any other run that is
+   open and that nobody took, is not going.
 3. Else it reads the tasks of each name at `merged` (`run_alone`, as `sluice
    check` does), and makes one request, `Request::AskList`, whose decision checks
    1 and 2 once more and writes the event of each name that has a task.
@@ -128,7 +131,9 @@ In `record.rs`, a request of the list at a revision that no `listed` ask has yet
 takes the place of what still waits. In each older plain ask, each check that is
 `listed` and not `others` is wanted no more, and leaves each open run that nobody
 claimed. A run left with no check closes with no end, so nothing of it is tried
-again. A run that a machine took is not touched.
+again. A run that a machine took is not touched. Nor is a retry that a machine may
+take, since the lead makes no request while one is open (D3). One that no machine
+may take is left as any run that nobody claimed.
 
 The order of the events decides a race. A claim that stands before the newer
 request keeps its run, which goes on to its end. One after it finds no open run
@@ -182,8 +187,12 @@ built from the records and the results, through `answer_from`, which `sluice che
   in both places, so a reader finds every failure in one.
 
 `prune_asked` never lets go of, for each check that is `listed` anywhere, the
-newest `listed` ask whose runs judged it and the newest ask of anybody whose runs
-judged it. So a failure outlives twenty later asks, with its log.
+newest `listed` ask whose runs judged it and, where they did not pass it, every
+plain ask whose runs passed it. So a failure outlives twenty later asks, with its
+log, and so does the pass that cleared it. The records do not say which commit
+holds which, so each pass is kept and the status picks. They go once the list
+judges the check at a newer commit and passes it, or the failure's ask is no more
+among the list's last 200 (D5).
 
 In words, after the queue's rows:
 
@@ -335,7 +344,8 @@ its own, so that it stops no new reader.
   queue has taken its own". The status shows it as waiting, with why.
 - [A failure read by walking the asks costs a read of results for each] → Only the
   asks that hold a check of the list are read, and `prune_asked` bounds them to
-  twenty and two for each check.
+  twenty, one for each check, and for a check whose failure is the list's last
+  answer each commit that somebody else had it pass at since or before.
 - [The list's checks that also stand in `require` run twice] → The second run is at
   the merged commit, another revision, and the runner's cache answers what it can.
 - [A person drops a branch's list while its check runs] → The run goes to its end,

@@ -153,9 +153,9 @@ whoever asked for it, and an ask for one that the list runs SHALL join it.
 ### Requirement: A check of the list that runs goes on to its end
 
 While a run that the list asked for is taken by a machine, or is to be tried
-again for want of a result, sluice SHALL ask for the list at no newer commit, and
-SHALL stop no such run. Once none is, the list SHALL be asked for at the newest
-merged commit, where that is a newer one.
+again for want of a result and a machine may take it, sluice SHALL ask for the
+list at no newer commit, and SHALL stop no such run. Once none is, the list SHALL
+be asked for at the newest merged commit, where that is a newer one.
 
 #### Scenario: Three merges during one run
 
@@ -167,11 +167,16 @@ merged commit, where that is a newer one.
 - **WHEN** the list ends at A, and A is still the newest merged commit
 - **THEN** no check of the list is asked for again
 
+#### Scenario: A run that is lost
+
+- **WHEN** the machine that runs `#e2e` at A loses the run, B landed meanwhile, and that machine has no room yet to try it again
+- **THEN** the list is not asked for at B until `#e2e` has its result at A
+
 ### Requirement: A waiting check of the list moves on to the newest commit
 
 A check that the list alone asked for, and that no machine has taken, SHALL hold
-nothing up. Once the list is asked for at a newer commit, no run of that check
-SHALL start at the older one.
+nothing up, but for one to be tried again that a machine may take. Once the list
+is asked for at a newer commit, no run of that check SHALL start at the older one.
 
 #### Scenario: A check that no machine may run
 
@@ -182,6 +187,11 @@ SHALL start at the older one.
 
 - **WHEN** a machine that may run `app:gpu` then joins
 - **THEN** it runs `app:gpu` at B, and not at A
+
+#### Scenario: No machine is left to try it again
+
+- **WHEN** the one machine that may run `app:gpu` loses its run at A and is gone, and B landed
+- **THEN** `app:gpu` is asked for at B, and is not tried again at A
 
 ### Requirement: What somebody else asked for stays at its commit
 
@@ -248,6 +258,11 @@ that holds that one, whoever asked, or the list no longer names it. A run with
 
 - **WHEN** `#e2e` failed at A, has run at no newer commit, and thirty other asks ended since
 - **THEN** the status still shows the failure at A, with its log
+
+#### Scenario: Cleared a long time ago
+
+- **WHEN** `#e2e` failed at A, passed at the newer C by a `sluice check`, and then failed at another commit by one, and thirty other asks ended since
+- **THEN** the status shows no failure at A
 
 ### Requirement: The status shows where the list stands
 

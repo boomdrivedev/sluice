@@ -846,9 +846,10 @@ A run of an ask never holds up a combination or a landing. A host
 starts one only with the room that the queue leaves. The branch keeps
 each ask with a run still to end, and the last 20 whose runs all
 ended. Beyond those it keeps, for each check of the branch's list, the newest
-ask of the list that passed or failed the check, and the newest ask of anybody
-that did. So a failure after a merge stays with its log until the check
-passes. The results stay as every result does, under each check's key.
+ask of the list that passed or failed the check. Where that one failed, it keeps
+each ask that the check passed in too. So a failure after a merge stays with its
+log until the check passes, and does not come back after it. The results stay as
+every result does, under each check's key.
 
 ## A landing the forge refused
 

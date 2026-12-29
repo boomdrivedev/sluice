@@ -390,6 +390,63 @@ fn the_list_runs_next_at_the_newest_merge() {
     assert!(!at.contains(&&a), "not where it was given up");
 }
 
+/// satisfies: after-merge-checks, "A check of the list that runs goes on to
+/// its end", "A waiting check of the list moves on to the newest commit": a
+/// run of the list that was lost is tried again at its commit while a machine
+/// may take it, and moves on once none may.
+#[test]
+fn a_lost_run_of_the_list_is_tried_again_at_its_commit() {
+    for comes_back in [true, false] {
+        let h = paused(&listing("after_merge = [\"b:gpu\"]"));
+        let a = merge(&h, 1);
+        settle(&h);
+        let rounds_of_mac = || {
+            for _ in 0..4 {
+                mac(&h).step(BRANCH).unwrap();
+                settle(&h);
+            }
+        };
+        h.w().hold_runs(true);
+        rounds_of_mac();
+        h.w().hold_runs(false);
+        assert_eq!(stands(&h, &a, "b:gpu"), Stands::Running);
+        let b = merge(&h, 2);
+        settle(&h);
+        assert_eq!(listed(&h), std::slice::from_ref(&a));
+
+        // The one machine for it loses it, and does not take the retry yet.
+        h.w().lose(&a);
+        mac(&h).step(BRANCH).unwrap();
+        settle(&h);
+        settle(&h);
+        let runs = entry(&h, &a).runs;
+        assert_eq!(runs.len(), 2);
+        assert_eq!((runs[1].state, runs[1].follows), (RunState::Open, Some(0)));
+        assert_eq!(listed(&h), std::slice::from_ref(&a));
+
+        match comes_back {
+            true => {
+                rounds_of_mac();
+                assert_eq!(stands(&h, &a, "b:gpu"), Stands::Passed);
+                assert_eq!(listed(&h), [a, b.clone()]);
+            }
+            false => {
+                // It shows no sign of life, so no machine may take the retry.
+                for _ in 0..5 {
+                    a_minute(&h);
+                    settle(&h);
+                }
+                assert_eq!(listed(&h), [a.clone(), b.clone()]);
+                assert!(entry(&h, &a).ended());
+                assert_eq!(stands(&h, &a, "b:gpu"), Stands::PassedOver);
+                rounds_of_mac();
+                assert_eq!(entry(&h, &a).runs.len(), 2, "none more there");
+            }
+        }
+        assert_eq!(stands(&h, &b, "b:gpu"), Stands::Passed);
+    }
+}
+
 /// satisfies: after-merge-checks, "The list runs as asked checks do", "The
 /// list is no part of the gate".
 #[test]
@@ -805,13 +862,16 @@ fn a_failure_after_a_merge_stands_until_it_passes() {
     assert_eq!(failed(&h), at_a);
 
     // Nor do thirty other asks that ended since.
-    for n in 0..30 {
-        let text = format!("c{n}0");
-        let at = h.elsewhere(&[("c/lib", Some(&text))]);
-        settle(&h);
-        ask(&h, &at, "c:load", false);
-        settle(&h);
-    }
+    let thirty_asks = |of: &str| {
+        for n in 0..30 {
+            let text = format!("{of}{n}0");
+            let at = h.elsewhere(&[("c/lib", Some(&text))]);
+            settle(&h);
+            ask(&h, &at, "c:load", false);
+            settle(&h);
+        }
+    };
+    thirty_asks("c");
     assert!(h.doc().asked.len() < 30, "older asks were let go of");
     assert_eq!(failed(&h), at_a);
     let of = after_merge(&h).failed.remove(0).check;
@@ -823,6 +883,18 @@ fn a_failure_after_a_merge_stands_until_it_passes() {
     ask(&h, &newer, "#e2e", false);
     settle(&h);
     assert_eq!(stands(&h, &newer, "#e2e"), Stands::Passed);
+    assert_eq!(failed(&h), []);
+
+    // And for good, though the check then fails where somebody else asks for
+    // it, and thirty more asks end.
+    h.w().flaky("a:e2e", &[Outcome::Fail]);
+    let since = h.elsewhere(&[("a/lib", Some("broken"))]);
+    settle(&h);
+    ask(&h, &since, "#e2e", false);
+    settle(&h);
+    assert_eq!(stands(&h, &since, "#e2e"), Stands::Failed);
+    thirty_asks("d");
+    assert!(h.doc().asked_at(&since).is_none(), "it was let go of");
     assert_eq!(failed(&h), []);
 
     // The list names it no more.

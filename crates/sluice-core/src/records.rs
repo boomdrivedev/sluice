@@ -1912,14 +1912,17 @@ impl BranchDoc {
 
     /// Whether a run that the list asked for is under way: a machine took it
     /// and it has not closed, or it ended with a check of the list to be
-    /// tried again. The list is asked for at no newer commit meanwhile.
+    /// tried again by a machine that may take it. The list is asked for at no
+    /// newer commit meanwhile.
     pub fn list_goes(&self) -> bool {
         self.asked.iter().any(AskedChecks::list_goes)
     }
 
     /// The asks that what the list last found is read from: for each check
     /// that the list ever asked for, the newest ask of the list whose runs
-    /// judged it, and the newest ask of anybody whose runs did. By their ids.
+    /// judged it, and where they did not pass it, each ask of anybody whose
+    /// runs did. One of those may have cleared the failure, and the records
+    /// alone do not say which commit holds which. By their ids.
     fn list_found(&self) -> BTreeSet<String> {
         let listed = |a: &AskedChecks, check: &str| {
             let mut checks = a.checks.iter();
@@ -1937,8 +1940,14 @@ impl BranchDoc {
                 let a = self.asked_at(&ask.revision)?;
                 (listed(a, check) && a.judged_check(check)).then_some(a)
             });
-            let last = plain().rfind(|a| a.judged_check(check));
-            kept.extend(of_list.into_iter().chain(last).map(|a| a.id.clone()));
+            let Some(of_list) = of_list else {
+                continue;
+            };
+            kept.insert(of_list.id.clone());
+            if !of_list.holds_or_passed_check(check) {
+                let passed = plain().filter(|a| a.holds_or_passed_check(check));
+                kept.extend(passed.map(|a| a.id.clone()));
+            }
         }
         kept
     }

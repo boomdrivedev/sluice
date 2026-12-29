@@ -516,15 +516,24 @@ impl AskedChecks {
             .any(|chain| self.is_held_by(chain, &c.tasks) && self.judged(chain, &c.tasks))
     }
 
+    /// Whether nothing is left to come of the check asked for by the name
+    /// `check` but a pass: on each system that it ran on, its last runs passed
+    /// it or still hold it.
+    pub(crate) fn holds_or_passed_check(&self, check: &str) -> bool {
+        let mut checks = self.checks.iter();
+        checks.any(|c| c.check == check && self.holds_or_passed(&c.tasks))
+    }
+
     /// Whether a run that holds a check of the branch's own list is under
     /// way: a machine took it and it has not closed, or it ended with one of
-    /// the list's to be tried again. One that nobody took is not.
+    /// the list's to be tried again, and a machine may take that retry as the
+    /// lead last looked. Any other run that nobody took is not.
     pub(crate) fn list_goes(&self) -> bool {
         let goes = |chain: &Vec<usize>, c: &AskedCheck| {
             let last = &self.runs[*chain.last().expect("a chain holds a run")];
             match last.state {
-                RunState::Open => false,
                 RunState::Closed => self.goes_with(chain, &c.tasks),
+                RunState::Open if last.follows.is_none() || last.no_executor => false,
                 _ => self
                     .tasks_of_all(&last.checks)
                     .iter()

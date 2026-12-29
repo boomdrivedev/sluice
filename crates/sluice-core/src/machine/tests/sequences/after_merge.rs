@@ -414,9 +414,21 @@ fn a_newer_ask_of_the_list_takes_the_place_of_what_waits() {
     let of_list = list(&w, &new, &["a:e2e"]);
     w.ask(A, of_list.clone()).unwrap();
     assert!(requested(&w, A).is_empty());
-    // Lost, it is to be tried again, and goes on so.
+    // Lost, it is to be tried again, and goes on so: before its retry is
+    // open, and while that waits for a machine that may take it.
     ends(&mut w, B, &old, 0, None);
     assert!(w.line().doc.list_goes());
+    w.make(A, Request::FollowAsked);
+    let mut doc = w.line().doc;
+    let retry = &doc.asked_at(&old).unwrap().runs[1];
+    assert_eq!((retry.state, retry.follows), (RunState::Open, Some(0)));
+    assert!(doc.list_goes());
+    w.ask(A, of_list).unwrap();
+    assert!(requested(&w, A).is_empty());
+    // One that no machine may take holds nothing up.
+    let asked = doc.asked.iter_mut().find(|a| a.revision == old).unwrap();
+    asked.runs[1].no_executor = true;
+    assert!(!doc.list_goes());
     // A request of the list for a commit that is the newest merge no more
     // counts for nothing.
     w.log.push(first);
@@ -447,8 +459,9 @@ fn a_newer_ask_of_the_list_takes_the_place_of_what_waits() {
 }
 
 /// Thirty later asks let go of old ones, and never of the ask that the list's
-/// last answer for a check is read from, nor of the last that judged it at
-/// all. The list's own asks are kept apart, the last 200 of them.
+/// last answer for a check is read from, nor, where that is a failure, of one
+/// that passed the check. The list's own asks are kept apart, the last 200 of
+/// them.
 #[test]
 fn pruning_keeps_what_the_list_last_found() {
     let mut w = led(&["a"]);
@@ -460,6 +473,11 @@ fn pruning_keeps_what_the_list_last_found() {
     let ask = person(&w, &by_ann, &["a:e2e"]);
     w.make(A, ask);
     runs(&mut w, &by_ann, Outcomes::Pass);
+    // A later ask that fails the check takes the place of neither.
+    let since = commit("ann's next");
+    let ask = person(&w, &since, &["a:e2e"]);
+    w.make(A, ask);
+    runs(&mut w, &since, Outcomes::Fail);
     for n in 0..30 {
         let at = commit(&format!("other {n}"));
         let ask = person(&w, &at, &["a:lint"]);
@@ -469,7 +487,8 @@ fn pruning_keeps_what_the_list_last_found() {
     let doc = w.line().doc;
     assert_eq!(doc.asked.len(), KEPT_ASKED + 2);
     assert!(entry(&w, &failed).judged_check("a:e2e"));
-    assert!(entry(&w, &by_ann).judged_check("a:e2e"));
+    assert!(entry(&w, &by_ann).holds_or_passed_check("a:e2e"));
+    assert!(doc.asked_at(&since).is_none());
     assert!(doc.asked_at(&commit("other 9")).is_none());
     assert!(doc.asked_at(&commit("other 10")).is_some());
 
