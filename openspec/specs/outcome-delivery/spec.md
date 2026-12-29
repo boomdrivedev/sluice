@@ -164,6 +164,39 @@ SHALL say so by the variable's name, never by its value.
   words name `CACHE_TOKEN` as too short, without its value
   (`a_short_secret_is_said_by_its_name` in `crates/sluice/src/scrub.rs`)
 
+### Requirement: The output is cleaned of what its toolchain gave the run
+
+What a run printed SHALL be cleaned, as sluice reads it from the run's
+folder and before it is kept, handed over, posted or sent, of each secret
+that `[tests] toolchain` gave that run, in the same forms
+(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`). One too
+short to take out SHALL be named by its variable in the output's last
+line. What the toolchain gave SHALL be known from the run's folder, so a
+host process that starts later knows it too.
+
+#### Scenario: A secret that only the toolchain gives
+
+- **WHEN** the toolchain gives a run `SHELL_PASSWORD`, no setting and no
+  variable of sluice's holds its value, and a check prints it
+- **THEN** the output is kept and handed over with `[redacted]` in its
+  place, after a restart of `sluice host` too
+  (`no_secret_that_only_the_toolchain_gives_is_read` in
+  `crates/sluice/src/profiles/checks.rs`)
+
+### Requirement: An output whose toolchain is not known is kept back
+
+Where what the toolchain gave a run is not known, its output SHALL be
+kept with a last line that says so, and what is handed over or posted
+SHALL say where it is kept and hold none of it.
+
+#### Scenario: A run of an older sluice
+
+- **WHEN** a run's folder holds what its toolchain printed and not what
+  that gave the run
+- **THEN** the words say that the variables are not known and where the
+  output is kept (`an_output_is_kept_back_where_its_toolchain_is_not_known`
+  in `crates/sluice/src/failed_output.rs`)
+
 ### Requirement: Settings that do not read keep the output back
 
 Where the host's settings do not read, the words SHALL say where the

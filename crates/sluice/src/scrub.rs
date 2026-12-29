@@ -13,9 +13,11 @@
 //! is assigned to its variable's name, and [`Scrub::left`] says so by that
 //! name (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
+use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use regex::Regex;
@@ -30,6 +32,62 @@ const LEAST: usize = 8;
 /// host's settings do not read.
 pub const NOT_SHOWN: &str = "What it printed is not shown, since the host's settings do not read \
                              and name the secrets to take out of it.";
+
+/// What is said in place of an output whose run was given variables by a
+/// toolchain that nothing here can name any more.
+pub const TOOLCHAIN_UNKNOWN: &str = "What it printed is not shown, since the variables that its \
+                                     toolchain gave it are not known, and they name secrets to \
+                                     take out of it.";
+
+/// The last line of an output that is kept as it was printed, since the
+/// variables that its run's toolchain gave it are not known. Each reader
+/// cuts an output at its start, so each finds it.
+pub const UNCLEANED: &str =
+    "sluice: this output is not cleaned: its toolchain's variables are not known";
+
+/// Variables by name, each with its value.
+pub type Variables = Vec<(String, String)>;
+
+/// The file in a run's folder that holds what its toolchain printed.
+pub const TOOLCHAIN_SCRIPT: &str = "toolchain.sh";
+
+/// The file in a run's folder that holds the variables with a secret that
+/// its toolchain gave it, for this user alone to read, as the script is.
+const TOOLCHAIN_GAVE: &str = "toolchain.json";
+
+/// The variables that hold a secret in `entered`, the environment that a
+/// toolchain left, and that `env`, the one it was entered with, does not
+/// hold so.
+pub fn changed(env: &BTreeMap<String, String>, entered: BTreeMap<String, String>) -> Variables {
+    let gave = |(name, value): &(String, String)| {
+        env.get(name) != Some(value) && !held(name, value).is_empty()
+    };
+    entered.into_iter().filter(gave).collect()
+}
+
+/// Keep `gave`, what the toolchain of the run in the folder `dir` gave it,
+/// beside the run, so that a host process that starts later knows it too.
+pub fn keep_toolchain(dir: &Path, gave: &Variables) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let at = dir.join(TOOLCHAIN_GAVE);
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&at)
+        .and_then(|mut file| file.write_all(&serde_json::to_vec(gave)?));
+    written.with_context(|| format!("writing {}", at.display()))
+}
+
+/// What the toolchain of the run in the folder `dir` gave it: nothing where
+/// it entered none, and `None` where that is not known.
+pub fn toolchain_gave(dir: &Path) -> Option<Variables> {
+    match std::fs::read(dir.join(TOOLCHAIN_GAVE)) {
+        Ok(gave) => serde_json::from_slice(&gave).ok(),
+        Err(_) => (!dir.join(TOOLCHAIN_SCRIPT).exists()).then(Vec::new),
+    }
+}
 
 /// What stands in a secret's place.
 const REDACTED: &str = "[redacted]";
@@ -241,6 +299,7 @@ pub fn plain(text: &str) -> String {
     out
 }
 
+#[derive(Default)]
 pub struct Scrub {
     /// Each form of each secret's value that is replaced wherever it
     /// stands, the longest first.
@@ -249,7 +308,11 @@ pub struct Scrub {
     assigned: Vec<Regex>,
     /// The names of the settings that give every run such a value.
     left: BTreeSet<String>,
-    shapes: Regex,
+    /// The names of a toolchain's variables that hold such a value.
+    left_by_toolchain: BTreeSet<String>,
+    /// What reads as a secret by its shape; none where only variables' values
+    /// are replaced.
+    shapes: Option<Regex>,
 }
 
 /// Its secrets counted, never shown.
@@ -258,6 +321,7 @@ impl std::fmt::Debug for Scrub {
         f.debug_struct("Scrub")
             .field("secrets", &self.secrets.len())
             .field("left", &self.left)
+            .field("left_by_toolchain", &self.left_by_toolchain)
             .finish()
     }
 }
@@ -283,6 +347,20 @@ impl Scrub {
         Ok(Scrub::giving(given()?.into_iter()))
     }
 
+    /// As [`Scrub::here`], and the secrets that the toolchain of the run in
+    /// the folder `run` gave it; or what is said in place of its output,
+    /// where one of them is not known.
+    pub fn of_run(run: Option<&Path>) -> std::result::Result<Scrub, &'static str> {
+        let here = Scrub::here().map_err(|_| NOT_SHOWN)?;
+        let gave = run.map_or_else(|| Some(Vec::new()), toolchain_gave);
+        Ok(here.and_toolchain(gave.ok_or(TOOLCHAIN_UNKNOWN)?))
+    }
+
+    /// Scrubbing the values alone that a run's toolchain `gave` it.
+    pub fn toolchain(gave: Variables) -> Scrub {
+        Scrub::default().and_toolchain(gave)
+    }
+
     /// As [`Scrub::here`], for a caller that holds what the host's settings
     /// give every run, `given`.
     pub fn giving(given: impl Iterator<Item = (String, String)>) -> Scrub {
@@ -297,44 +375,74 @@ impl Scrub {
         env: impl Iterator<Item = (String, String)>,
         given: impl Iterator<Item = (String, String)>,
     ) -> Scrub {
-        let mut secrets = BTreeSet::new();
-        let mut assigned = Vec::new();
-        let mut left = BTreeSet::new();
-        let every = env.map(|v| (v, false)).chain(given.map(|v| (v, true)));
-        for ((name, value), is_given) in every {
-            for secret in held(&name, &value) {
-                if secret.len() >= LEAST {
-                    secrets.extend(forms(&secret));
-                    continue;
-                }
-                // A switch is no secret, whatever its name.
-                if !is_given || ["true", "false", "0", "1"].contains(&secret.as_str()) {
-                    continue;
-                }
-                let at = format!(
-                    r#"({}["']?\s*[:=]\s*["']?){}"#,
-                    regex::escape(&name),
-                    regex::escape(value.trim())
-                );
-                assigned.extend(Regex::new(&at));
-                left.insert(name.clone());
+        let shapes = format!("{}|{SHAPES}", github_token());
+        let mut scrub = Scrub {
+            shapes: Some(Regex::new(&shapes).expect("the secret shapes")),
+            ..Scrub::default()
+        };
+        for (name, value) in env {
+            scrub.add(&name, &value, false);
+        }
+        for (name, value) in given {
+            if scrub.add(&name, &value, true) {
+                scrub.left.insert(name);
             }
         }
-        // The longest first, so none is left half replaced.
-        let mut secrets: Vec<String> = secrets.into_iter().collect();
-        secrets.sort_by_key(|v| std::cmp::Reverse(v.len()));
-        Scrub {
-            secrets,
-            assigned,
-            left,
-            shapes: Regex::new(&format!("{}|{SHAPES}", github_token())).expect("the secret shapes"),
+        scrub.ordered()
+    }
+
+    /// Scrubbing, beside what this scrubs, the secrets that a run's
+    /// toolchain gave it.
+    pub fn and_toolchain(mut self, given: Variables) -> Scrub {
+        for (name, value) in given {
+            if self.add(&name, &value, true) {
+                self.left_by_toolchain.insert(name);
+            }
         }
+        self.ordered()
+    }
+
+    /// Takes in the secrets that the variable `name` holds in `value`;
+    /// whether one is too short to be replaced wherever it stands, which is
+    /// asked only of a `given` one.
+    fn add(&mut self, name: &str, value: &str, given: bool) -> bool {
+        let mut short = false;
+        for secret in held(name, value) {
+            if secret.len() >= LEAST {
+                self.secrets.extend(forms(&secret));
+                continue;
+            }
+            // A switch is no secret, whatever its name.
+            if !given || ["true", "false", "0", "1"].contains(&secret.as_str()) {
+                continue;
+            }
+            let at = format!(
+                r#"({}["']?\s*[:=]\s*["']?){}"#,
+                regex::escape(name),
+                regex::escape(value.trim())
+            );
+            self.assigned.extend(Regex::new(&at));
+            short = true;
+        }
+        short
+    }
+
+    /// The longest secret first, so none is left half replaced.
+    fn ordered(mut self) -> Scrub {
+        self.secrets
+            .sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        self.secrets.dedup();
+        self
     }
 
     /// `text` with each secret replaced. One that a colour code or another
     /// control character splits is found in the text without them, which is
     /// then what is given.
+    /// An output that was kept with [`UNCLEANED`] is not given at all.
     pub fn scrub(&self, text: &str) -> String {
+        if text.contains(UNCLEANED) {
+            return TOOLCHAIN_UNKNOWN.into();
+        }
         let cleaned = self.replaced(text);
         let plain = plain(&cleaned);
         if plain == cleaned {
@@ -359,7 +467,10 @@ impl Scrub {
                 .replace_all(&text, format!("${{1}}{REDACTED}"))
                 .into_owned();
         }
-        self.shapes.replace_all(&text, REDACTED).into_owned()
+        match &self.shapes {
+            Some(shapes) => shapes.replace_all(&text, REDACTED).into_owned(),
+            None => text,
+        }
     }
 
     /// `text` without the end of a secret that it begins with: a kept
@@ -373,6 +484,15 @@ impl Scrub {
         match cut {
             Some(rest) => format!("{REDACTED}{rest}"),
             None => text.to_string(),
+        }
+    }
+
+    /// As [`Scrub::scrub`], of an output that is kept at `at`, which the
+    /// words name where the output is not given.
+    pub fn scrub_kept(&self, text: &str, at: &str) -> String {
+        match self.scrub(text) {
+            unknown if unknown == TOOLCHAIN_UNKNOWN => format!("{unknown} It is kept at {at}"),
+            text => text,
         }
     }
 
@@ -402,19 +522,26 @@ impl Scrub {
         whole
     }
 
-    /// Says, by their names, which settings of the host give every run a
-    /// secret too short to be replaced wherever it stands; `None` where
-    /// none does.
+    /// Says, by their names, which settings of the host and which variables
+    /// of a toolchain give a run a secret too short to be replaced wherever
+    /// it stands; `None` where none does.
     pub fn left(&self) -> Option<String> {
-        if self.left.is_empty() {
-            return None;
-        }
-        let names: Vec<&str> = self.left.iter().map(String::as_str).collect();
-        Some(format!(
-            "The host's [[caches]] env gives {} a secret under {LEAST} bytes, too short to be \
-             taken out of what a run prints: give it a longer one.",
-            names.join(", ")
-        ))
+        let said: Vec<String> = [
+            ("The host's [[caches]] env", &self.left),
+            ("The toolchain", &self.left_by_toolchain),
+        ]
+        .into_iter()
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(who, names)| {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            format!(
+                "{who} gives {} a secret under {LEAST} bytes, too short to be taken out of what \
+                 a run prints: give it a longer one.",
+                names.join(", ")
+            )
+        })
+        .collect();
+        (!said.is_empty()).then(|| said.join("\n"))
     }
 }
 
@@ -563,6 +690,47 @@ mod tests {
         let ended = format!("{begun}-----END PRIVATE KEY-----\n");
         assert_eq!(s.whole(&ended), ended.len());
         assert_eq!(s.scrub(&ended), "one\n[redacted]\n");
+    }
+
+    /// What a toolchain gave a run is known by the variables that it changed
+    /// and that hold a secret, from the run's folder, whichever process reads
+    /// it; a run that entered one and whose folder does not say what it gave
+    /// has an output that nothing cleans.
+    #[test]
+    fn what_a_toolchain_gave_a_run_is_read_from_its_folder() {
+        crate::in_kit(|kit, _| {
+            let dir = kit.state();
+            assert_eq!(toolchain_gave(dir), Some(Vec::new()), "it entered none");
+            std::fs::write(dir.join(TOOLCHAIN_SCRIPT), "export X=1").unwrap();
+            assert_eq!(toolchain_gave(dir), None);
+            assert_eq!(Scrub::of_run(Some(dir)).unwrap_err(), TOOLCHAIN_UNKNOWN);
+
+            let map = |vars: &[(&str, &str)]| {
+                let vars = vars.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+                vars.collect::<BTreeMap<_, _>>()
+            };
+            let env = map(&[("OWN_TOKEN", "held-before-it"), ("PATH", "/bin")]);
+            let entered = map(&[
+                ("OWN_TOKEN", "held-before-it"),
+                ("PATH", "/tools"),
+                ("SHELL_PASSWORD", "made-up-by-this-test"),
+                ("SHELL_KEY", "ab"),
+            ]);
+            let gave = changed(&env, entered);
+            let names: Vec<&str> = gave.iter().map(|(k, _)| k.as_str()).collect();
+            assert_eq!(names, ["SHELL_KEY", "SHELL_PASSWORD"]);
+            keep_toolchain(dir, &gave).unwrap();
+            assert_eq!(toolchain_gave(dir), Some(gave));
+
+            let s = Scrub::of_run(Some(dir)).unwrap();
+            let printed = "login made-up-by-this-test, about SHELL_KEY=ab";
+            assert_eq!(
+                s.scrub(printed),
+                "login [redacted], about SHELL_KEY=[redacted]"
+            );
+            let left = s.left().unwrap();
+            assert!(left.contains("The toolchain gives SHELL_KEY a"), "{left}");
+        })
     }
 
     /// The colour codes of a text that no code splits a secret of stay.

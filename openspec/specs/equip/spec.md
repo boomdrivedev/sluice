@@ -99,7 +99,8 @@ output is cleaned of, in the same forms, a secret too short to take out
 named by its variable
 (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`). So SHALL what
 the task runner printed where it refuses what a run's start or a reading
-asks of it.
+asks of it. The secrets that the toolchain gave the step SHALL be taken
+out too.
 
 #### Scenario: A step prints a secret of the host's
 

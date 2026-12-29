@@ -48,7 +48,7 @@ use sluice_seams::{
 };
 
 use super::checks::{
-    cleaned, cold_tests, failed, judged, not_run_reason, printed, signalled_reason, Context, Plan,
+    cold_tests, failed, judged, not_run_reason, printed, signalled_reason, Context, Plan,
 };
 
 /// The run report, relative to the place.
@@ -822,7 +822,7 @@ impl Moon {
             return Err(Exited {
                 command: argv.join(" "),
                 status: out.status,
-                stderr: cleaned(String::from_utf8_lossy(&out.stderr).trim(), cx.caches),
+                stderr: cx.cleaned(String::from_utf8_lossy(&out.stderr).trim()),
             }
             .into());
         }

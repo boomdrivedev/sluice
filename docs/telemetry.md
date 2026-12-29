@@ -154,7 +154,8 @@ statement's clauses 151, 153 and 154).
   of an address either holds, each also URL-encoded and in base64, and
   anything shaped like a GitHub,
   AWS, Slack or Anthropic token, a JWT, a bearer token or a private key,
-  becomes `[redacted]`. The output kept on disk is unchanged and stays
+  becomes `[redacted]`. Sending changes nothing of the output kept on disk, which was
+  cleaned of what `[tests] toolchain` gave the run as it was kept, and stays
   the record; a log record lost on the way is never sent again.
 - **The checks inside a run**: with telemetry on, a run gets the
   collector sluice sends to and the traces and logs it sends, and no

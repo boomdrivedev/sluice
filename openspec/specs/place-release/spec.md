@@ -28,8 +28,8 @@ hold a `release_failed` event naming it and what failed (123).
 
 What a release command that failed printed SHALL be cleaned, before it is
 cut, of the secrets of sluice's environment and of the environment that
-the command was given, in the forms that a failed check's output is
-cleaned of
+the command was given, its toolchain's variables among it, in the forms
+that a failed check's output is cleaned of
 (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
 
 #### Scenario: The release command prints a password

@@ -535,11 +535,14 @@ fn outputs(rows: &[&Row], cx: &Context) -> String {
     let mut s = String::new();
     let mut left = cx.scrub.left();
     for r in rows.iter().filter(|r| r.result != RowResult::Passed) {
-        let Some(text) = r.log.as_deref().and_then(|at| (cx.read_log)(at)) else {
+        let Some(at) = r.log.as_deref() else {
+            continue;
+        };
+        let Some(text) = (cx.read_log)(at) else {
             continue;
         };
         // Whole before it is cut, since a cut can leave a part of a secret.
-        let text = cx.scrub.scrub(&text);
+        let text = cx.scrub.scrub_kept(&text, at);
         let tail = last_lines(&text, n);
         if let Some(left) = left.take() {
             s.push_str(&format!("\n{left}\n"));

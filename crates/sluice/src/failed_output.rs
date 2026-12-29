@@ -65,7 +65,7 @@ fn ends(logs: &[TaskLog], scrub: &Scrub) -> Option<String> {
             let text = std::fs::read(at).ok()?;
             // Whole, since a cut can leave a part of a secret that nothing
             // knows it by.
-            let text = scrub.scrub(&plain(&String::from_utf8_lossy(&text)));
+            let text = scrub.scrub_kept(&plain(&String::from_utf8_lossy(&text)), at);
             (!text.trim().is_empty()).then(|| (tasks.join(", "), text))
         })
         .take(LINES)
@@ -207,6 +207,20 @@ mod tests {
                 !said.contains("printed\n") && !said.contains("a line"),
                 "{said}"
             );
+        })
+    }
+
+    /// An output that was kept uncleaned, since what its toolchain gave it is
+    /// not known, is not given, and the words say where it is.
+    #[test]
+    fn an_output_is_kept_back_where_its_toolchain_is_not_known() {
+        crate::in_kit(|kit, _| {
+            let text = format!("printed\n{}\n", crate::scrub::UNCLEANED);
+            let log = kept(kit.state(), "make-check", &text);
+            let at = log.text.clone();
+            let said = of(&failed(log), || Ok(Scrub::shapes())).unwrap();
+            assert!(said.ends_with(&format!("It is kept at {at}")), "{said}");
+            assert!(!said.contains("printed\n"), "{said}");
         })
     }
 

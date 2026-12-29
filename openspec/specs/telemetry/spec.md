@@ -241,8 +241,8 @@ Before a record is sent, sluice SHALL replace with `[redacted]` the
 value, eight bytes or longer, of any variable in its environment whose
 name holds `TOKEN`, `SECRET`, `KEY`, `PASS`, `AUTH`, `CREDENTIAL` or
 `HEADERS`, and anything shaped like a GitHub, AWS, Slack or Anthropic
-token, a JWT, a bearer token or a private key block. The output kept on
-disk SHALL be unchanged.
+token, a JWT, a bearer token or a private key block. This SHALL not
+change the output kept on disk.
 
 #### Scenario: A secret variable's value is never sent
 

@@ -1379,7 +1379,7 @@ impl Runs {
             );
         }
         if !status.success() {
-            let tail = log_end(&log, &request.env);
+            let tail = log_end(&log, &request.env, crate::scrub::toolchain_gave(dir));
             let held = request.release.as_deref();
             let how = held
                 .and_then(crate::credentials::of_a_release)
@@ -1921,12 +1921,22 @@ fn start_watch(
 }
 
 /// The last lines of a log, for an error: cleaned, before they are cut, of
-/// the secrets of `env`, which its command was given, and of this process's
-/// environment (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
-fn log_end(path: &Path, env: &BTreeMap<String, String>) -> String {
+/// the secrets of `env`, which its command was given, of what its toolchain
+/// `gave` it beside that and of this process's environment; where what the
+/// toolchain gave is not known, where the log is kept (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
+fn log_end(
+    path: &Path,
+    env: &BTreeMap<String, String>,
+    gave: Option<crate::scrub::Variables>,
+) -> String {
+    let Some(gave) = gave else {
+        let unknown = crate::scrub::TOOLCHAIN_UNKNOWN;
+        return format!("{unknown} It is kept at {}", path.display());
+    };
     let text = std::fs::read(path).unwrap_or_default();
     let given = env.iter().map(|(k, v)| (k.clone(), v.clone()));
-    let text = crate::scrub::Scrub::giving(given).scrub(&String::from_utf8_lossy(&text));
+    let scrub = crate::scrub::Scrub::giving(given).and_toolchain(gave);
+    let text = scrub.scrub(&String::from_utf8_lossy(&text));
     crate::scrub::end(text.trim(), 2000).to_string()
 }
 
@@ -2806,9 +2816,15 @@ mod tests {
             let made = "made-up-by-this-test";
             let env = BTreeMap::from([("CACHE_PASSWORD".to_string(), made.to_string())]);
             std::fs::write(&log, format!("refused {made}\n")).unwrap();
-            assert_eq!(log_end(&log, &env), "refused [redacted]");
+            let none = || Some(Vec::new());
+            assert_eq!(log_end(&log, &env, none()), "refused [redacted]");
+            let gave = Some(vec![("SHELL_PASSWORD".to_string(), made.to_string())]);
+            let (nothing, by_toolchain) = (BTreeMap::new(), log_end(&log, &BTreeMap::new(), gave));
+            assert_eq!(by_toolchain, "refused [redacted]");
+            let unknown = log_end(&log, &nothing, None);
+            assert!(unknown.ends_with("release.log") && !unknown.contains(made));
             std::fs::write(&log, format!("{made}{}", "x".repeat(1995))).unwrap();
-            let said = log_end(&log, &env);
+            let said = log_end(&log, &env, none());
             assert!(said.len() == 2000 && !said.contains("test"), "{said}");
         })
     }

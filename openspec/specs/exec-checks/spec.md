@@ -306,8 +306,9 @@ after it, or for the run's end.
 ### Requirement: exec says what it could not clean
 
 A secret too short to take out SHALL be named by its variable once the
-run ends. Where the host's settings do not read, `sluice exec` SHALL send
-none of the output and say where it is kept.
+run ends. Where the host's settings do not read, or what the toolchain
+gave the run is not known, `sluice exec` SHALL send none of the output
+and say where it is kept.
 
 #### Scenario: Settings that do not read
 

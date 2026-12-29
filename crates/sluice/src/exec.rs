@@ -22,7 +22,7 @@ use sluice_seams::{
 };
 
 use crate::profiles::fetches::CopyAge;
-use crate::scrub::{Scrub, NOT_SHOWN};
+use crate::scrub::Scrub;
 use crate::sessions::SessionRun;
 use crate::telemetry;
 use crate::told::{self, Kind};
@@ -1148,8 +1148,9 @@ impl Exec<'_> {
         let seams = s.seams();
         let command = work.command().is_some();
         let run = following.run.clone();
-        let log = self.host.run_dir(&run).map(|d| d.join("out.log"));
-        let scrub = Scrub::here();
+        let dir = self.host.run_dir(&run);
+        let log = dir.as_ref().map(|d| d.join("out.log"));
+        let scrub = Scrub::of_run(dir.as_deref());
         let progress = loop {
             let p = seams.tests.progress(&run)?;
             let ended = !matches!(p, Progress::Running);
@@ -1623,16 +1624,16 @@ enum Followed {
 
 /// The run's output its client has not been sent yet, from its log, sent as
 /// it comes, each line once it is whole, or under `--json` as sluice says a
-/// line on stderr. It is cleaned by `scrub`, [`Scrub::here`], so what a
+/// line on stderr. It is cleaned by `scrub`, [`Scrub::of_run`], so what a
 /// secret may begin in is held in `following` until its end is printed, or
 /// until the `last` look
-/// (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`). Where the
-/// host's settings do not read, the last look says where the output is kept.
+/// (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`). Where a
+/// secret is not known, the last look says why and where the output is kept.
 fn show(
     out: &mut dyn Write,
     json: bool,
     log: Option<&Path>,
-    scrub: &Result<Scrub>,
+    scrub: &std::result::Result<Scrub, &str>,
     following: &mut Following,
     last: bool,
 ) -> Result<()> {
@@ -1642,16 +1643,15 @@ fn show(
         following.shown = bytes.len();
         following.held.push_str(&text);
     }
-    let Ok(scrub) = scrub else {
-        let unsaid = last && !std::mem::take(&mut following.held).is_empty();
-        return match log.filter(|_| unsaid) {
-            Some(log) => say(
-                out,
-                json,
-                &format!("{NOT_SHOWN} It is kept at {}", log.display()),
-            ),
-            None => Ok(()),
-        };
+    let scrub = match scrub {
+        Ok(scrub) => scrub,
+        Err(why) => {
+            let unsaid = last && !std::mem::take(&mut following.held).is_empty();
+            return match log.filter(|_| unsaid) {
+                Some(log) => say(out, json, &format!("{why} It is kept at {}", log.display())),
+                None => Ok(()),
+            };
+        }
     };
     let whole = match last {
         true => following.held.len(),
@@ -1840,7 +1840,7 @@ mod tests {
                 assert_eq!(String::from_utf8_lossy(&sent), all);
             }
 
-            let unread = Err(anyhow::anyhow!("unread"));
+            let unread = Err(NOT_SHOWN);
             let mut following = Following::of(place, run);
             let mut sent = Vec::new();
             for last in [false, true] {
