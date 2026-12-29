@@ -46,6 +46,10 @@ timeout = "10m"                    # default: the branch's timeout
   reached only on the engine's own network, needs that label, or it
   outlives a preview whose release command never ran: one whose checkout
   was removed by hand, or whose failed release was accepted.
+- On macOS the release command signals nothing that the preview's command
+  left running, so `kill` by a pid file and `devenv processes down` are
+  refused. Have it ask the process manager over its socket or port, or use a
+  container engine.
 - A container sluice cannot remove keeps the preview and its ports, and
   `sluice release` names it.
 - `[tests] release` is every place's release command: it runs after each

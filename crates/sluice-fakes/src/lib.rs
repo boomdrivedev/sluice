@@ -258,6 +258,10 @@ struct Inner {
     // the repository
     commits: BTreeMap<Rev, Commit>,
     refs: BTreeMap<String, Rev>,
+    /// How this host's file system joins branch names, and the branches whose
+    /// refs are packed, so that each reads by its own name alone.
+    spelling: sluice_seams::Spelling,
+    packed: BTreeSet<String>,
     /// The repository's tags, on its remote where it has one.
     tags: BTreeMap<String, Rev>,
     /// The tags every host's own refs hold.
@@ -454,6 +458,9 @@ struct Inner {
     /// What each host lacks of what a run asks of it, by host, as the
     /// check seam's look at the host says it.
     unmet: BTreeMap<String, String>,
+    /// Why each host cannot keep its credentials from a run, by host, as the
+    /// check seam's look says it.
+    unheld: BTreeMap<String, String>,
     /// Every look at what a host lacks, by the host that looked, in order.
     looks: Vec<String>,
     /// The system each host runs, by host, as the link Nix keeps for the
@@ -1314,6 +1321,31 @@ impl World {
         self.0.locked().refs.insert(branch.into(), at.clone());
     }
 
+    /// This host's file system joins branch names as `spelling` does.
+    pub fn joins(&self, spelling: sluice_seams::Spelling) {
+        self.0.locked().spelling = spelling;
+    }
+
+    /// `branch`'s ref is packed on this host: another spelling of its name
+    /// reads nothing.
+    pub fn pack(&self, branch: &str) {
+        self.0.locked().packed.insert(branch.into());
+    }
+
+    /// The branch that a read of `branch` finds: the one whose loose ref the
+    /// file system joins with it, where none has the name itself.
+    fn read_as(inner: &Inner, branch: &str) -> String {
+        let joined = |b: &&String| !inner.packed.contains(*b) && inner.spelling.same(b, branch);
+        match inner.refs.contains_key(branch) {
+            true => branch.to_string(),
+            false => inner
+                .refs
+                .keys()
+                .find(joined)
+                .map_or_else(|| branch.to_string(), Clone::clone),
+        }
+    }
+
     /// `branch` is kept on a remote, `refs` holding the remote's revision;
     /// every host's copy of it starts at that revision.
     /// Each call to the remote from now on made through `through`: an ask
@@ -1916,6 +1948,17 @@ impl World {
         match why {
             Some(w) => inner.unmet.insert(host, w.into()),
             None => inner.unmet.remove(&host),
+        };
+    }
+
+    /// From now, this world's host cannot keep its credentials from a run,
+    /// for `why`, as its look says of every run; with `None`, it can again.
+    pub fn unheld(&self, why: Option<&str>) {
+        let mut inner = self.0.locked();
+        let host = inner.host.clone();
+        match why {
+            Some(w) => inner.unheld.insert(host, w.into()),
+            None => inner.unheld.remove(&host),
         };
     }
 
@@ -4442,6 +4485,7 @@ impl Branch for FakeBranch {
         }
         let mut inner = self.0 .0.locked();
         inner.revision_reads += 1;
+        let branch = &World::read_as(&inner, branch);
         let key = (inner.host.clone(), branch.to_string());
         let on_remote = inner.remote.contains_key(branch);
         if on_remote {
@@ -4541,6 +4585,7 @@ impl Branch for FakeBranch {
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
         let mut inner = self.0 .0.locked();
         inner.revision_reads += 1;
+        let branch = &World::read_as(&inner, branch);
         let key = (inner.host.clone(), branch.to_string());
         let at = match inner.remote.get(branch) {
             None => inner.refs.get(branch).cloned(),
@@ -4548,6 +4593,23 @@ impl Branch for FakeBranch {
         };
         World::came_here(&mut inner, at.as_ref());
         Ok(at)
+    }
+
+    fn spelling(&self) -> Result<sluice_seams::Spelling> {
+        Ok(self.0 .0.locked().spelling)
+    }
+
+    fn names(&self) -> Result<Vec<String>> {
+        Ok(self.0 .0.locked().refs.keys().cloned().collect())
+    }
+
+    fn spelled(&self, branch: &str) -> Result<Option<String>> {
+        let inner = self.0 .0.locked();
+        let joined = |b: &&String| inner.spelling.same(b, branch);
+        Ok(match inner.refs.contains_key(branch) {
+            true => None,
+            false => inner.refs.keys().find(joined).cloned(),
+        })
     }
 
     /// A revision of the world the host was not made to lack, and one it
@@ -4579,10 +4641,13 @@ impl Branch for FakeBranch {
     }
 
     fn copy(&self, branch: &str) -> Result<HostCopy> {
-        Ok(match World::copy_here(&self.0 .0.locked(), branch) {
-            Some(at) => HostCopy::At(at),
-            None => HostCopy::Itself,
-        })
+        let inner = self.0 .0.locked();
+        Ok(
+            match World::copy_here(&inner, &World::read_as(&inner, branch)) {
+                Some(at) => HostCopy::At(at),
+                None => HostCopy::Itself,
+            },
+        )
     }
 
     fn level(&self, branch: &str, expected: Option<&Rev>, to: &Rev) -> Result<Moved> {
@@ -5379,6 +5444,9 @@ impl Tests for FakeTests {
             if let Some(why) = inner.memory_unmet.get(&host) {
                 return Ok(Some(why.clone()));
             }
+        }
+        if let Some(why) = inner.unheld.get(&host) {
+            return Ok(Some(why.clone()));
         }
         if !limits.docker {
             return Ok(None);

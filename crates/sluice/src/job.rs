@@ -1929,6 +1929,7 @@ mod tests {
                     instance.machine,
                     instance.jobs(),
                     &instance.caches,
+                    &Default::default(),
                     &dir.join(into),
                     &programs,
                 )

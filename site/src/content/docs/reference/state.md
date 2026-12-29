@@ -172,6 +172,9 @@ every repository on the host and never pushed:
                        starts: each repository's git directory, listed by the
                        first command of sluice's that found it has sluice,
                        and never because a drive registers it
+  host/served          what each repository's folder is that the host process
+                       has served, so that one which a run renamed is known
+                       to the next host process
   host/stores/sluice_<drive>/
                        each drive's store: the queue of each branch of the
                        drive's repositories, and each outcome owed, kept by
@@ -203,9 +206,21 @@ sluice's host process answers commands on a socket in the user's own
 short directory beside the checkouts' scratch, `/tmp/sluice-<uid>/` as
 macOS resolves it, named `host-` and ten hex digits of the SHA-1 of the
 state folder's resolved path, so each state folder has its own process
-and the socket's path stays within the 104 bytes macOS allows. The
-process removes a socket a process before it left, and its own as it
-ends. One process runs for each user: a second one started while the
+and the socket's path stays within the 104 bytes macOS allows. A second
+socket, `git/<the same digits>.sock` in that directory, is the branch
+protection hook's: it takes a git transaction and refuses anything else.
+Beside it is a socket for each sandboxed run, `git/<the same
+digits>-<ten digits of the run's folder>.sock`, there while the run or its
+release command runs, which judges writes of the run's own repository and
+of each that `host/repositories` lists or a drive registers, and lets those
+of any other pass, unrecorded. Each of those takes sixteen connections at
+once, and the next waits. A write there that the process can't judge, since
+the policy, the computer's settings or `host/repositories` doesn't read, is
+refused, saying why. On the second socket such a write passes with one
+warning, but where the process may open no more files it refuses that too.
+No run reaches [the first](/reference/configuration/#a-servers-socket); an
+open run reaches the second, and a sandboxed one its own. The process
+removes a socket a process before it left, and its own as it ends. One process runs for each user: a second one started while the
 first holds `host/lock` ends at once. Removing `host/`, or the whole
 state folder, ends the process at its next look.
 
@@ -621,15 +636,21 @@ changed the gate. The branch then lands nothing beside the queue until its
 next landing through the queue names a result.
 
 `refused_writes` holds the writes sluice's protection refused on the
-branch on this host, one for each ref and command, from the
+branch on this host, one for each ref and `command`, from the
 `RefWriteRefused` events of its `sluice_host`:
-`[{"host": "build-1", "ref": "refs/heads/main", "command": "git -C
-/home/me/app update-ref refs/heads/main <revision> <revision>",
-"times": 2024, "first": "2026-10-30T05:50:23Z", "last":
+`[{"host": "build-1", "ref": "refs/heads/main", "command": "git, under
+a [branches] table that names the branch", "times": 2024, "first": "2026-10-30T05:50:23Z", "last":
 "2026-11-02T16:01:20Z", "from": "10e4791a2b", "to": "8079db3c55"}]`.
-`command` is the command as git ran it, each full revision in it
-written as `<revision>`. `from` and `to` are the last refused write's,
-`to` `null` for a deletion. A command leaves the list a day after its
+`command` is what wrote and the kind of the policy's rule that refused it, in
+the host process's words: `git`, `a program that is not git`, or `a program
+that had ended`, with `in a sandboxed run` after it where it was one; then
+`under a [branches] table that names the branch`, or `under a [branches]
+pattern`. It holds no word of the command, which only the one that ran it is
+told, and none of the policy, which is the branch's own. A refused write to a
+branch whose name is longer than 255 bytes is on the host's log alone. One
+that an older sluice wrote is the command. `from` and `to` are the last
+refused write's, `to` `null` for a deletion, and zeros where the write
+named no commit that this host holds. Each leaves the list a day after its
 last refused write. `sluice status <branch>` and `sluice overview`
 show those refused in the last day; read them there, since this form
 is sluice's own. The field is left out when it is empty.
@@ -1295,20 +1316,19 @@ runs could not start:
 {"schema":"sluice/log@1","event":"start-failed","host":"pool/forge","system":"linux-x64","step":"equip","words":"proto install: could not be run: No such file or directory"}
 ```
 
-`protected` is logged once for each command a host's protection
-refused, with the `host`, the `ref`, its `from` and `to`, and `by`, the
-command with each full revision in it as `<revision>`. `to` is `null` for
-a deletion. Each later write of that command refused on that host is
-counted in the record's `refused_writes`, from the one `RefWriteRefused`
+`protected` is logged once for each `command` of `refused_writes` that a
+host's protection refused, with the `host`, the `ref`, its `from` and
+`to`, and `by`, which is that `command`. `to` is `null` for a deletion.
+Each later write of it refused on that host is counted in the record's `refused_writes`, from the one `RefWriteRefused`
 that each write is in that host's `sluice_host`. A day after the last of
-them the command is shown no more. No event says that a day is over, so
+them it is shown no more. No event says that a day is over, so
 the next refused write on the branch there logs `protected-ended`, at the
 time the day ended, with `times`, the `first` and the `last`. When one
-host has more than twenty commands counted on the branch, the one refused
+host has more than twenty counted on the branch, the one refused
 longest ago ends at once:
 
 ```json
-{"schema":"sluice/log@1","event":"protected","ref":"refs/heads/main","from":"10e4791a2b","to":"8079db3c55","by":"git -C /home/me/app update-ref refs/heads/main <revision> <revision>","host":"build-1"}
+{"schema":"sluice/log@1","event":"protected","ref":"refs/heads/main","from":"10e4791a2b","to":"8079db3c55","by":"git, under a [branches] table that names the branch","host":"build-1"}
 ```
 
 A round that can't read the branch forms, starts and lands nothing, and

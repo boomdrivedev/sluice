@@ -210,6 +210,11 @@ impl Sluice<'_> {
         if let Some(found) = self.seams.branch.fetch(branch)? {
             return Ok(Err(MakeRefusal::Present(Some(found))));
         }
+        // One there in another spelling is the ref that a making would move.
+        if let Some(there) = self.seams.branch.spelled(branch)? {
+            let found = self.seams.branch.held(&there)?;
+            return Ok(Err(MakeRefusal::Present(found)));
+        }
         let Some(at) = self.seams.branch.fetch(from)? else {
             return Ok(Err(MakeRefusal::NoFrom));
         };
@@ -260,6 +265,10 @@ impl Sluice<'_> {
         };
         let mut line = self.read_line(branch)?;
         let mut found = self.seams.branch.fetch(branch)?;
+        // Its queue is the one of the name that it is held under.
+        if self.seams.branch.spelled(branch)?.is_some() {
+            return Ok(Err(RemoveRefusal::Absent));
+        }
         if found.is_none() && line.own.on_remote {
             // This clone may never have had a ref of it.
             let asked = self.seams.branch.ask_every_remote();
@@ -374,6 +383,10 @@ impl Sluice<'_> {
         let Some(tip) = self.seams.branch.fetch(branch)? else {
             return refused(AsideRefusal::Absent);
         };
+        // Its queue is the one of the name that it is held under.
+        if self.seams.branch.spelled(branch)?.is_some() {
+            return refused(AsideRefusal::Absent);
+        }
         let line = self.read_line(branch)?;
         if let Some(used) = self.used_here(&line)? {
             return refused(AsideRefusal::InUse(used));
@@ -430,7 +443,11 @@ impl Sluice<'_> {
         let first = format!("ended/{branch}");
         let mut name = first.clone();
         let mut number = 2;
-        while !self.seams.branch.revisions_of(&name)?.is_empty() {
+        let taken = |name: &str| -> Result<bool> {
+            let refs = self.seams.branch;
+            Ok(!refs.revisions_of(name)?.is_empty() || refs.spelled(name)?.is_some())
+        };
+        while taken(&name)? {
             name = format!("{first}-{number}");
             number += 1;
         }

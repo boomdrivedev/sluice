@@ -30,6 +30,10 @@ or older than 0.12, install or upgrade it. Pick the first that fits:
 | neither, on Linux x86-64/ARM or an Apple-silicon Mac | the release tarball, below | the same command again |
 | Rust 1.99+ | `cargo install --locked --git https://github.com/agentplot/sluice sluice`, a sluice of no version | the same with `--force` |
 
+On Linux the host also needs `bwrap`, from the system's package
+`bubblewrap`; sluice runs no test without it. sluice's NixOS module installs
+both.
+
 The release tarball comes from the latest release's tag, and the install
 writes that tag's version, with no `v`, to `sluice.version` beside the
 binaries: a sluice reads its version there.
@@ -620,6 +624,7 @@ What the file holds:
 | `[signing]` | its signer and SSH key | it runs checks for a branch with signers ([peers](references/profiles/peers.md)) |
 | `[peers]` | `lease`, `alive`, `name` | it shares a branch's queue with other hosts |
 | `[[caches]]` | the caches every run on the host shares | its builds share a cache ([checkout](references/profiles/checkout.md)) |
+| `[credentials]` | more files that no test reaches, and a read-only credential made for one repository's tests | sluice's own list misses a credential of the host, or a test needs one ([sandbox](references/profiles/sandbox.md)) |
 
 The caches a run shares are the host's, never a policy's: each `[[caches]]`
 names a `dir` outside every checkout, its server's `socket` where it has

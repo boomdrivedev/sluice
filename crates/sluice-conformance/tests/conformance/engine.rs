@@ -367,6 +367,35 @@ fn a_host_whose_executor_cannot_hold_the_limits_claims_none_and_says_why() {
     );
 }
 
+/// satisfies: `a-check-never-reaches-a-credential-of-its-host`: a host that
+/// cannot keep its credentials from a run claims none, whatever the policy
+/// asks, and says why once, which the submission's status reads. Nothing is
+/// recorded and nobody is blamed, and the work lands once the host can.
+#[test]
+fn a_host_that_cannot_hold_a_run_claims_none_and_says_why_once() {
+    let why = "`bwrap` is missing from sluice's PATH";
+    let h = Harness::bolt();
+    h.w().unheld(Some(why));
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(claims(&h).is_empty(), "nothing is claimed");
+    assert!(h.w().made_places().is_empty(), "no checkout is made");
+    assert!(h.w().requests().is_empty(), "nothing starts");
+    assert!(h.w().results_log().is_empty(), "nothing is recorded");
+    assert!(h.w().delivered().is_empty(), "nobody is blamed");
+    assert_ne!(h.sub(one).state, State::Failed);
+    let said = [(HOST.to_string(), why.to_string())];
+    assert_eq!(declined(&h), said, "said once in four rounds");
+    assert_eq!(waiting(&h), said, "status says what it waits for");
+
+    h.w().unheld(None);
+    h.settle();
+    assert_eq!(h.sub(one).state, State::Landed);
+}
+
 /// satisfies: `a-run-is-recorded-with-what-its-executor-enforced`,
 /// `a-run-is-taken-only-by-a-written-claim`: a host whose executor holds the
 /// limits takes the run that another turned down.

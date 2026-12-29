@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
-use sluice_seams::{Cost, Limits, Network, Setting, Settings};
+use sluice_seams::{Cost, Limits, Network, Setting, Settings, Spelling};
 
 /// Where the policy lives in a branch's tree.
 pub const POLICY_PATH: &str = ".config/sluice.toml";
@@ -1508,6 +1508,23 @@ impl Policy {
         }))
     }
 
+    /// The branch that a table names and that `branch` is where names are
+    /// joined as `spelling` joins them: a table's whole name before any
+    /// pattern, then the pattern with the most literal characters, its own
+    /// letters in place of `branch`'s. `None` where no table names one.
+    pub fn spelled(&self, branch: &str, spelling: Spelling) -> Option<String> {
+        let patterns = || self.branches.iter().map(|(p, _)| p);
+        if let Some(name) = patterns().find(|p| !p.contains('*') && spelling.same(p, branch)) {
+            return Some(name.clone());
+        }
+        let literal = |p: &str| p.chars().filter(|c| *c != '*').count();
+        patterns()
+            .filter(|p| p.contains('*'))
+            .filter_map(|p| Some((literal(p), aligned(p, branch, spelling)?)))
+            .reduce(|best, next| if next.0 > best.0 { next } else { best })
+            .map(|(_, name)| name)
+    }
+
     /// Of `matching`, the tables whose patterns match one branch, those with
     /// the most literal characters: one, or more than one where they tie.
     fn closest(&self, matching: impl Iterator<Item = usize>) -> Vec<usize> {
@@ -2196,6 +2213,57 @@ fn glob(pattern: &str, name: &str) -> bool {
         }
     }
     go(pattern.as_bytes(), name.as_bytes())
+}
+
+/// `name` with the letters of `pattern` where the pattern has any, where it
+/// matches it as `spelling` joins names; `None` where it does not. `*` matches
+/// as [`glob`] has it.
+fn aligned(pattern: &str, name: &str, spelling: Spelling) -> Option<String> {
+    if pattern.split('/').count() != name.split('/').count() {
+        return None;
+    }
+    let parts = pattern.split('/').zip(name.split('/'));
+    let parts: Option<Vec<String>> = parts.map(|(p, n)| aligned_part(p, n, spelling)).collect();
+    Some(parts?.join("/"))
+}
+
+/// [`aligned`], of one part of a name between two `/`.
+fn aligned_part(pattern: &str, name: &str, spelling: Spelling) -> Option<String> {
+    let literals: Vec<&str> = pattern.split('*').collect();
+    let [first, middle @ .., last] = &literals[..] else {
+        return spelling.same(pattern, name).then(|| pattern.to_string());
+    };
+    let mut rest = &name[starts(name, first, spelling)?..];
+    let ends = |i: &usize| spelling.same(&rest[*i..], last);
+    let at = (0..=rest.len())
+        .rev()
+        .filter(|i| rest.is_char_boundary(*i))
+        .find(ends)?;
+    rest = &rest[..at];
+    let mut out = first.to_string();
+    for literal in middle {
+        let found = (0..=rest.len())
+            .filter(|i| rest.is_char_boundary(*i))
+            .find_map(|i| Some((i, starts(&rest[i..], literal, spelling)?)));
+        let (from, length) = found?;
+        out.push_str(&rest[..from]);
+        out.push_str(literal);
+        rest = &rest[from + length..];
+    }
+    out.push_str(rest);
+    out.push_str(last);
+    Some(out)
+}
+
+/// How many bytes of `text`'s start are `literal`, as `spelling` joins names.
+fn starts(text: &str, literal: &str, spelling: Spelling) -> Option<usize> {
+    let literal = spelling.key(literal);
+    (0..=text.len())
+        .filter(|i| text.is_char_boundary(*i))
+        .map(|i| (i, spelling.key(&text[..i])))
+        .take_while(|(_, key)| key.len() <= literal.len())
+        .find(|(_, key)| *key == literal)
+        .map(|(i, _)| i)
 }
 
 /// `"20m"`, `"90s"`, `"1h30m"`.
@@ -3112,6 +3180,34 @@ hold = "5m"
             "main",
         ),
     ];
+
+    /// Where a host joins large and small letters, a branch in other letters
+    /// is the one that a table names: a whole name before a pattern, then the
+    /// closest pattern, each part that `*` matches as it was written. Where it
+    /// joins the forms of a letter alone, or none, a large letter is another.
+    #[test]
+    fn a_name_in_other_letters_is_the_one_that_a_table_names() {
+        let p = Policy::guarding(
+            "[branches.main]\n[branches.\"bolt/*\"]\n[branches.\"bolt/hot-*-fix\"]\n\
+             [branches.\"caf\u{e9}\"]\n",
+        )
+        .unwrap();
+        let letters = |name| p.spelled(name, Spelling::Letters);
+        let forms = |name| p.spelled(name, Spelling::Forms);
+        assert_eq!(letters("Main").as_deref(), Some("main"));
+        assert_eq!(letters("BOLT/Xy").as_deref(), Some("bolt/Xy"));
+        assert_eq!(letters("Bolt/HOT-A-Fix").as_deref(), Some("bolt/hot-A-fix"));
+        assert_eq!(letters("CAFE\u{301}").as_deref(), Some("caf\u{e9}"));
+        assert_eq!(letters("Bolt/a/b"), None);
+        assert_eq!(letters("Unit/x"), None);
+        assert_eq!(forms("cafe\u{301}").as_deref(), Some("caf\u{e9}"));
+        assert_eq!(forms("Main"), None);
+        assert_eq!(p.spelled("Main", Spelling::Exact), None);
+        let part = |pattern, name| aligned(pattern, name, Spelling::Letters);
+        assert_eq!(part("a*b*c", "AxxByC").as_deref(), Some("axxbyc"));
+        assert_eq!(part("a*a", "A"), None);
+        assert_eq!(part("*", "Any").as_deref(), Some("Any"));
+    }
 
     /// The Claude Code plugin's example policies read with no warning, so
     /// none teaches the old word `required`, gate the branches their

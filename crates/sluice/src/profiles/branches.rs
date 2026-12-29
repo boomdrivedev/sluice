@@ -10,7 +10,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use sluice_core::policy::{Policy, POLICY_PATH};
 use sluice_core::settings::{past_the_queue, Kept};
 use sluice_seams::{
-    Branch, Formed, Holder, HostCopy, Landed, LandingCommit, Merges, Moved, Named, Over, Rev, Taken,
+    Branch, Formed, Holder, HostCopy, Landed, LandingCommit, Merges, Moved, Named, Over, Rev,
+    Spelling, Taken,
 };
 
 use super::fetches::UserDir;
@@ -355,6 +356,10 @@ fn routing(
         }
         read.push(rev.clone());
         let policy = policy_at(&name, &rev).map_err(|e| {
+            // The computer's shortage, and nothing to mend in the file.
+            if crate::descriptors::shortage(&e).is_some() {
+                return e;
+            }
             // No queue reads such a file, so its mend lands past the queue.
             let remote = name.strip_suffix(from).and_then(|r| r.strip_suffix('/'));
             let kept = remote.map_or(Kept::Unknown, Kept::On);
@@ -590,6 +595,25 @@ impl Branch for Branches {
     fn revisions_of(&self, name: &str) -> Result<Vec<Rev>> {
         let held = self.revisions(name)?;
         Ok(held.into_iter().map(|(_, rev)| rev).collect())
+    }
+
+    fn spelling(&self) -> Result<Spelling> {
+        self.local.spelling()
+    }
+
+    fn names(&self) -> Result<Vec<String>> {
+        self.local.names()
+    }
+
+    /// Among the host's own refs and each remote's tracking refs, since a
+    /// host may hold a branch by either alone.
+    fn spelled(&self, branch: &str) -> Result<Option<String>> {
+        let remotes = self.local.remotes()?;
+        let tracking = remotes.iter().map(|r| format!("refs/remotes/{r}/"));
+        let prefixes: Vec<String> = std::iter::once("refs/heads/".to_string())
+            .chain(tracking)
+            .collect();
+        self.local.spelled_under(branch, &prefixes)
     }
 
     fn set_aside(&self, branch: &str, to: &str, by: &Holder, expected: &Rev) -> Result<Landed> {

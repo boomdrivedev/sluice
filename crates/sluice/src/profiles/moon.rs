@@ -4868,6 +4868,7 @@ mod tests {
                     watch: None,
                     check_variable: None,
                     cgroup: None,
+                    door: None,
                 };
                 std::fs::write(
                     dir.join("request.json"),

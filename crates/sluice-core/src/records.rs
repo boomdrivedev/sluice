@@ -1780,7 +1780,9 @@ pub struct RefusedWrite {
     pub host: String,
     #[serde(rename = "ref")]
     pub reference: String,
-    /// The command, each full object name in it as `<revision>`
+    /// What wrote, as the kernel tells the host process, and the rule that
+    /// refused it, in the host process's words. One that an older sluice
+    /// wrote is the command, each full object name in it as `<revision>`
     /// ([`crate::refused_writes::command_of`]).
     pub command: String,
     /// How many of its writes were refused while it stood.
@@ -1788,7 +1790,8 @@ pub struct RefusedWrite {
     pub first: String,
     pub last: String,
     /// The last refused write's: the value the ref held on the host, and
-    /// the one it would have set, `None` for a deletion.
+    /// the one it would have set, `None` for a deletion and zeros for one
+    /// this host does not hold ([`crate::refused_writes::unheld`]).
     pub from: Rev,
     pub to: Option<Rev>,
 }
@@ -2337,7 +2340,8 @@ pub enum Event {
         from: Rev,
         /// `None` for a deletion.
         to: Option<Rev>,
-        /// The command that tried it, as git ran it.
+        /// What wrote and the kind of rule that refused it, as
+        /// [`RefusedWrite::command`].
         by: String,
         /// The instance whose ref was tried; `None` on a line written
         /// before it was named.

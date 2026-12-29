@@ -23,6 +23,14 @@ root = "~/.local/share/boomdrive/repositories"
 early_check = true
 early_check_interval = "15m"
 
+[credentials]
+deny = ["~/.config/acme/deploy-key"]
+
+[[credentials.give]]
+file = "~/.config/acme/registry-reads"
+repository = "~/code/acme"
+variable = "ACME_REGISTRY_FILE"
+
 [daemon]
 managed = true
 

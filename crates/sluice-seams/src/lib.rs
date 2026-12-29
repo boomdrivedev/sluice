@@ -29,6 +29,7 @@
 pub mod connected;
 pub mod event_refused;
 mod remote;
+mod spelling;
 pub mod too_large;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,7 +39,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+
 use sluice_events::Event;
+pub use spelling::Spelling;
 
 mod own;
 
@@ -1508,8 +1511,9 @@ pub trait Tests {
     /// What of `limits` this host cannot meet, in words. First what its
     /// executor cannot hold, the executor kind, memory or network, as
     /// [`Tests::start`] would refuse it, which looks at nothing of the
-    /// host; then, where `limits.docker` asks for one, a container engine
-    /// that answers: the places it looked and what each said. `None` when
+    /// host; then whether it can keep its credentials from a run at all,
+    /// which every run asks of it; then, where `limits.docker` asks for one,
+    /// a container engine that answers: the places it looked and what each said. `None` when
     /// it meets them all, with no engine looked for where none is asked. It
     /// reads only what the executor can see on the host for itself, where
     /// the run would reach it, and runs nothing of the repository's.
@@ -2578,6 +2582,26 @@ pub trait Branch {
     /// is free.
     fn revisions_of(&self, name: &str) -> Result<Vec<Rev>> {
         Ok(self.held(name)?.into_iter().collect())
+    }
+
+    /// Which spellings of a branch's name are one ref on this host, as the
+    /// host itself finds it in the file system that keeps its refs, never by a
+    /// setting that whoever writes a ref can change.
+    fn spelling(&self) -> Result<Spelling> {
+        Ok(Spelling::Exact)
+    }
+
+    /// Every branch in the host's own refs, by the name that it is kept
+    /// under; asked only where [`Branch::spelling`] joins names.
+    fn names(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    /// The branch that this host holds, in its own refs or as a remote's last
+    /// fetched, that `branch` is in another spelling; `None` where one is held
+    /// under the name `branch` itself, and where names are exact.
+    fn spelled(&self, _branch: &str) -> Result<Option<String>> {
+        Ok(None)
     }
 
     /// Move the branch aside to the free name `to` as `by`, its lead, only

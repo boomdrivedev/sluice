@@ -35,6 +35,9 @@ pub struct Programs {
     host: Option<String>,
     /// What starts a run's supervisor.
     supervisors: Arc<dyn crate::runs::Supervisors>,
+    /// The words that each [`Programs::command`] starts with, the hold that
+    /// keeps a working copy's own code from the computer's credentials.
+    within: Vec<String>,
 }
 
 impl std::fmt::Debug for Programs {
@@ -58,6 +61,17 @@ impl Programs {
             run,
             host,
             supervisors,
+            within: Vec::new(),
+        }
+    }
+
+    /// The same programs, each command of a working copy's own started with
+    /// the words `within` ([`crate::credentials::Kept::hold`]). sluice's git is
+    /// its own, and starts with none.
+    pub fn within(&self, within: Vec<String>) -> Programs {
+        Programs {
+            within,
+            ..self.clone()
         }
     }
 
@@ -100,7 +114,14 @@ impl Programs {
     /// so a write of a check, a session's command, a preview's command, a
     /// release command or an equip step to a protected branch is judged.
     pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
-        let mut command = Command::new(program);
+        let mut command = match self.within.split_first() {
+            None => Command::new(program),
+            Some((first, rest)) => {
+                let mut held = Command::new(first);
+                held.args(rest).arg(program);
+                held
+            }
+        };
         command.env_remove(crate::protect::HOST_VAR);
         command
     }

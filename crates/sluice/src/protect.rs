@@ -3,19 +3,25 @@
 //! reports it in the branch's records, since a session never moves a branch
 //! (`a-session-submits-a-head-and-never-moves-a-branch`).
 //!
-//! A refusal is recorded once per cause, the command that tried it on
-//! this host with each full revision in it read as `<revision>`: its
-//! first is an event of the branch, and every later one of a cause that
-//! stands is counted
+//! A refusal is recorded once per cause, on this host: its first is an event
+//! of the branch, and every later one of a cause that stands is counted
 //! (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
-//! What the caller is told of each refusal is the same, the first or
-//! the thousandth.
+//! A record holds what the host process itself found: the ref, the two
+//! commits, the kind of the rule that refused, and whether git wrote, as the kernel names
+//! the process. No word of the one that asks is in it, the command among
+//! them. What the caller is told of each refusal is the same, the first or
+//! the thousandth, and names the command to that caller alone.
 //!
 //! The hook asks `sluice host`, which judges each transaction from the
 //! state that it keeps and writes each refusal; the hook reads no file of
 //! the repository, no record and none of the host's settings, starts a
 //! `sluice host` where none answers, and refuses the write where none
-//! answers within ten seconds. A git command of `sluice host`'s own carries
+//! answers within ten seconds. It asks on a socket of its own, which takes
+//! its transaction and nothing else, since a run of sluice's reaches no other
+//! (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`): so a
+//! check's git is judged as a person's is. The hook of an older sluice asks on
+//! the other socket, which answers it outside a run; inside one it reaches
+//! nothing, says so and refuses the write. A git command of `sluice host`'s own carries
 //! its name, and the hook lets its transaction go with no ask, so a fetch
 //! of `sluice host` whose packing runs the hook waits on nothing
 //! (`the-git-hook-asks-sluice-host`).
@@ -23,12 +29,20 @@
 //! `sluice host` judges a write by the value the branch's ref holds on this
 //! host, never by a fetch of its remote: for a branch kept on a remote that
 //! ref is sluice's copy, which only sluice's rounds level
-//! (`the-protection-refuses-a-change-of-a-guarded-refs-value`). Judging
-//! fetches nothing: git's own packing, which leaves every ref's value as it
-//! was, passes before any record is read, and what still needs a branch is
-//! read from its records as last fetched. It judges the repository git
+//! (`the-protection-refuses-a-change-of-a-guarded-refs-value`). A branch in
+//! the host's own files is the ref itself, so its deletion, a rename's among
+//! them, is refused, whether a submission needs it or not; a copy's is only
+//! while one does
+//! (`the-protection-refuses-a-deletion-of-a-branch-in-the-hosts-own-files@4316dea4e7dd`).
+//! A write is of
+//! each branch whose ref it moves: where the file system that keeps the refs
+//! joins two spellings of a name, the name that git gives is judged as the
+//! branch it is there. Judging fetches nothing: git's own packing, which
+//! leaves every ref's value as it was, passes before any record is read, and
+//! what still needs a branch is read from its records as last fetched. It judges the repository git
 //! names, wherever the command ran, and lets through, said once, a
-//! transaction it cannot read for a reason of its own.
+//! transaction it cannot read for a reason of its own, but refuses one that
+//! came by a sandboxed run's door.
 //!
 //! It reads of the host's settings and the policy only what guarding needs,
 //! and passes over every other field, known to it or not
@@ -42,12 +56,14 @@
 //! moves never reach the hook. Everything that runs git does. This guards
 //! against sessions running git; it is no security boundary.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context as _, Result};
+use sluice_core::refused_writes::{unheld, GuardedBy};
 use sluice_core::Sluice;
-use sluice_seams::{HostCopy, Rev};
+use sluice_seams::{HostCopy, Rev, Spelling};
 
 use crate::exec::Host;
 use crate::host_process::protocol::Output;
@@ -134,8 +150,9 @@ fn located(dir: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
 /// and finds its folder with the shell's own `read` and parameter
 /// expansion, starts `program` only in the `prepared` state, where git asks
 /// for a decision, and only where the transaction names a branch, the one
-/// kind of ref the protection judges; and it gives the hook it chains the
-/// whole transaction in every state. git runs a hook by its path, so
+/// kind of ref the protection judges, its folders in whatever letters a file
+/// system joins with theirs, `ſ` with `s` among them; and it gives the hook
+/// it chains the whole transaction in every state. git runs a hook by its path, so
 /// `${0%/*}` is the hooks folder.
 fn shim(program: &Path) -> String {
     let p = program.display().to_string().replace('\'', "'\\''");
@@ -146,7 +163,10 @@ fn shim(program: &Path) -> String {
          done\n\
          d=${{0%/*}}\n\
          case \"$1 $input\" in\n\
-         prepared*\" refs/heads/\"*)\n\
+         prepared*\" \"[Rr][Ee][Ff][Ss]/[Hh][Ee][Aa][Dd][Ss]/* | \
+         prepared*\" \"[Rr][Ee][Ff]ſ/[Hh][Ee][Aa][Dd][Ss]/* | \
+         prepared*\" \"[Rr][Ee][Ff][Ss]/[Hh][Ee][Aa][Dd]ſ/* | \
+         prepared*\" \"[Rr][Ee][Ff]ſ/[Hh][Ee][Aa][Dd]ſ/*)\n\
          \x20 if [ -x '{p}' ]; then\n\
          \x20   printf '%s' \"$input\" | '{p}' hook {HOOK} \"$1\" || exit $?\n\
          \x20 else\n\
@@ -266,29 +286,59 @@ struct Refused {
     branch: String,
     from: Rev,
     to: Option<Rev>,
+    /// What the write asked to set, as it was given, where this host holds no
+    /// such commit: said to the asker alone.
+    asked: Option<String>,
     needing: Vec<u64>,
     copy: bool,
+    /// The kind of the policy's table that guards the branch.
+    rule: GuardedBy,
+    /// The ref that the write named, where it is the branch's in another
+    /// spelling: said to the asker alone.
+    spelled: Option<String>,
 }
 
-/// What a refused update is told, on stderr, before git's own error.
+/// What a refused update is told, on stderr, before git's own error. `by` is
+/// the command as the asker gives it. It and a commit that this host does not
+/// hold are said back to the asker alone: no record and no log holds these
+/// words ([`told`]).
 fn refusal(r: &Refused, by: &str) -> String {
     let branch = &r.branch;
     let mut said =
         format!("error: {branch} is protected by sluice; submit the change to sluice instead\n");
     match &r.to {
-        Some(to) => said.push_str(&format!(
-            "  `{by}` would move it from {} to {}\n",
-            r.from.short(),
-            to.short()
-        )),
-        None => {
-            let ids: Vec<String> = r.needing.iter().map(|i| format!("#{i}")).collect();
+        Some(to) => {
+            let to = match &r.asked {
+                Some(asked) => format!("{asked}, which this host does not hold"),
+                None => to.short().to_string(),
+            };
             said.push_str(&format!(
-                "  `{by}` would delete it at {}; it still holds {}: withdraw or land them first\n",
-                r.from.short(),
-                ids.join(", ")
+                "  `{by}` would move it from {} to {to}\n",
+                r.from.short()
             ));
         }
+        None => {
+            said.push_str(&format!("  `{by}` would delete it at {}", r.from.short()));
+            if !r.needing.is_empty() {
+                let ids: Vec<String> = r.needing.iter().map(|i| format!("#{i}")).collect();
+                said.push_str(&format!(
+                    "; it still holds {}: withdraw or land them first",
+                    ids.join(", ")
+                ));
+            }
+            said.push('\n');
+            if !r.copy {
+                said.push_str(&format!(
+                    "  sluice alone deletes {branch}, once its work has landed into another \
+                     branch: `sluice branch delete {branch} --into <branch>`\n"
+                ));
+            }
+        }
+    }
+    if let Some(spelled) = &r.spelled {
+        said.push_str(&format!(
+            "  {spelled} is {branch} here: this repository's file system joins the two names\n"
+        ));
     }
     if r.copy {
         said.push_str(&format!(
@@ -307,6 +357,37 @@ pub fn unread(why: &anyhow::Error) -> String {
     format!("warning: sluice's branch protection let this through unread: {why:#}")
 }
 
+/// What the hook says where the host process has no descriptor left to read
+/// the repository with: the write is refused.
+const NO_DESCRIPTOR: &str = "error: sluice's host process has as many files open as the system \
+    lets it, so it cannot judge this write, and sluice's branch protection refuses it\n  \
+    try again once other runs on this computer have ended";
+
+/// What the hook says of a write at a sandboxed run's door that was not judged
+/// for `why`: it is refused.
+fn refused_unread(why: &anyhow::Error) -> String {
+    format!(
+        "error: sluice's host process cannot judge this write, so sluice's branch protection \
+         refuses it in a sandboxed run: {why:#}"
+    )
+}
+
+/// What the hook is told of a transaction that the host process could not
+/// judge for `why`, and its exit. One at a sandboxed run's door is refused,
+/// whatever the reason, since a run can bring it about; any other that cannot be
+/// read passes, said once
+/// (`the-protection-passes-what-it-cannot-read-said-once`). One that the host
+/// process had no descriptor to read is refused on each socket, as one that it
+/// does not answer is (`the-git-hook-asks-sluice-host@33bf194a52c8`): that says
+/// nothing of the repository.
+pub fn unjudged(why: &anyhow::Error, sandboxed: bool) -> (String, i32) {
+    match (crate::descriptors::shortage(why).is_some(), sandboxed) {
+        (true, _) => (NO_DESCRIPTOR.to_string(), 1),
+        (false, true) => (refused_unread(why), 1),
+        (false, false) => (unread(why), 0),
+    }
+}
+
 /// The command that ran git: the hook is sluice's parent's child, and git
 /// the shim's parent. Read from the kernel through sysinfo, never by
 /// running `ps`, which a sandbox refuses to start (it is setuid on macOS).
@@ -318,26 +399,135 @@ pub fn caller() -> String {
         .map_or_else(|| "unknown".into(), |args| args.join(" "))
 }
 
-/// Whether deleting `branch`, at `cur`, leaves it at `cur`: git's
-/// `pack-refs` writes the branch into `packed-refs` at the value it holds,
+/// What wrote, as the kernel names it to the host process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Writer {
+    Git,
+    /// Another program, whose name whoever started it may have chosen, so it
+    /// is said nowhere.
+    Other,
+    /// The kernel named none: it had ended, or may not be read.
+    Unnamed,
+}
+
+/// The program that asked by the process `hook`, sluice's hook as the kernel
+/// names the other end of its connection: git started the hook's shell, and
+/// the shell this process. Read through sysinfo, never by running `ps`.
+fn writer(hook: Option<i32>) -> Writer {
+    let name = hook.and_then(parent).and_then(parent).and_then(|pid| {
+        process(pid, sysinfo::ProcessRefreshKind::nothing(), |p| {
+            p.name().to_string_lossy().into_owned()
+        })
+    });
+    named(name.as_deref())
+}
+
+/// The writer whose program the kernel names `name`: git, one of git's own
+/// programs, such as `git-receive-pack`, or git behind a package's wrapper.
+fn named(name: Option<&str>) -> Writer {
+    match name {
+        None | Some("") => Writer::Unnamed,
+        Some(name) if matches!(name, "git" | ".git-wrapped") || name.starts_with("git-") => {
+            Writer::Git
+        }
+        Some(_) => Writer::Other,
+    }
+}
+
+/// Who asks about a transaction, by what the host process itself found: the
+/// process at the other end of the connection, and whether it came by a
+/// sandboxed run's door.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Asker {
+    pub hook: Option<i32>,
+    pub sandboxed: bool,
+}
+
+/// What a record says of a refused write beside its ref and its commits: what
+/// wrote, and the kind of the rule that refused it. Each word is sluice's own:
+/// the policy's own text is the branch's, which a check may have written.
+fn told(writer: Writer, sandboxed: bool, rule: GuardedBy) -> String {
+    let writer = match writer {
+        Writer::Git => "git",
+        Writer::Other => "a program that is not git",
+        Writer::Unnamed => "a program that had ended",
+    };
+    let run = match sandboxed {
+        true => " in a sandboxed run",
+        false => "",
+    };
+    format!("{writer}{run}, under {}", rule.words())
+}
+
+/// The longest branch name, in bytes, that a record holds.
+const LONGEST_NAME: usize = 255;
+
+/// Whether git allows a branch of the name `branch`: no space, no control
+/// character and nothing else that git refuses in a ref.
+fn is_a_name(branch: &str) -> bool {
+    gix::refs::FullName::try_from(format!("refs/heads/{branch}")).is_ok()
+}
+
+/// Whether deleting the ref `name`, at `cur`, leaves it at `cur`: git's
+/// `pack-refs` writes the ref into `packed-refs` at the value it holds,
 /// then prunes the loose file in a transaction that leaves `packed-refs`
 /// alone. Every other deletion locks `packed-refs` before the hook runs,
-/// to take the branch out of it. `common` is the repository's common git
+/// to take the ref out of it. `common` is the repository's common git
 /// directory.
-fn pruned(common: &Path, branch: &str, cur: &Rev) -> Result<bool> {
+fn pruned(common: &Path, name: &str, cur: &Rev) -> Result<bool> {
     if common.join("packed-refs.lock").exists() {
         return Ok(false);
     }
+    Ok(packed(common, name)?.as_ref() == Some(cur))
+}
+
+/// The value that `packed-refs` in `common`, the repository's common git
+/// directory, holds for the ref `name`, a name that it keeps exactly.
+fn packed(common: &Path, name: &str) -> Result<Option<Rev>> {
     let packed = match std::fs::read_to_string(common.join("packed-refs")) {
         Ok(packed) => packed,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    let name = format!("refs/heads/{branch}");
     Ok(packed
         .lines()
         .filter_map(|l| l.split_once(' '))
-        .any(|(id, n)| n == name && id == cur.as_str()))
+        .find(|(_, n)| *n == name)
+        .map(|(id, _)| Rev::new(id)))
+}
+
+/// The branches in the host's own refs, by [`Spelling::key`]: read once for a
+/// transaction, at its first write of a branch, and only where the file system
+/// joins names.
+struct There {
+    spelling: Spelling,
+    names: Option<BTreeMap<String, Vec<String>>>,
+}
+
+impl There {
+    /// The branches whose refs a write of the ref of `written` moves: each one
+    /// there that `written` is here, and `written` itself where none is.
+    fn moved_by(&mut self, s: &Sluice<'_>, written: &str) -> Result<Vec<String>> {
+        let itself = || vec![written.to_string()];
+        if !self.spelling.joins() {
+            return Ok(itself());
+        }
+        let names = match &mut self.names {
+            Some(names) => names,
+            none => {
+                let mut by_key: BTreeMap<String, Vec<String>> = BTreeMap::new();
+                for name in s.seams().branch.names()? {
+                    by_key
+                        .entry(self.spelling.key(&name))
+                        .or_default()
+                        .push(name);
+                }
+                none.insert(by_key)
+            }
+        };
+        let found = names.get(&self.spelling.key(written));
+        Ok(found.cloned().unwrap_or_else(itself))
+    }
 }
 
 /// The variable that names the `sluice host` whose git commands carry it,
@@ -466,7 +656,7 @@ pub fn ask(lines: String) -> i32 {
     let request = transaction(folder, std::env::var_os("GIT_DIR"), caller(), lines);
     let said = asked_within(
         request,
-        |request| crate::host_process::client::Client::host().and_then(|c| c.output(&request)),
+        |request| crate::host_process::client::Client::host().and_then(|c| c.judged(&request)),
         ASK_FOR,
     );
     print!("{}", said.stdout);
@@ -513,7 +703,7 @@ pub fn hook(
 
 /// The hook's request of `sluice host`: the transaction `lines`, the folder
 /// git ran the hook in, git's `GIT_DIR` where it set one, and `by`, git's
-/// command line.
+/// command line, which the refusal says back.
 fn transaction(
     folder: PathBuf,
     git_dir: Option<std::ffi::OsString>,
@@ -553,39 +743,66 @@ fn asked_within(
     }
 }
 
-/// Judge the transaction `text`, in git's `prepared` state, that `by` ran:
-/// refuse any update to a protected branch that is not a creation or
-/// leaves its value on this host as it was
-/// (`the-protection-refuses-a-change-of-a-guarded-refs-value`), as
+/// Judge the transaction `text`, in git's `prepared` state, that `asker` asks
+/// about:
+/// refuse any update to a protected branch that is not a creation, leaves
+/// its value on this host as it was
+/// (`the-protection-refuses-a-change-of-a-guarded-refs-value`) or deletes a
+/// copy that no submission needs
+/// (`the-protection-refuses-a-deletion-of-a-branch-in-the-hosts-own-files`), as
 /// `sluice host` judges what the hook sends. Returns the exit: 0 allows, 1
 /// refuses. A transaction it cannot read for a reason of its own passes,
-/// said once. Each refusal is said, then recorded under the branch's lock,
+/// said once, but at a sandboxed run's door or for want of a descriptor
+/// ([`unjudged`]). Each refusal is said, then recorded under the branch's lock,
 /// logged where its cause does not stand and otherwise counted with its
-/// cause: a refusal is logged once per cause
+/// cause, whose words are the host process's own ([`told`]): a refusal is
+/// logged once per cause
 /// (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
 /// One whose lock does not come within [`RECORD_WAIT`] is said and
 /// recorded nowhere.
-pub fn judged(s: &Sluice<'_>, host: &dyn Host, text: &str, by: &str) -> i32 {
-    judged_in(s, &|| host.repository(), text, by)
+pub fn judged(s: &Sluice<'_>, host: &dyn Host, text: &str, by: &str, asker: Asker) -> i32 {
+    judged_in(s, &|| host.repository(), text, by, asker)
 }
 
 /// [`judged`], `repository` naming the repository's common git directory.
-fn judged_in(s: &Sluice<'_>, repository: &dyn Fn() -> Result<String>, text: &str, by: &str) -> i32 {
+fn judged_in(
+    s: &Sluice<'_>,
+    repository: &dyn Fn() -> Result<String>,
+    text: &str,
+    by: &str,
+    asker: Asker,
+) -> i32 {
     let refused = match judge(s, repository, text) {
         Ok(refused) => refused,
         Err(e) => {
-            crate::telemetry::say(&unread(&e));
-            return 0;
+            let (said, code) = unjudged(&e, asker.sandboxed);
+            crate::telemetry::say(&said);
+            return code;
         }
     };
     if refused.is_empty() {
         return 0;
     }
     for r in &refused {
-        crate::telemetry::warn(&refusal(r, by));
+        // The asker alone is told its command; a log that telemetry sends is
+        // a record, so it gets the host's words.
+        crate::telemetry::say(&refusal(r, by));
     }
+    let writer = writer(asker.hook);
     let seams = s.seams();
     for r in &refused {
+        let by = told(writer, asker.sandboxed, r.rule);
+        // A branch's records are kept and shown by its whole name, which its
+        // maker chose, so one past the bound is in no record. The refusal is
+        // on the log, by the name's length.
+        if r.branch.len() > LONGEST_NAME {
+            crate::host_process::log(&format!(
+                "sluice host: refused a write to a branch whose name has {} bytes, by {by}",
+                r.branch.len()
+            ));
+            continue;
+        }
+        tracing::warn!("sluice refused a write to {}, by {by}", r.branch);
         // Reported when the branch's lock comes within its wait, which a
         // round of the branch may hold meanwhile; the refusal stands
         // either way.
@@ -607,7 +824,7 @@ fn judged_in(s: &Sluice<'_>, repository: &dyn Fn() -> Result<String>, text: &str
             }
         };
         if guard.is_some() {
-            if let Err(e) = s.record_protected(&r.branch, &r.from, r.to.as_ref(), by) {
+            if let Err(e) = s.record_protected(&r.branch, &r.from, r.to.as_ref(), &by) {
                 crate::telemetry::say(&format!(
                     "warning: reporting the refused update to {}: {e:#}",
                     r.branch
@@ -618,10 +835,32 @@ fn judged_in(s: &Sluice<'_>, repository: &dyn Fn() -> Result<String>, text: &str
     1
 }
 
+/// The commit that a write names, as this host finds it: the whole object
+/// name of one that it holds, or where the branch stands that the write would
+/// have the ref point to. `None` for anything else that was asked for.
+fn found(s: &Sluice<'_>, new: &Rev) -> Option<Rev> {
+    let branches = &s.seams().branch;
+    if let Some(branch) = new.as_str().strip_prefix("ref:refs/heads/") {
+        return branches.held(branch).ok().flatten();
+    }
+    let whole = matches!(new.as_str().len(), 40 | 64)
+        && new
+            .as_str()
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    (whole && branches.holds(new).unwrap_or(false)).then(|| new.clone())
+}
+
 /// The writes of a transaction the hook refuses, each judged by the
 /// branch's own value on this host; none fetches. `repository` names the
 /// repository's common git directory, read only for a deletion, where
 /// git's own packing is told apart.
+///
+/// A write is judged as one of each branch whose ref it moves here: under the
+/// name that the branch is kept by, and under the one that its policy names it
+/// by, where the file system joins them with the name written. A loose ref of
+/// the name written is then the file that git reads for each of them, before
+/// any packed value.
 fn judge(
     s: &Sluice<'_>,
     repository: &dyn Fn() -> Result<String>,
@@ -629,50 +868,98 @@ fn judge(
 ) -> Result<Vec<Refused>> {
     let seams = s.seams();
     let mut refused = Vec::new();
+    let spelling = seams.branch.spelling()?;
+    let mut there = There {
+        spelling,
+        names: None,
+    };
     for line in text.lines() {
         let mut f = line.split(' ');
         let (Some(_old), Some(new), Some(name)) = (f.next(), f.next(), f.next()) else {
             continue;
         };
-        let Some(branch) = name.strip_prefix("refs/heads/") else {
+        let Some(written) = spelling.branch(name) else {
             continue;
         };
-        // The caller's expected value is often all zeros; the ref as it
-        // stands is still the old one while the transaction is prepared.
-        let (cur, copy) = match seams.branch.copy(branch)? {
-            HostCopy::At(at) => (at, true),
-            HostCopy::Itself => (seams.branch.held(branch)?, false),
-        };
-        let Some(cur) = cur else {
-            continue; // a creation
-        };
-        let deleting = new.bytes().all(|b| b == b'0');
-        let new = (!deleting).then(|| Rev::new(new));
-        if new.as_ref() == Some(&cur) || !s.protects(branch, &cur)? {
+        // git makes and moves no such branch, so the line is none of git's,
+        // and no word of it is recorded.
+        if !is_a_name(written) {
             continue;
         }
-        let needing = if deleting {
-            // git's own packing, which a fetch's maintenance runs, is let
-            // through before the records are read, since it leaves the
-            // branch's value as it was.
-            if pruned(Path::new(&repository()?), branch, &cur)? {
+        let deleting = new.bytes().all(|b| b == b'0');
+        let mut moved = there.moved_by(s, written)?;
+        let mut next = 0;
+        while let Some(branch) = moved.get(next).cloned() {
+            next += 1;
+            let branch = branch.as_str();
+            let kept = format!("refs/heads/{branch}");
+            let itself = name == kept;
+            // The caller's expected value is often all zeros; the ref as it
+            // stands is still the old one while the transaction is prepared.
+            let (cur, copy) = match seams.branch.copy(branch)? {
+                HostCopy::At(at) => (at, true),
+                HostCopy::Itself => (seams.branch.held(branch)?, false),
+            };
+            let Some(cur) = cur else {
+                continue; // a creation
+            };
+            // A deletion by another name takes the loose ref away and no packed
+            // one, whose value the branch then has.
+            let new = match (deleting, itself) {
+                (false, _) => Some(Rev::new(new)),
+                (true, true) => None,
+                (true, false) => {
+                    let common = repository()?;
+                    if pruned(Path::new(&common), name, &cur)? {
+                        continue;
+                    }
+                    packed(Path::new(&common), &kept)?
+                }
+            };
+            if new.as_ref() == Some(&cur) {
                 continue;
             }
-            let needing = s.needing(branch)?;
-            if needing.is_empty() {
+            let Some(rule) = s.guarded_by(branch, &cur)? else {
+                // Its policy may name it in another spelling.
+                if spelling.joins() {
+                    let named = s.named_by_policy(branch, &cur, spelling)?;
+                    moved.extend(named.filter(|n| !moved.contains(n)));
+                }
                 continue;
-            }
-            needing
-        } else {
-            Vec::new()
-        };
-        refused.push(Refused {
-            branch: branch.to_string(),
-            from: cur,
-            to: new,
-            needing,
-            copy,
-        });
+            };
+            let needing = if new.is_none() {
+                // git's own packing, which a fetch's maintenance runs, is let
+                // through before the records are read, since it leaves the
+                // branch's value as it was.
+                if itself && pruned(Path::new(&repository()?), name, &cur)? {
+                    continue;
+                }
+                match s.needing(branch) {
+                    // sluice makes a copy again, so one that nothing needs
+                    // may go.
+                    Ok(needing) if copy && needing.is_empty() => continue,
+                    Ok(needing) => needing,
+                    // The ref is the branch itself, refused whatever its
+                    // records hold: they are read for the words alone.
+                    Err(_) if !copy => Vec::new(),
+                    Err(e) => return Err(e),
+                }
+            } else {
+                Vec::new()
+            };
+            let held = new.as_ref().and_then(|new| found(s, new));
+            let asked = new.filter(|_| held.is_none());
+            refused.push(Refused {
+                branch: branch.to_string(),
+                to: held.or_else(|| asked.as_ref().map(|_| unheld(&cur))),
+                asked: asked.map(|new| new.as_str().to_string()),
+                from: cur,
+                needing,
+                copy,
+                rule,
+                spelled: (!itself).then(|| name.to_string()),
+            });
+        }
     }
     Ok(refused)
 }
@@ -793,6 +1080,25 @@ mod tests {
         assert!(!hook.contains("| sluice "), "{hook}");
     }
 
+    /// The hook's script asks of a branch in each spelling of its folders.
+    #[test]
+    fn the_hooks_script_asks_of_a_branch_in_any_letters() {
+        let hook = shim(Path::new("/opt/sluice/bin/sluice"));
+        let asked = hook.lines().find(|l| l.starts_with("prepared*")).unwrap();
+        for folder in [
+            "[Rr][Ee][Ff][Ss]/[Hh][Ee][Aa][Dd][Ss]/",
+            "[Rr][Ee][Ff]\u{17f}/[Hh][Ee][Aa][Dd][Ss]/",
+            "[Rr][Ee][Ff][Ss]/[Hh][Ee][Aa][Dd]\u{17f}/",
+            "[Rr][Ee][Ff]\u{17f}/[Hh][Ee][Aa][Dd]\u{17f}/",
+        ] {
+            assert!(
+                asked.contains(&format!("prepared*\" \"{folder}*")),
+                "{asked}"
+            );
+        }
+        assert_eq!(asked.matches("prepared*").count(), 4, "{asked}");
+    }
+
     /// `the-git-hook-asks-sluice-host`: the name a `sluice host` gives its
     /// git commands names it while it runs; one an ended `sluice host` gave
     /// names none, whatever runs at its pid now, and a value that is no
@@ -881,6 +1187,7 @@ mod tests {
                 ("bolt/x", &tip, Some(&head))
             );
             assert!(!r.copy && r.needing.is_empty());
+            assert_eq!(r.rule, GuardedBy::Pattern);
             let by = format!("git update-ref refs/heads/bolt/x {head}");
             let said = refusal(r, &by);
             assert!(
@@ -891,7 +1198,7 @@ mod tests {
             );
             assert!(
                 said.contains(&format!(
-                    "`{by}` would move it from {} to {}",
+                    "  `{by}` would move it from {} to {}\n",
                     tip.short(),
                     head.short()
                 )),
@@ -927,6 +1234,225 @@ mod tests {
         })
     }
 
+    /// `the-protection-refuses-a-change-of-a-guarded-refs-value`: where the
+    /// file system joins large and small letters, a write by a branch's name
+    /// in other letters is judged as one of that branch, loose or packed, and
+    /// told both names; one that leaves the branch where it stands passes, and
+    /// so does the making of a branch that none there is. Where it joins none,
+    /// each name is a branch of its own.
+    #[test]
+    fn a_name_in_other_letters_is_judged_as_the_branch_it_is_there() {
+        crate::in_kit(|kit, _| {
+            let (f, tip, head) = protected();
+            let common = Common::new(kit.state(), "protect-letters");
+            let write = |name: &str, to: &str| judging(&f, &common.0, &update(ZERO, to, name));
+            let names = [
+                "refs/heads/Bolt/X",
+                "refs/heads/bolt/X",
+                "refs/Heads/bolt/x",
+            ];
+            for name in names {
+                assert!(write(name, head.as_str()).is_empty(), "{name}, exact");
+            }
+            f.world.joins(Spelling::Letters);
+            for packed in [false, true] {
+                if packed {
+                    f.world.pack("bolt/x");
+                    std::fs::write(
+                        common.0.join("packed-refs"),
+                        format!("{tip} refs/heads/bolt/x\n"),
+                    )
+                    .unwrap();
+                }
+                for name in names {
+                    let refused = write(name, head.as_str());
+                    assert_eq!(refused.len(), 1, "{name}, packed {packed}");
+                    let r = &refused[0];
+                    assert_eq!(
+                        (r.branch.as_str(), &r.from, r.to.as_ref()),
+                        ("bolt/x", &tip, Some(&head))
+                    );
+                    let said = refusal(r, "git");
+                    assert!(
+                        said.contains(&format!("  {name} is bolt/x here: ")),
+                        "{said}"
+                    );
+                    assert!(write(name, tip.as_str()).is_empty(), "{name} stays");
+                    // The packed value stays when the other name goes.
+                    let gone = write(name, ZERO);
+                    assert_eq!(gone.len(), usize::from(!packed), "{name}, packed {packed}");
+                }
+            }
+            assert!(write("refs/heads/Bolt/new", head.as_str()).is_empty());
+            assert!(write("refs/tags/Bolt/X", head.as_str()).is_empty());
+            let itself = write("refs/heads/bolt/x", head.as_str());
+            assert_eq!(itself.len(), 1);
+            assert_eq!(itself[0].spelled, None);
+        })
+    }
+
+    /// A deletion by another spelling takes the loose ref alone, so it is a
+    /// move to the packed value where there is one, and otherwise a deletion
+    /// of the branch.
+    #[test]
+    fn a_deletion_by_another_spelling_is_judged_by_what_it_leaves() {
+        crate::in_kit(|kit, _| {
+            use sluice_core::{SubmitHead, SubmitRequest};
+            let (f, tip, head) = protected();
+            f.world.joins(Spelling::Letters);
+            let common = Common::new(kit.state(), "protect-letters-delete");
+            let delete = update(ZERO, ZERO, "refs/heads/Bolt/x");
+            let refused = judging(&f, &common.0, &delete);
+            assert_eq!(refused.len(), 1, "none needs it");
+            assert_eq!(refused[0].branch, "bolt/x");
+            assert_eq!((&refused[0].to, &refused[0].needing[..]), (&None, &[][..]));
+            let request = SubmitRequest {
+                head: SubmitHead::Worktree("unit/a".into()),
+                branch: "bolt/x".into(),
+                after: Vec::new(),
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            };
+            let id = f.sluice().submit(&request).unwrap().unwrap().id;
+            let refused = judging(&f, &common.0, &delete);
+            assert_eq!(refused.len(), 1);
+            assert_eq!(refused[0].branch, "bolt/x");
+            assert_eq!(
+                (&refused[0].to, &refused[0].needing[..]),
+                (&None, &[id][..])
+            );
+
+            let packed = |at: &Rev| {
+                let line = format!("{at} refs/heads/bolt/x\n");
+                std::fs::write(common.0.join("packed-refs"), line).unwrap();
+            };
+            packed(&head);
+            let refused = judging(&f, &common.0, &delete);
+            assert_eq!(refused.len(), 1);
+            assert_eq!(refused[0].to.as_ref(), Some(&head));
+            packed(&tip);
+            assert!(judging(&f, &common.0, &delete).is_empty());
+        })
+    }
+
+    /// A branch that is kept under other letters than its policy's is the one
+    /// that the policy names: by a table of its whole name, and by a pattern.
+    #[test]
+    fn a_branch_kept_in_other_letters_is_the_one_that_its_policy_names() {
+        crate::in_kit(|kit, _| {
+            let f = sluice_fakes::Fakes::new();
+            let policy = "[branches.main]\n[branches.\"bolt/*\"]\n";
+            let tip = f.world.init("Main", &[(".config/sluice.toml", policy)]);
+            f.world.set_branch("BOLT/New", &tip);
+            f.world.set_branch("Unit/a", &tip);
+            let head = f.world.work(&tip, &[("a.txt", Some("a"))]);
+            let common = Common::new(kit.state(), "protect-letters-policy");
+            let write = |name: &str| {
+                let refused = judging(&f, &common.0, &update(ZERO, head.as_str(), name));
+                let said = refused.into_iter().map(|r| (r.branch, r.rule));
+                said.collect::<Vec<_>>()
+            };
+            assert!(write("refs/heads/Main").is_empty(), "exact");
+            f.world.joins(Spelling::Letters);
+            for name in ["refs/heads/Main", "refs/heads/main", "refs/heads/MAIN"] {
+                assert_eq!(write(name), [("main".into(), GuardedBy::Name)], "{name}");
+            }
+            let bolt = [("bolt/New".to_string(), GuardedBy::Pattern)];
+            assert_eq!(write("refs/heads/BOLT/New"), bolt);
+            assert!(write("refs/heads/unit/A").is_empty());
+        })
+    }
+
+    /// The two forms in which Unicode writes a letter are one name on macOS,
+    /// where a large letter may be another, and two where names are exact.
+    #[test]
+    fn a_name_in_another_form_of_unicode_is_judged_as_the_branch_it_is_there() {
+        crate::in_kit(|kit, _| {
+            let (f, tip, head) = protected();
+            f.world.set_branch("bolt/caf\u{e9}", &tip);
+            let common = Common::new(kit.state(), "protect-forms");
+            let write = |name: &str| {
+                let refused = judging(&f, &common.0, &update(ZERO, head.as_str(), name));
+                refused.into_iter().map(|r| r.branch).collect::<Vec<_>>()
+            };
+            let (form, large) = ("refs/heads/bolt/cafe\u{301}", "refs/heads/bolt/CAFE\u{301}");
+            for (spelling, of_form, of_large) in [
+                (Spelling::Exact, 0, 0),
+                (Spelling::Forms, 1, 0),
+                (Spelling::Letters, 1, 1),
+            ] {
+                f.world.joins(spelling);
+                let as_kept = ["bolt/caf\u{e9}".to_string()];
+                assert_eq!(write(form), as_kept[..of_form], "{spelling:?}");
+                assert_eq!(write(large), as_kept[..of_large], "{spelling:?}");
+            }
+        })
+    }
+
+    /// Over a repository's own files, on whatever file system the test runs:
+    /// another name is judged as the branch exactly where the host reads the
+    /// branch's file by it, and a packed branch as a loose one. What git's
+    /// `core.ignorecase` says changes nothing.
+    #[test]
+    fn a_repositorys_own_file_system_says_which_names_are_one() {
+        crate::in_kit(|kit, _| {
+            use crate::profiles::local_refs::LocalRefs;
+            let repo = crate::scratch_repo::ScratchRepo::new(kit.state(), "protect-files");
+            let policy = (
+                ".config/sluice.toml",
+                "[branches.main]\n[branches.\"caf\u{e9}\"]\n",
+            );
+            let tip = repo.commit(&[], &[policy]);
+            let head = repo.commit(&[&tip], &[policy, ("a", "1\n")]);
+            repo.set_ref("refs/heads/main", &tip);
+            repo.set_ref("refs/heads/caf\u{e9}", &tip);
+            let common = repo.git_dir();
+            let joined = |name: &str| common.join(name).exists();
+            let names = [
+                ("refs/heads/Main", "main"),
+                ("refs/Heads/main", "main"),
+                ("refs/heads/cafe\u{301}", "caf\u{e9}"),
+            ]
+            .map(|(name, branch)| (name, branch, joined(name)));
+            let f = sluice_fakes::Fakes::new();
+            let refused = |name: &str| {
+                let refs = LocalRefs::open(repo.path()).unwrap();
+                let seams = sluice_core::Seams {
+                    branch: &refs,
+                    ..f.seams()
+                };
+                let s = Sluice::new(seams, &sluice_core::SystemClock).guarding();
+                let at = common.to_string_lossy().into_owned();
+                let text = update(ZERO, head.as_str(), name);
+                let refused = judge(&s, &|| Ok(at.clone()), &text).unwrap();
+                refused.into_iter().map(|r| r.branch).collect::<Vec<_>>()
+            };
+            let judged = |what: &str| {
+                assert_eq!(refused("refs/heads/main"), ["main"], "{what}");
+                for (name, branch, joined) in &names {
+                    let expected: &[&str] = if *joined { &[branch] } else { &[] };
+                    assert_eq!(refused(name), expected, "{name}, {what}");
+                }
+            };
+            judged("loose");
+            for says in ["true", "false"] {
+                repo.config(&format!("[core]\n\tignorecase = {says}\n"));
+                judged(says);
+            }
+            std::fs::write(
+                common.join("packed-refs"),
+                format!("{tip} refs/heads/caf\u{e9}\n{tip} refs/heads/main\n"),
+            )
+            .unwrap();
+            for name in ["main", "caf\u{e9}"] {
+                std::fs::remove_file(common.join("refs/heads").join(name)).unwrap();
+            }
+            judged("packed");
+        })
+    }
+
     /// `a-branchs-gate-is-read-from-its-current-revision`: a branch whose
     /// own revision's policy does not name it is not protected, whatever
     /// another branch's policy says.
@@ -942,13 +1468,15 @@ mod tests {
         })
     }
 
-    /// A deletion is refused while a submission still needs the branch,
-    /// naming it, and passes once none does; git's own packing, which
+    /// `the-protection-refuses-a-deletion-of-a-branch-in-the-hosts-own-files`:
+    /// a deletion of a branch in the host's own files is refused, saying who
+    /// deletes it and how, and naming each submission that still needs it;
+    /// git's own packing, which
     /// writes the branch into `packed-refs` at its value and prunes its
     /// loose file, passes all the same, and one beside a lock on
     /// `packed-refs`, as every other deletion takes, does not.
     #[test]
-    fn a_branch_still_needed_is_not_deleted_but_git_may_pack_it() {
+    fn a_branch_in_the_hosts_own_files_is_not_deleted_but_git_may_pack_it() {
         crate::in_kit(|kit, _| {
             use sluice_core::{Requester, SubmitHead, SubmitRequest};
             let (f, tip, _) = protected();
@@ -997,7 +1525,82 @@ mod tests {
 
             s.withdraw(id, &Requester::Operator).unwrap().unwrap();
             s.step("bolt/x").unwrap();
+            let refused = judging(&f, &common.0, &delete);
+            assert_eq!(refused.len(), 1);
+            assert!(refused[0].needing.is_empty() && !refused[0].copy);
+            assert_eq!(
+                refusal(&refused[0], "git branch -D bolt/x"),
+                format!(
+                    "error: bolt/x is protected by sluice; submit the change to sluice instead\n\
+                     \x20 `git branch -D bolt/x` would delete it at {}\n\
+                     \x20 sluice alone deletes bolt/x, once its work has landed into another \
+                     branch: `sluice branch delete bolt/x --into <branch>`\n\
+                     \x20 the worktree may hold the attempted change: git merge --abort or git reset --hard",
+                    tip.short()
+                )
+            );
+        })
+    }
+
+    /// `the-protection-refuses-a-deletion-of-a-branch-in-the-hosts-own-files`:
+    /// this host's copy of a branch on a remote may go once no submission
+    /// needs it, and its refusal until then names no deletion of sluice's.
+    #[test]
+    fn a_copy_that_no_submission_needs_may_go() {
+        crate::in_kit(|kit, _| {
+            use sluice_core::{Requester, SubmitHead, SubmitRequest};
+            let (f, tip, _) = protected();
+            f.world.on_remote("bolt/x");
+            f.world.set_copy("bolt/x", Some(&tip));
+            let common = Common::new(kit.state(), "protect-delete-copy");
+            let delete = update(tip.as_str(), ZERO, "refs/heads/bolt/x");
             assert!(judging(&f, &common.0, &delete).is_empty());
+            let s = f.sluice();
+            let request = SubmitRequest {
+                head: SubmitHead::Worktree("unit/a".into()),
+                branch: "bolt/x".into(),
+                after: Vec::new(),
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: None,
+            };
+            let id = s.submit(&request).unwrap().expect("accepted").id;
+            let refused = judging(&f, &common.0, &delete);
+            assert_eq!(refused.len(), 1);
+            assert!(refused[0].copy);
+            assert_eq!(refused[0].needing, [id]);
+            let said = refusal(&refused[0], "git branch -D bolt/x");
+            assert!(!said.contains("sluice branch delete"), "{said}");
+            s.withdraw(id, &Requester::Operator).unwrap().unwrap();
+            s.step("bolt/x").unwrap();
+            assert!(judging(&f, &common.0, &delete).is_empty());
+        })
+    }
+
+    /// A rename is a deletion of the one name and a making of the other: it
+    /// passes for a branch that sluice does not land on, as one that a tool
+    /// moves aside or tidies away, and is refused for one that it does.
+    #[test]
+    fn a_branch_that_sluice_does_not_land_on_is_deleted_and_renamed() {
+        crate::in_kit(|kit, _| {
+            let (f, tip, head) = protected();
+            f.world.set_branch("fix/a", &head);
+            let common = Common::new(kit.state(), "protect-rename");
+            let delete = |at: &Rev, name: &str| update(at.as_str(), ZERO, name);
+            let make = |at: &Rev, name: &str| update(ZERO, at.as_str(), name);
+            for text in [
+                delete(&head, "refs/heads/fix/a"),
+                make(&head, "refs/heads/fix/a-2"),
+            ] {
+                assert!(judging(&f, &common.0, &text).is_empty(), "{text}");
+            }
+            let refused = judging(&f, &common.0, &delete(&tip, "refs/heads/bolt/x"));
+            assert_eq!(refused.len(), 1);
+            assert_eq!(
+                (refused[0].branch.as_str(), &refused[0].to),
+                ("bolt/x", &None)
+            );
         })
     }
 
@@ -1104,9 +1707,10 @@ mod tests {
 
     /// `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
     /// `sluice host`'s judgment of a transaction says each refusal and
-    /// records it for the branch, with the ref, both revisions, the command
-    /// and the host that judged it, and refuses; one that moves no protected branch is let go with nothing
-    /// said or recorded; one it cannot read is let go, said once.
+    /// records it for the branch, with the ref, both revisions, what wrote and
+    /// the kind of the rule that refused it, and the host that judged it, and refuses; one that moves no protected branch is let go with nothing
+    /// said or recorded; one it cannot read is let go, said once, and refused where
+    /// it came by a sandboxed run's door, recorded in neither case.
     #[test]
     fn a_refusal_is_said_and_recorded_in_the_branchs_log() {
         crate::in_kit(|kit, _| {
@@ -1122,7 +1726,13 @@ mod tests {
                 })
                 .guarding();
             let judged = |text: &str, by: &str| {
-                crate::telemetry::capturing(|| judged_in(&s, &|| Ok(repository.clone()), text, by))
+                let asker = Asker {
+                    hook: None,
+                    sandboxed: true,
+                };
+                crate::telemetry::capturing(|| {
+                    judged_in(&s, &|| Ok(repository.clone()), text, by, asker)
+                })
             };
             let protected_lines = || {
                 let snap = sluice_seams::State::read(&f.state, "bolt/x").unwrap();
@@ -1161,8 +1771,8 @@ mod tests {
                     "refs/heads/bolt/x".into(),
                     tip.clone(),
                     Some(head.clone()),
-                    // The event holds each commit of a command as this.
-                    by.replace(head.as_str(), "<revision>"),
+                    "a program that had ended in a sandboxed run, under a [branches] pattern"
+                        .to_string(),
                     Some("deneb".to_string())
                 )]
             );
@@ -1182,15 +1792,220 @@ mod tests {
                 )],
             );
             f.world.set_branch("bolt/p", &broken);
-            let (code, said) = judged(
-                &update(broken.as_str(), head.as_str(), "refs/heads/bolt/p"),
-                "git branch -f bolt/p",
+            let move_it = update(broken.as_str(), head.as_str(), "refs/heads/bolt/p");
+            let (code, said) = judged(&move_it, "git branch -f bolt/p");
+            assert_eq!((code, said.len()), (1, 1), "{said:?}");
+            assert!(
+                said[0].starts_with("error: sluice's host process cannot judge this write"),
+                "{said:?}"
             );
-            assert_eq!(code, 0);
-            assert_eq!(said.len(), 1, "{said:?}");
+            // It names the policy that did not read.
+            assert!(said[0].contains(".config/sluice.toml"), "{said:?}");
+            let (code, said) = crate::telemetry::capturing(|| {
+                let person = Asker::default();
+                judged_in(&s, &|| Ok(repository.clone()), &move_it, "git", person)
+            });
+            assert_eq!((code, said.len()), (0, 1), "{said:?}");
             assert!(said[0]
                 .starts_with("warning: sluice's branch protection let this through unread: "));
+            assert_eq!(protected_lines().len(), 1);
         })
+    }
+
+    /// A transaction that the host process has no descriptor to read is refused,
+    /// in words that say why, whichever part of its reading ends so and whoever
+    /// asks; any other that it cannot read passes, but at a sandboxed run's door.
+    #[test]
+    fn a_transaction_with_no_descriptor_to_read_it_is_refused() {
+        for (errno, sandboxed, code) in [
+            (libc::EMFILE, false, 1),
+            (libc::ENFILE, false, 1),
+            (libc::EACCES, false, 0),
+            (libc::EMFILE, true, 1),
+            (libc::EACCES, true, 1),
+        ] {
+            let why = || {
+                anyhow::Error::from(std::io::Error::from_raw_os_error(errno))
+                    .context("reading the repository")
+            };
+            let (said, exit) = unjudged(&why(), sandboxed);
+            assert_eq!(exit, code, "{said}");
+            let want = match (errno, sandboxed) {
+                (libc::EACCES, true) => refused_unread(&why()),
+                (libc::EACCES, false) => unread(&why()),
+                _ => NO_DESCRIPTOR.to_string(),
+            };
+            assert_eq!(said, want);
+            // In the judgment itself, as it looks for git's own packing.
+            let (f, tip, _) = protected();
+            let s = f.sluice().guarding();
+            let delete = update(tip.as_str(), ZERO, "refs/heads/bolt/x");
+            let asker = Asker {
+                hook: None,
+                sandboxed,
+            };
+            let (exit, told) = crate::telemetry::capturing(|| {
+                judged_in(&s, &|| Err(why()), &delete, "git", asker)
+            });
+            assert_eq!((exit, &told[..]), (code, &[said][..]));
+        }
+    }
+
+    /// A refused write is recorded with the commits this host finds and with
+    /// nothing else that was asked for: an object name that it does not hold,
+    /// a word that is none, and a ref that is no branch here each stand as the
+    /// same zeros, and a branch that the write would point to as the commit it
+    /// stands at. No record holds what was asked for or the command. The asker
+    /// alone is told both, as they gave them, and all of them are one cause.
+    #[test]
+    fn a_record_holds_no_word_of_the_one_that_asks() {
+        crate::in_kit(|kit, _| {
+            let (f, tip, head) = protected();
+            f.world.set_branch("unit/a", &head);
+            let common = Common::new(kit.state(), "protect-words");
+            let repository = common.0.to_string_lossy().into_owned();
+            let s = f.sluice().guarding();
+            let zeros = unheld(&tip);
+            let made_up = "deadbeef".repeat(5);
+            let by = "git update-ref --message run-the-other";
+            for (new, to, asked) in [
+                (head.as_str(), &head, None),
+                (made_up.as_str(), &zeros, Some(made_up.as_str())),
+                ("run-this-next", &zeros, Some("run-this-next")),
+                ("ref:refs/heads/unit/a", &head, Some("unit/a")),
+                ("ref:refs/heads/run-this", &zeros, Some("run-this")),
+                ("ref:refs/tags/run-this", &zeros, Some("run-this")),
+            ] {
+                let text = update(tip.as_str(), new, "refs/heads/bolt/x");
+                let (code, said) = crate::telemetry::capturing(|| {
+                    judged_in(&s, &|| Ok(repository.clone()), &text, by, Asker::default())
+                });
+                assert_eq!(code, 1, "{new}");
+                let causes = f.sluice().status("bolt/x").unwrap().refused_writes;
+                assert_eq!(causes.len(), 1, "{new}: {causes:?}");
+                assert_eq!(causes[0].to.as_ref(), Some(to), "{new}");
+                assert_eq!(causes[0].from, tip, "{new}");
+                assert_eq!(
+                    causes[0].command, "a program that had ended, under a [branches] pattern",
+                    "{new}"
+                );
+                let told = match *to == zeros {
+                    true => format!("{new}, which this host does not hold\n"),
+                    false => format!("{}\n", head.short()),
+                };
+                let told = format!("`{by}` would move it from {} to {told}", tip.short());
+                assert!(said[0].contains(&told), "{said:?}");
+                let snap = sluice_seams::State::read(&f.state, "bolt/x").unwrap();
+                let kept = format!(
+                    "{causes:?} {:?}",
+                    sluice_core::line::Line::read_log(&snap).unwrap()
+                );
+                assert!(!kept.contains("run-the-other"), "{kept}");
+                assert!(asked.is_none_or(|asked| !kept.contains(asked)), "{kept}");
+            }
+        })
+    }
+
+    /// The policy that guards a branch is its own tip's, which whoever made
+    /// the branch wrote: a refusal by it is recorded by the kind of its table,
+    /// and no record holds the table's text. A branch whose name is longer
+    /// than a record holds is refused too, and has no record; a name that git
+    /// allows no branch is judged as none.
+    #[test]
+    fn a_record_holds_no_text_that_the_branchs_maker_chose() {
+        crate::in_kit(|kit, _| {
+            let (f, tip, head) = protected();
+            let common = Common::new(kit.state(), "protect-chosen");
+            let repository = common.0.to_string_lossy().into_owned();
+            let s = f.sluice().guarding();
+            let judged = |branch: &str, from: &Rev| {
+                let text = update(
+                    from.as_str(),
+                    head.as_str(),
+                    &format!("refs/heads/{branch}"),
+                );
+                crate::telemetry::capturing(|| {
+                    judged_in(
+                        &s,
+                        &|| Ok(repository.clone()),
+                        &text,
+                        "git",
+                        Asker::default(),
+                    )
+                })
+            };
+            let theirs = f.world.work(
+                &tip,
+                &[(
+                    ".config/sluice.toml",
+                    Some("[branches.\"made/*un-this-next\"]\nrequire = [\"#gate\"]\n"),
+                )],
+            );
+            let made = "made/run-this-next";
+            f.world.set_branch(made, &theirs);
+            assert_eq!(judged(made, &theirs).0, 1);
+            let causes = f.sluice().status(made).unwrap().refused_writes;
+            assert_eq!(causes.len(), 1, "{causes:?}");
+            assert_eq!(
+                causes[0].command,
+                "a program that had ended, under a [branches] pattern"
+            );
+            assert_eq!(causes[0].reference, format!("refs/heads/{made}"));
+            let snap = sluice_seams::State::read(&f.state, made).unwrap();
+            let log = format!("{:?}", sluice_core::line::Line::read_log(&snap).unwrap());
+            assert!(!format!("{causes:?} {log}").contains("*un-this"), "{log}");
+
+            for (bytes, recorded) in [(LONGEST_NAME, 1), (LONGEST_NAME + 1, 0)] {
+                let long = format!("bolt/{}", "n".repeat(bytes - "bolt/".len()));
+                f.world.set_branch(&long, &tip);
+                let (code, said) = judged(&long, &tip);
+                assert_eq!(code, 1, "{bytes}");
+                assert!(said[0].contains("is protected by sluice"), "{said:?}");
+                let causes = f.sluice().status(&long).unwrap().refused_writes;
+                assert_eq!(causes.len(), recorded, "{bytes}");
+            }
+
+            for (name, allowed) in [
+                ("bolt/x", true),
+                ("made/run-this-next", true),
+                ("bolt/a\u{1b}[2J", false),
+                ("bolt/a\tb", false),
+                ("bolt/a..b", false),
+                ("bolt/x.lock", false),
+                ("", false),
+            ] {
+                assert_eq!(is_a_name(name), allowed, "{name:?}");
+            }
+        })
+    }
+
+    /// What wrote is named by the kernel's name of its program, and only as
+    /// git or as no git: another program's own name is said nowhere.
+    #[test]
+    fn a_writer_is_named_in_sluices_words() {
+        for name in ["git", "git-receive-pack", ".git-wrapped"] {
+            assert_eq!(named(Some(name)), Writer::Git, "{name}");
+        }
+        for name in ["gitlike", "run-this", "digit"] {
+            assert_eq!(named(Some(name)), Writer::Other, "{name}");
+        }
+        assert_eq!(named(None), Writer::Unnamed);
+        assert_eq!(writer(None), Writer::Unnamed);
+        assert_eq!(writer(Some(i32::MAX)), Writer::Unnamed);
+        assert_eq!(
+            [
+                told(Writer::Git, false, GuardedBy::Name),
+                told(Writer::Git, true, GuardedBy::Pattern),
+                told(Writer::Other, false, GuardedBy::Name),
+                told(Writer::Unnamed, false, GuardedBy::Name),
+            ],
+            [
+                "git, under a [branches] table that names the branch",
+                "git in a sandboxed run, under a [branches] pattern",
+                "a program that is not git, under a [branches] table that names the branch",
+                "a program that had ended, under a [branches] table that names the branch",
+            ]
+        );
     }
 
     /// Removing sluice's hook puts back the hook it chained; with no hook

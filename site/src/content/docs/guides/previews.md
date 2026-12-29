@@ -89,7 +89,10 @@ names in its environment:
 The command must bring the stack up, hand what stays running to the
 tools that keep it, and exit. Anything left in its own process group
 ends when it exits, as every run's does. A container engine keeps its
-containers, and a process manager started detached keeps its processes.
+containers, and a process manager started detached keeps its processes. On
+macOS the release command can stop such a manager only by asking it, over
+its socket or port, [not by its process
+ID](/reference/configuration/#what-no-test-may-reach).
 Exit 0 means the preview is up.
 
 ### Names under a `.localhost` proxy

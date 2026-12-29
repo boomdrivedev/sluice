@@ -64,6 +64,16 @@
       early_check = true;
       early_check_interval = "15m";
     };
+    credentials = {
+      deny = [ "~/.config/acme/deploy-key" ];
+      give = [
+        {
+          repository = "~/code/acme";
+          file = "~/.config/acme/registry-reads";
+          variable = "ACME_REGISTRY_FILE";
+        }
+      ];
+    };
   };
 
   # "A forge credential command": the app and the command that gives its

@@ -1239,14 +1239,14 @@ fn a_chained_hook_gets_each_transaction_whole() {
     });
 }
 
-fn sluice_bin() -> &'static Path {
+pub(crate) fn sluice_bin() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_sluice"))
 }
 
 /// A repository in the kit's folder `name` whose policy protects
 /// `bolt/*`, with `bolt/x` and a work branch `unit/a` one commit ahead of
 /// it.
-fn guarded(kit: &Kit, name: &str) -> Repo {
+pub(crate) fn guarded(kit: &Kit, name: &str) -> Repo {
     let repo = Repo::new(kit, name);
     repo.write(
         ".config/sluice.toml",
@@ -1262,7 +1262,7 @@ fn guarded(kit: &Kit, name: &str) -> Repo {
 
 /// `program`, a sluice, in `repo` with `args`, its settings the test's
 /// own and its state the test's folder `.git/<state>`.
-fn sluice_command(repo: &Repo, program: &Path, state: &str, args: &[&str]) -> Command {
+pub(crate) fn sluice_command(repo: &Repo, program: &Path, state: &str, args: &[&str]) -> Command {
     let mut c = Command::new(program);
     support::isolated(&mut c, repo.kit())
         .current_dir(repo.dir())
@@ -1273,7 +1273,7 @@ fn sluice_command(repo: &Repo, program: &Path, state: &str, args: &[&str]) -> Co
 }
 
 /// [`sluice_command`] run to its end through the kit's children.
-fn sluice_in(repo: &Repo, program: &Path, state: &str, args: &[&str]) -> Output {
+pub(crate) fn sluice_in(repo: &Repo, program: &Path, state: &str, args: &[&str]) -> Output {
     let c = sluice_command(repo, program, state, args);
     repo.programs().output("sluice", c).unwrap()
 }
@@ -1318,8 +1318,9 @@ fn refused_writes(repo: &Repo) -> Vec<serde_json::Value> {
 /// its refusal refuses; every way git moves a protected branch runs the
 /// `reference-transaction` hook, which refuses it before git's own error,
 /// naming the command as git ran it and both revisions, and the branch
-/// stays; each stands in the branch's status by the command git ran; and the
-/// system's own git runs the hook too.
+/// stays; they stand in the branch's status as one cause, git's, under the rule
+/// that refused them, with no word of a command; and the system's own git runs
+/// the hook too.
 #[test]
 fn the_branch_protection_against_real_git() {
     support::in_kit(|kit| {
@@ -1411,17 +1412,22 @@ fn the_branch_protection_against_real_git() {
                 assert!(out.status.success(), "{}", text(&out));
             }
         }
-        // Each command stands in the branch's status, as git ran it.
+        // The branch's status holds what the host process found, and no word
+        // of a command: one cause, git's.
         let refused = refused_writes(&repo);
-        assert_eq!(refused.len(), attempts.len(), "{refused:?}");
-        for cause in &refused {
-            assert_eq!(cause["ref"], "refs/heads/bolt/x", "{cause}");
-            assert_eq!(cause["from"], tip.as_str(), "{cause}");
-            assert!(
-                cause["command"].as_str().unwrap().contains("git"),
-                "{cause}"
-            );
-        }
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        let cause = &refused[0];
+        assert_eq!(cause["ref"], "refs/heads/bolt/x", "{cause}");
+        assert_eq!(cause["from"], tip.as_str(), "{cause}");
+        assert_eq!(cause["to"], head.as_str(), "{cause}");
+        assert_eq!(
+            cause["command"], "git, under a [branches] pattern",
+            "{cause}"
+        );
+        assert!(
+            cause["times"].as_u64().unwrap() >= attempts.len() as u64,
+            "{cause}"
+        );
 
         // The system's git, which ignores hooks named in config, runs the
         // file hook.
@@ -1438,6 +1444,96 @@ fn the_branch_protection_against_real_git() {
             assert_eq!(out.status.code(), Some(128), "{}", text(&out));
             assert_eq!(repo.rev("bolt/x"), tip);
         }
+    });
+}
+
+/// A write of a protected branch by its name in other letters, over git's own
+/// refs: refused where the file system joins the two names, the branch loose
+/// and packed, and the making of a branch of its own where it does not.
+#[test]
+fn a_protected_branch_in_other_letters_against_real_git() {
+    support::in_kit(|kit| {
+        let repo = guarded(&kit, "protect-letters");
+        stops_host_of(&repo, "no-state");
+        let out = sluice_in(&repo, sluice_bin(), "no-state", &["protect"]);
+        assert!(out.status.success(), "{}", text(&out));
+        let (tip, head) = (repo.rev("bolt/x"), repo.rev("unit/a"));
+        let joined = repo.dir().join(".git/refs/HEADS").exists();
+        for name in ["refs/heads/Bolt/x", "refs/heads/bolt/X"] {
+            for pack in [false, true] {
+                if pack {
+                    repo.git(&["pack-refs", "--all"]);
+                }
+                let out = git_in(&repo, repo.dir(), &["update-ref", name, &head]);
+                let t = text(&out);
+                assert_eq!(out.status.success(), !joined, "{name}: {t}");
+                assert_eq!(t.contains("bolt/x is protected by sluice"), joined, "{t}");
+                assert_eq!(repo.rev("bolt/x"), tip, "{name}, packed {pack}");
+                if !joined {
+                    repo.git(&["update-ref", "-d", name]);
+                }
+            }
+        }
+    });
+}
+
+/// Who deletes a branch over real git
+/// (`the-protection-refuses-a-deletion-of-a-branch-in-the-hosts-own-files`):
+/// git's deletion and git's rename of a branch in the host's own files are
+/// refused, the branch loose and packed; git's packing passes; a branch that
+/// sluice does not land on is renamed and deleted, as flume does with a
+/// place's; and `sluice branch set-aside` and `sluice branch delete` do both
+/// to a branch that sluice lands on.
+#[test]
+fn sluice_alone_deletes_a_protected_branch_against_real_git() {
+    support::in_kit(|kit| {
+        let repo = guarded(&kit, "protect-delete");
+        stops_host_of(&repo, "no-state");
+        let ran = |args: &[&str]| {
+            let out = sluice_in(&repo, sluice_bin(), "no-state", args);
+            assert!(out.status.success(), "sluice {args:?}: {}", text(&out));
+        };
+        let there = |name: &str| {
+            let name = format!("refs/heads/{name}");
+            let out = repo.git_raw(&["show-ref", "--verify", "--quiet", &name]);
+            out.status.success()
+        };
+        repo.git(&["branch", "bolt/y", "main"]);
+        ran(&["protect"]);
+        let tip = repo.rev("bolt/x");
+        for pack in [false, true] {
+            if pack {
+                repo.git(&["pack-refs", "--all", "--prune"]);
+                assert!(!repo.dir().join(".git/refs/heads/bolt/x").exists());
+            }
+            for args in [
+                &["branch", "-D", "bolt/x"][..],
+                &["update-ref", "-d", "refs/heads/bolt/x"],
+                &["branch", "-m", "bolt/x", "unit/moved"],
+            ] {
+                let out = git_in(&repo, repo.dir(), args);
+                let t = text(&out);
+                assert!(!out.status.success(), "git {args:?}: {t}");
+                assert!(t.contains("bolt/x is protected by sluice"), "{t}");
+                assert!(
+                    t.contains("`sluice branch delete bolt/x --into <branch>`"),
+                    "{t}"
+                );
+                assert_eq!(repo.rev("bolt/x"), tip, "git {args:?}, packed {pack}");
+                assert!(!there("unit/moved"), "git {args:?}, packed {pack}");
+            }
+        }
+
+        repo.git(&["branch", "fix/a", "unit/a"]);
+        repo.git(&["branch", "-m", "fix/a", "fix/a-2"]);
+        assert!(!there("fix/a") && there("fix/a-2"));
+        repo.git(&["branch", "-D", "fix/a-2"]);
+        assert!(!there("fix/a-2"));
+
+        ran(&["branch", "set-aside", "bolt/y"]);
+        assert!(!there("bolt/y") && there("ended/bolt/y"));
+        ran(&["branch", "delete", "bolt/x", "--into", "main"]);
+        assert!(!there("bolt/x"));
     });
 }
 
