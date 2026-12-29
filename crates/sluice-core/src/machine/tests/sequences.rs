@@ -260,6 +260,8 @@ impl World {
             unhanded: BTreeSet::new(),
             unmerged: BTreeMap::new(),
             uncarried: BTreeMap::new(),
+            list_read: None,
+            list_left_to_lead: None,
             unfit: None,
             waiting: own.waiting.clone(),
         };
@@ -1599,5 +1601,6 @@ fn a_refusal_in_the_same_words_is_written_once() {
     assert_eq!(refused.count(), 2);
 }
 
+mod after_merge;
 mod features;
 mod stops;

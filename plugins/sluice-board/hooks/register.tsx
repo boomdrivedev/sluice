@@ -22,6 +22,7 @@ import type {
   OpenedTest,
   Outcome,
   Overview,
+  OverviewBranch,
   OverviewFailed,
   OverviewTask,
   WatchedWorktree,
@@ -43,6 +44,8 @@ import {
   emptyLines,
   errorLine,
   errorMessage,
+  failedAfterMerge,
+  failedAfterMergeLines,
   failedName,
   flakyLines,
   flipped,
@@ -853,6 +856,32 @@ export const register: Register = (on, options) => {
         </Box>
       );
     };
+    // FAILED AFTER A MERGE: each check that failed at a merged commit and has
+    // not passed since, with what shows its log. Nothing here presses.
+    const failedAfterMergeView = (b: OverviewBranch) => {
+      const failed = failedAfterMerge(b);
+      if (failed.length === 0) return null;
+      return (
+        <Box key={`after-merge-${b.branch}`} flexDirection="column">
+          <Text bold>FAILED AFTER A MERGE</Text>
+          {failed.map((f) => {
+            const [what, how] = failedAfterMergeLines(b.branch, f);
+            return (
+              <Box key={`after-merge-${f.check}`} flexDirection="column">
+                <Text color="red">
+                  {"  "}
+                  {what}
+                </Text>
+                <Text dimColor>
+                  {"    "}
+                  {how}
+                </Text>
+              </Box>
+            );
+          })}
+        </Box>
+      );
+    };
     // A branch the overview has no records of, as a heading alone.
     const noRecords = (branch: string) => (
       <Box key={`none-${branch}`} flexDirection="column" marginTop={1}>
@@ -963,6 +992,7 @@ export const register: Register = (on, options) => {
               {b.parallel ? ` (up to ${b.parallel} at once)` : ""}
             </Text>
             {heldView(b.branch)}
+            {failedAfterMergeView(b)}
             {/* Headed as the herdr plugin's popup heads them. */}
             {(testing(b).length > 0 || b.candidates.some((c) => c.state === "formed")) && (
               <Text bold>TESTING</Text>

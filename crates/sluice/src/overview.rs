@@ -476,6 +476,21 @@ fn write_overview(
             writeln!(out, "  {}", waits_line(waits))?;
         }
         write_held_places(&places, out)?;
+        // What failed after a merge and has not passed since.
+        let failed = b.after_merge.iter().flat_map(|a| &a.failed);
+        let failed: Vec<_> = failed.collect();
+        for f in &failed {
+            writeln!(
+                out,
+                "  {} failed after the merge at {}: {}",
+                f.check.check,
+                f.revision.short(),
+                crate::check::why(f)
+            )?;
+        }
+        if !failed.is_empty() {
+            writeln!(out, "    sluice status {} has its log", b.branch)?;
+        }
         write_refused_writes(&b.branch, &b.refused_writes, out)?;
         let names = branch_names(b);
         for c in &b.candidates {

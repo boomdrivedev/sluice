@@ -225,6 +225,13 @@ checkout, worktree or preview is shown even with nothing queued. The band
 ends that branch's line with `· 1 held: release failed`, and the status
 line ends with the same count, or says it alone when nothing is queued.
 
+On a branch whose table has an
+[`after_merge`](/reference/configuration/#after_merge) list, the pane next
+shows each check that failed after a merge, under FAILED AFTER A MERGE: `✗ #e2e
+at 4f1c9ae · app:e2e failed`, and beneath it `sluice status main has its log`.
+The rows go once the check passes at a newer commit. They run nothing, and a
+branch with one is shown even with nothing queued.
+
 Press a conflict to open it the same way. It shows the files in conflict,
 then what is in the way: each submission it conflicted with and the
 worktree it came from, as in `in the way: #217 (feature/runner)`, or `what

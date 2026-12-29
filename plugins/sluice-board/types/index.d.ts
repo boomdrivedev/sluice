@@ -93,6 +93,11 @@ export type OverviewBranch = {
   /** Its checkouts whose release failed; absent from a sluice older than them. */
   held_checkouts?: HeldCheckout[];
   /**
+   * Where its policy's `after_merge` list stands; absent for a branch with
+   * none, and from a sluice older than it.
+   */
+  after_merge?: { failed: FailedAfterMerge[] };
+  /**
    * How many agents' checks hold its queue back, as sluice decides it;
    * absent while they hold none back, and from a sluice older than it.
    */
@@ -104,6 +109,9 @@ export type ReleaseFailure = { failed: string; tries: number; at: string; stoppe
 
 /** A checkout of a branch whose release failed, as its state names it; `host` on a branch on its remote. */
 export type HeldCheckout = ReleaseFailure & { place: string; host?: string | null };
+
+/** A check that failed at a merged commit and has not passed since. */
+export type FailedAfterMerge = { check: string; revision: string; why?: string };
 
 /** How a worktree's last `sluice exec` ended (ADR 0027). */
 export type LastResult = {

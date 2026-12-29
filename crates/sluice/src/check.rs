@@ -9,7 +9,10 @@
 use std::io::Write;
 
 use anyhow::Result;
-use sluice_core::{Answer, AskRefusal, Asked, CheckAnswer, Clock, RunAnswer, Sluice, Stands};
+use sluice_core::{
+    AfterMerge, Answer, AskRefusal, Asked, CheckAnswer, Clock, FailedAfterMerge, RunAnswer, Sluice,
+    Stands,
+};
 
 use crate::exec::Host;
 use crate::host_process::protocol::CheckAsk;
@@ -150,15 +153,20 @@ pub fn said(answer: &Answer, named: &str, json: bool) -> Result<String> {
         true => format!("{short}, landed on {}\n", answer.branch),
         false => format!("{named} is {short}, landed on {}\n", answer.branch),
     };
-    let rows: Vec<([String; 5], &RunAnswer)> = answer
-        .checks
+    Ok(head + &table(&answer.checks))
+}
+
+/// Each of `checks` on each of its systems, one line each, with what is said
+/// beneath it.
+fn table(checks: &[CheckAnswer]) -> String {
+    let rows: Vec<([String; 5], &CheckAnswer, &RunAnswer)> = checks
         .iter()
-        .flat_map(|c| c.runs.iter().map(move |r| (row(c, r), r)))
+        .flat_map(|c| c.runs.iter().map(move |r| (row(c, r), c, r)))
         .collect();
-    let width = |n: usize| rows.iter().map(|(r, _)| r[n].chars().count()).max();
+    let width = |n: usize| rows.iter().map(|(r, ..)| r[n].chars().count()).max();
     let widths: Vec<usize> = (0..5).map(|n| width(n).unwrap_or(0)).collect();
-    let mut text = head;
-    for (row, run) in &rows {
+    let mut text = String::new();
+    for (row, check, run) in &rows {
         let cells: Vec<String> = row
             .iter()
             .zip(&widths)
@@ -170,11 +178,54 @@ pub fn said(answer: &Answer, named: &str, json: bool) -> Result<String> {
             })
             .collect();
         text += &format!("  {}\n", cells.join("  ").trim_end());
-        for line in beneath(run) {
+        for line in beneath(check, run) {
             text += &format!("    {line}\n");
         }
     }
-    Ok(text)
+    text
+}
+
+/// Where the branch's own list of checks after a merge stands, and what of it
+/// failed and stands, as `sluice status <branch>` shows them.
+pub fn write_after_merge(after: &AfterMerge, out: &mut dyn Write) -> Result<()> {
+    if let Some(at) = &after.revision {
+        writeln!(out, "after each merge, at {}:", at.short())?;
+        out.write_all(table(&after.checks).as_bytes())?;
+    }
+    if let Some(next) = &after.next {
+        if after.revision.is_none() {
+            writeln!(out, "after each merge:")?;
+        }
+        let runs = after.checks.iter().any(|c| c.state == Stands::Running);
+        let then = if runs { ", once these end" } else { "" };
+        writeln!(out, "  next at {}{then}", next.short())?;
+    }
+    if !after.failed.is_empty() {
+        writeln!(out, "failed after a merge, and not passed since:")?;
+    }
+    for failed in &after.failed {
+        writeln!(
+            out,
+            "  {}  at {}  {}",
+            failed.check.check,
+            failed.revision.short(),
+            why(failed)
+        )?;
+        for run in &failed.check.runs {
+            let tasks = run.failed.iter().filter_map(|f| f.log.as_ref());
+            let logs: std::collections::BTreeSet<&String> = tasks.chain(&run.log).collect();
+            for log in logs {
+                writeln!(out, "    | {log}")?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Why `failed` failed, on one line.
+pub fn why(failed: &FailedAfterMerge) -> String {
+    let why = failed.check.why.as_deref().unwrap_or("it failed");
+    why.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A check on one system: its name, the system, the machine, where it
@@ -203,9 +254,14 @@ fn machine(run: &RunAnswer) -> Option<String> {
     pool.or_else(|| run.host.as_ref().map(|h| format!("host {h}")))
 }
 
-/// Why a run waits or failed, and where what it printed is kept.
-fn beneath(run: &RunAnswer) -> Vec<String> {
-    let mut lines: Vec<String> = run.why.iter().cloned().collect();
+/// Why a run waits or failed, or why its check was not asked for, which commit
+/// ran in place of one passed over, and where what it printed is kept.
+fn beneath(check: &CheckAnswer, run: &RunAnswer) -> Vec<String> {
+    let of_check = check.why.as_ref().filter(|_| run.state == Stands::NotAsked);
+    let mut lines: Vec<String> = run.why.iter().chain(of_check).cloned().collect();
+    if let Some(at) = &check.ran_at {
+        lines.push(format!("{} runs in its place", at.short()));
+    }
     let logs = run.failed.iter().filter_map(|f| {
         let log = f.log.as_ref()?;
         Some(format!("{}: {log}", f.task))

@@ -2427,6 +2427,38 @@ out=$(frame_of "$work" --once)
 printf '%s' "$out" | grep -q 'RELEASE FAILED\|sluice/try/main/48' && fail "a checkout still tried is shown: $out"
 pass
 
+# #e2e of main's list failed at the merge 4f1c9ae and not passed since, and
+# the rows it draws, the board's words.
+failed_e2e='.branches[0].after_merge = {checks: [], next: null, revision: $main, failed: [{check: "#e2e",
+    revision: "4f1c9ae2b7d05c3e8a61f94d20b8e7c3a5d6f018", why: "app:e2e failed", state: "failed", tasks: ["app:e2e"], runs: []}]}'
+rows_e2e='  FAILED AFTER A MERGE
+    ✗ #e2e at 4f1c9ae · app:e2e failed
+        sluice status main has its log'
+
+fresh 'status: a check that failed after a merge'
+feed "$(doc "$held48 | $failed_e2e | .branches[0].depth = 1 | .branches[0].submissions = [$(sub 95 '$work' queued)]")"
+out=$(under_main 7)
+[ "$out" = "$rows48
+$rows_e2e
+  QUEUED" ] || fail "under main the popup shows: $out"
+pass
+
+fresh 'status: an idle branch with a failure after a merge'
+feed "$(doc "$failed_e2e | $release_idle")"
+out=$(frame_of "$work" --once)
+[ "$(under_main 3)" = "$rows_e2e" ] || fail "main is not shown with its failure: $out"
+printf '%s' "$out" | grep -q '^1 other branch with nothing queued$' || fail "release is not counted as idle: $out"
+pass
+
+fresh 'status: nothing failed after a merge'
+feed "$(doc "$failed_e2e | .branches[0].after_merge.failed = [] | .branches[0].depth = 1
+  | .branches[0].submissions = [$(sub 95 '$work' queued)]")"
+frame_of "$work" --once >"$t/none"
+feed "$(doc ".branches[0].depth = 1 | .branches[0].submissions = [$(sub 95 '$work' queued)]")"
+frame_of "$work" --once >"$t/no-list"
+grep -q 'FAILED AFTER A MERGE' "$t/none" "$t/no-list" && fail "it shows a failure: $(cat "$t/none" "$t/no-list")"
+pass
+
 fresh 'status: a document from before held places'
 feed "$(doc '.branches[0].depth = 1 | .branches[0].submissions = [{id: 95, state: "queued", from: {agent: "claude", worktree: "w"}}]')"
 frame_of "$work" --once >"$t/old"

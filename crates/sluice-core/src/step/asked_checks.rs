@@ -10,11 +10,22 @@ use crate::machine::log::held::claim_waits;
 use crate::records::AskedChecks;
 use crate::turns::OrWaits;
 
+/// Whether run `i` of the ask `id` is of the branch's own list alone, which
+/// `rules` names none of it any more: no machine takes it.
+fn dropped(line: &Line, id: &str, i: usize, rules: &Rules) -> bool {
+    let mut asked = line.doc.asked.iter();
+    asked.any(|a| a.id == id && a.is_dropped(i, &rules.after_merge))
+}
+
 impl Sluice<'_> {
     /// `act`, an asked run's part of a round, whose failure is its own: it
     /// is logged and fails no round. Only a process stopped part way ends
     /// the round too.
-    fn aside<T>(&self, branch: &str, act: impl FnOnce() -> Result<T>) -> Result<Option<T>> {
+    pub(super) fn aside<T>(
+        &self,
+        branch: &str,
+        act: impl FnOnce() -> Result<T>,
+    ) -> Result<Option<T>> {
         match act() {
             Ok(done) => Ok(Some(done)),
             Err(e) if sluice_seams::stopped(&e) => Err(e),
@@ -40,6 +51,7 @@ impl Sluice<'_> {
         lapses: bool,
         releases: &mut Releases,
     ) -> Result<()> {
+        self.ask_list(branch)?;
         let line = self.read_line(branch)?;
         let left = |a: &AskedChecks| !a.ended();
         if !line.doc.asked.iter().any(left) {
@@ -119,9 +131,10 @@ impl Sluice<'_> {
                 for (i, r) in c.runs.iter().enumerate() {
                     if r.state == RunState::Open {
                         let run = c.placed(i);
-                        let may = self.takeable(
-                            branch, &c, &run, home, &rules, listed, &unmet, &pools, &now,
-                        )?;
+                        let may = !dropped(line, &c.id, i, &rules)
+                            && self.takeable(
+                                branch, &c, &run, home, &rules, listed, &unmet, &pools, &now,
+                            )?;
                         open.insert(i, may);
                     }
                 }
@@ -142,7 +155,9 @@ impl Sluice<'_> {
             // A run this host turned down for what it lacks says so, for the
             // answer and the pools.
             self.note_declined(line, &rules, home, listed, &unmet, &now)?;
-            let open = line.owners_at_work(true).flat_map(unclaimed).collect();
+            let open = line.owners_at_work(true).flat_map(unclaimed);
+            let open = open.filter(|(c, i)| !dropped(line, &c.id, *i, &rules));
+            let open = open.collect();
             self.launch_on_pools(line, &rules, home, listed, &unmet, open, &now)?;
             // What no run is left to be made of is published no more.
             for a in line.doc.asked.iter().filter(|_| rules.signed) {
@@ -227,7 +242,9 @@ impl Sluice<'_> {
             .owners_at_work(true)
             .flat_map(unclaimed)
             .find(|(c, i)| {
-                !claim_waits(line, &run_ref(&c.id, *i), now) && mine(true, c, &c.placed(*i))
+                !dropped(line, &c.id, *i, rules)
+                    && !claim_waits(line, &run_ref(&c.id, *i), now)
+                    && mine(true, c, &c.placed(*i))
             });
         let Some((c, i)) = next else {
             return Ok(None);

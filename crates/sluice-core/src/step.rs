@@ -80,6 +80,7 @@ use crate::{start_failures, verdict, SignOfLife, Sluice, OUTPUT};
 pub use crate::machine::checks::{key_held_why, NOT_RUN_BOUND};
 pub use crate::machine::report::{SignedResult, Unsigned};
 
+mod after_merge;
 mod asked_checks;
 mod settings_check;
 
@@ -952,6 +953,7 @@ impl Sluice<'_> {
         if another {
             let waits = !matches!(work, Ok(false));
             self.seams.state.waits_for_a_lead(branch, waits)?;
+            self.leave_list(&line, self.owed_list(&line).ok().flatten())?;
         }
         if self.sight(&line)?.next() != Next::Takes || !work? {
             return Ok(false);
@@ -2099,7 +2101,8 @@ impl Sluice<'_> {
             || doc.asked.iter().any(|a| !a.ended())
             || doc.landing.is_some()
             || self.owes_a_drive(line)
-            || self.owed_take(line)?.is_some())
+            || self.owed_take(line)?.is_some()
+            || self.owed_list(line)?.is_some())
     }
 
     /// Whether the lead of `line`'s branch owes an outcome for a drive. One

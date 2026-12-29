@@ -66,6 +66,11 @@ tree.
   even with nothing queued. The rows show the command and run nothing.
   The band's line for the branch, and the status line, end
   `· 1 held: release failed`.
+- **FAILED AFTER A MERGE**, next: each check of the branch's `after_merge`
+  list that failed at a merged commit and hasn't passed since, in red, as
+  `✗ #e2e at 4f1c9ae · app:e2e failed`, and beneath it, dimmed,
+  `sluice status main has its log`. A branch with one is shown even with
+  nothing queued. The words are the herdr popup's, and the rows run nothing.
 - **Agents' checks**: each `sluice exec` holds its cost of the host's
   allocation of cores and memory, the allocation combinations are tested
   in. When sluice says checks hold a queue back, the overview gives that

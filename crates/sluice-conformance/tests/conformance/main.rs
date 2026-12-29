@@ -8,6 +8,7 @@
 //! (`logic-is-tested-as-units-and-few-tests-run-the-binary@9ba7a748b86b`).
 
 mod acts;
+mod after_merge;
 mod approvals;
 mod asked;
 mod asked_again;

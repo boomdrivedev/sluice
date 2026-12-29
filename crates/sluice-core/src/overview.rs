@@ -170,6 +170,11 @@ pub struct BranchView {
     /// Where the branch's queue is kept; `None` in a document from before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<HomeView>,
+    /// The branch's list of checks after a merge, as `sluice status <branch>
+    /// --json` gives it; left out where the branch's policy has none, and in a
+    /// document from before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_merge: Option<crate::after_merge::AfterMerge>,
 }
 
 /// Where a branch's queue is kept, as the overview and a status give it:
@@ -231,6 +236,7 @@ impl BranchView {
             stale: None,
             waits: None,
             home: None,
+            after_merge: None,
         }
     }
 
@@ -596,6 +602,7 @@ pub fn branch_view(read: BranchRead) -> Result<BranchView> {
         stale: None,
         waits: None,
         home: None,
+        after_merge: None,
     })
 }
 
@@ -776,6 +783,7 @@ impl Sluice<'_> {
             None => None,
         };
         let line = Line::load(branch, snapshot.clone())?;
+        let line = line.with_own(self.seams.state.own(branch)?);
         let shown = rules.clone();
         let mut view = branch_view(BranchRead {
             executor: policy.and_then(|p| p.limits.executor),
@@ -811,6 +819,7 @@ impl Sluice<'_> {
             view.at = line.doc.named.deleted_at.clone();
         }
         view.stale = stale.map(|r| r.to_string());
+        view.after_merge = self.after_merge(&line, shown.as_ref())?;
         view.waits = self.seams.state.waits(branch)?;
         let remote = self.seams.branch.remote(branch)?;
         if remote.is_none() {
@@ -1229,6 +1238,7 @@ mod tests {
             stale: None,
             waits: None,
             home: None,
+            after_merge: None,
         }
     }
 

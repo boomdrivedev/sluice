@@ -16,6 +16,8 @@ import {
   emptyLines,
   errorLine,
   errorMessage,
+  failedAfterMerge,
+  failedAfterMergeLines,
   failedName,
   finishedWords,
   flakyLines,
@@ -72,6 +74,7 @@ import {
   NOW,
   overview,
   withChecks,
+  withFailedAfterMerge,
   withHeld,
   withRelease,
   withTasks,
@@ -479,6 +482,29 @@ describe("the pane", () => {
     ]);
     expect(emptyLines(none, "release")).toEqual([]);
     expect(emptyLines(overview(), null)).toEqual([]);
+  });
+});
+
+describe("checks that failed after a merge", () => {
+  test("a failure is drawn in the herdr popup's words", () => {
+    const [main] = withFailedAfterMerge().branches;
+    expect(failedAfterMerge(main!).map((f) => failedAfterMergeLines("main", f))).toEqual([
+      ["✗ #e2e at 4f1c9ae · app:e2e failed", "sluice status main has its log"],
+    ]);
+  });
+
+  test("an idle branch with one is shown, and its band says nothing", () => {
+    const [main] = withFailedAfterMerge().branches;
+    const idle = { ...main!, depth: 0, candidates: [], submissions: [], recent: [] };
+    expect(shown(idle, NOW)).toBe(true);
+    expect(shown({ ...idle, after_merge: { failed: [] } }, NOW)).toBe(false);
+    const { after_merge: _, ...older } = idle;
+    expect(shown(older, NOW)).toBe(false);
+    expect(bandLines({ ...withFailedAfterMerge(), branches: [idle] }, NOW)).toEqual([]);
+  });
+
+  test("an older sluice gives none", () => {
+    expect(failedAfterMerge(overview().branches[0]!)).toEqual([]);
   });
 });
 
