@@ -124,7 +124,9 @@ What sluice does owe the tests, and nothing more:
 
 Anything that escapes the process group (a docker container, a detached
 daemon) is the repository's to clean up, through moon's `cleanup`
-dependencies, devenv, or testcontainers' reaper.
+dependencies, testcontainers' reaper, or the [release
+command](/reference/configuration/#what-no-test-may-reach), which on macOS
+can't stop a daemon by its process ID.
 
 An agent running the same tests while it works should run them with
 `sluice exec <branch>` in its worktree rather than on its own. Several

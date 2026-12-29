@@ -44,7 +44,7 @@ trust = ["confined", "sandbox"]
 | `runner` | `"moon"` | Run moon tasks. sluice asks moon which tasks the combination affects and runs only those; a task whose inputs did not change replays its earlier result instead of running. |
 | | `"command"` | Run one command; exit 0 passes. Every test runs every time. For a repository without moon. |
 | `command` | a command | With `runner = "command"`, the command to run, e.g. `"tests/suite"`. Its one check is named by the command. A command of more than 128 characters, of several lines, or with a path of the computer or a secret in it is named by a shorter form of its words, which the status shows. |
-| `release` | a command | The release command: what removes what the tests handed to another process to keep, a container above all. It runs once a checkout is released, under the same executor, toolchain and environment as the tests, ports included. It runs for a worktree too when `sluice release` runs in it, whether or not sluice holds anything for it. In a worktree sluice holds nothing for, the default branch's command runs, with no ports. One that fails holds the checkout; see [`release_retries`](#release_retries). A list, the command first, or a string run by `sh -c`. |
+| `release` | a command | The release command: what removes what the tests handed to another process to keep, a container above all. On macOS it can't stop a server [by its process ID](#what-no-test-may-reach). It runs once a checkout is released, under the same executor, toolchain and environment as the tests, ports included. It runs for a worktree too when `sluice release` runs in it, whether or not sluice holds anything for it. In a worktree sluice holds nothing for, the default branch's command runs, with no ports. One that fails holds the checkout; see [`release_retries`](#release_retries). A list, the command first, or a string run by `sh -c`. |
 | `toolchain` | a command | Prints the shell the tests run in, e.g. `["devenv", "print-dev-env"]`. It is the first step of [equipping](#equipping-a-checkout) the checkout: it runs there, outside the sandbox, and every later step and the tests run inside it with what it printed. sluice reads nothing from it. A toolchain that fails runs nothing: no result is recorded, the checkout is released, and the combination is tested again, blaming nobody. After three runs in a row whose tests could not run, the combination is not passed, and each test is named with the toolchain's exit and what it printed. |
 | `not_run` | an exit or a list of them | Exits by which a test says it could not run here, e.g. `[77]`. A test that exits with one has no result. Unset, every exit but `0` is a fail. A test that needs a container engine, a database or a stack starts it, waits for it within the branch's [`timeout`](#timeout), and exits with one of these when it could not set up. |
 | `cold` | a list of tests | Tests that run with none of the host's [caches](#caches), e.g. `["#bench"]` for timings a warm cache would skew. Each is named as `require` names it: a moon target or a `#tag`, or the command with `runner = "command"`. A run that holds one gets no cache directory, no cache socket and none of the caches' variables, and its other tests lose only speed. |
@@ -265,9 +265,26 @@ that needs root itself needs a machine made for the one run, such as a
 [pool's](/guides/pools/).
 
 A test ends the processes that it started and signals none outside its own
-run, under any executor, and the [release command](#tests-how-tests-run) is a run
-of its own, so it stops what the tests left running by asking it, not by its
-process ID.
+run, under any executor. A look at whether such a process is there,
+`kill -0`, is refused as well, and on macOS so is attaching a debugger to
+it or setting its priority. On Linux a run's control groups are there to read
+alone, so a tool that sets limits through them can't.
+
+The [release command](#tests-how-tests-run) is a run of its own, and so is
+each `sluice exec` in a worktree. On Linux, whatever a run started ends with
+it. On macOS, a server that a run left in a session of its own stays up, and
+a later run can't stop it by its process ID, as these do:
+
+- `kill "$(cat server.pid)"` in a script;
+- `pg_ctl stop` and `nginx -s stop`;
+- `devenv processes down`, after `devenv up -d`.
+
+Stop a server in the run that started it, or keep it in a container engine
+and have the release command run `docker compose down`, or have the command
+ask the server, or the process manager that keeps it, over its own socket or
+port. A release command that fails on macOS says so after what it printed. One
+that passes over the refusal, as `kill … || true` does, counts as released
+and leaves the server running.
 
 A test that needs an `ssh-agent` starts one of its own at a
 socket in its scratch directory: `ssh-agent -a "$SLUICE_TMP/agent.sock"`.
