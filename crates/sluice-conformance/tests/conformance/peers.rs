@@ -1407,9 +1407,9 @@ fn take_with_a_full_box(systems: &str) -> Harness {
     box_holding(&h, 12);
     for (branch, path) in [(BRANCH, "b/lib"), ("main", "a/lib")] {
         let to = h.w().hand_commit(branch, &[(path, Some("landed"))]);
-        if branch == BRANCH {
-            h.w().on_remote(BRANCH);
-        }
+        // Its records are the drive's, so the lead reads the landing that
+        // this host writes.
+        h.w().on_remote(branch);
         let state = h.sluice().seams().state;
         let mut line = sluice_core::line::Line::load(branch, state.read(branch).unwrap()).unwrap();
         line.doc.landed = Some(to);
@@ -1453,6 +1453,7 @@ fn no_pools_job_starts_for_a_take_nobody_waits_for() {
 fn a_take_somebody_waits_for_goes_to_the_pool() {
     let h = take_with_a_full_box("\"linux-x64\"");
     keeper(&h).step(BRANCH).unwrap();
+    assert!(!h.doc().candidates.is_empty(), "the take is under no test");
     assert_eq!(pooled_on(&h, "linux-x64"), 0, "nobody waits for it");
     h.work("unit/a", "agent-a", &[("c/lib", Some("c2"))]);
     h.submit("unit/a");
