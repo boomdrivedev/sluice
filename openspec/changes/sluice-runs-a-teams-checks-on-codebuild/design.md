@@ -439,9 +439,11 @@ In `guides/pools.md`, a section of its own:
 > Choose this pool when your checks must run in your own AWS account. It
 > serves repositories on github.com.
 >
-> 1. Set the pool up in AWS, once for the account, from Boomdrive's template.
->    Its guide has you make a GitHub App that reads your repositories.
-> 2. Install that App on each repository that uses the pool.
+> 1. Make a GitHub App for the pool, and install it on each repository that
+>    uses the pool. It is not the App that sluice pushes as.
+> 2. Set the pool up in AWS, once for the account, from Boomdrive's template,
+>    with the App's id. Then put the App's key into the secret that the
+>    template's outputs name.
 > 3. Name the profile that may start builds under `[aws]` on each host that
 >    leads a branch.
 > 4. Land the signer, the pool and the branch's `trust` in
