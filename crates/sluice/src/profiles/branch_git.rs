@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -25,7 +25,7 @@ use super::github::{keyless, Repo};
 use super::pushed_refs::{remote_url, Pushed, PushedRefs};
 use crate::instance;
 use crate::signing::address::Address;
-use crate::signing::runs::{self, SignerKey};
+use crate::signing::runs::{self, Reader, SignerKey};
 use crate::signing::ssh;
 use crate::Locked as _;
 
@@ -45,6 +45,8 @@ pub struct BranchGit {
     /// Whether it is bound for branch protection, which verifies and
     /// signs no run.
     guarding: bool,
+    /// Whether it is bound for a read, which asks no remote.
+    reading: AtomicBool,
     /// Each branch's signers and their keys, as its own policy names
     /// them, with the revision they were read at, or none where no
     /// revision was there to read; read again only once the branch's
@@ -58,6 +60,8 @@ pub struct BranchGit {
     /// and one verified with a branch's key is never taken as verified with
     /// another's.
     verified: Mutex<Verified>,
+    /// The address of the repository at each remote, as this pass read it.
+    addresses: Mutex<BTreeMap<String, Option<Address>>>,
     /// The branches whose remote refused another binding's last ask, with
     /// the refusal: what a reading made before this one says of them.
     seeded: Mutex<BTreeMap<String, ReadRefused>>,
@@ -72,10 +76,12 @@ impl BranchGit {
             common: common.to_path_buf(),
             signing,
             guarding: false,
+            reading: AtomicBool::new(false),
             lists: Mutex::default(),
             lists_read: AtomicU64::new(0),
             own_key: Mutex::default(),
             verified: Mutex::default(),
+            addresses: Mutex::default(),
             seeded: Mutex::default(),
         }
     }
@@ -89,8 +95,19 @@ impl BranchGit {
         }
     }
 
-    /// Start a pass: the policies the last did not use are forgotten.
+    /// Bound for a read from now on: it counts signed results from the copy of
+    /// a remote as it is, and asks the remote nothing for them
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@c45a9078d6ce`,
+    /// item 9). Any other binding, and a signature by this one, has a whole
+    /// fetch of the remote first after each start of the process.
+    pub fn reads(&self) {
+        self.reading.store(true, Ordering::Relaxed);
+    }
+
+    /// Start a pass: the policies the last did not use are forgotten, and
+    /// where git's settings reach each remote is read again.
     pub fn next_pass(&self) {
+        self.addresses.locked().clear();
         self.branches.next_pass();
     }
 
@@ -192,7 +209,7 @@ impl BranchGit {
                 }
                 // A forge job's identity, its workflow at its ref in the
                 // repository the branch's remote names.
-                ("github", table) => SignerKey::Keyless(self.keyless(table, remote)),
+                ("github", table) => SignerKey::Keyless(self.keyless(table, remote)?),
                 (KMS, _) => {
                     let key = KmsKey::of(&s.identity)?;
                     SignerKey::kms(&key.text, &key.public)
@@ -207,36 +224,69 @@ impl BranchGit {
 
     /// The keyless identity a `github` signer's table names, `workflow` at
     /// `ref`, in the repository on GitHub the branch's `remote` is; `None`
-    /// where either names none.
-    fn keyless(&self, table: &Setting, remote: Option<&str>) -> Option<keyless::Identity> {
+    /// where either names none. Where the remote's host is a name of the SSH
+    /// settings, the repository is the one that ssh says.
+    fn keyless(&self, table: &Setting, remote: Option<&str>) -> Result<Option<keyless::Identity>> {
         let Setting::Tables(t) = table else {
-            return None;
+            return Ok(None);
         };
         let text = |key: &str| match t.first()?.get(key)? {
             Setting::Text(v) => Some(v.clone()),
             _ => None,
         };
-        let workflow = text("workflow")?;
+        let Some(workflow) = text("workflow") else {
+            return Ok(None);
+        };
         let git_ref = text("ref").unwrap_or_else(|| "refs/heads/main".into());
-        let url = remote_url(&self.common, remote.unwrap_or("origin")).ok()?;
-        let repo = Repo::from_url(&url)?;
-        Some(keyless::Identity::workflow(
-            &repo.owner,
-            &repo.name,
-            &workflow,
-            &git_ref,
-        ))
+        let remote = remote.unwrap_or("origin");
+        let Ok(url) = remote_url(&self.common, remote) else {
+            return Ok(None);
+        };
+        let repo = match Repo::from_url(&url) {
+            Some(repo) => Some(repo),
+            None => {
+                let address = self.address_at(remote, false)?;
+                address.and_then(|address| Repo::from_url(address.as_str()))
+            }
+        };
+        Ok(repo
+            .map(|repo| keyless::Identity::workflow(&repo.owner, &repo.name, &workflow, &git_ref)))
     }
 
-    /// The address of the repository that `branch` is in, as its remote is
-    /// written in the clone's configuration, with no `insteadOf` applied:
-    /// `None` where it is on none, or on one that gives no address.
-    fn address(&self, branch: &str) -> Result<Option<Address>> {
+    /// The address of the repository that `branch` is in, by its remote:
+    /// `None` where it is on none, or on one that gives no address. Refused
+    /// where git reaches another repository than the remote's address names.
+    /// `first` has a whole fetch of the remote come first
+    /// ([`PushedRefs::fetched_here`]).
+    fn address(&self, branch: &str, first: bool) -> Result<Option<Address>> {
         let Some(remote) = self.branches.remote(branch)? else {
             return Ok(None);
         };
-        let url = self.branches.local().remote_url(&remote)?;
-        Ok(Address::of_remote(&url))
+        self.address_at(&remote, first)
+            .with_context(|| format!("the repository of {branch}"))
+    }
+
+    /// The address of the repository at `remote`, read once in a pass
+    /// ([`PushedRefs::repository`]).
+    pub fn address_on(&self, remote: &str) -> Result<Option<Address>> {
+        self.address_at(remote, self.counts_for_an_act())
+    }
+
+    fn counts_for_an_act(&self) -> bool {
+        !self.reading.load(Ordering::Relaxed)
+    }
+
+    fn address_at(&self, remote: &str, first: bool) -> Result<Option<Address>> {
+        let pushed = self.branches.on_remote(remote)?;
+        pushed.fetched_here(first)?;
+        if let Some(address) = self.addresses.locked().get(remote) {
+            return Ok(address.clone());
+        }
+        let address = pushed.repository()?;
+        self.addresses
+            .locked()
+            .insert(remote.into(), address.clone());
+        Ok(address)
     }
 
     /// What this computer signs its results as, and the key; none where it
@@ -258,11 +308,11 @@ impl BranchGit {
 
     /// The results of `run` as `signer` listed as `key` signed it; none, and
     /// why in the log, where it does not verify or is of another repository
-    /// than the one at `repository`.
+    /// than the reader's.
     fn verified_once(
         &self,
         branch: &str,
-        repository: Option<&Address>,
+        reader: Reader<'_>,
         run: &SignedRun,
         key: &SignerKey,
     ) -> Result<Option<Vec<ResultLine>>> {
@@ -276,12 +326,12 @@ impl BranchGit {
             crate::signing::sha256_hex(&signed),
             run.signer.clone(),
             key.digest().to_string(),
-            repository.map(Address::to_string),
+            reader.repository.map(Address::to_string),
         );
         if let Some(read) = self.verified.locked().get(&of) {
             return Ok(read.clone());
         }
-        let read = match runs::verify(&run.signer, key, repository, run) {
+        let read = match runs::verify(&run.signer, key, reader, run) {
             Ok(lines) => Some(lines),
             Err(why) => {
                 tracing::warn!(
@@ -441,7 +491,9 @@ impl sluice_store::Git for BranchGit {
         let lines: Vec<ResultLine> = parse_lines(lines)?;
         match self.key()? {
             _ if lines.is_empty() => Ok(Vec::new()),
-            Some((signer, key)) => runs::sign(signer, self.address(branch)?.as_ref(), lines, &key),
+            Some((signer, key)) => {
+                runs::sign(signer, self.address(branch, true)?.as_ref(), lines, &key)
+            }
             None => bail!(
                 "{branch} counts signed results, and this host's settings have no [signing]: name \
                  its signer and key there"
@@ -450,15 +502,26 @@ impl sluice_store::Git for BranchGit {
     }
 
     fn verified(&self, branch: &str, runs: &[SignedRun]) -> Result<Vec<Vec<ResultLine>>> {
-        if runs.is_empty() {
-            return Ok(Vec::new());
+        if self.signers_of(branch)?.is_empty() {
+            return Ok(vec![Vec::new(); runs.len()]);
         }
+        // Read with no run too: a branch whose results this computer can
+        // neither sign nor count is refused before a check of it runs.
+        let repository = self.address(branch, self.counts_for_an_act())?;
+        // After it, since a fetch that came first can bring another policy.
         let signers = self.signers_of(branch)?;
-        let repository = self.address(branch)?;
+        let own_key = match &repository {
+            Some(_) => None,
+            None => self.key()?.map(|(_, k)| runs::fingerprint(k.public_key())),
+        };
+        let reader = Reader {
+            repository: repository.as_ref(),
+            own_key: own_key.as_deref(),
+        };
         let mut each = Vec::new();
         for run in runs {
             let lines = match signers.get(&run.signer) {
-                Some(key) => self.verified_once(branch, repository.as_ref(), run, key)?,
+                Some(key) => self.verified_once(branch, reader, run, key)?,
                 None => None,
             };
             each.push(lines.unwrap_or_default());

@@ -17,8 +17,7 @@ use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use sluice_seams::{Job, Launch, Rev, Setting};
 
 use crate::pool_hand_over::{verified_by_key, RunInputs};
-use crate::profiles::checks::{Asked, Gone, Handed, Launcher, Signed};
-use crate::profiles::pushed_refs::remote_url;
+use crate::profiles::checks::{AddressOf, Asked, Gone, Handed, Launcher, Signed};
 use crate::signing::address::Address;
 use crate::signing::sha256_hex;
 use crate::source_pack::Source;
@@ -64,6 +63,7 @@ pub struct Builds {
     source: Box<dyn Source>,
     /// The repository's common git directory.
     common: PathBuf,
+    address: AddressOf,
     now: Clock,
     /// The newest session of each role that a read may still use.
     held: Mutex<BTreeMap<String, Session>>,
@@ -106,28 +106,30 @@ fn is_of(input: &BTreeMap<String, String>, claim: &str, sha256: Option<&str>) ->
 }
 
 impl Builds {
-    /// The pools of the repository whose common git directory is `common`,
-    /// reached through `reach`.
+    /// The pools of the repository whose common git directory is `common` and
+    /// whose address at a remote `address` reads, reached through `reach`.
     pub fn new(
         reach: Box<dyn Reach>,
         source: Box<dyn Source>,
         common: PathBuf,
+        address: AddressOf,
         now: Clock,
     ) -> Builds {
         Builds {
             reach,
             source,
             common,
+            address,
             now,
             held: Mutex::default(),
         }
     }
 
     /// The address of the repository of `remote`, or why no pool on CodeBuild
-    /// serves it.
+    /// serves it. The sign build signs for the repository that this names, so
+    /// it is the one that git reaches from here.
     fn address(&self, remote: Option<&str>) -> Result<Address> {
-        let url = remote_url(&self.common, remote.unwrap_or("origin"))?;
-        let address = Address::of_remote(&url);
+        let address = (self.address)(remote.unwrap_or("origin"))?;
         names::on_github(address.as_ref())?;
         address.context("an address on GitHub")
     }
@@ -288,14 +290,14 @@ fn rfc3339(at: DateTime<Utc>) -> String {
 }
 
 impl Launcher for Builds {
-    /// A remote that is not on github.com is served by no such pool.
+    /// A remote that is not on github.com is served by no such pool, and
+    /// neither is one from which git reaches another repository.
     fn cannot_ask(&self, pool: &str, remote: Option<&str>) -> Option<String> {
         let name = remote.unwrap_or("origin");
-        let url = match remote_url(&self.common, name) {
-            Ok(url) => url,
+        let address = match (self.address)(name) {
+            Ok(address) => address,
             Err(e) => return Some(format!("{e:#}")),
         };
-        let address = Address::of_remote(&url);
         names::on_github(address.as_ref()).err()?;
         let host = address
             .as_ref()

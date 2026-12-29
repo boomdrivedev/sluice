@@ -20,6 +20,7 @@ pub mod no_records;
 pub mod places;
 pub mod pushed_refs;
 pub mod refusals;
+pub mod repository_address;
 pub mod worktrunk;
 
 use std::io::{ErrorKind, Write};
@@ -401,13 +402,15 @@ impl Bound {
                     .with_signer(Arc::new(move |branch, lines| {
                         sluice_store::Git::sign(&*signing, branch, lines)
                     }));
+                let reads = git.clone();
+                let address: checks::AddressOf = Arc::new(move |remote| reads.address_on(remote));
                 // With sluice's app, GitHub Actions is a pool this host can
                 // start runs on; the binding hands it over.
                 let checks = match &app_for_pool {
-                    Some(app) => checks.with_pool(
-                        "github",
-                        Box::new(github::actions::Actions::new(app.clone(), dir)),
-                    ),
+                    Some(app) => {
+                        let pool = github::actions::Actions::new(app.clone(), dir, address.clone());
+                        checks.with_pool("github", Box::new(pool))
+                    }
                     None => checks,
                 };
                 // As with AWS, where the host's settings say how it reaches it.
@@ -420,6 +423,7 @@ impl Bound {
                             Box::new(host),
                             Box::new(crate::source_pack::Git(programs.clone())),
                             common.clone(),
+                            address,
                             Box::new(chrono::Utc::now),
                         );
                         checks.with_pool(CODEBUILD, Box::new(builds))

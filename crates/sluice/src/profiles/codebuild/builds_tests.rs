@@ -86,11 +86,22 @@ impl Pool {
 
     /// The launcher of one host, which kept nothing.
     fn host(&self) -> Builds {
+        let dir = self.repo.git_dir();
+        self.host_at(Arc::new(move |remote| {
+            let url = crate::profiles::pushed_refs::remote_url(&dir, remote)?;
+            Ok(Address::of_remote(&url))
+        }))
+    }
+
+    /// As [`Pool::host`], of a host that reads its repository's address by
+    /// `address`.
+    fn host_at(&self, address: AddressOf) -> Builds {
         let clock = self.aws.clone();
         Builds::new(
             Box::new(self.aws.clone()),
             Box::new(crate::source_pack::Git(self.programs.clone())),
             self.repo.git_dir(),
+            address,
             Box::new(move || clock.now()),
         )
     }
@@ -384,6 +395,33 @@ fn a_claims_build_is_found_by_the_claim_alone() {
             )
         );
         assert_eq!(pool.host().cannot_ask("aws", Some("origin")), None);
+    })
+}
+
+/// A host starts nothing on the pool, neither a run nor a signature, and takes
+/// no result from it, where git reaches another repository than the remote
+/// names. The pool's key would sign for the name.
+#[test]
+fn a_host_whose_git_reaches_another_repository_asks_the_pool_nothing() {
+    crate::in_kit(|kit, _| {
+        let pool = Pool::new(&kit);
+        pool.ran();
+        let before = pool.aws.state().calls.len();
+        let words = "git reaches https://github.com/acme/site";
+        let host = pool.host_at(Arc::new(move |_| bail!(words)));
+        assert_eq!(
+            host.cannot_ask("aws", Some("origin")).as_deref(),
+            Some(words)
+        );
+        for refused in [
+            host.launch(&pool.launch()).unwrap_err(),
+            pool.asked(|asked| host.sign(asked)).unwrap_err(),
+            pool.asked(|asked| host.handed(asked)).unwrap_err(),
+        ] {
+            assert_eq!(refused.to_string(), words);
+        }
+        assert_eq!(pool.aws.state().calls.len(), before, "AWS is asked nothing");
+        assert_eq!(pool.started(SIGN), 0);
     })
 }
 

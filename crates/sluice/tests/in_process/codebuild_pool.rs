@@ -289,6 +289,7 @@ impl Whole {
             Box::new(self.aws.clone()),
             Box::new(Ids),
             self.repo.git_dir(),
+            address_of(&self.repo),
             Box::new(move || clock.now()),
         )
     }
@@ -404,6 +405,15 @@ impl Whole {
     }
 }
 
+/// The address of each remote of `repo` as its settings write it.
+fn address_of(repo: &ScratchRepo) -> sluice::profiles::checks::AddressOf {
+    let dir = repo.git_dir();
+    std::sync::Arc::new(move |remote| {
+        let url = sluice::profiles::pushed_refs::remote_url(&dir, remote)?;
+        Ok(sluice::signing::address::Address::of_remote(&url))
+    })
+}
+
 /// The check profile of the repository at `common`, whose host starts builds
 /// through `builds`, or names no `[aws]`.
 fn checks(common: &Path, builds: Option<Builds>) -> Checks {
@@ -434,7 +444,13 @@ fn a_host_with_no_aws_leaves_a_run_to_the_next_pool() {
         let builds = |repo: &ScratchRepo| {
             let source = Box::new(Ids);
             let now = Box::new(chrono::Utc::now);
-            Builds::new(Box::new(Fake::default()), source, repo.git_dir(), now)
+            Builds::new(
+                Box::new(Fake::default()),
+                source,
+                repo.git_dir(),
+                address_of(repo),
+                now,
+            )
         };
         let asks = |repo: &ScratchRepo, aws: bool| {
             let checks = checks(&repo.git_dir(), aws.then(|| builds(repo)));

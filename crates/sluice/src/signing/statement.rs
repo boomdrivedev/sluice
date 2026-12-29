@@ -612,8 +612,10 @@ impl Subject {
 
 impl Run {
     /// Refuses a run of another repository than the one at `own`, `None` for
-    /// one with no address, whoever signed it.
-    pub fn is_of_repository(&self, own: Option<&Address>) -> Result<()> {
+    /// one with no address, whoever signed it. Where neither has an address, it
+    /// is refused too but where the reading computer's own key signed it,
+    /// `by_own_key`.
+    pub fn is_of_repository(&self, own: Option<&Address>, by_own_key: bool) -> Result<()> {
         if self.repository.as_ref() != own {
             let named = |at: Option<&Address>| match at {
                 Some(at) => format!("the repository {at}"),
@@ -623,6 +625,13 @@ impl Run {
                 "the signed result is of {}, and not of {}",
                 named(self.repository.as_ref()),
                 named(own)
+            );
+        }
+        if own.is_none() && !by_own_key {
+            bail!(
+                "the signed result is of a repository with no address, as this one is, and \
+                 another key than this computer's own signed it, so nothing says that the two are \
+                 one repository"
             );
         }
         Ok(())
@@ -879,30 +888,33 @@ pub(crate) mod tests {
     /// `each-claim-that-timber-signs-names-its-repository-and-its-component@073e6f40211d`,
     /// for sluice's own records: a run counts for the repository that it names
     /// and no other. One of a repository with no address says so with null, as
-    /// Timber's records do, and counts for no repository that has one.
+    /// Timber's records do, and counts for no repository that has one, and in
+    /// one that has none by the reader's own key alone.
     #[test]
     fn a_run_is_of_the_one_repository_that_it_names() {
         let at = |text: &str| Address::parse(text).unwrap();
         let site = at("https://github.com/acme/site");
         let of_shop = run();
-        of_shop.is_of_repository(Some(&shop())).unwrap();
+        of_shop.is_of_repository(Some(&shop()), false).unwrap();
         let cased = at("https://github.com/Acme/Shop");
-        of_shop.is_of_repository(Some(&cased)).unwrap();
-        let said = of_shop.is_of_repository(Some(&site)).unwrap_err();
+        of_shop.is_of_repository(Some(&cased), false).unwrap();
+        let said = of_shop.is_of_repository(Some(&site), true).unwrap_err();
         assert_eq!(
             said.to_string(),
             "the signed result is of the repository https://github.com/acme/shop, \
              and not of the repository https://github.com/acme/site"
         );
-        assert!(of_shop.is_of_repository(None).is_err());
+        assert!(of_shop.is_of_repository(None, true).is_err());
 
         let mut none = run();
         none.repository = None;
         let json = json_of(&none);
         let says = &json["predicate"]["configuration"][1]["annotations"];
         assert_eq!(says.get("repository"), Some(&Value::Null));
-        none.is_of_repository(None).unwrap();
-        let said = none.is_of_repository(Some(&shop())).unwrap_err();
+        none.is_of_repository(None, true).unwrap();
+        let said = none.is_of_repository(None, false).unwrap_err();
+        assert!(said.to_string().contains("another key"), "{said}");
+        let said = none.is_of_repository(Some(&shop()), true).unwrap_err();
         assert!(said.to_string().contains("no address"), "{said}");
     }
 

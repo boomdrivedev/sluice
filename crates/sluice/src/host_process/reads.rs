@@ -466,6 +466,7 @@ fn bind_read_with(
         &hosting.programs,
     )?;
     bound.git.seed(reading.stale.clone());
+    bound.git.reads();
     let bound = crate::profiles::Bound {
         host_process: answering(hosting, repository, reading, runtime),
         ..bound

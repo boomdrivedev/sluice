@@ -939,7 +939,7 @@ fn check_bundle(
         .and_then(|f| f.take(BUNDLE_MOST).read_to_end(&mut bytes))
         .with_context(|| format!("reading {}", bundle.display()))?;
     let signed = SignedRun::of_statement(&documents::statement_in(&bytes)?)?;
-    signed.run.is_of_repository(repository)?;
+    signed.run.is_of_repository(repository, false)?;
     signed.is_of(&given.of())?;
     bundled_run(&given.pool.signer, &bytes)
 }

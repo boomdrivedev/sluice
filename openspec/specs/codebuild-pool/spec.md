@@ -450,8 +450,9 @@ with no call to AWS.
 A host SHALL start a CodeBuild pool's builds only where its own settings
 hold `[aws]`, as the profile that `profile` names, else as the machine's own
 identity. It SHALL take the pool's starter role with it, and use no other
-right. A host without `[aws]`, and a repository whose remote is not on
-github.com, SHALL start none, and the branch's status SHALL say why
+right. A host without `[aws]`, a repository whose remote is not on
+github.com, and one whose git reaches another repository than the remote
+names, SHALL start none, and the branch's status SHALL say why
 (`what-is-the-hosts-is-set-in-the-hosts-own-settings@51bcf1bcc3e8`).
 
 #### Scenario: A host with no [aws]
@@ -472,6 +473,15 @@ github.com, SHALL start none, and the branch's status SHALL say why
 - **WHEN** the branch's remote is `https://git.example.com/acme/shop`
 - **THEN** no build is started, and the status says that the pool reads
   repositories on github.com alone
+
+#### Scenario: Settings that send the repository to another
+
+- **WHEN** the branch's remote is `https://github.com/acme/shop`, and the
+  host's git settings send it to `https://github.com/acme/site`
+- **THEN** no build is started, neither one that runs nor one that signs, no
+  result of the pool is taken, and the status says both addresses
+  (`a_host_whose_git_reaches_another_repository_asks_the_pool_nothing` in
+  `crates/sluice/src/profiles/codebuild/builds_tests.rs`)
 
 ### Requirement: Each text of a start is a name and never a command
 

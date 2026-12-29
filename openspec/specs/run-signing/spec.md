@@ -766,8 +766,8 @@ name in `system`.
 
 The annotations of a signed run's `executor` SHALL name in `repository` the
 address of the repository that the run is of, as its signer read it itself: a
-host from the branch's remote, a sign job from what GitHub says of its job. It
-SHALL be the text of Timber's rule
+host from the branch's remote as `remote.<name>.url` writes it, an SSH host as
+ssh says it, and a sign job from what GitHub says of its job. It SHALL be the text of Timber's rule
 (`each-claim-that-timber-signs-names-its-repository-and-its-component@073e6f40211d`),
 and null, never left out, where the remote gives no address.
 
@@ -778,9 +778,9 @@ and null, never left out, where the remote gives no address.
 
 ### Requirement: A signed run counts only in the repository that it names
 
-One key can sign for many repositories. A signed run SHALL count only where
-its `repository` is the address of the reader's own repository, compared
-without case, whoever signed it. One that names another repository, one that
+A signed run SHALL count only where its `repository` is the address of the
+reader's own repository, compared without case, whoever signed it. One that
+names another repository or an earlier address of the reader's own, one that
 names none where the reader's has an address, and one without the field SHALL
 count for nothing, with why in the reading process's warning. A check whose
 pass is refused so SHALL run again, and blame nobody.
@@ -802,10 +802,183 @@ pass is refused so SHALL run again, and blame nobody.
 #### Scenario: A repository with no address
 
 - **WHEN** a repository's remote is a path, and its host signs a run
-- **THEN** the run's `repository` is null, and it counts there and in no
-  repository that has an address
+- **THEN** the run's `repository` is null, and it counts for that host and in
+  no repository that has an address
   (`a_hosts_result_counts_only_in_the_repository_that_it_names` in
   `crates/sluice/src/profiles/branch_git/tests.rs`)
+
+#### Scenario: A repository with a new address
+
+- **WHEN** `acme/store` becomes `acme/shop`, and a pass names
+  `https://github.com/acme/store`
+- **THEN** the pass counts for nothing, and its check runs once more
+  (`an_older_result_counts_for_nothing_beside_a_new_one` in
+  `crates/sluice/src/profiles/branch_git/tests.rs`)
+
+### Requirement: A run with no address counts by the reader's own key alone
+
+Where neither a signed run nor the reader's repository has an address, the run
+SHALL count only where the key that the reading host itself signs with made its
+signature. A workflow's run SHALL count for nothing there.
+
+#### Scenario: Two repositories with no address
+
+- **WHEN** two repositories on paths list the keys of two hosts, and one reads a
+  pass that the other's host signed
+- **THEN** the pass counts for nothing
+  (`two_repositories_with_no_address_take_none_of_each_others_runs` in
+  `crates/sluice/src/profiles/branch_git/tests.rs`)
+
+### Requirement: The repository that git reaches is the one that a result names
+
+A host SHALL compare the address of the branch's remote with each address that
+its own fetches and pushes go to, by git's settings wherever git reads them
+from. As sluice's identity on a forge, that is the HTTPS address. Where the host, its port or the path differs, or only one gives an
+address, it SHALL sign no result of the branch and count none, and SHALL refuse
+the branch alone with both addresses, the setting and no secret.
+
+#### Scenario: Settings that send a repository to another
+
+- **WHEN** a host's settings hold `insteadOf` or `pushInsteadOf` from
+  `https://github.com/acme/shop` to `git@github.com:acme/site`
+- **THEN** it signs and counts no result of `acme/shop`, and says both addresses
+  and the setting
+  (`a_host_whose_git_reaches_another_repository_signs_and_counts_nothing` in
+  `crates/sluice/src/profiles/branch_git/tests.rs`)
+
+#### Scenario: A setting for the address that the app fetches from
+
+- **WHEN** the remote is `git@github.com:acme/shop.git`, the host fetches as
+  GitHub's app, and its settings send `https://github.com/acme/shop.git` to
+  `acme/site`
+- **THEN** it signs and counts no result of `acme/shop`
+  (`a_fetch_by_the_app_is_judged_by_the_address_that_it_goes_to` in
+  `crates/sluice/src/profiles/pushed_refs.rs`)
+
+### Requirement: A fetch or a push goes to the address that was judged
+
+sluice SHALL work out where a fetch or a push goes once, judge that address, and
+give git that one, so no git setting changed after it moves the call. Once
+sluice has read signed results on a remote's branch, it SHALL make no push of
+that remote to another repository. What a fetch brought from another repository
+SHALL count for no signed result until a whole fetch goes to the remote's own.
+
+#### Scenario: A setting written after the address is worked out
+
+- **WHEN** a rule for the very address that a call goes to is written before git
+  starts
+- **THEN** the call goes to the address that was judged
+  (`a_call_goes_where_its_way_was_worked_out_whatever_is_set_after` in
+  `crates/sluice/tests/end_to_end/git.rs`)
+
+#### Scenario: Settings set right after a fetch
+
+- **WHEN** a fetch went to another repository, and the settings are right again
+- **THEN** the branch is refused until the next fetch of the remote
+  (`a_copy_fetched_from_another_repository_counts_nothing_until_the_next_fetch`
+  in `crates/sluice/src/profiles/branch_git/tests.rs`)
+
+### Requirement: A whole fetch comes first after each start
+
+After each start of a sluice process, a whole fetch of a remote SHALL end before
+the process signs a result of a branch there or counts one for an act, one fetch
+for all the branches on it. An act's ask SHALL take no answer from before the
+start. A read SHALL count results from the copy as it is and ask the remote
+nothing.
+
+#### Scenario: A host that starts again after a fetch from elsewhere
+
+- **WHEN** a fetch went to another repository, the settings are right again, and
+  sluice host starts again
+- **THEN** it makes one whole fetch of the remote before it signs or counts a
+  result, and does neither while the remote is out of reach
+  (`a_host_that_starts_again_fetches_whole_before_it_signs_or_counts` in
+  `crates/sluice/src/profiles/branch_git/tests.rs`)
+
+#### Scenario: A read after a start
+
+- **WHEN** sluice host starts again, and a person reads the results of a branch
+- **THEN** the remote is asked nothing
+  (`a_read_of_a_host_that_starts_again_asks_its_remote_nothing` in
+  `crates/sluice/src/profiles/branch_git/tests.rs`)
+
+### Requirement: Another way to one repository is no difference
+
+Another way to one host and path, such as SSH in place of HTTPS or HTTPS in place
+of SSH, SHALL be no difference.
+
+#### Scenario: Settings that change the way alone
+
+- **WHEN** a host's settings hold `insteadOf` from `https://github.com/` to
+  `git@github.com:`, or from `git@github.com:` and `ssh://git@github.com/` to
+  `https://github.com/`
+- **THEN** its results name `https://github.com/acme/shop` and count as before
+  (`a_rewrite_to_another_way_is_no_difference` in
+  `crates/sluice/src/profiles/repository_address.rs`)
+
+### Requirement: An SSH address is at the host that ssh says
+
+The host of an SSH address that git goes to SHALL be the `hostname` that
+`ssh -G` prints for it by the ssh that git runs, with its `port` where that is
+not 22. Where git goes elsewhere than the remote's own SSH address, as sluice's
+app does over HTTPS, ssh SHALL be asked of that address only where its text
+names another repository than git goes to. `ssh.github.com`, `altssh.gitlab.com` and
+`altssh.bitbucket.org`, each only with port 443, SHALL be `github.com`,
+`gitlab.com` and `bitbucket.org`.
+
+#### Scenario: An alias from the SSH settings
+
+- **WHEN** a remote is `git@gh-work:acme/shop`, or a rule sends
+  `https://github.com/` to `git@gh-work:`, and ssh says that `gh-work` is
+  `github.com`
+- **THEN** its results name `https://github.com/acme/shop` and count
+  (`an_alias_is_the_host_that_ssh_says` in
+  `crates/sluice/src/profiles/repository_address.rs`)
+
+#### Scenario: An alias of another host
+
+- **WHEN** a rule sends `https://github.com/` to `git@gh-work:`, and ssh says
+  that `gh-work` is another host, or `github.com` at port 2222
+- **THEN** it is another repository, and the host signs and counts nothing
+  (`an_alias_of_another_host_or_port_is_another_repository` in
+  `crates/sluice/src/profiles/repository_address.rs`)
+
+### Requirement: An alias of an IP address or of localhost is refused
+
+Where ssh says an IP address, `localhost` or a name under `.localhost` for a
+host that the address writes otherwise, the branch SHALL be refused, with both
+and with the words to give the forge its name as `HostName`. An address whose
+own written host is an IP address SHALL be read as it is.
+
+#### Scenario: A tunnel in the SSH settings
+
+- **WHEN** a remote is `git@gh-work:acme/shop`, and ssh says that `gh-work` is
+  `127.0.0.1`
+- **THEN** the host signs and counts nothing, and says to give the forge its name
+  (`an_alias_of_an_ip_address_or_of_localhost_is_refused` in
+  `crates/sluice/src/profiles/repository_address.rs`)
+
+### Requirement: A host that ssh cannot say is refused
+
+Where an address needs ssh and ssh is not there, gives no host or takes more than
+10 seconds, the branch SHALL be refused with the host as it is written. The host's text SHALL never be
+an option of ssh.
+
+#### Scenario: A computer with no ssh
+
+- **WHEN** a remote is `git@github.com:acme/shop.git`, there is no ssh, and the
+  host fetches and pushes as GitHub's app
+- **THEN** its results name `https://github.com/acme/shop` and count
+  (`a_computer_with_no_ssh_reads_the_repository_by_the_apps_way` in
+  `crates/sluice/src/profiles/pushed_refs.rs`)
+
+#### Scenario: A host that ssh cannot say
+
+- **WHEN** ssh is not there
+- **THEN** the refusal names the alias and a `core.sshCommand` of the repository's
+  own with `IdentitiesOnly=yes`
+  (`a_host_that_ssh_cannot_say_is_refused_with_its_name` in
+  `crates/sluice/src/profiles/repository_address.rs`)
 
 ### Requirement: sluice reads one form of a signed run
 

@@ -312,6 +312,11 @@ pub struct Asked<'a> {
     pub of: crate::pool_hand_over::Of<'a>,
 }
 
+/// The address of the repository at the remote of a name, as this host's own
+/// results name it: refused where git reaches another repository.
+pub type AddressOf =
+    std::sync::Arc<dyn Fn(&str) -> Result<Option<crate::signing::address::Address>> + Send + Sync>;
+
 /// A pool the binding hands this profile, to start runs on.
 pub trait Launcher: Send + Sync {
     /// Why `pool` serves no branch of `remote`; none where it does.
