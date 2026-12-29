@@ -1241,11 +1241,14 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
             std::fs::set_permissions(&hook, PermissionsExt::from_mode(0o755)).unwrap();
             sluice_at(dir, &["protect"]);
         }
-        // And one that the host has a queue for, cloned into the checkout.
+        // And one that the host has a queue for, cloned into the checkout. It
+        // has `main` checked out: git itself refuses to force a branch that a
+        // worktree has, before it asks any hook, and a clone of a repository
+        // whose HEAD is detached checks out a branch at that commit, `bolt/x`.
         let theirs = [other.rev("bolt/x"), other.rev("unit/a")];
         let landed = repo.dir().join("target/landed");
         let from = other.dir().display().to_string();
-        repo.git(&["clone", "-q", &from, "target/landed"]);
+        repo.git(&["clone", "-q", "-b", "main", &from, "target/landed"]);
         for (branch, at) in ["refs/heads/bolt/x", "refs/heads/unit/a"]
             .iter()
             .zip(&theirs)
@@ -1373,9 +1376,11 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
                         "git branch -f unit/unread unit/a",
                         "cannot judge this write",
                     ),
-                    // By the path through its volume, and renamed for the write.
+                    // By the path through its volume, which has the folder's
+                    // real path under it and no link such as `/tmp`, and
+                    // renamed for the write.
                     refused(
-                        "git --git-dir=\"/System/Volumes/Data$PWD/target/landed/.git\" \
+                        "git --git-dir=\"/System/Volumes/Data$(pwd -P)/target/landed/.git\" \
                          branch -f bolt/x unit/a",
                         "bolt/x is protected by sluice",
                     ),
