@@ -78,7 +78,7 @@ setup = "proto"
   letters, digits and dashes. The curve point of `public` is checked in the
   `sluice` crate, which has the cryptography, where the policy is read
   whole; the core checks that it is base64 of 91 bytes.
-- A `pool` name of 32 characters leaves room for the account and the longest
+- A `pool` name has 30 characters at most and begins with a letter. It leaves room for the account and the longest
   region in a bucket's 63.
 - Where the code asks whether a pool's kind is `github` and means a pool
   that starts jobs, it asks `starts_jobs()`: `step.rs` (the setup before a
@@ -112,19 +112,22 @@ remote of one repository gives one name.
 
 | Start | Its name | Its input |
 |---|---|---|
-| run | `<start>` | `SLUICE_CLAIM`, `SLUICE_RUN`, `SLUICE_SOURCE` |
-| sign | `<start>-sign-1`, then `-2`, `-3` | `SLUICE_REPOSITORY`, `SLUICE_CLAIM`, `SLUICE_RUN`, `SLUICE_RUN_BUILD` |
+| run | `<start>` | `SLUICE_CLAIM`, `SLUICE_RUN`, `SLUICE_RUN_SHA256`, `SLUICE_SOURCE` |
+| sign | `<start>-sign-1`, then `-2`, `-3` | `SLUICE_REPOSITORY`, `SLUICE_CLAIM`, `SLUICE_RUN`, `SLUICE_RUN_SHA256`, `SLUICE_RUN_BUILD` |
 
-`SLUICE_RUN` is the `run` of `docs/pool-hand-over.md` as one text. A run of
-200 checks makes it longer than 25,000 characters, and AWS states no limit for
-a variable, so the drive's design may move it into a file beside
-`source.pack`. One type, `start::RunText`, therefore writes it for a start and
-reads it in both builds, and no other code knows where it lies.
+`run.json` is the `run` of `docs/pool-hand-over.md`, as a file beside
+`source.pack` in `in/<start>/`, so a run of a thousand checks starts as one of
+two does. `SLUICE_RUN_SHA256` is the SHA-256 of its bytes, in hex. For the run
+machine `SLUICE_RUN` and `SLUICE_SOURCE` are signed addresses of the two
+files; for the sign machine `SLUICE_RUN` is the file's key in the bucket. One
+type, `start::RunFile`, writes the file and reads it in both builds, each time
+held to the SHA-256.
 
 A run machine is for x64 or for arm64. Which one it is comes from the run's
 system in the policy and from the machine that a build finds itself on, and no
 code takes one for granted.
-`SLUICE_SOURCE` is a signed address of `in/<start>/source.pack`. The build's
+
+The build's
 ARN is in the output of the execution, at `Build.Arn`, as Step Functions gives
 what `StartBuild` answered.
 
@@ -198,10 +201,12 @@ from it, and a check that asks git for its files would find no repository.
 
 ### D6. The start, and finding it again
 
-`launch` takes a session, sends the pack, signs its address for 60 minutes
-and starts the door. A file that is there already is this start's own, since
-its folder is named by the claim. `ExecutionAlreadyExists` is a start that
-happened.
+`launch` sends the pack and `run.json`, takes a new session, signs the two
+addresses for 60 minutes with it and starts the door at once. A file that is
+there already is this start's own, since its folder is named by the claim;
+`run.json` is then read back, and one with other bytes refuses the start.
+`ExecutionAlreadyExists` is a start that happened, where its input has this
+claim and this SHA-256, and else refuses the start.
 
 `job` asks for the execution by its name, which it works out from the claim,
 and then asks CodeBuild about the build:
@@ -218,8 +223,8 @@ and then asks CodeBuild about the build:
 
 `Job::Unstarted` is new. The core ends such a run as it ends one whose
 dispatch the forge refused, at the step `dispatch`, which counts toward no
-runs in a row. An execution whose input holds another `SLUICE_RUN` is another
-run's, and reads as `Ended`, not recorded.
+runs in a row. A result of another run under the same name
+counts for nothing by the checks of D12.
 
 Nothing is kept on the host, so another host finds the same. AWS knows a name
 for 90 days, and a claim stands for hours.
@@ -227,7 +232,8 @@ for 90 days, and a claim stands for hours.
 ### D7. Who starts the signature
 
 `Launcher` gains `sign(&Asked)`, which starts what a run still waits for, and
-does nothing for a pool on GitHub. `job::record_ended`, which each round of
+does nothing for a pool on GitHub. It takes the claim and the SHA-256 from the
+input of the run's own execution. `job::record_ended`, which each round of
 the leading host makes first, calls it before `handed`. So a read of a run
 starts nothing, and the round starts it. The name of the next signature is
 the first of the three whose execution isn't there, once the one before it
@@ -242,7 +248,8 @@ for.
 `sluice job run --codebuild` is `sluice job run --event` with another
 reader of the start and another end:
 
-1. it reads the three variables and then removes each variable of AWS, of
+1. it reads the four variables and both files, holds `run.json` to its
+   SHA-256, and then removes each variable of AWS, of
    the pool and of the start from its own environment;
 2. it makes the repository of D5 and the checkout, and runs the checks on
    its own machine, under the open executor and the grant `open:1`
@@ -277,14 +284,15 @@ keeps no cache for a later run. A failure is `unstarted` at the step
 `sluice job sign --codebuild` takes these steps, and the first that fails
 ends the build with nothing signed:
 
-1. It reads its four variables, each in its own form.
+1. It reads its five variables, each in its own form, and `run.json`, held to
+   its SHA-256.
 2. It asks CodeBuild about `SLUICE_RUN_BUILD` and its project. The project's
    name must be `POOL_NAME`, `-run-` and a runner, in its own account and
    region. The status must be `SUCCEEDED`. The build's image, role, commands,
    source, type and size of machine, privileged mode, cache, fleet and
-   variables must be the project's, with the three variables of the start
-   beside them, and no session open to a person. The two texts must be its
-   own.
+   variables must be the project's, with the four variables of the start
+   beside them, and no session open to a person. Its claim and its SHA-256 of
+   the run must be the two that this build got.
 3. It reads the App's key from the secret, and gets a token for the one
    repository with `contents: read` alone. GitHub refuses one for a
    repository that the App isn't installed on.
@@ -390,7 +398,7 @@ In `reference/configuration.md`, under `[pools."<name>"]`:
 > | key | meaning |
 > |---|---|
 > | `codebuild.region` | The AWS region that the pool stands in. |
-> | `codebuild.pool` | The name that you gave the pool when you set it up in AWS: up to 32 lower-case letters, digits and dashes. |
+> | `codebuild.pool` | The name that you gave the pool when you set it up in AWS: up to 30 lower-case letters, digits and dashes, a letter first. |
 > | `signer` | A signer with a `kms` key. No other type of signer can sign for this pool. |
 > | `runners` | For each system, the last part of a run machine's name. `linux-x64 = "linux-x64"` runs on `acme-pool-run-linux-x64`. For checks that need an image of your own, name its machine, such as `linux-x64 = "linux-x64-java"`. |
 > | `setup` | The [setup](#setup-the-tools-on-a-pools-machine) of its machines. With none, the checks use the tools of the machine's image. |
@@ -422,6 +430,7 @@ In `reference/configuration.md`, among the host's tables:
 > | `profile` | A profile of `~/.aws/config`. Where unset, sluice uses the machine's own identity, as an EC2 instance has one. It never reads `AWS_PROFILE`. |
 >
 > The profile needs one right: to take the pool's role `acme-pool-starter`.
+> Don't name an administrator's profile here. It could change the pool itself.
 
 In `guides/pools.md`, a section of its own:
 
@@ -474,8 +483,10 @@ In `guides/pools.md`, a section of its own:
   not known, and the next round looks the start up and sends it again.
 - [Six more client crates make the build longer] → Each is taken with no
   default feature, and only in `crates/sluice`.
-- [AWS keeps the texts of a start for 90 days, and one is a signed address]
-  → It ends after 60 minutes, and its file after one day.
+- [AWS keeps the texts of a start for 90 days, and two are signed addresses]
+  → They end after 60 minutes, and their files after one day.
+- [A host's profile that administers the account can go past the door] → The
+  guide says to give sluice a profile that may take the starter role alone.
 - [Nobody has run the whole in AWS] → The template's change shows it in a
   real account, with the sluice of this change in its images.
 

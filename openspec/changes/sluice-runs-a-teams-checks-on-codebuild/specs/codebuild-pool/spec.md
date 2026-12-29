@@ -13,8 +13,8 @@ signed result.
 
 `[pools.<name>] codebuild` SHALL take two keys, `region` and `pool`, and
 every other name of the pool SHALL follow from the two and from the account
-of its signer's key. `pool` SHALL be 1 to 32 characters of lower-case
-letters, digits and single dashes. sluice SHALL refuse another key, another
+of its signer's key. `pool` SHALL have 30 characters at most: lower-case
+letters, digits and dashes, a letter first. sluice SHALL refuse another key, another
 form, and a region that is not the one of the signer's key, naming the pool
 and the key.
 
@@ -50,8 +50,8 @@ and the key.
 For each run of a CodeBuild pool, the host that leads the branch SHALL hand
 over the commit under test and its base, each with its whole tree and no
 older history, and SHALL start one build of the pool's run machine for the
-run's system, with the run's claim, the run and a signed address of that
-source. It SHALL give the build nothing else
+run's system, with the run's claim and signed addresses of the run
+and of that source. It SHALL give the build nothing else
 (`a-codebuild-pool-runs-with-nothing-of-github@fea9d7239645`).
 
 #### Scenario: A run
@@ -60,7 +60,7 @@ source. It SHALL give the build nothing else
   and `[pools.aws]` is the first pool with a runner for it
 - **THEN** the run is claimed under `pool/aws/<n>-<revision>`, the source
   holds the two commits and no parent of either, and one build is started
-  with the three texts
+  with the claim, the two addresses and the digest of the run
 
 #### Scenario: No call to the forge
 
@@ -137,10 +137,21 @@ that it was started with, or where a file of either tree is missing.
 - **THEN** no setup is installed, no check runs, and the build fails naming
   the commit that is missing
 
+#### Scenario: Another run
+
+- **WHEN** the run that the build reads doesn't have the digest that it was
+  started with
+- **THEN** no check runs, and the build fails
+
+#### Scenario: A run of many checks
+
+- **WHEN** the run names 1,000 checks
+- **THEN** it starts, runs and is signed as a run of two checks
+
 #### Scenario: A tree with a hole
 
 - **WHEN** the source lacks one file of the base's tree
-- **THEN** the same holds
+- **THEN** no check runs, and the build fails naming the file's id
 
 ### Requirement: The checks of a run build run in a real checkout
 
@@ -225,14 +236,14 @@ file of that name being there already among the reasons.
 
 Once AWS says that a run build succeeded, the host that leads the branch
 SHALL start a build of the pool's sign machine with the repository's
-address, the claim, the run and the run build's name. It SHALL hand over no
+address, the claim, the run with its digest, and the run build's name. It SHALL hand over no
 source, policy or result
 (`a-confined-executor-is-started-with-names-alone@64f5ab7b5ac8`).
 
 #### Scenario: The checks ended
 
 - **WHEN** the run build of `pool/aws/12-4f2c9e1b7a30` succeeded
-- **THEN** the next round starts one build that signs, with four texts, and
+- **THEN** the next round starts one build that signs, with these names, and
   the run still reads running
 
 ### Requirement: A signature that failed is tried again without its checks
@@ -258,8 +269,8 @@ log.
 
 `sluice job sign --codebuild` SHALL ask AWS about the run build. It SHALL
 sign only where the build is of this pool's run machine for the run's
-system, AWS says that it succeeded, its claim and its run are the texts that
-the sign build got, and its image, role, commands, source and every other
+system, AWS says that it succeeded, its claim and its run's digest are those
+that the sign build got, and its image, role, commands, source and every other
 setting are the run machine's own.
 
 #### Scenario: A build that a start changed
@@ -276,7 +287,8 @@ setting are the run machine's own.
 
 #### Scenario: Another run's build
 
-- **WHEN** the run build's claim is not the claim that the sign build got
+- **WHEN** the run build's claim or the digest of its run is not the one
+  that the sign build got
 - **THEN** nothing is signed
 
 ### Requirement: The sign build reads the repository and its policy at the forge
