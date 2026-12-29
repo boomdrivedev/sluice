@@ -28,6 +28,7 @@ use weir_resident::children::{Call, Halt};
 use weir_resident::tasks::Tasks;
 
 use crate::programs::Programs;
+use crate::scrub::{Scrub, NOT_SHOWN};
 use crate::signing::runs;
 use crate::Locked as _;
 
@@ -146,18 +147,29 @@ pub fn push(
 }
 
 /// What a push said on its error stream, or on its output where it said
-/// nothing there: the end of it.
+/// nothing there: the end of it. It goes into the run's record and a pool
+/// job's log, so it is cleaned of the secrets this computer holds before it
+/// is cut (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
 fn said(errors: &[u8], output: &[u8]) -> String {
+    said_by(errors, output, Scrub::here())
+}
+
+/// As [`said`], cleaned by `scrub`; none of it where that does not read.
+fn said_by(errors: &[u8], output: &[u8], scrub: Result<Scrub>) -> String {
+    let Ok(scrub) = scrub else {
+        return NOT_SHOWN.into();
+    };
     let errors = String::from_utf8_lossy(errors);
     let output = String::from_utf8_lossy(output);
     let said = match errors.trim() {
         "" => output.trim(),
         errors => errors,
     };
+    let said = scrub.scrub(said);
     let past = said.chars().count().saturating_sub(SAID_MOST);
     match said.char_indices().nth(past).filter(|_| past > 0) {
         Some((at, _)) => format!("…{}", &said[at..]),
-        None => said.to_string(),
+        None => said,
     }
 }
 
@@ -568,6 +580,27 @@ mod tests {
             let (words, _) = refused(&signed(&[("aa11.link", "x")]), 1 << 20);
             assert!(words.contains("no regular file"), "{words}");
         })
+    }
+
+    /// What a push that failed said holds no secret the host gives its runs,
+    /// one that the cut falls inside among them, and none of it is given
+    /// where the host's settings do not read.
+    #[test]
+    fn a_failed_pushs_words_hold_no_secret() {
+        let made = "made-up-by-this-test";
+        let scrub = || {
+            let given = [("CACHE_PASSWORD".to_string(), made.to_string())];
+            Ok(Scrub::with(std::iter::empty(), given.into_iter()))
+        };
+        let refused = format!("refused {made}\n");
+        let clean = "refused [redacted]";
+        assert_eq!(said_by(refused.as_bytes(), b"", scrub()), clean);
+        assert_eq!(said_by(b"", refused.as_bytes(), scrub()), clean);
+        let long = format!("{made}{}", "x".repeat(SAID_MOST - 5));
+        let said = said_by(long.as_bytes(), b"", scrub());
+        assert!(!said.contains("test"), "{said}");
+        let unread = said_by(refused.as_bytes(), b"", Err(anyhow::anyhow!("unread")));
+        assert_eq!(unread, NOT_SHOWN);
     }
 
     /// The folder of a run's files is one word of the push command, whatever

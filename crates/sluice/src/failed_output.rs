@@ -9,7 +9,7 @@
 use anyhow::Result;
 use sluice_seams::{Decided, TaskLog};
 
-use crate::scrub::{end, plain, Scrub};
+use crate::scrub::{end, plain, Scrub, NOT_SHOWN};
 
 /// The most lines of output, of every failed check together.
 const LINES: usize = 20;
@@ -31,11 +31,7 @@ pub fn of(decided: &Decided, scrub: impl FnOnce() -> Result<Scrub>) -> Option<St
     let Ok(scrub) = scrub() else {
         let mut at: Vec<&str> = logs.iter().map(|l| l.text.as_str()).collect();
         at.dedup();
-        return Some(format!(
-            "What it printed is not shown, since the host's settings do not read and name the \
-             secrets to take out of it. It is kept at {}",
-            at.join(", ")
-        ));
+        return Some(format!("{NOT_SHOWN} It is kept at {}", at.join(", ")));
     };
     let printed = ends(logs, &scrub)?;
     Some(match scrub.left() {

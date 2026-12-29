@@ -10,11 +10,7 @@ sluice's own reading of its settings in a tree before that tree lands: the polic
 The settings check SHALL read a tree's `.config/sluice.toml` whole, by
 the reading each round makes of the branch's own. It SHALL fail a tree
 that has no such file, and one whose file a round would refuse, with
-the words the round refuses it with. Where the file does not read as
-TOML, or a value or a key is one its form does not take, those words
-SHALL name the line, the column and the key where one is known, and quote
-no value of the line
-(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
+the words the round refuses it with.
 
 #### Scenario: A policy that does not parse
 
@@ -29,6 +25,21 @@ no value of the line
 - **WHEN** a submission removes `.config/sluice.toml`
 - **THEN** its combination fails the settings check, which says that the
   tree has no `.config/sluice.toml`
+
+### Requirement: A refused policy is named by its line and never quoted
+
+Where a tree's `.config/sluice.toml` does not read as TOML, or a value or
+a key is one its form does not take, the words that refuse it SHALL name
+the line, the column and the key where one is known, and quote no value
+of the line
+(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
+
+#### Scenario: A value of the wrong kind
+
+- **WHEN** a submission gives a key of `.config/sluice.toml` a text where
+  the key takes a number
+- **THEN** its combination fails the settings check with words that name
+  the line, the column and the key, and not the text
 
 ### Requirement: Each other table of a tree gives a gate
 

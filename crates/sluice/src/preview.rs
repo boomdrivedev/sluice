@@ -13,6 +13,7 @@ use sluice_core::{Clock, Sluice};
 use sluice_seams::{Asked, PreviewPlace, Rev};
 
 use crate::exec::Host;
+use crate::scrub::{Scrub, NOT_SHOWN};
 use crate::sessions::SessionRun;
 use crate::told::{self, Kind};
 use crate::{Pause, CONFLICT, FAILED, LANDED, STOPPED};
@@ -95,6 +96,16 @@ pub fn dropped_json(dropped: &[Dropped]) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// What a preview's command that failed printed, `output`, as `scrub`,
+/// [`Scrub::here`], cleans it; none of it where the host's settings do not
+/// read (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
+fn printed(output: &str, scrub: impl FnOnce() -> Result<Scrub>) -> String {
+    match scrub() {
+        Ok(scrub) => scrub.scrub(output),
+        Err(_) => NOT_SHOWN.into(),
+    }
+}
+
 /// One preview as `--json` prints it.
 pub(crate) fn preview_json(v: &PreviewView) -> serde_json::Value {
     let p = &v.place;
@@ -110,7 +121,7 @@ pub(crate) fn preview_json(v: &PreviewView) -> serde_json::Value {
         "ports": p.ports,
     });
     if let PreviewState::Failed(output) = &v.state {
-        doc["output"] = output.clone().into();
+        doc["output"] = printed(output, Scrub::here).into();
     }
     if let Some(f) = &p.release_failed {
         doc["release_failed"] = serde_json::json!(f);
@@ -148,7 +159,7 @@ fn write_preview(v: &PreviewView, out: &mut dyn Write) -> Result<()> {
         writeln!(out, "  ports: {}", ports.join(" "))?;
     }
     if let PreviewState::Failed(output) = &v.state {
-        for line in output.trim_end().lines() {
+        for line in printed(output, Scrub::here).trim_end().lines() {
             writeln!(out, "  | {line}")?;
         }
     }
@@ -523,6 +534,17 @@ mod tests {
                           [preview]\ncommand = \"make preview\"\n";
 
     const ASKED: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+    /// What a preview's command printed is shown with no secret the host
+    /// gives its runs, and not at all where the host's settings do not read.
+    #[test]
+    fn a_failed_previews_output_holds_no_secret() {
+        let given = [("CACHE_PASSWORD".to_string(), "made-up-by-this-test".into())];
+        let scrub = Scrub::with(std::iter::empty(), given.into_iter());
+        let output = "login made-up-by-this-test";
+        assert_eq!(printed(output, || Ok(scrub)), "login [redacted]");
+        assert_eq!(printed(output, || anyhow::bail!("unread")), NOT_SHOWN);
+    }
 
     /// A host as a preview whose command has started, or a refusal, asks
     /// it: the revisions it holds, by name, and the end of a session.

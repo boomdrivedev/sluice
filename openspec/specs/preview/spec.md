@@ -177,6 +177,22 @@ document on stdout.
   the command exits 0
 - **THEN** it prints state `up` and the addresses, and exits 0
 
+### Requirement: A failed preview's output is shown cleaned
+
+What the command of a failed preview printed SHALL be cleaned, before it
+is shown or an event holds words of it, of the secrets that a failed
+check's output is cleaned of, in the same forms
+(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
+Where the host's settings do not read, none of it SHALL be shown.
+
+#### Scenario: The command prints a password
+
+- **WHEN** the preview's command exits 1 printing a value that the host's
+  `[[caches]]` give every run as `CACHE_PASSWORD`
+- **THEN** `sluice previews` shows `[redacted]` in its place
+  (`a_failed_previews_output_holds_no_secret` in
+  `crates/sluice/src/preview.rs`)
+
 ### Requirement: A preview's drive is the one its asking names
 
 `sluice preview <branch> <revision> --drive <id>` SHALL record `<id>` as the drive of the preview it makes, and the preview's record SHALL keep it. With no `--drive`, the preview SHALL have no drive. sluice SHALL take a preview's drive from no other source. Asking again for a preview that exists SHALL give it back with the drive it was made with.

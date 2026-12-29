@@ -3539,8 +3539,12 @@ impl Tests for Checks {
         self.logs_by(run, tasks, log_tail)
     }
 
+    /// Cleaned of the secrets of sluice's environment and of the host's
+    /// caches, since an event holds the words that are cut from it.
     fn whole_logs(&self, run: &RunHandle, tasks: &[String]) -> Result<RunLogs> {
-        self.logs_by(run, tasks, |all| String::from_utf8_lossy(all).into_owned())
+        let given = self.instance.caches.iter().flat_map(|c| c.env.clone());
+        let scrub = crate::scrub::Scrub::giving(given);
+        self.logs_by(run, tasks, |all| scrub.scrub(&String::from_utf8_lossy(all)))
     }
 
     /// Moon asked in the worktree as a run's place is set up, the run's
@@ -4966,6 +4970,28 @@ mod tests {
             assert!(end.len() == sluice_seams::LOG_LIMIT && end.ends_with("last"));
             let whole = checks.whole_logs(&run, &[]).unwrap().run.unwrap();
             assert!(whole == long);
+        })
+    }
+
+    /// The whole of what a run printed, which an event's words are cut from,
+    /// holds no secret that the host's caches give every run.
+    #[test]
+    fn a_whole_log_holds_no_secret_of_the_hosts() {
+        crate::in_kit(|kit, _| {
+            use sluice_seams::Tests as _;
+            let host = Host::new(kit.state(), "run-logs-clean");
+            let made = "made-up-by-this-test";
+            let cache = HostCache {
+                dir: "/caches/a".into(),
+                socket: None,
+                env: [("CACHE_PASSWORD".to_string(), made.to_string())].into(),
+            };
+            let checks = faked(&host, vec![cache], crate::runs::fake::Host::new());
+            let printed = format!("login {made}\n");
+            let place = host.dir("place");
+            let run = left_run(&checks, "p1", "command", &place, &[("out.log", &printed)]);
+            let whole = checks.whole_logs(&run, &[]).unwrap().run;
+            assert_eq!(whole.as_deref(), Some("login [redacted]\n"));
         })
     }
 

@@ -66,24 +66,6 @@ A step's words SHALL be what it printed, its output then its error
 stream, the toolchain's error stream alone; a step that failed SHALL be
 given sluice's reason before them (147; record 0081).
 
-What a step printed SHALL be cleaned, on the host that ran it and before
-it is in any answer, record or log, of the secrets that a failed check's
-output is cleaned of, in the same forms, a secret too short to take out
-named by its variable
-(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`). So SHALL what
-the task runner printed where it refuses what a run's start or a reading
-asks of it.
-
-#### Scenario: A step prints a secret of the host's
-
-- **WHEN** the host's `[[caches]]` give every run `CACHE_PASSWORD`, and
-  the toolchain, `moon setup` or `moon query tasks` fails printing its
-  value
-- **THEN** the words the start fails with, the step's words and the
-  refused list hold `[redacted]` in its place
-  (`a_step_before_the_checks_says_no_secret_of_the_hosts` in
-  `crates/sluice/src/profiles/checks.rs`)
-
 #### Scenario: The setup fails
 
 - **WHEN** `moon setup` exits 1 printing `error: no such toolchain`
@@ -108,6 +90,26 @@ asks of it.
 - **THEN** the one step is `toolchain`, failed, with words `exited 1:
   error: flake.lock is not up to date`, and nothing of the runner is run
   (`a_toolchain_that_fails_runs_nothing_after_it`)
+
+### Requirement: A step's words hold no secret of the host's
+
+What a step printed SHALL be cleaned, on the host that ran it and before
+it is in any answer, record or log, of the secrets that a failed check's
+output is cleaned of, in the same forms, a secret too short to take out
+named by its variable
+(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`). So SHALL what
+the task runner printed where it refuses what a run's start or a reading
+asks of it.
+
+#### Scenario: A step prints a secret of the host's
+
+- **WHEN** the host's `[[caches]]` give every run `CACHE_PASSWORD`, and
+  the toolchain, `moon setup` or `moon query tasks` fails printing its
+  value
+- **THEN** the words the start fails with, the step's words and the
+  refused list hold `[redacted]` in its place
+  (`a_step_before_the_checks_says_no_secret_of_the_hosts` in
+  `crates/sluice/src/profiles/checks.rs`)
 
 ### Requirement: The toolchain's script is sourced by a bash sluice names
 

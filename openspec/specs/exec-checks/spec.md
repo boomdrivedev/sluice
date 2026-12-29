@@ -285,6 +285,37 @@ task's `replayed`.
   `tasks` gives `b:test` with `replayed` true and `recorded` false, and
   `a:test` with `replayed` false
 
+### Requirement: The output that exec sends is cleaned
+
+`sluice exec` SHALL send what its run prints as it comes, each line once
+it is whole, cleaned of the secrets that a failed check's output is
+cleaned of, in the same forms
+(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
+What a secret of several lines may begin in SHALL wait for the lines
+after it, or for the run's end.
+
+#### Scenario: A secret printed in two parts
+
+- **WHEN** the host's `[[caches]]` give every run `CACHE_PASSWORD`, and a
+  check prints one half of its value, then the other and a line's end
+- **THEN** the first half is not sent, and the whole line is sent with
+  `[redacted]` in the value's place
+  (`a_runs_output_is_sent_with_no_secret_of_the_hosts` in
+  `crates/sluice/src/exec.rs`)
+
+### Requirement: exec says what it could not clean
+
+A secret too short to take out SHALL be named by its variable once the
+run ends. Where the host's settings do not read, `sluice exec` SHALL send
+none of the output and say where it is kept.
+
+#### Scenario: Settings that do not read
+
+- **WHEN** the host's settings file does not read as `sluice exec` begins
+  to follow its run
+- **THEN** none of the output is sent, and the words say where it is kept
+  (`a_runs_output_is_sent_with_no_secret_of_the_hosts`)
+
 ### Requirement: exec says how old this host's copy of the branch is
 For a branch on a remote, `sluice exec` SHALL say first, once it does
 not refuse the run, `read <branch> at <revision> from this host's copy: `

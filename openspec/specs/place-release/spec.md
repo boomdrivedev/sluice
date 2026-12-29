@@ -24,6 +24,22 @@ hold a `release_failed` event naming it and what failed (123).
   lists it with that output and one try, and the log holds
   `release_failed` naming it
 
+### Requirement: A failed release's words hold no secret
+
+What a release command that failed printed SHALL be cleaned, before it is
+cut, of the secrets of sluice's environment and of the environment that
+the command was given, in the forms that a failed check's output is
+cleaned of
+(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
+
+#### Scenario: The release command prints a password
+
+- **WHEN** the release command exits 1 printing the value of the
+  `CACHE_PASSWORD` that it was given
+- **THEN** what failed holds `[redacted]` in its place
+  (`a_failed_releases_words_hold_no_secret` in
+  `crates/sluice/src/runs.rs`)
+
 ### Requirement: A failed release is tried again a bounded number of times
 
 sluice SHALL try a held combination's checkout's release again on each

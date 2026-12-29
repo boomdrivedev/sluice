@@ -79,9 +79,8 @@ kind than its key takes, or a key is one sluice does not know, sluice
 SHALL say the file, the line, the column, the key where one is known, and
 what is wrong. Where it refuses a value itself, it SHALL name the table
 and the key. It SHALL quote nothing else of the line, whatever command,
-log or telemetry says it, since the line can hold a credential
-(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`). What stands
-on a line with no `key = value` SHALL never be taken for a key.
+log or telemetry says it
+(`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
 
 #### Scenario: A value whose quote is not closed
 
@@ -91,6 +90,11 @@ on a line with no `key = value` SHALL never be taken for a key.
   column and `the first [[caches]] env CACHE_TOKEN`, and says nothing of
   the value (`a_refused_setting_is_named_and_its_value_is_not_said` in
   `crates/sluice/src/instance.rs`)
+
+### Requirement: A value alone on its line is never taken for a key
+
+What stands on a line of the host's settings with no `key = value` SHALL
+never be taken for a key.
 
 #### Scenario: A value alone on its line
 

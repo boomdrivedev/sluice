@@ -4,10 +4,10 @@
 //! report, the branch's log, the host's kept state and a status. It
 //! lowers the chance a secret leaves and does not rule it out.
 //!
-//! What a check printed, and a step before the checks, is cleaned on the
-//! host that ran it, by the
-//! secrets of this process's environment and by those the host's settings
-//! give every run, [`Scrub::here`], as each was given and in the forms a
+//! What a check, a step before the checks, a run's push, a preview or a
+//! release printed is cleaned on the host that ran it, by the secrets of
+//! this process's environment and by those the host's settings give every
+//! run, [`Scrub::here`], as each was given and in the forms a
 //! tool prints it in: URL-encoded, in base64, escaped in JSON, or split by
 //! a colour code. A value under [`LEAST`] bytes is taken out only where it
 //! is assigned to its variable's name, and [`Scrub::left`] says so by that
@@ -25,6 +25,11 @@ use crate::instance::Instance;
 /// The least bytes of a value that is replaced wherever it stands: a
 /// shorter one can be a part of an ordinary word.
 const LEAST: usize = 8;
+
+/// What is said in place of an output that nothing can clean, since the
+/// host's settings do not read.
+pub const NOT_SHOWN: &str = "What it printed is not shown, since the host's settings do not read \
+                             and name the secrets to take out of it.";
 
 /// What stands in a secret's place.
 const REDACTED: &str = "[redacted]";
@@ -371,6 +376,32 @@ impl Scrub {
         }
     }
 
+    /// How much of `text`, the beginning of an output that is still being
+    /// printed, can be cleaned and shown now: its whole lines, but for the
+    /// end of them that a secret of several lines may begin in. The rest
+    /// waits for what is printed next.
+    pub fn whole(&self, text: &str) -> usize {
+        let end = text.rfind('\n').map_or(0, |i| i + 1);
+        let text = &text[..end];
+        let mut whole = end;
+        for secret in &self.secrets {
+            for (i, _) in secret.match_indices('\n') {
+                if text.ends_with(&secret[..=i]) {
+                    whole = whole.min(end - (i + 1));
+                }
+            }
+        }
+        // A private key is known by its first and its last line.
+        if let Some(at) = text.rfind("-----BEGIN ") {
+            let key = &text[at..];
+            let first = key.lines().next().unwrap_or_default();
+            if first.contains("PRIVATE KEY-----") && !key.contains("-----END ") {
+                whole = whole.min(at);
+            }
+        }
+        whole
+    }
+
     /// Says, by their names, which settings of the host give every run a
     /// secret too short to be replaced wherever it stands; `None` where
     /// none does.
@@ -516,6 +547,22 @@ mod tests {
             assert!(out.contains(REDACTED), "{user}: {out}");
             assert!(out.len() < REDACTED.len() + 12, "{user}: {out}");
         }
+    }
+
+    /// Of an output still being printed, a line not ended and what a secret
+    /// of several lines may begin in wait for the rest.
+    #[test]
+    fn a_secret_still_being_printed_waits_for_its_end() {
+        let s = giving(&[("CACHE_CREDENTIAL", "made-up\nby-this-test")]);
+        assert_eq!(s.whole("one\ntw"), 4);
+        assert_eq!(s.whole("one"), 0);
+        assert_eq!(s.whole("one\nmade-up\n"), 4);
+        assert_eq!(s.whole("one\nmade-up\nother\n"), 18);
+        let begun = "one\n-----BEGIN PRIVATE KEY-----\nmade up\n";
+        assert_eq!(s.whole(begun), 4);
+        let ended = format!("{begun}-----END PRIVATE KEY-----\n");
+        assert_eq!(s.whole(&ended), ended.len());
+        assert_eq!(s.scrub(&ended), "one\n[redacted]\n");
     }
 
     /// The colour codes of a text that no code splits a secret of stay.
