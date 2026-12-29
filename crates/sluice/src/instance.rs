@@ -210,6 +210,9 @@ pub struct Instance {
     /// What the host adds to the credentials that no check reaches, and
     /// what it gives the checks of one repository, `[credentials]`.
     pub credentials: Credentials,
+    /// How this host reaches AWS to start builds, `[aws]`; `None` where it
+    /// starts none.
+    pub aws: Option<Aws>,
     /// The machine this process runs on: [`Machine::Shared`] wherever the
     /// host's settings are read, since no setting names it, and
     /// [`Machine::RunsOwn`] only where a pool's job states it
@@ -233,6 +236,14 @@ pub enum Machine {
     /// A machine made for this one run and gone after it, which
     /// `sluice job run --own-machine` states.
     RunsOwn,
+}
+
+/// The host's `[aws]` table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Aws {
+    /// The profile of `~/.aws/config` that the host reaches AWS as; `None`
+    /// for the machine's own identity.
+    pub profile: Option<String>,
 }
 
 /// The host's `[credentials]` table.
@@ -436,6 +447,14 @@ struct ConfigForm {
     conflicts: ConflictsForm,
     #[serde(default)]
     credentials: CredentialsForm,
+    aws: Option<AwsForm>,
+}
+
+/// `[aws]` as the file writes it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AwsForm {
+    profile: Option<String>,
 }
 
 /// `[credentials]` as the file writes it.
@@ -737,6 +756,10 @@ impl Instance {
             })
             .collect::<Vec<_>>();
         let credentials = credentials(form.credentials, &own, &caches, home)?;
+        let aws = form.aws.map(|f| Aws { profile: f.profile });
+        if aws.iter().any(|a| a.profile.as_deref() == Some("")) {
+            bail!("[aws] profile names no profile; leave it out for the machine's own identity");
+        }
         Ok(Instance {
             bound,
             reserved,
@@ -753,6 +776,7 @@ impl Instance {
             clones,
             early_check,
             credentials,
+            aws,
             machine: Machine::Shared,
         })
     }
@@ -796,6 +820,7 @@ impl Instance {
             clones: Clones::default(),
             early_check: None,
             credentials: Credentials::default(),
+            aws: None,
             machine: Machine::Shared,
         })
     }
@@ -821,7 +846,7 @@ impl Instance {
     /// reserve, the cores and memory sluice may use and the systems; `[forge]`;
     /// `[signing]`; `[peers]`; `[deliveries]` for the span an outcome is
     /// owed; `[telemetry]`, compared whole; `[daemon]`;
-    /// `[[caches]]`; `[clones]`; `[conflicts]`; `[credentials]`. What a process
+    /// `[[caches]]`; `[clones]`; `[conflicts]`; `[credentials]`; `[aws]`. What a process
     /// that took `other` up says it took up, and, where one of [`AFRESH`]
     /// is among them, takes up only by starting afresh
     /// (`host-settings-apply-from-the-next-round`).
@@ -853,6 +878,7 @@ impl Instance {
             ("[clones]", self.clones != other.clones),
             ("[conflicts]", self.early_check != other.early_check),
             ("[credentials]", self.credentials != other.credentials),
+            ("[aws]", self.aws != other.aws),
         ]
         .into_iter()
         .filter_map(|(table, differs)| differs.then_some(table))
@@ -2537,9 +2563,42 @@ mod tests {
                             variable: "ACME_REGISTRY_FILE".into(),
                         }],
                     },
+                    aws: Some(Aws {
+                        profile: Some("acme-builds".into()),
+                    }),
                     machine: Machine::Shared,
                 }
             );
+        })
+    }
+
+    /// A host with no `[aws]` starts no build; one with it is the profile that
+    /// it names, or the machine itself. Another key, and a profile with no
+    /// name, are refused.
+    #[test]
+    fn a_host_reaches_aws_as_its_settings_say() {
+        crate::in_kit(|kit, _| {
+            let read = |text: &str| with(kit.state(), text, 16);
+            let aws = |text: &str| read(text).unwrap().aws;
+            let as_profile = |name: Option<&str>| {
+                Some(Aws {
+                    profile: name.map(String::from),
+                })
+            };
+            assert_eq!(aws(""), None);
+            assert_eq!(aws("[aws]\n"), as_profile(None));
+            let named = "[aws]\nprofile = \"acme-builds\"\n";
+            assert_eq!(aws(named), as_profile(Some("acme-builds")));
+            let moved = read(named).unwrap();
+            assert_eq!(read("").unwrap().changed_tables(&moved), ["[aws]"]);
+            for (text, says) in [
+                ("[aws]\nregion = \"us-west-2\"\n", "region"),
+                ("[aws]\nprofile = \"\"\n", "[aws] profile"),
+                ("[aws]\nprofile = 7\n", "profile"),
+            ] {
+                let e = format!("{:#}", read(text).unwrap_err());
+                assert!(e.contains(says), "{text}: {e}");
+            }
         })
     }
 

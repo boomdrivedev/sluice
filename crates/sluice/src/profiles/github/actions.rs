@@ -21,19 +21,14 @@ use super::app::{App, Bearer, Call, Repo};
 use super::keyless::Identity;
 use super::workflows;
 use crate::pool_hand_over::{verified, RunInputs, Start};
-use crate::profiles::checks::{Asked, Gone, Handed, Launcher, Signed};
+use crate::profiles::checks::{AddressOf, Asked, Gone, Handed, Launcher, Signed};
 use crate::profiles::pushed_refs::remote_url;
-use crate::signing::address::Address;
 
 pub struct Actions {
     app: Arc<App>,
     dir: PathBuf,
     address: AddressOf,
 }
-
-/// The address of the repository at the remote of a name, as this host's own
-/// results name it.
-pub type AddressOf = Arc<dyn Fn(&str) -> Result<Option<Address>> + Send + Sync>;
 
 impl Actions {
     /// The pool of the repository holding `dir`, reached as `app`, whose
@@ -355,6 +350,7 @@ impl Launcher for Actions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::signing::address::Address;
     use std::collections::BTreeMap;
 
     /// The address of each remote of `dir` as its settings write it.
@@ -755,6 +751,7 @@ mod tests {
                 pool.handed(&Asked {
                     kind: &kind,
                     signer,
+                    runners: &BTreeMap::new(),
                     remote: Some("origin"),
                     of: Of {
                         claim,

@@ -74,6 +74,7 @@
         }
       ];
     };
+    aws.profile = "acme-builds";
   };
 
   # "A forge credential command": the app and the command that gives its

@@ -37,6 +37,14 @@ pub enum SignerKey {
     /// `None` where the policy's table or the branch's remote names none,
     /// which verifies nothing.
     Keyless(Option<crate::profiles::github::keyless::Identity>),
+    /// A key of AWS's key service, by its ARN, verified with the public half
+    /// that the policy names beside it, with no call to AWS.
+    Kms {
+        arn: String,
+        public: Box<p256::ecdsa::VerifyingKey>,
+        /// A digest of the ARN and the half as the policy names them.
+        digest: String,
+    },
 }
 
 /// The fingerprint of `key`, `SHA256:…`.
@@ -58,6 +66,16 @@ impl SignerKey {
         })
     }
 
+    /// The key of AWS's key service that a policy names by its ARN and its
+    /// public half in base64.
+    pub fn kms(arn: &str, public: &str) -> Result<SignerKey> {
+        Ok(SignerKey::Kms {
+            arn: arn.into(),
+            public: Box::new(super::kms::public_half(public)?),
+            digest: sha256_hex(format!("{arn}\n{public}\n").as_bytes()),
+        })
+    }
+
     /// Whether the key of the fingerprint `key` is among those listed: a
     /// signature it makes verifies, and a host may take a run only with a
     /// listed key
@@ -72,6 +90,9 @@ impl SignerKey {
             // (`a-launched-run-runs-in-one-job-and-is-signed-in-another`);
             // its signer is listed by its identity, so a job may claim.
             SignerKey::Keyless(identity) => identity.is_some(),
+            // The pool's sign project alone uses it, and no host claims a
+            // run with it.
+            SignerKey::Kms { .. } => false,
         }
     }
 
@@ -81,6 +102,7 @@ impl SignerKey {
         match self {
             SignerKey::Ssh { digest, .. } => digest,
             SignerKey::Keyless(identity) => identity.as_ref().map_or("", |i| &i.uri),
+            SignerKey::Kms { digest, .. } => digest,
         }
     }
 }
@@ -126,6 +148,10 @@ pub fn verify(
                 anyhow!("[signers.{signer}] github names no workflow and ref this host can verify")
             })?;
             keyless::verify(&envelope(run), identity)?;
+            None
+        }
+        SignerKey::Kms { arn, public, .. } => {
+            super::kms::verify(&envelope(run), arn, public)?;
             None
         }
     };
@@ -262,11 +288,29 @@ pub fn signed_runs(envelope: Envelope) -> Vec<SignedRun> {
     of_each.collect()
 }
 
-/// The signed results that `bundle` holds, a forge's signature by `signer`
-/// of a run, as the event of the results records them. Refused where what
-/// proves the signature is larger than an event holds.
+/// The signed results that `bundle` holds, a pool's signature by `signer`
+/// of a run, as the event of the results records them: a forge's bundle, or
+/// the [`stored`] form that a pool's own key signed, whose one signature names
+/// `signer`. Refused where what proves the signature is larger than an event
+/// holds.
 pub fn bundled_run(signer: &str, bundle: &[u8]) -> Result<SignedRun> {
-    let run = signed_runs(keyless::envelope_of(signer, bundle)?).pop();
+    let envelope = match serde_json::from_slice::<Envelope>(bundle) {
+        Ok(envelope) => {
+            let [by] = &envelope.signatures[..] else {
+                bail!("the signed result does not hold one signature");
+            };
+            // Its name is in the bytes that were pushed beside its files.
+            if by.signer != signer {
+                bail!(
+                    "the signed result is signed as {:?}, and its pool signs as {signer:?}",
+                    by.signer
+                );
+            }
+            envelope
+        }
+        Err(_) => keyless::envelope_of(signer, bundle)?,
+    };
+    let run = signed_runs(envelope).pop();
     let run = run.context("the signed result holds no signature")?;
     let proof = run.material.as_ref().map_or(0, |m| proof_of(m).len());
     if proof > PROOF_MOST {
@@ -824,6 +868,53 @@ mod tests {
                 ("c:test".into(), localhost, true, Some("sb1:g1".into())),
             ]
         );
+    }
+
+    /// A run that a key of AWS's key service signed reads verified from the
+    /// ARN and the public half that the policy names, and nothing else; one
+    /// that another key signed, under either ARN, counts for nothing; and a
+    /// half that is no point of the curve makes no signer.
+    #[test]
+    fn a_kms_signers_run_verifies_from_the_policy_alone() {
+        use crate::signing::kms::{
+            self,
+            tests::{listed, service_signs, KEY},
+        };
+        let new = || p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
+        let (key, stranger) = (new(), new());
+        let signed = |by: &p256::ecdsa::SigningKey, arn: &str| {
+            let mut e = Statement::of(&crate::signing::statement::tests::run())
+                .unwrap()
+                .envelope()
+                .unwrap();
+            kms::sign_with(&mut e, "aws", arn, |d| Ok(service_signs(by, d))).unwrap();
+            signed_runs(e).pop().unwrap()
+        };
+        let policys = SignerKey::kms(KEY, &listed(&key)).unwrap();
+        let lines = verify("aws", &policys, &signed(&key, KEY)).unwrap();
+        let seen: Vec<(&str, Outcome)> = lines.iter().map(|l| (&l.task[..], l.outcome)).collect();
+        assert_eq!(
+            seen,
+            [("cli:build", Outcome::Pass), ("cli:test", Outcome::Fail)]
+        );
+        assert!(lines.iter().all(|l| l.signer.as_deref() == Some("aws")));
+        // As an event keeps it, with no proof beside it.
+        assert_eq!(signed(&key, KEY).material, None);
+
+        let other = KEY.replace("1234abcd", "9999abcd");
+        for run in [signed(&stranger, KEY), signed(&key, &other)] {
+            assert!(verify("aws", &policys, &run).is_err());
+        }
+        let theirs = SignerKey::kms(KEY, &listed(&stranger)).unwrap();
+        assert_ne!(
+            theirs.digest(),
+            policys.digest(),
+            "another half, another key"
+        );
+        assert!(!policys.lists(KEY));
+        let mut off = STANDARD.decode(listed(&key)).unwrap();
+        *off.last_mut().unwrap() ^= 1;
+        assert!(SignerKey::kms(KEY, &STANDARD.encode(off)).is_err());
     }
 
     /// A bundle of the public-good instance, issued to prefix-dev's

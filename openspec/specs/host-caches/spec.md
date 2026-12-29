@@ -190,13 +190,14 @@ tools do without it is theirs (35, core.1, core.10).
 A test's result SHALL be the same with the host's caches as without
 them; what the caches hold supplies outputs and decides nothing (35,
 108). A result moon replays still counts only through a pass recorded
-for its key.
+for its key. A run that signs files that its checks make SHALL take none from
+moon's shared store (the spec `moon-runner`).
 
 #### Scenario: A session's run is replayed through the runner's shared cache
 
 - **WHEN** the host declares moon's shared worktree cache as a host
-  cache, an agent runs the suite in a clean worktree with `sluice exec`
-  and submits
+  cache, the run signs no file that its checks make, an agent runs the
+  suite in a clean worktree with `sluice exec` and submits
 - **THEN** the combination replays the tests the agent's run recorded
   and lands without running them again
   (`s26_a_clean_session_run_is_replayed_by_its_submission` in
@@ -236,8 +237,8 @@ row, 35).
 
 #### Scenario: A run with the setting off
 
-- **WHEN** a run is cold, or the host declares no moon cache, so moon's
-  shared worktree setting is off for it
+- **WHEN** a run is cold, or signs files that its checks make, or the host
+  declares no moon cache, so moon's shared worktree setting is off for it
 - **THEN** the profile reads the key's manifest from the checkout's own
   `.moon/cache` (`a_key_is_read_where_moon_keeps_it`)
 

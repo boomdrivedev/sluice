@@ -1779,6 +1779,7 @@ fn instance() -> sluice::instance::Instance {
         managed: false,
         clones: Default::default(),
         early_check: None,
+        aws: None,
         credentials: Default::default(),
         machine: sluice::instance::Machine::Shared,
     }

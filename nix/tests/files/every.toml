@@ -1,5 +1,8 @@
 # Written by sluice's flake module from services.sluice.settings; a change goes there.
 
+[aws]
+profile = "acme-builds"
+
 [[caches]]
 dir = "~/.cache/sccache"
 socket = "~/.cache/sccache/server.sock"

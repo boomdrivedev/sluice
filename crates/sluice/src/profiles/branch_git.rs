@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
-use sluice_core::policy::{Policy, POLICY_PATH};
+use sluice_core::policy::{KmsKey, Policy, KMS, POLICY_PATH};
 use sluice_core::records::{parse_lines, ResultLine};
 use sluice_seams::connected::Signs;
 use sluice_seams::{Branch as _, ReadRefused, Rev, Setting, SignedRun};
@@ -210,6 +210,11 @@ impl BranchGit {
                 // A forge job's identity, its workflow at its ref in the
                 // repository the branch's remote names.
                 ("github", table) => SignerKey::Keyless(self.keyless(table, remote)?),
+                (KMS, _) => {
+                    let key = KmsKey::of(&s.identity)?;
+                    SignerKey::kms(&key.text, &key.public)
+                        .with_context(|| format!("[signers.{name}] public"))?
+                }
                 _ => SignerKey::Keyless(None),
             };
             signers.insert(name.clone(), key);

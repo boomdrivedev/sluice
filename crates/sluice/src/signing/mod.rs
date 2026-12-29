@@ -3,12 +3,13 @@
 //! which every host verifies from the records and the policy alone
 //! (`a-run-counts-only-through-a-signer-the-gate-trusts`).
 //!
-//! This module knows the envelope and the statement, and how an SSH key
-//! signs one. Which identities a branch's policy names, and a forge's
+//! This module knows the envelope and the statement, and how an SSH key and
+//! a key of AWS's key service sign one. Which identities a branch's policy names, and a forge's
 //! keyless signatures, are the records seam's and the forge profile's.
 
 pub mod address;
 pub mod dsse;
+pub mod kms;
 pub mod runs;
 pub mod ssh;
 pub mod statement;

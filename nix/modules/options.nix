@@ -214,6 +214,12 @@ in
                   "`[[credentials.give]]`: the credentials made for the checks of one repository, each one that only reads. Where unset, none.";
             })
             "`[credentials]`: what the host adds to the credentials that no check reaches, and what it gives the checks of one repository. Where unset, sluice's own list alone.";
+        aws =
+          unset
+            (table {
+              profile = unset types.str "The profile of `~/.aws/config` that this host reaches AWS as, which needs one right: to take the pool's role `<pool>-starter`. Where unset, the machine's own identity, as an EC2 instance has one. sluice never reads `AWS_PROFILE`.";
+            })
+            "`[aws]`: how this host reaches AWS, to start the builds of a CodeBuild pool. Where unset, it starts none, and leaves those runs to other pools and hosts.";
         telemetry =
           unset
             (table {

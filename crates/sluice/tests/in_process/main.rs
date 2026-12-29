@@ -13,6 +13,7 @@ mod support;
 
 mod branch_lead;
 mod cli;
+mod codebuild_pool;
 mod dist;
 mod equip;
 mod exec;

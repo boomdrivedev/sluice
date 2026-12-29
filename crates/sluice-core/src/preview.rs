@@ -275,7 +275,7 @@ impl Sluice<'_> {
             replay: false,
             listing: None,
             system: None,
-            pushes: false,
+            signed: false,
         }
     }
 

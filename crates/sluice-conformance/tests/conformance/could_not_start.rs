@@ -352,6 +352,35 @@ fn a_claimed_run_whose_combination_the_remote_no_longer_holds_never_began() {
     assert!(follow.holder().is_some_and(|h| h != claim), "{follow:?}");
 }
 
+/// satisfies: `a-run-whose-gate-never-started-blames-no-one`: a pool that took
+/// the start of a run and started no job for it, as one with no machine left
+/// does, fails as a pool that refused the start. The run ends with the pool's
+/// words, counts toward no runs in a row and blames nobody.
+#[test]
+fn a_pools_start_with_no_job_is_a_run_that_could_not_start() {
+    let h = with_pool();
+    let (claim, _, _) = launched(&h);
+    let words = "AccountLimitExceededException: no more builds";
+    let why = words.into();
+    h.w().move_job(&claim, sluice_seams::Job::Unstarted { why });
+    keeper(&h).step(BRANCH).unwrap();
+    assert_eq!(not_run(&h), [gate_not_run(&could_not_start(words))]);
+    assert_eq!(in_a_row(&h), 0, "it counts toward nothing");
+    assert!(h.w().delivered().is_empty(), "nobody is blamed");
+    let r = &runs(&h)[0];
+    assert!(
+        ended_with_none(r, "#gate", &could_not_start(words)),
+        "{r:?}"
+    );
+    let faults = h.doc().start_failures;
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    let f = &faults[0];
+    assert_eq!(
+        (f.host.as_str(), f.step.as_str(), f.words.as_str()),
+        ("pool/forge", "dispatch", words)
+    );
+}
+
 /// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
 /// a host that holds the combination fetches nothing more.
 #[test]
@@ -973,6 +1002,63 @@ fn a_tree_whose_setup_sluice_does_not_list_starts_no_job() {
         let tested = h.doc().candidates.last().cloned().expect("a combination");
         assert_eq!(tested.submissions, [two], "without the blamed one");
         assert_eq!(launches[1].combination, tested.revision);
+    }
+}
+
+/// actions-pool's "A pool on CodeBuild": such a pool's setup is read from the
+/// tree under test, as a pool on GitHub's is. A tree that names one that
+/// sluice knows, or none, gets its job, and one that names another, or no
+/// such pool, fails the settings check and starts nothing.
+#[test]
+fn a_codebuild_pools_setup_is_read_from_the_tree_under_test() {
+    // 91 bytes, as a P-256 key's public half has.
+    let public = "A".repeat(120) + "AA==";
+    let on_codebuild = |setup: &str| {
+        let policy = pool_policy();
+        let (before, rest) = policy.split_once("[signers.forge]").unwrap();
+        let (_, systems) = rest.split_once("\n[systems]").unwrap();
+        format!(
+            "{before}[signers.forge]\nkms = \"arn:aws:kms:us-west-2:111122223333:key/1234abcd\"\n\
+             public = \"{public}\"\n\
+             \n[pools.forge]\ncodebuild = {{ region = \"us-west-2\", pool = \"acme-pool\" }}\n\
+             signer = \"forge\"\nrunners = {{ linux-x64 = \"linux-x64\" }}\n{setup}\
+             \n[systems]{systems}"
+        )
+    };
+    let landed = on_codebuild("setup = \"proto\"\n");
+    for (tree, refused) in [
+        (landed.clone(), None),
+        (on_codebuild(""), None),
+        (
+            on_codebuild("setup = \"bun\"\n"),
+            Some("setup names bun, which sluice does not know"),
+        ),
+        (
+            landed.replace("[pools.forge]", "[pools.actions]"),
+            Some("names no pool forge"),
+        ),
+    ] {
+        let h = Harness::new(&landed);
+        h.w().signs_as("box");
+        h.w().hold_runs(true);
+        let one = queued_with(&h, "unit/a", "agent-a", &tree);
+        for _ in 0..3 {
+            keeper(&h).step(BRANCH).unwrap();
+        }
+        let Some(says) = refused else {
+            let launches = h.w().launches();
+            assert_eq!(launches.len(), 1, "one job of {tree}");
+            assert_eq!(launches[0].kind.0, "codebuild");
+            assert_eq!(launches[0].runner, "linux-x64");
+            continue;
+        };
+        assert!(h.w().launches().is_empty(), "no job of {tree}");
+        let sub = h.sub(one);
+        assert_eq!(sub.state, State::Failed, "{sub:?}");
+        assert_eq!(sub.failed[0].task, SETTINGS_CHECK);
+        let why = sub.failed[0].settings[0].to_string();
+        assert!(why.contains(says), "{why}");
+        assert!(faults(&h).is_empty(), "no start of the pool's failed");
     }
 }
 

@@ -598,6 +598,8 @@ struct Inner {
     jobs_refused: Option<String>,
     /// Why this host can ask no pool, where it cannot.
     pools_unasked: Option<String>,
+    /// Why this host can ask one pool nothing, by the pool's name.
+    pool_unasked: BTreeMap<String, String>,
     /// Each pool job's state as a test moved it, by its claim.
     jobs: BTreeMap<String, sluice_seams::Job>,
     /// Every branch a pool was woken for, in order.
@@ -2780,6 +2782,12 @@ impl World {
     pub fn cannot_ask_pools(&self, words: Option<&str>) {
         self.0.locked().pools_unasked = words.map(String::from);
         self.refuse_jobs(words);
+    }
+
+    /// This host can ask the pool `pool` nothing, for `words`, from now.
+    pub fn cannot_ask_pool(&self, pool: &str, words: &str) {
+        let mut inner = self.0.locked();
+        inner.pool_unasked.insert(pool.into(), words.into());
     }
 
     /// Every read of a pool's job fails with `words` from now, or, with
@@ -5686,7 +5694,11 @@ impl Tests for FakeTests {
         }
     }
 
-    fn workflow_branch(&self, signer: &(String, sluice_seams::Setting)) -> Option<String> {
+    fn workflow_branch(
+        &self,
+        signer: &(String, sluice_seams::Setting),
+        _remote: Option<&str>,
+    ) -> Option<String> {
         let sluice_seams::Setting::Tables(of) = &signer.1 else {
             return None;
         };
@@ -5696,8 +5708,10 @@ impl Tests for FakeTests {
         }
     }
 
-    fn cannot_ask(&self, _kind: &str) -> Option<String> {
-        self.0 .0.locked().pools_unasked.clone()
+    fn cannot_ask(&self, _kind: &str, pool: &str, _remote: Option<&str>) -> Option<String> {
+        let inner = self.0 .0.locked();
+        let of_one = inner.pool_unasked.get(pool);
+        of_one.or(inner.pools_unasked.as_ref()).cloned()
     }
 
     /// The job's state as a test moved it; one launched and not moved is
@@ -8336,7 +8350,7 @@ mod tests {
                 replay: false,
                 listing: None,
                 system: None,
-                pushes: false,
+                signed: false,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
             match f.tests.progress(&h).unwrap() {
@@ -8453,7 +8467,7 @@ mod tests {
                 replay: true,
                 listing: None,
                 system: None,
-                pushes: false,
+                signed: false,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
             match f.tests.progress(&h).unwrap() {
@@ -8530,7 +8544,7 @@ mod tests {
             replay: true,
             listing: None,
             system: None,
-            pushes: false,
+            signed: false,
         };
         let h = f.tests.start(&request, queue_part(&f)).unwrap();
         let Progress::Finished(r) = f.tests.progress(&h).unwrap() else {
@@ -8575,7 +8589,7 @@ mod tests {
                 replay: false,
                 listing: None,
                 system: None,
-                pushes: false,
+                signed: false,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
             match f.tests.progress(&h).unwrap() {
@@ -8639,7 +8653,7 @@ mod tests {
             replay: false,
             listing: None,
             system: None,
-            pushes: false,
+            signed: false,
         };
         let h = f.tests.start(&request, queue_part(&f)).unwrap();
         let Progress::Finished(r) = f.tests.progress(&h).unwrap() else {
@@ -8688,7 +8702,7 @@ mod tests {
                 replay: false,
                 listing: None,
                 system: None,
-                pushes: false,
+                signed: false,
             };
             let h = f.tests.start(&request, queue_part(&f)).unwrap();
             let Progress::Finished(r) = f.tests.progress(&h).unwrap() else {
@@ -8796,7 +8810,7 @@ mod tests {
             replay: true,
             listing: None,
             system: None,
-            pushes: false,
+            signed: false,
         }
     }
 
@@ -8959,7 +8973,7 @@ mod tests {
             replay: true,
             listing: None,
             system: None,
-            pushes: false,
+            signed: false,
         };
         f.tests
             .start(&request("sluice/try/main/1"), queue_part(&f))

@@ -22,6 +22,10 @@ ignores:
   # sluice host's one way to a remote: the fetch, the listing and the
   # remote's HEAD, each one try that the pushed refs profile makes.
   - crates/sluice/src/profiles/pushed_refs/transport.rs
+  # A build of a pool on CodeBuild, on a machine made for that one build, where
+  # no sluice host runs and no clone of a host stands: it lists the forge's
+  # branches and fetches the commits that it signs for.
+  - crates/sluice/src/profiles/codebuild/forge.rs
   # The tests' `origin`, a bare repository the test makes, fetched once
   # it is made.
   - crates/sluice/tests/support/mod.rs
