@@ -21,12 +21,10 @@ pub(crate) struct OwedList {
 }
 
 impl Sluice<'_> {
-    /// The list that `line`'s branch is owed by its policy at `tip`, its
-    /// current revision: it has names, `tip` holds the newest merge, and no
-    /// ask of the list stands there. None too where this host read that no
-    /// name of it has a task there, or was refused the tasks less than a
-    /// minute ago.
-    pub(crate) fn owed_list_at(&self, line: &Line, tip: &Rev) -> Result<Option<OwedList>> {
+    /// The list of `line`'s branch by its policy at `tip`, its current
+    /// revision, where it has names, `tip` holds the newest merge, and no ask
+    /// of the list stands there.
+    pub(crate) fn due_list_at(&self, line: &Line, tip: &Rev) -> Result<Option<OwedList>> {
         let merged = line.doc.merged.as_ref();
         let Some(merged) = merged.filter(|at| !line.doc.list_asked_at(at)) else {
             return Ok(None);
@@ -35,23 +33,29 @@ impl Sluice<'_> {
             Some(rules) => rules.after_merge,
             None => return Ok(None),
         };
-        if list.is_empty() || (tip != merged && !self.seams.branch.contains(tip, merged)?) {
+        if list.is_empty() || !self.commit_holds(tip, merged)? {
             return Ok(None);
-        }
-        let read = line.own.list_read.as_ref();
-        if let Some(read) = read.filter(|r| r.merged == *merged && r.list == list) {
-            let waits = || {
-                let since = seconds_since(&read.at, &self.now());
-                read.nothing.is_none() && since.is_some_and(|s| s < LISTED_AGAIN_AFTER)
-            };
-            if read.has_no_check() || waits() {
-                return Ok(None);
-            }
         }
         Ok(Some(OwedList {
             merged: merged.clone(),
             list,
         }))
+    }
+
+    /// [`Sluice::due_list_at`] that is to be looked at: none where this host
+    /// read that no name of it has a task there, or was refused the tasks
+    /// less than a minute ago.
+    fn owed_list_at(&self, line: &Line, tip: &Rev) -> Result<Option<OwedList>> {
+        let Some(due) = self.due_list_at(line, tip)? else {
+            return Ok(None);
+        };
+        let read = line.own.list_read.as_ref();
+        let read = read.filter(|r| r.merged == due.merged && r.list == due.list);
+        let over = read.is_some_and(|read| match read.nothing {
+            Some(_) => read.has_no_check(),
+            None => seconds_since(&read.at, &self.now()).is_some_and(|s| s < LISTED_AGAIN_AFTER),
+        });
+        Ok((!over).then_some(due))
     }
 
     /// [`Sluice::owed_list_at`] the branch's revision as this host holds it,

@@ -638,6 +638,10 @@ pub struct Status {
     /// (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
     /// Read from this host's clone, and never written.
     pub waits_for_head: BTreeMap<u64, String>,
+    /// Where the branch's list of checks after a merge stands and what of it
+    /// failed; `None` for a branch whose policy has no list
+    /// (`the-policy-names-the-checks-that-run-after-each-merge@a2f57776ffc8`).
+    pub after_merge: Option<crate::after_merge::AfterMerge>,
 }
 
 /// The repository's list of quarantined tests, as a branch's status shows
@@ -2436,6 +2440,7 @@ impl Sluice<'_> {
             false => crate::takes::followed(&line.doc, rules.as_ref()),
         };
         let waits_for_head = self.waits_for_head(&line)?;
+        let after_merge = self.after_merge(&line, rules.as_ref())?;
         let mut submissions: Vec<Submission> = line.subs.values().cloned().collect();
         self.show_waits(&line, rules.as_ref(), &mut submissions);
         for sub in submissions.iter_mut().filter(|s| !s.failed.is_empty()) {
@@ -2445,6 +2450,7 @@ impl Sluice<'_> {
         line.own = self.seams.state.own(branch)?;
         held::forget_moot(&mut line);
         Ok(Status {
+            after_merge,
             quarantine,
             follows,
             awaiting_approval,

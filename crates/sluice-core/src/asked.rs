@@ -155,6 +155,10 @@ pub enum Stands {
     Waiting,
     /// No result of it counts and no ask of it stands: a status's alone.
     NotAsked,
+    /// Not asked, at a commit that the branch's own list went past: it asked
+    /// for the check at an older commit and then at a newer one. A status's
+    /// alone.
+    PassedOver,
 }
 
 impl Stands {
@@ -165,6 +169,7 @@ impl Stands {
             Stands::Running => "running",
             Stands::Waiting => "waiting",
             Stands::NotAsked => "not asked",
+            Stands::PassedOver => "passed over",
         }
     }
 
@@ -203,6 +208,10 @@ pub struct CheckAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<Cause>,
     pub check: String,
+    /// The commit that the branch's own list ran it at in place of this one,
+    /// where it is passed over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran_at: Option<Rev>,
     pub runs: Vec<RunAnswer>,
     pub state: Stands,
     pub tasks: Vec<String>,
@@ -303,18 +312,20 @@ impl Answer {
 impl CheckAnswer {
     fn of(asked: &AskedFor, runs: Vec<RunAnswer>) -> CheckAnswer {
         // Failed where any run failed, else running, else waiting, else not
-        // asked.
+        // asked, else passed over.
         let first = [
             Stands::Failed,
             Stands::Running,
             Stands::Waiting,
             Stands::NotAsked,
+            Stands::PassedOver,
         ]
         .into_iter()
         .find_map(|s| runs.iter().find(|r| r.state == s));
         CheckAnswer {
             cause: first.and_then(|r| r.cause),
             check: asked.check.clone(),
+            ran_at: None,
             state: first.map_or(Stands::Passed, |r| r.state),
             why: first.and_then(|r| r.why.clone()),
             tasks: asked.tasks.clone(),
@@ -1051,7 +1062,7 @@ fn each_once(checks: &[String]) -> Vec<String> {
 /// Whom an answer is for: what it says of a check that nothing answers and
 /// no ask stands for.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum For {
+pub(crate) enum For {
     /// An ask, or a step of its wait: the check was asked for.
     Ask,
     /// A status, which asks for nothing.
@@ -1245,36 +1256,13 @@ impl Sluice<'_> {
             Err(refusal) => return Ok(Err(refusal)),
         };
         let line = self.read_line(branch)?;
-        let entry = line.doc.asked_at(&rev);
-        // The tasks of a tag are those its ask recorded: only the runner
-        // knows them otherwise.
-        let tasks = |check: &String| {
-            let asked = entry.and_then(|e| e.checks.iter().find(|x| x.check == *check));
-            match asked {
-                Some(asked) => asked.tasks.clone(),
-                None if check.starts_with('#') => Vec::new(),
-                None => vec![check.clone()],
-            }
-        };
-        let asked = Asked {
-            branch: branch.into(),
-            checks: each_once(checks)
-                .into_iter()
-                .map(|check| AskedFor {
-                    tasks: tasks(&check),
-                    check,
-                })
-                .collect(),
-            revision: rev,
-            by: String::new(),
-            again: false,
-            request: None,
-        };
-        self.answer_from(&line, &asked, For::Status).map(Ok)
+        let asked = crate::after_merge::asked_at(&line, &rev, &each_once(checks));
+        let answer = self.answer_from(&line, &asked, For::Status)?;
+        self.with_passed_over(&line, answer).map(Ok)
     }
 
     /// Where each check of `asked` stands, `line` the branch's records.
-    fn answer_from(&self, line: &Line, asked: &Asked, to: For) -> Result<Answer> {
+    pub(crate) fn answer_from(&self, line: &Line, asked: &Asked, to: For) -> Result<Answer> {
         let (tip, rules, home) = self.asked_rules(&asked.branch)?;
         let pools = self.policy_at(&tip)?.map(|p| p.pools).unwrap_or_default();
         let results = self.asked_results(&asked.branch, &asked.revision, asked.again)?;
