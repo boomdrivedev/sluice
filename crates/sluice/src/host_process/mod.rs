@@ -2474,7 +2474,7 @@ async fn serve(
                 let Some(seen) = seen else {
                     log(
                         "sluice host: its upkeep of what it watches ended; the minute's \
-                         backstop reads each repository something follows",
+                         backstop reads what moved in each repository something follows",
                     );
                     kept = false;
                     continue;
@@ -2536,7 +2536,6 @@ async fn serve(
                 take_up.look(hosting);
                 upkeep.scan();
                 serve_asks(hosting);
-                unwatched(hosting, kept.then_some(&upkeep));
                 runs_changed(hosting, &upkeep);
                 send_room(hosting, telemetry, &mut sent, &mut names);
                 hosting.worktree_events.all();
@@ -2708,19 +2707,6 @@ fn runs_changed(hosting: &Hosting, upkeep: &upkeep::Upkeep) {
     }
     upkeep.runs();
     hosting.room.changed();
-}
-
-/// The minute's backstop of each repository something follows whose files
-/// the watch does not see, or of every one where the host process keeps no
-/// `upkeep`: read as a file event has it read, so its followers get the
-/// change no event told of. A repository the watch sees is read at its own
-/// events alone.
-fn unwatched(hosting: &Hosting, upkeep: Option<&upkeep::Upkeep>) {
-    for repository in hosting.tasks.followed() {
-        if !upkeep.is_some_and(|u| u.sees(&repository)) {
-            hosting.tasks.event(&repository);
-        }
-    }
 }
 
 /// Opens the store of each drive that an account's `host.toml` names, with

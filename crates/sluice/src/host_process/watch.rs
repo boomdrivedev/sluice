@@ -15,8 +15,9 @@
 //!
 //! The debounce time is 200 ms: many events in one burst are one event.
 //! The watch reads no working copy. Where the system refuses a watch, the
-//! host process says so once in its log, and the minute's backstop reads
-//! that repository.
+//! host process says so once in its log. A report can be lost with no word
+//! too. The minute's backstop makes up for either: it reads what moved in
+//! the files of a repository since its followers were last told ([`print`]).
 //!
 //! The run folders are watched by a debouncer of their own, as they change
 //! with each run's start and end, and on macOS each repository by one of
@@ -155,6 +156,50 @@ fn tells(common: &Path, path: &Path) -> bool {
         Some("worktrees") => name == "HEAD",
         _ => false,
     }
+}
+
+/// A mark of the files under the repository `common` whose events tell of
+/// its refs ([`tells`]), as they stand now: another once one of them came,
+/// went or was written, whether an event told of it or not. It reads the
+/// folders and what the system keeps of each file, and opens none, so it is
+/// cheap for a repository where nothing moved. A file that goes as it is
+/// read is one that is not there.
+pub fn print(common: &Path) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::os::unix::fs::MetadataExt;
+    let entries = |folder: &Path| {
+        std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .collect::<Vec<PathBuf>>()
+    };
+    let mut files = vec![common.join("packed-refs")];
+    files.extend(
+        entries(&common.join("worktrees"))
+            .iter()
+            .map(|w| w.join("HEAD")),
+    );
+    let mut folders = vec![common.join("refs")];
+    while let Some(folder) = folders.pop() {
+        for path in entries(&folder) {
+            // A link is itself, so none leads round.
+            match std::fs::symlink_metadata(&path) {
+                Ok(m) if m.is_dir() => folders.push(path),
+                _ => files.push(path),
+            }
+        }
+    }
+    files.retain(|f| tells(common, f));
+    files.sort();
+    let mut mark = DefaultHasher::new();
+    for file in files {
+        if let Ok(m) = std::fs::symlink_metadata(&file) {
+            (file, m.ino(), m.len(), m.mtime(), m.mtime_nsec()).hash(&mut mark);
+        }
+    }
+    mark.finish()
 }
 
 /// Whether an event at `path` under the repository `common` can change a
@@ -627,22 +672,6 @@ impl Watch {
         new
     }
 
-    /// Whether the watch sees `common`'s refs: it watches the
-    /// repository, and the system refused none of its paths.
-    pub fn sees(&self, common: &Path) -> bool {
-        self.repositories.contains_key(common)
-            && !self.refused.iter().any(|p| p.starts_with(common))
-    }
-
-    /// Each repository it [`Watch::sees`].
-    pub fn seeing(&self) -> BTreeSet<PathBuf> {
-        self.repositories
-            .keys()
-            .filter(|r| self.sees(r))
-            .cloned()
-            .collect()
-    }
-
     /// Watch `registry`, the host's registry of running checks, and each
     /// of `runs`, the run folders it counts now, and no other.
     pub fn runs(&mut self, registry: &Path, runs: &BTreeSet<PathBuf>) {
@@ -881,6 +910,45 @@ pub(crate) mod tests {
             })
             .await;
         });
+    }
+
+    /// The mark of a repository's files is another once a branch moves, is
+    /// made or is packed, or a worktree's `HEAD` moves; and the same where
+    /// what no event tells of its refs was written: a lock, the index of a
+    /// worktree, an object.
+    #[test]
+    fn a_repositorys_print_moves_with_its_refs_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let common = folder.path();
+        let write = |at: &str, text: &str| {
+            let at = common.join(at);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            let new = at.with_extension("new");
+            std::fs::write(&new, text).unwrap();
+            std::fs::rename(new, at).unwrap();
+        };
+        assert_eq!(print(common), print(common), "a folder with nothing in it");
+        write("refs/heads/main", "a");
+        write("worktrees/w/HEAD", "ref: refs/heads/main");
+        let mut last = print(common);
+        assert_eq!(print(common), last);
+        for at in ["refs/heads/main.lock", "worktrees/w/index", "objects/aa/bb"] {
+            write(at, "x");
+            assert_eq!(print(common), last, "{at}");
+        }
+        for at in [
+            "refs/heads/main",
+            "refs/heads/unit/a",
+            "packed-refs",
+            "worktrees/w/HEAD",
+        ] {
+            write(at, "b");
+            let now = print(common);
+            assert_ne!(now, last, "{at}");
+            last = now;
+        }
+        std::fs::remove_file(common.join("refs/heads/unit/a")).unwrap();
+        assert_ne!(print(common), last, "a branch removed");
     }
 
     /// An event tells of a change to a repository's refs, and not of a lock,
