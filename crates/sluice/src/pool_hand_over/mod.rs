@@ -21,6 +21,7 @@ pub mod documents;
 use anyhow::Result;
 
 use crate::profiles::github::keyless::{self, Identity};
+use crate::signing::address::Address;
 use crate::signing::dsse::IN_TOTO;
 
 pub use documents::{
@@ -35,12 +36,19 @@ pub fn statement_in(bundle: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// The signed result that `bundle` holds, which the sign job left: the
-/// signature in it is `signer`'s, and the run is `of`. Trust comes from the
+/// signature in it is `signer`'s, and the run is `of`, in the repository at
+/// `repository`. Trust comes from the
 /// signature alone, and never from where the bundle lay or from a name in it.
-pub fn verified(bundle: &[u8], signer: &Identity, of: &Of<'_>) -> Result<SignedRun> {
+pub fn verified(
+    bundle: &[u8],
+    signer: &Identity,
+    repository: Option<&Address>,
+    of: &Of<'_>,
+) -> Result<SignedRun> {
     let envelope = keyless::envelope_of(&signer.uri, bundle)?;
     keyless::verify(&envelope, signer)?;
     let signed = SignedRun::of_statement(&envelope.payload_of(IN_TOTO)?)?;
+    signed.run.is_of_repository(repository)?;
     signed.is_of(of)?;
     Ok(signed)
 }
@@ -109,6 +117,8 @@ mod tests {
         for name in ["statement", "statement-unstarted"] {
             let signed = SignedRun::of_statement(example(name).as_bytes()).unwrap();
             signed.is_of(&of).unwrap();
+            let shop = Address::parse("https://github.com/acme/shop").unwrap();
+            assert_eq!(signed.run.repository, Some(shop), "{name}");
             let written = serde_json::to_value(signed.statement().unwrap()).unwrap();
             assert_eq!(written, value(name), "{name}");
         }
@@ -147,7 +157,7 @@ mod tests {
         let bundle = bundle.to_string();
         let held = statement_in(bundle.as_bytes()).unwrap();
         assert_eq!(held, statement.as_bytes());
-        assert!(verified(bundle.as_bytes(), &signer, &of).is_err());
+        assert!(verified(bundle.as_bytes(), &signer, None, &of).is_err());
     }
 
     /// A signature that verifies bears out the statement that it is over and
@@ -176,7 +186,7 @@ mod tests {
             sinces: &[],
         };
         let refused = |bundle: &[u8]| {
-            let e = verified(bundle, &signer, &of).unwrap_err();
+            let e = verified(bundle, &signer, None, &of).unwrap_err();
             format!("{e:#}")
         };
         let e = refused(&bundle);

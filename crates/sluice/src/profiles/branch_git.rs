@@ -24,6 +24,7 @@ use super::branches::Branches;
 use super::github::{keyless, Repo};
 use super::pushed_refs::{remote_url, Pushed, PushedRefs};
 use crate::instance;
+use crate::signing::address::Address;
 use crate::signing::runs::{self, SignerKey};
 use crate::signing::ssh;
 use crate::Locked as _;
@@ -32,8 +33,9 @@ use crate::Locked as _;
 type Signers = Arc<BTreeMap<String, SignerKey>>;
 
 /// A statement already read, by the SHA-256 of what was signed and of its
-/// signatures, the signer and the digest of the key.
-type Verified = BTreeMap<(String, String, String), Option<Vec<ResultLine>>>;
+/// signatures, the signer, the digest of the key and the repository's address,
+/// which two branches on two remotes do not share.
+type Verified = BTreeMap<(String, String, String, Option<String>), Option<Vec<ResultLine>>>;
 
 /// The Git side of the branches of one clone.
 pub struct BranchGit {
@@ -221,6 +223,17 @@ impl BranchGit {
         ))
     }
 
+    /// The address of the repository that `branch` is in, as its remote is
+    /// written in the clone's configuration, with no `insteadOf` applied:
+    /// `None` where it is on none, or on one that gives no address.
+    fn address(&self, branch: &str) -> Result<Option<Address>> {
+        let Some(remote) = self.branches.remote(branch)? else {
+            return Ok(None);
+        };
+        let url = self.branches.local().remote_url(&remote)?;
+        Ok(Address::of_remote(&url))
+    }
+
     /// What this computer signs its results as, and the key; none where it
     /// signs nothing.
     fn key(&self) -> Result<Option<(&str, ssh_key::PrivateKey)>> {
@@ -239,10 +252,12 @@ impl BranchGit {
     }
 
     /// The results of `run` as `signer` listed as `key` signed it; none, and
-    /// why in the log, where it does not verify.
+    /// why in the log, where it does not verify or is of another repository
+    /// than the one at `repository`.
     fn verified_once(
         &self,
         branch: &str,
+        repository: Option<&Address>,
         run: &SignedRun,
         key: &SignerKey,
     ) -> Result<Option<Vec<ResultLine>>> {
@@ -256,11 +271,12 @@ impl BranchGit {
             crate::signing::sha256_hex(&signed),
             run.signer.clone(),
             key.digest().to_string(),
+            repository.map(Address::to_string),
         );
         if let Some(read) = self.verified.locked().get(&of) {
             return Ok(read.clone());
         }
-        let read = match runs::verify(&run.signer, key, run) {
+        let read = match runs::verify(&run.signer, key, repository, run) {
             Ok(lines) => Some(lines),
             Err(why) => {
                 tracing::warn!(
@@ -420,7 +436,7 @@ impl sluice_store::Git for BranchGit {
         let lines: Vec<ResultLine> = parse_lines(lines)?;
         match self.key()? {
             _ if lines.is_empty() => Ok(Vec::new()),
-            Some((signer, key)) => runs::sign(signer, lines, &key),
+            Some((signer, key)) => runs::sign(signer, self.address(branch)?.as_ref(), lines, &key),
             None => bail!(
                 "{branch} counts signed results, and this host's settings have no [signing]: name \
                  its signer and key there"
@@ -433,10 +449,11 @@ impl sluice_store::Git for BranchGit {
             return Ok(Vec::new());
         }
         let signers = self.signers_of(branch)?;
+        let repository = self.address(branch)?;
         let mut each = Vec::new();
         for run in runs {
             let lines = match signers.get(&run.signer) {
-                Some(key) => self.verified_once(branch, run, key)?,
+                Some(key) => self.verified_once(branch, repository.as_ref(), run, key)?,
                 None => None,
             };
             each.push(lines.unwrap_or_default());
