@@ -147,18 +147,18 @@ pub struct Request {
     pub door: Option<PathBuf>,
 }
 
-/// The door that the run in `dir` was started with; `None` where it was
-/// started with none, or its folder holds no request.
-pub fn door_of(dir: &Path) -> Result<Option<PathBuf>> {
+/// What the run in `dir` was started with; `None` where its folder holds no
+/// request.
+pub fn request_of(dir: &Path) -> Result<Option<Request>> {
     let path = dir.join("request.json");
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
-    let request: Request =
-        serde_json::from_slice(&bytes).with_context(|| format!("reading {}", path.display()))?;
-    Ok(request.door)
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .with_context(|| format!("reading {}", path.display()))
 }
 
 /// The limit of the child call of a run's supervisor, its checks and its

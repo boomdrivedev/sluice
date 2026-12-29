@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use sluice_core::{Sluice, SystemClock};
 
+use super::doors::Own;
 use super::protocol::Output;
 use super::Hosting;
 use crate::exec::Host as _;
@@ -53,16 +54,35 @@ fn common_of(dir: &Path) -> Option<PathBuf> {
     std::fs::canonicalize(repo.common_dir()).ok()
 }
 
-/// What the hook is told at a sandboxed run's door of a transaction in any
-/// repository but that of the run's checkout: its write is refused, and
-/// nothing is read of it or written.
+/// Whether a transaction at a sandboxed run's door is of a repository that the
+/// run's own tests made: one whose common git directory, `common`, lies in
+/// the run's temporary folder, or, where it can't be read, whose folder `dir`
+/// does. It is no repository of the person's, and one gets sluice's hook where
+/// their git settings name its folder for every repository, so its writes go
+/// unjudged and unrecorded, as they do with no hook.
+fn made_by_the_run(own: &Own, common: Option<&Path>, dir: &Path) -> bool {
+    let at = match common {
+        Some(common) => Some(common.to_path_buf()),
+        None => std::fs::canonicalize(dir).ok(),
+    };
+    own.scratch
+        .as_ref()
+        .zip(at)
+        .is_some_and(|(scratch, at)| at.starts_with(scratch))
+}
+
+/// What the hook is told at a sandboxed run's door of a transaction in a
+/// repository that is neither that of the run's checkout nor
+/// [the run's own](made_by_the_run): its write is refused, and nothing of it
+/// is judged or written.
 fn elsewhere() -> Output {
     Output {
         stdout: String::new(),
         stderr: vec![
             "error: a test in the sandbox writes the repository of its own checkout alone here, \
-             so sluice's branch protection refuses this write\n  \
-             a repository that a test makes needs no hook of sluice's: \
+             and those it makes under SLUICE_TMP, so sluice's branch protection refuses this \
+             write\n  \
+             make the repository under SLUICE_TMP, or run git there without sluice's hook: \
              git -c core.hooksPath=/dev/null"
                 .to_string(),
         ],
@@ -73,13 +93,14 @@ fn elsewhere() -> Output {
 
 /// Answer the hook's `reference-transaction`: its refusal's words on
 /// standard error, and the exit, 0 or 1. Where it came by a sandboxed run's
-/// door, `only` is the common git directory of that run's repository, and a
-/// transaction of any other is refused, whatever it updates.
+/// door, `only` is what the door is bound to: a transaction of a repository
+/// that the run made goes, and one of any other but its checkout's is
+/// refused, whatever it updates.
 pub(crate) async fn answer(
     hosting: &Arc<Hosting>,
     asked: Asked,
     asker: Asker,
-    only: Option<Arc<Path>>,
+    only: Option<Arc<Own>>,
 ) -> Output {
     let held = hosting.clone();
     let (output, line) = answered(&hosting.connected, asked, only, move |dir, by, lines| {
@@ -101,7 +122,7 @@ pub(crate) async fn answer(
 async fn answered(
     tasks: &weir_resident::tasks::Tasks,
     asked: Asked,
-    only: Option<Arc<Path>>,
+    only: Option<Arc<Own>>,
     judge: impl FnOnce(&Path, &str, &str) -> Output + Send + 'static,
 ) -> (Output, String) {
     let began = std::time::Instant::now();
@@ -112,13 +133,23 @@ async fn answered(
             .core_caught(move |_| {
                 let dir = named(&asked.folder, asked.git_dir.as_deref());
                 let common = common_of(&dir);
-                let real = |p: &Path| std::fs::canonicalize(p).ok();
                 match only {
-                    Some(own) if common.is_none() || common != real(&own) => (
-                        elsewhere(),
-                        format!("a sandboxed run's, outside {}", own.display()),
-                    ),
-                    _ => {
+                    Some(own) if common.as_ref() != Some(&own.repository) => {
+                        match made_by_the_run(&own, common.as_deref(), &dir) {
+                            true => (
+                                Output::default(),
+                                "a sandboxed run's, in its temporary folder".to_string(),
+                            ),
+                            false => (
+                                elsewhere(),
+                                format!("a sandboxed run's, outside {}", own.repository.display()),
+                            ),
+                        }
+                    }
+                    only => {
+                        // At a door the repository it is bound to is judged,
+                        // and what was asked is not opened a second time.
+                        let dir = only.map_or(dir, |own| own.repository.clone());
                         let of = match &common {
                             Some(common) => format!("{:?}", common.display().to_string()),
                             None => "a folder that holds no repository".to_string(),
@@ -300,15 +331,28 @@ mod tests {
     #[test]
     fn a_runs_door_judges_the_runs_own_repository_alone() {
         weir_resident::kit::run(crate::kit_setup(), |kit| async move {
-            let own = repository(kit.state(), "own.git");
-            let other = repository(kit.state(), "other.git");
-            let none = kit.state().join("none");
+            let state = std::fs::canonicalize(kit.state()).unwrap();
+            let own = repository(&state, "own.git");
+            let other = repository(&state, "other.git");
+            // What the run's tests made. A worktree there of another
+            // repository is the other's.
+            let scratch = state.join("scratch");
+            std::fs::create_dir_all(&scratch).unwrap();
+            let made = repository(&scratch, "made.git");
+            let theirs = scratch.join("theirs");
+            std::fs::create_dir_all(&theirs).unwrap();
+            let at = format!("gitdir: {}\n", other.join("worktrees/w").display());
+            std::fs::write(theirs.join(".git"), at).unwrap();
+            let none = state.join("none");
             std::fs::create_dir_all(&none).unwrap();
             let zero = "0".repeat(40);
             let line = |name: &str| format!("{zero} {} {name}\n", "1".repeat(40));
             let (branch, tag) = (line("refs/heads/unit/s"), line("refs/tags/v1"));
-            let tree = |name: &str| kit.state().join(format!("{name}-w"));
-            let door: Option<Arc<Path>> = Some(own.as_path().into());
+            let tree = |name: &str| state.join(format!("{name}-w"));
+            let door = Some(Arc::new(Own {
+                repository: own.clone(),
+                scratch: Some(scratch.clone()),
+            }));
             for (folder, git_dir, lines, only, judged, code) in [
                 (own.clone(), None, &branch, &door, true, 0),
                 (tree("own.git"), None, &branch, &door, true, 0),
@@ -327,37 +371,47 @@ mod tests {
                 // What git names decides, not where it ran.
                 (own.clone(), Some(other.clone()), &branch, &door, false, 1),
                 (none.clone(), None, &branch, &door, false, 1),
+                (made.clone(), None, &branch, &door, false, 0),
+                (scratch.join("made.git-w"), None, &branch, &door, false, 0),
+                (theirs.clone(), None, &branch, &door, false, 1),
                 (own.clone(), None, &branch, &None, true, 0),
                 (other.clone(), None, &branch, &None, true, 0),
             ] {
-                let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let seen = Arc::new(std::sync::Mutex::new(None));
                 let saw = seen.clone();
                 let at = format!("{}, {git_dir:?}: {lines}", folder.display());
                 let (output, line) = answered(
                     kit.tasks(),
                     asked(&folder, git_dir.as_deref(), lines),
                     only.clone(),
-                    move |_, _, _| {
-                        saw.store(true, std::sync::atomic::Ordering::SeqCst);
+                    move |dir, _, _| {
+                        *saw.lock().unwrap() = Some(dir.to_path_buf());
                         Output::default()
                     },
                 )
                 .await;
                 assert_eq!(output.code, code, "{at}");
-                assert_eq!(
-                    seen.load(std::sync::atomic::Ordering::SeqCst),
-                    judged,
-                    "{at}"
-                );
+                // At a door it is the door's own repository that is judged.
+                let at_door = only.as_ref().map(|own| own.repository.clone());
+                let judges = at_door.unwrap_or_else(|| named(&folder, git_dir.as_deref()));
+                assert_eq!(*seen.lock().unwrap(), judged.then_some(judges), "{at}");
                 assert_eq!(output.stderr.is_empty(), code == 0, "{at}");
                 // The host's log names the repository that it found, and never
                 // the command or, at a door, another repository's path.
                 assert!(!line.contains("git commit"), "{line}");
                 if only.is_some() {
-                    assert!(line.contains("own.git"), "{line}");
+                    assert!(
+                        line.contains("own.git") || line.contains("in its temporary folder"),
+                        "{line}"
+                    );
                     assert!(!line.contains("other.git"), "{line}");
                 }
             }
+            // One that can't be read is the run's by its folder.
+            let own = door.expect("a door");
+            assert!(made_by_the_run(&own, None, &theirs));
+            assert!(!made_by_the_run(&own, None, &none));
+            assert!(!made_by_the_run(&own, None, &scratch.join("gone")));
             let said = elsewhere().stderr.join("\n");
             assert!(said.contains("its own checkout alone"), "{said}");
         });

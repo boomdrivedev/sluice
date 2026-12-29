@@ -6,8 +6,9 @@
 //! The host process opens a run's door before the run starts, tells each
 //! connection that comes by it the repository of the run's checkout, and
 //! closes it as the run ends. Which repository that is comes from the run's
-//! folder and never from what is asked. A host process that starts afresh in
-//! place opens the door of each run that goes on again.
+//! folder and never from what is asked, and is read once, as the door opens.
+//! A host process that starts afresh in place opens the door of each run that
+//! goes on again.
 //!
 //! A run's folder is too deep for a socket's path on macOS, which holds 104
 //! bytes, so a door lies beside the hook's common socket, in a folder that
@@ -25,9 +26,21 @@ use tokio_util::sync::CancellationToken;
 use crate::profiles::places::{make_own, repository_key};
 use crate::Locked as _;
 
-/// What answers a connection that came by a door: the connection, and the
-/// common git directory of the repository that the door is bound to.
-type Serve = Box<dyn Fn(UnixStream, Arc<Path>) + Send + Sync>;
+/// What a run's door is bound to, each by its real path as the door opened:
+/// a run of a plain clone may write the clone's git directory, and what it
+/// puts there later moves no door.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Own {
+    /// The common git directory of the repository of the run's checkout.
+    pub repository: PathBuf,
+    /// The run's own temporary folder, `SLUICE_TMP`, whose repositories its
+    /// tests make.
+    pub scratch: Option<PathBuf>,
+}
+
+/// What answers a connection that came by a door: the connection, and what
+/// the door is bound to.
+type Serve = Box<dyn Fn(UnixStream, Arc<Own>) + Send + Sync>;
 
 /// The doors that are open, each by its path, with the number of the
 /// opening that holds the path now.
@@ -113,7 +126,7 @@ impl Doors {
 
     /// Answer each connection with `serve`. One that comes before is closed,
     /// and its hook asks again.
-    pub fn served_by(&self, serve: impl Fn(UnixStream, Arc<Path>) + Send + Sync + 'static) {
+    pub fn served_by(&self, serve: impl Fn(UnixStream, Arc<Own>) + Send + Sync + 'static) {
         let _ = self.serve.set(Box::new(serve));
     }
 
@@ -125,7 +138,10 @@ impl Doors {
     /// Open the door that the run in `dir` was started with; `None` for a
     /// run started with none, as an open run is.
     pub fn open(&self, dir: &Path) -> Result<Option<Door>> {
-        let Some(at) = crate::runs::door_of(dir)? else {
+        let Some(request) = crate::runs::request_of(dir)? else {
+            return Ok(None);
+        };
+        let Some(at) = request.door else {
             return Ok(None);
         };
         // Where it lies is read from the run's folder alone: a run of a clone
@@ -135,9 +151,16 @@ impl Doors {
             "{} is not the door of this run",
             at.display()
         );
-        let repository: Arc<Path> = super::repository_of_run(dir)
-            .with_context(|| format!("{} is no run's folder", dir.display()))?
-            .into();
+        let repository = super::repository_of_run(dir)
+            .with_context(|| format!("{} is no run's folder", dir.display()))?;
+        let own = Arc::new(Own {
+            repository: std::fs::canonicalize(&repository)
+                .with_context(|| format!("reading {}", repository.display()))?,
+            scratch: request
+                .env
+                .get("SLUICE_TMP")
+                .and_then(|scratch| std::fs::canonicalize(scratch).ok()),
+        });
         if let Some(folder) = at.parent() {
             make_own(folder)?;
         }
@@ -170,7 +193,7 @@ impl Doors {
                 match accepted {
                     Ok((stream, _)) => {
                         if let Some(serve) = serve.get() {
-                            serve(stream, repository.clone());
+                            serve(stream, own.clone());
                         }
                     }
                     Err(e) => {
@@ -203,7 +226,8 @@ impl Doors {
         for dir in live {
             // A run of another host process's, of the same user, is that
             // one's to open.
-            let started_with = crate::runs::door_of(&dir).ok().flatten();
+            let request = crate::runs::request_of(&dir).ok().flatten();
+            let started_with = request.and_then(|r| r.door);
             if started_with.as_ref() == Some(&self.at(&dir)) {
                 if let Some(door) = self.opened(&dir) {
                     self.kept.locked().insert(dir, door);
@@ -243,7 +267,11 @@ mod tests {
     fn run(state: &Path, repository: &str, n: &str, doors: Option<&Doors>) -> PathBuf {
         let dir = state.join(repository).join("sluice/.runs/session").join(n);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut request = serde_json::json!({"argv": [], "cwd": "/", "env": {}, "limit": null});
+        let scratch = scratch(state);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let mut request = serde_json::json!({
+            "argv": [], "cwd": "/", "env": {"SLUICE_TMP": scratch}, "limit": null
+        });
         if let Some(doors) = doors {
             request["door"] = doors.at(&dir).to_string_lossy().into();
         }
@@ -251,16 +279,28 @@ mod tests {
         dir
     }
 
-    /// Doors under `<state>/u`, each connection told, and closed, by the
-    /// repository it came for.
-    fn doors(
-        kit: &weir_resident::kit::Kit,
-    ) -> (Doors, tokio::sync::mpsc::UnboundedReceiver<PathBuf>) {
+    /// The temporary folder of each run of [`run`].
+    fn scratch(state: &Path) -> PathBuf {
+        state.join("scratch")
+    }
+
+    /// What the door of a run of `<state>/<repository>` is bound to.
+    fn bound_to(state: &Path, repository: &str) -> Own {
+        let real = |at: PathBuf| std::fs::canonicalize(at).unwrap();
+        Own {
+            repository: real(state.join(repository)),
+            scratch: Some(real(scratch(state))),
+        }
+    }
+
+    /// Doors under `<state>/u`, each connection told, and closed, by what
+    /// its door is bound to.
+    fn doors(kit: &weir_resident::kit::Kit) -> (Doors, tokio::sync::mpsc::UnboundedReceiver<Own>) {
         let hook = kit.state().join("u/0123456789.sock");
         let doors = Doors::new(&hook, kit.tasks().scope());
         let (tell, told) = tokio::sync::mpsc::unbounded_channel();
-        doors.served_by(move |_, repository| {
-            let _ = tell.send(repository.to_path_buf());
+        doors.served_by(move |_, own| {
+            let _ = tell.send((*own).clone());
         });
         (doors, told)
     }
@@ -282,12 +322,33 @@ mod tests {
             let _third = doors.open(&other).unwrap().expect("a door");
             for (at, repository) in at.iter().zip(["a.git", "a.git", "b.git"]) {
                 let _asks = UnixStream::connect(at).await.unwrap();
-                assert_eq!(told.recv().await.unwrap(), kit.state().join(repository));
+                assert_eq!(
+                    told.recv().await.unwrap(),
+                    bound_to(kit.state(), repository)
+                );
             }
             drop(first);
             assert!(!at[0].exists(), "closed with its run");
             assert!(UnixStream::connect(&at[0]).await.is_err());
             UnixStream::connect(&at[1]).await.unwrap();
+        });
+    }
+
+    /// A door stays bound to the repository that it was opened for, though
+    /// the run puts a link to another in that one's place.
+    #[test]
+    fn a_door_stays_bound_to_the_repository_it_was_opened_for() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let (doors, mut told) = doors(&kit);
+            let dir = run(kit.state(), "a.git", "1", Some(&doors));
+            run(kit.state(), "b.git", "1", None);
+            let own = bound_to(kit.state(), "a.git");
+            let _door = doors.open(&dir).unwrap().expect("a door");
+            let at = kit.state().join("a.git");
+            std::fs::rename(&at, kit.state().join("aside.git")).unwrap();
+            std::os::unix::fs::symlink(kit.state().join("b.git"), &at).unwrap();
+            let _asks = UnixStream::connect(doors.at(&dir)).await.unwrap();
+            assert_eq!(told.recv().await.unwrap(), own);
         });
     }
 
@@ -353,7 +414,7 @@ mod tests {
             let at = doors.at(&goes_on);
             assert_eq!(at, last.at(&goes_on), "the path that the run was given");
             let _asks = UnixStream::connect(&at).await.unwrap();
-            assert_eq!(told.recv().await.unwrap(), kit.state().join("a.git"));
+            assert_eq!(told.recv().await.unwrap(), bound_to(kit.state(), "a.git"));
             doors.ended(|| Ok(live));
             assert!(at.exists(), "its run goes on");
             doors.ended(|| Ok(BTreeSet::new()));

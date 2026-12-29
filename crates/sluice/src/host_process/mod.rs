@@ -1618,9 +1618,9 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         // repository alone; the door of each run that went on past the last
         // image is opened again.
         let answering = Arc::downgrade(&hosting);
-        hosting.doors.served_by(move |stream, repository| {
+        hosting.doors.served_by(move |stream, own| {
             if let Some(hosting) = answering.upgrade() {
-                connect(&hosting, stream, By::Door(repository));
+                connect(&hosting, stream, By::Door(own));
             }
         });
         match live_runs() {
@@ -1762,8 +1762,8 @@ enum By {
     /// The git hook's own, which takes its transaction and nothing else.
     Hook,
     /// A sandboxed run's door, which takes what the hook's does, of the
-    /// repository of the run's checkout alone: its common git directory.
-    Door(Arc<Path>),
+    /// repository of the run's checkout alone.
+    Door(Arc<doors::Own>),
 }
 
 impl By {
@@ -3038,7 +3038,7 @@ async fn answer(
             sandboxed: matches!(socket, By::Door(_)),
         };
         let only = match socket {
-            By::Door(repository) => Some(repository),
+            By::Door(own) => Some(own),
             By::All | By::Hook => None,
         };
         let asked = transaction::Asked {
@@ -4371,7 +4371,11 @@ mod tests {
         let asked = |line: &str| request_of(line, "sluice 1", "sluice 1").expect(line);
         let hook =
             asked(r#"{"ask":"reference-transaction","folder":"/w","by":"git commit","lines":""}"#);
-        let door = By::Door(Path::new("/r/.git").into());
+        let own = doors::Own {
+            repository: "/r/.git".into(),
+            scratch: None,
+        };
+        let door = By::Door(Arc::new(own));
         assert_eq!(By::Hook.refuses(&hook), None);
         assert_eq!(door.refuses(&hook), None);
         assert_eq!(By::All.refuses(&hook), None);

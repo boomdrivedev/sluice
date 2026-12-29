@@ -968,7 +968,8 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
 /// whatever the policy's `network` says: a commit on a branch of its own
 /// passes and a write to a protected branch is refused. A write in another
 /// repository that has sluice's hook is refused there, to any branch, and the
-/// same write of an open run passes. The hook's common socket and the door of
+/// same write of an open run passes. A commit in a repository that a check
+/// makes in its temporary folder passes in each, sluice's hook running there. The hook's common socket and the door of
 /// a run that has ended do not answer it, and its own door is gone with it
 /// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
 #[cfg(all(feature = "tools", target_os = "macos"))]
@@ -1041,7 +1042,16 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
             let open = base == "bolt/open";
             let branch = format!("committed/{}", base.trim_start_matches("bolt/"));
             let in_second = format!("cd second && {commit}");
+            // As where the person's git settings name the hook's folder for
+            // every repository.
+            let in_made = format!(
+                "hooks=$(cd \"$(git rev-parse --git-common-dir)/hooks\" && pwd) && \
+                 [ -x \"$hooks/reference-transaction\" ] && rm -rf \"$SLUICE_TMP/made\" && \
+                 git init -q \"$SLUICE_TMP/made\" && cd \"$SLUICE_TMP/made\" && \
+                 git config core.hooksPath \"$hooks\" && {commit} && git rev-parse -q --verify HEAD"
+            );
             let mut scripts = vec![
+                in_made,
                 format!("git checkout -q -B '{branch}' unit/a && {commit}"),
                 refused(
                     "git branch -f bolt/x unit/a",

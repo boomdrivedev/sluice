@@ -128,9 +128,11 @@ write SHALL be refused with the reason, never let through.
 The host process SHALL open one socket for each sandboxed run, its door.
 The door SHALL take what the hook's common socket takes, of the repository
 of the run's checkout alone, which the host process reads from the run's
-folder and from nothing that is asked. A transaction of any other
-repository SHALL be refused there, with nothing recorded. The run SHALL
-reach its own door and neither the common socket nor another run's door.
+folder, once as the door opens, and from nothing that is asked. A
+transaction of a repository in the run's own `SLUICE_TMP`, which its tests
+made, SHALL pass unjudged. One of any other repository SHALL be refused.
+Neither SHALL be recorded. The run SHALL reach its own door and neither the
+common socket nor another run's door.
 
 #### Scenario: Another repository
 
@@ -140,6 +142,23 @@ reach its own door and neither the common socket nor another run's door.
   (`a_runs_door_judges_the_runs_own_repository_alone` in
   `crates/sluice/src/host_process/transaction.rs`, and
   `a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own`)
+
+#### Scenario: A repository that a test makes
+
+- **WHEN** a test makes a repository under `SLUICE_TMP` and commits there,
+  and the person's git settings name the folder of sluice's hook for every
+  repository
+- **THEN** the commit passes under each value of `network`, and under the
+  open executor (`a_runs_door_judges_the_runs_own_repository_alone` and
+  `a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own`)
+
+#### Scenario: A checkout's git directory replaced
+
+- **WHEN** a run of a plain clone puts a link to another repository in the
+  place of the clone's git directory
+- **THEN** its door stays bound to the clone's
+  (`a_door_stays_bound_to_the_repository_it_was_opened_for` in
+  `crates/sluice/src/host_process/doors.rs`)
 
 #### Scenario: Two runs of one repository at once
 
