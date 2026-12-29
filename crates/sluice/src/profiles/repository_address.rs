@@ -506,6 +506,16 @@ impl Named {
             )
         })?;
         let alias = !asked.host.eq_ignore_ascii_case(&host);
+        if alias && !is_ip(&asked.host) && names_no_forge(&host) {
+            bail!(
+                "your SSH settings say that `{0}` is `{host}`, which names no forge: another \
+                 computer can have another server there. A signed address cannot be changed \
+                 later, so this computer signs no result of this repository and counts none. \
+                 Give the forge its name in your SSH settings: `HostName <the forge's name>` \
+                 for `{0}`",
+                asked.host
+            );
+        }
         let mut named = Named::at(host, port, &path);
         if alias {
             let alias = format!(" (`{}` in your SSH settings)", asked.host);
@@ -555,6 +565,24 @@ impl Named {
             None => format!("{shown}:{path}"),
         };
         Named { address, words }
+    }
+}
+
+/// Whether `host`, as a remote writes it, is an IP address.
+fn is_ip(host: &str) -> bool {
+    let unzoned = host.split('%').next().unwrap_or(host);
+    unzoned.parse::<std::net::IpAddr>().is_ok()
+}
+
+/// Whether `host`, as ssh says it, is an IP address or this computer's own
+/// name, as the address that is signed would read it: `127.1` is an IP address
+/// there too.
+fn names_no_forge(host: &str) -> bool {
+    match url::Host::parse(host) {
+        Ok(url::Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
+        Ok(_) => true,
+        // An IPv6 address has no brackets here, and no name has a colon.
+        Err(_) => host.contains(':'),
     }
 }
 
@@ -797,6 +825,55 @@ mod tests {
                 assert!(said.contains(part), "{part} is not in: {said}");
             }
             assert!(!said.contains("sshCommand"), "{said}");
+        }
+    }
+
+    /// A name that the SSH settings give an IP address or this computer itself
+    /// is refused, as a rewrite and as the remote, and the words say to give
+    /// the forge its name. An IP address that the remote itself writes is the
+    /// host, and so is a name that only holds such a text.
+    #[test]
+    fn an_alias_of_an_ip_address_or_of_localhost_is_refused() {
+        let rule = with("[url \"git@gh-work:\"]\n\tinsteadOf = https://github.com/\n");
+        for is in [
+            "10.0.0.5",
+            "127.0.0.1",
+            "127.1",
+            "::1",
+            "fe80::1%en0",
+            "localhost",
+            "LocalHost.",
+            "forge.localhost",
+        ] {
+            for config in [rule.clone(), at("git@gh-work:acme/shop")] {
+                let said = address_by("ra-ip", &config, &[("gh-work", Some((is, 2222)))]);
+                let said = said.unwrap_err();
+                let shown = is.trim_end_matches('.').to_ascii_lowercase();
+                for part in [
+                    &format!("`gh-work` is `{shown}`"),
+                    "signs no result of this repository and counts none",
+                    "`HostName <the forge's name>` for `gh-work`",
+                ] {
+                    assert!(said.contains(part), "{part} is not in: {said}");
+                }
+            }
+        }
+        // `Host github.com` through a tunnel of this computer's.
+        let tunnel = [("github.com", Some(("localhost", 2222)))];
+        let said = address_by("ra-ip-tunnel", &at("git@github.com:acme/shop"), &tunnel);
+        assert!(said.unwrap_err().contains("`github.com` is `localhost`"));
+        for (host, is) in [
+            ("10.0.0.5", "10.0.0.5"),
+            ("[::1]", "[::1]"),
+            ("localhost", "localhost"),
+        ] {
+            let read = address("ra-ip-own", &at(&format!("ssh://git@{host}/acme/shop")));
+            assert_eq!(read, Ok(Some(format!("https://{is}/acme/shop"))), "{host}");
+        }
+        for is in ["localhost.example", "10.0.0.5.example"] {
+            let hosts = [("gh-work", Some((is, 22)))];
+            let read = address_by("ra-ip-name", &at("git@gh-work:acme/shop"), &hosts);
+            assert_eq!(read, Ok(Some(format!("https://{is}/acme/shop"))));
         }
     }
 

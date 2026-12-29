@@ -225,6 +225,9 @@ branch's remote. A check whose result isn't counted runs again.
   to the same host over HTTPS. Only where nothing gives the host does the
   computer sign nothing and count nothing. Then write the host itself, and give the repository its key with
   `git config core.sshCommand "ssh -i <key> -o IdentitiesOnly=yes"`.
+- **SSH's settings give an IP address or `localhost`.** Where `HostName` is one of
+  these, the computer signs nothing and counts nothing, since the address names no
+  forge. Give the forge its name there: `HostName git.example.com`.
 - **SSH has a port of its own.** Another port than 22 is another server, and is
   part of the address: `https://git.example.com:7999/acme/shop`. So a forge with
   SSH on a port of its own is another repository there than at its HTTPS address:

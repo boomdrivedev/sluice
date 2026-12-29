@@ -923,6 +923,21 @@ names another repository than git goes to. `ssh.github.com`, `altssh.gitlab.com`
   (`an_alias_of_another_host_or_port_is_another_repository` in
   `crates/sluice/src/profiles/repository_address.rs`)
 
+### Requirement: An alias of an IP address or of localhost is refused
+
+Where ssh says an IP address, `localhost` or a name under `.localhost` for a
+host that the address writes otherwise, the branch SHALL be refused, with both
+and with the words to give the forge its name as `HostName`. An address whose
+own written host is an IP address SHALL be read as it is.
+
+#### Scenario: A tunnel in the SSH settings
+
+- **WHEN** a remote is `git@gh-work:acme/shop`, and ssh says that `gh-work` is
+  `127.0.0.1`
+- **THEN** the host signs and counts nothing, and says to give the forge its name
+  (`an_alias_of_an_ip_address_or_of_localhost_is_refused` in
+  `crates/sluice/src/profiles/repository_address.rs`)
+
 ### Requirement: A host that ssh cannot say is refused
 
 Where an address needs ssh and ssh is not there, gives no host or takes more than
