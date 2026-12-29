@@ -804,6 +804,17 @@ fn a_status_says_where_the_list_stands() {
     assert_eq!(on(&h, "a").status(BRANCH).unwrap().after_merge, None);
 }
 
+/// Thirty asks of another check, each at a commit of its own, that end.
+fn thirty_asks(h: &Harness, of: &str) {
+    for n in 0..30 {
+        let text = format!("{of}{n}0");
+        let at = h.elsewhere(&[("c/lib", Some(&text))]);
+        settle(h);
+        ask(h, &at, "c:load", false);
+        settle(h);
+    }
+}
+
 /// satisfies: after-merge-checks, "A failure after a merge stands on the
 /// branch".
 #[test]
@@ -862,16 +873,7 @@ fn a_failure_after_a_merge_stands_until_it_passes() {
     assert_eq!(failed(&h), at_a);
 
     // Nor do thirty other asks that ended since.
-    let thirty_asks = |of: &str| {
-        for n in 0..30 {
-            let text = format!("{of}{n}0");
-            let at = h.elsewhere(&[("c/lib", Some(&text))]);
-            settle(&h);
-            ask(&h, &at, "c:load", false);
-            settle(&h);
-        }
-    };
-    thirty_asks("c");
+    thirty_asks(&h, "c");
     assert!(h.doc().asked.len() < 30, "older asks were let go of");
     assert_eq!(failed(&h), at_a);
     let of = after_merge(&h).failed.remove(0).check;
@@ -893,8 +895,8 @@ fn a_failure_after_a_merge_stands_until_it_passes() {
     ask(&h, &since, "#e2e", false);
     settle(&h);
     assert_eq!(stands(&h, &since, "#e2e"), Stands::Failed);
-    thirty_asks("d");
-    assert!(h.doc().asked_at(&since).is_none(), "it was let go of");
+    thirty_asks(&h, "d");
+    assert!(h.doc().asked.len() < 30, "older asks were let go of");
     assert_eq!(failed(&h), []);
 
     // The list names it no more.
@@ -906,5 +908,79 @@ fn a_failure_after_a_merge_stands_until_it_passes() {
     let less = listing("after_merge = [\"c:load\"]");
     merges(&h, "unit/less", &[(POLICY_PATH, Some(&less))]);
     settle(&h);
+    assert_eq!(failed(&h), []);
+}
+
+/// satisfies: after-merge-checks, "A failure after a merge stands on the
+/// branch": a check of two systems that failed on one stands failed while it
+/// waits there at a newer commit, though it passed on the other and thirty
+/// other asks ended since.
+#[test]
+fn a_failure_on_one_system_stands_until_it_passes_there() {
+    let both = "\"#e2e\" = [\"linux-x64\", \"macos-arm64\"]\n\"b:gpu\"";
+    let h = rig(&listing(E2E).replace("\"b:gpu\"", both));
+    let rounds_of_mac = || {
+        for _ in 0..3 {
+            mac(&h).step(BRANCH).unwrap();
+            settle(&h);
+        }
+    };
+    let a = merge(&h, 1);
+    settle(&h);
+    h.w().flaky("a:e2e", &[Outcome::Fail]);
+    rounds_of_mac();
+    let at_a = [("#e2e".to_string(), a.clone())];
+    assert_eq!(failed(&h), at_a);
+
+    let b = merge(&h, 2);
+    settle(&h);
+    assert_eq!(listed(&h), [a.clone(), b.clone()]);
+    let of_b = status_at(&h, &b, "#e2e");
+    let states: Vec<Stands> = of_b.runs.iter().map(|r| r.state).collect();
+    assert_eq!(states, [Stands::Passed, Stands::Waiting]);
+    assert_eq!(failed(&h), at_a);
+    thirty_asks(&h, "c");
+    assert!(h.doc().asked.len() < 30, "older asks were let go of");
+    assert_eq!(failed(&h), at_a);
+
+    h.w().flaky("a:e2e", &[Outcome::Pass]);
+    rounds_of_mac();
+    assert_eq!(stands(&h, &b, "#e2e"), Stands::Passed);
+    assert_eq!(failed(&h), []);
+}
+
+/// satisfies: after-merge-checks, "A failure after a merge stands on the
+/// branch": a run of the list that passed under a key that failed elsewhere
+/// reads as failed, and the pass that cleared it still does after thirty other
+/// asks ended.
+#[test]
+fn a_flaky_failure_that_was_cleared_does_not_come_back() {
+    let h = rig(&listing(E2E));
+    h.w().flaky("a:e2e", &[Outcome::Fail]);
+    let before = h.elsewhere(&[("a/lib", Some("a10"))]);
+    settle(&h);
+    ask(&h, &before, "#e2e", false);
+    settle(&h);
+    assert_eq!(stands(&h, &before, "#e2e"), Stands::Failed);
+    h.elsewhere(&[("a/lib", Some("other"))]);
+    settle(&h);
+
+    // The merge brings the same inputs, and the check passes on them.
+    let a = merge(&h, 1);
+    settle(&h);
+    let of_a = status_at(&h, &a, "#e2e");
+    assert_eq!(of_a.state, Stands::Failed);
+    assert!(of_a.runs[0].flaky, "{of_a:?}");
+    assert_eq!(ran(&h, "a:e2e"), 2);
+    assert_eq!(failed(&h), [("#e2e".to_string(), a)]);
+
+    let newer = h.elsewhere(&[("a/lib", Some("mended"))]);
+    settle(&h);
+    ask(&h, &newer, "#e2e", false);
+    settle(&h);
+    assert_eq!(stands(&h, &newer, "#e2e"), Stands::Passed);
+    assert_eq!(failed(&h), []);
+    thirty_asks(&h, "c");
+    assert!(h.doc().asked.len() < 30, "older asks were let go of");
     assert_eq!(failed(&h), []);
 }

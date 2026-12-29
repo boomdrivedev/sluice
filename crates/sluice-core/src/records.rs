@@ -1265,11 +1265,13 @@ pub struct AskedCheck {
     /// Asked, and no round of the lead has opened its runs since.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wanted: bool,
-    /// The branch's own `after_merge` asked for it here.
+    /// The branch's own `after_merge` asked for it here, and has not given it
+    /// up for a newer commit while it waited.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub listed: bool,
     /// Somebody other than the list asked for it here. A check with neither
-    /// mark is of a document from before both, and is somebody's too.
+    /// mark is one that the list gave up, or is of a document from before both
+    /// and somebody's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub others: bool,
 }
@@ -1918,38 +1920,62 @@ impl BranchDoc {
         self.asked.iter().any(AskedChecks::list_goes)
     }
 
-    /// The asks that what the list last found is read from: for each check
-    /// that the list ever asked for, the newest ask of the list whose runs
-    /// judged it, and where they did not pass it, each ask of anybody whose
-    /// runs did. One of those may have cleared the failure, and the records
-    /// alone do not say which commit holds which. By their ids.
+    /// The asks that the status can read what the list last found from, by
+    /// their ids. The status takes the newest ask of the list with an answer,
+    /// and a pass at a commit that holds that one clears a failure. The
+    /// records do not say which answer is a pass, since that is read from the
+    /// results by the policy, nor which commit holds which. So for each check
+    /// that the list asked for these are kept:
+    ///
+    /// - the newest ask of the list with an answer on every system, and each
+    ///   newer one that failed on one;
+    /// - each ask of anybody with an answer, where it can be of a commit that
+    ///   holds the oldest of those.
     fn list_found(&self) -> BTreeSet<String> {
-        let listed = |a: &AskedChecks, check: &str| {
-            let mut checks = a.checks.iter();
-            checks.any(|c| c.listed && c.check == check)
-        };
-        let plain = || self.asked.iter().filter(|a| !a.again);
-        let checks: BTreeSet<&str> = plain()
-            .flat_map(|a| &a.checks)
-            .filter(|c| c.listed)
-            .map(|c| c.check.as_str())
-            .collect();
+        let asks = &self.after_merge_asks;
+        let checks: BTreeSet<&String> = asks.iter().flat_map(|ask| &ask.checks).collect();
         let mut kept = BTreeSet::new();
         for check in checks {
-            let of_list = self.after_merge_asks.iter().rev().find_map(|ask| {
-                let a = self.asked_at(&ask.revision)?;
-                (listed(a, check) && a.judged_check(check)).then_some(a)
-            });
-            let Some(of_list) = of_list else {
+            let mut oldest = None;
+            for (n, ask) in asks.iter().enumerate().rev() {
+                let Some(a) = self.asked_at(&ask.revision) else {
+                    continue;
+                };
+                let whole = a.has_answer(check);
+                if whole || a.failed_somewhere(check) {
+                    kept.insert(a.id.clone());
+                    oldest = Some(n);
+                }
+                if whole {
+                    break;
+                }
+            }
+            let Some(oldest) = oldest else {
                 continue;
             };
-            kept.insert(of_list.id.clone());
-            if !of_list.holds_or_passed_check(check) {
-                let passed = plain().filter(|a| a.holds_or_passed_check(check));
-                kept.extend(passed.map(|a| a.id.clone()));
-            }
+            let since = self.asked_before_merge(oldest);
+            let can_hold = self.asked[since..].iter().filter(|a| !a.again);
+            let answered = can_hold.filter(|a| a.has_answer(check));
+            kept.extend(answered.map(|a| a.id.clone()));
         }
         kept
+    }
+
+    /// How many of the first asks were made before the commit of the list's
+    /// ask `n` landed, as far as the records tell. The list was asked for at an
+    /// older merge while that was the newest, so what was asked for before
+    /// that ask was asked for before the commit landed, and is at none that
+    /// holds it. An ask that somebody else has a part in can stand later than
+    /// the list's request, so it tells nothing.
+    fn asked_before_merge(&self, n: usize) -> usize {
+        let older = self.after_merge_asks[..n].iter().rev();
+        let mut at = older.filter_map(|ask| {
+            let of = |a: &AskedChecks| !a.again && a.revision == ask.revision;
+            let at = self.asked.iter().position(of)?;
+            let alone = !self.asked[at].checks.iter().any(|c| c.others);
+            alone.then_some(at)
+        });
+        at.next().map_or(0, |at| at + 1)
     }
 
     /// Let go of the ended asks before the last [`KEPT_ASKED`]; one with

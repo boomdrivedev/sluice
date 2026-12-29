@@ -384,14 +384,14 @@ fn a_newer_ask_of_the_list_takes_the_place_of_what_waits() {
                 assert!(w.line().doc.list_goes());
                 ends(&mut w, B, &old, 0, Some(Outcomes::Pass));
                 let of_old = entry(&w, &old);
-                assert!(of_old.judged_check("a:e2e") && of_old.ended());
+                assert!(of_old.has_answer("a:e2e") && of_old.ended());
             }
             false => {
                 assert!(!w.last_counted(), "nothing is open to take");
                 assert_eq!(run.state, RunState::Closed);
                 assert!(run.claim.is_none() && run.ended.is_none());
                 assert!(of_old.ended(), "nothing of it is tried again");
-                assert!(!of_old.judged_check("a:e2e"));
+                assert!(!of_old.has_answer("a:e2e"));
             }
         }
         assert!(entry(&w, &new).checks.iter().all(|c| c.wanted));
@@ -459,9 +459,8 @@ fn a_newer_ask_of_the_list_takes_the_place_of_what_waits() {
 }
 
 /// Thirty later asks let go of old ones, and never of the ask that the list's
-/// last answer for a check is read from, nor, where that is a failure, of one
-/// that passed the check. The list's own asks are kept apart, the last 200 of
-/// them.
+/// last answer for a check is read from, nor of one since that can have
+/// cleared it. The list's own asks are kept apart, the last 200 of them.
 #[test]
 fn pruning_keeps_what_the_list_last_found() {
     let mut w = led(&["a"]);
@@ -473,7 +472,8 @@ fn pruning_keeps_what_the_list_last_found() {
     let ask = person(&w, &by_ann, &["a:e2e"]);
     w.make(A, ask);
     runs(&mut w, &by_ann, Outcomes::Pass);
-    // A later ask that fails the check takes the place of neither.
+    // A later ask that fails the check takes the place of neither. It is kept
+    // too, since a branch can read its key as passed.
     let since = commit("ann's next");
     let ask = person(&w, &since, &["a:e2e"]);
     w.make(A, ask);
@@ -485,20 +485,27 @@ fn pruning_keeps_what_the_list_last_found() {
         runs(&mut w, &at, Outcomes::Pass);
     }
     let doc = w.line().doc;
-    assert_eq!(doc.asked.len(), KEPT_ASKED + 2);
-    assert!(entry(&w, &failed).judged_check("a:e2e"));
-    assert!(entry(&w, &by_ann).holds_or_passed_check("a:e2e"));
-    assert!(doc.asked_at(&since).is_none());
+    assert_eq!(doc.asked.len(), KEPT_ASKED + 3);
+    for kept in [&failed, &by_ann, &since] {
+        assert!(entry(&w, kept).has_answer("a:e2e"));
+    }
     assert!(doc.asked_at(&commit("other 9")).is_none());
     assert!(doc.asked_at(&commit("other 10")).is_some());
 
-    // Once the list finds something newer, the old answer goes.
-    let passed = merge(&mut w, 2);
-    let of_list = list(&w, &passed, &["a:e2e"]);
-    w.make(A, of_list);
-    runs(&mut w, &passed, Outcomes::Pass);
-    assert!(w.line().doc.asked_at(&failed).is_none());
-    assert!(w.line().doc.asked_at(&by_ann).is_none());
+    // Once the list finds something newer, the old answer goes. What Ann asked
+    // for since goes with the next: the records do not say whether she asked
+    // before the newer commit landed.
+    for n in [2, 3] {
+        let passed = merge(&mut w, n);
+        let of_list = list(&w, &passed, &["a:e2e"]);
+        w.make(A, of_list);
+        runs(&mut w, &passed, Outcomes::Pass);
+        let doc = w.line().doc;
+        assert!(doc.asked_at(&failed).is_none());
+        for at in [&by_ann, &since] {
+            assert_eq!(doc.asked_at(at).is_some(), n == 2, "{n}");
+        }
+    }
 
     let mut kept = Kept::new();
     let merges = KEPT_LIST_ASKS + 5;
@@ -521,6 +528,80 @@ fn pruning_keeps_what_the_list_last_found() {
     assert_eq!(asks.len(), KEPT_LIST_ASKS);
     assert_eq!(asks[0].revision, commit("merge 5"));
     assert!(kept.line.doc.asked.len() <= KEPT_ASKED + 1);
+}
+
+/// `doc` after thirty more asks of another check ended and it was pruned.
+fn crowded(mut doc: BranchDoc) -> BranchDoc {
+    let mut of = doc.asked[0].clone();
+    of.checks.truncate(1);
+    of.checks[0].check = "a:lint".into();
+    (of.checks[0].listed, of.checks[0].others) = (false, true);
+    of.runs.clear();
+    for n in 0..30 {
+        doc.asked.push(AskedChecks {
+            id: format!("other {n}"),
+            revision: commit(&format!("other {n}")),
+            ..of.clone()
+        });
+    }
+    doc.prune_asked();
+    assert!(doc.asked_at(&commit("other 9")).is_none());
+    doc
+}
+
+/// The status reads the newest ask of the list with an answer on every system,
+/// so pruning keeps that one. A newer one that waits on one system, or was given
+/// up there, does not take its place, and one that the results answered with no
+/// run does.
+#[test]
+fn pruning_keeps_the_answer_that_the_status_reads() {
+    // The list failed at the first merge, and was asked for at the second.
+    let mut w = led(&["a"]);
+    let failed = merge(&mut w, 1);
+    let of_list = list(&w, &failed, &["a:e2e"]);
+    w.make(A, of_list);
+    runs(&mut w, &failed, Outcomes::Fail);
+    let newer = merge(&mut w, 2);
+    let of_list = list(&w, &newer, &["a:e2e"]);
+    w.make(A, of_list);
+    let asked = w.line().doc;
+    let at_newer = |doc: &mut BranchDoc, change: &dyn Fn(&mut AskedChecks)| {
+        let of = doc.asked.iter_mut().find(|a| a.revision == newer);
+        change(of.unwrap());
+    };
+
+    // Given up before any run of it was opened.
+    let mut doc = asked.clone();
+    at_newer(&mut doc, &|a| a.list_moves_on("later"));
+    let doc = crowded(doc);
+    assert!(doc.asked_at(&failed).is_some());
+    assert!(doc.asked_at(&newer).is_none());
+
+    // The results answered it, and no run was opened.
+    let mut doc = asked;
+    at_newer(&mut doc, &|a| a.checks[0].wanted = false);
+    let doc = crowded(doc);
+    assert!(doc.asked_at(&failed).is_none());
+    assert!(doc.asked_at(&newer).is_some());
+
+    // It passed on one system and waits on another, and is then given up.
+    runs(&mut w, &newer, Outcomes::Pass);
+    let mut doc = w.line().doc;
+    at_newer(&mut doc, &|a| {
+        let mut waits = a.runs[0].clone();
+        a.runs[0].system = Some("linux-x64".into());
+        waits.system = Some("macos-arm64".into());
+        waits.state = RunState::Open;
+        (waits.claim, waits.ended, waits.closed) = (None, None, None);
+        a.runs.push(waits);
+    });
+    let waits = crowded(doc.clone());
+    assert!(waits.asked_at(&failed).is_some());
+    assert!(waits.asked_at(&newer).is_some(), "it has a run to come");
+    at_newer(&mut doc, &|a| a.list_moves_on("later"));
+    let doc = crowded(doc);
+    assert!(doc.asked_at(&failed).is_some());
+    assert!(doc.asked_at(&newer).is_none());
 }
 
 /// The document of a branch gains four fields and nothing else, each left out

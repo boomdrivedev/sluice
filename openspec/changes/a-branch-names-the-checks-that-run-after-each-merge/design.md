@@ -131,7 +131,8 @@ In `record.rs`, a request of the list at a revision that no `listed` ask has yet
 takes the place of what still waits. In each older plain ask, each check that is
 `listed` and not `others` is wanted no more, and leaves each open run that nobody
 claimed. A run left with no check closes with no end, so nothing of it is tried
-again. A run that a machine took is not touched. Nor is a retry that a machine may
+again. A check given up so is `listed` there no more, unless a run of it goes on,
+so that it is not taken for one that the results answered with no run (D6). A run that a machine took is not touched. Nor is a retry that a machine may
 take, since the lead makes no request while one is open (D3). One that no machine
 may take is left as any run that nobody claimed.
 
@@ -186,13 +187,23 @@ built from the records and the results, through `answer_from`, which `sluice che
   commit that holds that one passed the check. The newest ask's own failure shows
   in both places, so a reader finds every failure in one.
 
-`prune_asked` never lets go of, for each check that is `listed` anywhere, the
-newest `listed` ask whose runs judged it and, where they did not pass it, every
-plain ask whose runs passed it. So a failure outlives twenty later asks, with its
-log, and so does the pass that cleared it. The records do not say which commit
-holds which, so each pass is kept and the status picks. They go once the list
-judges the check at a newer commit and passes it, or the failure's ask is no more
-among the list's last 200 (D5).
+`prune_asked` keeps every ask that this can be read from. The records do not say
+which answer is a pass: that is read from the results by the policy, and a run
+that passed can have a key that failed elsewhere. Nor do they say which commit
+holds which. So for each check that the list asked for it keeps:
+
+- the newest ask of the list with an answer on every system of the check, by its
+  runs or by the results alone, and each newer one that failed on one system. An
+  ask that passed on one system and waits on another, or was given up there, has
+  no answer and takes the place of none;
+- each plain ask with an answer that was made since the list was last asked for at
+  an older merge than the oldest of those. One made before that was made before
+  the commit landed, so its own commit does not hold it. Where somebody else has a
+  part in that older ask, its place says nothing, and the one before it is taken.
+
+So a failure outlives twenty later asks, with its log, and so does the pass that
+cleared it, and the status picks. They go as the list gets newer answers, or once
+the failure's ask is no more among the list's last 200 (D5).
 
 In words, after the queue's rows:
 

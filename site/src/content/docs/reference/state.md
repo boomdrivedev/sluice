@@ -831,7 +831,8 @@ Each ask has:
   `true` until a round opens its runs. `listed` is `true` where the branch's
   list asked for the check there, and `others` where anybody else did; each
   is left out otherwise. A check that the list alone asked for moves on to
-  the next merged commit while no machine has taken it.
+  the next merged commit while no machine has taken it, and is `listed` at the
+  older one no more.
 - `runs`, the runs of those checks, in the form and the states of a
   combination's runs. The `follows` of a later run names the run it
   follows up, by its number among the ask's runs.
@@ -846,10 +847,11 @@ A run of an ask never holds up a combination or a landing. A host
 starts one only with the room that the queue leaves. The branch keeps
 each ask with a run still to end, and the last 20 whose runs all
 ended. Beyond those it keeps, for each check of the branch's list, the newest
-ask of the list that passed or failed the check. Where that one failed, it keeps
-each ask that the check passed in too. So a failure after a merge stays with its
-log until the check passes, and does not come back after it. The results stay as
-every result does, under each check's key.
+ask of the list that has the check's result on every system. It keeps each
+newer one that failed on one system too, and each ask since with a result of the
+check, as one of them can hold the pass that cleared a failure. So a failure
+after a merge stays with its log until the check passes, and does not come back
+after it. The results stay as every result does, under each check's key.
 
 ## A landing the forge refused
 
