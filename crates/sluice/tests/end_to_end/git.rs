@@ -1734,11 +1734,14 @@ fn sluice_protect_and_its_hook_through_sluice_host() {
         assert_eq!(repo.rev("bolt/x"), tip);
         let log = std::fs::read_to_string(state.join("sluice/host/log")).unwrap_or_default();
         assert!(log.contains(" started, pid "), "{log}");
-        assert!(
-            log.lines()
-                .any(|l| l.contains("update-ref refs/heads/bolt/x") && l.contains(": refused in ")),
-            "{log}"
+        // Its line names the repository, by the path the host found it at, and
+        // the log holds no word of the command.
+        let refused = format!(
+            "reference transaction, {:?}: refused in ",
+            real(&repo.dir().join(".git"))
         );
+        assert!(log.lines().any(|l| l.contains(&refused)), "{log}");
+        assert!(!log.contains("update-ref"), "{log}");
     });
 }
 
