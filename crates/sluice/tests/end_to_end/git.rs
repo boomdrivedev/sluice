@@ -1407,6 +1407,56 @@ fn an_ssh_alias_is_read_as_ssh_reads_it() {
     });
 }
 
+/// A computer with git and no ssh on its PATH, as a small container is: an
+/// SSH remote that sluice's app reaches over HTTPS, or that a rewrite sends
+/// there, is read as its repository. One that git reaches over SSH is refused
+/// with its host.
+#[test]
+fn a_computer_with_no_ssh_reads_an_ssh_remote_that_goes_over_https() {
+    use sluice::profiles::pushed_refs::{Git, Transport as _};
+    use sluice::profiles::repository_address::{Does, SshHost, Way};
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "no-ssh");
+        repo.git(&["remote", "add", "origin", "git@github.com:acme/shop.git"]);
+        let git_dir = repo.dir().join(".git");
+        let bin = support::folder(&kit, "no-ssh-bin");
+        let path = std::env::var_os("PATH").unwrap();
+        let real = std::env::split_paths(&path)
+            .map(|dir| dir.join("git"))
+            .find(|git| git.is_file())
+            .expect("git");
+        std::os::unix::fs::symlink(real, bin.join("git")).unwrap();
+        let git = Git(sluice::programs::Programs::new(
+            std::sync::Arc::new(With {
+                run: weir_resident::children::Direct::new(kit.state()).unwrap(),
+                env: vec![("PATH".into(), bin.display().to_string())],
+            }),
+            None,
+            std::sync::Arc::new(sluice::runs::DirectSupervisors::new(kit.state())),
+        ));
+        let address = |app: Option<&str>| {
+            let settings = git.settings(&git_dir).unwrap();
+            let ssh = |host: &SshHost| git.ssh(&settings, host);
+            let of = |does| Way::of(&settings, "origin", does, app)?.repository(&ssh);
+            of(Does::Fetch)
+                .and_then(|_| of(Does::Push))
+                .map(|at| at.unwrap().to_string())
+                .map_err(|e| format!("{e:#}"))
+        };
+        let shop = "https://github.com/acme/shop";
+        let app = "https://github.com/acme/shop.git";
+        assert_eq!(address(Some(app)).as_deref(), Ok(shop));
+        let said = address(None).unwrap_err();
+        assert!(said.contains("which host `github.com` is"), "{said}");
+        repo.git(&[
+            "config",
+            "url.https://github.com/.insteadOf",
+            "git@github.com:",
+        ]);
+        assert_eq!(address(None).as_deref(), Ok(shop));
+    });
+}
+
 /// A remote's address, with its `insteadOf` rewrites, and a stored
 /// `http.<url>.extraHeader` for it, read with gix as git reads them, with
 /// no git: the longest prefix rewrites, as `git ls-remote --get-url`

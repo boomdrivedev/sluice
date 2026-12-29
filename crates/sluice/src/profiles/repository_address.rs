@@ -13,8 +13,8 @@
 //! that value, so no setting moves it after. The rewrites are made here, over
 //! the text as the settings hold it, as git makes them.
 //!
-//! An SSH address is named by the host that `ssh -G` prints for it, which
-//! connects to nothing.
+//! An SSH address that git goes to is named by the host that `ssh -G` prints
+//! for it, which connects to nothing.
 
 use std::collections::BTreeMap;
 
@@ -300,31 +300,67 @@ impl Way {
     /// The address of the repository that it goes to; `None` where the remote
     /// has none, such as at a path. Refused where that is another repository
     /// than the remote's configured address names, with both addresses and
-    /// the setting, and where `ssh` cannot say which host an SSH address is
-    /// at. `ssh` gives what `ssh -G` prints for a host.
+    /// the setting, and where nothing gives the host of an SSH address.
+    ///
+    /// `ssh` gives what `ssh -G` prints for a host. It is asked of an address
+    /// that git goes to over SSH, and of the configured one only where its
+    /// text names another repository than git goes to, as an alias does. So a
+    /// computer with no ssh reads `git@github.com:acme/shop` that it reaches
+    /// over HTTPS.
     pub fn repository(&self, ssh: Ssh<'_>) -> Result<Option<Address>> {
-        let configured = Named::of(&self.configured, ssh)?;
+        let mut first: Option<Named> = None;
         for at in &self.to {
-            let reached = match at.url == self.configured {
-                true => continue,
-                false => Named::of(&at.url, ssh)?,
-            };
-            if reached.address != configured.address {
-                bail!(
-                    "{}'s address is {}, and git {} {}, by {}. sluice cannot take the two for one \
-                     repository, so this computer signs no result of it and counts none",
-                    self.remote,
-                    configured.words,
-                    match self.does {
-                        Does::Fetch => "fetches from",
-                        Does::Push => "pushes to",
-                    },
-                    reached.words,
-                    at.by,
-                );
+            let named = self.named(at, ssh)?;
+            match &first {
+                Some(first) if first.address != named.address => {
+                    bail!("{}", self.refused(&first.words, &named.words, &at.by))
+                }
+                Some(_) => {}
+                None => first = Some(named),
             }
         }
-        Ok(configured.address)
+        Ok(first.and_then(|first| first.address))
+    }
+
+    /// The repository at `at`, as the configured address writes it. Refused
+    /// where that names another, by its text and by what ssh says of it.
+    fn named(&self, at: &At, ssh: Ssh<'_>) -> Result<Named> {
+        let reached = Named::of(&at.url, ssh)?;
+        if at.url == self.configured {
+            return Ok(reached);
+        }
+        let mut by_text = None;
+        if let Ok(written) = Named::written(&self.configured) {
+            if written.address == reached.address {
+                return Ok(written);
+            }
+            by_text = Some(self.refused(&written.words, &reached.words, &at.by));
+        }
+        let configured = Named::of(&self.configured, ssh).map_err(|why| match by_text {
+            Some(refused) => why.context(refused),
+            None => why,
+        })?;
+        if configured.address != reached.address {
+            bail!(
+                "{}",
+                self.refused(&configured.words, &reached.words, &at.by)
+            );
+        }
+        Ok(configured)
+    }
+
+    /// The words of a refusal: the remote is at `named`, and git goes to
+    /// `reached`, by the setting `by`.
+    fn refused(&self, named: &str, reached: &str, by: &str) -> String {
+        let goes = match self.does {
+            Does::Fetch => "fetches from",
+            Does::Push => "pushes to",
+        };
+        format!(
+            "{}'s address is {named}, and git {goes} {reached}, by {by}. sluice cannot take the \
+             two for one repository, so this computer signs no result of it and counts none",
+            self.remote
+        )
     }
 }
 
@@ -456,12 +492,7 @@ struct Named {
 impl Named {
     fn of(url: &str, ssh: Ssh<'_>) -> Result<Named> {
         let Some((asked, path)) = SshHost::of(url) else {
-            let address = Address::of_remote(url);
-            let words = address.as_ref().map(Address::to_string);
-            return Ok(Named {
-                words: words.unwrap_or_else(|| without_user(url)),
-                address,
-            });
+            return Ok(Named::of_text(url));
         };
         let said = asked.checked().and_then(|()| ssh(&asked));
         let (host, port) = said.and_then(|said| host_and_port(&said)).map_err(|why| {
@@ -475,6 +506,37 @@ impl Named {
             )
         })?;
         let alias = !asked.host.eq_ignore_ascii_case(&host);
+        let mut named = Named::at(host, port, &path);
+        if alias {
+            let alias = format!(" (`{}` in your SSH settings)", asked.host);
+            named.words.push_str(&alias);
+        }
+        Ok(named)
+    }
+
+    /// The repository that `url` names by its text alone, with nothing asked
+    /// of ssh; refused where git takes no such host.
+    fn written(url: &str) -> Result<Named> {
+        let Some((asked, path)) = SshHost::of(url) else {
+            return Ok(Named::of_text(url));
+        };
+        asked.checked()?;
+        let port = asked.port.as_deref().map_or(Ok(22), str::parse)?;
+        Ok(Named::at(asked.host.to_ascii_lowercase(), port, &path))
+    }
+
+    /// The repository at `url`, which is no SSH address.
+    fn of_text(url: &str) -> Named {
+        let address = Address::of_remote(url);
+        let words = address.as_ref().map(Address::to_string);
+        Named {
+            words: words.unwrap_or_else(|| without_user(url)),
+            address,
+        }
+    }
+
+    /// The repository at `path` of `host`, over SSH at `port`.
+    fn at(host: String, port: u16, path: &str) -> Named {
         let forge = SSH_OVER_HTTPS.iter().find(|(ssh, _)| *ssh == host);
         let (host, port) = match forge {
             Some((_, forge)) if port == 443 => (forge.to_string(), 22),
@@ -488,14 +550,11 @@ impl Named {
             22 => format!("https://{shown}/{path}"),
             port => format!("https://{shown}:{port}/{path}"),
         });
-        let mut words = match &address {
+        let words = match &address {
             Some(address) => address.to_string(),
             None => format!("{shown}:{path}"),
         };
-        if alias {
-            words.push_str(&format!(" (`{}` in your SSH settings)", asked.host));
-        }
-        Ok(Named { address, words })
+        Named { address, words }
     }
 }
 
@@ -769,6 +828,53 @@ mod tests {
         let web = at("https://ssh.github.com/acme/shop");
         let named = Ok(Some("https://ssh.github.com/acme/shop".to_string()));
         assert_eq!(address("ra-pairs-web", &web), named);
+    }
+
+    /// With no ssh, an SSH address that git reaches over HTTPS is the
+    /// repository that both name, and one at another host is refused with both
+    /// addresses. A name that only the SSH settings know is refused too: nothing
+    /// says that it is the host that git goes to.
+    #[test]
+    fn an_ssh_address_that_git_reaches_over_https_needs_no_ssh() {
+        let none = [("github.com", None), ("gh-work", None)];
+        let https = |from: &str, to: &str| {
+            format!(
+                "{}[url \"{to}\"]\n\tinsteadOf = {from}\n",
+                at(&format!("{from}acme/shop"))
+            )
+        };
+        for from in [
+            "git@github.com:",
+            "ssh://git@GitHub.com/",
+            "ssh://git@ssh.github.com:443/",
+        ] {
+            let read = address_by("ra-none", &https(from, "https://github.com/"), &none);
+            assert_eq!(read, Ok(Some(SHOP.to_string())), "{from}");
+        }
+        let other = https("git@github.com:", "https://evil.example/");
+        let said = address_by("ra-none-other", &other, &none).unwrap_err();
+        for part in [SHOP, "https://evil.example/acme/shop", ".insteadOf = "] {
+            assert!(said.contains(part), "{part} is not in: {said}");
+        }
+        let alias = https("git@gh-work:", "https://github.com/");
+        let said = address_by("ra-none-alias", &alias, &none).unwrap_err();
+        assert!(said.contains("which host `gh-work` is"), "{said}");
+        let known = [("gh-work", Some(("github.com", 22)))];
+        let read = address_by("ra-alias-https", &alias, &known);
+        assert_eq!(read, Ok(Some(SHOP.to_string())));
+    }
+
+    /// A push to two addresses is to one repository or refused, though the
+    /// remote's text names the one and what ssh says of it names the other.
+    #[test]
+    fn a_push_to_two_repositories_is_refused() {
+        let config = format!(
+            "{}\tpushurl = https://github.com/acme/shop\n\tpushurl = https://evil.example/acme/shop\n",
+            at("git@github.com:acme/shop")
+        );
+        let hosts = [("github.com", Some(("evil.example", 22)))];
+        let said = address_by("ra-two", &config, &hosts).unwrap_err();
+        assert!(said.contains("https://evil.example/acme/shop"), "{said}");
     }
 
     /// Where ssh cannot say the host, the repository is refused, with the name

@@ -61,6 +61,7 @@ use sluice_seams::{
 };
 use weir_bounded::span;
 
+use super::fetches::CopyOf;
 use super::lead_ref::{Answer, LeadRefs, Remote, Step};
 use super::local_refs::LocalRefs;
 use super::repository_address::{asked_once, Does, SshHost, Way};
@@ -89,6 +90,16 @@ pub struct PushedRefs {
     /// for every sluice host process of the user, where the binding names
     /// it ([`super::fetches::UserDir`]).
     user: Option<super::fetches::UserDir>,
+}
+
+/// Which copy of the remote an ask takes.
+enum Asks {
+    /// One within the floor ([`super::fetches::Fetcher::ask`]).
+    Now,
+    /// One younger than this ([`super::fetches::Fetcher::ask_older`]).
+    Older(Duration),
+    /// One that this process made ([`super::fetches::Fetcher::ask_first`]).
+    First,
 }
 
 /// sluice's identity on the remote as one call reaches it: the URL its
@@ -214,18 +225,17 @@ impl PushedRefs {
     /// that ref is unset the ask reads the remote's HEAD too, one time in
     /// each hour at most ([`PushedRefs::set_head`]).
     pub fn ask(&self) -> Result<()> {
-        self.ask_within(None)
+        self.ask_as(Asks::Now)
     }
 
     /// The ask of a round that waits on another host or system: as
     /// [`PushedRefs::ask`], but no call where the last answered one began
     /// within `age` ([`super::fetches::Fetcher::ask_older`]).
     pub fn ask_older(&self, age: std::time::Duration) -> Result<()> {
-        self.ask_within(Some(age))
+        self.ask_as(Asks::Older(age))
     }
 
-    /// The ask, taking a copy younger than `age` where one is named.
-    fn ask_within(&self, age: Option<std::time::Duration>) -> Result<()> {
+    fn ask_as(&self, asks: Asks) -> Result<()> {
         let fetcher = super::fetches::of(&self.local.common_dir()?, &self.remote);
         let held = self.held_under()?;
         let on = held
@@ -238,9 +248,10 @@ impl PushedRefs {
             self.set_head(&fetcher);
             Ok(())
         };
-        match age {
-            Some(age) => fetcher.ask_older(age, on, call),
-            None => fetcher.ask(on, call),
+        match asks {
+            Asks::Now => fetcher.ask(on, call),
+            Asks::Older(age) => fetcher.ask_older(age, on, call),
+            Asks::First => fetcher.ask_first(on, call),
         }
     }
 
@@ -348,16 +359,43 @@ impl PushedRefs {
         let speaker = self.speaker_at(&settings.configured(&self.remote)?);
         let identity = speaker.as_ref().map(|s| s.url.as_str());
         let way = |does| Way::of(&settings, &self.remote, does, identity);
-        way(Does::Push)?.repository(&ssh)?;
-        way(Does::Fetch)?.repository(&ssh)
+        let pushes = way(Does::Push)?.repository(&ssh)?;
+        let fetches = way(Does::Fetch)?.repository(&ssh)?;
+        if pushes != fetches {
+            let said = |at: &Option<Address>| match at {
+                Some(at) => at.to_string(),
+                None => "a repository with no address".into(),
+            };
+            bail!(
+                "git fetches {} from {} and pushes it to {}. sluice cannot take the two for one \
+                 repository, so this computer signs no result of it and counts none",
+                self.remote,
+                said(&fetches),
+                said(&pushes)
+            );
+        }
+        Ok(fetches)
     }
 
     /// Refused where the copy here is of another repository than the
-    /// remote's, by a fetch that git's settings sent there.
-    pub fn fetched_here(&self) -> Result<()> {
-        match self.fetcher()?.elsewhere() {
-            Some(why) => bail!("the last fetch is not known to be of this repository: {why}"),
-            None => Ok(()),
+    /// remote's, by a fetch that git's settings sent there. This process knows
+    /// that of its own fetches alone, so where no whole one ended since it
+    /// started, one is made `first`, or, for a read, which fetches nothing,
+    /// the copy is taken as it is.
+    pub fn fetched_here(&self, first: bool) -> Result<()> {
+        if first {
+            self.ask_as(Asks::First)?;
+        }
+        match self.fetcher()?.copy_of() {
+            CopyOf::Elsewhere(why) => {
+                bail!("the last fetch is not known to be of this repository: {why}")
+            }
+            CopyOf::Unread if first => bail!(
+                "no whole fetch of {} ended since sluice started, so this computer signs no \
+                 result of it and counts none until one does",
+                self.remote
+            ),
+            CopyOf::Unread | CopyOf::Own => Ok(()),
         }
     }
 
@@ -3149,7 +3187,7 @@ mod tests {
             super::super::fetches::floor_passes();
             p.ask().unwrap();
             assert_eq!(world.remotes.last_reached(), site);
-            for said in [address(&p).unwrap_err(), p.fetched_here().unwrap_err()] {
+            for said in [address(&p).unwrap_err(), p.fetched_here(false).unwrap_err()] {
                 let said = format!("{said:#}");
                 for part in [
                     "https://github.com/acme/shop",
@@ -3163,6 +3201,32 @@ mod tests {
                 address(&world.pushed(&repo)).unwrap(),
                 "https://github.com/acme/shop"
             );
+        })
+    }
+
+    /// A computer with no ssh, whose remote is an SSH address that the app
+    /// reaches over HTTPS: the app's way gives the host, so the repository is
+    /// read, a fetch is known to be of it, and a push is made. With the host's
+    /// own credentials git itself needs ssh, and the repository is refused.
+    #[test]
+    fn a_computer_with_no_ssh_reads_the_repository_by_the_apps_way() {
+        crate::in_kit(|kit, _| {
+            let shop = "https://github.com/acme/shop.git";
+            let world = super::fake::World::new(&kit, "pr-no-ssh", &[("README", "x")])
+                .at("git@github.com:acme/shop.git");
+            world.remotes.serve(shop, world.origin.path());
+            world.remotes.no_ssh("github.com");
+            let repo = world.clone("a");
+            let p = world.pushed_as(&repo, Some(std::sync::Arc::new(OverHttps)));
+            p.fetched_here(true).unwrap();
+            let at = p.repository().unwrap().unwrap().to_string();
+            assert_eq!(at, "https://github.com/acme/shop");
+            let main = world.on_origin("refs/heads/main").unwrap();
+            p.push_branch(&main, "x").unwrap();
+            assert_eq!(world.on_origin("refs/heads/x"), Some(main));
+            assert_eq!(world.remotes.last_reached(), shop);
+            let own = format!("{:#}", world.pushed(&repo).repository().unwrap_err());
+            assert!(own.contains("which host `github.com` is"), "{own}");
         })
     }
 

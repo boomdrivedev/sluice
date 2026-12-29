@@ -21,7 +21,7 @@ use super::BranchGit;
 use crate::identity::Author;
 use crate::instance::Signing;
 use crate::profiles::branches::Branches;
-use crate::profiles::fetches::floor_passes;
+use crate::profiles::fetches::{floor_passes, starts_again};
 use crate::profiles::github::keyless::Identity;
 use crate::profiles::local_refs::LocalRefs;
 use crate::profiles::pushed_refs::fake::{commit_over, World, TRACKING};
@@ -766,6 +766,7 @@ fn a_copy_fetched_from_another_repository_counts_nothing_until_the_next_fetch() 
         let config = a.git_dir().join("config");
         let own = std::fs::read_to_string(&config).unwrap();
         a.config(&format!("[url \"{site}\"]\n\tinsteadOf = {SHOP}\n"));
+        floor_passes();
         git.fetch_work("main").unwrap();
         assert_eq!(world.remotes.last_reached(), site);
         let pushes = world.remotes.made("push");
@@ -781,6 +782,109 @@ fn a_copy_fetched_from_another_repository_counts_nothing_until_the_next_fetch() 
         floor_passes();
         git.fetch_work("main").unwrap();
         assert_eq!(counted(&git, "main", &runs), ["a:test"]);
+    })
+}
+
+/// sluice host starts again after a fetch brought another repository's copy and
+/// the settings were set right: what it knew of that fetch is gone. A whole
+/// fetch of the remote comes before it signs or counts a result, one for all
+/// the branches there, and where none can be made it does neither. An act's ask
+/// takes no answer from before the start.
+#[test]
+fn a_host_that_starts_again_fetches_whole_before_it_signs_or_counts() {
+    crate::in_kit(|kit, _| {
+        let k = key();
+        let policy = signers_policy(&[("box", &[&k])]);
+        let world = at_shop(&kit, "bg-again", &policy);
+        let a = world.clone("a");
+        branch(&world, &a, "release", &[("r", "1")], true);
+        let runs = signed(&kit, &world, &a, ("box", &k), ("a:test", "main"));
+        let site = under(&kit, "bg-again-site", &policy);
+        let foreign = site.moved("main", &[("site", "1")]);
+        let address = "https://github.com/acme/site.git";
+        world.remotes.serve(address, site.origin.path());
+        let own = ref_at(&a, "refs/remotes/origin/main").unwrap();
+        let config = a.git_dir().join("config");
+        let right = std::fs::read_to_string(&config).unwrap();
+        let line = to_line(&passed_on("b:test", "main"));
+        let common = LocalRefs::open(a.path()).unwrap().common_dir().unwrap();
+        // A fetch of the other repository, the settings right again after it,
+        // and a start of sluice host within the floor.
+        let again = || {
+            a.config(&format!("[url \"{address}\"]\n\tinsteadOf = {SHOP}\n"));
+            floor_passes();
+            host(&world, &a).fetch_work("main").unwrap();
+            let held = ref_at(&a, "refs/remotes/origin/main");
+            assert_eq!(held.as_ref(), Some(&foreign));
+            std::fs::write(&config, &right).unwrap();
+            starts_again(&common, "origin");
+            (
+                host_signing(&world, &a, Some(signing(kit.state(), "box", &k))),
+                world.remotes.made("fetch"),
+            )
+        };
+        let main = || ref_at(&a, "refs/remotes/origin/main").unwrap();
+
+        let (git, fetches) = again();
+        assert_eq!(counted(&git, "main", &runs), ["a:test"]);
+        assert_eq!(main(), own, "the remote's own copy");
+        assert_eq!(counted(&git, "release", &runs), ["a:test"]);
+        git.sign("main", &line).unwrap();
+        assert_eq!(world.remotes.made("fetch"), fetches + 1);
+
+        let (git, fetches) = again();
+        git.sign("main", &line).unwrap();
+        assert_eq!(
+            (main(), world.remotes.made("fetch")),
+            (own.clone(), fetches + 1)
+        );
+
+        let (git, fetches) = again();
+        git.fetch_work("main").unwrap();
+        assert_eq!(
+            (main(), world.remotes.made("fetch")),
+            (own.clone(), fetches + 1)
+        );
+
+        let (git, _) = again();
+        out_of_reach(&world, || {
+            for refused in [
+                git.sign("main", &line).unwrap_err(),
+                git.verified("main", &runs).unwrap_err(),
+                git.verified("main", &[]).unwrap_err(),
+            ] {
+                assert!(read_refused(&refused).is_some(), "{refused:#}");
+            }
+        });
+        floor_passes();
+        assert_eq!(counted(&git, "main", &runs), ["a:test"]);
+    })
+}
+
+/// A read of a host that starts again counts results from the copy as it is and
+/// asks the remote nothing, out of reach too; a signature by the same binding
+/// has its fetch first.
+#[test]
+fn a_read_of_a_host_that_starts_again_asks_its_remote_nothing() {
+    crate::in_kit(|kit, _| {
+        let k = key();
+        let world = at_shop(&kit, "bg-read", &signers_policy(&[("box", &[&k])]));
+        let a = world.clone("a");
+        let runs = signed(&kit, &world, &a, ("box", &k), ("a:test", "main"));
+        let common = LocalRefs::open(a.path()).unwrap().common_dir().unwrap();
+        starts_again(&common, "origin");
+        let calls = world.remotes.calls().len();
+        let git = host_signing(&world, &a, Some(signing(kit.state(), "box", &k)));
+        git.reads();
+        assert_eq!(counted(&git, "main", &runs), ["a:test"]);
+        out_of_reach(&world, || {
+            assert_eq!(counted(&git, "main", &runs), ["a:test"]);
+        });
+        assert_eq!(world.remotes.calls().len(), calls, "a read makes no call");
+        let fetches = world.remotes.made("fetch");
+        git.sign("main", &to_line(&passed_on("b:test", "main")))
+            .unwrap();
+        assert_eq!(world.remotes.made("fetch"), fetches + 1);
     })
 }
 
@@ -1255,6 +1359,7 @@ fn a_branch_the_remote_lacks_leaves_no_revision_of_it() {
         let git = host(&world, &a);
         assert_eq!(counted(&git, "main", &runs), ["a:test"]);
         gone_from_origin(&world, "refs/heads/main");
+        floor_passes();
         git.fetch_work("main").unwrap();
         assert_eq!(git.stale("main"), None);
         assert_eq!(ref_at(&a, "refs/remotes/origin/main"), None);

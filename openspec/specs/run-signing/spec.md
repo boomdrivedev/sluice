@@ -843,6 +843,28 @@ sluice has read signed results on a remote's branch, it SHALL make no push of
 that remote to another repository. What a fetch brought from another repository
 SHALL count for no signed result until a whole fetch goes to the remote's own.
 
+After each start of a sluice process, a whole fetch of a remote SHALL end before
+the process signs a result of a branch there or counts one for an act, one fetch
+for all the branches on it. An act's ask SHALL take no answer from before the
+start. A read SHALL count results from the copy as it is and ask the remote
+nothing.
+
+#### Scenario: A host that starts again after a fetch from elsewhere
+
+- **WHEN** a fetch went to another repository, the settings are right again, and
+  sluice host starts again
+- **THEN** it makes one whole fetch of the remote before it signs or counts a
+  result, and does neither while the remote is out of reach
+  (`a_host_that_starts_again_fetches_whole_before_it_signs_or_counts` in
+  `crates/sluice/src/profiles/branch_git/tests.rs`)
+
+#### Scenario: A read after a start
+
+- **WHEN** sluice host starts again, and a person reads the results of a branch
+- **THEN** the remote is asked nothing
+  (`a_read_of_a_host_that_starts_again_asks_its_remote_nothing` in
+  `crates/sluice/src/profiles/branch_git/tests.rs`)
+
 #### Scenario: A setting written after the address is worked out
 
 - **WHEN** a rule for the very address that a call goes to is written before git
@@ -874,9 +896,11 @@ of SSH, SHALL be no difference.
 
 ### Requirement: An SSH address is at the host that ssh says
 
-The host of an SSH address, a remote's own or a rewrite's, SHALL be the
-`hostname` that `ssh -G` prints for it by the ssh that git runs, with its `port`
-where that is not 22. `ssh.github.com`, `altssh.gitlab.com` and
+The host of an SSH address that git goes to SHALL be the `hostname` that
+`ssh -G` prints for it by the ssh that git runs, with its `port` where that is
+not 22. Where git goes elsewhere than the remote's own SSH address, as sluice's
+app does over HTTPS, ssh SHALL be asked of that address only where its text
+names another repository than git goes to. `ssh.github.com`, `altssh.gitlab.com` and
 `altssh.bitbucket.org`, each only with port 443, SHALL be `github.com`,
 `gitlab.com` and `bitbucket.org`.
 
@@ -899,9 +923,17 @@ where that is not 22. `ssh.github.com`, `altssh.gitlab.com` and
 
 ### Requirement: A host that ssh cannot say is refused
 
-Where ssh is not there, gives no host or takes more than 10 seconds, the branch
-SHALL be refused with the host as it is written. The host's text SHALL never be
+Where an address needs ssh and ssh is not there, gives no host or takes more than
+10 seconds, the branch SHALL be refused with the host as it is written. The host's text SHALL never be
 an option of ssh.
+
+#### Scenario: A computer with no ssh
+
+- **WHEN** a remote is `git@github.com:acme/shop.git`, there is no ssh, and the
+  host fetches and pushes as GitHub's app
+- **THEN** its results name `https://github.com/acme/shop` and count
+  (`a_computer_with_no_ssh_reads_the_repository_by_the_apps_way` in
+  `crates/sluice/src/profiles/pushed_refs.rs`)
 
 #### Scenario: A host that ssh cannot say
 

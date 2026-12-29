@@ -216,13 +216,19 @@ branch's remote. A check whose result isn't counted runs again.
   the remote's address, the computer signs nothing for the branch and counts
   nothing, and sluice says both addresses and the setting. SSH in place of HTTPS
   is no difference.
+- **sluice has just started.** After each start, sluice first fetches the remote
+  whole, once for all its branches, and then signs and counts results. Until
+  that fetch succeeds it does neither. What you only look at reads the copy.
 - **SSH can't say the host.** An alias such as `git@github-work:` is read through
   SSH's own settings, with `ssh -G`, and is no difference where it's the same
-  host. Only where `ssh` can't say its host does the computer sign nothing and
-  count nothing. Then write the host itself, and give the repository its key with
+  host. A computer with no `ssh` needs none where git, or your GitHub App, goes
+  to the same host over HTTPS. Only where nothing gives the host does the
+  computer sign nothing and count nothing. Then write the host itself, and give the repository its key with
   `git config core.sshCommand "ssh -i <key> -o IdentitiesOnly=yes"`.
 - **SSH has a port of its own.** Another port than 22 is another server, and is
-  part of the address: `https://git.example.com:7999/acme/shop`.
+  part of the address: `https://git.example.com:7999/acme/shop`. So a forge with
+  SSH on a port of its own is another repository there than at its HTTPS address:
+  name the same one of the two on every computer.
 
 `git remote get-url origin` and `git remote get-url --push --all origin` show
 where git goes, and `ssh -G <host>` shows the host and port of an alias. With a

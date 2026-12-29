@@ -392,6 +392,7 @@ pub fn in_play(
         Some(stores),
         programs,
     )?;
+    bound.git.reads();
     let s = sluice_core::Sluice::new(bound.seams(), &sluice_core::SystemClock)
         .as_peer(crate::exec::Host::peer(&bound));
     let looked = super::pass::look(
@@ -435,6 +436,7 @@ pub fn state(
         Some(stores),
         programs,
     )?;
+    bound.git.reads();
     let s = sluice_core::Sluice::new(bound.seams(), &sluice_core::SystemClock)
         .as_peer(crate::exec::Host::peer(&bound));
     s.seams()

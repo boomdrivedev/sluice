@@ -3558,6 +3558,7 @@ fn results_of(
         Some(&hosting.stores),
         &hosting.programs,
     )?;
+    bound.git.reads();
     bound.state.results_for(branch, ask)
 }
 
@@ -3579,6 +3580,7 @@ fn measured_of(
         Some(&hosting.stores),
         &hosting.programs,
     )?;
+    bound.git.reads();
     results::measured(&*bound.state, branch, tasks)
 }
 

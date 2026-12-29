@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -45,6 +45,8 @@ pub struct BranchGit {
     /// Whether it is bound for branch protection, which verifies and
     /// signs no run.
     guarding: bool,
+    /// Whether it is bound for a read, which asks no remote.
+    reading: AtomicBool,
     /// Each branch's signers and their keys, as its own policy names
     /// them, with the revision they were read at, or none where no
     /// revision was there to read; read again only once the branch's
@@ -74,6 +76,7 @@ impl BranchGit {
             common: common.to_path_buf(),
             signing,
             guarding: false,
+            reading: AtomicBool::new(false),
             lists: Mutex::default(),
             lists_read: AtomicU64::new(0),
             own_key: Mutex::default(),
@@ -90,6 +93,15 @@ impl BranchGit {
             guarding: true,
             ..self
         }
+    }
+
+    /// Bound for a read from now on: it counts signed results from the copy of
+    /// a remote as it is, and asks the remote nothing for them
+    /// (`sluice-host-alone-fetches-and-only-when-an-act-asks@c45a9078d6ce`,
+    /// item 9). Any other binding, and a signature by this one, has a whole
+    /// fetch of the remote first after each start of the process.
+    pub fn reads(&self) {
+        self.reading.store(true, Ordering::Relaxed);
     }
 
     /// Start a pass: the policies the last did not use are forgotten, and
@@ -228,7 +240,7 @@ impl BranchGit {
         let repo = match Repo::from_url(&url) {
             Some(repo) => Some(repo),
             None => {
-                let address = self.address_on(remote)?;
+                let address = self.address_at(remote, false)?;
                 address.and_then(|address| Repo::from_url(address.as_str()))
             }
         };
@@ -239,19 +251,29 @@ impl BranchGit {
     /// The address of the repository that `branch` is in, by its remote:
     /// `None` where it is on none, or on one that gives no address. Refused
     /// where git reaches another repository than the remote's address names.
-    fn address(&self, branch: &str) -> Result<Option<Address>> {
+    /// `first` has a whole fetch of the remote come first
+    /// ([`PushedRefs::fetched_here`]).
+    fn address(&self, branch: &str, first: bool) -> Result<Option<Address>> {
         let Some(remote) = self.branches.remote(branch)? else {
             return Ok(None);
         };
-        self.address_on(&remote)
+        self.address_at(&remote, first)
             .with_context(|| format!("the repository of {branch}"))
     }
 
     /// The address of the repository at `remote`, read once in a pass
     /// ([`PushedRefs::repository`]).
     pub fn address_on(&self, remote: &str) -> Result<Option<Address>> {
+        self.address_at(remote, self.counts_for_an_act())
+    }
+
+    fn counts_for_an_act(&self) -> bool {
+        !self.reading.load(Ordering::Relaxed)
+    }
+
+    fn address_at(&self, remote: &str, first: bool) -> Result<Option<Address>> {
         let pushed = self.branches.on_remote(remote)?;
-        pushed.fetched_here()?;
+        pushed.fetched_here(first)?;
         if let Some(address) = self.addresses.locked().get(remote) {
             return Ok(address.clone());
         }
@@ -464,7 +486,9 @@ impl sluice_store::Git for BranchGit {
         let lines: Vec<ResultLine> = parse_lines(lines)?;
         match self.key()? {
             _ if lines.is_empty() => Ok(Vec::new()),
-            Some((signer, key)) => runs::sign(signer, self.address(branch)?.as_ref(), lines, &key),
+            Some((signer, key)) => {
+                runs::sign(signer, self.address(branch, true)?.as_ref(), lines, &key)
+            }
             None => bail!(
                 "{branch} counts signed results, and this host's settings have no [signing]: name \
                  its signer and key there"
@@ -473,13 +497,14 @@ impl sluice_store::Git for BranchGit {
     }
 
     fn verified(&self, branch: &str, runs: &[SignedRun]) -> Result<Vec<Vec<ResultLine>>> {
-        let signers = self.signers_of(branch)?;
-        if signers.is_empty() {
+        if self.signers_of(branch)?.is_empty() {
             return Ok(vec![Vec::new(); runs.len()]);
         }
         // Read with no run too: a branch whose results this computer can
         // neither sign nor count is refused before a check of it runs.
-        let repository = self.address(branch)?;
+        let repository = self.address(branch, self.counts_for_an_act())?;
+        // After it, since a fetch that came first can bring another policy.
+        let signers = self.signers_of(branch)?;
         let own_key = match &repository {
             Some(_) => None,
             None => self.key()?.map(|(_, k)| runs::fingerprint(k.public_key())),

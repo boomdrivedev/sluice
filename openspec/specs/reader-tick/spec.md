@@ -496,22 +496,25 @@ one (`sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`).
   (`a_push_waits_for_no_read_of_a_remote` in
   `crates/sluice/src/profiles/pushed_refs.rs`)
 
-### Requirement: After a restart the floor and the wait resume from the saved record of each fetch
+### Requirement: After a restart the wait resumes from the saved record of each fetch, and the first ask fetches
 
 sluice host SHALL keep, for each repository and remote, when its last
 fetch began and ended, answered or refused, the refusals in a row, and
 the end of a wait the remote named. After a restart, an ask within the
-floor of that fetch SHALL get its answer and one within its wait SHALL
-get its refusal, with no call, and the next refusal SHALL double the
-wait from the refusals kept.
+wait of a refused fetch SHALL get its refusal, with no call, and the next
+refusal SHALL double the wait from the refusals kept. The first act's ask
+after a restart SHALL take no answer from before it, since the process does
+not know which repository that fetch went to. The asks within the floor of
+its own call SHALL join it.
 
 #### Scenario: A restart within the floor
 
 - **WHEN** an act's fetch of `origin` is answered, sluice host starts
   again, and an act asks `origin` within the floor after that fetch
   began
-- **THEN** the ask makes no call, and the act reads the copy
-  (`the_floor_and_the_wait_resume_after_a_restart` in
+- **THEN** the ask makes one call, and an ask within the floor after it
+  makes none
+  (`the_wait_resumes_after_a_restart_and_the_first_ask_makes_a_call` in
   `crates/sluice/src/profiles/fetches.rs`)
 
 #### Scenario: A restart within the wait

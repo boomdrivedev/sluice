@@ -34,7 +34,7 @@
 //! sluice host's socket. Beside it the host keeps the last fetch, answered
 //! or refused, the refusals in a row and the end of a wait the remote's
 //! words named, so a fetcher made afresh, as after a restart, resumes its
-//! floor and its wait ([`Record`];
+//! wait, while the first ask after a restart makes a call ([`Record`];
 //! `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
 //! item 4).
 
@@ -203,6 +203,14 @@ fn kept(t: chrono::DateTime<chrono::Utc>, to: chrono::SecondsFormat) -> String {
     t.to_rfc3339_opts(to, true)
 }
 
+/// `remote`'s fetcher forgotten, as when sluice host starts again: the next
+/// one is made from what the host kept.
+#[cfg(test)]
+pub(crate) fn starts_again(common: &Path, remote: &str) {
+    let of = (common.to_path_buf(), remote.to_string());
+    FETCHERS.locked().remove(&of).expect("a fetcher");
+}
+
 /// Move tokio's paused clock past the floor, from a test's core call on
 /// the kit's pool for blocking work, so the next ask makes a call.
 #[cfg(test)]
@@ -227,8 +235,22 @@ pub(crate) struct Fetcher {
     remote: String,
     /// Whether signed results count on a branch of the remote.
     signed: AtomicBool,
-    /// Why the copy is not known to be of the remote's own repository.
-    elsewhere: Mutex<Option<String>>,
+    /// Which repository the copy is known to be of.
+    copy_of: Mutex<CopyOf>,
+}
+
+/// Which repository a copy of a remote is known to be of. It is kept for the
+/// life of the process alone, so after each start a whole fetch comes before
+/// any signed result.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CopyOf {
+    /// No whole fetch ended in this process.
+    #[default]
+    Unread,
+    /// The last whole fetch, and each one after it, went to the remote's own.
+    Own,
+    /// A fetch since went to another, and why that is so.
+    Elsewhere(String),
 }
 
 /// What a fetcher knows of its calls.
@@ -271,6 +293,7 @@ impl Calls {
                     })
                 }),
                 named_until: record.named_wait_until.as_deref().and_then(instant_of),
+                earlier: true,
             });
         Calls {
             last,
@@ -305,6 +328,8 @@ struct Last {
     ended: Instant,
     refused: Option<Refusal>,
     named_until: Option<Instant>,
+    /// It was made before this process started, and is read from the record.
+    earlier: bool,
 }
 
 /// How a call was refused: the remote's refusal, or a failure of sluice's
@@ -366,7 +391,7 @@ impl Fetcher {
             repository: PathBuf::new(),
             remote: String::new(),
             signed: AtomicBool::new(false),
-            elsewhere: Mutex::default(),
+            copy_of: Mutex::default(),
         }
     }
 
@@ -381,18 +406,19 @@ impl Fetcher {
         self.signed.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// Why the copy is of another repository than the remote's, where a
-    /// fetch since the last whole one went to one.
-    pub(crate) fn elsewhere(&self) -> Option<String> {
-        self.elsewhere.locked().clone()
+    /// Which repository the copy is known to be of.
+    pub(crate) fn copy_of(&self) -> CopyOf {
+        self.copy_of.locked().clone()
     }
 
     /// Keeps where a fetch went: `why` where it was to another repository,
     /// and otherwise nothing where it was a `whole` one, which replaces every
     /// ref of the copy.
     pub(crate) fn went(&self, why: Option<String>, whole: bool) {
-        if why.is_some() || whole {
-            *self.elsewhere.locked() = why;
+        match why {
+            Some(why) => *self.copy_of.locked() = CopyOf::Elsewhere(why),
+            None if whole => *self.copy_of.locked() = CopyOf::Own,
+            None => {}
         }
     }
 
@@ -484,6 +510,14 @@ impl Fetcher {
     /// call's end, stands, nor a wait the remote's words named; otherwise
     /// the answer of the call that is under way, or of the last.
     ///
+    /// An answer from before this process started answers no ask, though the
+    /// floor after it stands: which repository that fetch went to is known to
+    /// the process that made it alone ([`CopyOf`]), and an act forms what this
+    /// host then signs. This departs from
+    /// `sluice-host-alone-fetches-and-only-when-an-act-asks@c45a9078d6ce`,
+    /// item 4, by one call for each remote at a start. A refusal's wait from
+    /// before it stands.
+    ///
     /// Where the remote's address names a remote host and its holds are
     /// kept, `on`, an ask that would make a call while a hold of that host
     /// stands makes none, and gets the hold's refusal; its last call and its
@@ -505,6 +539,13 @@ impl Fetcher {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
             return calls.outcome.as_ref().map_or(Ok(()), |r| Err(r.error()));
+        }
+        if calls
+            .last
+            .as_ref()
+            .is_some_and(|l| l.earlier && l.refused.is_none())
+        {
+            calls.last = None;
         }
         if let Some(last) = self.standing(&calls) {
             return last.answer();
@@ -568,6 +609,19 @@ impl Fetcher {
             };
         }
         drop(calls);
+        self.ask(on, call)
+    }
+
+    /// The ask that comes before any signed result: none where a whole fetch
+    /// ended in this process, and otherwise an [`ask`](Fetcher::ask).
+    pub(crate) fn ask_first(
+        &self,
+        on: Option<OnHost<'_>>,
+        call: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        if self.copy_of() != CopyOf::Unread {
+            return Ok(());
+        }
         self.ask(on, call)
     }
 
@@ -1036,6 +1090,7 @@ impl Drop for Flight<'_> {
             ended,
             refused,
             named_until,
+            earlier: false,
         });
         drop(calls);
         self.fetcher.ended.notify_all();
@@ -1377,14 +1432,15 @@ mod tests {
     }
 
     /// `sluice-host-alone-fetches-and-only-when-an-act-asks@34b95f7bcec1`,
-    /// item 4: a fetcher made afresh, as after a restart, resumes the floor
-    /// and the wait from the record of the last fetch. An ask within the
-    /// floor after an answered fetch makes no call; asks within the wait
+    /// item 4: a fetcher made afresh, as after a restart, resumes the wait
+    /// from the record of the last fetch. The first ask after a restart makes
+    /// a call within the floor of an answered one, and the next in its floor
+    /// makes none; asks within the wait
     /// after three refusals in a row each get the refusal with no call, and
     /// a fourth refusal waits a minute. A record kept before the last fetch
     /// was resumes nothing.
     #[test]
-    fn the_floor_and_the_wait_resume_after_a_restart() {
+    fn the_wait_resumes_after_a_restart_and_the_first_ask_makes_a_call() {
         weir_resident::kit::run(crate::kit_setup(), |kit| async move {
             let second = Duration::from_secs(1);
             let made = AtomicUsize::new(0);
@@ -1409,12 +1465,12 @@ mod tests {
             after.ask(None, answering).unwrap();
             assert_eq!(
                 calls(),
-                1,
+                2,
                 "within the floor of the fetch before the restart"
             );
             tokio::time::advance(FLOOR / 2).await;
             after.ask(None, answering).unwrap();
-            assert_eq!(calls(), 2, "a floor after it");
+            assert_eq!(calls(), 2, "within the floor of its own");
 
             // A restart within the wait after three refusals in a row.
             let common = kit.state().join("wait.git");
