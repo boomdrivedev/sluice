@@ -188,10 +188,11 @@ would never run otherwise.
 
 `takes_open` becomes `takes_under_test`. A take is under test where its
 state is `passed`, `landing` or `refused`, or a run of the combination
-that holds it is claimed, running or done. A take that is queued, formed,
-or open for want of room is not, whatever its state word is: on a branch
-with signers a combination opens before any host has room, and reads
-`testing`.
+that holds it is claimed or running, or started and is over. A take that
+is queued, formed, or open for want of room is not, whatever its state
+word is: on a branch with signers a combination opens before any host has
+room, and reads `testing`. Nor is one whose claimed run found no room, and
+so ended with nothing started.
 
 A claimed run holds its room, or its pool's job, and starts in the same
 act. So it does not only wait for room, and it refuses.
