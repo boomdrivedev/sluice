@@ -2,8 +2,8 @@
 
 The change `a-branch-names-the-checks-that-run-after-each-merge`, on
 `change/a-branch-names-the-checks-that-run-after-each-merge` at `e705c10fb`,
-cut from `bolt/sluice-29-december` at `b2c09403e`. Verified 2026-12-29 by reading the code,
-the tests and the documents.
+cut from `bolt/sluice-29-december` at `b2c09403e`. Verified 2026-12-29 by
+reading the code, the tests and the documents.
 
 The work falls short in three places, named below, so the change is not
 archived. Every other requirement and scenario is met as far as reading shows.
