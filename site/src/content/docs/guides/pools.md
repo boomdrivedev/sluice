@@ -47,6 +47,13 @@ that takes the lead counts afresh from its own first round.
 A run that no host of its system could take, or bound for a pool with
 no usual start yet, goes to the pool at once.
 
+A take that sluice made to bring a branch up to date with
+[the branch it follows](/reference/configuration/#follow_base), and that
+nobody waits for, stays with your hosts. While a host that can run it is
+connected, it waits for that host's room, however long, and no job
+starts for it. Once somebody submits work to its branch, its run goes to
+a pool as any other does.
+
 A pool takes only a run whose checks may run in it. A policy's
 [`[runs_on]`](/reference/configuration/#runs_on-where-a-check-may-run)
 lists where a check may run: the branch's hosts, some of its pools, or

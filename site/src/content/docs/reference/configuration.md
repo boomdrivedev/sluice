@@ -1060,7 +1060,12 @@ Whether a branch sluice made from another follows it. A branch made
 with `sluice branch create <branch> --from <other>` follows `<other>`:
 after each landing on `<other>`, sluice takes that landing into the
 branch through the branch's own queue and checks
-([commands](/reference/commands/#sluice-branch)). `true` when
+([commands](/reference/commands/#sluice-branch)). The run of such a take
+goes last on the host while nobody waits for it. A submission to the
+branch gives it its turn, and after an hour each second part of the room
+that frees is a take's
+([the host's allocation](/guides/parallel-and-batch/#the-hosts-allocation)).
+`true` when
 unset. With `follow_base = false`, the branch follows nothing: sluice
 takes nothing into it, and `sluice status <branch> --json` gives no
 `follows`. Read from the policy at the branch's own revision, as the
@@ -1683,7 +1688,9 @@ agent's run in its worktree waits rather than take them, and a
 submission's run starts whenever the rest has room. The reserve is a
 floor: once submissions' runs hold it or more, it keeps nothing more,
 and the room that frees goes by turns between submissions' runs and
-agents'. With the default, 0,
+agents'. A take that nobody waits for goes after both
+([`follow_base`](#follow_base)), and it may start in the reserve while
+only agents' runs wait. With the default, 0,
 agents' runs may hold the whole allocation. A `reserved` at or above
 `max` leaves agents nothing, and sluice refuses to start with the
 setting named. `sluice overview --json` shows the allocation, what holds

@@ -56,7 +56,10 @@ recorded 1 result under its key for 8d41b6c
   every other worktree's, so starting more runs at once in one worktree,
   from any of its folders, starts none of them sooner. `sluice status`
   lists the runs that wait, the first to start first, as
-  `waiting 1: <worktree> → <branch>`.
+  `waiting 1: <worktree> → <branch>`. Above them it lists the combinations
+  that wait, as `combination 1: <branch> of <repository>`, each with since
+  when and why it waits: its turn, or a take that nobody waits for, which
+  goes last.
 - Leaves out each required test the branch's `[runs_on]` does not let run
   on this host, one kept to a pool this host is no machine of, saying `left out: <test> runs only in <pools>` before the tests
   run; the queue runs it there, on your submission's combination. It runs
