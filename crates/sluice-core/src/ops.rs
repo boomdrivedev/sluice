@@ -2203,7 +2203,8 @@ impl Sluice<'_> {
     }
 
     /// Whether `branch`'s records hold a submission not out, a combination
-    /// under test, a check asked for that a machine may take, a checkout to
+    /// under test, a check asked for that a machine may take, a merged commit
+    /// where the branch's own list has yet to be asked for, a checkout to
     /// release, one a round left untried among them, an outcome that nobody
     /// was handed, an act with no recorded end, or a landing of the base it
     /// follows to take in, the question `sluice run` asks
@@ -2261,6 +2262,7 @@ impl Sluice<'_> {
         }
         Ok(line.subs.values().any(|s| !s.state.is_out())
             || line.doc.asked.iter().any(|a| a.at_work())
+            || self.owes_list(line)
             || line.doc.candidates.iter().any(|c| c.state.under_test())
             || self.left_in_play(line)?)
     }

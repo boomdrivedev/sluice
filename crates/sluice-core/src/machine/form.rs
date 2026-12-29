@@ -116,8 +116,14 @@ pub struct AskedCheck {
     pub by: Name,
     /// The check, as it was asked for.
     pub check: Check,
+    /// The branch's own list of checks after a merge asks for it.
+    pub listed: Bool,
+    /// Somebody else does.
+    pub others: Bool,
     /// The tasks that the check means at the commit.
     pub tasks: Vec<Check>,
+    /// A run is to be opened for it: no run holds it, and none answered it.
+    pub wanted: Bool,
 }
 
 /// A base branch at a commit, which a take merges into a branch that follows it, or null.

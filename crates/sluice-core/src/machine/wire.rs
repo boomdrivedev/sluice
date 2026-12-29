@@ -1284,15 +1284,18 @@ impl Said {
                 again,
                 checks: asked,
             } => {
-                let now = asked.iter().filter(|c| c.wanted && c.at == by.at);
                 self.changes.push(form::Change::ChecksAsked {
                     again: form::Bool(*again),
                     ask: id(ask),
-                    checks: now
+                    checks: asked
+                        .iter()
                         .map(|c| form::AskedCheck {
                             by: name(&c.by),
                             check: form::Check(c.check.clone()),
+                            listed: form::Bool(c.listed),
+                            others: form::Bool(c.others),
                             tasks: checks(&c.tasks),
+                            wanted: form::Bool(c.wanted),
                         })
                         .collect(),
                     revision: revision(at),

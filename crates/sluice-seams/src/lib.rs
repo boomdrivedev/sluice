@@ -45,7 +45,7 @@ pub use spelling::Spelling;
 
 mod own;
 
-pub use own::{Own, Pushing, StoreRefused, Tries, Unfit};
+pub use own::{ListRead, Own, Pushing, StoreRefused, Tries, Unfit};
 pub use remote::{RemoteSaid, RemoteWaits};
 
 /// A remote's or a forge's 5xx answer to a call, in the profile's words:

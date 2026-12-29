@@ -1265,7 +1265,43 @@ pub struct AskedCheck {
     /// Asked, and no round of the lead has opened its runs since.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wanted: bool,
+    /// The branch's own `after_merge` asked for it here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub listed: bool,
+    /// Somebody other than the list asked for it here. A check with neither
+    /// mark is of a document from before both, and is somebody's too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub others: bool,
 }
+
+impl AskedCheck {
+    /// Whether the branch's list alone asked for it here, so that it moves
+    /// on with the list while it waits.
+    pub fn of_list_alone(&self) -> bool {
+        self.listed && !self.others
+    }
+
+    /// `c`, the same check asked for once more here.
+    pub(crate) fn asked_again(&mut self, c: AskedCheck) {
+        let listed = self.listed || c.listed;
+        let others = self.others || c.others || !self.listed;
+        if c.wanted {
+            *self = c;
+        }
+        (self.listed, self.others) = (listed, others);
+    }
+}
+
+/// One ask of a branch's `after_merge`: the merged commit, and the names
+/// asked for there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListAsk {
+    pub revision: Rev,
+    pub checks: Vec<String>,
+}
+
+/// How many asks of its list a branch's records keep.
+pub const KEPT_LIST_ASKS: usize = 200;
 
 impl AskedChecks {
     /// The tasks that `name`, a check as a run of it holds one, stands for:
@@ -1578,6 +1614,15 @@ pub struct BranchDoc {
     /// (`sluice-runs-named-checks-at-a-landed-revision-when-asked@b46bad36b85c`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<AskedChecks>,
+    /// The revision that the newest landing of sluice's own gave the branch;
+    /// none where none did, as on a branch just made. The checks that run
+    /// after each merge are asked for there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged: Option<Rev>,
+    /// The last [`KEPT_LIST_ASKS`] asks of the branch's `after_merge`, oldest
+    /// first, apart from [`BranchDoc::asked`], which lets go of old ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after_merge_asks: Vec<ListAsk>,
     /// What the events of the branch name by ids of their own.
     #[serde(default, skip_serializing_if = "Named::is_empty")]
     pub named: Named,
@@ -1846,6 +1891,8 @@ impl BranchDoc {
             start_failures: Vec::new(),
             pool_starts: BTreeMap::new(),
             asked: Vec::new(),
+            merged: None,
+            after_merge_asks: Vec::new(),
             named: Named::default(),
         }
     }
@@ -1857,15 +1904,60 @@ impl BranchDoc {
         plain.find(|a| a.revision == *revision)
     }
 
+    /// Whether the branch's `after_merge` was asked for at `revision`.
+    pub fn list_asked_at(&self, revision: &Rev) -> bool {
+        let mut asks = self.after_merge_asks.iter().rev();
+        asks.any(|a| a.revision == *revision)
+    }
+
+    /// Whether a run that the list asked for is under way: a machine took it
+    /// and it has not closed, or it ended with a check of the list to be
+    /// tried again. The list is asked for at no newer commit meanwhile.
+    pub fn list_goes(&self) -> bool {
+        self.asked.iter().any(AskedChecks::list_goes)
+    }
+
+    /// The asks that what the list last found is read from: for each check
+    /// that the list ever asked for, the newest ask of the list whose runs
+    /// judged it, and the newest ask of anybody whose runs did. By their ids.
+    fn list_found(&self) -> BTreeSet<String> {
+        let listed = |a: &AskedChecks, check: &str| {
+            let mut checks = a.checks.iter();
+            checks.any(|c| c.listed && c.check == check)
+        };
+        let plain = || self.asked.iter().filter(|a| !a.again);
+        let checks: BTreeSet<&str> = plain()
+            .flat_map(|a| &a.checks)
+            .filter(|c| c.listed)
+            .map(|c| c.check.as_str())
+            .collect();
+        let mut kept = BTreeSet::new();
+        for check in checks {
+            let of_list = self.after_merge_asks.iter().rev().find_map(|ask| {
+                let a = self.asked_at(&ask.revision)?;
+                (listed(a, check) && a.judged_check(check)).then_some(a)
+            });
+            let last = plain().filter(|a| a.judged_check(check)).last();
+            kept.extend(of_list.into_iter().chain(last).map(|a| a.id.clone()));
+        }
+        kept
+    }
+
     /// Let go of the ended asks before the last [`KEPT_ASKED`]; one with
-    /// anything left to run stays however old it is.
+    /// anything left to run stays however old it is, and so does each that
+    /// what the branch's list last found is read from
+    /// ([`BranchDoc::list_found`]).
     pub fn prune_asked(&mut self) {
         let ended = self.asked.iter().filter(|a| a.ended()).count();
         let mut over = ended.saturating_sub(KEPT_ASKED);
+        if over == 0 {
+            return;
+        }
+        let found = self.list_found();
         self.asked.retain(|a| {
-            let go = over > 0 && a.ended();
-            over -= usize::from(go);
-            !go
+            let old = over > 0 && a.ended();
+            over -= usize::from(old);
+            !old || found.contains(&a.id)
         });
     }
 
@@ -2918,6 +3010,8 @@ mod tests {
                 at: "2026-12-22T21:04:11Z".into(),
                 by: "deneb".into(),
                 wanted,
+                listed: false,
+                others: false,
             }],
             runs: Vec::new(),
             failed: BTreeMap::new(),

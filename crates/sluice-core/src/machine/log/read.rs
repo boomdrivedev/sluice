@@ -904,8 +904,19 @@ impl Reads<'_> {
             true => &named[..],
             false => &e.matching_checks[..],
         };
-        let held = asked.is_some_and(|a| a.holds_or_passed(tasks));
-        if held {
+        // The branch's own list asks for it, at its newest merge alone: a
+        // request of a lead that was replaced can come late.
+        let listed = e.source_branch.as_ref() == Some(&e.branch);
+        if listed && line.doc.merged.as_ref() != Some(&revision) {
+            return None;
+        }
+        let held = asked.is_some_and(|a| match listed {
+            true => a.holds_or_judged(tasks),
+            false => a.holds_or_passed(tasks),
+        });
+        // What goes on for the list alone goes on for somebody else too.
+        let joins = !listed && asked.is_some_and(|a| a.goes_with_the_list(check, tasks));
+        if held && !listed && !joins {
             return None;
         }
         let change = Change::ChecksAsked {
@@ -917,7 +928,9 @@ impl Reads<'_> {
                 tasks: e.matching_checks.clone(),
                 at: self.by.at.into(),
                 by: e.requested_by.clone(),
-                wanted: true,
+                wanted: !held,
+                listed,
+                others: !listed,
             }],
         };
         self.make(line, &change);

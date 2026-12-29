@@ -68,17 +68,24 @@ pub(super) fn ask(draft: &mut Draft, ask: &Ask) -> Result<(), Refusal> {
     };
     // Its request would count for nothing, and the answer says so.
     let held = |c: &AskedFor| entry.as_ref().is_some_and(|e| e.holds_or_passed(&c.tasks));
-    let wanted: Vec<&AskedFor> = ask
+    // What the branch's own list alone waits for or runs would move on with
+    // the list, so somebody else says that they want it here.
+    let settled = |c: &AskedFor| {
+        let mut on = asked_on(from.rules, &c.check).into_iter();
+        on.all(|s| matches!(from.standing(&c.check, &c.tasks, s), Standing::Settled(_)))
+    };
+    let joins = |c: &AskedFor| {
+        let of_list = entry
+            .as_ref()
+            .is_some_and(|e| e.goes_with_the_list(&c.check, &c.tasks));
+        of_list && !settled(c)
+    };
+    let wanted = ask
         .checks
         .iter()
-        .filter(|c| ask.again || !already(&c.check) && unanswered(c) && !held(c))
-        .collect();
-    if wanted.is_empty() {
-        return Ok(());
-    }
-    let mut checks = entry.as_ref().map(|e| e.checks.clone()).unwrap_or_default();
-    for c in wanted {
-        let check = AskedCheck {
+        .filter(|c| ask.again || (!already(&c.check) && unanswered(c) && !held(c)) || joins(c));
+    let checks: Vec<AskedCheck> = wanted
+        .map(|c| AskedCheck {
             check: c.check.clone(),
             tasks: c.tasks.clone(),
             at: draft.turn.at.clone(),
@@ -86,29 +93,87 @@ pub(super) fn ask(draft: &mut Draft, ask: &Ask) -> Result<(), Refusal> {
                 true => ask.by.clone(),
                 false => draft.turn.host.clone(),
             },
-            wanted: true,
-        };
-        match checks.iter_mut().find(|x| x.check == c.check) {
-            Some(x) => *x = check,
-            None => checks.push(check),
-        }
+            wanted: !held(c),
+            listed: false,
+            others: true,
+        })
+        .collect();
+    if checks.is_empty() {
+        return Ok(());
     }
     let id = match entry {
         Some(entry) => entry.id,
         // Each request with `--again` is one ask, by the event that makes it.
         None if ask.again => super::event_id(&[draft.turn.id.as_bytes(), b"asked again"]),
-        // All that is asked at one revision is one ask, whichever hosts ask.
-        None if draft.named() => {
-            let of = [&draft.turn.repository, &draft.line.branch, &ask.revision.0];
-            let of = of.map(|part| part.as_bytes());
-            super::event_id(&[b"asked", of[0], of[1], of[2]])
-        }
-        None => format!("a{}", draft.line.doc.next_place),
+        None => plain_id(draft, &ask.revision),
     };
     draft.change(Change::ChecksAsked {
         ask: id,
         revision: ask.revision.clone(),
         again: ask.again,
+        checks,
+    });
+    Ok(())
+}
+
+/// The id of the ask of all that is asked at `revision`, `--again` apart: one
+/// ask, whichever hosts ask, and whether the branch's list or somebody else
+/// does.
+fn plain_id(draft: &Draft, revision: &Rev) -> String {
+    if !draft.named() {
+        return format!("a{}", draft.line.doc.next_place);
+    }
+    let of = [&draft.turn.repository, &draft.line.branch, &revision.0];
+    let of = of.map(|part| part.as_bytes());
+    super::event_id(&[b"asked", of[0], of[1], of[2]])
+}
+
+/// Who asks for the checks of a branch's own list, as the ask names them.
+pub const THE_LIST: &str = "sluice";
+
+/// The branch's `after_merge` is asked for at its newest merged commit
+/// (`the-policy-names-the-checks-that-run-after-each-merge@a2f57776ffc8`).
+#[derive(Clone, Debug)]
+pub struct AskList {
+    /// The gate in force, read at the branch's current revision.
+    pub gate: Gate,
+    /// The merged commit.
+    pub merged: Rev,
+    /// Each name of the list that has a task there, with its tasks.
+    pub checks: Vec<AskedFor>,
+}
+
+/// One ask at the newest merged commit, where the list was asked for there by
+/// none yet and no run of the list is under way at an older one.
+pub(super) fn ask_list(draft: &mut Draft, ask: &AskList) -> Result<(), Refusal> {
+    ask.gate.check(&draft.line)?;
+    let doc = &draft.line.doc;
+    let newest = doc.merged.as_ref() == Some(&ask.merged);
+    if !newest || doc.list_asked_at(&ask.merged) || doc.list_goes() || ask.checks.is_empty() {
+        return Ok(());
+    }
+    let entry = doc.asked_at(&ask.merged);
+    let checks = ask
+        .checks
+        .iter()
+        .map(|c| AskedCheck {
+            check: c.check.clone(),
+            tasks: c.tasks.clone(),
+            at: draft.turn.at.clone(),
+            by: THE_LIST.into(),
+            wanted: !entry.is_some_and(|e| e.holds_or_judged(&c.tasks)),
+            listed: true,
+            others: false,
+        })
+        .collect();
+    let id = match entry {
+        Some(entry) => entry.id.clone(),
+        None => plain_id(draft, &ask.merged),
+    };
+    draft.change(Change::ChecksAsked {
+        ask: id,
+        revision: ask.merged.clone(),
+        again: false,
         checks,
     });
     Ok(())

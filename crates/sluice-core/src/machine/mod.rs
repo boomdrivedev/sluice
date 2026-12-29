@@ -167,6 +167,8 @@ pub enum Request {
     Answer,
     /// To ask for checks at a landed revision.
     Ask(asks::Ask),
+    /// To ask for the branch's own list of checks at its newest merge.
+    AskList(asks::AskList),
     /// To open the runs that an ask wants.
     OpenAsked(asks::OpenAsked),
     /// To say how the last step for the asks went.
@@ -232,6 +234,7 @@ impl Request {
                 | Request::Push
                 | Request::Pushed(_)
                 | Request::Answer
+                | Request::AskList(_)
                 | Request::OpenAsked(_)
                 | Request::AsksStepped(_)
                 | Request::FollowAsked
@@ -434,6 +437,7 @@ impl Decide for Machine {
                     Request::Pushed(pushed) => landing::pushed(&mut draft, pushed),
                     Request::Answer => landing::answer(&mut draft),
                     Request::Ask(ask) => asks::ask(&mut draft, ask)?,
+                    Request::AskList(ask) => asks::ask_list(&mut draft, ask)?,
                     Request::OpenAsked(open) => asks::open_asked(&mut draft, open)?,
                     Request::AsksStepped(stepped) => {
                         asks::asks_stepped(&mut draft, stepped);

@@ -17,9 +17,9 @@ use crate::records::{
     AskedCheck, AskedChecks, Beside, BranchHold, Candidate, CandidateState, CheckOutcome, Claim,
     ConflictRecord, CopyBehind, DecidedRecord, Ended, Event, FailedRelease, FailedTask, FlakyKey,
     GateHold, HeldEntry, InStep, KeyHold, LandingCommitRecord, LandingIntent, LandingRefused,
-    LostRun, OutboxItem, ProofMissing, QueueStep, Recorded, RecordedTests, RefusedWrite, RunLog,
-    RunState, SentBack, State, StoodOn, Submission, SystemRun, Tested, UnprovenKey, WayBack,
-    Withdrawal, SETTINGS_CHECK, SUBMISSION_SCHEMA,
+    ListAsk, LostRun, OutboxItem, ProofMissing, QueueStep, Recorded, RecordedTests, RefusedWrite,
+    RunLog, RunState, SentBack, State, StoodOn, Submission, SystemRun, Tested, UnprovenKey,
+    WayBack, Withdrawal, KEPT_LIST_ASKS, SETTINGS_CHECK, SUBMISSION_SCHEMA,
 };
 use crate::refused_writes::{command_of, ends};
 use crate::{proof, start_failures};
@@ -1830,6 +1830,8 @@ fn set_aside(line: &mut Line) {
     doc.gate_held = None;
     doc.made_from = None;
     doc.asked.clear();
+    doc.merged = None;
+    doc.after_merge_asks.clear();
 }
 
 fn key_held(line: &mut Line, now: &str, change: &form::Change) {
@@ -1894,6 +1896,11 @@ fn asked(
         }
         return;
     }
+    let listed = checks.iter().filter(|c| c.listed.0);
+    let listed: Vec<String> = listed.map(|c| c.check.0.clone()).collect();
+    if !listed.is_empty() {
+        list_asked(line, now, id, &revision, listed);
+    }
     let mut a = match at {
         // One asked for again is the last asked.
         Some(at) => line.doc.asked.remove(at),
@@ -1919,14 +1926,43 @@ fn asked(
             tasks: names(&c.tasks),
             at: now.into(),
             by: c.by.0.clone(),
-            wanted: true,
+            wanted: c.wanted.0,
+            listed: c.listed.0,
+            others: c.others.0,
         };
         match a.checks.iter_mut().find(|x| x.check == check.check) {
-            Some(x) => *x = check,
+            Some(x) => x.asked_again(check),
             None => a.checks.push(check),
         }
     }
     line.doc.asked.push(a);
+}
+
+/// The branch's own list, `checks` of it, is asked for at `revision` by the
+/// ask `id`. The first of such asks at a commit takes the place of what still
+/// waits of the list at every other one.
+fn list_asked(line: &mut Line, now: &str, id: &str, revision: &Rev, checks: Vec<String>) {
+    if !line.doc.list_asked_at(revision) {
+        let older = line.doc.asked.iter_mut();
+        for a in older.filter(|a| a.id != id && !a.again) {
+            a.list_moves_on(now);
+        }
+        line.doc.after_merge_asks.push(ListAsk {
+            revision: revision.clone(),
+            checks: Vec::new(),
+        });
+        let over = line.doc.after_merge_asks.len();
+        let over = over.saturating_sub(KEPT_LIST_ASKS);
+        line.doc.after_merge_asks.drain(..over);
+    }
+    let mut asks = line.doc.after_merge_asks.iter_mut().rev();
+    if let Some(ask) = asks.find(|a| a.revision == *revision) {
+        for check in checks {
+            if !ask.checks.contains(&check) {
+                ask.checks.push(check);
+            }
+        }
+    }
 }
 
 /// What a computer says of itself or of its own copy of the branch: no
@@ -2545,4 +2581,6 @@ fn landed(line: &mut Line, by: Writer<'_>) {
     line.doc.covered_by = landed.covering;
     // Every later read of the branch must contain it.
     line.doc.landed = Some(landed.to.clone());
+    // The checks that run after each merge are asked for there.
+    line.doc.merged = Some(landed.to.clone());
 }
