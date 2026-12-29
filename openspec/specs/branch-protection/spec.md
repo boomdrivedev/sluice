@@ -57,18 +57,28 @@ with one warning saying why, rather than aborting git's write (124).
 - **WHEN** the policy at `bolt/x`'s revision and at `bolt/y`'s cannot be parsed, and someone runs `git update-ref --stdin` with one transaction moving both
 - **THEN** the update succeeds, git's error output holds exactly one warning from sluice saying its branch protection let the transaction through and why, and no log has a `protected` line
 
-### Requirement: A sandboxed run's writes are judged in its checkout's repository alone
+### Requirement: A sandboxed run's writes are judged wherever sluice lands
 
 At a sandboxed run's door the protection SHALL judge the repository of the
-run's checkout alone, and let a write in any other pass, unjudged and
-unrecorded.
+run's checkout and each other that this host has a queue for, wherever it
+lies, and record each refusal as any other. It SHALL let a write in any
+other repository pass, unjudged and unrecorded.
+
+#### Scenario: A repository that the host lands on, inside another's checkout
+
+- **WHEN** a sandboxed check writes to a protected branch of a repository
+  that the host has a queue for, cloned inside the check's own checkout
+- **THEN** the write is refused, the branch stays where it was, and that
+  repository's records count the refusal
+  (`a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own` in
+  `crates/sluice/tests/end_to_end/processes.rs`)
 
 #### Scenario: A repository that a test makes in its checkout
 
 - **WHEN** a sandboxed check commits in a repository in its checkout's
   `target` folder, where sluice's hook runs
 - **THEN** the commit passes, and no record says anything of it
-  (`a_runs_door_judges_the_runs_own_repository_alone` in
+  (`a_runs_door_judges_its_own_repository_and_each_that_the_host_lands_on` in
   `crates/sluice/src/host_process/transaction.rs`)
 
 ### Requirement: A refusal is recorded with what wrote and both revisions

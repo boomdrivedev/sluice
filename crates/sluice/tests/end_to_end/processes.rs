@@ -969,6 +969,10 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
 /// passes and a write to a protected branch is refused. A commit in a
 /// repository in the checkout's own `target` folder, and in one that a check
 /// makes in its temporary folder, passes in each, sluice's hook running there.
+/// A write to a protected branch of a repository that the host has a queue
+/// for, cloned inside the checkout, is refused and counted in that
+/// repository's records; the same write in a clone that the check makes beside
+/// it, which the host has none for, passes at the run's door.
 /// A write in a second repository of the host, to a protected branch or
 /// another, is refused by the system as git takes the ref's lock: the hook is
 /// not asked for a decision, the ref stays where it was and no record says
@@ -976,6 +980,7 @@ fn a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks() {
 /// common socket does not answer a sandboxed run, and its own door is gone
 /// with it
 /// (`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`,
+/// `a-session-submits-a-head-and-never-moves-a-branch@45520757d788`,
 /// `a-sandboxed-run-writes-only-where-its-profile-allows@4735b5caf8bd`).
 #[cfg(all(feature = "tools", target_os = "macos"))]
 #[test]
@@ -1026,10 +1031,33 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
             std::fs::set_permissions(&hook, PermissionsExt::from_mode(0o755)).unwrap();
             sluice_at(dir, &["protect"]);
         }
-        let recorded = || {
-            let out = sluice_at(other.dir(), &["status", "bolt/x", "--json"]);
+        // And one that the host has a queue for, cloned into the checkout.
+        let theirs = [other.rev("bolt/x"), other.rev("unit/a")];
+        let landed = repo.dir().join("target/landed");
+        let from = other.dir().display().to_string();
+        repo.git(&["clone", "-q", &from, "target/landed"]);
+        for (branch, at) in ["refs/heads/bolt/x", "refs/heads/unit/a"]
+            .iter()
+            .zip(&theirs)
+        {
+            repo.git(&["-C", "target/landed", "update-ref", branch, at]);
+        }
+        sluice_at(&landed, &["protect"]);
+        // How often a write to `bolt/x` was refused, by what wrote.
+        let recorded = |dir: &std::path::Path| {
+            let out = sluice_at(dir, &["status", "bolt/x", "--json"]);
             let doc: serde_json::Value = serde_json::from_slice(&out).unwrap();
-            doc["refused_writes"].as_array().expect("a list").len()
+            let causes = doc["refused_writes"].as_array().expect("a list").iter();
+            let of = |sandboxed: bool| {
+                let causes = causes.clone().filter(|c| {
+                    let by = c["command"].as_str().expect("what wrote");
+                    by.contains("in a sandboxed run") == sandboxed
+                });
+                causes
+                    .map(|c| c["times"].as_u64().expect("a count"))
+                    .sum::<u64>()
+            };
+            [of(true), of(false)]
         };
 
         // A run keeps none of these, so its hook is told where the test's own
@@ -1058,7 +1086,6 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
             connects("\"${SLUICE_RUN_DOOR#*:}\""),
         );
         let tip = repo.rev("bolt/x");
-        let theirs = [other.rev("bolt/x"), other.rev("unit/a")];
         // The system refuses the ref's lock, before sluice's hook is asked.
         let locked_out = |branch: &str, to: &str| {
             format!(
@@ -1071,6 +1098,18 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
                 other.dir().display()
             )
         };
+        // A clone that a check makes beside the one that the host lands on,
+        // with the same policy and the same hook.
+        let beside = format!(
+            "hooks=\"$PWD/target/landed/.git/hooks\" && \
+             [ -x \"$hooks/reference-transaction\" ] && rm -rf target/beside && \
+             git clone -q target/landed target/beside && cd target/beside && \
+             git update-ref refs/heads/bolt/x {0} && git config core.hooksPath \"$hooks\" && \
+             git update-ref refs/heads/bolt/x {1} && \
+             [ \"$(git rev-parse refs/heads/bolt/x)\" = {1} ]",
+            theirs[0], theirs[1]
+        );
+        let mut sandboxed = 0;
         for base in [
             "bolt/unset",
             "bolt/sealed",
@@ -1079,6 +1118,7 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
             "bolt/open",
         ] {
             let open = base == "bolt/open";
+            sandboxed += u64::from(!open);
             let branch = format!("committed/{}", base.trim_start_matches("bolt/"));
             let in_second = format!(
                 "rm -f \"$SLUICE_TMP/asked\" && cd target/second && {commit} && \
@@ -1100,6 +1140,10 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
                     "git branch -f bolt/x unit/a",
                     "bolt/x is protected by sluice",
                 ),
+                refused(
+                    "git -C target/landed branch -f bolt/x unit/a",
+                    "bolt/x is protected by sluice",
+                ),
             ];
             scripts.extend(match open {
                 true => vec![
@@ -1111,6 +1155,7 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
                     "[ -z \"${SLUICE_RUN_DOOR:-}\" ]".into(),
                 ],
                 false => vec![
+                    beside.clone(),
                     locked_out("bolt/x", &theirs[1]),
                     locked_out("unit/a", &theirs[0]),
                     format!("! {common}"),
@@ -1130,7 +1175,13 @@ fn a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own() {
             );
             assert_eq!(repo.rev("bolt/x"), tip, "{base}: a protected branch moved");
             assert_eq!([other.rev("bolt/x"), other.rev("unit/a")], theirs, "{base}");
-            assert_eq!(recorded(), usize::from(open), "{base}");
+            assert_eq!(recorded(other.dir()), [0, u64::from(open)], "{base}");
+            let at = repo.git(&["-C", "target/landed", "rev-parse", "refs/heads/bolt/x"]);
+            assert_eq!(
+                at, theirs[0],
+                "{base}: a branch that the host lands on moved"
+            );
+            assert_eq!(recorded(&landed), [sandboxed, u64::from(open)], "{base}");
         }
         // Each run's door goes with the run.
         for entry in std::fs::read_dir(hook.parent().unwrap()).unwrap() {

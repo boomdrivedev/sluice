@@ -65,20 +65,26 @@ fn let_go_unread(why: &anyhow::Error) -> Output {
 
 /// Answer the hook's `reference-transaction`: its refusal's words on
 /// standard error, and the exit, 0 or 1. Where it came by a sandboxed run's
-/// door, `only` is the repository that the door is bound to, the one that is
-/// judged: a transaction of any other goes, unjudged and unrecorded, since the
-/// sandbox alone keeps the run from writing outside its place
-/// (`a-sandboxed-run-writes-only-where-its-profile-allows@4735b5caf8bd`).
+/// door, `own` is the repository that the door is bound to. That one is
+/// judged, and so is each that this host has a queue for, wherever it lies
+/// (`a-session-submits-a-head-and-never-moves-a-branch@45520757d788`), found
+/// on the host's own list with none of its files read. A transaction of any
+/// other goes, unjudged and unrecorded: sluice lands on no such repository
+/// here.
 pub(crate) async fn answer(
     hosting: &Arc<Hosting>,
     asked: Asked,
     asker: Asker,
-    only: Option<Arc<Path>>,
+    own: Option<Arc<Path>>,
 ) -> Output {
-    let held = hosting.clone();
-    let (output, line) = answered(&hosting.connected, asked, only, move |dir, by, lines| {
-        judge(&held, dir, by, lines, asker)
-    })
+    let (held, listing) = (hosting.clone(), hosting.clone());
+    let (output, line) = answered(
+        &hosting.connected,
+        asked,
+        own,
+        move |common| listing.index().lists(common),
+        move |dir, by, lines| judge(&held, dir, by, lines, asker),
+    )
     .await;
     if let Some(line) = line {
         super::log(&line);
@@ -87,8 +93,11 @@ pub(crate) async fn answer(
 }
 
 /// [`answer`], and the host's log line of it, `None` for a transaction that
-/// `only` leaves unjudged: each other one that names a branch judged by
-/// `judge` as a core call of `tasks`, with no wait for a round or a reading. A
+/// goes unjudged at a door: each other one that names a branch judged by
+/// `judge` as a core call of `tasks`, with no wait for a round or a reading.
+/// `served` says whether this host has a queue for a repository, by the real
+/// path of its common git directory, and is asked at a door alone. Where it
+/// cannot say, the transaction goes with one warning. A
 /// panic of the judgment is said to the hook, which lets the transaction go,
 /// as a transaction it cannot read is
 /// (`the-protection-passes-what-it-cannot-read-said-once`). The line names the
@@ -96,7 +105,8 @@ pub(crate) async fn answer(
 async fn answered(
     tasks: &weir_resident::tasks::Tasks,
     asked: Asked,
-    only: Option<Arc<Path>>,
+    own: Option<Arc<Path>>,
+    served: impl FnOnce(&Path) -> anyhow::Result<bool> + Send + 'static,
     judge: impl FnOnce(&Path, &str, &str) -> Output + Send + 'static,
 ) -> (Output, Option<String>) {
     let began = std::time::Instant::now();
@@ -106,14 +116,24 @@ async fn answered(
             .core_caught(move |_| {
                 let dir = named(&asked.folder, asked.git_dir.as_deref());
                 let common = common_of(&dir);
-                let dir = match (only, &common) {
+                let dir = match (own, &common) {
                     (None, _) => dir,
-                    (Some(own), Ok(common)) if **common != *own => {
-                        return (Output::default(), None);
+                    // The repository that was found is judged, and what was
+                    // asked is not opened a second time.
+                    (Some(own), Ok(common)) => {
+                        let judged = match **common == *own {
+                            true => Ok(true),
+                            false => served(common),
+                        };
+                        match judged {
+                            Ok(true) => common.clone(),
+                            Ok(false) => return (Output::default(), None),
+                            Err(e) => {
+                                let of = "one whose repository the host cannot look up";
+                                return (let_go_unread(&e), Some(of.to_string()));
+                            }
+                        }
                     }
-                    // The repository that the door is bound to is judged, and
-                    // what was asked is not opened a second time.
-                    (Some(own), Ok(_)) => own.to_path_buf(),
                     (Some(_), Err(e)) => {
                         let of = "one of a repository that cannot be read".to_string();
                         return (let_go_unread(e), Some(of));
@@ -233,6 +253,7 @@ mod tests {
                 kit.tasks(),
                 asked("/host/held", None, &lines),
                 None,
+                |_| panic!("looked up"),
                 |_, _, _| panic!("a record the judgment cannot read"),
             )
             .await;
@@ -247,6 +268,7 @@ mod tests {
                 kit.tasks(),
                 asked("/host/held", None, &lines),
                 None,
+                |_| panic!("looked up"),
                 |_, _, _| Output {
                     code: 1,
                     ..Output::default()
@@ -283,13 +305,14 @@ mod tests {
 
     /// At a sandboxed run's door a transaction of the run's own repository is
     /// judged, from a worktree of it wherever that lies as from the repository
-    /// itself. One of any other repository goes and never reaches the judgment
-    /// or the host's log, wherever it lies and whatever it updates; one whose
-    /// repository cannot be read goes too, said once. At the common socket,
-    /// where an open run asks, a second repository's is judged as the first's
-    /// is.
+    /// itself. So is one of a repository that this host has a queue for, in the
+    /// run's own checkout too. One of any other repository goes and never
+    /// reaches the judgment or the host's log, wherever it lies and whatever it
+    /// updates; one whose repository cannot be read or looked up goes too, said
+    /// once. At the common socket, where an open run asks, each repository's is
+    /// judged and none is looked up.
     #[test]
-    fn a_runs_door_judges_the_runs_own_repository_alone() {
+    fn a_runs_door_judges_its_own_repository_and_each_that_the_host_lands_on() {
         weir_resident::kit::run(crate::kit_setup(), |kit| async move {
             let state = std::fs::canonicalize(kit.state()).unwrap();
             let own = repository(&state, "own.git");
@@ -297,6 +320,8 @@ mod tests {
             // As a test makes one in its checkout's own folder.
             std::fs::create_dir_all(state.join("own.git-w/target")).unwrap();
             let made = repository(&state.join("own.git-w/target"), "made.git");
+            // One that the host has a queue for, cloned there too.
+            let landed = repository(&state.join("own.git-w/target"), "landed.git");
             // A worktree of the run's own repository beside it.
             let ours = state.join("own.git-w/target/ours");
             std::fs::create_dir_all(&ours).unwrap();
@@ -321,16 +346,31 @@ mod tests {
                 (own.clone(), Some(other.clone()), &branch, &door, false),
                 (other.clone(), Some(own.clone()), &branch, &door, true),
                 (made.clone(), None, &branch, &door, false),
+                (landed.clone(), None, &branch, &door, true),
+                (landed.clone(), None, &tag, &door, false),
+                (own.clone(), Some(landed.clone()), &branch, &door, true),
+                (
+                    state.join("own.git-w/target/landed.git-w"),
+                    None,
+                    &branch,
+                    &door,
+                    true,
+                ),
                 (own.clone(), None, &branch, &None, true),
                 (other.clone(), None, &branch, &None, true),
             ] {
                 let seen = Arc::new(std::sync::Mutex::new(None));
                 let saw = seen.clone();
                 let at = format!("{}, {git_dir:?}: {lines}", folder.display());
+                let (queued, at_door) = (landed.clone(), only.is_some());
                 let (output, line) = answered(
                     kit.tasks(),
                     asked(&folder, git_dir.as_deref(), lines),
                     only.clone(),
+                    move |common| {
+                        assert!(at_door, "looked up at the common socket");
+                        Ok(common == queued)
+                    },
                     move |dir, _, _| {
                         *saw.lock().unwrap() = Some(dir.to_path_buf());
                         Output {
@@ -342,9 +382,18 @@ mod tests {
                 .await;
                 assert_eq!(output.code, i32::from(judged), "{at}");
                 assert!(output.stderr.is_empty(), "{at}: {:?}", output.stderr);
-                // At a door it is the door's own repository that is judged.
-                let at_door = only.as_ref().map(|own| own.to_path_buf());
-                let judges = at_door.unwrap_or_else(|| named(&folder, git_dir.as_deref()));
+                // At a door it is the repository found that is judged.
+                let asked = named(&folder, git_dir.as_deref());
+                let judges = match only {
+                    Some(_)
+                        if asked.starts_with(state.join("own.git-w/target/landed.git"))
+                            || asked.ends_with("landed.git-w") =>
+                    {
+                        landed.clone()
+                    }
+                    Some(own) => own.to_path_buf(),
+                    None => asked,
+                };
                 assert_eq!(*seen.lock().unwrap(), judged.then_some(judges), "{at}");
                 // The host's log names the repository that it judged, and
                 // never the command.
@@ -360,7 +409,8 @@ mod tests {
             let (output, line) = answered(
                 kit.tasks(),
                 asked(state.join("gone"), None, &branch),
-                door,
+                door.clone(),
+                |_| panic!("looked up"),
                 |_, _, _| panic!("judged"),
             )
             .await;
@@ -368,6 +418,24 @@ mod tests {
             assert_eq!(output.stderr.len(), 1, "{:?}", output.stderr);
             assert!(output.stderr[0].contains("let this through unread"));
             assert!(line.unwrap().contains("cannot be read"));
+            // The host's list does not read: said once, and the run's own
+            // repository is judged without it.
+            for (folder, code) in [(&other, 0), (&own, 1)] {
+                let (output, line) = answered(
+                    kit.tasks(),
+                    asked(folder, None, &branch),
+                    door.clone(),
+                    |_| anyhow::bail!("the list does not read"),
+                    |_, _, _| Output {
+                        code: 1,
+                        ..Output::default()
+                    },
+                )
+                .await;
+                assert_eq!(output.code, code);
+                assert_eq!(output.stderr.len(), usize::from(code == 0));
+                assert_eq!(line.unwrap().contains("cannot look up"), code == 0);
+            }
         });
     }
 
@@ -444,6 +512,7 @@ mod tests {
             &weir_resident::tasks::Tasks::new(),
             asked("/host/held", Some(Path::new(".git")), &lines),
             None,
+            |_| panic!("looked up"),
             move |dir, by, lines| {
                 *seen.lock().unwrap() =
                     Some((dir.to_path_buf(), by.to_string(), lines.to_string()));

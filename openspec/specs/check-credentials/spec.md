@@ -96,6 +96,20 @@ hook SHALL take and give nothing else.
 - **THEN** it is refused (`the_hooks_socket_takes_its_transaction_alone` in
   `crates/sluice/src/host_process/mod.rs`)
 
+### Requirement: The host's settings name the sockets of the other tools
+
+The host's settings SHALL name the sockets of the other tools, in
+`[credentials] deny`, since sluice names no tool. One that is not there is
+no tool's socket to sluice
+(`a-check-never-reaches-a-credential-of-its-host@5f51beec0f93`).
+
+#### Scenario: A tool's socket that the settings name
+
+- **WHEN** a check under the open executor connects to a socket in a folder
+  of `deny`, and to one that the settings do not name
+- **THEN** the first is refused and the second answers
+  (`a_check_in_the_sandbox_or_out_of_it_reaches_no_socket_but_the_hooks`)
+
 ### Requirement: git's hook asks on a socket of its own
 
 The host process SHALL take the transactions of sluice's git hook on a
@@ -161,29 +175,43 @@ door.
   (`each_run_has_a_door_bound_to_its_repository_and_closed_with_it` in
   `crates/sluice/src/host_process/doors.rs`)
 
-### Requirement: A door judges the repository of its run's checkout alone
+### Requirement: The host process decides on each transaction at a door
 
-At a run's door a write in the repository of the run's checkout SHALL be
-judged as any write is. One in any other repository SHALL pass, unjudged and
-unrecorded, wherever that repository lies. The sandbox alone SHALL keep a run
-from writing outside its place
-(`a-sandboxed-run-writes-only-where-its-profile-allows@4735b5caf8bd`).
+The host process SHALL decide on each transaction that comes to a run's
+door (`the-git-hook-asks-sluice-host@33bf194a52c8`). A write in the
+repository of the run's checkout, or in one that this host has a queue for,
+SHALL be judged and recorded as any write is, wherever that repository lies.
+For any other the decision SHALL be that sluice lands on no such repository
+here: the write passes, unjudged and unrecorded.
+
+#### Scenario: A repository that the host lands on, inside the checkout
+
+- **WHEN** a sandboxed check writes to a protected branch of a repository
+  that the host has a queue for, cloned into the check's checkout, and makes
+  the same write in a clone of its own beside it
+- **THEN** the first is refused and counted in that repository's records, and
+  the second passes
+  (`a-session-submits-a-head-and-never-moves-a-branch@45520757d788`,
+  `a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own` in
+  `crates/sluice/tests/end_to_end/processes.rs`)
 
 #### Scenario: A repository that a test makes
 
 - **WHEN** a check commits in a repository in its checkout's `target` folder
   and in one that it makes under `SLUICE_TMP`, sluice's hook running in each
 - **THEN** each commit passes under each value of `network`, and under the
-  open executor (`a_runs_door_judges_the_runs_own_repository_alone` in
+  open executor
+  (`a_runs_door_judges_its_own_repository_and_each_that_the_host_lands_on` in
   `crates/sluice/src/host_process/transaction.rs`, and
   `a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own`)
 
 #### Scenario: A repository that cannot be read
 
 - **WHEN** the host process cannot read the repository that a transaction at
-  a door is of
-- **THEN** the write passes with one warning saying why
-  (`a_runs_door_judges_the_runs_own_repository_alone`)
+  a door is of, or cannot read its own list of those it has a queue for
+- **THEN** the write passes with one warning saying why, and the run's own
+  repository is judged without that list
+  (`a_runs_door_judges_its_own_repository_and_each_that_the_host_lands_on`)
 
 #### Scenario: A second repository of the host
 
@@ -194,6 +222,24 @@ from writing outside its place
   lock, before sluice's hook asks, each ref stays where it was, and no record
   says anything of it; the open run's is judged, refused and recorded
   (`a_sandboxed_run_writes_its_own_repository_by_a_door_of_its_own`)
+
+### Requirement: The host finds a repository that it lands on by its path
+
+At a door the host process SHALL compare the real path of the repository's
+common git directory with those of the repositories that it serves: each
+that a command which changes one noted on this host, and each that the host's
+drives register. It SHALL read no record and no policy to find out. The
+sandbox SHALL keep a run from writing outside its place, whatever a door
+decides (`a-sandboxed-run-writes-only-where-its-profile-allows@4735b5caf8bd`).
+
+#### Scenario: A repository noted by a link
+
+- **WHEN** the host's list holds a repository by a link to it, one by its own
+  path and one that is gone
+- **THEN** the first two are found by their real paths, and the third and one
+  that is not on the list are not
+  (`a_listed_repository_is_found_by_its_real_path` in
+  `crates/sluice/src/host_process/index.rs`)
 
 ### Requirement: A door is open while its run is
 

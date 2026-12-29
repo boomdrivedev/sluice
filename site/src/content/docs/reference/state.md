@@ -205,8 +205,9 @@ socket, `git/<the same digits>.sock` in that directory, is the branch
 protection hook's: it takes a git transaction and refuses anything else.
 Beside it is a socket for each sandboxed run, `git/<the same
 digits>-<ten digits of the run's folder>.sock`, there while the run or its
-release command runs, which judges writes of the run's own repository alone
-and lets those of any other pass, unrecorded.
+release command runs, which judges writes of the run's own repository and
+of each that `host/repositories` lists or a drive registers, and lets those
+of any other pass, unrecorded.
 No run reaches [the first](/reference/configuration/#a-servers-socket); an
 open run reaches the second, and a sandboxed one its own. The process
 removes a socket a process before it left, and its own as it ends. One process runs for each user: a second one started while the

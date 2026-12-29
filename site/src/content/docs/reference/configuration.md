@@ -336,7 +336,9 @@ branch of its own passes, and a write to a protected branch is refused.
 
 In the sandbox each run has such a socket to itself, whatever `network`
 says. It is there while the run and its release command run, and it judges
-writes of the run's own repository alone. A write in any other repository
+writes of the run's own repository and of each one that sluice has a queue
+for on this computer, even one cloned inside the checkout: a write to a
+protected branch there is refused and counted. A write in any other repository
 that the sandbox lets the run write passes, such as one that a test makes in
 the checkout or under `SLUICE_TMP`, or one in a build tool's cache, even
 where a `core.hooksPath` in your git configuration has sluice's hook run

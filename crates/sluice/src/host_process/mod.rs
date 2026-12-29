@@ -1615,8 +1615,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             children,
         });
         // Each sandboxed run's door asks this host process, which judges the
-        // run's own repository alone; the door of each run that went on past the last
-        // image is opened again.
+        // run's own repository and each that the host has a queue for; the
+        // door of each run that went on past the last image is opened again.
         let answering = Arc::downgrade(&hosting);
         hosting.doors.served_by(move |stream, own| {
             if let Some(hosting) = answering.upgrade() {
@@ -1762,7 +1762,8 @@ enum By {
     /// The git hook's own, which takes its transaction and nothing else.
     Hook,
     /// A sandboxed run's door, which takes what the hook's does and is bound
-    /// to the repository of the run's checkout, the one it judges.
+    /// to the repository of the run's checkout, which it judges beside those
+    /// that the host has a queue for.
     Door(Arc<Path>),
 }
 
@@ -3037,7 +3038,7 @@ async fn answer(
             hook: claims::Kernel::sender(&kernel),
             sandboxed: matches!(socket, By::Door(_)),
         };
-        let only = match socket {
+        let own = match socket {
             By::Door(own) => Some(own),
             By::All | By::Hook => None,
         };
@@ -3047,7 +3048,7 @@ async fn answer(
             by,
             lines,
         };
-        let output = transaction::answer(hosting, asked, asker, only).await;
+        let output = transaction::answer(hosting, asked, asker, own).await;
         return send(&mut writer, &Answer::Output(output)).await;
     }
     // The guard's judgment and the policy's patterns, read with gix and the

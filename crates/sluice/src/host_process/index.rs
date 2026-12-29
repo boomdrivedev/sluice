@@ -100,6 +100,14 @@ impl Index {
         Ok(listed)
     }
 
+    /// Whether the host serves the repository at `common`, a common git
+    /// directory by its real path: whether [`Index::list`] holds it, there or
+    /// by a link. No repository is opened.
+    pub(crate) fn lists(&self, common: &Path) -> Result<bool> {
+        let is = |r: &PathBuf| std::fs::canonicalize(r).is_ok_and(|r| r == common);
+        Ok(self.list()?.iter().any(is))
+    }
+
     /// The names of each registered repository whose clone is there and does
     /// not read.
     pub(crate) fn unread(&self) -> Vec<String> {
@@ -414,6 +422,31 @@ mod tests {
             assert_eq!(out, [none]);
             assert_eq!(index.list().unwrap(), [set_up]);
         })
+    }
+
+    /// A repository is found on the list by its real path, whatever path it
+    /// was noted by, and one that is not on it or is gone is not.
+    #[test]
+    fn a_listed_repository_is_found_by_its_real_path() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let s = Scratch::new(kit.state(), "real");
+            let index = s.host();
+            let [noted, linked, other] = ["noted.git", "linked.git", "other.git"].map(|name| {
+                let at = s.0.join(name);
+                std::fs::create_dir_all(&at).unwrap();
+                at
+            });
+            let link = s.0.join("link.git");
+            std::os::unix::fs::symlink(&linked, &link).unwrap();
+            let gone = s.0.join("gone.git");
+            for at in [&noted, &link, &gone] {
+                index.note(at).unwrap();
+            }
+            assert!(index.lists(&noted).unwrap());
+            assert!(index.lists(&linked).unwrap());
+            assert!(!index.lists(&other).unwrap());
+            assert!(!index.lists(&gone).unwrap());
+        });
     }
 
     /// A host that starts knows each clone on its list before it opens it, so
