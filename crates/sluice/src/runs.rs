@@ -1379,7 +1379,9 @@ impl Runs {
             );
         }
         if !status.success() {
-            let tail = log_end(&log, &request.env, crate::scrub::toolchain_gave(dir));
+            let file = crate::scrub::RELEASE_ENTERED;
+            let gave = crate::scrub::toolchain_gave(dir, file, &request.env);
+            let tail = log_end(&log, &request.env, gave);
             let held = request.release.as_deref();
             let how = held
                 .and_then(crate::credentials::of_a_release)
@@ -2781,6 +2783,19 @@ pub(crate) mod fake {
                     .collect();
                 panic!("a unit ran `{}` with no answer given", argv.join(" "));
             };
+            // A bash that enters a toolchain for a step writes the environment
+            // that its command starts in beside the script: here the one it was
+            // given, where `answer` writes none of its own.
+            let args: Vec<_> = command.get_args().collect();
+            if let [c, shell, script, _, ..] = args[..] {
+                if c == "-c" && shell.to_string_lossy().contains("$0.env") {
+                    let given = command.get_envs().filter_map(|(k, v)| Some((k, v?)));
+                    let wrote: String = given
+                        .map(|(k, v)| format!("{}={}\0", k.to_string_lossy(), v.to_string_lossy()))
+                        .collect();
+                    std::fs::write(format!("{}.env", script.to_string_lossy()), wrote)?;
+                }
+            }
             let out = answer(command, call.input())?;
             Ok(weir_bounded::Ended {
                 status: Some(out.status),

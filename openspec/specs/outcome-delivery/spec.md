@@ -126,7 +126,8 @@ again.
 Beside what reads as a secret by its shape, the output handed over SHALL
 be cleaned of each secret, of any shape, that sluice's environment or the
 `env` of the host's `[[caches]]` holds: the value of a variable whose
-name says it is secret, a header's value, an address's password, and
+name says it is secret, a header's value as it is given and as it is
+sent, with no escape and without its scheme, an address's password, and
 what a part `key=value` gives a key whose name says so
 (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
 
@@ -138,14 +139,32 @@ what a part `key=value` gives a key whose name says so
   (`no_secret_the_host_gives_a_run_is_given` in
   `crates/sluice/src/failed_output.rs`)
 
+#### Scenario: A header as it is sent
+
+- **WHEN** `OTEL_EXPORTER_OTLP_HEADERS` gives `Authorization` the value
+  `Basic%20<credentials>`, and a check prints `Authorization: Basic
+  <credentials>`
+- **THEN** `[redacted]` stands in the credentials' place
+  (`a_header_is_known_as_it_is_sent` in `crates/sluice/src/scrub.rs`)
+
+### Requirement: A credential changed while a run goes is taken out
+
+What a run printed SHALL be cleaned of the secrets that it was given as it
+started, as its own request holds them, and of the present ones.
+
+#### Scenario: The settings change during a run
+
+- **WHEN** a run starts with one value of `CACHE_PASSWORD`, the settings
+  then give another, and the run prints both
+- **THEN** neither is in its output
+  (`a_credential_changed_while_a_run_goes_is_taken_out` in
+  `crates/sluice/src/profiles/checks.rs`)
+
 ### Requirement: A secret is found in each form a tool prints it in
 
 A secret SHALL be replaced as it was given, and where the check printed
-it URL-encoded, in base64, escaped in JSON or split by a colour code. A
-known secret SHALL be taken out whole, and before what only looks like
-one is looked for; two that overlap SHALL leave no part of either. Of a
-secret of several lines, each line of eight bytes or more SHALL be taken
-out where it stands alone too.
+it URL-encoded, in base64, escaped in JSON as Go, .NET, PHP and Python
+write it, or split by a colour code.
 
 #### Scenario: A secret in another form
 
@@ -153,6 +172,21 @@ out where it stands alone too.
   user's name
 - **THEN** the words hold `[redacted]` in its place
   (`a_given_secret_is_replaced_in_each_form` in
+  `crates/sluice/src/scrub.rs`; `a_secret_is_known_by_each_writers_escapes`)
+
+### Requirement: A known secret is taken out whole and first
+
+A known secret SHALL be taken out whole, and before what only looks like
+one is looked for; two that overlap SHALL leave no part of either. Of a
+secret of several lines, each line of eight bytes or more SHALL be taken
+out where it stands alone too, but for the first and the last line of a
+private key, which every key of its kind shares.
+
+#### Scenario: Another private key
+
+- **WHEN** a run is given one private key and prints another of its kind
+- **THEN** what is handed over holds `[redacted]` in that key's place
+  (`a_known_private_key_hides_no_other_of_its_kind` in
   `crates/sluice/src/scrub.rs`)
 
 #### Scenario: A key of several lines
@@ -208,6 +242,21 @@ host process that starts later knows it too.
   `crates/sluice/src/profiles/checks.rs`;
   `a_toolchains_secret_is_taken_out_of_a_longer_word` in
   `crates/sluice/src/scrub.rs`)
+
+### Requirement: The run's own shell writes what its toolchain gave it
+
+The shell that runs a run's command, or its release's, SHALL write the
+environment that the command starts in, once it has entered the toolchain,
+into a file of the run's folder that its user alone reads: a toolchain can
+give each shell another value.
+
+#### Scenario: A toolchain that makes a secret anew for each shell
+
+- **WHEN** the toolchain's script gives each shell that enters it another
+  `SHELL_TOKEN`, and the run prints its own, in the sandbox or out of it
+- **THEN** the output is kept with `[redacted: SHELL_TOKEN]` in its place
+  (`a_secret_made_anew_by_each_shell_is_taken_out_in_the_sandbox_or_out_of_it`
+  in `crates/sluice/tests/end_to_end/processes.rs`)
 
 ### Requirement: An output whose toolchain is not known is kept back
 

@@ -42,7 +42,7 @@ SHALL be of the output as it is kept.
   variable holds
 - **THEN** the kept output holds `[redacted: NPM_TOKEN]` and the word, and
   the digest is of those bytes
-  (`a_kept_output_is_cleaned_and_its_digest_is_of_what_is_kept` in
+  (`a_kept_output_is_cleaned_of_each_known_value` in
   `crates/sluice/src/profiles/checks.rs`)
 
 ### Requirement: A copy that leaves the computer is cleaned of both

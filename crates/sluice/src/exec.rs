@@ -1150,10 +1150,15 @@ impl Exec<'_> {
         let run = following.run.clone();
         let dir = self.host.run_dir(&run);
         let log = dir.as_ref().map(|d| d.join("out.log"));
-        let scrub = Scrub::of_run(dir.as_deref());
+        let mut scrub = Scrub::of_run(dir.as_deref());
         let progress = loop {
             let p = seams.tests.progress(&run)?;
             let ended = !matches!(p, Progress::Running);
+            // Its own shell writes what its toolchain gave it once it has
+            // entered it, which can be after this began to follow.
+            if scrub.is_err() {
+                scrub = Scrub::of_run(dir.as_deref());
+            }
             show(out, json, log.as_deref(), &scrub, following, ended)?;
             if ended {
                 break p;

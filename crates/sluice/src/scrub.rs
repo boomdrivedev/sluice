@@ -14,12 +14,11 @@
 //! name (`no-tool-repeats-a-secret-or-a-private-name@05fee066a88b`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write as _;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use regex::Regex;
@@ -53,9 +52,13 @@ pub type Variables = Vec<(String, String)>;
 /// The file in a run's folder that holds what its toolchain printed.
 pub const TOOLCHAIN_SCRIPT: &str = "toolchain.sh";
 
-/// The file in a run's folder that holds the variables with a secret that
-/// its toolchain gave it, for this user alone to read, as the script is.
-const TOOLCHAIN_GAVE: &str = "toolchain.json";
+/// The file in a run's folder that holds the environment that its command
+/// started in, and the one that its release's did, each as `env -0` prints
+/// it, for this user alone to read. The command's own shell writes it once
+/// the toolchain is sourced, right before the command: a toolchain can give
+/// each shell another value.
+pub const RUN_ENTERED: &str = "run.env";
+pub const RELEASE_ENTERED: &str = "release.env";
 
 /// The variables that hold a secret in `entered`, the environment that a
 /// toolchain left, and that `env`, the one it was entered with, does not
@@ -67,28 +70,39 @@ pub fn changed(env: &BTreeMap<String, String>, entered: BTreeMap<String, String>
     entered.into_iter().filter(gave).collect()
 }
 
-/// Keep `gave`, what the toolchain of the run in the folder `dir` gave it,
-/// beside the run, so that a host process that starts later knows it too.
-pub fn keep_toolchain(dir: &Path, gave: &Variables) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let at = dir.join(TOOLCHAIN_GAVE);
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&at)
-        .and_then(|mut file| file.write_all(&serde_json::to_vec(gave)?));
-    written.with_context(|| format!("writing {}", at.display()))
+/// The environment that a shell wrote at `at`; `None` where it wrote none, or
+/// not the whole of it.
+pub fn entered(at: &Path) -> Option<BTreeMap<String, String>> {
+    let wrote = std::fs::read(at).ok()?;
+    let whole = wrote.strip_suffix(b"\0")?;
+    let variables = whole.split(|b| *b == 0).filter_map(|entry| {
+        let entry = String::from_utf8_lossy(entry);
+        let (name, value) = entry.split_once('=')?;
+        Some((name.to_string(), value.to_string()))
+    });
+    Some(variables.collect())
 }
 
-/// What the toolchain of the run in the folder `dir` gave it: nothing where
-/// it entered none, and `None` where that is not known.
-pub fn toolchain_gave(dir: &Path) -> Option<Variables> {
-    match std::fs::read(dir.join(TOOLCHAIN_GAVE)) {
-        Ok(gave) => serde_json::from_slice(&gave).ok(),
-        Err(_) => (!dir.join(TOOLCHAIN_SCRIPT).exists()).then(Vec::new),
+/// What the toolchain of the run in the folder `dir` gave the command that
+/// wrote `file` there, beside `env`, which it was given: nothing where the
+/// run entered no toolchain, and `None` where that is not known.
+pub fn toolchain_gave(dir: &Path, file: &str, env: &BTreeMap<String, String>) -> Option<Variables> {
+    match dir.join(TOOLCHAIN_SCRIPT).exists() {
+        true => entered(&dir.join(file)).map(|entered| changed(env, entered)),
+        false => Some(Vec::new()),
     }
+}
+
+/// The environment that the run in the folder `dir` was given, as its request
+/// holds it; none where there is no such run.
+fn given_to(dir: &Path) -> BTreeMap<String, String> {
+    #[derive(serde::Deserialize)]
+    struct Given {
+        env: BTreeMap<String, String>,
+    }
+    let request = std::fs::read(dir.join("request.json")).ok();
+    let given = request.and_then(|r| serde_json::from_slice::<Given>(&r).ok());
+    given.map(|g| g.env).unwrap_or_default()
 }
 
 /// What stands in a secret's place.
@@ -141,7 +155,8 @@ fn secret_name(name: &str) -> bool {
 }
 
 /// The secrets that the variable `name` holds in `value`: the whole of it
-/// where the name says so, each value of a list of headers, the password of
+/// where the name says so, each value of a list of headers, as it is given and
+/// as it is sent, the password of
 /// an address, and what a part `key=value` of it gives a key whose name
 /// says so, as a connection string and an address's query do.
 fn held(name: &str, value: &str) -> Vec<String> {
@@ -150,10 +165,20 @@ fn held(name: &str, value: &str) -> Vec<String> {
     if secret_name(name) {
         held.push(value.to_string());
     }
-    let headers = name.to_ascii_uppercase().contains("HEADERS");
-    for part in value.split([';', '&', '?', ',', ' ', '\n']) {
-        if let Some((key, given)) = part.split_once('=') {
-            if headers || secret_name(key) {
+    if name.to_ascii_uppercase().contains("HEADERS") {
+        for (_, given) in value.split(',').filter_map(|p| p.split_once(['=', ':'])) {
+            let given = given.trim();
+            // As it is sent: with no escape, and what follows its scheme.
+            for given in [given.to_string(), decoded(given)] {
+                if let Some((_, after)) = given.split_once(' ') {
+                    held.push(after.trim().to_string());
+                }
+                held.push(given);
+            }
+        }
+    } else {
+        for part in value.split([';', '&', '?', ',', ' ', '\n']) {
+            if let Some((_, given)) = part.split_once('=').filter(|(key, _)| secret_name(key)) {
                 held.push(given.trim_matches(['"', '\'']).to_string());
             }
         }
@@ -191,10 +216,14 @@ fn decoded(text: &str) -> String {
 
 /// `lines` as a tool prints them: together, whichever way it ends a line,
 /// a terminal's two characters and what [`plain`] makes of them among them,
-/// and each alone, as one that indents them does.
+/// and each alone, as one that indents them does. The first and the last
+/// line of a private key are the same for every key of its kind, so alone
+/// they are no secret: taken out, they would hide another key's shape.
 fn lined(lines: &[&str]) -> Vec<String> {
     let mut forms: Vec<String> = ["\n", "\r\n", "\n\n"].map(|end| lines.join(end)).into();
-    forms.extend(lines.iter().map(|l| l.trim().to_string()));
+    let ends = |line: &&str| line.starts_with("-----BEGIN ") || line.starts_with("-----END ");
+    let alone = lines.iter().map(|l| l.trim()).filter(|l| !ends(l));
+    forms.extend(alone.map(String::from));
     forms
 }
 
@@ -203,8 +232,7 @@ fn lined(lines: &[&str]) -> Vec<String> {
 fn forms(secret: &str) -> Vec<String> {
     let mut forms = vec![secret.to_string(), plain(secret)];
     forms.extend(lined(&secret.lines().collect::<Vec<_>>()));
-    let json = serde_json::Value::from(secret).to_string();
-    forms.push(json[1..json.len() - 1].to_string());
+    forms.extend(in_json(secret));
     // What an encoder leaves as it is differs between them.
     for kept in ["-_.~", "-_.~/", "-_.!~*'()"] {
         let upper = url_form(secret, kept, false);
@@ -238,6 +266,42 @@ fn forms(secret: &str) -> Vec<String> {
     }
     forms.retain(|f| f.len() >= LEAST);
     forms
+}
+
+/// `text` inside a JSON string, as each common writer escapes it: with no
+/// more than JSON asks for; `&`, `<` and `>` by their numbers, as Go does,
+/// and more of them in capitals, as .NET does; `/` behind a backslash, as PHP
+/// does; and what is not ASCII by its number, as PHP and Python do.
+fn in_json(text: &str) -> Vec<String> {
+    let json = serde_json::Value::from(text).to_string();
+    let json = &json[1..json.len() - 1];
+    let form = |numbered: &str, ascii: bool, slash: bool, capitals: bool| {
+        let mut out = String::with_capacity(json.len());
+        for c in json.chars() {
+            if numbered.contains(c) || ascii && !c.is_ascii() {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    out.push_str(&match capitals {
+                        true => format!("\\u{unit:04X}"),
+                        false => format!("\\u{unit:04x}"),
+                    });
+                }
+                continue;
+            }
+            if slash && c == '/' {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out
+    };
+    vec![
+        json.to_string(),
+        form("&<>", false, false, false),
+        form("&<>+'`", true, false, true),
+        form("", false, true, false),
+        form("", true, true, false),
+        form("", true, false, false),
+    ]
 }
 
 /// `text` URL-encoded, each byte but a letter, a digit and those of `kept`
@@ -400,13 +464,18 @@ impl Scrub {
         Ok(Scrub::giving(given()?.into_iter()))
     }
 
-    /// As [`Scrub::here`], and the secrets that the toolchain of the run in
-    /// the folder `run` gave it; or what is said in place of its output,
-    /// where one of them is not known.
+    /// As [`Scrub::here`], and the secrets that the run in the folder `run`
+    /// was given as it started, which the settings can have changed since, and
+    /// those that its toolchain gave it; or what is said in place of its
+    /// output, where one of them is not known.
     pub fn of_run(run: Option<&Path>) -> std::result::Result<Scrub, &'static str> {
         let here = Scrub::here().map_err(|_| NOT_SHOWN)?;
-        let gave = run.map_or_else(|| Some(Vec::new()), toolchain_gave);
-        Ok(here.and_toolchain(gave.ok_or(TOOLCHAIN_UNKNOWN)?))
+        let Some(run) = run else {
+            return Ok(here);
+        };
+        let env = given_to(run);
+        let gave = toolchain_gave(run, RUN_ENTERED, &env).ok_or(TOOLCHAIN_UNKNOWN)?;
+        Ok(here.and_given(env).and_toolchain(gave))
     }
 
     /// Scrubbing an output that is kept on this computer: each value that
@@ -452,6 +521,15 @@ impl Scrub {
             }
         }
         scrub.ordered()
+    }
+
+    /// Scrubbing, beside what this scrubs, the secrets of `env`, which a run
+    /// was given as it started.
+    pub fn and_given(mut self, env: BTreeMap<String, String>) -> Scrub {
+        for (name, value) in env {
+            self.add(&name, &value, true);
+        }
+        self.ordered()
     }
 
     /// Scrubbing, beside what this scrubs, the secrets that a run's
@@ -828,33 +906,37 @@ mod tests {
     fn what_a_toolchain_gave_a_run_is_read_from_its_folder() {
         crate::in_kit(|kit, _| {
             let dir = kit.state();
-            assert_eq!(toolchain_gave(dir), Some(Vec::new()), "it entered none");
+            let none = BTreeMap::new();
+            let gave = |env| toolchain_gave(dir, RUN_ENTERED, env);
+            assert_eq!(gave(&none), Some(Vec::new()), "it entered none");
             std::fs::write(dir.join(TOOLCHAIN_SCRIPT), "export X=1").unwrap();
-            assert_eq!(toolchain_gave(dir), None);
-            assert_eq!(Scrub::of_run(Some(dir)).unwrap_err(), TOOLCHAIN_UNKNOWN);
+            // Its shell has written nothing yet, then a part.
+            for wrote in ["", "A_KEY=made-up"] {
+                std::fs::write(dir.join(RUN_ENTERED), wrote).unwrap();
+                assert_eq!(gave(&none), None, "{wrote}");
+                assert_eq!(Scrub::of_run(Some(dir)).unwrap_err(), TOOLCHAIN_UNKNOWN);
+            }
 
             let map = |vars: &[(&str, &str)]| {
                 let vars = vars.iter().map(|(k, v)| (k.to_string(), v.to_string()));
                 vars.collect::<BTreeMap<_, _>>()
             };
             let env = map(&[("OWN_TOKEN", "held-before-it"), ("PATH", "/bin")]);
-            let entered = map(&[
-                ("OWN_TOKEN", "held-before-it"),
-                ("PATH", "/tools"),
-                ("SHELL_PASSWORD", "made-up-by-this-test"),
-                ("SHELL_KEY", "ab"),
-            ]);
-            let gave = changed(&env, entered);
+            let wrote = "OWN_TOKEN=held-before-it\0PATH=/tools\0\
+                         SHELL_PASSWORD=made-up-by-this-test\0SHELL_KEY=ab\0";
+            std::fs::write(dir.join(RUN_ENTERED), wrote).unwrap();
+            let gave = gave(&env).unwrap();
             let names: Vec<&str> = gave.iter().map(|(k, _)| k.as_str()).collect();
             assert_eq!(names, ["SHELL_KEY", "SHELL_PASSWORD"]);
-            keep_toolchain(dir, &gave).unwrap();
-            assert_eq!(toolchain_gave(dir), Some(gave));
 
+            // What the run was given as it started is known by its request.
+            let request = serde_json::json!({"argv": [], "env": env});
+            std::fs::write(dir.join("request.json"), request.to_string()).unwrap();
             let s = Scrub::of_run(Some(dir)).unwrap();
-            let printed = "login made-up-by-this-test, about SHELL_KEY=ab";
+            let printed = "login made-up-by-this-test, about SHELL_KEY=ab, held-before-it";
             assert_eq!(
                 s.scrub(printed),
-                "login [redacted], about SHELL_KEY=[redacted]"
+                "login [redacted], about SHELL_KEY=[redacted], [redacted]"
             );
             let left = s.left().unwrap();
             assert!(left.contains("The toolchain gives SHELL_KEY a"), "{left}");
@@ -965,6 +1047,87 @@ mod tests {
                     assert_eq!(s.scrub(&format!("1: {line},")), format!("1: {mark},"));
                 }
             }
+        }
+    }
+
+    /// The first and the last line of a known private key are no secret: another
+    /// key of its kind is still known by its shape where it leaves, and the
+    /// known one is taken out, whole or indented.
+    #[test]
+    fn a_known_private_key_hides_no_other_of_its_kind() {
+        // Made here, so that no file holds a key's form.
+        let key = |body: &str| {
+            let end = |word: &str| format!("-----{word} MADE UP PRIVATE KEY-----");
+            format!("{}\n{body}\n{}", end("BEGIN"), end("END"))
+        };
+        let known = key("made-line-one-of-a-key\nmade-line-two-of-a-key");
+        let vars = || [("DEPLOY_KEY".to_string(), known.clone())].into_iter();
+        let leaves = Scrub::with(std::iter::empty(), vars());
+        let other = key("another-body-of-a-key");
+        assert_eq!(leaves.scrub(&format!("a\n{other}\nb")), "a\n[redacted]\nb");
+        assert_eq!(leaves.scrub(&format!("a\n{known}\nb")), "a\n[redacted]\nb");
+        let indented = known.replace('\n', "\n  ");
+        assert_eq!(leaves.scrub(&format!("a\n  {indented}")), "a\n  [redacted]");
+        // The copy that leaves is made of the kept output, which must keep
+        // what the shape is known by.
+        let kept = Scrub::kept(vars(), Vec::new());
+        assert_eq!(leaves.scrub(&kept.scrub(&other)), REDACTED);
+        let of_known = kept.scrub(&format!("  {indented}"));
+        assert!(!of_known.contains("made-line"), "{of_known}");
+    }
+
+    /// A header's value is known as it is sent: with no escape, and without
+    /// its scheme, for each header of a list; and its scheme is no secret.
+    #[test]
+    fn a_header_is_known_as_it_is_sent() {
+        let basic = "bWFkZTp1cC1ieS10ZXN0";
+        for list in [
+            format!("x-team=made-header,Authorization=Basic%20{basic}%3D%3D"),
+            format!("Authorization=Basic {basic}==,x-team=made-header"),
+            format!("Authorization: Basic {basic}==, x-team: made-header"),
+        ] {
+            let vars = || [("OTEL_EXPORTER_OTLP_HEADERS".to_string(), list.clone())].into_iter();
+            for (s, mark) in [
+                (Scrub::with(std::iter::empty(), vars()), REDACTED),
+                (
+                    Scrub::kept(vars(), Vec::new()),
+                    "[redacted: OTEL_EXPORTER_OTLP_HEADERS]",
+                ),
+            ] {
+                for (sent, clean) in [
+                    (
+                        format!("> Authorization: Basic {basic}=="),
+                        "> Authorization: ",
+                    ),
+                    (format!("sent {basic}== as x"), "sent "),
+                    ("> x-team: made-header".to_string(), "> x-team: "),
+                ] {
+                    let out = s.scrub(&sent);
+                    assert!(out.starts_with(&format!("{clean}{mark}")), "{list}: {out}");
+                }
+                assert_eq!(s.scrub("Basic words = here"), "Basic words = here");
+                assert_eq!(s.left(), None, "{list}");
+            }
+        }
+    }
+
+    /// A secret in a JSON string is known by each common writer's escapes:
+    /// those of Go, .NET, PHP and Python.
+    #[test]
+    fn a_secret_is_known_by_each_writers_escapes() {
+        let s = giving(&[("CACHE_PASSWORD", "made&<up>/by+té")]);
+        for written in [
+            r"made\u0026\u003cup\u003e/by+té",
+            r"made\u0026\u003Cup\u003E/by\u002Bt\u00E9",
+            r"made&<up>\/by+té",
+            r"made&<up>\/by+t\u00e9",
+            r"made&<up>/by+t\u00e9",
+        ] {
+            assert_eq!(
+                s.scrub(&format!(r#"{{"password":"{written}"}}"#)),
+                r#"{"password":"[redacted]"}"#,
+                "{written}"
+            );
         }
     }
 

@@ -938,11 +938,12 @@ pub(crate) mod tests {
         assert!(!s.contains("is kept on the host"), "{s}");
     }
 
-    /// A secret of several lines that the cut falls inside is not posted,
+    /// A secret of several lines that the cut falls inside is not posted, its
+    /// last line, too short to be known alone, among it,
     /// and one too short to take out is named.
     #[test]
     fn output_is_cleaned_before_it_is_cut() {
-        let given = [("CACHE_CREDENTIAL", "top\nend-line"), ("CACHE_KEY", "ab")]
+        let given = [("CACHE_CREDENTIAL", "top-line\nend"), ("CACHE_KEY", "ab")]
             .map(|(k, v)| (k.to_string(), v.to_string()));
         let scrub = Scrub::with(std::iter::empty(), given.into_iter());
         let names = BTreeMap::new();
@@ -950,13 +951,13 @@ pub(crate) mod tests {
             names: &names,
             repo_url: "https://github.com/o/r".into(),
             log_lines: Some(1),
-            read_log: &|_| Some("top\nend-line".into()),
+            read_log: &|_| Some("top-line\nend".into()),
             scrub: &scrub,
         };
         let s = report(&blamed(), &cx);
         assert!(s.contains("```\n[redacted]\n```"), "{s}");
         assert!(s.contains("gives CACHE_KEY a secret"), "{s}");
-        assert!(!s.contains("end-line"), "{s}");
+        assert!(!s.contains("\nend\n"), "{s}");
     }
 
     #[test]

@@ -357,7 +357,7 @@ impl Moon {
             argv.splice(0..0, ["/bin/sh", "-c", OWN_STORE, "sh"]);
         }
         Ok(Plan {
-            argv: Some(cx.argv(&argv)),
+            argv: Some(cx.run_argv(&argv)),
             targets,
             holds_processors: true,
             // proto stamps each toolchain it runs as used.

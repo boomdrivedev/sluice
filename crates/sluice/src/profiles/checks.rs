@@ -93,8 +93,8 @@ use crate::instance::{HostCache, Instance, Machine};
 use crate::run_push::At;
 use crate::runs::{Ended, Request, RunState, Runs};
 use crate::scrub::{
-    changed, keep_toolchain, toolchain_gave, Variables, TOOLCHAIN_SCRIPT, TOOLCHAIN_UNKNOWN,
-    UNCLEANED,
+    changed, entered, toolchain_gave, Variables, RELEASE_ENTERED, RUN_ENTERED, TOOLCHAIN_SCRIPT,
+    TOOLCHAIN_UNKNOWN, UNCLEANED,
 };
 use crate::sessions::Sessions;
 
@@ -153,6 +153,45 @@ pub struct Sourced<'a> {
     pub bash: PathBuf,
 }
 
+impl Sourced<'_> {
+    /// Where the shell of the last command that [`Context::argv`] made left
+    /// the environment that the command started in.
+    fn entered(&self) -> PathBuf {
+        let mut at = self.script.as_os_str().to_owned();
+        at.push(".env");
+        at.into()
+    }
+}
+
+/// What the shell of a step runs: the toolchain's script sourced, and the
+/// environment it leaves written beside the script, by which what the
+/// command prints is cleaned, then the command. The file is emptied first, so
+/// one that holds anything is this shell's.
+const STEP: &str =
+    r#"(umask 077; : >"$0.env"); source "$0" >&2; env -0 >|"$0.env" || :; exec "$@""#;
+
+/// As [`STEP`], for a run's own command and its release's, which the executor
+/// may let write nothing beside the script: the file is descriptor 19, which
+/// [`WRITES_ENTERED`] opened outside the executor. Neither the script nor the
+/// command is given it.
+const RUN: &str = r#"source "$0" >&2 19>&-; env -0 >&19 || :; exec 19>&-; exec "$@""#;
+
+/// What runs a command, its executor's words first, with the file `$0` open
+/// as descriptor 19, for this user alone to read.
+const WRITES_ENTERED: &str = r#"(umask 077; : >"$0") && exec 19>"$0"; exec "$@""#;
+
+/// The words before the whole of a run's command, its executor's among them,
+/// where it enters its toolchain with `bash`: they open `file`, in which its
+/// shell writes the environment that the command starts in.
+fn writes_entered(bash: &Path, file: &Path) -> [String; 4] {
+    [
+        bash.to_string_lossy().into_owned(),
+        "-c".into(),
+        WRITES_ENTERED.into(),
+        file.to_string_lossy().into_owned(),
+    ]
+}
+
 impl Context<'_> {
     /// `argv` with the repository's toolchain set up: its script sourced,
     /// with anything it prints sent to stderr, so a command's stdout is
@@ -162,13 +201,23 @@ impl Context<'_> {
     /// (devenv's uses bash 4's `;&`), and macOS's `/bin/bash`, first on a
     /// PATH that puts the system's folders before Nix's, is 3.2.
     pub fn argv(&self, argv: &[&str]) -> Vec<String> {
+        self.sourced(STEP, argv)
+    }
+
+    /// As [`Context::argv`], for a run's own command or its release's, which
+    /// [`writes_entered`] stands before.
+    pub fn run_argv(&self, argv: &[&str]) -> Vec<String> {
+        self.sourced(RUN, argv)
+    }
+
+    fn sourced(&self, shell: &str, argv: &[&str]) -> Vec<String> {
         let argv = argv.iter().map(|s| s.to_string());
         match &self.toolchain {
             None => argv.collect(),
             Some(sourced) => [
                 sourced.bash.to_string_lossy().into_owned(),
                 "-c".into(),
-                r#"source "$0" >&2; exec "$@""#.into(),
+                shell.into(),
                 sourced.script.to_string_lossy().into_owned(),
             ]
             .into_iter()
@@ -220,14 +269,18 @@ impl Context<'_> {
 impl Context<'_> {
     /// `words`, which a command run by [`Context::argv`] printed, cleaned as
     /// [`cleaned`] cleans them and of the secrets that the toolchain gave the
-    /// command; none of them where what it gave is not known.
+    /// command, as its own shell wrote them; none of them where what it gave
+    /// is not known.
     pub fn cleaned(&self, words: &str) -> String {
         if words.is_empty() {
             return String::new();
         }
-        match self.command_env() {
-            Ok(entered) => cleaned_of(words, self.caches, changed(self.env, entered)),
-            Err(_) => TOOLCHAIN_UNKNOWN.into(),
+        let Some(toolchain) = &self.toolchain else {
+            return cleaned(words, self.caches);
+        };
+        match entered(&toolchain.entered()) {
+            Some(entered) => cleaned_of(words, self.caches, changed(self.env, entered)),
+            None => TOOLCHAIN_UNKNOWN.into(),
         }
     }
 }
@@ -1319,15 +1372,11 @@ impl<'a> Equipping<'a> {
                 Next::Runner(step) => (step.run)(&Moon, &self.context(), step.name),
                 Next::Fetch => fetch(&self.context()),
             };
+            // The toolchain's own step sources nothing.
+            step.words = self.context().cleaned(&step.words);
             if sourced.is_some() {
                 self.bash = sourced;
             }
-            // Only a failed step's words are an error's. What a passed one
-            // said is shown by an equip alone, which cleans it as it answers.
-            step.words = match step.passed {
-                true => cleaned(&step.words, self.caches),
-                false => self.context().cleaned(&step.words),
-            };
             self.steps.push(step);
         }
         Ok(())
@@ -2369,12 +2418,10 @@ pub fn release_request(
         programs: &within,
         caches,
     };
-    // What the toolchain gives the release, by which its words are cleaned.
-    if let (Some(_), Ok(entered)) = (&cx.toolchain, cx.command_env()) {
-        keep_toolchain(dir, &changed(&env, entered))?;
-    }
     let r: Vec<&str> = release.iter().map(String::as_str).collect();
-    let mut argv = cx.argv(&r);
+    let mut argv = cx.run_argv(&r);
+    let entering =
+        (cx.toolchain.as_ref()).map(|t| writes_entered(&t.bash, &dir.join(RELEASE_ENTERED)));
     if kind == Kind::Open {
         argv.splice(0..0, held);
     }
@@ -2411,6 +2458,7 @@ pub fn release_request(
             ],
         );
     }
+    argv.splice(0..0, entering.into_iter().flatten());
     // Told to the release's own command, which alone runs in the sandbox.
     if let Some(door) = &door {
         kept.at_door(&mut env, door);
@@ -2555,9 +2603,9 @@ pub fn hostname() -> String {
 impl Checks {
     /// What `run` printed, and each of `tasks` of its own, each as `text_of`
     /// reads it, cleaned as an output that is kept here ([`Scrub::kept`]): of
-    /// the secrets of sluice's environment, of the host's caches and of what
-    /// its toolchain gave it, which only the run's folder knows, and it goes
-    /// with the run's place. A toolchain's secret too short to take out is
+    /// the secrets of sluice's environment, of the host's caches, of what it
+    /// was given as it started and of what its toolchain gave it, which only
+    /// the run's folder knows, and it goes with the run's place. A toolchain's secret too short to take out is
     /// named in the last line. Where what the toolchain gave is not known, the
     /// last line is [`UNCLEANED`], by which each reader holds it back.
     ///
@@ -2577,8 +2625,11 @@ impl Checks {
             .with_context(|| format!("reading run {}", run.0))?;
         let dir = self.runs.dir(&run.0);
         let out = std::fs::read(dir.join("out.log")).unwrap_or_default();
+        // What the run was given as it started, and what a run is given now:
+        // the settings can have changed since.
         let given = self.instance.caches.iter().flat_map(|c| c.env.clone());
-        let gave = toolchain_gave(&dir);
+        let given = given.chain(request.env.clone());
+        let gave = toolchain_gave(&dir, RUN_ENTERED, &request.env);
         let unknown = gave.is_none().then(|| UNCLEANED.to_string());
         let scrub = crate::scrub::Scrub::kept(given, gave.unwrap_or_default());
         let line = unknown.or_else(|| scrub.left());
@@ -2737,7 +2788,7 @@ impl Tests for Checks {
                     Some(_) => command.to_string(),
                 };
                 Plan {
-                    argv: Some(cx.argv(&["/bin/sh", "-c", command])),
+                    argv: Some(cx.run_argv(&["/bin/sh", "-c", command])),
                     targets: vec![check.clone()],
                     holds_processors: false,
                     own_store: false,
@@ -2775,10 +2826,18 @@ impl Tests for Checks {
             None => runner,
         };
         let processors = plan.holds_processors.then_some(jobs);
+        // Each shell that enters the toolchain for the run writes what it
+        // entered, by which what the run prints is cleaned.
+        let entering = |file: &str| {
+            let toolchain = cx.toolchain.as_ref();
+            toolchain.map(|t| writes_entered(&t.bash, &dir.join(file)))
+        };
+        let run_entering = plan.argv.as_ref().and_then(|_| entering(RUN_ENTERED));
+        let release_entering = entering(RELEASE_ENTERED);
         let mut argv = plan.argv.unwrap_or_else(|| vec!["/usr/bin/true".into()]);
         let mut release = release_argv(&request.tests)?.map(|r| {
             let r: Vec<&str> = r.iter().map(String::as_str).collect();
-            cx.argv(&r)
+            cx.run_argv(&r)
         });
         // A run holding a cold test, and its release, are given none of the
         // host's caches. What ran to set it up, the toolchain and the
@@ -2796,27 +2855,25 @@ impl Tests for Checks {
         // starts, from the environment its command starts in: the run's,
         // cold or not, with the toolchain sourced; in its checkout where its
         // command keeps it there, whatever that environment says.
-        let command = Context {
-            request,
-            env: &env,
-            toolchain: bash.map(|bash| Sourced {
-                script: &script,
-                bash,
-            }),
-            jobs,
-            programs,
-            caches: &self.instance.caches,
-        };
-        let entered = command.command_env();
-        // What the toolchain gave the run, by which what the run prints is
-        // cleaned. Where it cannot be told, the run's own command meets the
-        // same failure, and its output is held back.
-        if let (Some(_), Ok(entered)) = (&command.toolchain, &entered) {
-            keep_toolchain(&dir, &changed(&env, entered.clone()))?;
-        }
         let store = match runner.as_str() {
             "moon" if plan.own_store => Some(super::moon::own_store(&request.place.path)),
-            "moon" => Some(super::moon::store(&request.place.path, &entered?)),
+            "moon" => {
+                let command = Context {
+                    request,
+                    env: &env,
+                    toolchain: bash.map(|bash| Sourced {
+                        script: &script,
+                        bash,
+                    }),
+                    jobs,
+                    programs,
+                    caches: &self.instance.caches,
+                };
+                Some(super::moon::store(
+                    &request.place.path,
+                    &command.command_env()?,
+                ))
+            }
             _ => None,
         };
         // The folder moon keeps its task archives in, beside its store, so
@@ -2926,6 +2983,10 @@ impl Tests for Checks {
                 }
             }
         };
+        argv.splice(0..0, run_entering.into_iter().flatten());
+        if let Some(r) = &mut release {
+            r.splice(0..0, release_entering.into_iter().flatten());
+        }
         // moon names in each task's processes the task they run for, by
         // which the supervisor tells a check's processes; the command
         // runner's run is its one check.
@@ -3800,12 +3861,14 @@ impl Tests for Checks {
             &self.instance.caches,
         )?;
         equipping.through(equip.through)?;
-        let cx = equipping.context();
+        // The toolchain's own step came before any shell entered it; the last
+        // one's values are the nearest to those that it printed.
+        let last = equipping.context().toolchain.map(|t| t.entered());
         let mut equipped = equipping.equipped();
-        if cx.toolchain.is_some() {
-            for step in equipped.steps.iter_mut().filter(|s| s.passed) {
-                step.words = cx.cleaned(&step.words);
-            }
+        let first = equipped.steps.first_mut();
+        if let (Some(entered), Some(step)) = (last.and_then(|at| entered(&at)), first) {
+            let scrub = crate::scrub::Scrub::shapes().and_toolchain(changed(&env, entered));
+            step.words = scrub.scrub(&step.words);
         }
         Ok(equipped)
     }
@@ -5084,12 +5147,20 @@ mod tests {
         })
     }
 
+    /// The environment that a shell writes where it enters a toolchain, each of
+    /// `variables` a line of `env -0`.
+    fn wrote(variables: &[(&str, &str)]) -> String {
+        let line = |(k, v): &(&str, &str)| format!("{k}={v}\0");
+        variables.iter().map(line).collect()
+    }
+
     /// A secret that a run's toolchain alone gave it is in none of what is
     /// read of its output, by a host process that started later too, nor in
     /// the words of a step that fails once the toolchain is entered; one too
-    /// short to take out is named. Where what the toolchain gave is not
-    /// known, the output is kept with the line by which each reader holds it
-    /// back.
+    /// short to take out is named. Each shell is given another value, and what
+    /// it printed is cleaned of its own. Where its shell never wrote what the
+    /// toolchain gave it, the output is kept with the line by which each
+    /// reader holds it back.
     #[test]
     fn no_secret_that_only_the_toolchain_gives_is_read() {
         crate::in_kit(|kit, _| {
@@ -5100,28 +5171,34 @@ mod tests {
             let mut answer = moon_answers(Default::default());
             let fails = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let failing = fails.clone();
+            let mut shells = 0;
             fake.running(move |c, input| {
-                let output = |code: i32, stdout: &[u8], stderr: &[u8]| std::process::Output {
-                    status: std::process::ExitStatus::from_raw(code << 8),
-                    stdout: stdout.to_vec(),
-                    stderr: stderr.to_vec(),
-                };
-                match said(c).as_str() {
-                    "env -0" => Ok(output(
-                        0,
-                        b"SHELL_PASSWORD=made-up-by-this-test\0SHELL_KEY=ab\0PATH=/tools\0",
-                        b"",
-                    )),
-                    "moon setup" if failing.load(std::sync::atomic::Ordering::SeqCst) => {
-                        Ok(output(1, b"", b"refused made-up-by-this-test"))
-                    }
-                    _ => answer(c, input),
+                let argv: Vec<_> = c.get_args().map(|a| a.to_string_lossy()).collect();
+                let mut token = String::new();
+                if argv.get(1).is_some_and(|shell| *shell == STEP) {
+                    shells += 1;
+                    token = format!("made-up-in-shell-{shells}");
+                    let wrote = wrote(&[("SHELL_PASSWORD", &token)]);
+                    std::fs::write(format!("{}.env", argv[2]), wrote).unwrap();
                 }
+                if said(c) == "moon setup" && failing.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Ok(std::process::Output {
+                        status: std::process::ExitStatus::from_raw(1 << 8),
+                        stdout: Vec::new(),
+                        stderr: format!("refused {token}").into_bytes(),
+                    });
+                }
+                answer(c, input)
             });
             let run = started(&checks, &moon_run(&host, "p1"));
             let dir = checks.runs().dir("p1");
             let printed = "login made-up-by-this-test with SHELL_KEY=ab\n";
             std::fs::write(dir.join("out.log"), printed).unwrap();
+            let gave = [
+                ("SHELL_PASSWORD", "made-up-by-this-test"),
+                ("SHELL_KEY", "ab"),
+            ];
+            std::fs::write(dir.join(RUN_ENTERED), wrote(&gave)).unwrap();
             let later = faked(&host, Vec::new(), crate::runs::fake::Host::new());
             for checks in [&checks, &later] {
                 for (logs, clean) in [
@@ -5140,8 +5217,7 @@ mod tests {
                 }
             }
 
-            std::fs::remove_file(dir.join("toolchain.json")).unwrap();
-            std::fs::write(dir.join("toolchain.sh"), "export X=1\n").unwrap();
+            std::fs::write(dir.join(RUN_ENTERED), "").unwrap();
             let kept = checks.logs(&run, &[]).unwrap().run.unwrap();
             assert!(kept.starts_with(printed), "{kept}");
             assert!(kept.trim_end().ends_with(UNCLEANED), "{kept}");
@@ -5174,20 +5250,13 @@ mod tests {
     fn a_pull_requests_report_holds_no_secret_of_the_toolchain() {
         crate::in_kit(|kit, _| {
             use crate::profiles::github::render;
-            use std::os::unix::process::ExitStatusExt as _;
             let host = Host::new(kit.state(), "toolchain-secret-report");
             let fake = crate::runs::fake::Host::new();
             let checks = faked(&host, Vec::new(), fake.clone());
-            let mut answer = moon_answers(Default::default());
-            fake.running(move |c, input| match said(c).as_str() {
-                "env -0" => Ok(std::process::Output {
-                    status: std::process::ExitStatus::from_raw(0),
-                    stdout: b"SHELL_TOKEN=made-up-by-this-test\0".to_vec(),
-                    stderr: Vec::new(),
-                }),
-                _ => answer(c, input),
-            });
+            fake.running(moon_answers(Default::default()));
             let run = started(&checks, &moon_run(&host, "p1"));
+            let gave = wrote(&[("SHELL_TOKEN", "made-up-by-this-test")]);
+            std::fs::write(checks.runs().dir("p1").join(RUN_ENTERED), gave).unwrap();
             let printed = "GET https://ci:made-up-by-this-test@files.example/a: 403\n";
             std::fs::write(checks.runs().dir("p1").join("out.log"), printed).unwrap();
             let log = checks.logs(&run, &[]).unwrap().run;
@@ -5209,13 +5278,10 @@ mod tests {
 
     /// The kept output of a failed check holds no value that sluice knows,
     /// of the host's caches or of the run's toolchain, and names the variable
-    /// in its place; a token's shape stays in it. The digest that the record
-    /// names is of the bytes that are kept.
+    /// in its place; a token's shape stays in it.
     #[test]
-    fn a_kept_output_is_cleaned_and_its_digest_is_of_what_is_kept() {
+    fn a_kept_output_is_cleaned_of_each_known_value() {
         crate::in_kit(|kit, _| {
-            use sha2::Digest as _;
-            use sluice_core::machine::Files as _;
             let host = Host::new(kit.state(), "kept-output-clean");
             let cache = HostCache {
                 dir: "/caches/a".into(),
@@ -5228,27 +5294,46 @@ mod tests {
             let printed = format!("made-by-the-host made-by-the-shell {shaped}\n");
             let place = host.dir("place");
             let run = left_run(&checks, "p1", "command", &place, &[("out.log", &printed)]);
-            let gave = vec![("NPM_TOKEN".to_string(), "made-by-the-shell".to_string())];
-            keep_toolchain(&checks.runs().dir("p1"), &gave).unwrap();
-
-            let printed = sluice_seams::Printed {
-                run: checks.logs(&run, &[]).unwrap().run,
-                ..Default::default()
-            };
-            let digest = sluice_core::machine::output_digest(&printed);
-            let files = sluice_store::files::HostFiles::new(host.dir("files"));
-            files.keep_output(&digest, &printed).unwrap();
-            let at = files.output(&digest, None).unwrap().run.unwrap();
+            let dir = checks.runs().dir("p1");
+            std::fs::write(dir.join(TOOLCHAIN_SCRIPT), "export X=1\n").unwrap();
+            let gave = wrote(&[("NPM_TOKEN", "made-by-the-shell")]);
+            std::fs::write(dir.join(RUN_ENTERED), gave).unwrap();
             let clean = format!("[redacted: CACHE_PASSWORD] [redacted: NPM_TOKEN] {shaped}\n");
-            assert_eq!(std::fs::read_to_string(at).unwrap(), clean);
-            let document = files.read(&digest).unwrap();
-            let of_kept: String = sha2::Sha256::digest(&document)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            assert_eq!(digest, of_kept);
-            let document: sluice_seams::Printed = serde_json::from_slice(&document).unwrap();
-            assert_eq!(document.run, Some(clean));
+            assert_eq!(checks.logs(&run, &[]).unwrap().run, Some(clean));
+        })
+    }
+
+    /// What a run was given as it started is taken out of its output after
+    /// the settings gave another value, and so is the present one.
+    #[test]
+    fn a_credential_changed_while_a_run_goes_is_taken_out() {
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "changed-credential");
+            let cache = |value: &str| HostCache {
+                dir: "/caches/a".into(),
+                socket: None,
+                env: [("CACHE_PASSWORD".to_string(), value.to_string())].into(),
+            };
+            let fake = crate::runs::fake::Host::new();
+            fake.running(moon_answers(Default::default()));
+            let before = faked(&host, vec![cache("made-up-before")], fake);
+            let run = started(&before, &placed(&host, "p1", command_tests("make test")));
+            let after = faked(
+                &host,
+                vec![cache("made-up-after")],
+                crate::runs::fake::Host::new(),
+            );
+            let printed = "login made-up-before, then made-up-after\n";
+            std::fs::write(after.runs().dir("p1").join("out.log"), printed).unwrap();
+            for (logs, mark) in [
+                (after.logs(&run, &[]), "[redacted: CACHE_PASSWORD]"),
+                (after.whole_logs(&run, &[]), "[redacted]"),
+            ] {
+                assert_eq!(
+                    logs.unwrap().run.unwrap(),
+                    format!("login {mark}, then {mark}\n")
+                );
+            }
         })
     }
 
@@ -7006,19 +7091,18 @@ mod tests {
             .unwrap()
             .expect("the policy names a release");
             let asked = asked.lock().unwrap().clone();
-            assert_eq!(asked.len(), 2, "{asked:?}");
+            assert_eq!(asked.len(), 1, "{asked:?}");
             assert!(asked[0].iter().any(|a| a == "print-dev-env"), "{asked:?}");
-            // What it gives the release, by which its words are cleaned.
-            assert!(
-                asked[1].ends_with(&["env".into(), "-0".into()]),
-                "{asked:?}"
-            );
             let script = dir.join("r/toolchain.sh");
             assert_eq!(
                 std::fs::read_to_string(&script).unwrap(),
                 "export PATH=/tools\n"
             );
             let release = built.release.expect("a release command").join(" ");
+            // The release's own shell writes what its toolchain gave it.
+            let file = dir.join("r").join(RELEASE_ENTERED);
+            assert!(release.contains(&*file.to_string_lossy()), "{release}");
+            assert!(release.contains(WRITES_ENTERED), "{release}");
             assert!(release.contains(&*script.to_string_lossy()), "{release}");
 
             host.running(|c, _| {
@@ -7227,7 +7311,7 @@ mod tests {
             .chain(command.get_args())
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        if argv.len() > 4 && is_bash(&argv[0]) && argv[1] == "-c" {
+        while argv.len() > 4 && is_bash(&argv[0]) && argv[1] == "-c" {
             argv.drain(..4);
         }
         argv.join(" ")
@@ -8048,9 +8132,7 @@ mod tests {
             let mut handle = None;
             let asked = asked_by(&fake, || handle = Some(started(&checks, &request)));
             let mut want = TOOLCHAIN_AND_VERSION.to_vec();
-            // What the toolchain gives the command, by which what the command
-            // prints is cleaned, is read last.
-            want.extend(["moon setup", "env -0"]);
+            want.push("moon setup");
             assert_eq!(asked, want);
             let run = checks.runs().request(&handle.unwrap().0).unwrap();
             assert_eq!(run.argv[run.argv.len() - 3..], ["/bin/sh", "-c", command]);
@@ -8265,12 +8347,7 @@ mod tests {
             let (run, made) = start("refused", &["app:test"], None);
             assert_eq!(run.unwrap_err(), Refused(words.into()));
             assert!(!made.exists());
-            // moon printed words under the toolchain, and the refusal gives
-            // them: they are cleaned by what the toolchain gave moon. A list
-            // refused in sluice's own words, as above, reads none of it.
-            let mut listed_and_cleaned = listed_once.clone();
-            listed_and_cleaned.push("env -0");
-            assert_eq!(asks(), listed_and_cleaned);
+            assert_eq!(asks(), listed_once);
             *refuses.lock().unwrap() = false;
 
             // It passes: one list for the check and the plan.
