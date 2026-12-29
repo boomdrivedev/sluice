@@ -143,12 +143,16 @@ impl Tests for Roomed<'_> {
         self.inner.bound()
     }
 
-    fn workflow_branch(&self, signer: &(String, sluice_seams::Setting)) -> Option<String> {
-        self.inner.workflow_branch(signer)
+    fn workflow_branch(
+        &self,
+        signer: &(String, sluice_seams::Setting),
+        remote: Option<&str>,
+    ) -> Option<String> {
+        self.inner.workflow_branch(signer, remote)
     }
 
-    fn cannot_ask(&self, kind: &str) -> Option<String> {
-        self.inner.cannot_ask(kind)
+    fn cannot_ask(&self, kind: &str, pool: &str, remote: Option<&str>) -> Option<String> {
+        self.inner.cannot_ask(kind, pool, remote)
     }
 
     fn platform(&self) -> Result<Platform> {

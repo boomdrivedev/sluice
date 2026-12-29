@@ -1323,6 +1323,7 @@ pub fn moon_checks(kit: &Kit, common: &Path) -> sluice::profiles::checks::Checks
             managed: false,
             clones: Default::default(),
             early_check: None,
+            aws: None,
             credentials: Default::default(),
             machine: sluice::instance::Machine::Shared,
         },

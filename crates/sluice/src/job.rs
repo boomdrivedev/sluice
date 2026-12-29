@@ -44,6 +44,8 @@ use crate::signing::statement::{Claims, Held, Run, RunResult};
 use crate::{JobCommand, Pause, FAILED, INTERNAL, STOPPED};
 use weir_resident::children::Halt;
 
+pub mod codebuild;
+
 /// What the words of a start that failed begin with.
 const COULD_NOT_START: &str = "could not start: ";
 
@@ -108,6 +110,8 @@ pub fn run(
             checkout: kept,
             // Read before the repository is bound, by `bound_instance`.
             machine: _,
+            // Begun before it is, by [`codebuild::Build::begin`].
+            codebuild: _,
         } => {
             let work = match (event, head, branch, dir) {
                 (Some(event), None, None, Some(dir)) => Work::Given {
@@ -121,7 +125,10 @@ pub fn run(
                 },
                 _ => bail!("sluice job run: give --event with --out, or --head with --branch"),
             };
-            work.run(seams, host, clock, pause, &kept, out)
+            let Some(kept) = kept else {
+                bail!("sluice job run: give --checkout");
+            };
+            work.run(seams, host, clock, pause, Some(&kept), out)
         }
         JobCommand::Setup {
             branch,
@@ -150,7 +157,11 @@ pub fn run(
             event,
             from,
             out: dir,
+            codebuild: _,
         } => {
+            let (Some(event), Some(from), Some(dir)) = (event, from, dir) else {
+                bail!("sluice job sign: give --event, --from and --out");
+            };
             let given = Given::of_event(&s, &event)?;
             sign(&s, &given, &Own::here(&s)?, &from, &dir, clock, out)
         }
@@ -355,17 +366,18 @@ enum Work {
 }
 
 impl Work {
-    /// Run it to its end, and keep its checkout, named in `kept`.
+    /// Run it to its end, and keep its checkout, named in `kept`; with no
+    /// `kept`, the checkout is released, and what was started in it ended.
     fn run(
         &self,
         seams: Seams<'_>,
         host: &dyn crate::exec::Host,
         clock: &dyn Clock,
         pause: &dyn Pause,
-        kept: &Path,
+        kept: Option<&Path>,
         out: &mut dyn Write,
     ) -> Result<i32> {
-        // On a pool on GitHub, the run enters the setup that its tree names
+        // On a pool that starts jobs, the run enters the setup that its tree names
         // for the pool, in place of `[tests] toolchain`
         // (`a-pool-names-the-setup-of-its-machines@6ba3a963658c`).
         let s = Sluice::new(seams, clock).as_peer(host.peer());
@@ -415,8 +427,8 @@ impl Work {
         // written. A release that fails is said, and decides nothing of the
         // run's outcome.
         let place = self.place();
-        match seams.checkout.path(&place)? {
-            Some(path) if !stopped.get() => keep_checkout(kept, &path, &place, out)?,
+        match (seams.checkout.path(&place)?, kept) {
+            (Some(path), Some(kept)) if !stopped.get() => keep_checkout(kept, &path, &place, out)?,
             _ => {
                 release_checkout(seams.checkout, &place, "sluice job run", out)?;
             }
@@ -682,16 +694,48 @@ fn sign(
     out: &mut dyn Write,
 ) -> Result<i32> {
     own.takes(&given.start)?;
+    let (tests, revision) = (s.seams().tests, given.tree(s)?);
     let repository = repository()?;
+    let signed = statement(
+        tests, given, own, revision, repository, from, dir, clock, out,
+    )?;
+    let path = dir.join(STATEMENT);
+    std::fs::write(&path, signed.to_sign()?)
+        .with_context(|| format!("writing {}", path.display()))?;
+    writeln!(
+        out,
+        "signs {} results that the tree of {revision} bears out",
+        signed.run.results.len()
+    )?;
+    Ok(0)
+}
+
+/// What a pool's sign job signs of the run `given`, of the repository at
+/// `repository`: the results in `from`, the archive that the run job left,
+/// that the tree of `revision` bears out, or why the run started nothing. The
+/// files that they name are left in the folder [`FILES`] of `dir`. One code
+/// makes it for each kind of pool, and `own` is the commit whose policy the
+/// job goes by.
+#[allow(clippy::too_many_arguments)]
+fn statement(
+    tests: &dyn Tests,
+    given: &Given,
+    own: &Own,
+    revision: &Rev,
+    repository: Option<Address>,
+    from: &Path,
+    dir: &Path,
+    clock: &dyn Clock,
+    out: &mut dyn Write,
+) -> Result<SignedRun> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("making the job's directory {}", dir.display()))?;
     let unpacked = tempfile::tempdir_in(dir).context("making a folder for the run's artifact")?;
     let artifact = unpacked.path().join("artifact");
     let zip = std::fs::File::open(from).with_context(|| format!("reading {}", from.display()))?;
     documents::unpack(zip, &artifact)?;
-    let revision = given.tree(s)?;
     let HandOver { platform, end, .. } = HandOver::read_in(&artifact, &given.start.claim)?;
-    let signed = match end {
+    Ok(match end {
         RunEnd::Unstarted(why) => {
             let kind = given.policy.limits.executor.as_deref().unwrap_or("open");
             let none = Enforced {
@@ -707,12 +751,11 @@ fn sign(
             SignedRun::unstarted(run, &given.start.run, why)
         }
         RunEnd::Reported(report) => {
-            let tests = &given.policy.tests;
-            let proof = s.seams().tests.proven_from(
+            let proof = tests.proven_from(
                 &artifact.join(PROOF),
                 &artifact.join(FILES),
                 revision,
-                tests,
+                &given.policy.tests,
                 &report,
             )?;
             let (mut results, mut left) =
@@ -726,7 +769,7 @@ fn sign(
             // the key of each file too.
             let named = |r: &RunResult| !r.files.is_empty();
             if let Some(policy) = own.policy.as_ref().filter(|_| results.iter().any(named)) {
-                let proof = s.seams().tests.proven_from(
+                let proof = tests.proven_from(
                     &artifact.join(PROOF),
                     &files,
                     revision,
@@ -762,16 +805,7 @@ fn sign(
             );
             SignedRun::reported(run, &given.start.run, left, &report)
         }
-    };
-    let path = dir.join(STATEMENT);
-    std::fs::write(&path, signed.to_sign()?)
-        .with_context(|| format!("writing {}", path.display()))?;
-    writeln!(
-        out,
-        "signs {} results that the tree of {revision} bears out",
-        signed.run.results.len()
-    )?;
-    Ok(0)
+    })
 }
 
 /// `sluice job bundle --event <file> --bundle <file> [--files <folder>]`: the
@@ -827,35 +861,67 @@ fn push_files(
             own.at
         );
     };
-    let files = files
-        .canonicalize()
-        .with_context(|| format!("reading {}", files.display()))?;
-    let beside = files.parent().unwrap_or(&files);
-    let made = tempfile::tempdir_in(beside).context("making the folder of the push")?;
-    let folder = made.path().join("push");
-    let count = run_push::folder(&files, signed, &folder, run_push::MOST)
-        .context("pushing the run's files")?;
-    let checkout = s.seams().checkout;
-    let name = format!(
-        "{}/push",
-        sluice_core::step::given_place(&given.start.claim)
-    );
-    let pushed = checkout
-        .materialize(&name, &own.at, &policy.checkout)
-        .and_then(|place| {
-            let (programs, halt) = (host.programs()?, Halt::default());
-            let within = run_push::WITHIN;
-            match run_push::push(&programs, &cache.push, &folder, &place, within, &halt) {
+    let programs = host.programs()?;
+    let push = |folder: &Path, place: &sluice_seams::Place| {
+        let (within, halt) = (run_push::WITHIN, Halt::default());
+        run_push::push(&programs, &cache.push, folder, place, within, &halt)
+    };
+    PushedBy {
+        checkout: s.seams().checkout,
+        claim: &given.start.claim,
+        at: &own.at,
+        settings: &policy.checkout,
+        by: "sluice job bundle",
+        push: &push,
+    }
+    .push(signed, files, out)
+}
+
+/// The push of a run's files by a pool's job.
+struct PushedBy<'a> {
+    checkout: &'a dyn sluice_seams::Checkout,
+    claim: &'a str,
+    /// The commit that the push runs in a checkout of, with its policy's
+    /// settings of a checkout.
+    at: &'a Rev,
+    settings: &'a sluice_seams::Settings,
+    /// The command that pushes, for its words.
+    by: &'a str,
+    /// Pushes the folder that it is given, in the checkout.
+    push: &'a dyn Fn(&Path, &sluice_seams::Place) -> Pushed,
+}
+
+impl PushedBy<'_> {
+    /// Push the files that `signed` names, taken from `files`.
+    fn push(
+        &self,
+        signed: &sluice_seams::SignedRun,
+        files: &Path,
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        let files = files
+            .canonicalize()
+            .with_context(|| format!("reading {}", files.display()))?;
+        let beside = files.parent().unwrap_or(&files);
+        let made = tempfile::tempdir_in(beside).context("making the folder of the push")?;
+        let folder = made.path().join("push");
+        let count = run_push::folder(&files, signed, &folder, run_push::MOST)
+            .context("pushing the run's files")?;
+        let name = format!("{}/push", sluice_core::step::given_place(self.claim));
+        let pushed = self
+            .checkout
+            .materialize(&name, self.at, self.settings)
+            .and_then(|place| match (self.push)(&folder, &place) {
                 Pushed::Done => Ok(()),
                 Pushed::Failed(words) => bail!("{words}"),
                 Pushed::Stopped => bail!("it was stopped"),
-            }
-        })
-        .context("pushing the run's files");
-    release_checkout(checkout, &name, "sluice job bundle", out)?;
-    pushed?;
-    writeln!(out, "pushed {count} files")?;
-    Ok(())
+            })
+            .context("pushing the run's files");
+        release_checkout(self.checkout, &name, self.by, out)?;
+        pushed?;
+        writeln!(out, "pushed {count} files")?;
+        Ok(())
+    }
 }
 
 /// The bundle in the file `bundle`, which sluice's action made, as the host
@@ -1031,8 +1097,8 @@ mod entering {
             self.inner.bound()
         }
 
-        fn cannot_ask(&self, kind: &str) -> Option<String> {
-            self.inner.cannot_ask(kind)
+        fn cannot_ask(&self, kind: &str, pool: &str, remote: Option<&str>) -> Option<String> {
+            self.inner.cannot_ask(kind, pool, remote)
         }
 
         fn platform(&self) -> Result<Platform> {
@@ -1254,23 +1320,7 @@ fn setup(
             return Ok(FAILED);
         }
     };
-    // A file of the tree under test, the one whose policy names the setup.
-    // A read the branch seam could not make is kept, and fails the command
-    // once the crate is done.
-    let unread = RefCell::new(None);
-    let read = |path: &str| match s.seams().branch.read_file(&tree, path) {
-        Ok(bytes) => bytes.map(|b| String::from_utf8_lossy(&b).into_owned()),
-        Err(e) => {
-            unread.borrow_mut().get_or_insert(e);
-            None
-        }
-    };
-    let names: Vec<&str> = setup.iter().map(|s| s.name).collect();
-    let resolved = sluice_setup::resolve(&names, read);
-    if let Some(e) = unread.into_inner() {
-        return Err(e.context(format!("reading the tree at {tree}")));
-    }
-    let resolved = match resolved {
+    let resolved = match resolved(s, &tree, &setup)? {
         Ok(resolved) => resolved,
         Err(why) => {
             crate::telemetry::error(&format!("sluice: the tree at {tree}: {why}"));
@@ -1295,6 +1345,32 @@ fn setup(
         }
     }
     Ok(0)
+}
+
+/// What `setup`, the setups that the tree `tree` names, installs, or why the
+/// tree's own files name nothing that can be.
+fn resolved(
+    s: &Sluice<'_>,
+    tree: &Rev,
+    setup: &[&'static sluice_setup::Setup],
+) -> Result<std::result::Result<Vec<sluice_setup::Resolved>, String>> {
+    // A file of the tree under test, the one whose policy names the setup.
+    // A read the branch seam could not make is kept, and fails the command
+    // once the crate is done.
+    let unread = RefCell::new(None);
+    let read = |path: &str| match s.seams().branch.read_file(tree, path) {
+        Ok(bytes) => bytes.map(|b| String::from_utf8_lossy(&b).into_owned()),
+        Err(e) => {
+            unread.borrow_mut().get_or_insert(e);
+            None
+        }
+    };
+    let names: Vec<&str> = setup.iter().map(|s| s.name).collect();
+    let resolved = sluice_setup::resolve(&names, read);
+    match unread.into_inner() {
+        Some(e) => Err(e.context(format!("reading the tree at {tree}"))),
+        None => Ok(resolved.map_err(|why| why.to_string())),
+    }
 }
 
 /// The host that leads `branch` records each run of it that a pool's job
@@ -1355,16 +1431,17 @@ pub fn record_ended(
             continue;
         };
         // The machines of a pool of hosts record their runs themselves.
-        if pool.kind.0 != "github" {
+        if !pool.starts_jobs() {
             continue;
         }
         let Some((owner, held)) = held_under(&line, &claim) else {
             continue;
         };
         let gives = s.gives(&line, &owner, &held)?;
-        let read = checks.handed(&Asked {
+        let asked = Asked {
             kind: &pool.kind,
             signer: &signer.identity,
+            runners: &pool.runners,
             remote: remote.as_deref(),
             of: Of {
                 claim: &claim,
@@ -1375,7 +1452,10 @@ pub fn record_ended(
                 bases: &gives.bases,
                 sinces: &gives.sinces,
             },
-        });
+        };
+        // The one place that a signature starts from: a read of the branch
+        // starts nothing.
+        let read = checks.sign(&asked).and_then(|()| checks.handed(&asked));
         let handed = match read {
             Ok(handed) => {
                 s.note_results_read(branch, |c| c != claim);
@@ -1413,16 +1493,18 @@ pub fn record_ended(
         // By the policy that the job pushed by, and never by its own word.
         // One that cannot be read is read again.
         let pushed = match &handed.commit {
-            Some(commit) => match s.pool_pushed(&signer.identity, commit, &pool.name) {
-                Ok(pushed) => Some(pushed),
-                Err(e) => {
-                    said.push(format!(
+            Some(commit) => {
+                match s.pool_pushed(&signer.identity, commit, &pool.name, remote.as_deref()) {
+                    Ok(pushed) => Some(pushed),
+                    Err(e) => {
+                        said.push(format!(
                         "{claim}'s run of {branch} could not be recorded: whether it pushed its \
                          files is not known: {e:#}"
                     ));
-                    continue;
+                        continue;
+                    }
                 }
-            },
+            }
             None => None,
         };
         match record(s, &to, &handed, pushed) {

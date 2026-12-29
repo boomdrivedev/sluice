@@ -155,7 +155,7 @@ impl StartFailed {
     pub const SETUP: &'static str = "setup";
     /// The start as a whole, where nothing names the step.
     pub const START: &'static str = "start";
-    /// The dispatch of a pool's job, which its forge refused.
+    /// The dispatch of a pool's job, which the pool refused.
     pub const DISPATCH: &'static str = "dispatch";
     /// The steps a pool's run job may hand over.
     pub const OF_A_JOB: [&'static str; 7] = [
@@ -1433,6 +1433,9 @@ pub enum Job {
     Queued,
     /// Its run job runs, since its own start.
     Running { since: String },
+    /// The pool took its start and started no job, for `why`, in the pool's
+    /// words: a run that could not start.
+    Unstarted { why: String },
     /// Its run is over: `recorded` where the host that leads the branch
     /// records its end from the signed result that the sign job left in the
     /// registry, and otherwise not, a lapsed claim, with why where the pool
@@ -1600,14 +1603,19 @@ pub trait Tests {
     }
 
     /// The branch that the workflow of a pool whose signer is `signer` runs
-    /// from; none for a pool with no workflow.
-    fn workflow_branch(&self, _signer: &(String, Setting)) -> Option<String> {
+    /// from, or whose policy its signing build reads, for a branch of `remote`;
+    /// none for a pool with neither, and where it is not known.
+    fn workflow_branch(
+        &self,
+        _signer: &(String, Setting),
+        _remote: Option<&str>,
+    ) -> Option<String> {
         None
     }
 
-    /// Why this host can ask no pool of `kind` anything; none where it can.
-    /// Such a pool is given no run by this host, and none of its jobs is read.
-    fn cannot_ask(&self, _kind: &str) -> Option<String> {
+    /// Why this host can ask the pool `pool` of `kind` nothing for a branch of
+    /// `remote`; none where it can. Such a pool is given no run by this host.
+    fn cannot_ask(&self, _kind: &str, _pool: &str, _remote: Option<&str>) -> Option<String> {
         None
     }
 

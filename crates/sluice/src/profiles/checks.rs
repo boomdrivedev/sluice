@@ -73,6 +73,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use serde::{Deserialize, Serialize};
+use sluice_core::policy::{CODEBUILD, KMS};
 use sluice_core::records::parse_lines;
 use sluice_seams::{
     log_tail, AtBound, Ending, Enforced, Equip, EquipStep, Equipped, Found, HostRun, KeptOutTask,
@@ -324,6 +325,8 @@ pub struct Asked<'a> {
     pub kind: &'a (String, Setting),
     /// The identity of the pool's signer, which alone may have signed it.
     pub signer: &'a (String, Setting),
+    /// The runner of each system that the pool runs.
+    pub runners: &'a BTreeMap<String, String>,
     pub remote: Option<&'a str>,
     /// The run, as the branch's records hold it.
     pub of: crate::pool_hand_over::Of<'a>,
@@ -331,6 +334,10 @@ pub struct Asked<'a> {
 
 /// A pool the binding hands this profile, to start runs on.
 pub trait Launcher: Send + Sync {
+    /// Why `pool` serves no branch of `remote`; none where it does.
+    fn cannot_ask(&self, _pool: &str, _remote: Option<&str>) -> Option<String> {
+        None
+    }
     fn launch(&self, launch: &sluice_seams::Launch) -> Result<()>;
     fn job(
         &self,
@@ -340,6 +347,11 @@ pub trait Launcher: Send + Sync {
         remote: Option<&str>,
     ) -> Result<sluice_seams::Job>;
     fn wake(&self, kind: &(String, Setting), branch: &str, remote: Option<&str>) -> Result<()>;
+    /// Start what the run `asked` still waits for, now that its checks ran: its
+    /// signature. A pool whose own jobs go on by themselves starts nothing.
+    fn sign(&self, _asked: &Asked<'_>) -> Result<()> {
+        Ok(())
+    }
     /// What the sign job of the run `asked` left, once that job ended with
     /// success; `None` while the run goes, and where its sign job did not end
     /// so. A pool that could not be read is an error, and is asked again; one that
@@ -386,19 +398,32 @@ impl Checks {
     /// [`Launcher::handed`] gives it; an error from a pool that this host
     /// cannot ask.
     pub fn handed(&self, asked: &Asked<'_>) -> Result<Option<Handed>> {
-        match self.pools.get(&asked.kind.0) {
-            Some(p) => p.handed(asked),
-            None => Err(self.cannot_ask_of(&asked.kind.0)),
-        }
+        self.launcher_of(asked)?.handed(asked)
     }
 
-    /// Why no pool of `kind` can be asked anything here.
-    fn cannot_ask_of(&self, kind: &str) -> anyhow::Error {
+    /// Start what the run `asked` still waits for ([`Launcher::sign`]); an
+    /// error from a pool that this host cannot ask.
+    pub fn sign(&self, asked: &Asked<'_>) -> Result<()> {
+        self.launcher_of(asked)?.sign(asked)
+    }
+
+    fn launcher_of(&self, asked: &Asked<'_>) -> Result<&dyn Launcher> {
+        let name = asked.of.claim.split('/').nth(1).unwrap_or_default();
+        let pool = self.pools.get(&asked.kind.0);
+        let pool = pool.ok_or_else(|| self.cannot_ask_of(&asked.kind.0, name))?;
+        Ok(&**pool)
+    }
+
+    /// Why the pool `pool` of `kind` can be asked nothing here.
+    fn cannot_ask_of(&self, kind: &str, pool: &str) -> anyhow::Error {
         match kind {
             "github" => anyhow!(
                 "this host cannot ask a pool of kind github: name the app it reaches GitHub as \
                  under [forge]"
             ),
+            CODEBUILD => {
+                anyhow!("this host names no [aws], so it starts no build on [pools.{pool}]")
+            }
             _ => anyhow!("this host cannot ask a pool of kind {kind}"),
         }
     }
@@ -3113,14 +3138,25 @@ impl Tests for Checks {
         Ok(self.instance.bound)
     }
 
-    fn workflow_branch(&self, signer: &(String, Setting)) -> Option<String> {
+    /// The build that signs for a pool on CodeBuild reads its policy at the
+    /// default branch, as this repository last read it of the remote.
+    fn workflow_branch(&self, signer: &(String, Setting), remote: Option<&str>) -> Option<String> {
         use super::github::actions::{branch_of, ref_of};
-        (signer.0 == "github").then(|| branch_of(&ref_of(signer)).to_string())
+        match signer.0.as_str() {
+            "github" => Some(branch_of(&ref_of(signer)).to_string()),
+            KMS => {
+                let local = super::local_refs::LocalRefs::open(&self.common).ok()?;
+                local.default_branch_of(remote.unwrap_or("origin")).ok()?
+            }
+            _ => None,
+        }
     }
 
-    fn cannot_ask(&self, kind: &str) -> Option<String> {
-        let asks = self.pools.contains_key(kind);
-        (!asks).then(|| self.cannot_ask_of(kind).to_string())
+    fn cannot_ask(&self, kind: &str, pool: &str, remote: Option<&str>) -> Option<String> {
+        match self.pools.get(kind) {
+            Some(p) => p.cannot_ask(pool, remote),
+            None => Some(self.cannot_ask_of(kind, pool).to_string()),
+        }
     }
 
     /// To the launcher of the pool's kind; a kind no launcher is bound for
@@ -3133,6 +3169,9 @@ impl Tests for Checks {
                  under [forge]",
                 launch.pool
             ),
+            None if launch.kind.0 == CODEBUILD => {
+                Err(self.cannot_ask_of(&launch.kind.0, &launch.pool))
+            }
             None => anyhow::bail!(
                 "this host has no pool of kind {} for {}",
                 launch.kind.0,
@@ -3153,7 +3192,10 @@ impl Tests for Checks {
             // Its jobs are not read, so nothing of them is known: no claim
             // lapses by it, and no run is taken for sent
             // (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`).
-            None => Err(self.cannot_ask_of(&kind.0)),
+            None => {
+                let pool = claim.split('/').nth(1).unwrap_or_default();
+                Err(self.cannot_ask_of(&kind.0, pool))
+            }
         }
     }
 
@@ -5174,7 +5216,9 @@ mod tests {
             crate::programs::Programs::of_command().unwrap(),
         );
         let kind = ("github".to_string(), Setting::Text(String::new()));
-        let words = checks.cannot_ask("github").expect("no pool is bound");
+        let words = checks
+            .cannot_ask("github", "forge", None)
+            .expect("no pool is bound");
         assert!(words.contains("under [forge]"), "{words}");
         let job = checks.job(&kind, &BTreeMap::new(), "pool/forge/1", None);
         assert_eq!(job.unwrap_err().to_string(), words);
@@ -5182,6 +5226,7 @@ mod tests {
         let handed = checks.handed(&Asked {
             kind: &kind,
             signer: &kind,
+            runners: &BTreeMap::new(),
             remote: None,
             of: crate::pool_hand_over::Of {
                 claim: "pool/forge/1",
@@ -5196,7 +5241,7 @@ mod tests {
         assert_eq!(handed.unwrap_err().to_string(), words);
         let named = Named("forge", Default::default());
         let checks = checks.with_pool("github", Box::new(named));
-        assert_eq!(checks.cannot_ask("github"), None);
+        assert_eq!(checks.cannot_ask("github", "forge", None), None);
     }
 
     /// A run keeps the archive of each check that ran and passed, by its
@@ -6750,6 +6795,7 @@ mod tests {
             managed: false,
             clones: Default::default(),
             early_check: None,
+            aws: None,
             credentials: Default::default(),
             machine: crate::instance::Machine::Shared,
         }

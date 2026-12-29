@@ -585,9 +585,9 @@ those that another branch names.
 
 The policy SHALL accept `[signers.<name>]` tables, each with exactly one
 identity, `ssh` (an allowed-signers line, or the path of a file of them
-in the repository) or `github` (a workflow path and ref), and the claims
-it may make: `confined`, default false, and `systems`, default every
-system. A signer with no identity or two SHALL be refused.
+in the repository), `github` (a workflow path and ref) or `kms` (the ARN of
+a key of AWS's key service, with its `public` half), and the claims it may
+make: `confined`, default false, and `systems`, default every system. A signer with no identity or two SHALL be refused.
 
 #### Scenario: Two identities
 
@@ -610,11 +610,31 @@ system. A signer with no identity or two SHALL be refused.
 
 #### Scenario: A kind of signer that sluice does not have
 
-- **WHEN** `[signers.build]` names an identity that is neither `ssh` nor
-  `github`
+- **WHEN** `[signers.build]` names an identity that is none of `ssh`,
+  `github` and `kms`
 - **THEN** the policy is refused, naming the key
-  (`a_kms_signer_is_refused_as_an_unknown_kind` in
+  (`a_signer_of_an_unknown_kind_is_refused` in
   `crates/sluice-core/src/policy.rs`)
+
+#### Scenario: A key of AWS's key service
+
+- **WHEN** `[signers.aws]` has `kms =
+  "arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"`
+  and `public`, the base64 of that key's public half
+- **THEN** the policy reads, and a result that the key signed is signed by
+  `aws`
+
+#### Scenario: A name that can move
+
+- **WHEN** `kms` names an alias or a key's bare id
+- **THEN** the policy is refused, naming `[signers.aws] kms`, and asks for
+  the key's ARN (`a-signers-name-names-one-key-and-never-moves@5a406da09a24`)
+
+#### Scenario: A key without its public half
+
+- **WHEN** `[signers.aws]` has `kms` and no `public`, a `public` that is no
+  P-256 key, or `public` beside `ssh`
+- **THEN** the policy is refused, naming `[signers.aws] public`
 
 ### Requirement: A result counts only where a trusted signer signed it
 

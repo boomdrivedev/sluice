@@ -188,6 +188,23 @@ fn main() {
     // Each program this command runs, as std's `Command` runs it, in the
     // command's own process group, with no record in sluice's state folder.
     let programs = sluice::programs::Programs::of_command();
+    // A build of a pool on CodeBuild makes the repository that it opens, and
+    // one that runs checks loses the variables of its pool here, before any
+    // thread of sluice's runs.
+    let build = match (&cli.command, &programs) {
+        (Some(Command::Job { command }), Ok(programs)) => {
+            sluice::job::codebuild::Build::begin(command, &retry, programs)
+        }
+        _ => Ok(None),
+    };
+    let build = match build {
+        Ok(build) => build,
+        Err(e) => {
+            eprintln!("sluice: {e:#}");
+            sluice::asks::tell_json(json, &e);
+            std::process::exit(3);
+        }
+    };
     // The host's own settings, read once: telemetry starts from them before
     // the bound opens on them and before the interrupt handler is set, so
     // no thread of sluice's runs while telemetry takes the caller's OTLP
@@ -256,7 +273,11 @@ fn main() {
         finish(telemetry);
         std::process::exit(3);
     }
-    let opened = repository_dir().and_then(|dir| {
+    let dir = match &build {
+        Some(build) => Ok(build.repository().to_path_buf()),
+        None => repository_dir(),
+    };
+    let opened = dir.and_then(|dir| {
         let program = std::env::current_exe()?;
         let programs = programs.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
         let bound = Bound::open_with(&dir, program, instance, retry.clone(), programs)?;
@@ -303,16 +324,19 @@ fn main() {
             Ok("record") => (&skipped, &skipped),
             _ => (&SystemClock, &Sleep(every)),
         };
-    let ran = run(
-        cli,
-        bound.seams(),
-        &bound,
-        &bound.branch,
-        &*bound.pulls,
-        clock,
-        pause,
-        &mut out,
-    );
+    let ran = match &build {
+        Some(build) => build.run(bound.seams(), &bound, &retry, clock, pause, &mut out),
+        None => run(
+            cli,
+            bound.seams(),
+            &bound,
+            &bound.branch,
+            &*bound.pulls,
+            clock,
+            pause,
+            &mut out,
+        ),
+    };
     let code = match ran {
         Ok(code) => code,
         Err(e) => {

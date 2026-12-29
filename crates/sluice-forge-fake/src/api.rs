@@ -861,10 +861,14 @@ fn uncut(forge: &FileForge, sync: Option<&Syncing>, failing: &Failing, r: &Reque
     }
     if path == format!("/app/installations/{INSTALLATION}/access_tokens") {
         let ends = chrono::Utc::now() + chrono::TimeDelta::hours(1);
-        return json(
-            201,
-            json!({ "token": TOKEN, "expires_at": ends.to_rfc3339() }),
-        );
+        let mut given = json!({ "token": TOKEN, "expires_at": ends.to_rfc3339() });
+        // The rights asked for, with the one that GitHub adds to each token.
+        if let Some(asked) = body["permissions"].as_object() {
+            let mut rights = asked.clone();
+            rights.insert("metadata".into(), json!("read"));
+            given["permissions"] = Value::Object(rights);
+        }
+        return json(201, given);
     }
     let Some(rest) = path.strip_prefix(REPO) else {
         return not_found();
